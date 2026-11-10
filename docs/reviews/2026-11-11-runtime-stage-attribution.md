@@ -172,10 +172,13 @@ intervention is deliberately excluded from product startup and ordinary qualific
 caller code, a sealed published-reader shortcut and a boolean-control geometry-validator seam
 were each tested and rejected rather than counted as improvements.
 
-The current KTD16 experiment changes central Selected validation itself. Selected shares
+The subsequent KTD16 experiment changed central Selected validation itself. Selected shares
 unchanged node, spatial, appearance, deformation and animation owners but presently re-executes
 their full validators. The proposed central qualification inherits only source facts whose actual
 owners and dependencies remain valid, while fully validating new geometry/profile and checking
-actual cross-domain correspondence. It must retain a complete destination proof and admit only
-the current residual work/scratch. This is planned implementation, not measured progress toward
-the small-path target. Final full-lane, memory and archive acceptance remain open.
+actual cross-domain correspondence. The complete implementation retained a complete destination
+proof and admitted only current residual work/scratch. It passed correctness qualification but
+showed no repeated ordinary latency gain beyond both endpoint IQRs and was removed. The
+[inheritance experiment receipt](2026-11-11-selected-validation-inheritance-experiment.md) records
+both rounds and owned cleanup. Semantic inheritance is feasible; this candidate did not establish
+progress toward the small-path target. Final full-lane, memory and archive acceptance remain open.
