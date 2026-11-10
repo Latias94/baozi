@@ -121,7 +121,7 @@ fn geometry(normal: bool, tangent: bool) -> GeometryStorage {
         names: Vec::new(),
         f32_values: FiniteScalarPool::fixture(&[]),
         f64_values: FiniteScalarPool::fixture(&[]),
-        u32_values: Vec::new(),
+        u32_values: Vec::new().into(),
         i32_values: Vec::new(),
     };
     let left_position = float_values(
@@ -311,7 +311,7 @@ fn geometry(normal: bool, tangent: bool) -> GeometryStorage {
     let boundaries = values(&mut storage.u32_values, &[4]);
     let right_indices = values(&mut storage.u32_values, &[3, 2, 1, 0]);
     storage.primitives = vec![
-        StoredPrimitive {
+        crate::canonical_scene::store::typed_storage::StoredPrimitiveView {
             topology: TopologyKind::TriangleList,
             vertex_count: 3,
             corner_count: 3,
@@ -320,8 +320,9 @@ fn geometry(normal: bool, tangent: bool) -> GeometryStorage {
             indices: None,
             material: crate::MaterialAssignment::Authored(0),
             attributes: TableRange::new(0, target_start),
-        },
-        StoredPrimitive {
+        }
+        .into(),
+        crate::canonical_scene::store::typed_storage::StoredPrimitiveView {
             topology: TopologyKind::TriangleList,
             vertex_count: 4,
             corner_count: 6,
@@ -330,8 +331,9 @@ fn geometry(normal: bool, tangent: bool) -> GeometryStorage {
             indices: Some(indices),
             material: crate::MaterialAssignment::Authored(1),
             attributes: TableRange::new(target_start, target_end - target_start),
-        },
-        StoredPrimitive {
+        }
+        .into(),
+        crate::canonical_scene::store::typed_storage::StoredPrimitiveView {
             topology: TopologyKind::Polygons,
             vertex_count: 4,
             corner_count: 4,
@@ -340,7 +342,8 @@ fn geometry(normal: bool, tangent: bool) -> GeometryStorage {
             indices: Some(right_indices),
             material: crate::MaterialAssignment::Unspecified,
             attributes: TableRange::new(target_end, storage.attributes.len() - target_end),
-        },
+        }
+        .into(),
     ];
     let mesh_name = name(&mut storage, "shared mesh");
     storage.logical_meshes.push(StoredLogicalMesh {

@@ -115,7 +115,7 @@ fn fixture() -> Fixture {
         names: Vec::new(),
         f32_values: FiniteScalarPool::fixture(&[]),
         f64_values: FiniteScalarPool::fixture(&[]),
-        u32_values: Vec::new(),
+        u32_values: Vec::new().into(),
         i32_values: Vec::new(),
     };
     let instance = StoredMeshInstanceDeformation {

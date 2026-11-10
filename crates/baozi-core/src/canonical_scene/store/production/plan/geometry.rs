@@ -537,6 +537,18 @@ impl<'input, R> PreparedGeometryBatch<'input, R> {
         self.compiled.integer_attribute_scalar_count
     }
 
+    pub(in crate::canonical_scene::store) fn primitive_index_count(&self) -> u64 {
+        // Preparation already bounded the total U32 pool, including these disjoint spans.
+        self.input
+            .primitives()
+            .iter()
+            .map(|primitive| match primitive.indices() {
+                Presence::Absent => 0,
+                Presence::Present(indices) => indices.len() as u64,
+            })
+            .sum()
+    }
+
     #[cfg(test)]
     pub(in crate::canonical_scene::store) const fn payload_block_count(&self) -> u32 {
         self.compiled.payload_block_count

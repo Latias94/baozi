@@ -6,8 +6,8 @@ use super::super::{
 use super::test_selection::TestSelection;
 use super::{
     EditResult, GeometryStorage, StoredAttribute, StoredAttributePayload, StoredLogicalMesh,
-    StoredMeshInstance, StoredPrimitive, TableRange, TypedStorageBuildControl,
-    TypedStorageBuildError, VectorValues, same_range,
+    StoredMeshInstance, TableRange, TypedStorageBuildControl, TypedStorageBuildError, VectorValues,
+    same_range,
 };
 use crate::attribute::{
     AttributeDomain, TangentBasisConvention, TangentConventions, TangentHandednessEncoding,

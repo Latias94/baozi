@@ -125,7 +125,7 @@ fn geometry(tangent: bool) -> GeometryStorage {
         names: Vec::new(),
         f32_values: FiniteScalarPool::fixture(&[]),
         f64_values: FiniteScalarPool::fixture(&[]),
-        u32_values: Vec::new(),
+        u32_values: Vec::new().into(),
         i32_values: Vec::new(),
     };
     let positions = float_values(&mut source.f32_values, &[0.0; 9]);
@@ -267,7 +267,7 @@ fn geometry(tangent: bool) -> GeometryStorage {
     );
     let indices = values(&mut source.u32_values, &[0, 1, 2, 0, 2, 3]);
     source.primitives = vec![
-        StoredPrimitive {
+        crate::canonical_scene::store::typed_storage::StoredPrimitiveView {
             topology: TopologyKind::TriangleList,
             vertex_count: 3,
             corner_count: 3,
@@ -276,8 +276,9 @@ fn geometry(tangent: bool) -> GeometryStorage {
             indices: None,
             material: crate::MaterialAssignment::Unspecified,
             attributes: TableRange::new(0, target_start),
-        },
-        StoredPrimitive {
+        }
+        .into(),
+        crate::canonical_scene::store::typed_storage::StoredPrimitiveView {
             topology: TopologyKind::TriangleList,
             vertex_count: 4,
             corner_count: 6,
@@ -286,8 +287,9 @@ fn geometry(tangent: bool) -> GeometryStorage {
             indices: Some(indices),
             material: crate::MaterialAssignment::Unspecified,
             attributes: TableRange::new(target_start, target_end - target_start),
-        },
-        StoredPrimitive {
+        }
+        .into(),
+        crate::canonical_scene::store::typed_storage::StoredPrimitiveView {
             topology: TopologyKind::TriangleList,
             vertex_count: 3,
             corner_count: 3,
@@ -296,7 +298,8 @@ fn geometry(tangent: bool) -> GeometryStorage {
             indices: None,
             material: crate::MaterialAssignment::Unspecified,
             attributes: TableRange::new(target_end, source.attributes.len() - target_end),
-        },
+        }
+        .into(),
     ];
     let mesh_name = name(&mut source, "mesh α");
     source.logical_meshes.push(StoredLogicalMesh {

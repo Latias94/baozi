@@ -253,11 +253,6 @@ impl GeometryStorage {
                 else {
                     return Ok(false);
                 };
-                for &index in values {
-                    if control.run_unit(|| index < primitive.vertex_count)? != Some(true) {
-                        return Ok(false);
-                    }
-                }
                 values.len()
             } else {
                 primitive.vertex_count as usize

@@ -17,10 +17,11 @@ use crate::identity::PrimitiveId;
 
 use super::super::build::finish;
 use super::super::finite::FiniteScalarPool;
+use super::super::indices::GeometryU32Pool;
 use super::super::validation::TypedStorageValidationControl;
 use super::super::{
-    StoredAttributeSemantic as Semantic, StoredTangentBasis, StoredTangentConventions,
-    StoredTangentEncoding, TextRange,
+    StoredAttributeSemantic as Semantic, StoredPrimitiveView, StoredTangentBasis,
+    StoredTangentConventions, StoredTangentEncoding, TextRange,
 };
 use super::{
     EditResult, GeometryStorage, StoredAttribute, StoredAttributePayload as Payload,
@@ -169,7 +170,7 @@ impl<'a> GeometrySelectionPlan<'a> {
                     .ok_or_else(overflow)?;
             }
         }
-        let (counts, work, integer_attribute_scalar_count) = {
+        let (counts, work, integer_attribute_scalar_count, primitive_index_count) = {
             let mut writer = Writer::new(Mode::Count, control);
             reconstruct(
                 source,
@@ -181,6 +182,7 @@ impl<'a> GeometrySelectionPlan<'a> {
                 writer.counts,
                 writer.work,
                 writer.integer_attribute_scalar_count,
+                writer.primitive_index_count,
             )
         };
         u32::try_from(counts[2]).map_err(|_| overflow())?;
@@ -208,6 +210,7 @@ impl<'a> GeometrySelectionPlan<'a> {
         let indices = (counts[7] as u64)
             .checked_add(counts[8] as u64)
             .and_then(|count| count.checked_sub(integer_attribute_scalar_count))
+            .and_then(|count| count.checked_sub(primitive_index_count))
             .ok_or_else(overflow)?;
         let validation_work = [counts[0], counts[1], counts[1], counts[2], counts[3]]
             .into_iter()
@@ -283,7 +286,7 @@ impl<'a> GeometrySelectionPlan<'a> {
             names: allocate(p[4])?,
             f32_values: FiniteScalarPool::allocate(p[5])?,
             f64_values: FiniteScalarPool::allocate(p[6])?,
-            u32_values: allocate(p[7])?,
+            u32_values: GeometryU32Pool::allocate(p[7])?,
             i32_values: allocate(p[8])?,
         };
         {
@@ -763,13 +766,12 @@ fn reconstruct<C: TypedStorageBuildControl>(
         let count = edit
             .and_then(|_| mappings.get(selected))
             .map_or(primitive.attributes.len(), |m| m.output_count);
-        let mut output = StoredPrimitive {
+        let mut output = StoredPrimitiveView {
             attributes: TableRange::new(start, count),
-            ..primitive
+            ..*primitive
         };
-        if let Some(origins) = edit.and_then(|e| e.origins) {
+        let output_indices = if let Some(origins) = edit.and_then(|e| e.origins) {
             let first = w.counts[7];
-            w.project(7, actual.and_then(|p| p.indices));
             let indices = primitive
                 .indices
                 .map(|r| {
@@ -777,20 +779,22 @@ fn reconstruct<C: TypedStorageBuildControl>(
                         .ok_or(TypedStorageBuildError::Invariant)
                 })
                 .transpose()?;
-            for triangle in origins.triangles {
-                for &corner in triangle {
-                    w.u32(indices.map_or(Ok(corner), |s| {
+            let output_indices = w.indices(
+                primitive.vertex_count,
+                actual.and_then(|p| p.indices),
+                Some(origins.triangles.iter().flatten().map(|&corner| {
+                    indices.map_or(Ok(corner), |s| {
                         s.get(corner as usize)
                             .copied()
                             .ok_or(TypedStorageBuildError::Invariant)
-                    })?)?;
-                }
-            }
+                    })
+                })),
+            )?;
             output.topology = TopologyKind::TriangleList;
             output.corner_count = u32::try_from(w.counts[7] - first).map_err(|_| overflow())?;
             output.face_count = u32::try_from(origins.triangles.len()).map_err(|_| overflow())?;
-            output.indices = Some(TableRange::new(first, w.counts[7] - first));
             output.polygon_boundaries = None;
+            output_indices
         } else {
             let mut copy = |range: Option<TableRange<u32>>,
                             actual: Option<TableRange<u32>>|
@@ -813,9 +817,21 @@ fn reconstruct<C: TypedStorageBuildControl>(
                 primitive.polygon_boundaries,
                 actual.and_then(|p| p.polygon_boundaries),
             )?;
-            output.indices = copy(primitive.indices, actual.and_then(|p| p.indices))?;
-        }
-        w.primitive(output)?;
+            let values = primitive
+                .indices
+                .map(|indices| {
+                    indices
+                        .get(&source.u32_values)
+                        .ok_or(TypedStorageBuildError::Invariant)
+                })
+                .transpose()?;
+            w.indices(
+                primitive.vertex_count,
+                actual.and_then(|p| p.indices),
+                values.map(|values| values.iter().copied().map(Ok)),
+            )?
+        };
+        w.primitive(output, output_indices)?;
         start += count;
         if edit.is_some() {
             selected += 1;

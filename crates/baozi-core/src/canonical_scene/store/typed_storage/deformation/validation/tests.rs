@@ -4,8 +4,8 @@ use crate::canonical_scene::store::production::input::deformation::MorphTargetId
 use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
 use crate::canonical_scene::store::typed_storage::{
     StoredAttribute, StoredAttributePayload, StoredAttributeSemantic, StoredLogicalMesh,
-    StoredLogicalMeshIndex, StoredMeshInstance, StoredNode, StoredPrimitive,
-    StoredTangentConventions, StoredTransform,
+    StoredLogicalMeshIndex, StoredMeshInstance, StoredNode, StoredTangentConventions,
+    StoredTransform,
 };
 use crate::deform::SkinMatrixCorrection;
 use crate::geometry::TopologyKind;
@@ -136,23 +136,26 @@ fn fixture() -> Fixture {
                 },
             ]);
         }
-        geometry.primitives.push(StoredPrimitive {
-            topology: if index == 2 {
-                TopologyKind::Points
-            } else {
-                TopologyKind::TriangleList
-            },
-            vertex_count: vertices,
-            corner_count: vertices,
-            face_count: u32::from(vertices != 0),
-            polygon_boundaries: None,
-            indices: None,
-            material: crate::MaterialAssignment::Unspecified,
-            attributes: TableRange::new(
-                attribute_start,
-                geometry.attributes.len() - attribute_start,
-            ),
-        });
+        geometry.primitives.push(
+            crate::canonical_scene::store::typed_storage::StoredPrimitiveView {
+                topology: if index == 2 {
+                    TopologyKind::Points
+                } else {
+                    TopologyKind::TriangleList
+                },
+                vertex_count: vertices,
+                corner_count: vertices,
+                face_count: u32::from(vertices != 0),
+                polygon_boundaries: None,
+                indices: None,
+                material: crate::MaterialAssignment::Unspecified,
+                attributes: TableRange::new(
+                    attribute_start,
+                    geometry.attributes.len() - attribute_start,
+                ),
+            }
+            .into(),
+        );
     }
     geometry.f32_values = FiniteScalarPool::fixture(&[0.0; 33]);
     geometry.logical_meshes = vec![
@@ -360,7 +363,7 @@ fn empty_geometry() -> GeometryStorage {
         names: Vec::new(),
         f32_values: FiniteScalarPool::fixture(&[]),
         f64_values: FiniteScalarPool::fixture(&[]),
-        u32_values: Vec::new(),
+        u32_values: Vec::new().into(),
         i32_values: Vec::new(),
     }
 }

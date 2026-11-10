@@ -21,6 +21,7 @@ pub(super) mod build;
 pub(super) mod deformation;
 pub(super) mod edit;
 pub(super) mod finite;
+pub(super) mod indices;
 pub(super) mod profile;
 pub(super) mod spatial;
 #[cfg(test)]
@@ -323,7 +324,7 @@ pub(super) struct StoredAttribute {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct StoredPrimitive {
+pub(super) struct StoredPrimitiveView {
     pub(super) topology: TopologyKind,
     pub(super) vertex_count: u32,
     pub(super) corner_count: u32,
@@ -333,6 +334,8 @@ pub(super) struct StoredPrimitive {
     pub(super) material: crate::MaterialAssignment<u32>,
     pub(super) attributes: TableRange<StoredAttribute>,
 }
+
+pub(super) use indices::StoredPrimitive;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct StoredLogicalMesh {
@@ -357,15 +360,19 @@ pub(super) struct GeometryStorage {
     pub(super) names: Vec<u8>,
     pub(super) f32_values: finite::FiniteScalarPool<f32>,
     pub(super) f64_values: finite::FiniteScalarPool<f64>,
-    pub(super) u32_values: Vec<u32>,
+    pub(super) u32_values: indices::GeometryU32Pool,
     pub(super) i32_values: Vec<i32>,
 }
 
 impl GeometryStorage {
     pub(in crate::canonical_scene::store) fn validation_work(&self) -> Option<u64> {
+        let primitive_indices = self.primitives.iter().try_fold(0_u64, |sum, primitive| {
+            sum.checked_add(primitive.indices.map_or(0, |range| range.len() as u64))
+        })?;
         let indices = (self.u32_values.len() as u64)
             .checked_add(self.i32_values.len() as u64)?
-            .checked_sub(self.integer_attribute_scalar_count)?;
+            .checked_sub(self.integer_attribute_scalar_count)?
+            .checked_sub(primitive_indices)?;
         [
             self.logical_meshes.len(),
             self.primitives.len(),

@@ -64,7 +64,7 @@ fn empty() -> GeometryStorage {
         names: Vec::new(),
         f32_values: FiniteScalarPool::fixture(&[]),
         f64_values: FiniteScalarPool::fixture(&[]),
-        u32_values: Vec::new(),
+        u32_values: Vec::new().into(),
         i32_values: Vec::new(),
     }
 }
@@ -100,16 +100,19 @@ fn finish_fixture(
     let [vertices, corners, faces] = shape;
     let polygon_boundaries = boundaries.map(|data| values(&mut storage.u32_values, data));
     let indices = indices.map(|data| values(&mut storage.u32_values, data));
-    storage.primitives.push(StoredPrimitive {
-        topology,
-        vertex_count: vertices,
-        corner_count: corners,
-        face_count: faces,
-        polygon_boundaries,
-        indices,
-        material: crate::MaterialAssignment::Unspecified,
-        attributes: TableRange::new(0, storage.attributes.len()),
-    });
+    storage.primitives.push(
+        crate::canonical_scene::store::typed_storage::StoredPrimitiveView {
+            topology,
+            vertex_count: vertices,
+            corner_count: corners,
+            face_count: faces,
+            polygon_boundaries,
+            indices,
+            material: crate::MaterialAssignment::Unspecified,
+            attributes: TableRange::new(0, storage.attributes.len()),
+        }
+        .into(),
+    );
     let name = TextRange(values(&mut storage.names, b"shared"));
     storage.logical_meshes.push(StoredLogicalMesh {
         primitives: TableRange::new(0, 1),
@@ -262,6 +265,22 @@ fn triangles(indexed: bool) -> GeometryStorage {
         indexed.then_some(&[0, 1, 2, 2, 1, 3][..]),
     );
     storage
+}
+
+#[test]
+fn space_conversion_checks_remapped_indices_at_the_actual_write_boundary() {
+    for invalid in [4, u32::MAX] {
+        let mut source = triangles(true);
+        let index = source.primitives[0].indices.unwrap().start() + 2;
+        source.u32_values[index] = invalid;
+        let plan =
+            GeometrySpacePlan::try_new(&source, winding_only(), &mut Control::default()).unwrap();
+        assert!(matches!(
+            plan.materialize(&mut Control::default()),
+            Err(TypedStorageBuildError::Invariant)
+        ));
+        assert_eq!(source.u32_values[index], invalid);
+    }
 }
 
 fn opaque() -> GeometryStorage {
@@ -459,9 +478,9 @@ fn default_only_integer_attributes_keep_values_without_validation_padding() {
     assert!(values.get(&output.u32_values).unwrap().is_empty());
     assert_eq!(default.get(&output.u32_values), Some(&[0, u32::MAX][..]));
     assert_eq!(output.u32_values.len(), 5);
-    assert_eq!(plan.validation_work(), 10);
-    assert_eq!(output.validation_work(), Some(10));
-    assert_eq!(assert_valid(&output), 10);
+    assert_eq!(plan.validation_work(), 7);
+    assert_eq!(output.validation_work(), Some(7));
+    assert_eq!(assert_valid(&output), 7);
 }
 
 #[test]
@@ -869,8 +888,8 @@ fn mixed_primitive_packing_places_synthesized_indices_before_later_primitive_str
     );
     let later_indices = values(&mut source.u32_values, &[2, 1, 0]);
     let empty_indices = values(&mut source.u32_values, &[]);
-    source.primitives.extend([
-        StoredPrimitive {
+    source.primitives.extend::<[StoredPrimitive; 3]>([
+        crate::canonical_scene::store::typed_storage::StoredPrimitiveView {
             topology: TopologyKind::TriangleList,
             vertex_count: 3,
             corner_count: 3,
@@ -879,8 +898,9 @@ fn mixed_primitive_packing_places_synthesized_indices_before_later_primitive_str
             indices: None,
             material: crate::MaterialAssignment::Unspecified,
             attributes: TableRange::new(0, 2),
-        },
-        StoredPrimitive {
+        }
+        .into(),
+        crate::canonical_scene::store::typed_storage::StoredPrimitiveView {
             topology: TopologyKind::TriangleList,
             vertex_count: 3,
             corner_count: 3,
@@ -889,8 +909,9 @@ fn mixed_primitive_packing_places_synthesized_indices_before_later_primitive_str
             indices: Some(later_indices),
             material: crate::MaterialAssignment::Unspecified,
             attributes: TableRange::new(2, 2),
-        },
-        StoredPrimitive {
+        }
+        .into(),
+        crate::canonical_scene::store::typed_storage::StoredPrimitiveView {
             topology: TopologyKind::Points,
             vertex_count: 0,
             corner_count: 0,
@@ -899,7 +920,8 @@ fn mixed_primitive_packing_places_synthesized_indices_before_later_primitive_str
             indices: Some(empty_indices),
             material: crate::MaterialAssignment::Unspecified,
             attributes: TableRange::new(4, 0),
-        },
+        }
+        .into(),
     ]);
     let name = TextRange(values(&mut source.names, b"mixed"));
     source.logical_meshes.push(StoredLogicalMesh {
@@ -912,7 +934,7 @@ fn mixed_primitive_packing_places_synthesized_indices_before_later_primitive_str
     let mut built = Control::default();
     let output = plan.materialize(&mut built).unwrap();
     assert_eq!(
-        output.u32_values,
+        output.u32_values.as_slice(),
         [1, 2, 20, 10, 30, 7, 13, 11, 0, 2, 1, 2, 0, 1]
     );
     assert_eq!(output.primitives[0].indices, Some(TableRange::new(8, 3)));
@@ -1075,7 +1097,7 @@ fn no_flip_preserves_strip_fan_polygon_and_linear_topologies_with_their_payloads
             source.primitives[0].polygon_boundaries
         );
         assert_eq!(output.primitives[0].indices, source.primitives[0].indices);
-        assert_eq!(output.u32_values, source.u32_values);
+        assert_eq!(*output.u32_values, *source.u32_values);
         assert_eq!(bits(dense_f32(&output, 1)), bits(dense_f32(&source, 1)));
         assert_eq!(assert_valid(&output), plan.validation_work());
         assert_eq!(
@@ -1118,7 +1140,7 @@ fn reverse_winding_rejects_nonempty_unsupported_topologies_but_accepts_empty_and
         let plan =
             GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
         let output = plan.materialize(&mut Control::default()).unwrap();
-        assert_eq!(output.u32_values, source.u32_values);
+        assert_eq!(*output.u32_values, *source.u32_values);
         assert_eq!(bits(dense_f32(&output, 1)), bits(dense_f32(&source, 1)));
         assert_valid(&output);
     }

@@ -48,6 +48,7 @@ use super::{
 };
 
 mod gltf_capability;
+mod index_invariants;
 mod obj_capability;
 mod profile_closure;
 mod public_animation_read;

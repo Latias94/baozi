@@ -10,6 +10,7 @@ use crate::canonical_scene::store::production::{
 };
 
 use super::finite::{FiniteScalar, FiniteScalarPool, FiniteWriteError};
+use super::indices::GeometryU32Pool;
 use super::*;
 
 #[derive(Debug, thiserror::Error)]
@@ -350,6 +351,7 @@ impl GeometryStoragePlan {
                 .u32_scalar_count()
                 .checked_add(batch.i32_scalar_count())
                 .and_then(|count| count.checked_sub(batch.integer_attribute_scalar_count()))
+                .and_then(|count| count.checked_sub(batch.primitive_index_count()))
                 .ok_or(StorePlanError::SizeOverflow)?,
         };
         if plan.canonical_bytes()? != batch.canonical_bytes() {
@@ -420,7 +422,7 @@ impl GeometryStoragePlan {
             names: allocate(self.names)?,
             f32_values: FiniteScalarPool::allocate(self.f32_values)?,
             f64_values: FiniteScalarPool::allocate(self.f64_values)?,
-            u32_values: allocate(self.u32_values)?,
+            u32_values: GeometryU32Pool::allocate(self.u32_values)?,
             i32_values: allocate(self.i32_values)?,
         };
         for index in 0..batch.attribute_count() as usize {
@@ -464,39 +466,36 @@ impl GeometryStoragePlan {
                 .primitive(index)
                 .ok_or(TypedStorageBuildError::Invariant)?;
             let polygon_boundaries = match primitive.authored_topology() {
-                GeometryTopologyAuthoring::Polygons(values) => Some(append(
-                    &mut storage.u32_values,
+                GeometryTopologyAuthoring::Polygons(values) => Some(storage.u32_values.append(
                     self.u32_values,
                     values,
                     &mut unit,
                 )?),
                 _ => None,
             };
-            let indices = match primitive.authored_indices() {
-                Presence::Absent => None,
-                Presence::Present(values) => Some(append(
-                    &mut storage.u32_values,
-                    self.u32_values,
-                    values,
-                    &mut unit,
-                )?),
-            };
+            let indices =
+                storage
+                    .u32_values
+                    .append_prepared(self.u32_values, batch, index, &mut unit)?;
             push(
                 &mut storage.primitives,
                 self.primitives,
-                StoredPrimitive {
-                    topology: primitive.topology(),
-                    vertex_count: primitive.vertex_count(),
-                    corner_count: primitive.corner_count(),
-                    face_count: primitive.face_count(),
-                    polygon_boundaries,
+                StoredPrimitive::new(
+                    StoredPrimitiveView {
+                        topology: primitive.topology(),
+                        vertex_count: primitive.vertex_count(),
+                        corner_count: primitive.corner_count(),
+                        face_count: primitive.face_count(),
+                        polygon_boundaries,
+                        indices: None,
+                        material: primitive.material_assignment().map(|id| id.index()),
+                        attributes: TableRange::new(
+                            primitive.attribute_range().offset() as usize,
+                            primitive.attribute_range().count() as usize,
+                        ),
+                    },
                     indices,
-                    material: primitive.material_assignment().map(|id| id.index()),
-                    attributes: TableRange::new(
-                        primitive.attribute_range().offset() as usize,
-                        primitive.attribute_range().count() as usize,
-                    ),
-                },
+                )?,
                 &mut unit,
             )?;
         }
@@ -606,8 +605,7 @@ impl GeometryStoragePlan {
                 )?)
             }
             GeometryAttributePayloadAuthoring::DenseU32 { values, .. } => {
-                StoredAttributePayload::DenseU32(append(
-                    &mut storage.u32_values,
+                StoredAttributePayload::DenseU32(storage.u32_values.append(
                     self.u32_values,
                     values,
                     unit,
@@ -627,7 +625,7 @@ impl GeometryStoragePlan {
                 default,
                 ..
             } => StoredAttributePayload::SparseF32 {
-                indices: append(&mut storage.u32_values, self.u32_values, indices, unit)?,
+                indices: storage.u32_values.append(self.u32_values, indices, unit)?,
                 values: append_finite(
                     &mut storage.f32_values,
                     self.f32_values,
@@ -651,7 +649,7 @@ impl GeometryStoragePlan {
                 default,
                 ..
             } => StoredAttributePayload::SparseF64 {
-                indices: append(&mut storage.u32_values, self.u32_values, indices, unit)?,
+                indices: storage.u32_values.append(self.u32_values, indices, unit)?,
                 values: append_finite(
                     &mut storage.f64_values,
                     self.f64_values,
@@ -675,9 +673,9 @@ impl GeometryStoragePlan {
                 default,
                 ..
             } => StoredAttributePayload::SparseU32 {
-                indices: append(&mut storage.u32_values, self.u32_values, indices, unit)?,
-                values: append(&mut storage.u32_values, self.u32_values, values, unit)?,
-                default: append(&mut storage.u32_values, self.u32_values, default, unit)?,
+                indices: storage.u32_values.append(self.u32_values, indices, unit)?,
+                values: storage.u32_values.append(self.u32_values, values, unit)?,
+                default: storage.u32_values.append(self.u32_values, default, unit)?,
             },
             GeometryAttributePayloadAuthoring::SparseI32 {
                 indices,
@@ -685,7 +683,7 @@ impl GeometryStoragePlan {
                 default,
                 ..
             } => StoredAttributePayload::SparseI32 {
-                indices: append(&mut storage.u32_values, self.u32_values, indices, unit)?,
+                indices: storage.u32_values.append(self.u32_values, indices, unit)?,
                 values: append(&mut storage.i32_values, self.i32_values, values, unit)?,
                 default: append(&mut storage.i32_values, self.i32_values, default, unit)?,
             },

@@ -253,7 +253,7 @@ mod tests {
                 name: Some(mesh_name),
             }],
             primitives: vec![
-                StoredPrimitive {
+                crate::canonical_scene::store::typed_storage::StoredPrimitiveView {
                     topology: TopologyKind::Polygons,
                     vertex_count: 5,
                     corner_count: 7,
@@ -262,8 +262,9 @@ mod tests {
                     indices: Some(TableRange::new(10, 7)),
                     material: crate::MaterialAssignment::Authored(0),
                     attributes: TableRange::new(0, 6),
-                },
-                StoredPrimitive {
+                }
+                .into(),
+                crate::canonical_scene::store::typed_storage::StoredPrimitiveView {
                     topology: TopologyKind::TriangleList,
                     vertex_count: 3,
                     corner_count: 3,
@@ -272,7 +273,8 @@ mod tests {
                     indices: None,
                     material: crate::MaterialAssignment::Unspecified,
                     attributes: TableRange::new(6, 1),
-                },
+                }
+                .into(),
             ],
             attributes: vec![
                 StoredAttribute {
@@ -350,7 +352,7 @@ mod tests {
                 1.0e200, -0.0, 2.0e200, 0.0, 3.0e200, -0.0, 4.0e200, 0.0, 5.0e200, -0.0, 6.0e200,
                 0.0, 7.0e200, -0.0,
             ]),
-            u32_values: vec![1, 7, 0, 0, 3, 6, 41, 42, 4, 3, 0, 1, 2, 3, 0, 3, 4],
+            u32_values: vec![1, 7, 0, 0, 3, 6, 41, 42, 4, 3, 0, 1, 2, 3, 0, 3, 4].into(),
             i32_values: vec![0, -30, 60, 0],
         }
     }
@@ -381,8 +383,9 @@ mod tests {
         );
         assert_eq!(validation.completed, plan.validation_work());
         // Surviving validation: 1 mesh + 2 * 2 primitive visits + 7 attributes
-        // + 1 instance + 14 index cells; the 69 float visits are gone.
-        assert_eq!(validation.completed, 27);
+        // + 1 instance + 5 sparse index/boundary cells; primitive indices and floats
+        // qualify at their write boundaries.
+        assert_eq!(validation.completed, 18);
         assert_eq!(source.integer_attribute_scalar_count, 8);
         assert_eq!(output.integer_attribute_scalar_count, 10);
         assert_eq!(output.primitives[0].topology, TopologyKind::TriangleList);
@@ -466,7 +469,7 @@ mod tests {
         assert_eq!(source.primitives[0].topology, TopologyKind::Polygons);
         assert_eq!(source.primitives[0].corner_count, 7);
         assert_eq!(
-            source.u32_values,
+            source.u32_values.as_slice(),
             [1, 7, 0, 0, 3, 6, 41, 42, 4, 3, 0, 1, 2, 3, 0, 3, 4]
         );
     }
@@ -690,16 +693,19 @@ mod tests {
                 primitives: TableRange::new(0, 1),
                 name: None,
             }],
-            primitives: vec![StoredPrimitive {
-                topology: TopologyKind::Polygons,
-                vertex_count: 4,
-                corner_count: 4,
-                face_count: 1,
-                polygon_boundaries: Some(TableRange::new(0, 1)),
-                indices: Some(TableRange::new(1, 4)),
-                material: crate::MaterialAssignment::Unspecified,
-                attributes: TableRange::new(0, 2),
-            }],
+            primitives: vec![
+                crate::canonical_scene::store::typed_storage::StoredPrimitiveView {
+                    topology: TopologyKind::Polygons,
+                    vertex_count: 4,
+                    corner_count: 4,
+                    face_count: 1,
+                    polygon_boundaries: Some(TableRange::new(0, 1)),
+                    indices: Some(TableRange::new(1, 4)),
+                    material: crate::MaterialAssignment::Unspecified,
+                    attributes: TableRange::new(0, 2),
+                }
+                .into(),
+            ],
             attributes: vec![
                 StoredAttribute {
                     semantic: StoredAttributeSemantic::Position,
@@ -722,7 +728,7 @@ mod tests {
             names: [basis.as_bytes(), encoding.as_bytes()].concat(),
             f32_values: FiniteScalarPool::fixture(&[0.0; 28]),
             f64_values: FiniteScalarPool::fixture(&[]),
-            u32_values: vec![4, 0, 1, 2, 3],
+            u32_values: vec![4, 0, 1, 2, 3].into(),
             i32_values: vec![],
         };
         assert_eq!(

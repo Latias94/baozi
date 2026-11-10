@@ -41,16 +41,19 @@ fn geometry() -> GeometryStorage {
             primitives: TableRange::new(0, 1),
             name: None,
         }],
-        primitives: vec![StoredPrimitive {
-            topology: TopologyKind::TriangleList,
-            vertex_count: 3,
-            corner_count: 3,
-            face_count: 1,
-            polygon_boundaries: None,
-            indices: Some(TableRange::new(3, 3)),
-            material: crate::MaterialAssignment::Unspecified,
-            attributes: TableRange::new(0, 4),
-        }],
+        primitives: vec![
+            crate::canonical_scene::store::typed_storage::StoredPrimitiveView {
+                topology: TopologyKind::TriangleList,
+                vertex_count: 3,
+                corner_count: 3,
+                face_count: 1,
+                polygon_boundaries: None,
+                indices: Some(TableRange::new(3, 3)),
+                material: crate::MaterialAssignment::Unspecified,
+                attributes: TableRange::new(0, 4),
+            }
+            .into(),
+        ],
         attributes: vec![
             StoredAttribute {
                 tangent_conventions: None,
@@ -99,7 +102,7 @@ fn geometry() -> GeometryStorage {
             1.0,
         ]),
         f64_values: FiniteScalarPool::fixture(&[1.0e200, 2.0e200, 3.0e200]),
-        u32_values: vec![0, 2, 7, 0, 1, 2],
+        u32_values: vec![0, 2, 7, 0, 1, 2].into(),
         i32_values: vec![],
     }
 }
@@ -111,16 +114,19 @@ fn tangent_geometry() -> GeometryStorage {
             primitives: TableRange::new(0, 1),
             name: None,
         }],
-        primitives: vec![StoredPrimitive {
-            topology: TopologyKind::TriangleList,
-            vertex_count: 3,
-            corner_count: 3,
-            face_count: 1,
-            polygon_boundaries: None,
-            indices: None,
-            material: crate::MaterialAssignment::Unspecified,
-            attributes: TableRange::new(0, 3),
-        }],
+        primitives: vec![
+            crate::canonical_scene::store::typed_storage::StoredPrimitiveView {
+                topology: TopologyKind::TriangleList,
+                vertex_count: 3,
+                corner_count: 3,
+                face_count: 1,
+                polygon_boundaries: None,
+                indices: None,
+                material: crate::MaterialAssignment::Unspecified,
+                attributes: TableRange::new(0, 3),
+            }
+            .into(),
+        ],
         attributes: vec![
             StoredAttribute {
                 semantic: StoredAttributeSemantic::Position,
@@ -160,7 +166,7 @@ fn tangent_geometry() -> GeometryStorage {
         names: b"test:basistest:sign".to_vec(),
         f32_values: FiniteScalarPool::fixture(&[0.0; 33]),
         f64_values: FiniteScalarPool::fixture(&[]),
-        u32_values: vec![],
+        u32_values: vec![].into(),
         i32_values: vec![],
     }
 }
@@ -172,16 +178,19 @@ fn f64_geometry() -> GeometryStorage {
             primitives: TableRange::new(0, 1),
             name: None,
         }],
-        primitives: vec![StoredPrimitive {
-            topology: TopologyKind::TriangleList,
-            vertex_count: 4,
-            corner_count: 6,
-            face_count: 2,
-            polygon_boundaries: None,
-            indices: Some(TableRange::new(3, 6)),
-            material: crate::MaterialAssignment::Unspecified,
-            attributes: TableRange::new(0, 4),
-        }],
+        primitives: vec![
+            crate::canonical_scene::store::typed_storage::StoredPrimitiveView {
+                topology: TopologyKind::TriangleList,
+                vertex_count: 4,
+                corner_count: 6,
+                face_count: 2,
+                polygon_boundaries: None,
+                indices: Some(TableRange::new(3, 6)),
+                material: crate::MaterialAssignment::Unspecified,
+                attributes: TableRange::new(0, 4),
+            }
+            .into(),
+        ],
         attributes: vec![
             StoredAttribute {
                 semantic: StoredAttributeSemantic::Position,
@@ -232,7 +241,7 @@ fn f64_geometry() -> GeometryStorage {
                 .map(|index| [-0.0, f64::from_bits(1), 16_777_217.0, f64::MAX][index % 4])
                 .collect::<Vec<_>>(),
         ),
-        u32_values: vec![0, 3, 1, 0, 1, 2, 0, 2, 3],
+        u32_values: vec![0, 3, 1, 0, 1, 2, 0, 2, 3].into(),
         i32_values: vec![],
     }
 }
@@ -246,7 +255,7 @@ fn precision_contract_central_f64_validation_is_allocation_free_and_interruptibl
     });
     assert_eq!(allocations.count_total, 0);
     assert_eq!(allocations.bytes_total, 0);
-    assert_eq!(control.completed, 16);
+    assert_eq!(control.completed, 10);
     assert_eq!(
         control.completed,
         storage.validation_work().unwrap() as usize
@@ -317,7 +326,7 @@ fn precision_contract_central_f64_validation_rejects_corrupt_sparse_ranges_and_s
 fn precision_contract_central_sparse_f64_default_only_validation_does_not_expand_logical_count() {
     for count in [0, u32::MAX] {
         let mut storage = f64_geometry();
-        storage.primitives[0] = StoredPrimitive {
+        storage.primitives[0] = crate::canonical_scene::store::typed_storage::StoredPrimitiveView {
             topology: TopologyKind::Points,
             vertex_count: count,
             corner_count: count,
@@ -326,7 +335,8 @@ fn precision_contract_central_sparse_f64_default_only_validation_does_not_expand
             indices: None,
             material: crate::MaterialAssignment::Unspecified,
             attributes: TableRange::new(0, 1),
-        };
+        }
+        .into();
         storage.attributes.truncate(1);
         storage.attributes[0].element_count = count;
         storage.attributes[0].payload = StoredAttributePayload::SparseF64 {
@@ -427,7 +437,7 @@ fn validation_borrows_vertex_corner_face_sparse_and_f64_tables_without_allocatin
         assert_eq!(storage.validate(&mut control, [1, 1, 4, 1], 2, 0), Ok(true));
     });
     assert_eq!(allocations.count_total, 0);
-    assert_eq!(control.completed, 13);
+    assert_eq!(control.completed, 10);
     assert_eq!(storage.f32_values.as_ptr(), before);
     assert_eq!(&storage.f64_values[..], &[1.0e200, 2.0e200, 3.0e200]);
 }
@@ -435,7 +445,7 @@ fn validation_borrows_vertex_corner_face_sparse_and_f64_tables_without_allocatin
 #[test]
 fn every_geometry_validation_action_is_interruptible_before_its_effect() {
     let storage = geometry();
-    for completed in 0..13 {
+    for completed in 0..storage.validation_work().unwrap() as usize {
         let mut control = Control {
             completed: 0,
             reject_before: Some(completed),
@@ -471,14 +481,13 @@ fn typed_ranges_reject_foreign_domain_targets_and_uncovered_payloads() {
 
 #[test]
 fn typed_geometry_rejects_invalid_ranges_cardinality_schema_and_counts() {
-    let corruptions: [fn(&mut GeometryStorage); 8] = [
+    let corruptions: [fn(&mut GeometryStorage); 7] = [
         |storage| storage.primitives[0].attributes = TableRange::new(usize::MAX, 2),
         |storage| storage.attributes[1].element_count = 2,
         |storage| storage.attributes[0].domain = AttributeDomain::Corner,
         |storage| {
             storage.attributes[3].payload = StoredAttributePayload::DenseF64(TableRange::new(0, 2))
         },
-        |storage| storage.u32_values[5] = 3,
         |storage| storage.names[7] = b'\n',
         |storage| storage.integer_attribute_scalar_count = 0,
         |storage| storage.integer_attribute_scalar_count = u64::MAX,

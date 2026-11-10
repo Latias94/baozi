@@ -1,5 +1,6 @@
 //! One streaming writer for counting, reconstruction, and semantic correspondence.
 
+use super::super::super::indices::{GeometryU32Pool, PrimitiveIndices};
 use super::*;
 
 pub(super) enum Mode<'a> {
@@ -42,6 +43,7 @@ pub(super) struct Writer<'a, C> {
     pub(super) counts: [usize; 9],
     pub(super) work: u64,
     pub(super) integer_attribute_scalar_count: u64,
+    pub(super) primitive_index_count: u64,
     comparison: Option<ComparisonSpan>,
 }
 
@@ -53,6 +55,7 @@ impl<'a, C: TypedStorageBuildControl> Writer<'a, C> {
             counts: [0; 9],
             work: 0,
             integer_attribute_scalar_count: 0,
+            primitive_index_count: 0,
             comparison: None,
         }
     }
@@ -104,6 +107,96 @@ impl<'a, C: TypedStorageBuildControl> Writer<'a, C> {
             actual_start: range.start(),
             length: range.len(),
         });
+    }
+
+    pub(super) fn indices(
+        &mut self,
+        vertex_count: u32,
+        actual: Option<TableRange<u32>>,
+        values: Option<impl Iterator<Item = EditResult<u32, C::Error>>>,
+    ) -> EditResult<Option<PrimitiveIndices>, C::Error> {
+        let Some(values) = values else {
+            if matches!(self.mode, Mode::Compare(_)) && actual.is_some() {
+                return Err(TypedStorageBuildError::Invariant);
+            }
+            return Ok(None);
+        };
+        let start = self.counts[7];
+        let indices = if let Mode::Build(output, capacities) = &mut self.mode {
+            let indices = output.u32_values.append_indices(
+                capacities[7],
+                vertex_count,
+                values,
+                self.control,
+            )?;
+            self.work = self
+                .work
+                .checked_add(indices.len() as u64)
+                .ok_or_else(overflow)?;
+            self.counts[7] = start.checked_add(indices.len()).ok_or_else(overflow)?;
+            Some(indices)
+        } else {
+            self.project(7, actual);
+            for value in values {
+                self.u32(value?)?;
+            }
+            if matches!(self.mode, Mode::Compare(_))
+                && actual.is_none_or(|indices| indices.len() != self.counts[7] - start)
+            {
+                return Err(TypedStorageBuildError::Invariant);
+            }
+            None
+        };
+        self.primitive_index_count = self
+            .primitive_index_count
+            .checked_add((self.counts[7] - start) as u64)
+            .ok_or_else(overflow)?;
+        Ok(indices)
+    }
+
+    pub(super) fn primitive(
+        &mut self,
+        row: StoredPrimitiveView,
+        indices: Option<PrimitiveIndices>,
+    ) -> EditResult<(), C::Error> {
+        let index = self.counts[1];
+        let mode = &mut self.mode;
+        self.work = self.work.checked_add(1).ok_or_else(overflow)?;
+        self.control
+            .run_unit(|| {
+                match mode {
+                    Mode::Count => {}
+                    Mode::Build(output, capacities) => {
+                        let primitive = StoredPrimitive::new(row, indices)?;
+                        if output.primitives.len() >= capacities[1].desired_capacity()
+                            || output.primitives.len() == output.primitives.capacity()
+                        {
+                            return Err(TypedStorageBuildError::Invariant);
+                        }
+                        output.primitives.push(primitive);
+                    }
+                    Mode::Compare(output) => {
+                        if !output.primitives.get(index).is_some_and(|actual| {
+                            actual.topology == row.topology
+                                && actual.vertex_count == row.vertex_count
+                                && actual.corner_count == row.corner_count
+                                && actual.face_count == row.face_count
+                                && same_optional_range(
+                                    actual.polygon_boundaries,
+                                    row.polygon_boundaries,
+                                )
+                                && actual.material == row.material
+                                && actual.attributes == row.attributes
+                        }) {
+                            return Err(TypedStorageBuildError::Invariant);
+                        }
+                    }
+                }
+                Ok(())
+            })
+            .map_err(TypedStorageBuildError::Control)??;
+        self.counts[1] = index.checked_add(1).ok_or_else(overflow)?;
+        Ok(())
     }
 
     pub(super) fn name(
@@ -219,20 +312,6 @@ emit!(
         && same_optional_range(a.name.map(|n| n.0), b.name.map(|n| n.0))
 );
 emit!(
-    primitive,
-    primitives,
-    1,
-    StoredPrimitive,
-    |a: StoredPrimitive, b: StoredPrimitive| a.topology == b.topology
-        && a.vertex_count == b.vertex_count
-        && a.corner_count == b.corner_count
-        && a.face_count == b.face_count
-        && same_optional_range(a.polygon_boundaries, b.polygon_boundaries)
-        && same_optional_range(a.indices, b.indices)
-        && a.material == b.material
-        && a.attributes == b.attributes
-);
-emit!(
     attribute_row,
     attributes,
     2,
@@ -268,7 +347,14 @@ emit!(
     |a: f64, b: f64| a.to_bits() == b.to_bits(),
     |values: &mut FiniteScalarPool<f64>, value, plan| values.try_push(value, plan).is_ok()
 );
-emit!(u32, u32_values, 7, u32, |a, b| a == b);
+emit!(
+    u32,
+    u32_values,
+    7,
+    u32,
+    |a, b| a == b,
+    |values: &mut GeometryU32Pool, value, plan| values.try_push(value, plan)
+);
 emit!(i32, i32_values, 8, i32, |a, b| a == b);
 
 impl<C: TypedStorageBuildControl> Writer<'_, C> {

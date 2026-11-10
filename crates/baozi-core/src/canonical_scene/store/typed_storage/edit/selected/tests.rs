@@ -41,7 +41,7 @@ fn source(count: usize, topology: TopologyKind) -> GeometryStorage {
         names: Vec::new(),
         f32_values: FiniteScalarPool::fixture(&[]),
         f64_values: FiniteScalarPool::fixture(&[]),
-        u32_values: Vec::new(),
+        u32_values: Vec::new().into(),
         i32_values: Vec::new(),
     };
     let corners = if topology == TopologyKind::TriangleList {
@@ -63,20 +63,23 @@ fn source(count: usize, topology: TopologyKind) -> GeometryStorage {
             element_count: corners as u32,
             payload: Payload::DenseF64(TableRange::new(start, corners * 3)),
         });
-        geometry.primitives.push(StoredPrimitive {
-            topology,
-            vertex_count: corners as u32,
-            corner_count: corners as u32,
-            face_count: if topology == TopologyKind::TriangleList {
-                1
-            } else {
-                2
-            },
-            polygon_boundaries: None,
-            indices: None,
-            material: crate::MaterialAssignment::Unspecified,
-            attributes: TableRange::new(geometry.attributes.len() - 1, 1),
-        });
+        geometry.primitives.push(
+            crate::canonical_scene::store::typed_storage::StoredPrimitiveView {
+                topology,
+                vertex_count: corners as u32,
+                corner_count: corners as u32,
+                face_count: if topology == TopologyKind::TriangleList {
+                    1
+                } else {
+                    2
+                },
+                polygon_boundaries: None,
+                indices: None,
+                material: crate::MaterialAssignment::Unspecified,
+                attributes: TableRange::new(geometry.attributes.len() - 1, 1),
+            }
+            .into(),
+        );
     }
     geometry.f64_values = FiniteScalarPool::fixture(&f64_values);
     geometry
@@ -201,6 +204,48 @@ fn lowering_checks_exact_strip_parity_and_fan_origin_rotation() {
             )
             .is_err()
         );
+    }
+}
+
+#[test]
+fn indexed_lowering_uses_source_vertex_indices_and_rejects_an_invalid_writer_value() {
+    for bad in [None, Some(4), Some(u32::MAX)] {
+        let mut source = source(1, TopologyKind::TriangleStrip);
+        source.u32_values = vec![3, 0, 2, bad.unwrap_or(1)].into();
+        source.primitives[0].indices = Some(TableRange::new(0, 4));
+        let mut edits = requests(1);
+        edits[0].origins = Some(SceneTriangleOrigins {
+            triangles: &[[0, 1, 2], [1, 3, 2]],
+            face_offsets: &[0, 1, 2],
+        });
+        let mut mappings = Vec::with_capacity(1);
+        let plan = GeometrySelectionPlan::try_new(
+            &source,
+            &edits,
+            SceneGeometryPlanScratch::for_test(&mut mappings),
+            &mut Control::default(),
+        )
+        .unwrap();
+        let output = plan.materialize(&mut Control::default());
+        if bad.is_some() {
+            // The fixture can corrupt storage; production sources cannot mutate a qualified span.
+            assert!(matches!(output, Err(TypedStorageBuildError::Invariant)));
+        } else {
+            let output = output.unwrap();
+            assert_eq!(
+                output.primitives[0]
+                    .indices
+                    .unwrap()
+                    .get(&output.u32_values),
+                Some(&[3, 0, 2, 0, 1, 2][..])
+            );
+            assert_eq!(output.validation_work(), Some(plan.validation_work()));
+            assert_eq!(
+                output.validate(&mut Control::default(), [1, 1, 1, 0], 1, 0),
+                Ok(true)
+            );
+        }
+        assert_eq!(source.u32_values.as_slice(), &[3, 0, 2, bad.unwrap_or(1)]);
     }
 }
 
