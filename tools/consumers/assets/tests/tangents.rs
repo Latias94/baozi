@@ -15,7 +15,7 @@ use baozi_native_io_candidate::{FileSystemAssetIo, NativeDirectoryCapability};
 fn textured_box_generated_tangents_survive_reflection_and_scene_destruction() -> Result<()> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures");
     let io = FileSystemAssetIo::from_capability(NativeDirectoryCapability::open_ambient(root)?);
-    let (scene, import_evidence) = Importer::new()?
+    let (mut scene, import_evidence) = Importer::new()?
         .read_asset(
             &io,
             AssetPath::new("upstream/Models/BoxTextured/glTF/BoxTextured.gltf")?,
@@ -30,13 +30,12 @@ fn textured_box_generated_tangents_survive_reflection_and_scene_destruction() ->
     assert!(primitive.normals(AttributeDomain::Vertex).is_some());
     assert!(primitive.texcoords(0, AttributeDomain::Vertex).is_some());
     let target = primitive.id();
-    let (scene, generated) = generate_tangents(
-        scene,
+    let generated = generate_tangents(
+        &mut scene,
         target,
         TangentOptions::new(AttributeDomain::Vertex, 0, AttributeDomain::Vertex),
         PostProcessControl::default(),
-    )?
-    .into_parts();
+    )?;
     assert_eq!(generated.disposition(), PostProcessRunDisposition::Changed);
     assert!(generated.matches_scene(&scene));
     assert_eq!(generated.resources().active_reservations(), 0);
@@ -55,15 +54,14 @@ fn textured_box_generated_tangents_survive_reflection_and_scene_destruction() ->
         .map(|v| v.try_into().unwrap())
         .collect();
     assert_eq!(before.len(), 36);
-    let (scene, converted) = convert_scene_space(
-        scene,
+    let converted = convert_scene_space(
+        &mut scene,
         SpaceConversionOptions {
             target: Options::default().target,
             source_assumptions: None,
         },
         PostProcessControl::default(),
-    )?
-    .into_parts();
+    )?;
     assert!(
         converted
             .space_conversion_effects()

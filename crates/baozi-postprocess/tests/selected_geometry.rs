@@ -248,18 +248,17 @@ fn recipe() -> TrianglePreparationOptions {
 #[test]
 fn empty_and_unchanged_preparation_finish_without_retained_terminal_publication() {
     for empty in [true, false] {
-        let (scene, evidence) = import(Fixture::lists(1)).into_parts();
+        let (mut scene, evidence) = import(Fixture::lists(1)).into_parts();
         let generation = scene.generation();
         let original = field_bits(&scene);
         let ids = if empty { Vec::new() } else { targets(&scene) };
-        let (scene, report) = prepare_triangles(
-            scene,
+        let report = prepare_triangles(
+            &mut scene,
             &ids,
             TrianglePreparationOptions::default(),
             PostProcessControl::default(),
         )
-        .expect("the original triangle list needs no canonical write")
-        .into_parts();
+        .expect("the original triangle list needs no canonical write");
         assert_eq!(scene.generation(), generation);
         assert!(evidence.matches_scene(&scene));
         assert_eq!(field_bits(&scene), original);
@@ -287,7 +286,7 @@ fn empty_and_unchanged_preparation_finish_without_retained_terminal_publication(
 #[test]
 fn unchanged_preparation_needs_only_its_actual_work_and_selection_storage() {
     for (count, reverse) in [(0, false), (1, false), (3, false), (3, true)] {
-        let (scene, evidence) = import(Fixture::lists(count.max(1))).into_parts();
+        let (mut scene, evidence) = import(Fixture::lists(count.max(1))).into_parts();
         let generation = scene.generation();
         let mut ids = targets(&scene);
         ids.truncate(count);
@@ -296,7 +295,7 @@ fn unchanged_preparation_needs_only_its_actual_work_and_selection_storage() {
         }
         let storage_bytes = if reverse { 4096 } else { 0 };
         let outcome = prepare_triangles(
-            scene,
+            &mut scene,
             &ids,
             TrianglePreparationOptions {
                 budgets: PostProcessBudgets {
@@ -308,9 +307,9 @@ fn unchanged_preparation_needs_only_its_actual_work_and_selection_storage() {
             PostProcessControl::default(),
         )
         .expect("read-only preparation does not reserve canonical failure publication work");
-        assert_eq!(outcome.scene().generation(), generation);
-        assert!(evidence.matches_scene(outcome.scene()));
-        let resources = outcome.report().resources();
+        assert_eq!(scene.generation(), generation);
+        assert!(evidence.matches_scene(&scene));
+        let resources = outcome.resources();
         assert!(resources.attempted_work_actions() <= 64);
         assert_eq!(
             resources.attempted_work_actions(),
@@ -328,7 +327,7 @@ fn unchanged_preparation_needs_only_its_actual_work_and_selection_storage() {
 #[test]
 fn unchanged_preparation_records_each_denied_action_and_releases_selection_storage() {
     for (count, reverse) in [(1, false), (3, false), (3, true)] {
-        let (scene, evidence) = import(Fixture::lists(count)).into_parts();
+        let (mut scene, evidence) = import(Fixture::lists(count)).into_parts();
         let generation = scene.generation();
         let original = field_bits(&scene);
         let mut ids = targets(&scene);
@@ -336,18 +335,18 @@ fn unchanged_preparation_records_each_denied_action_and_releases_selection_stora
             ids.reverse();
         }
         let outcome = prepare_triangles(
-            scene,
+            &mut scene,
             &ids,
             TrianglePreparationOptions::default(),
             PostProcessControl::default(),
         )
         .unwrap();
-        let required = outcome.report().resources().consumed_work_actions();
-        let (mut scene, report) = outcome.into_parts();
+        let required = outcome.resources().consumed_work_actions();
+        let report = outcome;
         assert_eq!(report.resources().attempted_work_actions(), required);
         for maximum in 0..required {
             let failure = prepare_triangles(
-                scene,
+                &mut scene,
                 &ids,
                 TrianglePreparationOptions {
                     budgets: PostProcessBudgets {
@@ -359,11 +358,10 @@ fn unchanged_preparation_records_each_denied_action_and_releases_selection_stora
                 PostProcessControl::default(),
             )
             .unwrap_err();
-            assert_eq!(failure.input().generation(), generation);
-            assert!(evidence.matches_scene(failure.input()));
-            assert_eq!(field_bits(failure.input()), original);
-            let baozi_postprocess::PostProcessRunError::Preparation { failure: error } =
-                failure.error()
+            assert_eq!(scene.generation(), generation);
+            assert!(evidence.matches_scene(&scene));
+            assert_eq!(field_bits(&scene), original);
+            let baozi_postprocess::PostProcessRunError::Preparation { failure: error } = &failure
             else {
                 panic!("typed discovery failure")
             };
@@ -380,10 +378,10 @@ fn unchanged_preparation_records_each_denied_action_and_releases_selection_stora
             assert_eq!(resources.active_reservations(), 0);
             assert_eq!(resources.committed_canonical_bytes(), 0);
             assert_eq!(resources.published_terminal_evidence_records(), 0);
-            scene = failure.into_parts().0;
+            drop(failure);
         }
         let outcome = prepare_triangles(
-            scene,
+            &mut scene,
             &ids,
             TrianglePreparationOptions {
                 budgets: PostProcessBudgets {
@@ -395,10 +393,7 @@ fn unchanged_preparation_records_each_denied_action_and_releases_selection_stora
             PostProcessControl::default(),
         )
         .unwrap();
-        assert_eq!(
-            outcome.report().resources().consumed_work_actions(),
-            required
-        );
+        assert_eq!(outcome.resources().consumed_work_actions(), required);
     }
 }
 
@@ -415,7 +410,7 @@ fn preparation_error_releases_prework_and_keeps_original_cause_without_retained_
             TrianglePreparationOptions::default(),
         ),
     ] {
-        let (scene, evidence) = import(Fixture {
+        let (mut scene, evidence) = import(Fixture {
             topology,
             ..Fixture::lists(1)
         })
@@ -425,17 +420,16 @@ fn preparation_error_releases_prework_and_keeps_original_cause_without_retained_
         let target = targets(&scene)[0];
         assert_eq!(scene.primitive(target).unwrap().topology(), topology);
         let failure = prepare_triangles(
-            scene,
+            &mut scene,
             &[target, target],
             options,
             PostProcessControl::default(),
         )
         .expect_err("duplicate selection fails before topology inspection or canonical attachment");
-        assert_eq!(failure.input().generation(), generation);
-        assert!(evidence.matches_scene(failure.input()));
-        assert_eq!(field_bits(failure.input()), original);
-        let baozi_postprocess::PostProcessRunError::Preparation { failure } = failure.error()
-        else {
+        assert_eq!(scene.generation(), generation);
+        assert!(evidence.matches_scene(&scene));
+        assert_eq!(field_bits(&scene), original);
+        let baozi_postprocess::PostProcessRunError::Preparation { failure } = &failure else {
             panic!("the original preparation error must survive direct finalization")
         };
         assert!(matches!(
@@ -462,12 +456,15 @@ fn preparation_error_releases_prework_and_keeps_original_cause_without_retained_
 #[test]
 fn foreign_and_stale_handles_reject_before_no_effect_duplicate_selection() {
     for use_stale in [false, true] {
-        let (scene, _) = import(Fixture::lists(1)).into_parts();
+        let (mut scene, _) = import(Fixture::lists(1)).into_parts();
         let stale = targets(&scene)[0];
-        let (scene, evidence) =
-            prepare_triangles(scene, &[stale], recipe(), PostProcessControl::default())
-                .unwrap()
-                .into_parts();
+        let evidence = prepare_triangles(
+            &mut scene,
+            &[stale],
+            recipe(),
+            PostProcessControl::default(),
+        )
+        .unwrap();
         let (foreign, _) = import(Fixture::lists(1)).into_parts();
         let invalid = if use_stale {
             stale
@@ -479,17 +476,16 @@ fn foreign_and_stale_handles_reject_before_no_effect_duplicate_selection() {
         let original = field_bits(&scene);
         let target = targets(&scene)[0];
         let failure = prepare_triangles(
-            scene,
+            &mut scene,
             &[target, target, invalid],
             TrianglePreparationOptions::default(),
             PostProcessControl::default(),
         )
         .expect_err("invalid handles resolve before otherwise unchanged duplicate targets");
-        assert_eq!(failure.input().generation(), generation);
-        assert_eq!(field_bits(failure.input()), original);
-        assert!(evidence.matches_scene(failure.input()));
-        let baozi_postprocess::PostProcessRunError::Preparation { failure } = failure.error()
-        else {
+        assert_eq!(scene.generation(), generation);
+        assert_eq!(field_bits(&scene), original);
+        assert!(evidence.matches_scene(&scene));
+        let baozi_postprocess::PostProcessRunError::Preparation { failure } = &failure else {
             panic!("the lookup failure retains its typed cause")
         };
         let baozi_postprocess::PreparationCause::Target(
@@ -515,17 +511,20 @@ fn foreign_and_stale_handles_reject_before_no_effect_duplicate_selection() {
 
 #[test]
 fn caller_order_lookup_failures_precede_valid_duplicates_and_unsupported_topology() {
-    let (scene, _) = import(Fixture {
+    let (mut scene, _) = import(Fixture {
         topology: TopologyKind::LineList,
         outer_lists: true,
         ..Fixture::lists(3)
     })
     .into_parts();
     let stale = targets(&scene)[0];
-    let (mut scene, evidence) =
-        prepare_triangles(scene, &[stale], recipe(), PostProcessControl::default())
-            .unwrap()
-            .into_parts();
+    let evidence = prepare_triangles(
+        &mut scene,
+        &[stale],
+        recipe(),
+        PostProcessControl::default(),
+    )
+    .unwrap();
     let generation = scene.generation();
     assert_ne!(stale.generation(), generation);
     let (foreign_scene, _) = import(Fixture::lists(1)).into_parts();
@@ -555,18 +554,17 @@ fn caller_order_lookup_failures_precede_valid_duplicates_and_unsupported_topolog
         (vec![target], None),
     ] {
         let rejection = prepare_triangles(
-            scene,
+            &mut scene,
             &requested,
             TrianglePreparationOptions::default(),
             PostProcessControl::default(),
         )
         .expect_err("lookup, duplicate, and topology failures retain their priority");
-        assert_eq!(rejection.input().generation(), generation);
-        assert_eq!(targets(rejection.input()), original_targets);
-        assert_eq!(field_bits(rejection.input()), original);
-        assert!(evidence.matches_scene(rejection.input()));
-        let baozi_postprocess::PostProcessRunError::Preparation { failure } = rejection.error()
-        else {
+        assert_eq!(scene.generation(), generation);
+        assert_eq!(targets(&scene), original_targets);
+        assert_eq!(field_bits(&scene), original);
+        assert!(evidence.matches_scene(&scene));
+        let baozi_postprocess::PostProcessRunError::Preparation { failure } = &rejection else {
             panic!("selection rejection retains its typed preparation cause")
         };
         if let Some(expected_invalid) = expected_invalid {
@@ -611,7 +609,7 @@ fn caller_order_lookup_failures_precede_valid_duplicates_and_unsupported_topolog
         assert_eq!(resources.committed_canonical_bytes(), 0);
         assert_eq!(resources.published_outcome_evidence_bytes(), 0);
         assert_eq!(resources.published_terminal_evidence_records(), 0);
-        scene = rejection.into_parts().0;
+        drop(rejection);
     }
 }
 
@@ -629,7 +627,7 @@ fn zero_face_selection_still_requires_supported_topology_and_lowering_policy() {
             false,
         ),
     ] {
-        let (scene, evidence) = import(Fixture {
+        let (mut scene, evidence) = import(Fixture {
             topology,
             zero_faces: true,
             ..Fixture::lists(1)
@@ -643,7 +641,7 @@ fn zero_face_selection_still_requires_supported_topology_and_lowering_policy() {
         assert_eq!(primitive.corner_count(), 0);
         assert_eq!(primitive.face_count(), 0);
         let result = prepare_triangles(
-            scene,
+            &mut scene,
             &ids,
             TrianglePreparationOptions {
                 lowering,
@@ -652,9 +650,7 @@ fn zero_face_selection_still_requires_supported_topology_and_lowering_policy() {
             PostProcessControl::default(),
         );
         if expected_unchanged {
-            let (scene, report) = result
-                .expect("supported zero-face geometry remains unchanged")
-                .into_parts();
+            let report = result.expect("supported zero-face geometry remains unchanged");
             assert_eq!(scene.generation(), generation);
             assert_eq!(targets(&scene), ids);
             assert_eq!(field_bits(&scene), original);
@@ -672,11 +668,10 @@ fn zero_face_selection_still_requires_supported_topology_and_lowering_policy() {
             assert_eq!(resources.published_terminal_evidence_records(), 0);
         } else {
             let failure = result.expect_err("zero faces do not waive topology rejection");
-            assert_eq!(failure.input().generation(), generation);
-            assert_eq!(field_bits(failure.input()), original);
-            assert!(evidence.matches_scene(failure.input()));
-            let baozi_postprocess::PostProcessRunError::Preparation { failure } = failure.error()
-            else {
+            assert_eq!(scene.generation(), generation);
+            assert_eq!(field_bits(&scene), original);
+            assert!(evidence.matches_scene(&scene));
+            let baozi_postprocess::PostProcessRunError::Preparation { failure } = &failure else {
                 panic!("the topology rejection retains its typed cause")
             };
             assert!(matches!(
@@ -728,7 +723,7 @@ fn strip_and_fan_preserve_exact_borrowed_tuple_order_sparse_domains_and_source_b
                 if !indexed && degenerate {
                     continue;
                 }
-                let (scene, evidence) = import(Fixture {
+                let (mut scene, evidence) = import(Fixture {
                     topology,
                     indexed,
                     degenerate,
@@ -744,14 +739,13 @@ fn strip_and_fan_preserve_exact_borrowed_tuple_order_sparse_domains_and_source_b
                     .collect();
                 let before = field_bits(&scene);
                 let space = scene.space();
-                let (scene, report) = prepare_triangles(
-                    scene,
+                let report = prepare_triangles(
+                    &mut scene,
                     &ids[..1],
                     TrianglePreparationOptions::default(),
                     PostProcessControl::default(),
                 )
-                .unwrap()
-                .into_parts();
+                .unwrap();
                 assert!(!evidence.matches_scene(&scene));
                 assert_eq!(scene.space(), space);
                 let changed = report.geometry_preparation().unwrap().target(0).unwrap();
@@ -819,7 +813,7 @@ fn strip_and_fan_preserve_exact_borrowed_tuple_order_sparse_domains_and_source_b
 
 #[test]
 fn mixed_selection_reports_complete_source_order_and_final_unchanged_identities() {
-    let (scene, _) = import(Fixture {
+    let (mut scene, _) = import(Fixture {
         topology: TopologyKind::TriangleStrip,
         outer_lists: true,
         ..Fixture::lists(3)
@@ -829,14 +823,13 @@ fn mixed_selection_reports_complete_source_order_and_final_unchanged_identities(
     let ids = targets(&scene);
     let before = field_bits(&scene);
     let options = TrianglePreparationOptions::default();
-    let (scene, report) = prepare_triangles(
-        scene,
+    let report = prepare_triangles(
+        &mut scene,
         &[ids[2], ids[0], ids[1]],
         options,
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts();
+    .unwrap();
     let output_generation = scene.generation();
     let output_targets = targets(&scene);
     assert_ne!(output_generation, generation);
@@ -916,7 +909,7 @@ fn mixed_selection_reports_complete_source_order_and_final_unchanged_identities(
 #[test]
 fn cross_mesh_subsets_preserve_authored_report_order_and_unchanged_prefix() {
     for requested_indices in [[5, 3, 2, 0], [3, 0, 5, 2]] {
-        let (scene, evidence) = import(Fixture {
+        let (mut scene, evidence) = import(Fixture {
             primitives_per_mesh: Some(3),
             topology: TopologyKind::TriangleStrip,
             outer_lists: true,
@@ -935,14 +928,13 @@ fn cross_mesh_subsets_preserve_authored_report_order_and_unchanged_prefix() {
         let selected_indices = [0, 2, 3, 5];
         let expected_inputs = selected_indices.map(|index| ids[index]);
         let requested = requested_indices.map(|index| ids[index]);
-        let (scene, report) = prepare_triangles(
-            scene,
+        let report = prepare_triangles(
+            &mut scene,
             &requested,
             TrianglePreparationOptions::default(),
             PostProcessControl::default(),
         )
-        .unwrap()
-        .into_parts();
+        .unwrap();
         let output_generation = scene.generation();
         let output_targets = targets(&scene);
         let expected_outputs = selected_indices.map(|index| output_targets[index]);
@@ -1077,32 +1069,30 @@ fn batch_matches_actual_single_target_lowering_normal_and_tangent_semantics() {
             topology,
             ..Fixture::lists(4)
         };
-        let (batch, _) = import(fixture).into_parts();
+        let (mut batch, _) = import(fixture).into_parts();
         let (mut singles, _) = import(fixture).into_parts();
         let mut selected = targets(&batch);
         selected.reverse();
-        let (batch, report) =
-            prepare_triangles(batch, &selected, recipe(), PostProcessControl::default())
-                .unwrap()
-                .into_parts();
+        let report = prepare_triangles(
+            &mut batch,
+            &selected,
+            recipe(),
+            PostProcessControl::default(),
+        )
+        .unwrap();
         assert_eq!(report.geometry_preparation().unwrap().len(), 4);
         for i in 0..4 {
             let id = targets(&singles)[i];
-            singles = triangulate_primitive(singles, id, PostProcessControl::default())
-                .unwrap()
-                .into_parts()
-                .0;
+            triangulate_primitive(&mut singles, id, PostProcessControl::default()).unwrap();
             let id = targets(&singles)[i];
-            singles = generate_normals(
-                singles,
+            generate_normals(
+                &mut singles,
                 id,
                 recipe().normals.unwrap(),
                 recipe().tangents,
                 PostProcessControl::default(),
             )
-            .unwrap()
-            .into_parts()
-            .0;
+            .unwrap();
         }
         assert_eq!(field_bits(&batch), field_bits(&singles));
         for (batch, single) in batch
@@ -1116,22 +1106,21 @@ fn batch_matches_actual_single_target_lowering_normal_and_tangent_semantics() {
             assert_eq!(batch.face_count(), single.face_count());
         }
     }
-    let (scene, _) = import(Fixture {
+    let (mut scene, _) = import(Fixture {
         topology: TopologyKind::TriangleFan,
         ..Fixture::lists(1)
     })
     .into_parts();
     let id = targets(&scene)[0];
-    let lowered = triangulate_primitive(scene, id, PostProcessControl::default()).unwrap();
+    let lowered = triangulate_primitive(&mut scene, id, PostProcessControl::default()).unwrap();
     assert_eq!(
         lowered
-            .report()
             .triangulation_remap()
             .unwrap()
             .source_corner_origins(),
         [1, 2, 0, 2, 3, 0]
     );
-    let preparation = lowered.report().geometry_preparation().unwrap();
+    let preparation = lowered.geometry_preparation().unwrap();
     assert_eq!(preparation.geometry_reconstruction_count(), 1);
     assert_eq!(
         preparation
@@ -1140,7 +1129,6 @@ fn batch_matches_actual_single_target_lowering_normal_and_tangent_semantics() {
             .source_corner_origins()
             .unwrap(),
         lowered
-            .report()
             .triangulation_remap()
             .unwrap()
             .source_corner_origins()
@@ -1150,7 +1138,7 @@ fn batch_matches_actual_single_target_lowering_normal_and_tangent_semantics() {
 #[test]
 fn lowering_and_field_generation_publish_their_actual_provenance_kind() {
     for generate in [false, true] {
-        let (scene, _) = import(Fixture {
+        let (mut scene, _) = import(Fixture {
             topology: TopologyKind::TriangleFan,
             ..Fixture::lists(2)
         })
@@ -1163,10 +1151,8 @@ fn lowering_and_field_generation_publish_their_actual_provenance_kind() {
             }),
             ..Default::default()
         };
-        let (scene, report) =
-            prepare_triangles(scene, &ids, options, PostProcessControl::default())
-                .unwrap()
-                .into_parts();
+        let report =
+            prepare_triangles(&mut scene, &ids, options, PostProcessControl::default()).unwrap();
         for target in report.geometry_preparation().unwrap().targets() {
             let primitive = scene.primitive(target.output_target()).unwrap();
             let mut attachments = scene.owner_provenance(primitive.metadata_owner()).unwrap();
@@ -1191,13 +1177,11 @@ fn lowering_and_field_generation_publish_their_actual_provenance_kind() {
 fn fixed_primitive_reconstruction_is_linear_at_32_128_512_and_publishes_once() {
     let mut previous = None;
     for count in [32, 128, 512] {
-        let (scene, _) = import(Fixture::lists(count)).into_parts();
+        let (mut scene, _) = import(Fixture::lists(count)).into_parts();
         let generation = scene.generation();
         let ids = targets(&scene);
-        let (scene, report) =
-            prepare_triangles(scene, &ids, recipe(), PostProcessControl::default())
-                .unwrap()
-                .into_parts();
+        let report =
+            prepare_triangles(&mut scene, &ids, recipe(), PostProcessControl::default()).unwrap();
         let proof = report.geometry_preparation().unwrap();
         assert_eq!(proof.len(), count);
         assert_eq!(proof.geometry_reconstruction_count(), 1);
@@ -1220,12 +1204,12 @@ fn fixed_primitive_reconstruction_is_linear_at_32_128_512_and_publishes_once() {
 
 #[test]
 fn later_target_failure_and_limits_return_exact_original_generation_and_payload() {
-    let (baseline, _) = import(Fixture::lists(8)).into_parts();
+    let (mut baseline, _) = import(Fixture::lists(8)).into_parts();
     let ids = targets(&baseline);
     let baseline =
-        prepare_triangles(baseline, &ids, recipe(), PostProcessControl::default()).unwrap();
-    let tight_storage = baseline.report().resources().peak_live_bytes() - 1;
-    let tight_work = baseline.report().resources().attempted_work_actions() - 1;
+        prepare_triangles(&mut baseline, &ids, recipe(), PostProcessControl::default()).unwrap();
+    let tight_storage = baseline.resources().peak_live_bytes() - 1;
+    let tight_work = baseline.resources().attempted_work_actions() - 1;
     drop(baseline);
     for budgets in [
         None,
@@ -1238,7 +1222,7 @@ fn later_target_failure_and_limits_return_exact_original_generation_and_payload(
             storage_bytes: PostProcessBudgets::default().storage_bytes,
         }),
     ] {
-        let (scene, evidence) = import(Fixture {
+        let (mut scene, evidence) = import(Fixture {
             late_bad_uv: budgets.is_none(),
             ..Fixture::lists(8)
         })
@@ -1250,13 +1234,12 @@ fn later_target_failure_and_limits_return_exact_original_generation_and_payload(
         if let Some(b) = budgets {
             options.budgets = b;
         }
-        let failure =
-            prepare_triangles(scene, &ids, options, PostProcessControl::default()).unwrap_err();
-        assert_eq!(failure.input().generation(), generation);
-        assert_eq!(field_bits(failure.input()), original);
-        assert!(evidence.matches_scene(failure.input()));
-        let baozi_postprocess::PostProcessRunError::Preparation { failure } = failure.error()
-        else {
+        let failure = prepare_triangles(&mut scene, &ids, options, PostProcessControl::default())
+            .unwrap_err();
+        assert_eq!(scene.generation(), generation);
+        assert_eq!(field_bits(&scene), original);
+        assert!(evidence.matches_scene(&scene));
+        let baozi_postprocess::PostProcessRunError::Preparation { failure } = &failure else {
             panic!("a started transaction retains its typed failure")
         };
         let resources = failure
@@ -1280,7 +1263,7 @@ fn pre_cancelled_selection_preserves_the_original_scene() {
         (1, false, recipe()),
         (1, false, TrianglePreparationOptions::default()),
     ] {
-        let (scene, evidence) = import(Fixture::lists(count)).into_parts();
+        let (mut scene, evidence) = import(Fixture::lists(count)).into_parts();
         let generation = scene.generation();
         let original_targets = targets(&scene);
         let ids = if empty {
@@ -1292,18 +1275,17 @@ fn pre_cancelled_selection_preserves_the_original_scene() {
         let token = baozi_postprocess::PostProcessCancellationToken::new();
         token.cancel();
         let failure = prepare_triangles(
-            scene,
+            &mut scene,
             ids,
             options,
             PostProcessControl::default().with_cancellation(token),
         )
         .unwrap_err();
-        assert_eq!(failure.input().generation(), generation);
-        assert_eq!(targets(failure.input()), original_targets);
-        assert_eq!(field_bits(failure.input()), original);
-        assert!(evidence.matches_scene(failure.input()));
-        let baozi_postprocess::PostProcessRunError::Preparation { failure } = failure.error()
-        else {
+        assert_eq!(scene.generation(), generation);
+        assert_eq!(targets(&scene), original_targets);
+        assert_eq!(field_bits(&scene), original);
+        assert!(evidence.matches_scene(&scene));
+        let baozi_postprocess::PostProcessRunError::Preparation { failure } = &failure else {
             panic!("pre-cancellation retains its typed preparation cause")
         };
         assert!(matches!(
@@ -1337,7 +1319,7 @@ fn orientation_changes_normals_and_tangent_w_without_reordering_or_relabeling_sc
             Some(FrontFaceWinding::Clockwise),
             Some(FrontFaceWinding::CounterClockwise),
         ] {
-            let (scene, _) = import(Fixture {
+            let (mut scene, _) = import(Fixture {
                 winding,
                 ..Fixture::lists(1)
             })
@@ -1345,7 +1327,7 @@ fn orientation_changes_normals_and_tangent_w_without_reordering_or_relabeling_sc
             let space = scene.space();
             let ids = targets(&scene);
             let result = prepare_triangles(
-                scene,
+                &mut scene,
                 &ids,
                 TrianglePreparationOptions {
                     orientation: NormalOrientation::SceneFrontFace {
@@ -1359,7 +1341,7 @@ fn orientation_changes_normals_and_tangent_w_without_reordering_or_relabeling_sc
                 assert!(result.is_err());
                 continue;
             }
-            let (scene, report) = result.unwrap().into_parts();
+            let report = result.unwrap();
             assert_eq!(scene.space(), space);
             let target = report
                 .geometry_preparation()
@@ -1412,7 +1394,7 @@ fn whole_scene_winding_and_reflection_before_preparation_keep_expected_frames() 
             FrontFaceWinding::CounterClockwise,
         ] {
             for handedness in [baozi_core::Handedness::Right, baozi_core::Handedness::Left] {
-                let (scene, _) = import(Fixture {
+                let (mut scene, _) = import(Fixture {
                     custom: false,
                     winding,
                     ..Fixture::lists(1)
@@ -1426,24 +1408,23 @@ fn whole_scene_winding_and_reflection_before_preparation_keep_expected_frames() 
                     target_winding,
                 )
                 .unwrap();
-                let (scene, conversion) = baozi_postprocess::convert_scene_space(
-                    scene,
+                let conversion = baozi_postprocess::convert_scene_space(
+                    &mut scene,
                     baozi_postprocess::SpaceConversionOptions {
                         target,
                         source_assumptions: None,
                     },
                     PostProcessControl::default(),
                 )
-                .unwrap()
-                .into_parts();
+                .unwrap();
                 let reflected = handedness == baozi_core::Handedness::Left;
                 let reversed = reflected ^ (winding != target_winding);
                 let indices = if reversed { [0, 2, 1] } else { [0, 1, 2] };
                 let space = scene.space();
                 let ids = targets(&scene);
                 assert_eq!(scene.primitive(ids[0]).unwrap().indices().unwrap(), indices);
-                let (scene, report) = prepare_triangles(
-                    scene,
+                let report = prepare_triangles(
+                    &mut scene,
                     &ids,
                     TrianglePreparationOptions {
                         orientation: NormalOrientation::SceneFrontFace {
@@ -1453,8 +1434,7 @@ fn whole_scene_winding_and_reflection_before_preparation_keep_expected_frames() 
                     },
                     PostProcessControl::default(),
                 )
-                .unwrap()
-                .into_parts();
+                .unwrap();
                 assert_eq!(scene.space(), space);
                 assert_eq!(space.front_face_winding, target_winding);
                 assert_eq!(space.handedness, handedness);
@@ -1506,25 +1486,24 @@ fn whole_scene_winding_and_reflection_before_preparation_keep_expected_frames() 
 
 #[test]
 fn single_normal_wrapper_reports_generated_tangent_and_tangent_only_replacement_truthfully() {
-    let (scene, _) = import(Fixture::lists(1)).into_parts();
+    let (mut scene, _) = import(Fixture::lists(1)).into_parts();
     let target = targets(&scene)[0];
     let tangent = TangentOptions::new(AttributeDomain::Corner, 0, AttributeDomain::Vertex);
-    let (scene, report) = generate_normals(
-        scene,
+    let report = generate_normals(
+        &mut scene,
         target,
         recipe().normals.unwrap(),
         TangentPolicy::Generate(tangent),
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts();
+    .unwrap();
     let normal = report.normal_generation().unwrap();
     assert!(normal.output_tangent_attribute_index().is_some());
     assert_eq!(normal.preparation().geometry_reconstruction_count(), 1);
     let target = normal.output_target();
     let before = field_bits(&scene);
-    let (scene, report) = generate_normals(
-        scene,
+    let report = generate_normals(
+        &mut scene,
         target,
         NormalOptions::default(),
         TangentPolicy::Generate(TangentOptions {
@@ -1533,8 +1512,7 @@ fn single_normal_wrapper_reports_generated_tangent_and_tangent_only_replacement_
         }),
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts();
+    .unwrap();
     assert!(report.normal_generation().is_none());
     let prepared = report.geometry_preparation().unwrap().target(0).unwrap();
     assert!(prepared.output_normal_attribute_index().is_none());

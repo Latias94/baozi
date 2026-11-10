@@ -107,15 +107,15 @@ fn selected_geometry(importer: &Importer) -> Result<(), Box<dyn std::error::Erro
         },
     };
     let report = importer.read_bytes("batch.obj", b"o first\nv 0 0 0\nv 2 0 0\nv 2 1 0\nv 0 1 0\nf 1 2 3 4\no second\nv 0 0 1\nv 2 0 1\nv 2 1 1\nv 0 1 1\nf 5 6 7 8\n")?;
-    let (scene, import_evidence) = report.into_parts();
+    let (mut scene, import_evidence) = report.into_parts();
     let targets: Vec<_> = scene
         .meshes()
         .flat_map(|mesh| mesh.primitives())
         .map(|p| p.id())
         .collect();
     assert_eq!(targets.len(), 2);
-    let (scene, report) = prepare_triangles(
-        scene,
+    let report = prepare_triangles(
+        &mut scene,
         &targets,
         TrianglePreparationOptions {
             normals: Some(NormalOptions::default()),
@@ -126,8 +126,7 @@ fn selected_geometry(importer: &Importer) -> Result<(), Box<dyn std::error::Erro
             ..TrianglePreparationOptions::default()
         },
         PostProcessControl::default(),
-    )?
-    .into_parts();
+    )?;
     assert!(!import_evidence.matches_scene(&scene));
     assert!(report.matches_scene(&scene));
     let preparation = report.geometry_preparation().unwrap();

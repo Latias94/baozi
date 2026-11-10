@@ -180,17 +180,14 @@ fn run() -> Result<()> {
 
 fn processing_result<T>(result: Result<T>, options: Options) -> Result<T> {
     use baozi::postprocess::{
-        LedgerCause, PostProcessRunError, PostProcessRunFailure, PreparationCause,
-        StoreDimensionKey, StoreRuntimeError,
+        LedgerCause, PostProcessRunError, PreparationCause, StoreDimensionKey, StoreRuntimeError,
     };
     if let Err(error) = &result
-        && let Some(failure) = error.downcast_ref::<PostProcessRunFailure>()
+        && let Some(failure) = error.downcast_ref::<PostProcessRunError>()
     {
         let mut source = Some(error.as_ref());
-        let mut budget_denied = matches!(
-            failure.error(),
-            PostProcessRunError::ResourcePolicyInitialization
-        );
+        let mut budget_denied =
+            matches!(failure, PostProcessRunError::ResourcePolicyInitialization);
         while let Some(cause) = source {
             budget_denied |= matches!(
                 cause.downcast_ref::<PreparationCause>(),

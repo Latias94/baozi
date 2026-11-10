@@ -3,7 +3,11 @@
 This unpublished standalone application exercises the public Baozi API with unchanged upstream
 assets and actual capability-bound filesystem access. It imports a model and calls
 `prepare_triangles` once for all primitive IDs acquired from the imported Scene. Preparation lowers
-topology and applies the selected normal intent in one atomic transaction. The application
+topology and applies the selected normal intent in one atomic transaction. Both preparation and
+space conversion borrow the same `&mut ValidatedScene`, returning an owned `PostProcessReport`.
+Each successful call leaves that variable at the report's output generation; a rejected call
+retains its input Scene and generation and returns `PostProcessRunError` directly. Reports own
+their resource evidence and effects independently of the Scene. The application
 then converts the complete prepared Scene to the requested target space once, copies buffers and
 destroys the Scene before returning those buffers and detached import evidence.
 Before extraction it walks the retained provenance of each primitive through the public borrowed
@@ -102,6 +106,10 @@ The default `PostProcessBudgets` allows 100,000,000 bounded work actions and 1,0
 bytes. These preparation budgets are separate from import limits and from application buffer
 allocations. Coordinate conversion retains its documented default operation limits; the two
 postprocess flags apply to triangle preparation, not conversion or a combined pipeline ledger.
+The CLI identifies preparation-budget denials through `PostProcessRunError` and its typed cause
+chain, keeping import-limit diagnostics separate. The `process` workflow owns its local Scene;
+on a postprocess error it returns the direct error and drops that Scene. Callers that need to
+inspect or reuse a rejected input invoke preparation or conversion with their own mutable Scene.
 Normal-policy planning is included in postprocess time. Its fallible application metadata
 allocations, like detached buffers, are outside the library preparation storage ledger.
 The process API still uses default import/postprocess controls; it adds no application-wide
@@ -395,6 +403,9 @@ The separate geometry-only [Assimp comparison protocol](../../../docs/testing/as
 uses `--comparison` in this executable. It measures explicit import/preparation/extraction/pipeline
 lifetimes in source space and copies only selected F64 fields plus independent draw placements.
 It does not perform the full material/image/animation extraction or provenance tracing above.
+Preparation borrows that endpoint's imported Scene in place; its owned report and target list
+are dropped before the preparation clock stops. Applicable endpoints still invoke preparation
+for unchanged inputs, with the same Preserve or missing-normal policy and no extra warmup call.
 Generate its original single-file inputs before collecting measurements, supply the two prebuilt
 probes and retain their exact build metadata:
 

@@ -261,12 +261,12 @@ pub(super) fn verify() -> Result<(), Box<dyn std::error::Error>> {
     assert_appearance(scene, 1.5, -0.75);
 
     #[cfg(feature = "postprocess")]
-    verify_spatial_conversion(
-        importer
+    {
+        let (mut scene, _import_evidence) = importer
             .read_bytes("spatial.custom", b"valid")?
-            .into_parts()
-            .0,
-    );
+            .into_parts();
+        verify_spatial_conversion(&mut scene);
+    }
 
     for (bytes, expected) in [
         (
@@ -298,7 +298,7 @@ pub(super) fn verify() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[cfg(feature = "postprocess")]
-fn verify_spatial_conversion(scene: baozi::ValidatedScene) {
+fn verify_spatial_conversion(scene: &mut baozi::ValidatedScene) {
     use baozi::{
         Axis, FrontFaceWinding, Handedness, TargetSpace,
         postprocess::{PostProcessControl, SpaceConversionOptions, convert_scene_space},
@@ -325,7 +325,7 @@ fn verify_spatial_conversion(scene: baozi::ValidatedScene) {
         FrontFaceWinding::CounterClockwise,
     )
     .unwrap();
-    let (scene, report) = convert_scene_space(
+    let report = convert_scene_space(
         scene,
         SpaceConversionOptions {
             target,
@@ -333,9 +333,8 @@ fn verify_spatial_conversion(scene: baozi::ValidatedScene) {
         },
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts();
-    assert!(report.matches_scene(&scene));
+    .unwrap();
+    assert!(report.matches_scene(scene));
     assert_eq!(scene.node_count(), count);
     let child = scene.roots().nth(1).unwrap().children().next().unwrap();
     let axes = LocalAxes::try_new(Axis::NegativeX, Axis::PositiveZ, Axis::PositiveY).unwrap();
@@ -353,8 +352,8 @@ fn verify_spatial_conversion(scene: baozi::ValidatedScene) {
     assert_eq!(light.kind().inner_cone_radians(), Some(0.25));
     assert_eq!(light.kind().outer_cone_radians(), Some(0.5));
     assert_eq!(light.intensity(), 7.0);
-    assert_tangent(&scene, [-1.0, 0.0, 0.0, -1.0]);
-    assert_appearance(&scene, 3.0, -1.5);
+    assert_tangent(scene, [-1.0, 0.0, 0.0, -1.0]);
+    assert_appearance(scene, 3.0, -1.5);
     assert_eq!(
         scene.images().next().unwrap().encoded_bytes().as_ptr(),
         image_ptr
@@ -376,14 +375,13 @@ fn verify_spatial_conversion(scene: baozi::ValidatedScene) {
             .as_ptr(),
         key_ptr
     );
-    let (scene, inverse) = convert_scene_space(
+    let inverse = convert_scene_space(
         scene,
         SpaceConversionOptions::default(),
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts();
-    assert!(inverse.matches_scene(&scene));
+    .unwrap();
+    assert!(inverse.matches_scene(scene));
     assert_eq!(scene.node_count(), count);
     assert_eq!(
         scene.cameras().next().unwrap().projection().axes(),
@@ -393,8 +391,8 @@ fn verify_spatial_conversion(scene: baozi::ValidatedScene) {
         scene.lights().next().unwrap().definition().axes(),
         LocalAxes::STANDARD
     );
-    assert_tangent(&scene, [1.0, 0.0, 0.0, 1.0]);
-    assert_appearance(&scene, 1.5, -0.75);
+    assert_tangent(scene, [1.0, 0.0, 0.0, 1.0]);
+    assert_appearance(scene, 1.5, -0.75);
 }
 
 fn assert_tangent(scene: &baozi::ValidatedScene, expected: [f32; 4]) {

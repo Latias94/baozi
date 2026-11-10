@@ -11,7 +11,7 @@ use common::{canonical_quad_import, canonical_quad_scene, canonical_triangle_sce
 #[test]
 fn triangulation_publishes_changed_scene_and_retains_rooted_remap() {
     let import = canonical_quad_import();
-    let (scene, import_evidence) = import.into_parts();
+    let (mut scene, import_evidence) = import.into_parts();
     let input_generation = scene.generation();
     assert!(import_evidence.matches_scene(&scene));
     let input_primitive = scene
@@ -24,9 +24,10 @@ fn triangulation_publishes_changed_scene_and_retains_rooted_remap() {
     assert_eq!(input_primitive.topology(), TopologyKind::Polygons);
     let input_id = input_primitive.id();
 
-    let result = triangulate_primitive(scene, input_id, PostProcessControl::default())
+    let result = triangulate_primitive(&mut scene, input_id, PostProcessControl::default())
         .expect("a valid quad should triangulate");
-    let (output, report) = result.into_parts();
+    let report = result;
+    let output = scene;
 
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
     assert_eq!(
@@ -122,7 +123,7 @@ fn triangulation_publishes_changed_scene_and_retains_rooted_remap() {
 
 #[test]
 fn triangle_list_returns_the_original_scene_unchanged() {
-    let scene = canonical_triangle_scene();
+    let mut scene = canonical_triangle_scene();
     let generation = scene.generation();
     let primitive = scene
         .meshes()
@@ -132,9 +133,9 @@ fn triangle_list_returns_the_original_scene_unchanged() {
         .next()
         .expect("triangle import should contain one primitive");
     let primitive_id = primitive.id();
-    let result = triangulate_primitive(scene, primitive_id, PostProcessControl::default())
+    let result = triangulate_primitive(&mut scene, primitive_id, PostProcessControl::default())
         .expect("triangle lists should be unchanged");
-    let (scene, report) = result.into_parts();
+    let report = result;
 
     assert_eq!(scene.generation(), generation);
     assert_eq!(report.disposition(), PostProcessRunDisposition::Unchanged);
@@ -153,7 +154,7 @@ fn triangle_list_returns_the_original_scene_unchanged() {
 
 #[test]
 fn cancelled_triangulation_returns_the_original_scene() {
-    let (scene, import_evidence) = canonical_quad_import().into_parts();
+    let (mut scene, import_evidence) = canonical_quad_import().into_parts();
     let generation = scene.generation();
     let primitive = scene
         .meshes()
@@ -166,12 +167,12 @@ fn cancelled_triangulation_returns_the_original_scene() {
     let cancellation = PostProcessCancellationToken::new();
     cancellation.cancel();
     let failure = triangulate_primitive(
-        scene,
+        &mut scene,
         primitive_id,
         PostProcessControl::default().with_cancellation(cancellation),
     )
     .expect_err("pre-cancelled triangulation must fail closed");
-    let (scene, failure) = failure.into_parts();
+    let failure = failure;
     let failure = match failure {
         PostProcessRunError::Triangulation { failure } => failure,
         other => panic!("expected a triangulation failure, got {other:?}"),
@@ -196,15 +197,15 @@ fn cancelled_triangulation_returns_the_original_scene() {
 
 #[test]
 fn malformed_polygon_rejection_preserves_the_original_primitive() {
-    let (scene, import_evidence) =
+    let (mut scene, import_evidence) =
         import_obj(b"v 0 0 0\nv 1 1 0\nv 0 1 0\nv 1 0 0\nf 1 2 3 4\n").into_parts();
     let generation = scene.generation();
     let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
     let target = primitive.id();
     let original_indices = primitive.indices().unwrap().to_vec();
-    let failure = triangulate_primitive(scene, target, PostProcessControl::default())
+    let failure = triangulate_primitive(&mut scene, target, PostProcessControl::default())
         .expect_err("a self-intersecting ring must not publish an output");
-    let (scene, error) = failure.into_parts();
+    let error = failure;
     assert_eq!(scene.generation(), generation);
     assert!(import_evidence.matches_scene(&scene));
     let original = scene.primitive(target).unwrap();
@@ -228,7 +229,7 @@ fn malformed_polygon_rejection_preserves_the_original_primitive() {
 #[test]
 fn success_and_failure_release_all_allocations_after_the_final_owner() {
     let run = || {
-        let scene = canonical_quad_scene();
+        let mut scene = canonical_quad_scene();
         let target = scene
             .meshes()
             .next()
@@ -237,9 +238,8 @@ fn success_and_failure_release_all_allocations_after_the_final_owner() {
             .next()
             .unwrap()
             .id();
-        let (scene, report) = triangulate_primitive(scene, target, PostProcessControl::default())
-            .expect("the lifetime fixture must triangulate")
-            .into_parts();
+        let report = triangulate_primitive(&mut scene, target, PostProcessControl::default())
+            .expect("the lifetime fixture must triangulate");
         drop(scene);
         assert_eq!(
             report
@@ -250,7 +250,7 @@ fn success_and_failure_release_all_allocations_after_the_final_owner() {
         );
         drop(report);
 
-        let scene = canonical_quad_scene();
+        let mut scene = canonical_quad_scene();
         let target = scene
             .meshes()
             .next()
@@ -263,7 +263,7 @@ fn success_and_failure_release_all_allocations_after_the_final_owner() {
         cancellation.cancel();
         drop(
             triangulate_primitive(
-                scene,
+                &mut scene,
                 target,
                 PostProcessControl::default().with_cancellation(cancellation),
             )
@@ -280,7 +280,7 @@ fn success_and_failure_release_all_allocations_after_the_final_owner() {
 
 #[test]
 fn triangulation_preserves_corner_attributes_and_face_smoothing() {
-    let (scene, _evidence) = import_obj(
+    let (mut scene, _evidence) = import_obj(
         b"v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n\
           vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nvn 0 0 1\n\
           s 7\nf 1/1/1 2/2/1 3/3/1 4/4/1\n",
@@ -294,10 +294,10 @@ fn triangulation_preserves_corner_attributes_and_face_smoothing() {
         .next()
         .unwrap()
         .id();
-    let result = triangulate_primitive(scene, target, PostProcessControl::default())
+    let result = triangulate_primitive(&mut scene, target, PostProcessControl::default())
         .expect("Corner and Face attributes must not prevent triangulation");
-    let remap = result.report().triangulation_remap().unwrap();
-    let primitive = result.scene().primitive(remap.output_target()).unwrap();
+    let remap = result.triangulation_remap().unwrap();
+    let primitive = scene.primitive(remap.output_target()).unwrap();
     let baozi_core::AttributeData::DenseU32 { lanes: 1, values } = primitive
         .attribute(
             baozi_core::AttributeSemanticRef::SmoothingGroup,

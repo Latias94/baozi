@@ -310,18 +310,17 @@ fn upstream_corners_and_deformations_reconstruct_after_scene_drop() -> Result<()
         }
         let path = fixture["path"].as_str().unwrap();
         let report = importer.read_asset(&io, AssetPath::new(path)?)?;
-        let (scene, _) = report.into_parts();
+        let (mut scene, _) = report.into_parts();
         // All successful upstream fixtures have authored normals, so the workflow preserves
         // them. Capture the former expanded tuples after the same explicit space conversion.
-        let (scene, _) = convert_scene_space(
-            scene,
+        convert_scene_space(
+            &mut scene,
             SpaceConversionOptions {
                 target: Options::default().target,
                 source_assumptions: None,
             },
             PostProcessControl::default(),
-        )?
-        .into_parts();
+        )?;
         let expected = expanded_corners(&scene)?;
         drop(scene);
         let first = process_file(&root, path, Options::default())?.asset;

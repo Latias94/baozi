@@ -95,16 +95,14 @@ fn copy_document(
     assert!(report.loss_evidence().is_empty());
     let (mut scene, evidence) = report.into_parts();
     if let Some(target) = target {
-        let (converted, report) = convert_scene_space(
-            scene,
+        let report = convert_scene_space(
+            &mut scene,
             SpaceConversionOptions {
                 target,
                 source_assumptions: None,
             },
             PostProcessControl::default(),
-        )?
-        .into_parts();
-        scene = converted;
+        )?;
         drop(report);
     }
     let asset = ApplicationAsset::from_scene(&scene)?;

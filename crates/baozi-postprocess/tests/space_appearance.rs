@@ -516,13 +516,13 @@ fn assert_finished(resources: &PostProcessResourceEvidence) {
 
 #[test]
 fn reflection_scales_lengths_preserving_dimensionless_height_and_nonlength_truth() {
-    let (input, evidence) = import_fixture(Lengths::SOURCE, 64).into_parts();
+    let (mut input, evidence) = import_fixture(Lengths::SOURCE, 64).into_parts();
     assert_appearance(&input, Lengths::SOURCE, 64);
     let generation = input.generation();
     let addresses = payload_addresses(&input);
-    let (scene, report) = convert_scene_space(input, options(0.5), PostProcessControl::default())
-        .unwrap()
-        .into_parts();
+    let report =
+        convert_scene_space(&mut input, options(0.5), PostProcessControl::default()).unwrap();
+    let scene = input;
     assert_appearance(&scene, Lengths::DOUBLED, 64);
     assert_eq!(payload_addresses(&scene), addresses);
     assert_ne!(scene.generation(), generation);
@@ -546,21 +546,21 @@ fn signed_zeros_and_representable_subnormal_lengths_keep_exact_bits() {
         thickness: [-0.0, 0.0, f32::from_bits(1)],
         displacement: [-0.0, 0.0, -f32::from_bits(2)],
     };
-    let (input, evidence) = import_fixture(source, 64).into_parts();
+    let (mut input, evidence) = import_fixture(source, 64).into_parts();
     let addresses = payload_addresses(&input);
-    let (scene, report) = convert_scene_space(input, options(2.0), PostProcessControl::default())
-        .unwrap()
-        .into_parts();
+    let report =
+        convert_scene_space(&mut input, options(2.0), PostProcessControl::default()).unwrap();
+    let mut scene = input;
     assert_appearance(&scene, expected, 64);
     assert_eq!(payload_addresses(&scene), addresses);
     assert_finished(report.resources());
-    let (restored, inverse) = convert_scene_space(
-        scene,
+    let inverse = convert_scene_space(
+        &mut scene,
         SpaceConversionOptions::default(),
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts();
+    .unwrap();
+    let restored = scene;
     assert_appearance(&restored, source, 64);
     assert_eq!(payload_addresses(&restored), addresses);
     assert_finished(inverse.resources());
@@ -609,19 +609,20 @@ fn overflow_and_underflow_return_typed_material_or_binding_errors_and_the_origin
                 source: numeric,
             }
         };
-        let (input, evidence) = import_fixture(lengths, 64).into_parts();
+        let (mut input, evidence) = import_fixture(lengths, 64).into_parts();
         let generation = input.generation();
         let addresses = payload_addresses(&input);
         let limits = SceneSnapshotLimits::try_new(32 * 1024, 128, 1_000_000).unwrap();
         let snapshot = input.capture_snapshot(limits).unwrap();
         let failure =
-            convert_scene_space(input, options(units), PostProcessControl::default()).unwrap_err();
-        assert_eq!(failure.input().generation(), generation);
-        assert!(evidence.matches_scene(failure.input()));
-        assert_appearance(failure.input(), lengths, 64);
-        assert_eq!(payload_addresses(failure.input()), addresses);
-        assert_eq!(failure.input().capture_snapshot(limits).unwrap(), snapshot);
-        let PostProcessRunError::SpaceConversion { failure } = failure.error() else {
+            convert_scene_space(&mut input, options(units), PostProcessControl::default())
+                .unwrap_err();
+        assert_eq!(input.generation(), generation);
+        assert!(evidence.matches_scene(&input));
+        assert_appearance(&input, lengths, 64);
+        assert_eq!(payload_addresses(&input), addresses);
+        assert_eq!(input.capture_snapshot(limits).unwrap(), snapshot);
+        let PostProcessRunError::SpaceConversion { failure } = &failure else {
             panic!("typed appearance space-conversion failure expected");
         };
         assert!(matches!(
@@ -637,23 +638,24 @@ fn overflow_and_underflow_return_typed_material_or_binding_errors_and_the_origin
 #[test]
 fn one_and_eight_mib_images_share_payloads_without_growing_conversion_allocations_or_work() {
     // Warm the runtime outside the measurement; imports are also outside each conversion probe.
-    let input = import_fixture(Lengths::SOURCE, 64).into_parts().0;
-    drop(convert_scene_space(input, options(0.5), PostProcessControl::default()).unwrap());
+    let mut input = import_fixture(Lengths::SOURCE, 64).into_parts().0;
+    drop(convert_scene_space(&mut input, options(0.5), PostProcessControl::default()).unwrap());
     let mut baseline = None;
     for image_len in [1024 * 1024, 8 * 1024 * 1024] {
-        let (input, evidence) = import_fixture(Lengths::SOURCE, image_len).into_parts();
+        let (mut input, evidence) = import_fixture(Lengths::SOURCE, image_len).into_parts();
         let addresses = payload_addresses(&input);
         let mut outcome = None;
         let allocations = allocation_counter::measure(|| {
             outcome = Some(
-                convert_scene_space(input, options(0.5), PostProcessControl::default()).unwrap(),
+                convert_scene_space(&mut input, options(0.5), PostProcessControl::default())
+                    .unwrap(),
             );
         });
         let outcome = outcome.unwrap();
-        assert_appearance(outcome.scene(), Lengths::DOUBLED, image_len);
-        assert_eq!(payload_addresses(outcome.scene()), addresses);
-        assert!(!evidence.matches_scene(outcome.scene()));
-        let resources = outcome.report().resources();
+        assert_appearance(&input, Lengths::DOUBLED, image_len);
+        assert_eq!(payload_addresses(&input), addresses);
+        assert!(!evidence.matches_scene(&input));
+        let resources = outcome.resources();
         assert_finished(resources);
         assert!(allocations.count_total > 0);
         assert!(allocations.bytes_max > 0);
@@ -685,20 +687,20 @@ fn repeated_inverse_conversions_restore_values_and_release_all_scene_and_report_
         let (mut scene, evidence) = import_fixture(Lengths::SOURCE, 64).into_parts();
         let addresses = payload_addresses(&scene);
         for _ in 0..3 {
-            let (converted, report) =
-                convert_scene_space(scene, options(0.5), PostProcessControl::default())
-                    .unwrap()
-                    .into_parts();
+            let report =
+                convert_scene_space(&mut scene, options(0.5), PostProcessControl::default())
+                    .unwrap();
+            let mut converted = scene;
             assert_appearance(&converted, Lengths::DOUBLED, 64);
             assert_eq!(payload_addresses(&converted), addresses);
             assert_finished(report.resources());
-            let (restored, inverse) = convert_scene_space(
-                converted,
+            let inverse = convert_scene_space(
+                &mut converted,
                 SpaceConversionOptions::default(),
                 PostProcessControl::default(),
             )
-            .unwrap()
-            .into_parts();
+            .unwrap();
+            let restored = converted;
             assert_appearance(&restored, Lengths::SOURCE, 64);
             assert_eq!(payload_addresses(&restored), addresses);
             assert_finished(inverse.resources());
@@ -706,13 +708,12 @@ fn repeated_inverse_conversions_restore_values_and_release_all_scene_and_report_
             scene = restored;
         }
         let generation = scene.generation();
-        let (scene, report) = convert_scene_space(
-            scene,
+        let report = convert_scene_space(
+            &mut scene,
             SpaceConversionOptions::default(),
             PostProcessControl::default(),
         )
-        .unwrap()
-        .into_parts();
+        .unwrap();
         assert_eq!(scene.generation(), generation);
         assert_eq!(report.disposition(), PostProcessRunDisposition::Unchanged);
         assert_eq!(report.resources().committed_canonical_bytes(), 0);
@@ -733,11 +734,11 @@ fn ordinary_host_unwind_releases_converted_rows_shared_payloads_and_detached_rep
     const PAYLOAD: &str = "host unwind while owning converted appearance and detached evidence";
     let run = || {
         let unwound = std::panic::catch_unwind(|| {
-            let (input, evidence) = import_fixture(Lengths::SOURCE, 64).into_parts();
-            let (scene, report) =
-                convert_scene_space(input, options(0.5), PostProcessControl::default())
-                    .unwrap()
-                    .into_parts();
+            let (mut input, evidence) = import_fixture(Lengths::SOURCE, 64).into_parts();
+            let report =
+                convert_scene_space(&mut input, options(0.5), PostProcessControl::default())
+                    .unwrap();
+            let scene = input;
             assert_appearance(&scene, Lengths::DOUBLED, 64);
             assert_finished(report.resources());
             std::hint::black_box((&scene, &report, &evidence));

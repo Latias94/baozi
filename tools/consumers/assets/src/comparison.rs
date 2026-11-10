@@ -224,7 +224,7 @@ fn measure_inner(
             .flat_map(|mesh| mesh.primitives())
             .any(|primitive| primitive.topology() != TopologyKind::Points)
         {
-            scene = prepare_scene(scene, options.generate_missing_normals)?;
+            prepare_scene(&mut scene, options.generate_missing_normals)?;
         } else if options.stage == Stage::Prepare {
             return Err(Unsupported("point cases have no preparation endpoint").into());
         }
@@ -294,13 +294,13 @@ fn measure_inner(
 }
 
 // Keep the public preparation result local to this endpoint phase.
-fn prepare_scene(scene: ValidatedScene, generate_missing_normals: bool) -> Result<ValidatedScene> {
+fn prepare_scene(scene: &mut ValidatedScene, generate_missing_normals: bool) -> Result<()> {
     let targets: Vec<_> = scene
         .meshes()
         .flat_map(|mesh| mesh.primitives())
         .map(|primitive| primitive.id())
         .collect();
-    let (scene, report) = prepare_triangles(
+    let report = prepare_triangles(
         scene,
         &targets,
         TrianglePreparationOptions {
@@ -309,11 +309,10 @@ fn prepare_scene(scene: ValidatedScene, generate_missing_normals: bool) -> Resul
             ..TrianglePreparationOptions::default()
         },
         PostProcessControl::default(),
-    )?
-    .into_parts();
+    )?;
     drop(report);
     drop(targets);
-    Ok(scene)
+    Ok(())
 }
 
 pub fn failure(error: &(dyn std::error::Error + 'static), options: Options) -> Value {

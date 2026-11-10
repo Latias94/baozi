@@ -196,12 +196,15 @@ pub(crate) fn verify_gltf(importer: &Importer) -> Result<(), Box<dyn std::error:
         }
     }
     #[cfg(feature = "postprocess")]
-    verify_space_conversion(embedded.into_parts().0);
+    {
+        let (mut scene, _import_evidence) = embedded.into_parts();
+        verify_space_conversion(&mut scene);
+    }
     Ok(())
 }
 
 #[cfg(feature = "postprocess")]
-fn verify_space_conversion(scene: ValidatedScene) {
+fn verify_space_conversion(scene: &mut ValidatedScene) {
     use baozi::{
         Axis, FrontFaceWinding, Handedness, TargetSpace,
         postprocess::{PostProcessControl, SpaceConversionOptions, convert_scene_space},
@@ -218,7 +221,7 @@ fn verify_space_conversion(scene: ValidatedScene) {
     )
     .unwrap();
     let input = scene.generation();
-    let (scene, report) = convert_scene_space(
+    let report = convert_scene_space(
         scene,
         SpaceConversionOptions {
             target,
@@ -226,10 +229,9 @@ fn verify_space_conversion(scene: ValidatedScene) {
         },
         PostProcessControl::default(),
     )
-    .expect("the admitted animated glTF Scene must convert on the ordinary caller stack")
-    .into_parts();
+    .expect("the admitted animated glTF Scene must convert on the ordinary caller stack");
     assert_ne!(scene.generation(), input);
-    assert!(report.matches_scene(&scene));
+    assert!(report.matches_scene(scene));
     assert_eq!(report.resources().current_live_bytes(), 0);
     assert_eq!(report.resources().active_reservations(), 0);
     assert_eq!(scene.space().unit_scale_to_meters, Some(0.5));
@@ -281,7 +283,7 @@ fn verify_space_conversion(scene: ValidatedScene) {
     assert_eq!(weights.values(), &[0.125, 0.875, 1.0, -0.5]);
     assert_eq!(weights.in_tangents(), Some(&[-1.0, -2.0, 5.0, 6.0][..]));
     assert_eq!(weights.out_tangents(), Some(&[3.0, 4.0, -7.0, -8.0][..]));
-    assert_appearance(&scene);
+    assert_appearance(scene);
 }
 
 fn document(external: bool) -> String {

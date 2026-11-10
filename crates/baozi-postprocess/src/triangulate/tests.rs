@@ -22,7 +22,7 @@ impl baozi_operation::CancellationSignal for CancelAtPoll {
 #[test]
 fn cancellation_during_work_and_publication_returns_an_usable_original_scene() {
     let run = |stop| {
-        let (scene, evidence) = common::canonical_quad_import().into_parts();
+        let (mut scene, evidence) = common::canonical_quad_import().into_parts();
         let generation = scene.generation();
         let target = scene
             .meshes()
@@ -38,14 +38,14 @@ fn cancellation_during_work_and_publication_returns_an_usable_original_scene() {
             stop,
         };
         let result = triangulate_primitive(
-            scene,
+            &mut scene,
             target,
             PostProcessControl::default().with_cancellation_signal(signal),
         );
         if stop == usize::MAX {
             drop(result.expect("the baseline must complete"));
         } else {
-            let (scene, failure) = result
+            let (mut scene, failure) = result
                 .expect_err("the selected poll must cancel")
                 .into_parts();
             assert_eq!(scene.generation(), generation);

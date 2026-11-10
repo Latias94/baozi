@@ -38,7 +38,7 @@ fn selected_edit_preserves_implicit_assignment_and_generated_material_provenance
         .unwrap()
         .read_bytes("materials.gltf", SOURCE)
         .unwrap();
-    let (scene, import_evidence) = report.into_parts();
+    let (mut scene, import_evidence) = report.into_parts();
     assert_eq!(scene.material_count(), 2);
     let material = default_material(&scene);
     let input_material = material.id();
@@ -55,8 +55,8 @@ fn selected_edit_preserves_implicit_assignment_and_generated_material_provenance
     for primitive in scene.meshes().next().unwrap().primitives() {
         targets.push(primitive.id());
     }
-    let output = prepare_triangles(
-        scene,
+    let report = prepare_triangles(
+        &mut scene,
         &targets,
         TrianglePreparationOptions {
             normals: Some(NormalOptions::default()),
@@ -65,7 +65,6 @@ fn selected_edit_preserves_implicit_assignment_and_generated_material_provenance
         PostProcessControl::default(),
     )
     .unwrap();
-    let (scene, report) = output.into_parts();
     assert!(report.matches_scene(&scene));
     assert!(!import_evidence.matches_scene(&scene));
     assert_eq!(

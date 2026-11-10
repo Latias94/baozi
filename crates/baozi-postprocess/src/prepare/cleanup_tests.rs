@@ -495,7 +495,7 @@ impl Trace {
 
 #[test]
 fn changed_selection_drops_real_scratch_before_candidate_publication_and_freeze() {
-    let (scene, import) = crate::test_fixtures::canonical_quad_import().into_parts();
+    let (mut scene, import) = crate::test_fixtures::canonical_quad_import().into_parts();
     let input_target = target(&scene);
     let input_bits = bits(scene.primitive(input_target).unwrap().positions().unwrap());
     let input_indices = scene
@@ -506,7 +506,7 @@ fn changed_selection_drops_real_scratch_before_candidate_publication_and_freeze(
         .to_vec();
     let recording = Recording::start();
     let output = prepare_triangles(
-        scene,
+        &mut scene,
         &[input_target],
         options(),
         PostProcessControl::default().with_progress_observer(progress(false)),
@@ -522,7 +522,7 @@ fn changed_selection_drops_real_scratch_before_candidate_publication_and_freeze(
     assert!(
         trace.at(Event::PublicationProgress) < trace.at(Event::Frozen(StoreTerminalCause::Success))
     );
-    let (scene, report) = output.into_parts();
+    let report = output;
     assert_ne!(scene.generation(), input_target.generation());
     assert!(report.matches_scene(&scene));
     assert_eq!(report.input_generation(), input_target.generation());
@@ -572,12 +572,12 @@ fn changed_selection_drops_real_scratch_before_candidate_publication_and_freeze(
 
 #[test]
 fn changed_invocation_failure_keeps_original_owner_and_preparation_after_input_is_released() {
-    let (scene, import) = crate::test_fixtures::canonical_quad_import().into_parts();
+    let (mut scene, import) = crate::test_fixtures::canonical_quad_import().into_parts();
     let input_target = target(&scene);
     let original = primitive_snapshots(&scene);
     let recording = Recording::start_at(Frontier::InvocationDisposition);
     let failure = prepare_triangles(
-        scene,
+        &mut scene,
         &[input_target],
         TrianglePreparationOptions::default(),
         PostProcessControl::default(),
@@ -590,9 +590,9 @@ fn changed_invocation_failure_keeps_original_owner_and_preparation_after_input_i
         assert!(returned < trace.dropped(name));
     }
     assert_eq!(trace.preparation_prefix(), (2, 2));
-    assert_eq!(primitive_snapshots(failure.input()), original);
-    assert!(import.matches_scene(failure.input()));
-    let (scene, error) = failure.into_parts();
+    assert_eq!(primitive_snapshots(&scene), original);
+    assert!(import.matches_scene(&scene));
+    let error = failure;
     drop(scene);
     drop(import);
 
@@ -635,7 +635,7 @@ enum ExpectedFailure {
 }
 
 fn assert_failure(control: PostProcessControl, branch: Branch, expected: ExpectedFailure) -> Trace {
-    let (scene, import) = crate::test_fixtures::canonical_quad_import().into_parts();
+    let (mut scene, import) = crate::test_fixtures::canonical_quad_import().into_parts();
     let input_target = target(&scene);
     let input_bits = bits(scene.primitive(input_target).unwrap().positions().unwrap());
     let input_indices = scene
@@ -645,7 +645,7 @@ fn assert_failure(control: PostProcessControl, branch: Branch, expected: Expecte
         .unwrap()
         .to_vec();
     let recording = Recording::start();
-    let failure = prepare_triangles(scene, &[input_target], options(), control).unwrap_err();
+    let failure = prepare_triangles(&mut scene, &[input_target], options(), control).unwrap_err();
     let trace = recording.finish();
     let StoreTerminalCause::Failure(terminal) = trace.assert_cleanup(branch) else {
         panic!("a failure must freeze failure evidence")
@@ -657,13 +657,14 @@ fn assert_failure(control: PostProcessControl, branch: Branch, expected: Expecte
     // The production terminal vocabulary assigns code 1 to cancellation (both origins).
     assert_eq!(terminal.code(), 1);
     assert!(!trace.events.contains(&Event::PublicationProgress));
-    assert_eq!(failure.input().generation(), input_target.generation());
-    assert!(import.matches_scene(failure.input()));
-    let primitive = failure.input().primitive(input_target).unwrap();
+    assert_eq!(scene.generation(), input_target.generation());
+    assert!(import.matches_scene(&scene));
+    let primitive = scene.primitive(input_target).unwrap();
     assert_eq!(bits(primitive.positions().unwrap()), input_bits);
     assert_eq!(primitive.indices().unwrap(), input_indices);
     assert!(primitive.normals(AttributeDomain::Corner).is_none());
-    let (input, error) = failure.into_parts();
+    let error = failure;
+    let input = scene;
     drop(input);
     drop(import);
     let PostProcessRunError::Preparation { failure } = error else {
@@ -819,18 +820,15 @@ fn primitive_snapshots(scene: &ValidatedScene) -> Vec<PrimitiveSnapshot> {
 }
 
 fn unattached_failure_after_source_drop(
-    failure: PostProcessRunFailure,
+    scene: ValidatedScene,
+    error: PostProcessRunError,
     import: baozi_import::ImportEvidence,
     original: &[PrimitiveSnapshot],
     expect_staging: bool,
 ) -> PreparationFailure {
-    assert_eq!(
-        failure.input().generation(),
-        original[0].target.generation()
-    );
-    assert!(import.matches_scene(failure.input()));
-    assert_eq!(primitive_snapshots(failure.input()), original);
-    let (scene, error) = failure.into_parts();
+    assert_eq!(scene.generation(), original[0].target.generation());
+    assert!(import.matches_scene(&scene));
+    assert_eq!(primitive_snapshots(&scene), original);
     drop(scene);
     drop(import);
     let PostProcessRunError::Preparation { failure } = error else {
@@ -913,7 +911,7 @@ impl Trace {
 
 #[test]
 fn first_lowered_payload_drops_when_actual_delayed_output_storage_is_denied() {
-    let (scene, import) = delayed_output_fixture().into_parts();
+    let (mut scene, import) = delayed_output_fixture().into_parts();
     let original = primitive_snapshots(&scene);
     assert_eq!(original.len(), 4);
     assert_eq!(original[0].topology, baozi_core::TopologyKind::TriangleList);
@@ -922,7 +920,7 @@ fn first_lowered_payload_drops_when_actual_delayed_output_storage_is_denied() {
     let targets = [original[2].target, original[0].target, original[1].target];
     let recording = Recording::start_at(Frontier::OutputStorage);
     let failure = prepare_triangles(
-        scene,
+        &mut scene,
         &targets,
         TrianglePreparationOptions::default(),
         PostProcessControl::default(),
@@ -942,7 +940,7 @@ fn first_lowered_payload_drops_when_actual_delayed_output_storage_is_denied() {
         assert!(trace.at(Event::BeforePreparedOutput) < trace.dropped(name));
         assert!(trace.dropped(name) < trace.dropped("selected"));
     }
-    let failure = unattached_failure_after_source_drop(failure, import, &original, true);
+    let failure = unattached_failure_after_source_drop(scene, failure, import, &original, true);
     let PreparationCause::Runtime(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
         dimension,
         class,
@@ -967,12 +965,12 @@ fn first_lowered_payload_drops_when_actual_delayed_output_storage_is_denied() {
 
 #[test]
 fn denied_second_backfill_append_drops_real_initialized_prefix_and_pending_lowered_payload() {
-    let (scene, import) = delayed_output_fixture().into_parts();
+    let (mut scene, import) = delayed_output_fixture().into_parts();
     let original = primitive_snapshots(&scene);
     let targets = [original[2].target, original[1].target, original[0].target];
     let recording = Recording::start_at(Frontier::BackfillAppend);
     let failure = prepare_triangles(
-        scene,
+        &mut scene,
         &targets,
         TrianglePreparationOptions::default(),
         PostProcessControl::default(),
@@ -995,7 +993,7 @@ fn denied_second_backfill_append_drops_real_initialized_prefix_and_pending_lower
         event,
         Event::PreparedPrefixReady(2..) | Event::PreparationReturned(_)
     )));
-    let failure = unattached_failure_after_source_drop(failure, import, &original, true);
+    let failure = unattached_failure_after_source_drop(scene, failure, import, &original, true);
     let PreparationCause::Runtime(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
         dimension,
         class,
@@ -1039,7 +1037,7 @@ impl baozi_operation::CancellationSignal for CancelAfterPreparation {
 #[test]
 fn successful_preparation_exit_cancels_both_real_results_before_attachment() {
     for changed in [false, true] {
-        let (scene, import) = delayed_output_fixture().into_parts();
+        let (mut scene, import) = delayed_output_fixture().into_parts();
         let original = primitive_snapshots(&scene);
         let count = if changed { 3 } else { 2 };
         let targets: Vec<_> = original[..count]
@@ -1049,7 +1047,7 @@ fn successful_preparation_exit_cancels_both_real_results_before_attachment() {
             .collect();
         let recording = Recording::start_at(Frontier::PreparationReturn);
         let failure = prepare_triangles(
-            scene,
+            &mut scene,
             &targets,
             TrianglePreparationOptions::default(),
             PostProcessControl::default().with_cancellation_signal(CancelAfterPreparation),
@@ -1088,7 +1086,7 @@ fn successful_preparation_exit_cancels_both_real_results_before_attachment() {
         } else {
             trace.assert_unchanged_selection_dropped(count);
         }
-        let failure = unattached_failure_after_source_drop(failure, import, &original, true);
+        let failure = unattached_failure_after_source_drop(scene, failure, import, &original, true);
         assert!(matches!(
             failure.cause(),
             PreparationCause::Control(crate::PostProcessControlCause::Cancelled {
@@ -1131,12 +1129,12 @@ impl Drop for CancelFinalProgress {
 #[test]
 fn unattached_final_observer_cancels_after_selection_cleanup_and_keeps_owned_final_control() {
     for selection_len in [0, 1, 2] {
-        let (scene, import) = delayed_output_fixture().into_parts();
+        let (mut scene, import) = delayed_output_fixture().into_parts();
         let original = primitive_snapshots(&scene);
         let targets = [original[1].target, original[0].target];
         let recording = Recording::start_at(Frontier::FinalProgress);
         let failure = prepare_triangles(
-            scene,
+            &mut scene,
             &targets[..selection_len],
             TrianglePreparationOptions::default(),
             PostProcessControl::default()
@@ -1157,8 +1155,13 @@ fn unattached_final_observer_cancels_after_selection_cleanup_and_keeps_owned_fin
                 .count(),
             1
         );
-        let failure =
-            unattached_failure_after_source_drop(failure, import, &original, selection_len > 1);
+        let failure = unattached_failure_after_source_drop(
+            scene,
+            failure,
+            import,
+            &original,
+            selection_len > 1,
+        );
         assert!(matches!(failure.cause(), PreparationCause::FinalControl));
         let resources = failure.resources().unwrap();
         if selection_len == 0 {

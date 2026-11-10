@@ -278,7 +278,7 @@ fn assert_face_fields(primitive: PrimitiveRef<'_>, origins: &[usize]) {
 
 #[test]
 fn ply_triangulation_duplicates_face_fields_and_maps_corner_seams_without_changing_vertices() {
-    let (scene, import_evidence) = import_ply(TRIANGLE).into_parts();
+    let (mut scene, import_evidence) = import_ply(TRIANGLE).into_parts();
     let source = scene.meshes().next().unwrap().primitives().next().unwrap();
     let target = source.id();
     assert_eq!(source.topology(), TopologyKind::Polygons);
@@ -293,9 +293,8 @@ fn ply_triangulation_duplicates_face_fields_and_maps_corner_seams_without_changi
         CORNER_UVS[..7].as_flattened(),
     );
 
-    let (scene, report) = triangulate_primitive(scene, target, PostProcessControl::default())
-        .expect("the quad and adjacent triangle must triangulate together")
-        .into_parts();
+    let report = triangulate_primitive(&mut scene, target, PostProcessControl::default())
+        .expect("the quad and adjacent triangle must triangulate together");
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
     assert!(report.matches_scene(&scene));
     assert!(!import_evidence.matches_scene(&scene));
@@ -419,7 +418,7 @@ fn ply_triangulation_duplicates_face_fields_and_maps_corner_seams_without_changi
 
 #[test]
 fn ply_rejection_on_the_second_polygon_recovers_the_original_scene_and_all_domains() {
-    let (scene, import_evidence) = import_ply(CROSSED_QUAD).into_parts();
+    let (mut scene, import_evidence) = import_ply(CROSSED_QUAD).into_parts();
     let target = scene
         .meshes()
         .next()
@@ -429,9 +428,8 @@ fn ply_rejection_on_the_second_polygon_recovers_the_original_scene_and_all_domai
         .unwrap()
         .id();
     let generation = scene.generation();
-    let failure = triangulate_primitive(scene, target, PostProcessControl::default())
+    let error = triangulate_primitive(&mut scene, target, PostProcessControl::default())
         .expect_err("a crossed second ring must reject the entire edit");
-    let (scene, error) = failure.into_parts();
     assert_eq!(scene.generation(), generation);
     assert!(import_evidence.matches_scene(&scene));
     let primitive = scene

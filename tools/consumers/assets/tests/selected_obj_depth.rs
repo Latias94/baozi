@@ -230,9 +230,9 @@ fn reverse_surface_selection_preserves_obj_partitions_corner_truth_and_owned_out
             .map(|material| material.factors())
             .collect::<Vec<_>>();
         let input_generation = source.generation();
-        let (scene, evidence) = imported.into_parts();
-        let (scene, report) = prepare_triangles(
-            scene,
+        let (mut scene, evidence) = imported.into_parts();
+        let report = prepare_triangles(
+            &mut scene,
             &[input_targets[1], input_targets[0]],
             TrianglePreparationOptions {
                 normals: Some(NormalOptions {
@@ -244,8 +244,7 @@ fn reverse_surface_selection_preserves_obj_partitions_corner_truth_and_owned_out
                 ..TrianglePreparationOptions::default()
             },
             PostProcessControl::default(),
-        )?
-        .into_parts();
+        )?;
         assert_ne!(scene.generation(), input_generation);
         assert_eq!(report.input_generation(), input_generation);
         assert_eq!(report.output_generation(), scene.generation());

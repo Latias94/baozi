@@ -1,5 +1,3 @@
-use std::fmt;
-
 use baozi_core::{PrimitiveId, SceneGenerationId, ValidatedScene};
 
 use crate::{
@@ -37,7 +35,7 @@ pub enum PostProcessOperation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PostProcessRunDisposition {
-    /// The operation required no canonical write and returned the original Scene.
+    /// The operation required no canonical write and preserved the caller's Scene.
     Unchanged,
     /// A centrally validated replacement and its operation evidence were published together.
     Changed,
@@ -224,7 +222,7 @@ impl PostProcessReport {
         }
     }
 
-    /// Returns the generation owned by the successful result.
+    /// Returns the generation of the caller's Scene after the successful operation.
     pub const fn output_generation(&self) -> SceneGenerationId {
         self.output_generation
     }
@@ -245,53 +243,5 @@ impl PostProcessReport {
     /// Returns bounded resource evidence without exposing ledger keys or phases.
     pub const fn resources(&self) -> &PostProcessResourceEvidence {
         &self.resources
-    }
-}
-
-/// The complete successful result of one direct operation.
-#[must_use = "the post-process success carries the preserved or newly published Scene"]
-pub struct PostProcessRunOutcome {
-    scene: ValidatedScene,
-    report: PostProcessReport,
-}
-
-impl PostProcessRunOutcome {
-    pub(crate) const fn new(scene: ValidatedScene, report: PostProcessReport) -> Self {
-        Self { scene, report }
-    }
-
-    /// Returns the successful disposition.
-    pub const fn disposition(&self) -> PostProcessRunDisposition {
-        self.report.disposition()
-    }
-
-    /// Returns the preserved input or newly published Scene.
-    pub const fn scene(&self) -> &ValidatedScene {
-        &self.scene
-    }
-
-    /// Returns immutable invocation evidence.
-    pub const fn report(&self) -> &PostProcessReport {
-        &self.report
-    }
-
-    /// Consumes the success into the Scene owner and invocation report.
-    #[inline(always)]
-    pub fn into_parts(self) -> (ValidatedScene, PostProcessReport) {
-        (self.scene, self.report)
-    }
-}
-
-impl fmt::Debug for PostProcessRunOutcome {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("PostProcessRunOutcome")
-            .field("scene_generation", &self.scene.generation())
-            .field(
-                "scene_canonical_block_count",
-                &self.scene.canonical_block_count(),
-            )
-            .field("report", &self.report)
-            .finish()
     }
 }

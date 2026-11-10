@@ -255,20 +255,19 @@ fn shared_instance_world_bounds_and_transforms_survive_scene_destruction() -> Re
 
 #[test]
 fn coordinate_conversion_requires_a_fresh_world_transform_table() -> Result<()> {
-    let scene = shared_static_scene()?;
+    let mut scene = shared_static_scene()?;
     let old_node = scene.roots().next().ok_or("missing ancestor")?.id();
     let old_generation = scene.generation();
     let old_table = scene.base_pose_world_transforms(limits(), None)?;
     let old_transform = old_table.node_transform(old_node)?;
-    let (scene, converted) = convert_scene_space(
-        scene,
+    let converted = convert_scene_space(
+        &mut scene,
         SpaceConversionOptions {
             target: TargetSpace::STANDARD,
             source_assumptions: None,
         },
         PostProcessControl::default(),
-    )?
-    .into_parts();
+    )?;
     assert_eq!(converted.disposition(), PostProcessRunDisposition::Changed);
     assert!(converted.matches_scene(&scene));
     let new_generation = scene.generation();

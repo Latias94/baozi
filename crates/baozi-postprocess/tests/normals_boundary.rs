@@ -19,7 +19,7 @@ fn assert_vector(actual: &[f32], expected: [f32; 3]) {
 
 #[test]
 fn smooth_normals_cross_uv_seams_and_keep_authored_data() {
-    let (scene, import_evidence) = import_obj(TWO_FACES).into_parts();
+    let (mut scene, import_evidence) = import_obj(TWO_FACES).into_parts();
     let source = scene.meshes().next().unwrap().primitives().next().unwrap();
     let target = source.id();
     let indices = source.indices().unwrap().to_vec();
@@ -31,14 +31,14 @@ fn smooth_normals_cross_uv_seams_and_keep_authored_data() {
     };
     let texcoords = texcoords.to_vec();
     let result = generate_normals(
-        scene,
+        &mut scene,
         target,
         NormalOptions::default(),
         baozi_postprocess::TangentPolicy::Preserve,
         PostProcessControl::default(),
     )
     .expect("smooth normals should publish");
-    let (scene, report) = result.into_parts();
+    let report = result;
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
     assert_eq!(
         report.operation(),
@@ -119,7 +119,7 @@ fn flat_normals_and_zero_smoothing_groups_keep_hard_edges() {
             NormalMode::Smooth,
         ),
     ] {
-        let scene = import_obj(&source).into_parts().0;
+        let mut scene = import_obj(&source).into_parts().0;
         let target = scene
             .meshes()
             .next()
@@ -132,15 +132,14 @@ fn flat_normals_and_zero_smoothing_groups_keep_hard_edges() {
             mode,
             ..NormalOptions::default()
         };
-        let (scene, report) = generate_normals(
-            scene,
+        let report = generate_normals(
+            &mut scene,
             target,
             options,
             baozi_postprocess::TangentPolicy::Preserve,
             PostProcessControl::default(),
         )
-        .unwrap()
-        .into_parts();
+        .unwrap();
         let primitive = scene
             .primitive(report.normal_generation().unwrap().output_target())
             .unwrap();
@@ -165,7 +164,7 @@ fn flat_normals_and_zero_smoothing_groups_keep_hard_edges() {
 #[test]
 fn authored_normals_require_explicit_replacement() {
     let fixture = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nvn 1 0 0\nf 1//1 2//1 3//1\n";
-    let scene = import_obj(fixture).into_parts().0;
+    let mut scene = import_obj(fixture).into_parts().0;
     let target = scene
         .meshes()
         .next()
@@ -175,15 +174,14 @@ fn authored_normals_require_explicit_replacement() {
         .unwrap()
         .id();
     let generation = scene.generation();
-    let (scene, report) = generate_normals(
-        scene,
+    let report = generate_normals(
+        &mut scene,
         target,
         NormalOptions::default(),
         baozi_postprocess::TangentPolicy::Preserve,
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts();
+    .unwrap();
     assert_eq!(scene.generation(), generation);
     assert_eq!(report.disposition(), PostProcessRunDisposition::Unchanged);
     assert!(report.normal_generation().is_none());
@@ -191,15 +189,14 @@ fn authored_normals_require_explicit_replacement() {
         existing: ExistingNormals::Replace,
         ..NormalOptions::default()
     };
-    let (scene, report) = generate_normals(
-        scene,
+    let report = generate_normals(
+        &mut scene,
         target,
         options,
         baozi_postprocess::TangentPolicy::Preserve,
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts();
+    .unwrap();
     assert!(
         report
             .normal_generation()
@@ -221,7 +218,7 @@ fn authored_normals_require_explicit_replacement() {
 
 #[test]
 fn normal_generation_and_detached_evidence_cross_threads_on_a_one_mib_stack() {
-    let scene = import_obj(TWO_FACES).into_parts().0;
+    let mut scene = import_obj(TWO_FACES).into_parts().0;
     let target = scene
         .meshes()
         .next()
@@ -233,19 +230,20 @@ fn normal_generation_and_detached_evidence_cross_threads_on_a_one_mib_stack() {
     let success = std::thread::Builder::new()
         .stack_size(1024 * 1024)
         .spawn(move || {
-            generate_normals(
-                scene,
+            let report = generate_normals(
+                &mut scene,
                 target,
                 NormalOptions::default(),
                 baozi_postprocess::TangentPolicy::Preserve,
                 PostProcessControl::default(),
             )
-            .expect("normal generation must fit an ordinary caller stack")
+            .expect("normal generation must fit an ordinary caller stack");
+            (scene, report)
         })
         .unwrap()
         .join()
         .expect("normal generation thread");
-    let (scene, report) = success.into_parts();
+    let (scene, report) = success;
     let output_generation = scene.generation();
     drop(scene);
     std::thread::spawn(move || {
@@ -262,7 +260,8 @@ fn normal_generation_and_detached_evidence_cross_threads_on_a_one_mib_stack() {
 #[test]
 fn degenerate_and_cancelled_generation_return_the_original_scene() {
     for cancelled in [false, true] {
-        let (scene, evidence) = import_obj(b"v 0 0 0\nv 1 0 0\nv 2 0 0\nf 1 2 3\n").into_parts();
+        let (mut scene, evidence) =
+            import_obj(b"v 0 0 0\nv 1 0 0\nv 2 0 0\nf 1 2 3\n").into_parts();
         let generation = scene.generation();
         let target = scene
             .meshes()
@@ -277,24 +276,23 @@ fn degenerate_and_cancelled_generation_return_the_original_scene() {
             cancellation.cancel();
         }
         let failure = generate_normals(
-            scene,
+            &mut scene,
             target,
             NormalOptions::default(),
             baozi_postprocess::TangentPolicy::Preserve,
             PostProcessControl::default().with_cancellation(cancellation),
         )
         .unwrap_err();
-        assert_eq!(failure.input().generation(), generation);
-        assert!(evidence.matches_scene(failure.input()));
+        assert_eq!(scene.generation(), generation);
+        assert!(evidence.matches_scene(&scene));
         assert!(
-            failure
-                .input()
+            scene
                 .primitive(target)
                 .unwrap()
                 .normals(AttributeDomain::Corner)
                 .is_none()
         );
-        let PostProcessRunError::Normals { failure } = failure.error() else {
+        let PostProcessRunError::Normals { failure } = &failure else {
             panic!("normal error");
         };
         assert_eq!(failure.resources().unwrap().current_live_bytes(), 0);

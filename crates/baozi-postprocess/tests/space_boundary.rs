@@ -45,21 +45,19 @@ fn dense_f32(attribute: baozi_core::AttributeRef<'_>, expected_lanes: u8) -> &[f
 
 #[test]
 fn triangulate_generate_and_convert_preserves_vertex_identity_and_corner_pairing() {
-    let (scene, import_evidence) = common::import_obj(QUAD).into_parts();
+    let (mut scene, import_evidence) = common::import_obj(QUAD).into_parts();
     let target = primitive(&scene).id();
-    let (scene, triangles) = triangulate_primitive(scene, target, PostProcessControl::default())
-        .unwrap()
-        .into_parts();
+    let triangles =
+        triangulate_primitive(&mut scene, target, PostProcessControl::default()).unwrap();
     let target = triangles.triangulation_remap().unwrap().output_target();
-    let (scene, normals) = generate_normals(
-        scene,
+    let normals = generate_normals(
+        &mut scene,
         target,
         NormalOptions::default(),
         baozi_postprocess::TangentPolicy::Preserve,
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts();
+    .unwrap();
     let input_generation = scene.generation();
     let source = primitive(&scene);
     let source_indices = source.indices().unwrap().to_vec();
@@ -72,9 +70,8 @@ fn triangulate_generate_and_convert_preserves_vertex_identity_and_corner_pairing
             .all(|attribute| attribute.tangent_conventions().is_none())
     );
     let conversion = options(reflected_centimeters());
-    let (scene, report) = convert_scene_space(scene, conversion, PostProcessControl::default())
-        .expect("the whole static Scene must convert atomically")
-        .into_parts();
+    let report = convert_scene_space(&mut scene, conversion, PostProcessControl::default())
+        .expect("the whole static Scene must convert atomically");
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
     assert_eq!(
         report.operation(),
@@ -162,15 +159,14 @@ fn triangulate_generate_and_convert_preserves_vertex_identity_and_corner_pairing
 
 #[test]
 fn declaring_unknown_source_facts_is_a_change_and_a_second_conversion_is_unchanged() {
-    let (scene, evidence) = common::canonical_triangle_import().into_parts();
+    let (mut scene, evidence) = common::canonical_triangle_import().into_parts();
     let original = scene.generation();
-    let (scene, first) = convert_scene_space(
-        scene,
+    let first = convert_scene_space(
+        &mut scene,
         options(TargetSpace::STANDARD),
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts();
+    .unwrap();
     assert_ne!(scene.generation(), original);
     assert!(!evidence.matches_scene(&scene));
     assert!(
@@ -181,13 +177,12 @@ fn declaring_unknown_source_facts_is_a_change_and_a_second_conversion_is_unchang
     );
     let declared = scene.generation();
     drop(first);
-    let (scene, unchanged) = convert_scene_space(
-        scene,
+    let unchanged = convert_scene_space(
+        &mut scene,
         SpaceConversionOptions::default(),
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts();
+    .unwrap();
     assert_eq!(scene.generation(), declared);
     assert_eq!(
         unchanged.disposition(),
@@ -210,17 +205,17 @@ fn declaring_unknown_source_facts_is_a_change_and_a_second_conversion_is_unchang
 
 #[test]
 fn missing_source_facts_return_the_original_scene_and_typed_reason() {
-    let (scene, evidence) = common::canonical_triangle_import().into_parts();
+    let (mut scene, evidence) = common::canonical_triangle_import().into_parts();
     let generation = scene.generation();
     let failure = convert_scene_space(
-        scene,
+        &mut scene,
         SpaceConversionOptions::default(),
         PostProcessControl::default(),
     )
     .unwrap_err();
-    assert_eq!(failure.input().generation(), generation);
-    assert!(evidence.matches_scene(failure.input()));
-    let PostProcessRunError::SpaceConversion { failure } = failure.error() else {
+    assert_eq!(scene.generation(), generation);
+    assert!(evidence.matches_scene(&scene));
+    let PostProcessRunError::SpaceConversion { failure } = &failure else {
         panic!("space failure");
     };
     assert!(matches!(
@@ -237,17 +232,16 @@ fn missing_source_facts_return_the_original_scene_and_typed_reason() {
 
 #[test]
 fn source_assumptions_cannot_override_known_scene_facts() {
-    let scene = common::canonical_triangle_scene();
-    let (scene, report) = convert_scene_space(
-        scene,
+    let mut scene = common::canonical_triangle_scene();
+    let report = convert_scene_space(
+        &mut scene,
         options(TargetSpace::STANDARD),
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts();
+    .unwrap();
     let generation = scene.generation();
     let failure = convert_scene_space(
-        scene,
+        &mut scene,
         SpaceConversionOptions {
             target: TargetSpace::STANDARD,
             source_assumptions: Some(reflected_centimeters()),
@@ -255,9 +249,9 @@ fn source_assumptions_cannot_override_known_scene_facts() {
         PostProcessControl::default(),
     )
     .unwrap_err();
-    assert_eq!(failure.input().generation(), generation);
-    assert!(report.matches_scene(failure.input()));
-    let PostProcessRunError::SpaceConversion { failure } = failure.error() else {
+    assert_eq!(scene.generation(), generation);
+    assert!(report.matches_scene(&scene));
+    let PostProcessRunError::SpaceConversion { failure } = &failure else {
         panic!("space failure");
     };
     assert!(matches!(
@@ -285,7 +279,7 @@ fn source_assumptions_cannot_override_known_scene_facts() {
 #[test]
 fn cancelled_and_expired_conversion_preserve_the_original_scene() {
     for cancelled in [true, false] {
-        let (scene, evidence) = common::canonical_triangle_import().into_parts();
+        let (mut scene, evidence) = common::canonical_triangle_import().into_parts();
         let generation = scene.generation();
         let cancellation = PostProcessCancellationToken::new();
         let control = if cancelled {
@@ -296,10 +290,10 @@ fn cancelled_and_expired_conversion_preserve_the_original_scene() {
                 .with_deadline(std::time::Instant::now() - std::time::Duration::from_secs(1))
         };
         let failure =
-            convert_scene_space(scene, options(reflected_centimeters()), control).unwrap_err();
-        assert_eq!(failure.input().generation(), generation);
-        assert!(evidence.matches_scene(failure.input()));
-        let PostProcessRunError::SpaceConversion { failure } = failure.error() else {
+            convert_scene_space(&mut scene, options(reflected_centimeters()), control).unwrap_err();
+        assert_eq!(scene.generation(), generation);
+        assert!(evidence.matches_scene(&scene));
+        let PostProcessRunError::SpaceConversion { failure } = &failure else {
             panic!("space failure");
         };
         assert!(matches!(
@@ -321,21 +315,22 @@ fn cancelled_and_expired_conversion_preserve_the_original_scene() {
 
 #[test]
 fn whole_scene_conversion_and_detached_evidence_fit_a_one_mib_stack() {
-    let scene = common::canonical_triangle_scene();
+    let mut scene = common::canonical_triangle_scene();
     let success = std::thread::Builder::new()
         .stack_size(1024 * 1024)
         .spawn(move || {
-            convert_scene_space(
-                scene,
+            let report = convert_scene_space(
+                &mut scene,
                 options(reflected_centimeters()),
                 PostProcessControl::default(),
             )
-            .expect("conversion must fit an ordinary caller stack")
+            .expect("conversion must fit an ordinary caller stack");
+            (scene, report)
         })
         .unwrap()
         .join()
         .expect("conversion thread");
-    let (scene, report) = success.into_parts();
+    let (scene, report) = success;
     let output = scene.generation();
     drop(scene);
     std::thread::spawn(move || {

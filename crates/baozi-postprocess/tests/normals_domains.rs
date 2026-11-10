@@ -121,7 +121,7 @@ fn valid_multiple_attribute_domains_fail_with_a_capability_error_before_replacem
         let request = registry
             .plan(&request, OptionCompileLimits::default())
             .unwrap();
-        let (scene, evidence) = request
+        let (mut scene, evidence) = request
             .read_bytes(
                 AssetPath::new("domain.fixture").unwrap(),
                 b"input",
@@ -143,7 +143,7 @@ fn valid_multiple_attribute_domains_fail_with_a_capability_error_before_replacem
             2
         );
         let failure = generate_normals(
-            scene,
+            &mut scene,
             target,
             NormalOptions {
                 existing: ExistingNormals::Replace,
@@ -154,9 +154,9 @@ fn valid_multiple_attribute_domains_fail_with_a_capability_error_before_replacem
             PostProcessControl::default(),
         )
         .unwrap_err();
-        assert!(evidence.matches_scene(failure.input()));
-        assert_eq!(failure.input().generation(), target.generation());
-        let PostProcessRunError::Normals { failure } = failure.error() else {
+        assert!(evidence.matches_scene(&scene));
+        assert_eq!(scene.generation(), target.generation());
+        let PostProcessRunError::Normals { failure } = &failure else {
             panic!("normal failure");
         };
         assert!(matches!(

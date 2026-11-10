@@ -209,13 +209,9 @@ fn reflection() -> SpaceConversionOptions {
 
 #[test]
 fn conversion_transports_all_normal_tangent_domains_and_sparse_explicitness() {
-    let (scene, report) = convert_scene_space(
-        scene(Fixture::Supported),
-        reflection(),
-        PostProcessControl::default(),
-    )
-    .unwrap()
-    .into_parts();
+    let mut scene = scene(Fixture::Supported);
+    let report =
+        convert_scene_space(&mut scene, reflection(), PostProcessControl::default()).unwrap();
     let output = scene.meshes().next().unwrap().primitives().next().unwrap();
     assert_eq!(output.indices().unwrap(), [0, 2, 1]);
     let AttributeData::DenseF32 { values, lanes: 3 } =
@@ -289,12 +285,12 @@ fn unsupported_present_semantics_return_typed_locations_without_a_new_generation
             SpaceConversionIssue::TangentEncoding { attribute: 4 },
         ),
     ] {
-        let scene = scene(fixture);
+        let mut scene = scene(fixture);
         let generation = scene.generation();
-        let failure =
-            convert_scene_space(scene, reflection(), PostProcessControl::default()).unwrap_err();
-        assert_eq!(failure.input().generation(), generation);
-        let PostProcessRunError::SpaceConversion { failure } = failure.error() else {
+        let failure = convert_scene_space(&mut scene, reflection(), PostProcessControl::default())
+            .unwrap_err();
+        assert_eq!(scene.generation(), generation);
+        let PostProcessRunError::SpaceConversion { failure } = &failure else {
             panic!("space failure");
         };
         assert!(
@@ -315,16 +311,16 @@ fn winding_only_conversion_preserves_custom_precision_and_does_not_flip_tangent_
         FrontFaceWinding::Clockwise,
     )
     .unwrap();
-    let (scene, report) = convert_scene_space(
-        scene(Fixture::Custom),
+    let mut scene = scene(Fixture::Custom);
+    let report = convert_scene_space(
+        &mut scene,
         SpaceConversionOptions {
             target,
             source_assumptions: None,
         },
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts();
+    .unwrap();
     assert!(
         report
             .space_conversion_effects()

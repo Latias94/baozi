@@ -1,6 +1,6 @@
 #![allow(
     clippy::result_large_err,
-    reason = "public-operation regressions retain the original Scene and complete failure evidence"
+    reason = "public-operation errors retain complete owned invocation failure evidence"
 )]
 
 use baozi_core::{
@@ -616,7 +616,7 @@ fn assert_changed_report(
 #[test]
 fn default_tangent_rejection_returns_the_original_scene_and_all_metadata() {
     for authored_normals in [false, true] {
-        let (scene, import_evidence) = import_fixture(authored_normals).into_parts();
+        let (mut scene, import_evidence) = import_fixture(authored_normals).into_parts();
         let before = snapshot(&scene);
         let generation = scene.generation();
         let input = target(&scene);
@@ -629,25 +629,24 @@ fn default_tangent_rejection_returns_the_original_scene_and_all_metadata() {
             NormalOptions::default()
         };
         let failure = generate_normals(
-            scene,
+            &mut scene,
             input,
             options,
             baozi_postprocess::TangentPolicy::default(),
             PostProcessControl::default(),
         )
         .expect_err("generating normals requires explicit Tangent removal");
-        assert_eq!(failure.input().generation(), generation);
-        assert!(import_evidence.matches_scene(failure.input()));
-        assert_eq!(snapshot(failure.input()), before);
+        assert_eq!(scene.generation(), generation);
+        assert!(import_evidence.matches_scene(&scene));
+        assert_eq!(snapshot(&scene), before);
         assert!(
-            failure
-                .input()
+            scene
                 .primitive(input)
                 .unwrap()
                 .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Vertex)
                 .is_some()
         );
-        let PostProcessRunError::Normals { failure: normal } = failure.error() else {
+        let PostProcessRunError::Normals { failure: normal } = &failure else {
             panic!("typed normal-generation rejection");
         };
         assert!(matches!(
@@ -659,7 +658,7 @@ fn default_tangent_rejection_returns_the_original_scene_and_all_metadata() {
             .expect("actual terminal resource evidence");
         assert_finished(resources);
         assert_eq!(resources.committed_canonical_bytes(), 0);
-        let (scene, error) = failure.into_parts();
+        let error = failure;
         drop(error);
         drop(import_evidence);
         assert_eq!(snapshot(&scene), before);
@@ -668,7 +667,7 @@ fn default_tangent_rejection_returns_the_original_scene_and_all_metadata() {
 
 #[test]
 fn replace_and_remove_preserves_other_metadata_and_accepts_a_second_new_target_operation() {
-    let (scene, import_evidence) = import_fixture(true).into_parts();
+    let (mut scene, import_evidence) = import_fixture(true).into_parts();
     let before = snapshot(&scene);
     assert_eq!(before.profile_resource_count(), 1);
     assert_eq!(before.profile_source_count(), 1);
@@ -694,15 +693,14 @@ fn replace_and_remove_preserves_other_metadata_and_accepts_a_second_new_target_o
 
         ..NormalOptions::default()
     };
-    let (scene, first_report) = generate_normals(
-        scene,
+    let first_report = generate_normals(
+        &mut scene,
         input,
         options,
         baozi_postprocess::TangentPolicy::Remove,
         PostProcessControl::default(),
     )
-    .expect("explicit replacement/removal must publish")
-    .into_parts();
+    .expect("explicit replacement/removal must publish");
     let first_target = assert_changed_report(&first_report, &scene, input, options, true, true, 2);
     assert!(!import_evidence.matches_scene(&scene));
     let first_snapshot = snapshot(&scene);
@@ -730,15 +728,14 @@ fn replace_and_remove_preserves_other_metadata_and_accepts_a_second_new_target_o
         mode: NormalMode::Flat,
         existing: ExistingNormals::Replace,
     };
-    let (scene, second_report) = generate_normals(
-        scene,
+    let second_report = generate_normals(
+        &mut scene,
         first_target,
         options,
         baozi_postprocess::TangentPolicy::Preserve,
         PostProcessControl::default(),
     )
-    .expect("the newly published target must support another operation")
-    .into_parts();
+    .expect("the newly published target must support another operation");
     let second_target = assert_changed_report(
         &second_report,
         &scene,
@@ -775,7 +772,7 @@ fn replace_and_remove_preserves_other_metadata_and_accepts_a_second_new_target_o
 
 #[test]
 fn add_and_remove_keeps_the_attribute_count_and_retains_a_detached_effect_report() {
-    let (scene, import_evidence) = import_fixture(false).into_parts();
+    let (mut scene, import_evidence) = import_fixture(false).into_parts();
     let before = snapshot(&scene);
     let input = target(&scene);
     assert!(
@@ -788,15 +785,14 @@ fn add_and_remove_keeps_the_attribute_count_and_retains_a_detached_effect_report
     assert_eq!(before.attribute_count(), 7);
     assert_eq!(before.profile_metadata_entry_count(), 7);
     let options = NormalOptions::default();
-    let (scene, report) = generate_normals(
-        scene,
+    let report = generate_normals(
+        &mut scene,
         input,
         options,
         baozi_postprocess::TangentPolicy::Remove,
         PostProcessControl::default(),
     )
-    .expect("adding Normal and removing Tangent must keep the total attribute count")
-    .into_parts();
+    .expect("adding Normal and removing Tangent must keep the total attribute count");
     let output = assert_changed_report(&report, &scene, input, options, false, true, 2);
     let after = snapshot(&scene);
     assert_eq!(after.attribute_count(), before.attribute_count());
@@ -820,18 +816,17 @@ fn add_and_remove_keeps_the_attribute_count_and_retains_a_detached_effect_report
 
 #[test]
 fn default_preserve_keeps_authored_normal_tangent_and_metadata_unchanged() {
-    let (scene, import_evidence) = import_fixture(true).into_parts();
+    let (mut scene, import_evidence) = import_fixture(true).into_parts();
     let before = snapshot(&scene);
     let input = target(&scene);
-    let (scene, report) = generate_normals(
-        scene,
+    let report = generate_normals(
+        &mut scene,
         input,
         NormalOptions::default(),
         baozi_postprocess::TangentPolicy::Preserve,
         PostProcessControl::default(),
     )
-    .expect("preserving authored normals does not invalidate Tangent")
-    .into_parts();
+    .expect("preserving authored normals does not invalidate Tangent");
     assert_eq!(scene.generation(), input.generation());
     assert_eq!(report.disposition(), PostProcessRunDisposition::Unchanged);
     assert!(report.normal_generation().is_none());

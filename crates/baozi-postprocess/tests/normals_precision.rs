@@ -15,7 +15,7 @@ use baozi_import::{
 use baozi_io::AssetPath;
 use baozi_postprocess::{
     ExistingNormals, GeometryNumericIssue, NormalCause, NormalIssue, NormalMode, NormalOptions,
-    PostProcessControl, PostProcessRunDisposition, PostProcessRunError, PostProcessRunOutcome,
+    PostProcessControl, PostProcessReport, PostProcessRunDisposition, PostProcessRunError,
     generate_normals,
 };
 
@@ -299,13 +299,16 @@ fn assert_positions(primitive: PrimitiveRef<'_>, fixture: &Fixture) {
     }
 }
 
-fn generate(fixture: &Fixture, mode: NormalMode) -> PostProcessRunOutcome {
-    let (scene, import_evidence) = import_fixture(fixture).into_parts();
+fn generate(
+    fixture: &Fixture,
+    mode: NormalMode,
+) -> (baozi_core::ValidatedScene, PostProcessReport) {
+    let (mut scene, import_evidence) = import_fixture(fixture).into_parts();
     let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
     assert_positions(primitive, fixture);
     let target = primitive.id();
-    let result = generate_normals(
-        scene,
+    let report = generate_normals(
+        &mut scene,
         target,
         NormalOptions {
             mode,
@@ -315,10 +318,9 @@ fn generate(fixture: &Fixture, mode: NormalMode) -> PostProcessRunOutcome {
         PostProcessControl::default(),
     )
     .expect("well-conditioned normals must publish at retained width");
-    let report = result.report();
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
-    assert!(report.matches_scene(result.scene()));
-    assert!(!import_evidence.matches_scene(result.scene()));
+    assert!(report.matches_scene(&scene));
+    assert!(!import_evidence.matches_scene(&scene));
     assert_eq!(report.resources().current_live_bytes(), 0);
     assert_eq!(report.resources().active_reservations(), 0);
     let generation = report.normal_generation().unwrap();
@@ -327,20 +329,14 @@ fn generate(fixture: &Fixture, mode: NormalMode) -> PostProcessRunOutcome {
         fixture.normal.is_some()
     );
     assert_positions(
-        result
-            .scene()
-            .primitive(generation.output_target())
-            .unwrap(),
+        scene.primitive(generation.output_target()).unwrap(),
         fixture,
     );
-    result
+    (scene, report)
 }
 
-fn assert_normals(result: &PostProcessRunOutcome, width: Width, expected: &[[f64; 3]]) {
-    let primitive = result
-        .scene()
-        .primitive(result.report().normal_generation().unwrap().output_target())
-        .unwrap();
+fn assert_normals(scene: &baozi_core::ValidatedScene, width: Width, expected: &[[f64; 3]]) {
+    let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
     let data = primitive.normals(AttributeDomain::Corner).unwrap().data();
     let (values, tolerance): (Vec<[f64; 3]>, f64) = match (width, data) {
         (Width::F32, AttributeData::DenseF32 { lanes: 3, values }) => {
@@ -382,7 +378,7 @@ fn assert_normals(result: &PostProcessRunOutcome, width: Width, expected: &[[f64
 }
 
 fn reject(fixture: &Fixture, mode: NormalMode) -> NormalIssue {
-    let (scene, evidence) = import_fixture(fixture).into_parts();
+    let (mut scene, evidence) = import_fixture(fixture).into_parts();
     let target = scene
         .meshes()
         .next()
@@ -392,7 +388,7 @@ fn reject(fixture: &Fixture, mode: NormalMode) -> NormalIssue {
         .unwrap()
         .id();
     let failure = generate_normals(
-        scene,
+        &mut scene,
         target,
         NormalOptions {
             mode,
@@ -402,12 +398,12 @@ fn reject(fixture: &Fixture, mode: NormalMode) -> NormalIssue {
         PostProcessControl::default(),
     )
     .expect_err("unresolved geometry must not publish a generation");
-    assert!(evidence.matches_scene(failure.input()));
-    assert_eq!(failure.input().generation(), target.generation());
-    let primitive = failure.input().primitive(target).unwrap();
+    assert!(evidence.matches_scene(&scene));
+    assert_eq!(scene.generation(), target.generation());
+    let primitive = scene.primitive(target).unwrap();
     assert_positions(primitive, fixture);
     assert!(primitive.normals(AttributeDomain::Corner).is_none());
-    let PostProcessRunError::Normals { failure } = failure.error() else {
+    let PostProcessRunError::Normals { failure } = &failure else {
         panic!("typed normal failure");
     };
     let resources = failure.resources().unwrap();
@@ -449,7 +445,7 @@ fn dense_and_sparse_f64_adjacent_huge_positions_generate_normals_and_retain_bits
             fixture.indices = indices.to_vec();
             for mode in [NormalMode::Flat, NormalMode::Smooth] {
                 assert_normals(
-                    &generate(&fixture, mode),
+                    &generate(&fixture, mode).0,
                     Width::F64,
                     &[[0.0, 0.0, sign]; 3],
                 );
@@ -474,7 +470,7 @@ fn f64_tiny_subnormal_and_opposite_extreme_faces_generate_without_raw_area_overf
         for storage in [Storage::Dense, Storage::Sparse { logical_count: 7 }] {
             for mode in [NormalMode::Flat, NormalMode::Smooth] {
                 assert_normals(
-                    &generate(&Fixture::triangle(positions, storage), mode),
+                    &generate(&Fixture::triangle(positions, storage), mode).0,
                     Width::F64,
                     &[[0.0, 0.0, 1.0]; 3],
                 );
@@ -508,7 +504,7 @@ fn f64_smooth_normals_use_one_primitive_scale_and_analytic_area_weights() {
                 groups: None,
             };
             assert_normals(
-                &generate(&fixture, NormalMode::Smooth),
+                &generate(&fixture, NormalMode::Smooth).0,
                 Width::F64,
                 &[
                     shared,
@@ -546,7 +542,7 @@ fn f64_smooth_cancellation_is_a_bucket_uncertainty_with_original_scene() {
         }
         fixture.groups = Some(vec![0, 0]);
         assert_normals(
-            &generate(&fixture, NormalMode::Smooth),
+            &generate(&fixture, NormalMode::Smooth).0,
             Width::F64,
             &[
                 [0.0, 0.0, 1.0],
@@ -580,7 +576,7 @@ fn sparse_f32_bucket_area_weights_retain_f64_replacement_width() {
                 groups,
             };
             assert_normals(
-                &generate(&fixture, NormalMode::Smooth),
+                &generate(&fixture, NormalMode::Smooth).0,
                 Width::F64,
                 &[
                     shared,
@@ -685,7 +681,7 @@ fn f32_positions_replacing_f64_normals_publish_actual_dense_f64_values() {
         for mode in [NormalMode::Flat, NormalMode::Smooth] {
             // The F64 specialization would reject these poorly conditioned edge differences.
             // Declared F32 operands retain the exact-product specialization even for F64 output.
-            assert_normals(&generate(&fixture, mode), Width::F64, &[expected; 3]);
+            assert_normals(&generate(&fixture, mode).0, Width::F64, &[expected; 3]);
         }
     }
 }
@@ -704,9 +700,9 @@ fn f32_only_inputs_keep_f32_output_and_f64_position_widens_f32_replacement() {
                 let mut fixture = Fixture::triangle(positions, storage);
                 fixture.width = Width::F32;
                 fixture.normal = normal;
-                assert_normals(&generate(&fixture, mode), Width::F32, &[expected; 3]);
+                assert_normals(&generate(&fixture, mode).0, Width::F32, &[expected; 3]);
                 fixture.width = Width::F64;
-                assert_normals(&generate(&fixture, mode), Width::F64, &[expected; 3]);
+                assert_normals(&generate(&fixture, mode).0, Width::F64, &[expected; 3]);
             }
         }
     }
@@ -720,8 +716,8 @@ fn sparse_f64_logical_domain_is_scanned_without_densifying_positions() {
         Storage::Sparse { logical_count },
     );
     let result = generate(&fixture, NormalMode::Smooth);
-    assert_normals(&result, Width::F64, &[[0.0, 0.0, 1.0]; 3]);
-    let resources = result.report().resources();
+    assert_normals(&result.0, Width::F64, &[[0.0, 0.0, 1.0]; 3]);
+    let resources = result.1.resources();
     assert!(resources.peak_staging_bytes() < 64 * 1024);
     assert!(resources.committed_canonical_bytes() < 64 * 1024);
     // Sparse logical validation admits at most seven rows per semantic work chunk.
@@ -753,7 +749,7 @@ fn nonindexed_f64_faces_do_not_weld_equal_positions() {
         };
         for mode in [NormalMode::Flat, NormalMode::Smooth] {
             assert_normals(
-                &generate(&fixture, mode),
+                &generate(&fixture, mode).0,
                 Width::F64,
                 &[
                     [0.0, 0.0, 1.0],
@@ -775,7 +771,7 @@ fn preserving_authored_f64_normals_keeps_the_original_generation_without_kernel_
         Storage::Sparse { logical_count: 7 },
     );
     fixture.normal = Some(Width::F64);
-    let (scene, evidence) = import_fixture(&fixture).into_parts();
+    let (mut scene, evidence) = import_fixture(&fixture).into_parts();
     let target = scene
         .meshes()
         .next()
@@ -785,20 +781,17 @@ fn preserving_authored_f64_normals_keeps_the_original_generation_without_kernel_
         .unwrap()
         .id();
     let result = generate_normals(
-        scene,
+        &mut scene,
         target,
         NormalOptions::default(),
         baozi_postprocess::TangentPolicy::Preserve,
         PostProcessControl::default(),
     )
     .unwrap();
-    assert!(evidence.matches_scene(result.scene()));
-    assert_eq!(
-        result.report().disposition(),
-        PostProcessRunDisposition::Unchanged
-    );
-    assert!(result.report().normal_generation().is_none());
-    let primitive = result.scene().primitive(target).unwrap();
+    assert!(evidence.matches_scene(&scene));
+    assert_eq!(result.disposition(), PostProcessRunDisposition::Unchanged);
+    assert!(result.normal_generation().is_none());
+    let primitive = scene.primitive(target).unwrap();
     assert_positions(primitive, &fixture);
     let AttributeData::SparseF64 {
         indices,

@@ -464,7 +464,7 @@ fn authored_gltf_tangents_reflect_without_claiming_a_construction_algorithm() ->
     let io =
         FileSystemAssetIo::from_capability(NativeDirectoryCapability::open_ambient(fixtures())?);
     let report = Importer::new()?.read_asset(&io, AssetPath::new(model("AnimatedMorphCube"))?)?;
-    let (scene, _) = report.into_parts();
+    let (mut scene, _) = report.into_parts();
     assert_eq!(scene.space().front_axis, baozi::Axis::PositiveZ);
     assert_eq!(scene.space().uv_origin, UvOrigin::UpperLeft);
     let tangents = |scene: &baozi::ValidatedScene| -> Vec<[f32; 4]> {
@@ -490,15 +490,14 @@ fn authored_gltf_tangents_reflect_without_claiming_a_construction_algorithm() ->
             .collect()
     };
     let before = tangents(&scene);
-    let (scene, _) = convert_scene_space(
-        scene,
+    convert_scene_space(
+        &mut scene,
         SpaceConversionOptions {
             target: Options::default().target,
             source_assumptions: None,
         },
         PostProcessControl::default(),
-    )?
-    .into_parts();
+    )?;
     for (before, after) in before.iter().zip(tangents(&scene)) {
         assert_eq!(after, [before[0], before[1], -before[2], -before[3]]);
     }

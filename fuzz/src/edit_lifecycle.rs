@@ -9,9 +9,9 @@ use baozi::{
         ExistingNormals, NormalCause, NormalMode, NormalOptions, PostProcessBudgets,
         PostProcessCancellationOrigin, PostProcessCancellationToken, PostProcessControl,
         PostProcessControlCause, PostProcessReport, PostProcessRunDisposition, PostProcessRunError,
-        PostProcessRunFailure, PostProcessRunOutcome, SpaceConversionCause, SpaceConversionOptions,
-        TangentPolicy, TrianglePreparationOptions, TriangulationCause, convert_scene_space,
-        generate_normals, prepare_triangles, triangle_vertices, triangulate_primitive,
+        SpaceConversionCause, SpaceConversionOptions, TangentPolicy, TrianglePreparationOptions,
+        TriangulationCause, convert_scene_space, generate_normals, prepare_triangles,
+        triangle_vertices, triangulate_primitive,
     },
 };
 use baozi_format_obj::{FORMAT_ID as OBJ_FORMAT_ID, ObjImporter};
@@ -104,10 +104,8 @@ pub fn run(data: &[u8]) -> Option<LifecycleRun> {
             },
             ..TrianglePreparationOptions::default()
         };
-        let result = prepare_triangles(scene, &targets, options, control(cancelled));
-        let (next, result) = finish_edit(result, before, cancelled);
-        scene = next;
-        preparation = Some(result);
+        let result = prepare_triangles(&mut scene, &targets, options, control(cancelled));
+        preparation = Some(finish_edit(&scene, result, before, cancelled));
     }
 
     if operations & 8 == 0
@@ -121,10 +119,8 @@ pub fn run(data: &[u8]) -> Option<LifecycleRun> {
         let target = primitive.id();
         let before = SceneState::capture(&scene, selected);
         let cancelled = cancellation == 1;
-        let result = triangulate_primitive(scene, target, control(cancelled));
-        let (next, result) = finish_edit(result, before, cancelled);
-        scene = next;
-        triangulation = Some(result);
+        let result = triangulate_primitive(&mut scene, target, control(cancelled));
+        triangulation = Some(finish_edit(&scene, result, before, cancelled));
     }
 
     // Reacquire a current-generation ID after triangulation, including failed/unchanged attempts.
@@ -138,15 +134,13 @@ pub fn run(data: &[u8]) -> Option<LifecycleRun> {
         let cancelled = cancellation == 2;
         let options = normal_options(policy);
         let result = generate_normals(
-            scene,
+            &mut scene,
             target,
             options,
             TangentPolicy::Preserve,
             control(cancelled),
         );
-        let (next, result) = finish_edit(result, before, cancelled);
-        scene = next;
-        normals = Some(result);
+        normals = Some(finish_edit(&scene, result, before, cancelled));
     }
 
     if operations & 4 != 0 {
@@ -168,10 +162,8 @@ pub fn run(data: &[u8]) -> Option<LifecycleRun> {
             target,
             source_assumptions: (policy & 8 == 0).then_some(TargetSpace::STANDARD),
         };
-        let result = convert_scene_space(scene, options, control(cancelled));
-        let (next, result) = finish_edit(result, before, cancelled);
-        scene = next;
-        conversion = Some(result);
+        let result = convert_scene_space(&mut scene, options, control(cancelled));
+        conversion = Some(finish_edit(&scene, result, before, cancelled));
     }
 
     // Final reads enumerate fresh handles, never an ID retained across a publication.
@@ -249,21 +241,22 @@ impl SceneState {
     }
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "the lifecycle driver retains the actual invocation failure for seed assertions"
+)]
 fn finish_edit(
-    result: Result<PostProcessRunOutcome, PostProcessRunFailure>,
+    scene: &ValidatedScene,
+    result: Result<PostProcessReport, PostProcessRunError>,
     before: SceneState,
     cancelled: bool,
-) -> (
-    ValidatedScene,
-    Result<PostProcessReport, PostProcessRunError>,
-) {
+) -> Result<PostProcessReport, PostProcessRunError> {
     match result {
-        Ok(outcome) => {
+        Ok(report) => {
             assert!(!cancelled, "a pre-cancelled edit must reject");
-            let (scene, report) = outcome.into_parts();
             assert_eq!(report.input_generation(), before.generation);
             assert_eq!(report.output_generation(), scene.generation());
-            assert!(report.matches_scene(&scene));
+            assert!(report.matches_scene(scene));
             assert_eq!(report.resources().current_live_bytes(), 0);
             assert_eq!(report.resources().active_reservations(), 0);
             match report.disposition() {
@@ -275,41 +268,31 @@ fn finish_edit(
                             Err(SceneLookupError::GenerationMismatch { .. })
                         ));
                     }
-                    read_digest(&scene);
+                    read_digest(scene);
                 }
-                PostProcessRunDisposition::Unchanged => before.assert_unchanged(&scene),
+                PostProcessRunDisposition::Unchanged => before.assert_unchanged(scene),
                 other => panic!("unhandled successful disposition: {other:?}"),
             }
-            (scene, Ok(report))
+            Ok(report)
         }
         Err(failure) => {
-            before.assert_unchanged(failure.input());
+            before.assert_unchanged(scene);
             // Allocation/startup can fail before the first cancellation checkpoint. Fixed seed
             // regressions still require actual token cancellation under healthy resource admission.
-            let startup_failure = match failure.error() {
+            let startup_failure = match &failure {
                 PostProcessRunError::ResourcePolicyInitialization => true,
-                PostProcessRunError::Triangulation { failure } => {
-                    matches!(failure.cause(), TriangulationCause::Start { .. })
-                }
-                PostProcessRunError::Normals { failure } => {
-                    matches!(failure.cause(), NormalCause::Start { .. })
-                }
-                PostProcessRunError::SpaceConversion { failure } => {
-                    matches!(failure.cause(), SpaceConversionCause::Start { .. })
-                }
                 PostProcessRunError::Preparation { failure } => {
                     matches!(
                         failure.cause(),
-                        baozi::postprocess::PreparationCause::Start(_)
+                        baozi::postprocess::PreparationCause::Initialization
                     )
                 }
                 _ => false,
             };
             if cancelled && !startup_failure {
-                assert_token_cancellation(failure.error());
+                assert_token_cancellation(&failure);
             }
-            let (scene, error) = failure.into_parts();
-            (scene, Err(error))
+            Err(failure)
         }
     }
 }

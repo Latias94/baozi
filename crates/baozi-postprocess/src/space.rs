@@ -19,10 +19,7 @@ use crate::operation::runtime::{EditInvocationError, REJECTION_CODE, plan_runtim
 use crate::scene_edit::{
     EditCanonicalSlots, EditCause, EditFailure, EditTerminal, PreparedEdit, validate_changed,
 };
-use crate::{
-    PostProcessControl, PostProcessReport, PostProcessRunError, PostProcessRunFailure,
-    PostProcessRunOutcome,
-};
+use crate::{PostProcessControl, PostProcessReport, PostProcessRunError};
 
 /// Spatial conventions requested for the complete Scene.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -43,7 +40,8 @@ impl Default for SpaceConversionOptions {
     }
 }
 
-/// Converts a Scene with explicit source facts, retaining the immutable input on ordinary failure.
+/// Converts a Scene with explicit source facts and replaces its root only on changed success.
+/// Any returned error preserves the caller's original Scene; reports and errors own their evidence.
 ///
 /// Positions use a signed-axis permutation and a positive uniform unit ratio. Nodes retain their
 /// authored Matrix/TRS form. Existing normals retain their physical direction, tangents transport
@@ -54,111 +52,116 @@ impl Default for SpaceConversionOptions {
 /// This operation does not change UV origin, generate tangents, or infer missing source units.
 #[allow(
     clippy::result_large_err,
-    reason = "failure returns the original Scene and terminal evidence"
+    reason = "the error retains the original invocation residue and terminal evidence"
 )]
 pub fn convert_scene_space(
-    input: ValidatedScene,
+    input: &mut ValidatedScene,
     options: SpaceConversionOptions,
     control: PostProcessControl,
-) -> Result<PostProcessRunOutcome, PostProcessRunFailure> {
+) -> Result<PostProcessReport, PostProcessRunError> {
     #[cfg(feature = "tracing")]
     let _span = tracing::info_span!("baozi.postprocess.convert_space").entered();
     let bootstrap = match SceneEditBootstrap::try_new() {
         Ok(value) => value,
         Err(_) => {
-            return crate::error::reject_resource_policy(input);
+            return Err(PostProcessRunError::ResourcePolicyInitialization);
         }
     };
     let (writer_limits, failure_requirements, admission) = bootstrap.into_parts();
     let Some((keys, ledger, start)) = plan_runtime(writer_limits) else {
-        return crate::error::reject_resource_policy(input);
+        return Err(PostProcessRunError::ResourcePolicyInitialization);
     };
-    let mut invocation_host = crate::operation::runtime::EditHost::new();
     let source_generation = input.generation();
-    let mut body_cause = None;
-    let did_attach = std::cell::Cell::new(false);
-    let source = &input;
-    let local_cause = &mut body_cause;
-    let attached = &did_attach;
-    let mut activation = Some((admission, failure_requirements));
-    let body = run_finite_scene_edit_body(
-        &mut invocation_host,
-        source,
-        control.into_runtime(),
-        ledger,
-        start,
-        move |parts, disposition| {
-            let mut startup = parts.startup;
-            let resolved = match startup.with_action_execution(keys.work, |runtime| {
-                run_unit(runtime, || {
-                    resolve_scene_space_conversion(
-                        source,
-                        options.target,
-                        options.source_assumptions,
-                    )
-                })
-            }) {
-                Ok(Ok(resolved)) => resolved,
-                Ok(Err(source)) => {
-                    *local_cause = Some(SpaceConversionCause::Source { source });
-                    if let Err(source) = startup.request_failure(disposition, REJECTION_CODE) {
+    let (result, mut invocation_error, body_cause) = {
+        let mut invocation_host = crate::operation::runtime::EditHost::new();
+        let mut body_cause = None;
+        let did_attach = std::cell::Cell::new(false);
+        let source = &*input;
+        let local_cause = &mut body_cause;
+        let attached = &did_attach;
+        let mut activation = Some((admission, failure_requirements));
+        let body = run_finite_scene_edit_body(
+            &mut invocation_host,
+            source,
+            control.into_runtime(),
+            ledger,
+            start,
+            move |parts, disposition| {
+                let mut startup = parts.startup;
+                let resolved = match startup.with_action_execution(keys.work, |runtime| {
+                    run_unit(runtime, || {
+                        resolve_scene_space_conversion(
+                            source,
+                            options.target,
+                            options.source_assumptions,
+                        )
+                    })
+                }) {
+                    Ok(Ok(resolved)) => resolved,
+                    Ok(Err(source)) => {
+                        *local_cause = Some(SpaceConversionCause::Source { source });
+                        if let Err(source) = startup.request_failure(disposition, REJECTION_CODE) {
+                            *local_cause = Some(source.into());
+                        }
+                        return Ok(());
+                    }
+                    Err(source) => {
+                        *local_cause = Some(source.into());
+                        if let Err(source) = startup.request_failure(disposition, REJECTION_CODE) {
+                            *local_cause = Some(source.into());
+                        }
+                        return Ok(());
+                    }
+                };
+                if resolved.is_unchanged() {
+                    if let Err(source) = startup.request_unchanged(disposition) {
                         *local_cause = Some(source.into());
                     }
                     return Ok(());
                 }
-                Err(source) => {
-                    *local_cause = Some(source.into());
-                    if let Err(source) = startup.request_failure(disposition, REJECTION_CODE) {
-                        *local_cause = Some(source.into());
+                let operation = match startup.attach() {
+                    Ok(operation) => operation,
+                    Err(_source) => return Ok(()),
+                };
+                attached.set(true);
+                let (admission, failure_requirements) = activation
+                    .take()
+                    .expect("the retained edit body activates at most once");
+                let owner = match operation.into_session_outcome_owner(
+                    keys.session_policy(),
+                    writer_limits,
+                    failure_requirements,
+                ) {
+                    Ok(owner) => owner,
+                    Err(source) => {
+                        return Err(source);
                     }
-                    return Ok(());
-                }
-            };
-            if resolved.is_unchanged() {
-                if let Err(source) = startup.request_unchanged(disposition) {
-                    *local_cause = Some(source.into());
-                }
-                return Ok(());
-            }
-            let operation = match startup.attach() {
-                Ok(operation) => operation,
-                Err(_source) => return Ok(()),
-            };
-            attached.set(true);
-            let (admission, failure_requirements) = activation
-                .take()
-                .expect("the retained edit body activates at most once");
-            let owner = match operation.into_session_outcome_owner(
-                keys.session_policy(),
-                writer_limits,
-                failure_requirements,
-            ) {
-                Ok(owner) => owner,
-                Err(source) => {
-                    return Err(source);
-                }
-            };
-            validate_changed(
-                source,
-                owner,
-                EditCanonicalSlots {
-                    output: parts.output,
-                    proof: parts.proof,
-                    activation: parts.activation,
-                    validation: parts.validation,
-                },
-                admission,
-                PreparedEdit::Space { resolved },
-                disposition,
-            )
-        },
-    );
-    let mut invocation_error = None;
-    let result = match body {
-        Ok(finish) => {
-            crate::scene_edit::finish_bound_edit(finish, did_attach.get(), &mut invocation_error)
-        }
-        Err(error) => Err(EditFailure::invocation(error, &mut invocation_error)),
+                };
+                validate_changed(
+                    source,
+                    owner,
+                    EditCanonicalSlots {
+                        output: parts.output,
+                        proof: parts.proof,
+                        activation: parts.activation,
+                        validation: parts.validation,
+                    },
+                    admission,
+                    PreparedEdit::Space { resolved },
+                    disposition,
+                )
+            },
+        );
+        let mut invocation_error = None;
+        let result = match body {
+            Ok(finish) => crate::scene_edit::finish_bound_edit(
+                finish,
+                did_attach.get(),
+                &mut invocation_error,
+            ),
+            Err(error) => Err(EditFailure::invocation(error, &mut invocation_error)),
+        };
+        (result, invocation_error, body_cause)
     };
     finish_conversion(
         input,
@@ -173,16 +176,16 @@ pub fn convert_scene_space(
 // Build the public result after materialization releases its nested stack frames.
 #[expect(
     clippy::result_large_err,
-    reason = "the public failure owns its original Scene and invocation residue without allocating"
+    reason = "the public error owns its original invocation residue without allocating"
 )]
 fn finish_conversion(
-    input: ValidatedScene,
+    input: &mut ValidatedScene,
     options: SpaceConversionOptions,
     source_generation: baozi_core::SceneGenerationId,
     result: Result<EditTerminal, EditFailure>,
     invocation_error: &mut Option<EditInvocationError>,
     body_cause: Option<SpaceConversionCause>,
-) -> Result<PostProcessRunOutcome, PostProcessRunFailure> {
+) -> Result<PostProcessReport, PostProcessRunError> {
     match result {
         Ok(EditTerminal::Unchanged { resources }) => {
             let report = PostProcessReport::space_conversion(
@@ -192,10 +195,10 @@ fn finish_conversion(
                 resources,
                 None,
             );
-            Ok(PostProcessRunOutcome::new(input, report))
+            Ok(report)
         }
         Ok(EditTerminal::Changed {
-            scene,
+            mut scene,
             evidence: SceneEditEvidence::SpaceConversion(evidence),
             resources,
         }) => {
@@ -207,34 +210,32 @@ fn finish_conversion(
                 resources,
                 Some(effects),
             );
-            Ok(PostProcessRunOutcome::new(scene, report))
+            std::mem::swap(input, &mut scene);
+            drop(scene);
+            Ok(report)
         }
-        Ok(_) => Err(failure(
-            input,
-            SpaceConversionFailure::new(SpaceConversionCause::Publication),
-        )),
-        Err(EditFailure::Invocation) => Err(PostProcessRunFailure::new(
-            input,
-            PostProcessRunError::Invocation {
-                failure: crate::PostProcessInvocationFailure::new(
-                    invocation_error
-                        .take()
-                        .expect("the entry owns its original invocation error"),
-                ),
-            },
-        )),
+        Ok(_) => Err(failure(SpaceConversionFailure::new(
+            SpaceConversionCause::Publication,
+        ))),
+        Err(EditFailure::Invocation) => Err(PostProcessRunError::Invocation {
+            failure: crate::PostProcessInvocationFailure::new(
+                invocation_error
+                    .take()
+                    .expect("the entry owns its original invocation error"),
+            ),
+        }),
         Err(EditFailure::Semantic(error)) => {
             let error = match body_cause {
                 Some(cause) => local_failure(cause, error),
                 None => error.into(),
             };
-            Err(failure(input, error))
+            Err(failure(error))
         }
     }
 }
 
-fn failure(input: ValidatedScene, failure: SpaceConversionFailure) -> PostProcessRunFailure {
-    PostProcessRunFailure::new(input, PostProcessRunError::SpaceConversion { failure })
+fn failure(failure: SpaceConversionFailure) -> PostProcessRunError {
+    PostProcessRunError::SpaceConversion { failure }
 }
 
 fn local_failure(

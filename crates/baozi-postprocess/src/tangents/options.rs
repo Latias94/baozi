@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 /// Treatment of authored tangent streams on the selected primitive.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ExistingTangents {
-    /// Return the original Scene unchanged if any Tangent stream already exists.
+    /// Preserve the caller's Scene if any Tangent stream already exists.
     #[default]
     Preserve,
     /// Generate when absent or replace one authored Tangent stream. Multiple streams reject.

@@ -26,7 +26,7 @@ fn fixture() -> baozi_import::ImportReport {
 #[test]
 fn cancellation_during_later_preparation_validation_and_publication_returns_original() {
     let polls = Arc::new(AtomicUsize::new(0));
-    let (scene, _) = fixture().into_parts();
+    let (mut scene, _) = fixture().into_parts();
     let targets: Vec<_> = scene
         .meshes()
         .flat_map(|m| m.primitives().map(|p| p.id()))
@@ -36,7 +36,7 @@ fn cancellation_during_later_preparation_validation_and_publication_returns_orig
         ..Default::default()
     };
     let baseline = prepare_triangles(
-        scene,
+        &mut scene,
         &targets,
         options,
         PostProcessControl::default().with_cancellation_signal(StopAt {
@@ -46,14 +46,14 @@ fn cancellation_during_later_preparation_validation_and_publication_returns_orig
     )
     .unwrap();
     assert_eq!(
-        baseline.report().geometry_preparation().unwrap().len(),
+        baseline.geometry_preparation().unwrap().len(),
         targets.len()
     );
     drop(baseline);
     let completed = polls.load(Ordering::Relaxed);
     assert!(completed > 100);
     for at in [completed / 3, completed * 2 / 3, completed - 3] {
-        let (scene, import) = fixture().into_parts();
+        let (mut scene, import) = fixture().into_parts();
         let targets: Vec<_> = scene
             .meshes()
             .flat_map(|m| m.primitives().map(|p| p.id()))
@@ -70,7 +70,7 @@ fn cancellation_during_later_preparation_validation_and_publication_returns_orig
             .collect();
         let generation = scene.generation();
         let failure = prepare_triangles(
-            scene,
+            &mut scene,
             &targets,
             options,
             PostProcessControl::default().with_cancellation_signal(StopAt {
@@ -79,14 +79,9 @@ fn cancellation_during_later_preparation_validation_and_publication_returns_orig
             }),
         )
         .unwrap_err();
-        assert_eq!(failure.input().generation(), generation);
-        assert!(import.matches_scene(failure.input()));
-        for (p, expected) in failure
-            .input()
-            .meshes()
-            .flat_map(|m| m.primitives())
-            .zip(&positions)
-        {
+        assert_eq!(scene.generation(), generation);
+        assert!(import.matches_scene(&scene));
+        for (p, expected) in scene.meshes().flat_map(|m| m.primitives()).zip(&positions) {
             assert!(p.normals(baozi_core::AttributeDomain::Corner).is_none());
             let baozi_core::AttributeData::DenseF32 { values, .. } = p.positions().unwrap().data()
             else {
@@ -97,7 +92,7 @@ fn cancellation_during_later_preparation_validation_and_publication_returns_orig
                 *expected
             );
         }
-        let PostProcessRunError::Preparation { failure } = failure.error() else {
+        let PostProcessRunError::Preparation { failure } = &failure else {
             panic!("preparation failure")
         };
         if let Some(resources) = failure.resources() {
@@ -109,7 +104,7 @@ fn cancellation_during_later_preparation_validation_and_publication_returns_orig
 
 #[test]
 fn read_only_selection_cancellation_stops_at_the_bounded_work_frontier() {
-    let (scene, import) = crate::test_fixtures::canonical_triangle_import().into_parts();
+    let (mut scene, import) = crate::test_fixtures::canonical_triangle_import().into_parts();
     let generation = scene.generation();
     let target = scene
         .meshes()
@@ -122,7 +117,7 @@ fn read_only_selection_cancellation_stops_at_the_bounded_work_frontier() {
     let interval = baozi_operation::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS;
     let targets = vec![target; interval];
     let failure = prepare_triangles(
-        scene,
+        &mut scene,
         &targets,
         TrianglePreparationOptions::default(),
         PostProcessControl::default().with_cancellation_signal(StopAt {
@@ -131,9 +126,9 @@ fn read_only_selection_cancellation_stops_at_the_bounded_work_frontier() {
         }),
     )
     .unwrap_err();
-    assert_eq!(failure.input().generation(), generation);
-    assert!(import.matches_scene(failure.input()));
-    let PostProcessRunError::Preparation { failure } = failure.error() else {
+    assert_eq!(scene.generation(), generation);
+    assert!(import.matches_scene(&scene));
+    let PostProcessRunError::Preparation { failure } = &failure else {
         panic!("typed read-only control failure")
     };
     assert!(matches!(

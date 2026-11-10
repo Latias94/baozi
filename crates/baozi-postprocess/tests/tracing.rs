@@ -77,7 +77,7 @@ fn tracing_is_fieldless_and_does_not_change_postprocess_results() {
         };
         let scene_without_subscriber = fixture();
         let scene_with_subscriber = fixture();
-        let run = |scene: baozi_core::ValidatedScene| {
+        let run = |mut scene: baozi_core::ValidatedScene| {
             let generation = scene.generation();
             let target = scene
                 .meshes()
@@ -87,22 +87,23 @@ fn tracing_is_fieldless_and_does_not_change_postprocess_results() {
                 .next()
                 .unwrap()
                 .id();
-            let outcome = triangulate_primitive(scene, target, PostProcessControl::default())
+            let outcome = triangulate_primitive(&mut scene, target, PostProcessControl::default())
                 .expect("the direct operation should succeed regardless of tracing");
             assert_eq!(
-                outcome.report().operation(),
+                outcome.operation(),
                 PostProcessOperation::Triangulate { target }
             );
-            assert_eq!(outcome.report().input_generation(), generation);
-            assert!(outcome.report().matches_scene(outcome.scene()));
-            assert_eq!(outcome.scene().generation() != generation, changed);
-            outcome
+            assert_eq!(outcome.input_generation(), generation);
+            assert!(outcome.matches_scene(&scene));
+            assert_eq!(scene.generation() != generation, changed);
+            (scene, outcome)
         };
-        let without_subscriber =
+        let (scene_without_subscriber, without_report) =
             with_default(NoSubscriber::default(), || run(scene_without_subscriber));
 
         let subscriber = CapturingSubscriber::default();
-        let with_subscriber = with_default(subscriber.clone(), || run(scene_with_subscriber));
+        let (scene_with_subscriber, with_report) =
+            with_default(subscriber.clone(), || run(scene_with_subscriber));
 
         assert_eq!(
             subscriber.captured_spans(),
@@ -116,21 +117,14 @@ fn tracing_is_fieldless_and_does_not_change_postprocess_results() {
         } else {
             PostProcessRunDisposition::Unchanged
         };
-        assert_eq!(without_subscriber.disposition(), expected);
-        assert_eq!(with_subscriber.disposition(), expected);
+        assert_eq!(without_report.disposition(), expected);
+        assert_eq!(with_report.disposition(), expected);
         assert_eq!(
-            without_subscriber.scene().canonical_block_count(),
-            with_subscriber.scene().canonical_block_count()
+            scene_without_subscriber.canonical_block_count(),
+            scene_with_subscriber.canonical_block_count()
         );
-        let primitive = |outcome: &baozi_postprocess::PostProcessRunOutcome| {
-            let primitive = outcome
-                .scene()
-                .meshes()
-                .next()
-                .unwrap()
-                .primitives()
-                .next()
-                .unwrap();
+        let primitive = |scene: &baozi_core::ValidatedScene| {
+            let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
             (
                 primitive.topology(),
                 primitive.vertex_count(),
@@ -139,9 +133,10 @@ fn tracing_is_fieldless_and_does_not_change_postprocess_results() {
                 primitive.indices().map(<[u32]>::to_vec),
             )
         };
-        assert_eq!(primitive(&without_subscriber), primitive(&with_subscriber));
-        let without_report = without_subscriber.report();
-        let with_report = with_subscriber.report();
+        assert_eq!(
+            primitive(&scene_without_subscriber),
+            primitive(&scene_with_subscriber)
+        );
         assert_eq!(without_report.resources(), with_report.resources());
         assert_eq!(
             without_report

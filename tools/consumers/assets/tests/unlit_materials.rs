@@ -194,16 +194,15 @@ fn optional_and_required_unlit_survive_conversion_and_source_owner_destruction()
             );
             assert_colors_and_uvs(report.scene())?;
             let before = ApplicationAsset::from_scene(report.scene())?;
-            let (scene, evidence) = report.into_parts();
-            let (scene, conversion) = convert_scene_space(
-                scene,
+            let (mut scene, evidence) = report.into_parts();
+            let conversion = convert_scene_space(
+                &mut scene,
                 SpaceConversionOptions {
                     target: Options::default().target,
                     source_assumptions: None,
                 },
                 PostProcessControl::default(),
-            )?
-            .into_parts();
+            )?;
             assert_eq!(conversion.disposition(), PostProcessRunDisposition::Changed);
             assert_colors_and_uvs(&scene)?;
             for (material, copied) in scene.materials().zip(&before.materials) {

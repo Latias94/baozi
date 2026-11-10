@@ -4,8 +4,8 @@ use baozi_core::{PrimitiveId, TopologyKind, ValidatedScene};
 use baozi_postprocess::{
     PostProcessCancellationOrigin, PostProcessCancellationToken, PostProcessControl,
     PostProcessControlCause, PostProcessOperation, PostProcessReport, PostProcessResourceEvidence,
-    PostProcessRunDisposition, PostProcessRunError, PostProcessRunFailure, PostProcessRunOutcome,
-    TriangulationCause, TriangulationFailure, TriangulationRemap, triangulate_primitive,
+    PostProcessRunDisposition, PostProcessRunError, TriangulationCause, TriangulationFailure,
+    TriangulationRemap, triangulate_primitive,
 };
 use common::{canonical_quad_import, canonical_triangle_import};
 use std::error::Error;
@@ -13,15 +13,15 @@ use std::time::{Duration, Instant};
 
 #[test]
 fn unchanged_operation_preserves_input_identity_and_import_evidence() {
-    let (scene, evidence) = canonical_triangle_import().into_parts();
+    let (mut scene, evidence) = canonical_triangle_import().into_parts();
     let generation = scene.generation();
     let blocks = scene.canonical_block_count();
     let target = primitive_id(&scene);
 
-    let success = triangulate_primitive(scene, target, PostProcessControl::default())
+    let success = triangulate_primitive(&mut scene, target, PostProcessControl::default())
         .expect("an existing triangle list should be unchanged");
     assert_eq!(success.disposition(), PostProcessRunDisposition::Unchanged);
-    let (scene, report) = success.into_parts();
+    let report = success;
 
     assert_eq!(scene.generation(), generation);
     assert_eq!(scene.canonical_block_count(), blocks);
@@ -57,7 +57,7 @@ fn unchanged_operation_preserves_input_identity_and_import_evidence() {
 
 #[test]
 fn expired_deadline_returns_the_original_scene_and_terminal_control_evidence() {
-    let (scene, evidence) = canonical_quad_import().into_parts();
+    let (mut scene, evidence) = canonical_quad_import().into_parts();
     let generation = scene.generation();
     let target = primitive_id(&scene);
     let deadline = Instant::now()
@@ -65,13 +65,13 @@ fn expired_deadline_returns_the_original_scene_and_terminal_control_evidence() {
         .expect("the monotonic clock should have at least one second of history");
 
     let failure = triangulate_primitive(
-        scene,
+        &mut scene,
         target,
         PostProcessControl::default().with_deadline(deadline),
     )
     .expect_err("an expired deadline must stop the direct operation");
-    assert_eq!(failure.input().generation(), generation);
-    let (scene, error) = failure.into_parts();
+    assert_eq!(scene.generation(), generation);
+    let error = failure;
 
     assert_eq!(scene.generation(), generation);
     assert!(evidence.matches_scene(&scene));
@@ -98,11 +98,11 @@ fn expired_deadline_returns_the_original_scene_and_terminal_control_evidence() {
 
 #[test]
 fn changed_budget_rejection_keeps_actual_work_after_input_is_released() {
-    let (scene, evidence) = canonical_quad_import().into_parts();
+    let (mut scene, evidence) = canonical_quad_import().into_parts();
     let generation = scene.generation();
     let target = primitive_id(&scene);
     let failure = baozi_postprocess::prepare_triangles(
-        scene,
+        &mut scene,
         &[target],
         baozi_postprocess::TrianglePreparationOptions {
             budgets: baozi_postprocess::PostProcessBudgets {
@@ -114,7 +114,7 @@ fn changed_budget_rejection_keeps_actual_work_after_input_is_released() {
         PostProcessControl::default(),
     )
     .expect_err("real quad lowering must reject its first staging allocation without storage");
-    let (scene, error) = failure.into_parts();
+    let error = failure;
     assert_eq!(scene.generation(), generation);
     assert!(evidence.matches_scene(&scene));
     assert_eq!(
@@ -157,29 +157,26 @@ fn changed_budget_rejection_keeps_actual_work_after_input_is_released() {
 
 #[test]
 fn reports_and_import_evidence_reject_other_generations() {
-    let (scene_a, evidence_a) = canonical_triangle_import().into_parts();
-    let (scene_b, evidence_b) = canonical_triangle_import().into_parts();
+    let (mut scene_a, evidence_a) = canonical_triangle_import().into_parts();
+    let (mut scene_b, evidence_b) = canonical_triangle_import().into_parts();
     let target_a = primitive_id(&scene_a);
     let target_b = primitive_id(&scene_b);
     assert_ne!(scene_a.generation(), scene_b.generation());
     assert!(!evidence_a.matches_scene(&scene_b));
     assert!(!evidence_b.matches_scene(&scene_a));
 
-    let success_a = triangulate_primitive(scene_a, target_a, PostProcessControl::default())
+    let success_a = triangulate_primitive(&mut scene_a, target_a, PostProcessControl::default())
         .expect("the first triangle list should be unchanged");
-    let success_b = triangulate_primitive(scene_b, target_b, PostProcessControl::default())
+    let success_b = triangulate_primitive(&mut scene_b, target_b, PostProcessControl::default())
         .expect("the second triangle list should be unchanged");
 
-    assert_ne!(
-        success_a.report().input_generation(),
-        success_b.report().input_generation()
-    );
-    assert!(evidence_a.matches_scene(success_a.scene()));
-    assert!(evidence_b.matches_scene(success_b.scene()));
-    assert!(success_a.report().matches_scene(success_a.scene()));
-    assert!(success_b.report().matches_scene(success_b.scene()));
-    assert!(!success_a.report().matches_scene(success_b.scene()));
-    assert!(!success_b.report().matches_scene(success_a.scene()));
+    assert_ne!(success_a.input_generation(), success_b.input_generation());
+    assert!(evidence_a.matches_scene(&scene_a));
+    assert!(evidence_b.matches_scene(&scene_b));
+    assert!(success_a.matches_scene(&scene_a));
+    assert!(success_b.matches_scene(&scene_b));
+    assert!(!success_a.matches_scene(&scene_b));
+    assert!(!success_b.matches_scene(&scene_a));
 }
 
 #[test]
@@ -215,27 +212,27 @@ fn public_direct_operation_types_preserve_thread_transfer_contracts() {
     assert_send_sync::<baozi_postprocess::SpaceConversionFailure>();
     assert_send_sync::<baozi_postprocess::SpaceConversionReport>();
     assert_send::<PostProcessControl>();
-    assert_send::<PostProcessRunFailure>();
-    assert_send::<PostProcessRunOutcome>();
 }
 
 #[test]
 #[allow(
     clippy::result_large_err,
-    reason = "thread transfer exercises the public inline original-Scene failure owner"
+    reason = "thread transfer preserves the actual inline invocation failure owner"
 )]
 fn direct_operation_and_detached_report_can_move_between_threads() {
-    let (scene, evidence) = canonical_quad_import().into_parts();
+    let (mut scene, evidence) = canonical_quad_import().into_parts();
     let target = primitive_id(&scene);
     let control = PostProcessControl::default();
 
-    let success = std::thread::spawn(move || triangulate_primitive(scene, target, control))
-        .join()
-        .expect("the direct-operation thread must not panic")
-        .expect("the quad should triangulate on another thread");
-    assert_eq!(success.disposition(), PostProcessRunDisposition::Changed);
-    assert!(!evidence.matches_scene(success.scene()));
-    let (scene, report) = success.into_parts();
+    let (scene, report) = std::thread::spawn(move || {
+        let report = triangulate_primitive(&mut scene, target, control);
+        (scene, report)
+    })
+    .join()
+    .expect("the direct-operation thread must not panic");
+    let report = report.expect("the quad should triangulate on another thread");
+    assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
+    assert!(!evidence.matches_scene(&scene));
     let output_generation = scene.generation();
     drop(scene);
     drop(evidence);
@@ -264,22 +261,19 @@ fn direct_operation_and_detached_report_can_move_between_threads() {
 
 #[test]
 fn failure_source_chain_retains_the_direct_cause_and_terminal_evidence() {
-    let (scene, evidence) = canonical_quad_import().into_parts();
+    let (mut scene, evidence) = canonical_quad_import().into_parts();
     let target = primitive_id(&scene);
     let cancellation = PostProcessCancellationToken::new();
     cancellation.cancel();
     let failure = triangulate_primitive(
-        scene,
+        &mut scene,
         target,
         PostProcessControl::default().with_cancellation(cancellation),
     )
     .expect_err("pre-cancelled triangulation must fail");
 
-    assert!(evidence.matches_scene(failure.input()));
-    let run_error = Error::source(&failure)
-        .and_then(|source| source.downcast_ref::<PostProcessRunError>())
-        .expect("the input owner must retain the typed invocation error");
-    let operation = Error::source(run_error)
+    assert!(evidence.matches_scene(&scene));
+    let operation = Error::source(&failure)
         .and_then(|source| source.downcast_ref::<TriangulationFailure>())
         .expect("the invocation error must retain direct-operation evidence");
     let cause = Error::source(operation)

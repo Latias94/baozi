@@ -194,12 +194,12 @@ fn layered_materials_keep_all_bindings_and_authored_presence_after_conversion_an
                 let (document, payload) = layered_document(factor);
                 let io = memory_io(&document, &payload)?;
                 let importer = Importer::new()?;
-                let (scene, evidence) = importer
+                let (mut scene, evidence) = importer
                     .read_asset(&io, AssetPath::new("appearance.gltf")?)?
                     .into_parts();
-                let scene = if convert {
-                    let (scene, report) = convert_scene_space(
-                        scene,
+                if convert {
+                    let report = convert_scene_space(
+                        &mut scene,
                         SpaceConversionOptions {
                             target: TargetSpace::try_new(
                                 Handedness::Left,
@@ -211,13 +211,9 @@ fn layered_materials_keep_all_bindings_and_authored_presence_after_conversion_an
                             source_assumptions: None,
                         },
                         PostProcessControl::default(),
-                    )?
-                    .into_parts();
+                    )?;
                     drop(report);
-                    scene
-                } else {
-                    scene
-                };
+                }
                 let asset = ApplicationAsset::from_scene(&scene)?;
                 drop((scene, evidence, importer, io, document, payload));
                 asset
@@ -847,7 +843,8 @@ fn source_format_keeps_real_uv1_normal_map_fields_without_inventing_mikk_tangent
 #[test]
 fn explicit_tangent_removal_rejects_authored_tangent_morphs_atomically() -> Result<()> {
     use baozi::postprocess::{
-        NormalOptions, PostProcessRunError, PostProcessRunFailure, PreparationCause, TangentPolicy,
+        NormalOptions, NormalOrientation, PostProcessRunError, PreparationCause, TangentPolicy,
+        TrianglePreparationOptions, prepare_triangles,
     };
     use baozi_asset_consumer::NormalIntent;
     let (mut document, payload) = document();
@@ -868,16 +865,44 @@ fn explicit_tangent_removal_rejects_authored_tangent_morphs_atomically() -> Resu
         },
     )
     .unwrap_err();
-    let failure = error.downcast::<PostProcessRunFailure>().unwrap();
-    let PostProcessRunError::Preparation { failure: reason } = failure.error() else {
-        panic!("expected original preparation failure: {failure:?}");
-    };
-    assert!(matches!(
-        reason.cause(),
-        PreparationCause::MorphDependency(baozi::MorphDeltaSemantic::Tangent)
-    ));
-    assert_eq!(failure.input().primitive_count(), 2);
-    for primitive in failure.input().meshes().next().unwrap().primitives() {
+    let failure = error.downcast::<PostProcessRunError>().unwrap();
+    let (mut scene, evidence) = Importer::new()?
+        .read_asset(&io, AssetPath::new("appearance.gltf")?)?
+        .into_parts();
+    let targets = scene
+        .meshes()
+        .flat_map(|mesh| mesh.primitives())
+        .map(|primitive| primitive.id())
+        .collect::<Vec<_>>();
+    let generation = scene.generation();
+    let rejected = prepare_triangles(
+        &mut scene,
+        &targets,
+        TrianglePreparationOptions {
+            normals: Some(NormalOptions::default()),
+            tangents: TangentPolicy::Remove,
+            orientation: NormalOrientation::SceneFrontFace {
+                assume_unknown: None,
+            },
+            ..TrianglePreparationOptions::default()
+        },
+        PostProcessControl::default(),
+    )
+    .unwrap_err();
+    for error in [failure.as_ref(), &rejected] {
+        let PostProcessRunError::Preparation { failure: reason } = error else {
+            panic!("expected original preparation failure: {error:?}");
+        };
+        assert!(matches!(
+            reason.cause(),
+            PreparationCause::MorphDependency(baozi::MorphDeltaSemantic::Tangent)
+        ));
+    }
+    assert_eq!(scene.generation(), generation);
+    assert!(evidence.matches_scene(&scene));
+    assert_eq!(scene.primitive_count(), 2);
+    for target in targets {
+        let primitive = scene.primitive(target)?;
         assert!(primitive.normals(AttributeDomain::Vertex).is_some());
         assert!(
             primitive

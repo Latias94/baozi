@@ -142,7 +142,7 @@ fn non_tangent_fields(primitive: PrimitiveRef<'_>) -> Vec<FieldState> {
 }
 
 fn assert_rejected(
-    scene: ValidatedScene,
+    mut scene: ValidatedScene,
     target: PrimitiveId,
     options: TangentOptions,
     control: PostProcessControl,
@@ -152,16 +152,16 @@ fn assert_rejected(
     let readable_target = primitive(&scene).id();
     let before = snapshot(&scene);
     let fields = non_tangent_fields(primitive(&scene));
-    let failure = generate_tangents(scene, target, options, control)
+    let failure = generate_tangents(&mut scene, target, options, control)
         .expect_err("unsupported generation must return the immutable input");
-    assert_eq!(failure.input().generation(), generation);
-    assert!(failure.input().primitive(readable_target).is_ok());
-    assert_eq!(non_tangent_fields(primitive(failure.input())), fields);
-    let after = snapshot(failure.input());
+    assert_eq!(scene.generation(), generation);
+    assert!(scene.primitive(readable_target).is_ok());
+    assert_eq!(non_tangent_fields(primitive(&scene)), fields);
+    let after = snapshot(&scene);
     assert_eq!(after.digest(), before.digest());
     assert_eq!(after.preview(), before.preview());
-    let PostProcessRunError::Tangents { failure: tangent } = failure.error() else {
-        panic!("expected a typed tangent error: {:?}", failure.error())
+    let PostProcessRunError::Tangents { failure: tangent } = &failure else {
+        panic!("expected a typed tangent error: {failure:?}")
     };
     assert!(
         expected(tangent.cause()),
@@ -174,7 +174,7 @@ fn assert_rejected(
     assert_eq!(resources.current_live_bytes(), 0);
     assert_eq!(resources.active_reservations(), 0);
     assert_eq!(resources.committed_canonical_bytes(), 0);
-    let (scene, error) = failure.into_parts();
+    let error = failure;
     drop(error);
     assert_eq!(snapshot(&scene).digest(), before.digest());
     scene
@@ -189,15 +189,13 @@ fn ordinary_and_mirrored_uvs_publish_corner_tangents_and_detached_evidence() {
         let source = String::from_utf8(TRIANGLE.to_vec())
             .unwrap()
             .replace("vt 1 0", &format!("vt {uv}"));
-        let (scene, import_evidence) = common::import_obj(source.as_bytes()).into_parts();
+        let (mut scene, import_evidence) = common::import_obj(source.as_bytes()).into_parts();
         let input = primitive(&scene).id();
         let input_count = scene.attribute_count();
         let options = corner_options();
         assert_eq!(options.existing, ExistingTangents::Preserve);
-        let (scene, report) =
-            generate_tangents(scene, input, options, PostProcessControl::default())
-                .unwrap()
-                .into_parts();
+        let report =
+            generate_tangents(&mut scene, input, options, PostProcessControl::default()).unwrap();
         assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
         assert_eq!(
             report.operation(),
@@ -240,23 +238,24 @@ fn ordinary_and_mirrored_uvs_publish_corner_tangents_and_detached_evidence() {
 
 #[test]
 fn changed_tangent_generation_fits_a_one_mib_caller_stack() {
-    let scene = common::import_obj(MIRRORED_SEAM).into_parts().0;
+    let mut scene = common::import_obj(MIRRORED_SEAM).into_parts().0;
     let target = primitive(&scene).id();
     let success = std::thread::Builder::new()
         .stack_size(1024 * 1024)
         .spawn(move || {
-            generate_tangents(
-                scene,
+            let report = generate_tangents(
+                &mut scene,
                 target,
                 corner_options(),
                 PostProcessControl::default(),
             )
-            .expect("changed tangent publication must fit a one MiB caller stack")
+            .expect("changed tangent publication must fit a one MiB caller stack");
+            (scene, report)
         })
         .unwrap()
         .join()
         .expect("the tangent operation thread must not panic");
-    let (scene, report) = success.into_parts();
+    let (scene, report) = success;
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
     assert_ne!(scene.generation(), target.generation());
     let evidence = report.tangent_generation().unwrap();
@@ -269,21 +268,20 @@ fn changed_tangent_generation_fits_a_one_mib_caller_stack() {
 
 #[test]
 fn mirrored_uv_seams_keep_shared_vertices_and_independent_corner_frames() {
-    let scene = common::import_obj(MIRRORED_SEAM).into_parts().0;
+    let mut scene = common::import_obj(MIRRORED_SEAM).into_parts().0;
     let target = primitive(&scene).id();
     assert_eq!(primitive(&scene).vertex_count(), 4);
     assert_eq!(
         primitive(&scene).indices(),
         Some([0, 1, 2, 0, 2, 3].as_slice())
     );
-    let (scene, _) = generate_tangents(
-        scene,
+    let _ = generate_tangents(
+        &mut scene,
         target,
         corner_options(),
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts();
+    .unwrap();
     let output = primitive(&scene);
     assert_eq!(output.vertex_count(), 4);
     assert_eq!(output.indices(), Some([0, 1, 2, 0, 2, 3].as_slice()));
@@ -308,17 +306,16 @@ fn opposite_and_tilted_authored_normals_control_the_frame() {
         let source = String::from_utf8(TRIANGLE.to_vec())
             .unwrap()
             .replace("vn 0 0 1", &format!("vn {normal}"));
-        let scene = common::import_obj(source.as_bytes()).into_parts().0;
+        let mut scene = common::import_obj(source.as_bytes()).into_parts().0;
         let target = primitive(&scene).id();
         let before = non_tangent_fields(primitive(&scene));
-        let (scene, _) = generate_tangents(
-            scene,
+        let _ = generate_tangents(
+            &mut scene,
             target,
             corner_options(),
             PostProcessControl::default(),
         )
-        .unwrap()
-        .into_parts();
+        .unwrap();
         assert_eq!(non_tangent_fields(primitive(&scene)), before);
         for tangent in generated_tangents(primitive(&scene)) {
             assert_tangent(tangent, expected);
@@ -332,16 +329,15 @@ fn finite_extreme_position_and_uv_scales_keep_the_same_unit_frame() {
         let source = format!(
             "v 0 0 0\nv {position} 0 0\nv 0 {position} 0\nvt 0 0\nvt {uv} 0\nvt 0 {uv}\nvn 0 0 1\nf 1/1/1 2/2/1 3/3/1\n"
         );
-        let scene = common::import_obj(source.as_bytes()).into_parts().0;
+        let mut scene = common::import_obj(source.as_bytes()).into_parts().0;
         let target = primitive(&scene).id();
-        let (scene, _) = generate_tangents(
-            scene,
+        let _ = generate_tangents(
+            &mut scene,
             target,
             corner_options(),
             PostProcessControl::default(),
         )
-        .unwrap()
-        .into_parts();
+        .unwrap();
         for tangent in generated_tangents(primitive(&scene)) {
             assert_tangent(tangent, [1.0, 0.0, 0.0, 1.0]);
         }
@@ -352,7 +348,7 @@ fn finite_extreme_position_and_uv_scales_keep_the_same_unit_frame() {
 fn generation_preserves_all_other_fields_and_an_unselected_primitive() {
     let mut source = MIRRORED_SEAM.to_vec();
     source.extend_from_slice(b"o untouched\ns off\nf 1/1/1 2/2/1 3/3/1\n");
-    let scene = common::import_obj(&source).into_parts().0;
+    let mut scene = common::import_obj(&source).into_parts().0;
     assert_eq!(scene.primitive_count(), 2);
     let target = primitive(&scene).id();
     let before = non_tangent_fields(primitive(&scene));
@@ -371,14 +367,13 @@ fn generation_preserves_all_other_fields_and_an_unselected_primitive() {
         scene.primitive_count(),
         scene.mesh_instance_count(),
     );
-    let (scene, _) = generate_tangents(
-        scene,
+    let _ = generate_tangents(
+        &mut scene,
         target,
         corner_options(),
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts();
+    .unwrap();
     assert_eq!(non_tangent_fields(primitive(&scene)), before);
     assert_eq!(primitive(&scene).indices(), indices.as_deref());
     assert_eq!(scene.space(), space);
@@ -407,11 +402,15 @@ fn generation_preserves_all_other_fields_and_an_unselected_primitive() {
 
 #[test]
 fn generated_attribute_provenance_still_reaches_the_imported_obj_source() {
-    let scene = common::import_obj(TRIANGLE).into_parts().0;
+    let mut scene = common::import_obj(TRIANGLE).into_parts().0;
     let old = primitive(&scene).id();
-    let (scene, _) = generate_tangents(scene, old, corner_options(), PostProcessControl::default())
-        .unwrap()
-        .into_parts();
+    let _ = generate_tangents(
+        &mut scene,
+        old,
+        corner_options(),
+        PostProcessControl::default(),
+    )
+    .unwrap();
     assert!(matches!(
         scene.primitive(old),
         Err(SceneLookupError::GenerationMismatch { .. })
@@ -447,16 +446,15 @@ fn generated_attribute_provenance_still_reaches_the_imported_obj_source() {
 
 #[test]
 fn stale_and_foreign_targets_reject_without_changing_a_readable_scene() {
-    let scene = common::import_obj(TRIANGLE).into_parts().0;
+    let mut scene = common::import_obj(TRIANGLE).into_parts().0;
     let stale = primitive(&scene).id();
-    let (scene, _) = generate_tangents(
-        scene,
+    let _ = generate_tangents(
+        &mut scene,
         stale,
         corner_options(),
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts();
+    .unwrap();
     let scene = assert_rejected(
         scene,
         stale,
@@ -647,7 +645,7 @@ fn tight_selected_work_budget_rejects_indexed_generation_before_output_allocatio
         .checked_add(12 + DISCOVERY_WORK)
         .unwrap();
     assert!(work_limit <= 150);
-    let (scene, import_evidence) = import_fixture(Fixture::WorkLimit).into_parts();
+    let (mut scene, import_evidence) = import_fixture(Fixture::WorkLimit).into_parts();
     let input = primitive(&scene);
     let target = input.id();
     assert_eq!(input.vertex_count(), 3);
@@ -668,7 +666,7 @@ fn tight_selected_work_budget_rejects_indexed_generation_before_output_allocatio
     let limits = SceneSnapshotLimits::try_new(4096, 16, 20_000_000).unwrap();
     let before = scene.capture_snapshot(limits).unwrap();
     let failure = baozi_postprocess::prepare_triangles(
-        scene,
+        &mut scene,
         &[target],
         baozi_postprocess::TrianglePreparationOptions {
             tangents: baozi_postprocess::TangentPolicy::Generate(vertex_options()),
@@ -681,19 +679,16 @@ fn tight_selected_work_budget_rejects_indexed_generation_before_output_allocatio
         PostProcessControl::default(),
     )
     .expect_err("the bounded allowance cannot complete indexed generation");
-    assert_eq!(failure.input().generation(), generation);
-    assert!(import_evidence.matches_scene(failure.input()));
-    assert_eq!(non_tangent_fields(primitive(failure.input())), fields);
-    assert_eq!(
-        failure.input().primitive(target).unwrap().corner_count(),
-        909_093
-    );
-    let after = failure.input().capture_snapshot(limits).unwrap();
+    assert_eq!(scene.generation(), generation);
+    assert!(import_evidence.matches_scene(&scene));
+    assert_eq!(non_tangent_fields(primitive(&scene)), fields);
+    assert_eq!(scene.primitive(target).unwrap().corner_count(), 909_093);
+    let after = scene.capture_snapshot(limits).unwrap();
     assert_eq!(after.digest(), before.digest());
     assert_eq!(after.preview(), before.preview());
     let PostProcessRunError::Preparation {
         failure: preparation,
-    } = failure.error()
+    } = &failure
     else {
         panic!("expected typed selected work admission failure")
     };
@@ -720,7 +715,7 @@ fn tight_selected_work_budget_rejects_indexed_generation_before_output_allocatio
     assert_eq!(resources.current_live_bytes(), 0);
     assert_eq!(resources.active_reservations(), 0);
     assert_eq!(resources.committed_canonical_bytes(), 0);
-    let (scene, error) = failure.into_parts();
+    let error = failure;
     drop(error);
     assert_eq!(
         scene.capture_snapshot(limits).unwrap().digest(),
@@ -731,16 +726,15 @@ fn tight_selected_work_budget_rejects_indexed_generation_before_output_allocatio
 
 #[test]
 fn reflection_transports_generated_tangents_using_their_own_sign_encoding() {
-    let scene = common::import_obj(MIRRORED_SEAM).into_parts().0;
+    let mut scene = common::import_obj(MIRRORED_SEAM).into_parts().0;
     let target = primitive(&scene).id();
-    let (scene, _) = generate_tangents(
-        scene,
+    let _ = generate_tangents(
+        &mut scene,
         target,
         corner_options(),
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts();
+    .unwrap();
     let target = TargetSpace::try_new(
         Handedness::Left,
         Axis::PositiveY,
@@ -749,16 +743,15 @@ fn reflection_transports_generated_tangents_using_their_own_sign_encoding() {
         FrontFaceWinding::CounterClockwise,
     )
     .unwrap();
-    let (scene, report) = convert_scene_space(
-        scene,
+    let report = convert_scene_space(
+        &mut scene,
         SpaceConversionOptions {
             target,
             source_assumptions: Some(TargetSpace::STANDARD),
         },
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts();
+    .unwrap();
     assert!(
         report
             .space_conversion_effects()
@@ -1097,19 +1090,18 @@ fn import_fixture(fixture: Fixture) -> ImportReport {
 fn explicit_vertex_and_corner_field_reads_follow_indexed_geometry() {
     for normal in [AttributeDomain::Vertex, AttributeDomain::Corner] {
         for uv in [AttributeDomain::Vertex, AttributeDomain::Corner] {
-            let scene = import_fixture(Fixture::Domains { normal, uv })
+            let mut scene = import_fixture(Fixture::Domains { normal, uv })
                 .into_parts()
                 .0;
             let target = primitive(&scene).id();
             let before = non_tangent_fields(primitive(&scene));
-            let (scene, _) = generate_tangents(
-                scene,
+            let _ = generate_tangents(
+                &mut scene,
                 target,
                 TangentOptions::new(normal, 0, uv),
                 PostProcessControl::default(),
             )
-            .unwrap()
-            .into_parts();
+            .unwrap();
             assert_eq!(primitive(&scene).indices(), Some([2, 0, 1].as_slice()));
             assert_eq!(non_tangent_fields(primitive(&scene)), before);
             for tangent in generated_tangents(primitive(&scene)) {
@@ -1121,37 +1113,35 @@ fn explicit_vertex_and_corner_field_reads_follow_indexed_geometry() {
 
 #[test]
 fn selected_sparse_uv_defaults_and_explicit_values_match_dense_generation() {
-    let dense = import_fixture(Fixture::Domains {
+    let mut dense = import_fixture(Fixture::Domains {
         normal: AttributeDomain::Vertex,
         uv: AttributeDomain::Vertex,
     })
     .into_parts()
     .0;
     let target = primitive(&dense).id();
-    let (dense, _) = generate_tangents(
-        dense,
+    let _ = generate_tangents(
+        &mut dense,
         target,
         vertex_options(),
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts();
+    .unwrap();
     let dense_tangents = generated_tangents(primitive(&dense));
     for tangent in dense_tangents {
         assert_tangent(tangent, [1.0, 0.0, 0.0, 1.0]);
     }
 
-    let sparse = import_fixture(Fixture::SparseUv).into_parts().0;
+    let mut sparse = import_fixture(Fixture::SparseUv).into_parts().0;
     let target = primitive(&sparse).id();
     assert_eq!(primitive(&sparse).indices(), Some([2, 0, 1].as_slice()));
-    let (sparse, _) = generate_tangents(
-        sparse,
+    let _ = generate_tangents(
+        &mut sparse,
         target,
         vertex_options(),
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts();
+    .unwrap();
     let output = primitive(&sparse);
     assert_eq!(generated_tangents(output), dense_tangents);
     let AttributeData::SparseF32 {
@@ -1185,12 +1175,11 @@ fn simultaneous_fields_use_the_exact_requested_normal_and_uv_domains() {
         (vertex_options(), [1.0, 0.0, 0.0, 1.0]),
         (corner_options(), [-0.8, 0.0, 0.6, -1.0]),
     ] {
-        let scene = import_fixture(Fixture::DualFields).into_parts().0;
+        let mut scene = import_fixture(Fixture::DualFields).into_parts().0;
         let target = primitive(&scene).id();
         let before = non_tangent_fields(primitive(&scene));
-        let (scene, _) = generate_tangents(scene, target, options, PostProcessControl::default())
-            .unwrap()
-            .into_parts();
+        let _ =
+            generate_tangents(&mut scene, target, options, PostProcessControl::default()).unwrap();
         assert_eq!(non_tangent_fields(primitive(&scene)), before);
         for tangent in generated_tangents(primitive(&scene)) {
             assert_tangent(tangent, expected);
@@ -1219,16 +1208,15 @@ fn simultaneous_fields_use_the_exact_requested_normal_and_uv_domains() {
 #[test]
 fn default_preserve_keeps_one_or_multiple_authored_streams_and_their_declarations() {
     for multiple in [false, true] {
-        let (scene, import_evidence) = import_fixture(Fixture::Authored { multiple }).into_parts();
+        let (mut scene, import_evidence) =
+            import_fixture(Fixture::Authored { multiple }).into_parts();
         let target = primitive(&scene).id();
         let before = snapshot(&scene);
         let generation = scene.generation();
         // Existing data wins before a missing requested field can trigger generation work.
         let options = TangentOptions::new(AttributeDomain::Corner, 9, AttributeDomain::Corner);
-        let (scene, report) =
-            generate_tangents(scene, target, options, PostProcessControl::default())
-                .unwrap()
-                .into_parts();
+        let report =
+            generate_tangents(&mut scene, target, options, PostProcessControl::default()).unwrap();
         assert_eq!(report.disposition(), PostProcessRunDisposition::Unchanged);
         assert!(report.tangent_generation().is_none());
         assert_eq!(scene.generation(), generation);
@@ -1268,20 +1256,19 @@ fn default_preserve_keeps_one_or_multiple_authored_streams_and_their_declaration
 
 #[test]
 fn explicit_replace_removes_the_single_authored_domain_and_publishes_corner_output() {
-    let scene = import_fixture(Fixture::Authored { multiple: false })
+    let mut scene = import_fixture(Fixture::Authored { multiple: false })
         .into_parts()
         .0;
     let target = primitive(&scene).id();
     let attribute_count = scene.attribute_count();
     let before = non_tangent_fields(primitive(&scene));
-    let (scene, report) = generate_tangents(
-        scene,
+    let report = generate_tangents(
+        &mut scene,
         target,
         replacement(vertex_options()),
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts();
+    .unwrap();
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
     assert!(
         report
@@ -1323,7 +1310,7 @@ fn dependent_normal_and_tangent_morph_deltas_reject_while_position_only_is_prese
         MorphDeltaSemantic::Normal,
         MorphDeltaSemantic::Tangent,
     ] {
-        let scene = import_fixture(Fixture::Morph {
+        let mut scene = import_fixture(Fixture::Morph {
             semantic: Some(semantic),
             authored: semantic == MorphDeltaSemantic::Tangent,
         })
@@ -1370,14 +1357,13 @@ fn dependent_normal_and_tangent_morph_deltas_reject_while_position_only_is_prese
                 panic!("dense Position delta")
             };
             let expected: Vec<_> = values.iter().map(|v| v.to_bits()).collect();
-            let (scene, report) = generate_tangents(
-                scene,
+            let report = generate_tangents(
+                &mut scene,
                 target,
                 replacement(vertex_options()),
                 PostProcessControl::default(),
             )
-            .unwrap()
-            .into_parts();
+            .unwrap();
             assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
             assert_eq!(non_tangent_fields(primitive(&scene)), fields);
             let baozi_core::MorphDeltaData::Dense { values } = primitive(&scene)
@@ -1417,21 +1403,20 @@ fn dependent_normal_and_tangent_morph_deltas_reject_while_position_only_is_prese
 
 #[test]
 fn preserve_returns_before_morph_rejection_but_replace_rejects_the_same_input() {
-    let (scene, import_evidence) = import_fixture(Fixture::Morph {
+    let (mut scene, import_evidence) = import_fixture(Fixture::Morph {
         semantic: Some(MorphDeltaSemantic::Normal),
         authored: true,
     })
     .into_parts();
     let target = primitive(&scene).id();
     let before = snapshot(&scene);
-    let (scene, report) = generate_tangents(
-        scene,
+    let report = generate_tangents(
+        &mut scene,
         target,
         vertex_options(),
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts();
+    .unwrap();
     assert_eq!(report.disposition(), PostProcessRunDisposition::Unchanged);
     assert!(report.tangent_generation().is_none());
     assert!(import_evidence.matches_scene(&scene));
@@ -1454,21 +1439,20 @@ fn preserve_returns_before_morph_rejection_but_replace_rejects_the_same_input() 
 
 #[test]
 fn empty_morph_targets_without_delta_streams_do_not_block_generation() {
-    let scene = import_fixture(Fixture::Morph {
+    let mut scene = import_fixture(Fixture::Morph {
         semantic: None,
         authored: false,
     })
     .into_parts()
     .0;
     let target = primitive(&scene).id();
-    let (scene, report) = generate_tangents(
-        scene,
+    let report = generate_tangents(
+        &mut scene,
         target,
         vertex_options(),
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts();
+    .unwrap();
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
     assert_eq!(
         primitive(&scene)
@@ -1490,14 +1474,14 @@ fn empty_morph_targets_without_delta_streams_do_not_block_generation() {
 #[test]
 fn precision_contract_replacing_wide_base_fields_never_projects_to_f32() {
     for fixture in [Fixture::WideNormal, Fixture::WideTangent] {
-        let scene = import_fixture(fixture).into_parts().0;
+        let mut scene = import_fixture(fixture).into_parts().0;
         let target = primitive(&scene).id();
         let generation = scene.generation();
         let before = snapshot(&scene);
         let normal = matches!(fixture, Fixture::WideNormal);
         let preserved = if normal {
             generate_normals(
-                scene,
+                &mut scene,
                 target,
                 NormalOptions::default(),
                 baozi_postprocess::TangentPolicy::Preserve,
@@ -1505,20 +1489,20 @@ fn precision_contract_replacing_wide_base_fields_never_projects_to_f32() {
             )
         } else {
             generate_tangents(
-                scene,
+                &mut scene,
                 target,
                 vertex_options(),
                 PostProcessControl::default(),
             )
         }
         .unwrap();
-        let (scene, report) = preserved.into_parts();
+        let report = preserved;
         assert_eq!(report.disposition(), PostProcessRunDisposition::Unchanged);
         assert_eq!(scene.generation(), generation);
         assert_eq!(snapshot(&scene).digest(), before.digest());
         let result = if normal {
             generate_normals(
-                scene,
+                &mut scene,
                 target,
                 NormalOptions {
                     existing: ExistingNormals::Replace,
@@ -1529,7 +1513,7 @@ fn precision_contract_replacing_wide_base_fields_never_projects_to_f32() {
             )
         } else {
             generate_tangents(
-                scene,
+                &mut scene,
                 target,
                 replacement(vertex_options()),
                 PostProcessControl::default(),
@@ -1537,7 +1521,7 @@ fn precision_contract_replacing_wide_base_fields_never_projects_to_f32() {
         };
         let output =
             result.expect("ordinary F32 dependencies replacing an F64 field must succeed at F64");
-        let (scene, report) = output.into_parts();
+        let report = output;
         assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
         let semantic = if normal {
             AttributeSemanticRef::Normal

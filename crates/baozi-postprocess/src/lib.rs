@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Direct, controlled operations on immutable validated Scenes.
+//! Controlled operations that atomically replace validated Scene roots.
 
 mod direct_error;
 mod error;
@@ -34,10 +34,7 @@ pub use baozi_operation::{
 pub use precision::GeometryNumericIssue;
 
 pub use direct_error::{TriangulationCause, TriangulationFailure};
-pub use error::{
-    PostProcessCancellationOrigin, PostProcessControlCause, PostProcessRunError,
-    PostProcessRunFailure,
-};
+pub use error::{PostProcessCancellationOrigin, PostProcessControlCause, PostProcessRunError};
 pub use operation::{
     PostProcessCancellationToken, PostProcessControl, PostProcessInvocationFailure,
     PostProcessResourceEvidence,
@@ -45,9 +42,7 @@ pub use operation::{
 pub use remap::{
     PrimitiveCorner, PrimitiveFace, PrimitiveVertex, TriangulationRemap, TriangulationRemapError,
 };
-pub use report::{
-    PostProcessOperation, PostProcessReport, PostProcessRunDisposition, PostProcessRunOutcome,
-};
+pub use report::{PostProcessOperation, PostProcessReport, PostProcessRunDisposition};
 pub use triangulate::triangulate_primitive;
 pub use triangulation::PolygonError as TriangulationIssue;
 

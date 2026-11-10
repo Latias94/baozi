@@ -126,8 +126,8 @@ pub fn process(io: &dyn AssetIo, source: AssetPath, options: Options) -> Result<
         Err(cause) => return Err(Box::new(NormalPolicyFailure::new(report, cause))),
     };
     let (mut scene, import_evidence) = report.into_parts();
-    let (prepared, report) = prepare_triangles(
-        scene,
+    let report = prepare_triangles(
+        &mut scene,
         &targets,
         TrianglePreparationOptions {
             normals,
@@ -141,26 +141,23 @@ pub fn process(io: &dyn AssetIo, source: AssetPath, options: Options) -> Result<
             ..TrianglePreparationOptions::default()
         },
         PostProcessControl::default(),
-    )?
-    .into_parts();
+    )?;
     record(&mut metrics, &report);
     metrics.selected_geometry_reconstructions = report
         .geometry_preparation()
         .map_or(0, |report| report.geometry_reconstruction_count());
     drop(report);
     drop(targets);
-    let (converted, report) = convert_scene_space(
-        prepared,
+    let report = convert_scene_space(
+        &mut scene,
         SpaceConversionOptions {
             target: options.target,
             source_assumptions: options.source_assumptions,
         },
         PostProcessControl::default(),
-    )?
-    .into_parts();
+    )?;
     record(&mut metrics, &report);
     drop(report);
-    scene = converted;
     metrics.postprocess_micros = started.elapsed().as_micros();
 
     let started = Instant::now();

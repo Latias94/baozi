@@ -184,7 +184,7 @@ fn import(fixture: Fixture) -> ImportReport {
 }
 
 fn assert_basis(fixture: Fixture, expected: [f64; 4]) {
-    let (scene, import_evidence) = import(fixture).into_parts();
+    let (mut scene, import_evidence) = import(fixture).into_parts();
     let target = scene
         .meshes()
         .next()
@@ -194,13 +194,13 @@ fn assert_basis(fixture: Fixture, expected: [f64; 4]) {
         .unwrap()
         .id();
     let output = generate_tangents(
-        scene,
+        &mut scene,
         target,
         TangentOptions::new(AttributeDomain::Corner, 0, AttributeDomain::Corner),
         PostProcessControl::default(),
     )
     .expect("ordinary declared F64 fields must generate a retained F64 tangent");
-    let (scene, report) = output.into_parts();
+    let report = output;
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
     assert_eq!(report.resources().current_live_bytes(), 0);
     assert_eq!(report.resources().active_reservations(), 0);
@@ -213,7 +213,7 @@ fn assert_basis(fixture: Fixture, expected: [f64; 4]) {
     let AttributeData::DenseF64 { lanes: 4, values } = tangent.data() else {
         panic!("the widest dependency determines the generated scalar width");
     };
-    for value in values.chunks_exact(4) {
+    for value in values.as_chunks::<4>().0 {
         for (&actual, expected) in value.iter().zip(expected) {
             assert!((actual - expected).abs() <= 16.0 * f64::EPSILON);
         }
@@ -350,7 +350,7 @@ fn common_primitive_scale_includes_the_used_sparse_default() {
         sparse_default: [2.0_f64.powi(1000), 0.0, 0.0],
         ..Fixture::BASIC
     };
-    let (scene, _) = import(fixture).into_parts();
+    let (mut scene, _) = import(fixture).into_parts();
     let target = scene
         .meshes()
         .next()
@@ -361,18 +361,16 @@ fn common_primitive_scale_includes_the_used_sparse_default() {
         .id();
     let generation = scene.generation();
     let failure = generate_tangents(
-        scene,
+        &mut scene,
         target,
         TangentOptions::new(AttributeDomain::Corner, 0, AttributeDomain::Corner),
         PostProcessControl::default(),
     )
     .unwrap_err();
-    assert_eq!(failure.input().generation(), generation);
-    assert!(
-        matches!(failure.error(), PostProcessRunError::Tangents { failure }
-        if matches!(failure.cause(), TangentCause::Issue { issue: TangentIssue::Scaling {
-            semantic: baozi_core::AttributeSemanticKind::Position,
-            element: Some(1), issue: GeometryNumericIssue::ScalingUnderflow,
-        }}))
-    );
+    assert_eq!(scene.generation(), generation);
+    assert!(matches!(&failure, PostProcessRunError::Tangents { failure }
+    if matches!(failure.cause(), TangentCause::Issue { issue: TangentIssue::Scaling {
+        semantic: baozi_core::AttributeSemanticKind::Position,
+        element: Some(1), issue: GeometryNumericIssue::ScalingUnderflow,
+    }})));
 }

@@ -27,7 +27,7 @@ impl baozi_operation::CancellationSignal for StopAtPoll {
 }
 
 fn run(stop: usize, panic: bool) -> usize {
-    let (scene, evidence) = test_fixtures::import_obj(
+    let (mut scene, evidence) = test_fixtures::import_obj(
         b"v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nvn 0 0 1\nf 1/1/1 2/2/1 3/3/1\n",
     )
     .into_parts();
@@ -44,7 +44,7 @@ fn run(stop: usize, panic: bool) -> usize {
     let generation = scene.generation();
     let polls = Arc::new(AtomicUsize::new(0));
     let result = generate_tangents(
-        scene,
+        &mut scene,
         target,
         TangentOptions::new(AttributeDomain::Corner, 0, AttributeDomain::Corner),
         PostProcessControl::default().with_cancellation_signal(StopAtPoll {
@@ -54,27 +54,26 @@ fn run(stop: usize, panic: bool) -> usize {
         }),
     );
     if stop == usize::MAX {
-        let (scene, report) = result.expect("baseline must publish Tangents").into_parts();
+        let report = result.expect("baseline must publish Tangents");
         assert_eq!(report.resources().current_live_bytes(), 0);
         assert_eq!(report.resources().active_reservations(), 0);
         drop(scene);
         assert_eq!(report.tangent_generation().unwrap().input_target(), target);
     } else {
         let failure = result.expect_err("the selected poll must stop generation");
-        assert_eq!(failure.input().generation(), generation);
-        assert!(evidence.matches_scene(failure.input()));
+        assert_eq!(scene.generation(), generation);
+        assert!(evidence.matches_scene(&scene));
         assert!(
-            failure
-                .input()
+            scene
                 .primitive(target)
                 .unwrap()
                 .attributes()
                 .all(|a| { a.semantic() != AttributeSemanticRef::Tangent })
         );
-        let after = failure.input().capture_snapshot(limits).unwrap();
+        let after = scene.capture_snapshot(limits).unwrap();
         assert_eq!(after.digest(), before.digest());
         assert_eq!(after.preview(), before.preview());
-        let PostProcessRunError::Tangents { failure } = failure.error() else {
+        let PostProcessRunError::Tangents { failure } = &failure else {
             panic!("a started tangent operation must retain its typed failure");
         };
         assert!(

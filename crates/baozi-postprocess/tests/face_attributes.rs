@@ -352,10 +352,10 @@ fn f64_color_list_sampling_follows_vertex_corner_and_face_domains_before_lowerin
 #[test]
 fn f64_colors_keep_literal_bits_through_selected_triangulation_and_numeric_space_conversion() {
     for sparse in [false, true] {
-        let scene = scene(TopologyKind::Polygons, sparse, false);
+        let mut scene = scene(TopologyKind::Polygons, sparse, false);
         let target = primitive(&scene, 0).id();
-        let (prepared, report) = prepare_triangles(
-            scene,
+        let report = prepare_triangles(
+            &mut scene,
             &[target],
             TrianglePreparationOptions {
                 tangents: TangentPolicy::Generate(TangentOptions::new(
@@ -367,8 +367,8 @@ fn f64_colors_keep_literal_bits_through_selected_triangulation_and_numeric_space
             },
             PostProcessControl::default(),
         )
-        .unwrap()
-        .into_parts();
+        .unwrap();
+        let mut prepared = scene;
         let remap = report.geometry_preparation().unwrap().target(0).unwrap();
         assert_eq!(remap.source_face_triangle_offsets().unwrap(), &[0, 2, 3]);
         let corners: Vec<_> = remap
@@ -393,8 +393,8 @@ fn f64_colors_keep_literal_bits_through_selected_triangulation_and_numeric_space
             &[0, 1],
             sparse,
         );
-        let output = convert_scene_space(
-            prepared,
+        convert_scene_space(
+            &mut prepared,
             SpaceConversionOptions {
                 target: TargetSpace::try_new(
                     Handedness::Left,
@@ -408,9 +408,8 @@ fn f64_colors_keep_literal_bits_through_selected_triangulation_and_numeric_space
             },
             PostProcessControl::default(),
         )
-        .unwrap()
-        .into_parts()
-        .0;
+        .unwrap();
+        let output = prepared;
         let converted = primitive(&output, 0);
         let Some(AttributeElement::F32(position)) = converted.positions().unwrap().element(1)
         else {
@@ -466,10 +465,10 @@ fn selected_lowering_and_tangents_follow_original_faces_and_leave_sibling_source
         TopologyKind::Polygons,
     ] {
         for sparse in [false, true] {
-            let scene = scene(topology, sparse, true);
+            let mut scene = scene(topology, sparse, true);
             let target = primitive(&scene, 0).id();
-            let output = prepare_triangles(
-                scene,
+            prepare_triangles(
+                &mut scene,
                 &[target],
                 TrianglePreparationOptions {
                     tangents: TangentPolicy::Generate(TangentOptions::new(
@@ -481,9 +480,8 @@ fn selected_lowering_and_tangents_follow_original_faces_and_leave_sibling_source
                 },
                 PostProcessControl::default(),
             )
-            .unwrap()
-            .into_parts()
-            .0;
+            .unwrap();
+            let output = scene;
             let faces: &[usize] = if topology == TopologyKind::Polygons {
                 &[0, 0, 1]
             } else {
@@ -498,8 +496,8 @@ fn selected_lowering_and_tangents_follow_original_faces_and_leave_sibling_source
             let AttributeData::DenseF64 { lanes: 4, values } = tangents.data() else {
                 panic!("F64 face dependency must produce F64 tangents")
             };
-            for (face, tangent) in values.chunks_exact(12).enumerate() {
-                for tuple in tangent.chunks_exact(4) {
+            for (face, tangent) in values.as_chunks::<12>().0.iter().enumerate() {
+                for tuple in tangent.as_chunks::<4>().0 {
                     assert_eq!(
                         tuple,
                         &[1.0, 0.0, 0.0, if faces[face] == 0 { 1.0 } else { -1.0 }]
@@ -527,10 +525,10 @@ fn selected_lowering_and_tangents_follow_original_faces_and_leave_sibling_source
 
 #[test]
 fn replacing_face_normals_keeps_custom_keys_colors_and_binds_tangents_to_corner_normals() {
-    let scene = scene(TopologyKind::Polygons, true, true);
+    let mut scene = scene(TopologyKind::Polygons, true, true);
     let target = primitive(&scene, 0).id();
-    let (output, report) = prepare_triangles(
-        scene,
+    let report = prepare_triangles(
+        &mut scene,
         &[target],
         TrianglePreparationOptions {
             normals: Some(NormalOptions {
@@ -546,8 +544,8 @@ fn replacing_face_normals_keeps_custom_keys_colors_and_binds_tangents_to_corner_
         },
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts();
+    .unwrap();
+    let output = scene;
     let selected = primitive(&output, 0);
     let corners: Vec<_> = report
         .geometry_preparation()
@@ -598,9 +596,9 @@ fn list_assembly_samples_each_authored_face_before_lowering() {
 
 #[test]
 fn winding_edit_retains_custom_identity_and_face_sampling() {
-    let scene = scene(TopologyKind::TriangleList, true, true);
-    let output = convert_scene_space(
-        scene,
+    let mut scene = scene(TopologyKind::TriangleList, true, true);
+    convert_scene_space(
+        &mut scene,
         SpaceConversionOptions {
             target: TargetSpace::try_new(
                 Handedness::Right,
@@ -614,9 +612,8 @@ fn winding_edit_retains_custom_identity_and_face_sampling() {
         },
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts()
-    .0;
+    .unwrap();
+    let output = scene;
     let primitive = primitive(&output, 0);
     assert_eq!(primitive.indices(), Some([0, 2, 1, 0, 3, 2].as_slice()));
     assert_fields(primitive, &[0, 1]);
@@ -639,9 +636,9 @@ fn winding_edit_retains_custom_identity_and_face_sampling() {
 
 #[test]
 fn reflection_transports_sparse_face_normals_without_normalizing_or_scaling_them() {
-    let scene = scene(TopologyKind::TriangleList, true, false);
-    let output = convert_scene_space(
-        scene,
+    let mut scene = scene(TopologyKind::TriangleList, true, false);
+    convert_scene_space(
+        &mut scene,
         SpaceConversionOptions {
             target: TargetSpace::try_new(
                 Handedness::Left,
@@ -655,9 +652,8 @@ fn reflection_transports_sparse_face_normals_without_normalizing_or_scaling_them
         },
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts()
-    .0;
+    .unwrap();
+    let mut output = scene;
     let surface = primitive(&output, 0);
     let AttributeData::SparseF64 {
         indices,
@@ -682,15 +678,14 @@ fn reflection_transports_sparse_face_normals_without_normalizing_or_scaling_them
         [0.0_f64.to_bits(), 0.0_f64.to_bits(), 2.0_f64.to_bits()]
     );
     let target = surface.id();
-    let generated = generate_tangents(
-        output,
+    generate_tangents(
+        &mut output,
         target,
         TangentOptions::new(AttributeDomain::Face, 0, AttributeDomain::Vertex),
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts()
-    .0;
+    .unwrap();
+    let generated = output;
     assert!(
         primitive(&generated, 0)
             .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Corner)

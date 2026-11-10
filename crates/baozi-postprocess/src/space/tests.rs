@@ -35,7 +35,7 @@ fn options() -> SpaceConversionOptions {
 #[test]
 fn conversion_cancellation_during_planning_validation_and_publication_releases_all_storage() {
     let run = |stop| {
-        let (scene, evidence) = common::canonical_triangle_import().into_parts();
+        let (mut scene, evidence) = common::canonical_triangle_import().into_parts();
         let generation = scene.generation();
         let polls = Arc::new(AtomicUsize::new(0));
         let signal = CancelAtPoll {
@@ -43,16 +43,14 @@ fn conversion_cancellation_during_planning_validation_and_publication_releases_a
             stop,
         };
         let result = convert_scene_space(
-            scene,
+            &mut scene,
             options(),
             PostProcessControl::default().with_cancellation_signal(signal),
         );
         if stop == usize::MAX {
             drop(result.expect("baseline must complete"));
         } else {
-            let (scene, error) = result
-                .expect_err("the selected poll must cancel")
-                .into_parts();
+            let error = result.expect_err("the selected poll must cancel");
             assert_eq!(scene.generation(), generation);
             assert!(evidence.matches_scene(&scene));
             assert_eq!(scene.space().unit_scale_to_meters, None);
@@ -104,11 +102,9 @@ fn ordinary_host_unwind_drops_converted_scene_and_detached_report() {
 
     let measured = allocation_counter::measure(|| {
         let panic = std::panic::catch_unwind(|| {
-            let (scene, evidence) = common::canonical_triangle_import().into_parts();
-            let (scene, report) =
-                convert_scene_space(scene, options(), PostProcessControl::default())
-                    .unwrap()
-                    .into_parts();
+            let (mut scene, evidence) = common::canonical_triangle_import().into_parts();
+            let report =
+                convert_scene_space(&mut scene, options(), PostProcessControl::default()).unwrap();
             drop(evidence);
             assert!(report.matches_scene(&scene));
             panic!("ordinary host panic after successful conversion");

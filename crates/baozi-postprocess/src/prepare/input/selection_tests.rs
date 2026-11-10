@@ -494,17 +494,14 @@ fn source_snapshot(scene: &ValidatedScene) -> Vec<SourcePrimitive> {
 }
 
 fn owned_unattached_failure(
-    failure: crate::PostProcessRunFailure,
+    scene: ValidatedScene,
+    error: crate::PostProcessRunError,
     import: baozi_import::ImportEvidence,
     original: &[SourcePrimitive],
 ) -> crate::PreparationFailure {
-    assert_eq!(
-        failure.input().generation(),
-        original[0].target.generation()
-    );
-    assert!(import.matches_scene(failure.input()));
-    assert_eq!(source_snapshot(failure.input()), original);
-    let (scene, error) = failure.into_parts();
+    assert_eq!(scene.generation(), original[0].target.generation());
+    assert!(import.matches_scene(&scene));
+    assert_eq!(source_snapshot(&scene), original);
     drop(scene);
     drop(import);
     let crate::PostProcessRunError::Preparation { failure } = error else {
@@ -524,10 +521,10 @@ fn owned_unattached_failure(
 }
 
 fn canonical_selection_failure(
-    scene: ValidatedScene,
+    scene: &mut ValidatedScene,
     targets: &[PrimitiveId],
     control: crate::PostProcessControl,
-) -> crate::PostProcessRunFailure {
+) -> crate::PostProcessRunError {
     // These injected leaves belong to the canonical resolver. Public lean discovery has
     // separate exact-budget and cancellation coverage without a runtime policy injection.
     super::super::run_canonical(
@@ -558,7 +555,7 @@ fn actual_many_selection_denies_each_remaining_leaf_before_its_closure() {
         Leaf::Comparison,
         Leaf::Duplicate,
     ] {
-        let (scene, import) = many_fixture().into_parts();
+        let (mut scene, import) = many_fixture().into_parts();
         let original = source_snapshot(&scene);
         assert_eq!(original.len(), 3);
         let authored = [original[0].target, original[1].target, original[2].target];
@@ -577,7 +574,7 @@ fn actual_many_selection_denies_each_remaining_leaf_before_its_closure() {
         };
         let recording = Recording::start(Fault::Deny(leaf, occurrence));
         let failure =
-            canonical_selection_failure(scene, &targets, crate::PostProcessControl::default());
+            canonical_selection_failure(&mut scene, &targets, crate::PostProcessControl::default());
         let trace = recording.finish();
         trace.assert_stopped(leaf, &expected);
         let before = trace.frontier.as_ref().unwrap().work;
@@ -609,7 +606,7 @@ fn actual_many_selection_denies_each_remaining_leaf_before_its_closure() {
             );
             assert!(trace.events.contains(&Event::Returned(Leaf::Swap, true)));
         }
-        let failure = owned_unattached_failure(failure, import, &original);
+        let failure = owned_unattached_failure(scene, failure, import, &original);
         let PreparationCause::Runtime(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
             dimension,
             class,
@@ -637,7 +634,7 @@ fn actual_many_selection_denies_each_remaining_leaf_before_its_closure() {
 
 #[test]
 fn actual_many_lookup_cancellation_preserves_the_completed_reader_prefix() {
-    let (scene, import) = many_fixture().into_parts();
+    let (mut scene, import) = many_fixture().into_parts();
     let original = source_snapshot(&scene);
     assert_eq!(original.len(), 3);
     let authored = [original[0].target, original[1].target, original[2].target];
@@ -646,7 +643,7 @@ fn actual_many_lookup_cancellation_preserves_the_completed_reader_prefix() {
     let targets: Vec<_> = authored.into_iter().cycle().take(prefix + 2).collect();
     let recording = Recording::start(Fault::CancelLookup(prefix));
     let failure = canonical_selection_failure(
-        scene,
+        &mut scene,
         &targets,
         crate::PostProcessControl::default().with_cancellation_signal(SelectionCancellation),
     );
@@ -666,7 +663,7 @@ fn actual_many_lookup_cancellation_preserves_the_completed_reader_prefix() {
     let rejected = trace.rejected.as_ref().unwrap();
     assert_eq!(rejected.work, frontier.work);
     assert_eq!(rejected.polls, frontier.polls + 1);
-    let failure = owned_unattached_failure(failure, import, &original);
+    let failure = owned_unattached_failure(scene, failure, import, &original);
     assert!(matches!(
         failure.cause(),
         PreparationCause::Control(crate::PostProcessControlCause::Cancelled {

@@ -11,6 +11,10 @@ explicitly replaces them through `generate_normals`. It then converts the comple
 to left-handed centimeters with explicit source assumptions, checking reflected positions and
 triangle index/UV lane pairing. UVs survive all three operations and each report's retained
 evidence remains readable after Scene teardown.
+Every postprocess entry point borrows the same `&mut ValidatedScene` and returns an owned
+`PostProcessReport` with resource evidence and effects. Successful calls update that variable to
+the final generation, including unchanged results; `PostProcessRunError` returns directly on
+rejection while the input Scene and generation remain available to the caller.
 `verify` takes the expected format set from its caller; it never infers expectations from registration.
 
 The custom fixture implements `Format` with `Options = NoFormatOptions` and compiles its defaults

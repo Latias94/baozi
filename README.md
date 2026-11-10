@@ -121,17 +121,17 @@ let import = Importer::new()?.read_bytes(
     "quad.obj",
     b"v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n",
 )?;
-let (scene, import_evidence) = import.into_parts();
+let (mut scene, import_evidence) = import.into_parts();
 let target = scene.meshes().next().unwrap().primitives().next().unwrap().id();
-let (scene, report) = prepare_triangles(
-    scene,
+let report = prepare_triangles(
+    &mut scene,
     &[target],
     TrianglePreparationOptions {
         normals: Some(NormalOptions::default()),
         ..Default::default()
     },
     PostProcessControl::default(),
-)?.into_parts();
+)?;
 assert!(report.matches_scene(&scene));
 let preparation = report.geometry_preparation().unwrap();
 assert_eq!(preparation.geometry_reconstruction_count(), 1);
@@ -140,10 +140,11 @@ assert!(scene.primitive(target)?.normals(AttributeDomain::Corner).is_some());
 ```
 
 Import evidence retains its original generation; the postprocess report identifies the output.
-Failures return the original immutable Scene through `PostProcessRunFailure::into_parts()`.
+Direct operations exclusively borrow the Scene and return a report. A typed error leaves the
+caller's Scene and generation unchanged; no recovery or result-unpacking step is needed.
 The selected request accepts any number of current-generation primitive IDs. It plans and
 reconstructs geometry once, then publishes one generation. Duplicate/stale IDs, a later target
-failure, cancellation, or exhausted `PostProcessBudgets` return the original Scene. Reports retain
+failure, cancellation, or exhausted `PostProcessBudgets` preserve the original Scene. Reports retain
 final-generation IDs for every selected target, including unchanged targets in a mixed request.
 Lowering preserves exact strip/fan assembly and polygon Corner/Face origins. Triangulation rejects malformed or
 numerically unresolved polygons. Its report owns the actual Corner/Face relation independently of
@@ -159,10 +160,10 @@ Attribute lookup requires both semantic and domain, so `normals(AttributeDomain:
 
 `NormalOrientation::StoredOrder` uses the retained triangle tuple. `SceneFrontFace` uses the
 Scene's winding declaration and requires an explicit assumption when it is unknown. The request
-keeps the Scene's spatial declaration and index order. `generate_normals(scene, target, options,
+keeps the Scene's spatial declaration and index order. `generate_normals(&mut scene, target, options,
 tangent_policy, control)` and the other single-target functions use this same transaction.
 
-`generate_tangents(scene, target, TangentOptions::new(normal_domain, uv_set, uv_domain), control)`
+`generate_tangents(&mut scene, target, TangentOptions::new(normal_domain, uv_set, uv_domain), control)`
 selects the Normal and UV fields explicitly and emits dense Corner F32x4 or F64x4 according to
 the widest dependency or replaced field. The Triangle UV Derivative
 v1 algorithm preserves mirrored seams, uses `SignInW`, and performs no cross-face welding or
@@ -172,7 +173,7 @@ and encoding declarations. Degenerate frames and authored morph deltas on the ta
 without replacing the Scene. Position, Normal, Tangent and Texcoord attributes retain their
 declared F32/F64 precision; application packing is an explicit conversion.
 
-`convert_scene_space(scene, options, control)` converts an entire Scene to a validated
+`convert_scene_space(&mut scene, options, control)` converts an entire Scene to a validated
 `TargetSpace`. The target contains handedness, signed up/front axes, meters per unit, and front-face
 winding. Unknown source facts need explicit `source_assumptions`; an assumption conflicting with
 a known declaration fails. UV origin and tangent-generation declarations are preserved. Positions,

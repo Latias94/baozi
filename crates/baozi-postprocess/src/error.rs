@@ -1,7 +1,3 @@
-use std::error::Error;
-use std::fmt;
-
-use baozi_core::ValidatedScene;
 use baozi_operation::{CancellationOrigin, ControlCause};
 use thiserror::Error;
 
@@ -93,73 +89,6 @@ pub enum PostProcessRunError {
         #[source]
         failure: crate::SpaceConversionFailure,
     },
-}
-
-/// A direct-operation failure that returns the original immutable input Scene.
-pub struct PostProcessRunFailure {
-    input: ValidatedScene,
-    error: PostProcessRunError,
-}
-
-impl fmt::Debug for PostProcessRunFailure {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("PostProcessRunFailure")
-            .field("input_generation", &self.input.generation())
-            .field(
-                "input_canonical_block_count",
-                &self.input.canonical_block_count(),
-            )
-            .field("error", &self.error)
-            .finish()
-    }
-}
-
-impl PostProcessRunFailure {
-    pub(crate) const fn new(input: ValidatedScene, error: PostProcessRunError) -> Self {
-        Self { input, error }
-    }
-
-    /// Returns the unchanged input Scene.
-    pub const fn input(&self) -> &ValidatedScene {
-        &self.input
-    }
-
-    /// Returns the typed resource-policy or concrete geometry-operation error.
-    pub const fn error(&self) -> &PostProcessRunError {
-        &self.error
-    }
-
-    /// Consumes the failure into the unchanged input and typed error.
-    pub fn into_parts(self) -> (ValidatedScene, PostProcessRunError) {
-        (self.input, self.error)
-    }
-}
-
-// Construct the public owning error only on the initialization rejection path.
-#[expect(
-    clippy::result_large_err,
-    reason = "initialization failure returns the original Scene without allocating an error owner"
-)]
-pub(crate) fn reject_resource_policy(
-    input: ValidatedScene,
-) -> Result<crate::PostProcessRunOutcome, PostProcessRunFailure> {
-    Err(PostProcessRunFailure::new(
-        input,
-        PostProcessRunError::ResourcePolicyInitialization,
-    ))
-}
-
-impl fmt::Display for PostProcessRunFailure {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "post-process invocation failed: {}", self.error)
-    }
-}
-
-impl Error for PostProcessRunFailure {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        Some(&self.error)
-    }
 }
 
 pub(crate) fn project_control_cause(cause: ControlCause) -> PostProcessControlCause {

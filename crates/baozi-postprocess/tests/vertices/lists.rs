@@ -547,7 +547,7 @@ fn explicit_lowering_preserves_deformation_owners_origins_and_source_identity_ta
         GeometryTopologyAuthoring::TriangleStrip,
         GeometryTopologyAuthoring::TriangleFan,
     ] {
-        let (scene, import) = import_fixture(Fixture::DeformedAssembly(topology)).into_parts();
+        let (mut scene, import) = import_fixture(Fixture::DeformedAssembly(topology)).into_parts();
         let source = scene.meshes().next().unwrap().primitives().next().unwrap();
         let target = source.id();
         let expected = tuples(source);
@@ -559,14 +559,13 @@ fn explicit_lowering_preserves_deformation_owners_origins_and_source_identity_ta
         let before = scene
             .capture_snapshot(SceneSnapshotLimits::try_new(32 * 1024, 128, 1_000_000).unwrap())
             .unwrap();
-        let (scene, report) = baozi_postprocess::prepare_triangles(
-            scene,
+        let report = baozi_postprocess::prepare_triangles(
+            &mut scene,
             &[target],
             baozi_postprocess::TrianglePreparationOptions::default(),
             baozi_postprocess::PostProcessControl::default(),
         )
-        .unwrap()
-        .into_parts();
+        .unwrap();
         assert!(!import.matches_scene(&scene));
         let target = report.geometry_preparation().unwrap().target(0).unwrap();
         assert_eq!(target.source_corner_origins().unwrap(), origins);

@@ -225,29 +225,28 @@ fn face_fields_follow_draw_tuples_and_explicit_normal_policies() {
     facets[0].attribute = 0xfc00;
     facets[1].attribute = 0x83e0;
     let report = import_bytes("facet-operations.stl", &binary_stl(b"colors", &facets)).unwrap();
-    let (scene, import_evidence) = report.into_parts();
+    let (mut scene, import_evidence) = report.into_parts();
     drop(import_evidence);
     let generation = scene.generation();
     let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
     assert_source_facets(primitive);
     assert_draw_tuples(primitive, false);
     let target = primitive.id();
-    let (scene, report) = generate_normals(
-        scene,
+    let report = generate_normals(
+        &mut scene,
         target,
         NormalOptions::default(),
         TangentPolicy::Preserve,
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts();
+    .unwrap();
     assert_eq!(report.disposition(), PostProcessRunDisposition::Unchanged);
     assert_eq!(scene.generation(), generation);
     let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
     assert_source_facets(primitive);
     let target = primitive.id();
-    let scene = generate_normals(
-        scene,
+    generate_normals(
+        &mut scene,
         target,
         NormalOptions {
             mode: NormalMode::Flat,
@@ -256,9 +255,7 @@ fn face_fields_follow_draw_tuples_and_explicit_normal_policies() {
         TangentPolicy::Preserve,
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts()
-    .0;
+    .unwrap();
     let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
     assert_eq!(primitive.vertex_count(), 6);
     assert!(primitive.indices().is_none());

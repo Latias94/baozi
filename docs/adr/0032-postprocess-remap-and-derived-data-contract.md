@@ -59,8 +59,13 @@ canonical/remap/report attribution only after that one reservation succeeds and 
 consumes the one reservation into one fresh collision-free `SceneGenerationId`, constructs the new
 `ValidatedScene`, and publishes the edit report/remaps. Branched edits from one input never share an
 output generation token.
-Failure, resource exhaustion, or cancellation publishes no candidate Scene. The direct operation's
-failure value returns the exact original immutable `ValidatedScene`. Verified candidate cleanup and
+Direct operations exclusively borrow the caller's `ValidatedScene` and return
+`Result<PostProcessReport, PostProcessRunError>`. Construction reads the existing generation;
+the complete report is formed before replacing the caller's root with the published candidate.
+No fallible operation follows that replacement. An unchanged result leaves the root in place.
+Failure, resource exhaustion, or cancellation publishes no candidate Scene and leaves the exact
+original Scene in the caller's variable. The error owns its actual invocation evidence without
+carrying another Scene owner or requiring a recovery/unpacking step. Verified candidate cleanup and
 ordinary failure evidence follow the existing operation protocol; uncertain retained ownership
 remains fatal containment rather than a clean fallback.
 
@@ -155,7 +160,7 @@ No API exposes a private candidate Scene or a partial generation identity.
 
 ### First F Increment: Direct Single-Primitive Triangulation
 
-`triangulate_primitive` consumes an immutable input Scene and targets one generation- and
+`triangulate_primitive` exclusively borrows an input Scene and targets one generation- and
 logical-mesh-qualified `PrimitiveId`. It converts all faces of that `Polygons` primitive into a
 `TriangleList`; a triangle list or empty polygon returns the input as `Unchanged`. Other topologies
 are rejected in this increment. Repeated caller invocations may address other primitives using
@@ -171,8 +176,8 @@ Scene representation or roundtrip through fresh authoring.
 The report identifies `PostProcessOperation::Triangulate { target }` and its input/output
 generations directly. The removed empty request compiler, compiled-plan/step wrappers, separate
 coordinator ledger, and unused diagnostic/loss placeholders have no role in this edit boundary.
-`Unchanged` returns the input owner with real invocation evidence and no remap; failure returns the
-original input with the existing typed direct-operation cause and available real terminal evidence.
+`Unchanged` keeps the input root and returns real invocation evidence without a remap. Failure
+keeps the original root and returns the existing typed cause and available real terminal evidence.
 
 The replacement keeps Vertex identity/order, primitive and mesh ownership slots, material binding,
 and unrelated primitive values. It remaps every present supported Corner/Face attribute through the
@@ -216,12 +221,12 @@ including sparse defaults and F64 bits; Vertex identities preserve influences an
 One admitted selection plan counts, reconstructs and compares the geometry table. Primitive-local
 projected inputs feed the numeric kernels without intermediate Scenes. The common transaction
 rebuilds affected profile mappings once, centrally validates the candidate once and publishes at
-most one generation. A later target failure, exhausted work/storage or cancellation returns the
-original Scene. Single-target triangulation, Normal and Tangent functions delegate to this engine;
+most one generation. A later target failure, exhausted work/storage or cancellation preserves the
+caller's original Scene. Single-target triangulation, Normal and Tangent functions delegate to this engine;
 the previous production reconstruction implementations are deleted.
 
 Read-only effect discovery resolves the selection before starting a canonical invocation. An
-entirely unchanged selection returns the original Scene without creating a candidate, canonical
+entirely unchanged selection preserves the original root without creating a candidate, canonical
 runtime or publication graph. Discovery still admits its actual actions and temporary selection
 capacity, checks cancellation and deadlines, and delivers the final observer event before returning
 success. Its counters report only the work and capacity that existed. If an edit is needed,
@@ -364,7 +369,7 @@ remains owned after the Scene is dropped. No empty remap or general pass schedul
 
 ### Direct Whole-Scene Spatial Conversion
 
-`convert_scene_space` consumes one immutable Scene and a validated complete `TargetSpace`, with
+`convert_scene_space` exclusively borrows one Scene and accepts a validated complete `TargetSpace`, with
 optional explicit complete source assumptions. Resolution borrows the exact Scene used to derive
 the plan. No transaction API accepts an independently replaceable input alongside that resolved
 value. Its closed program extends the existing transaction, central validation, fallback,

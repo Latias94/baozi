@@ -907,11 +907,11 @@ fn coordinate_conversion_reuses_the_same_static_skin_and_morph_equations() -> Re
         )?;
         io.try_insert(AssetPath::new(BINARY)?, Arc::from(binary))?;
         let importer = Importer::new()?;
-        let (scene, evidence) = importer
+        let (mut scene, evidence) = importer
             .read_asset(&io, AssetPath::new(SOURCE)?)?
             .into_parts();
-        let (scene, conversion) = convert_scene_space(
-            scene,
+        let conversion = convert_scene_space(
+            &mut scene,
             SpaceConversionOptions {
                 target: TargetSpace::try_new(
                     Handedness::Left,
@@ -923,8 +923,7 @@ fn coordinate_conversion_reuses_the_same_static_skin_and_morph_equations() -> Re
                 source_assumptions: None,
             },
             PostProcessControl::default(),
-        )?
-        .into_parts();
+        )?;
         let asset = ApplicationAsset::from_scene(&scene)?;
         drop(scene);
         drop(evidence);

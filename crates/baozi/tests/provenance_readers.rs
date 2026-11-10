@@ -447,17 +447,17 @@ fn facade_keeps_source_joins_after_triangulation_conversion_and_tangent_deletion
         AttributeSemanticRef, Axis, FrontFaceWinding, Handedness, TargetSpace, TopologyKind,
     };
 
-    let scene = fixture_report().into_parts().0;
+    let mut scene = fixture_report().into_parts().0;
     let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
     let old_owner = primitive.metadata_owner();
     let old_node = only_attachment(&scene, old_owner).id();
     let target = primitive.id();
-    let triangulated = triangulate_primitive(scene, target, PostProcessControl::default()).unwrap();
+    let triangulated =
+        triangulate_primitive(&mut scene, target, PostProcessControl::default()).unwrap();
     assert_eq!(
         triangulated.disposition(),
         PostProcessRunDisposition::Changed
     );
-    let scene = triangulated.into_parts().0;
     assert!(matches!(
         scene.owner_provenance(old_owner),
         Err(ProvenanceLookupError::GenerationMismatch { .. })
@@ -477,7 +477,7 @@ fn facade_keeps_source_joins_after_triangulation_conversion_and_tangent_deletion
     assert_source_payloads(&scene, primitive.metadata_owner());
 
     let converted = convert_scene_space(
-        scene,
+        &mut scene,
         SpaceConversionOptions {
             target: TargetSpace::try_new(
                 Handedness::Right,
@@ -493,7 +493,6 @@ fn facade_keeps_source_joins_after_triangulation_conversion_and_tangent_deletion
     )
     .unwrap();
     assert_eq!(converted.disposition(), PostProcessRunDisposition::Changed);
-    let scene = converted.into_parts().0;
     let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
     let node = only_attachment(&scene, primitive.metadata_owner());
     let ProvenanceKindRef::Operation(operation) = node.kind() else {
@@ -517,7 +516,7 @@ fn facade_keeps_source_joins_after_triangulation_conversion_and_tangent_deletion
         .metadata_owner();
     let target = primitive.id();
     let generated = prepare_triangles(
-        scene,
+        &mut scene,
         &[target],
         TrianglePreparationOptions {
             normals: Some(NormalOptions {
@@ -531,7 +530,6 @@ fn facade_keeps_source_joins_after_triangulation_conversion_and_tangent_deletion
     )
     .unwrap();
     assert_eq!(generated.disposition(), PostProcessRunDisposition::Changed);
-    let scene = generated.into_parts().0;
     assert!(matches!(
         scene.owner_provenance(tangent_owner),
         Err(ProvenanceLookupError::GenerationMismatch { .. })

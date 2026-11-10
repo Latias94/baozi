@@ -29,7 +29,7 @@ impl baozi_operation::CancellationSignal for StopAtPoll {
 }
 
 fn run(stop: usize, panic: bool) -> usize {
-    let (scene, evidence) =
+    let (mut scene, evidence) =
         common::import_obj(b"v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\ns 1\nf 1 2 3\nf 1 4 2\n")
             .into_parts();
     let generation = scene.generation();
@@ -48,32 +48,30 @@ fn run(stop: usize, panic: bool) -> usize {
         panic,
     });
     let result = generate_normals(
-        scene,
+        &mut scene,
         target,
         NormalOptions::default(),
         crate::TangentPolicy::Preserve,
         control,
     );
     if stop == usize::MAX {
-        let (scene, report) = result
-            .expect("the baseline must publish normals")
-            .into_parts();
+        let report = result.expect("the baseline must publish normals");
         assert_eq!(report.resources().current_live_bytes(), 0);
         assert_eq!(report.resources().active_reservations(), 0);
         drop(scene);
         assert_eq!(report.normal_generation().unwrap().input_target(), target);
     } else {
         let failure = result.expect_err("the selected poll must stop generation");
-        assert_eq!(failure.input().generation(), generation);
-        assert!(evidence.matches_scene(failure.input()));
-        let original = failure.input().primitive(target).unwrap();
+        assert_eq!(scene.generation(), generation);
+        assert!(evidence.matches_scene(&scene));
+        let original = scene.primitive(target).unwrap();
         assert!(
             original
                 .normals(baozi_core::AttributeDomain::Corner)
                 .is_none()
         );
         assert_eq!(original.indices(), Some([0, 1, 2, 0, 3, 1].as_slice()));
-        let PostProcessRunError::Normals { failure } = failure.error() else {
+        let PostProcessRunError::Normals { failure } = &failure else {
             panic!("a started normal operation must retain its typed failure");
         };
         assert!(
@@ -143,7 +141,7 @@ fn success_cancellation_and_callback_panics_release_every_owner() {
 fn caller_unwind_releases_scene_and_detached_normal_evidence() {
     let run = |detach| {
         let caught = std::panic::catch_unwind(|| {
-            let scene = common::canonical_triangle_scene();
+            let mut scene = common::canonical_triangle_scene();
             let target = scene
                 .meshes()
                 .next()
@@ -152,15 +150,14 @@ fn caller_unwind_releases_scene_and_detached_normal_evidence() {
                 .next()
                 .unwrap()
                 .id();
-            let (scene, report) = generate_normals(
-                scene,
+            let report = generate_normals(
+                &mut scene,
                 target,
                 NormalOptions::default(),
                 crate::TangentPolicy::Preserve,
                 PostProcessControl::default(),
             )
-            .unwrap()
-            .into_parts();
+            .unwrap();
             if detach {
                 drop(scene);
                 assert_eq!(report.normal_generation().unwrap().input_target(), target);

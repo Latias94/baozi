@@ -15,13 +15,12 @@ pub fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Error>> {
           vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nvn 1 0 0\n\
           s 7\nf 1/1/1 2/2/1 3/3/1 4/4/1\n",
     )?;
-    let (scene, import_evidence) = import.into_parts();
+    let (mut scene, import_evidence) = import.into_parts();
     let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
     let target = primitive.id();
     assert_eq!(primitive.topology(), TopologyKind::Polygons);
-    let (scene, report) = triangulate_primitive(scene, target, PostProcessControl::default())
-        .expect("the independent public quad must triangulate")
-        .into_parts();
+    let report = triangulate_primitive(&mut scene, target, PostProcessControl::default())
+        .expect("the independent public quad must triangulate");
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
     assert_eq!(
         report.operation(),
@@ -104,33 +103,33 @@ pub fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(twice_area, 2.0);
     let expected_uvs = texcoords.to_vec();
     let normal_target = remap.output_target();
-    let (scene, preserved) = generate_normals(
-        scene,
+    let preserved = generate_normals(
+        &mut scene,
         normal_target,
         NormalOptions::default(),
         baozi::postprocess::TangentPolicy::default(),
         PostProcessControl::default(),
     )
-    .expect("authored normals are preserved by default")
-    .into_parts();
+    .expect("authored normals are preserved by default");
     assert_eq!(
         preserved.disposition(),
         PostProcessRunDisposition::Unchanged
     );
     assert_eq!(scene.generation(), normal_target.generation());
+    assert_eq!(preserved.output_generation(), scene.generation());
+    assert!(preserved.matches_scene(&scene));
     let options = NormalOptions {
         existing: ExistingNormals::Replace,
         ..NormalOptions::default()
     };
-    let (scene, generated) = generate_normals(
-        scene,
+    let generated = generate_normals(
+        &mut scene,
         normal_target,
         options,
         baozi::postprocess::TangentPolicy::default(),
         PostProcessControl::default(),
     )
-    .expect("explicit normal replacement must publish")
-    .into_parts();
+    .expect("explicit normal replacement must publish");
     assert_eq!(generated.disposition(), PostProcessRunDisposition::Changed);
     assert!(generated.matches_scene(&scene));
     assert_eq!(generated.resources().current_live_bytes(), 0);
@@ -171,16 +170,15 @@ pub fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Error>> {
         FrontFaceWinding::CounterClockwise,
     )
     .unwrap();
-    let (scene, conversion) = convert_scene_space(
-        scene,
+    let conversion = convert_scene_space(
+        &mut scene,
         SpaceConversionOptions {
             target,
             source_assumptions: Some(TargetSpace::STANDARD),
         },
         PostProcessControl::default(),
     )
-    .expect("the public static Scene must convert to an explicit space")
-    .into_parts();
+    .expect("the public static Scene must convert to an explicit space");
     let effects = conversion.space_conversion_effects().unwrap();
     assert_eq!(effects.input_generation(), source_generation);
     assert_eq!(effects.output_generation(), scene.generation());

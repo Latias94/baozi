@@ -677,11 +677,11 @@ fn assert_converted(scene: &ValidatedScene) {
 
 #[test]
 fn shared_definitions_convert_frames_and_distances_without_changing_placements_or_photometry() {
-    let (input, evidence) = import_fixture(Fixture::Valid).into_parts();
+    let (mut input, evidence) = import_fixture(Fixture::Valid).into_parts();
     let generation = input.generation();
-    let (scene, report) = convert_scene_space(input, options(0.5), PostProcessControl::default())
-        .unwrap()
-        .into_parts();
+    let report =
+        convert_scene_space(&mut input, options(0.5), PostProcessControl::default()).unwrap();
+    let scene = input;
     assert_converted(&scene);
     assert_ne!(scene.generation(), generation);
     assert!(report.matches_scene(&scene));
@@ -698,31 +698,29 @@ fn shared_definitions_convert_frames_and_distances_without_changing_placements_o
 fn repeated_inverse_conversions_restore_exact_frames_without_growing_the_hierarchy() {
     let mut scene = import_fixture(Fixture::Valid).into_parts().0;
     for _ in 0..4 {
-        let (converted, report) =
-            convert_scene_space(scene, options(0.5), PostProcessControl::default())
-                .unwrap()
-                .into_parts();
+        let report =
+            convert_scene_space(&mut scene, options(0.5), PostProcessControl::default()).unwrap();
+        let mut converted = scene;
         assert_converted(&converted);
         assert_finished(report.resources());
-        let (restored, inverse_report) = convert_scene_space(
-            converted,
+        let inverse_report = convert_scene_space(
+            &mut converted,
             SpaceConversionOptions::default(),
             PostProcessControl::default(),
         )
-        .unwrap()
-        .into_parts();
+        .unwrap();
+        let restored = converted;
         assert_source(&restored, Fixture::Valid);
         assert_finished(inverse_report.resources());
         scene = restored;
     }
     let generation = scene.generation();
-    let (scene, report) = convert_scene_space(
-        scene,
+    let report = convert_scene_space(
+        &mut scene,
         SpaceConversionOptions::default(),
         PostProcessControl::default(),
     )
-    .unwrap()
-    .into_parts();
+    .unwrap();
     assert_eq!(scene.generation(), generation);
     assert_eq!(report.disposition(), PostProcessRunDisposition::Unchanged);
     assert_eq!(report.resources().committed_canonical_bytes(), 0);
@@ -797,16 +795,17 @@ fn unrepresentable_planes_extents_and_ranges_return_typed_errors_and_the_origina
             },
         ),
     ] {
-        let (input, evidence) = import_fixture(fixture).into_parts();
+        let (mut input, evidence) = import_fixture(fixture).into_parts();
         let generation = input.generation();
         let position_ptr = positions(&input).as_ptr();
         let failure =
-            convert_scene_space(input, options(units), PostProcessControl::default()).unwrap_err();
-        assert_eq!(failure.input().generation(), generation, "{fixture:?}");
-        assert!(evidence.matches_scene(failure.input()), "{fixture:?}");
-        assert_source(failure.input(), fixture);
-        assert_eq!(positions(failure.input()).as_ptr(), position_ptr);
-        let PostProcessRunError::SpaceConversion { failure } = failure.error() else {
+            convert_scene_space(&mut input, options(units), PostProcessControl::default())
+                .unwrap_err();
+        assert_eq!(input.generation(), generation, "{fixture:?}");
+        assert!(evidence.matches_scene(&input), "{fixture:?}");
+        assert_source(&input, fixture);
+        assert_eq!(positions(&input).as_ptr(), position_ptr);
+        let PostProcessRunError::SpaceConversion { failure } = &failure else {
             panic!("typed space-conversion failure expected: {fixture:?}");
         };
         assert!(
@@ -823,20 +822,21 @@ fn unrepresentable_planes_extents_and_ranges_return_typed_errors_and_the_origina
 
 #[test]
 fn shared_spatial_conversion_and_detached_evidence_fit_a_one_mib_stack() {
-    let (scene, evidence) = import_fixture(Fixture::Valid).into_parts();
+    let (mut scene, evidence) = import_fixture(Fixture::Valid).into_parts();
     let success = std::thread::Builder::new()
         .stack_size(1024 * 1024)
         .spawn(move || {
             let success =
-                convert_scene_space(scene, options(0.5), PostProcessControl::default()).unwrap();
-            assert_converted(success.scene());
-            assert_finished(success.report().resources());
-            success
+                convert_scene_space(&mut scene, options(0.5), PostProcessControl::default())
+                    .unwrap();
+            assert_converted(&scene);
+            assert_finished(success.resources());
+            (scene, success)
         })
         .unwrap()
         .join()
         .expect("camera/light conversion must fit an ordinary caller stack");
-    let (scene, report) = success.into_parts();
+    let (scene, report) = success;
     assert!(!evidence.matches_scene(&scene));
     let generation = scene.generation();
     drop(scene);
@@ -850,11 +850,11 @@ fn host_unwind_releases_the_converted_spatial_owner_and_both_reports() {
     const PAYLOAD: &str = "host unwind while owning converted cameras and lights";
     let run = || {
         let unwound = std::panic::catch_unwind(|| {
-            let (input, evidence) = import_fixture(Fixture::Valid).into_parts();
-            let (scene, report) =
-                convert_scene_space(input, options(0.5), PostProcessControl::default())
-                    .unwrap()
-                    .into_parts();
+            let (mut input, evidence) = import_fixture(Fixture::Valid).into_parts();
+            let report =
+                convert_scene_space(&mut input, options(0.5), PostProcessControl::default())
+                    .unwrap();
+            let scene = input;
             assert_converted(&scene);
             assert_finished(report.resources());
             std::hint::black_box((&scene, &report, &evidence));

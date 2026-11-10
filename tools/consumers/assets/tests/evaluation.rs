@@ -1066,10 +1066,10 @@ fn copied_pair() -> Result<(ApplicationAsset, ApplicationAsset)> {
     let importer = Importer::new()?;
     let report = importer.read_asset(&io, AssetPath::new("evaluation.gltf")?)?;
     assert!(report.loss_evidence().is_empty());
-    let (scene, evidence) = report.into_parts();
+    let (mut scene, evidence) = report.into_parts();
     let source = ApplicationAsset::from_scene(&scene)?;
-    let (scene, conversion) = convert_scene_space(
-        scene,
+    let conversion = convert_scene_space(
+        &mut scene,
         SpaceConversionOptions {
             target: TargetSpace::try_new(
                 Handedness::Left,
@@ -1081,8 +1081,7 @@ fn copied_pair() -> Result<(ApplicationAsset, ApplicationAsset)> {
             source_assumptions: None,
         },
         PostProcessControl::default(),
-    )?
-    .into_parts();
+    )?;
     let converted = ApplicationAsset::from_scene(&scene)?;
     drop(scene);
     drop(conversion);

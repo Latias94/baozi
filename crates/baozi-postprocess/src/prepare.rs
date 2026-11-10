@@ -22,7 +22,6 @@ use crate::scene_edit::{
 };
 use crate::{
     PostProcessControl, PostProcessReport, PostProcessResourceEvidence, PostProcessRunError,
-    PostProcessRunFailure, PostProcessRunOutcome,
 };
 use baozi_core::__scene_integration::integration::{
     SceneEditBootstrap, SceneEditEvidence, SceneGeometryReplacement, SceneTriangleOrigins,
@@ -65,14 +64,16 @@ impl SelectionEvidenceWork {
 /// Requested handles are resolved in caller order; the first failed lookup is reported before
 /// duplicate-target or topology checks. Successfully resolved targets are processed in canonical
 /// Scene mesh/primitive order, independently of the caller's order.
+/// A changed success replaces the root once; unchanged success and every returned error preserve
+/// the caller's original Scene. The report owns the final-generation target IDs and evidence.
 #[allow(clippy::result_large_err)]
 #[inline(always)]
 pub fn prepare_triangles(
-    input: ValidatedScene,
+    input: &mut ValidatedScene,
     targets: &[PrimitiveId],
     options: TrianglePreparationOptions,
     control: PostProcessControl,
-) -> Result<PostProcessRunOutcome, PostProcessRunFailure> {
+) -> Result<PostProcessReport, PostProcessRunError> {
     #[cfg(feature = "tracing")]
     let _span = tracing::info_span!("baozi.postprocess.prepare_triangles").entered();
     run(input, targets, options, control, Invocation::Preparation)
@@ -249,14 +250,14 @@ impl From<crate::scene_edit::EditSemanticFailure> for PreparationFailure {
 #[allow(clippy::result_large_err)]
 #[inline(always)]
 pub(crate) fn run(
-    input: ValidatedScene,
+    input: &mut ValidatedScene,
     targets: &[PrimitiveId],
     options: TrianglePreparationOptions,
     control: PostProcessControl,
     invocation: Invocation,
-) -> Result<PostProcessRunOutcome, PostProcessRunFailure> {
+) -> Result<PostProcessReport, PostProcessRunError> {
     let mut host = lean::Host::new(control.into_runtime(), options.budgets.max_work_actions);
-    let inspected = host.inspect(&input, targets, options);
+    let inspected = host.inspect(&*input, targets, options);
     let (control, prefix) = host.into_parts();
     #[cfg(test)]
     cleanup_tests::record(cleanup_tests::Event::PreparationPrefix {
@@ -293,7 +294,6 @@ pub(crate) fn run(
             };
             if let Some(cause) = cause {
                 return Err(failure(
-                    input,
                     PreparationFailure {
                         cause,
                         resources: Some(prefix),
@@ -304,7 +304,7 @@ pub(crate) fn run(
             }
             let generation = input.generation();
             let report = report_for(invocation, options, generation, generation, prefix, None);
-            Ok(PostProcessRunOutcome::new(input, report))
+            Ok(report)
         }
     }
 }
@@ -312,20 +312,19 @@ pub(crate) fn run(
 #[inline(never)]
 #[allow(clippy::result_large_err)]
 fn run_canonical(
-    input: ValidatedScene,
+    input: &mut ValidatedScene,
     targets: &[PrimitiveId],
     mut options: TrianglePreparationOptions,
     control: crate::operation::RuntimePostProcessControl,
     invocation: Invocation,
     prefix: PostProcessResourceEvidence,
-) -> Result<PostProcessRunOutcome, PostProcessRunFailure> {
+) -> Result<PostProcessReport, PostProcessRunError> {
     let requested_options = options;
     options.budgets.max_work_actions -= prefix.attempted_work_actions();
     let requirement = match SceneEditBootstrap::failure_terminal_work_requirement() {
         Ok(requirement) => requirement.attempted_work_limit(),
         Err(cause) => {
             return Err(reject_canonical_start(
-                input,
                 control,
                 prefix,
                 invocation,
@@ -341,7 +340,6 @@ fn run_canonical(
             maximum: prefix.attempted_work_actions() + options.budgets.max_work_actions,
         };
         return Err(reject_canonical_start(
-            input,
             control,
             prefix,
             invocation,
@@ -357,76 +355,74 @@ fn run_canonical(
                 }
                 baozi_core::__scene_integration::integration::SceneEditBootstrapError::RequestIdentityExhausted => None,
             };
-            return Err(reject_canonical_start(
-                input, control, prefix, invocation, cause,
-            ));
+            return Err(reject_canonical_start(control, prefix, invocation, cause));
         }
     };
     let (writer_limits, failure_requirements, admission) = bootstrap.into_parts();
     let Some((keys, ledger, start)) =
         crate::operation::runtime::plan_selected_runtime(writer_limits, options.budgets)
     else {
-        return Err(reject_canonical_start(
-            input, control, prefix, invocation, None,
-        ));
+        return Err(reject_canonical_start(control, prefix, invocation, None));
     };
-    let mut invocation_host = crate::operation::runtime::EditHost::new();
     let source_generation = input.generation();
-    let mut body_cause = None;
-    let did_attach = std::cell::Cell::new(false);
-    let source = &input;
-    let local_cause = &mut body_cause;
-    let attached = &did_attach;
-    let mut activation = Some((admission, failure_requirements));
-    let body = run_finite_scene_edit_body(
-        &mut invocation_host,
-        source,
-        control,
-        ledger,
-        start,
-        move |parts, disposition| {
-            let mut startup = parts.startup;
-            let prepared = match startup.with_action_execution(keys.work, |runtime| {
-                let prepared = input::prepare(source, targets, options, runtime, keys)?;
+    let (result, mut invocation_failure, body_cause) = {
+        let mut invocation_host = crate::operation::runtime::EditHost::new();
+        let mut body_cause = None;
+        let did_attach = std::cell::Cell::new(false);
+        let source = &*input;
+        let local_cause = &mut body_cause;
+        let attached = &did_attach;
+        let mut activation = Some((admission, failure_requirements));
+        let body = run_finite_scene_edit_body(
+            &mut invocation_host,
+            source,
+            control,
+            ledger,
+            start,
+            move |parts, disposition| {
+                let mut startup = parts.startup;
+                let prepared = match startup.with_action_execution(keys.work, |runtime| {
+                    let prepared = input::prepare(source, targets, options, runtime, keys)?;
+                    #[cfg(test)]
+                    cleanup_tests::preparation_returned(&prepared);
+                    Ok::<_, PreparationCause>(prepared)
+                }) {
+                    Ok(prepared) => prepared,
+                    Err(cause) => {
+                        *local_cause = Some(cause);
+                        if let Err(cause) = startup.request_failure(disposition, REJECTION_CODE) {
+                            *local_cause = Some(cause.into());
+                        }
+                        return Ok(());
+                    }
+                };
+                let prepared = match prepared {
+                    input::PreparedSelection::Unchanged => {
+                        if let Err(cause) = startup.request_unchanged(disposition) {
+                            *local_cause = Some(cause.into());
+                        }
+                        return Ok(());
+                    }
+                    input::PreparedSelection::Prepared(prepared) => prepared,
+                };
                 #[cfg(test)]
-                cleanup_tests::preparation_returned(&prepared);
-                Ok::<_, PreparationCause>(prepared)
-            }) {
-                Ok(prepared) => prepared,
-                Err(cause) => {
-                    *local_cause = Some(cause);
-                    if let Err(cause) = startup.request_failure(disposition, REJECTION_CODE) {
-                        *local_cause = Some(cause.into());
-                    }
-                    return Ok(());
-                }
-            };
-            let prepared = match prepared {
-                input::PreparedSelection::Unchanged => {
-                    if let Err(cause) = startup.request_unchanged(disposition) {
-                        *local_cause = Some(cause.into());
-                    }
-                    return Ok(());
-                }
-                input::PreparedSelection::Prepared(prepared) => prepared,
-            };
-            #[cfg(test)]
-            if cleanup_tests::omit_prepared_disposition() {
-                drop(prepared);
-                return Ok(());
-            }
-            let mut operation = match startup.attach() {
-                Ok(operation) => operation,
-                Err(_cause) => {
+                if cleanup_tests::omit_prepared_disposition() {
                     drop(prepared);
                     return Ok(());
                 }
-            };
-            attached.set(true);
-            let mut replacements =
-                match crate::operation::runtime::with_execution(&mut operation, keys, |runtime| {
-                    ScratchVec::new(runtime, keys, prepared.values().len())
-                }) {
+                let mut operation = match startup.attach() {
+                    Ok(operation) => operation,
+                    Err(_cause) => {
+                        drop(prepared);
+                        return Ok(());
+                    }
+                };
+                attached.set(true);
+                let mut replacements = match crate::operation::runtime::with_execution(
+                    &mut operation,
+                    keys,
+                    |runtime| ScratchVec::new(runtime, keys, prepared.values().len()),
+                ) {
                     Ok(replacements) => replacements,
                     Err(cause) => {
                         drop(prepared);
@@ -439,82 +435,87 @@ fn run_canonical(
                         return Ok(());
                     }
                 };
-            let mut evidence_work = SelectionEvidenceWork::default();
-            let append_result =
-                crate::operation::runtime::with_execution(&mut operation, keys, |runtime| {
-                    for p in prepared.values() {
-                        let mut edit = SceneGeometryReplacement::new(p.target);
-                        edit.origins = p.origins.as_ref().map(|o| SceneTriangleOrigins {
-                            triangles: o.triangles.values(),
-                            face_offsets: o.face_offsets.values(),
-                        });
-                        edit.normals = p.normals.as_ref().map(|n| n.values());
-                        edit.tangents = p.tangents.as_ref().map(|t| t.values());
-                        edit.remove_tangents = p.remove_tangents;
-                        edit.smooth = p.smooth;
-                        edit.normal_domain = p.normal_domain;
-                        edit.uv_set = p.uv_set;
-                        edit.uv_domain = p.uv_domain;
-                        let appended = crate::operation::runtime::run_unit(runtime, || {
-                            let (triangles, face_offsets) = edit
-                                .origins
-                                .map_or((0, 0), |o| (o.triangles.len(), o.face_offsets.len()));
-                            evidence_work.include(triangles, face_offsets)?;
-                            replacements.values_mut().push(edit);
-                            Some(())
-                        });
-                        let cause = match appended {
-                            Ok(Some(())) => continue,
-                            Ok(None) => baozi_operation::StoreRuntimeError::Plan(
-                                baozi_operation::StorePlanError::SizeOverflow,
-                            ),
-                            Err(e) => e,
-                        };
-                        return Err(cause);
+                let mut evidence_work = SelectionEvidenceWork::default();
+                let append_result =
+                    crate::operation::runtime::with_execution(&mut operation, keys, |runtime| {
+                        for p in prepared.values() {
+                            let mut edit = SceneGeometryReplacement::new(p.target);
+                            edit.origins = p.origins.as_ref().map(|o| SceneTriangleOrigins {
+                                triangles: o.triangles.values(),
+                                face_offsets: o.face_offsets.values(),
+                            });
+                            edit.normals = p.normals.as_ref().map(|n| n.values());
+                            edit.tangents = p.tangents.as_ref().map(|t| t.values());
+                            edit.remove_tangents = p.remove_tangents;
+                            edit.smooth = p.smooth;
+                            edit.normal_domain = p.normal_domain;
+                            edit.uv_set = p.uv_set;
+                            edit.uv_domain = p.uv_domain;
+                            let appended = crate::operation::runtime::run_unit(runtime, || {
+                                let (triangles, face_offsets) = edit
+                                    .origins
+                                    .map_or((0, 0), |o| (o.triangles.len(), o.face_offsets.len()));
+                                evidence_work.include(triangles, face_offsets)?;
+                                replacements.values_mut().push(edit);
+                                Some(())
+                            });
+                            let cause = match appended {
+                                Ok(Some(())) => continue,
+                                Ok(None) => baozi_operation::StoreRuntimeError::Plan(
+                                    baozi_operation::StorePlanError::SizeOverflow,
+                                ),
+                                Err(e) => e,
+                            };
+                            return Err(cause);
+                        }
+                        Ok(())
+                    });
+                if let Err(cause) = append_result {
+                    drop(replacements);
+                    drop(prepared);
+                    *local_cause = Some(cause.into());
+                    if let Err(cause) =
+                        operation.request_minimal_fallback(disposition, REJECTION_CODE)
+                    {
+                        *local_cause = Some(cause.into());
                     }
-                    Ok(())
-                });
-            if let Err(cause) = append_result {
-                drop(replacements);
-                drop(prepared);
-                *local_cause = Some(cause.into());
-                if let Err(cause) = operation.request_minimal_fallback(disposition, REJECTION_CODE)
-                {
-                    *local_cause = Some(cause.into());
+                    return Ok(());
                 }
-                return Ok(());
-            }
-            let qualified = evidence_work
-                .validation_work()
-                .ok_or(baozi_operation::StoreRuntimeError::Plan(
-                    baozi_operation::StorePlanError::SizeOverflow,
-                ))
-                .and_then(|work| {
-                    operation.qualify_failure_validation_work(
-                        keys.work,
-                        SceneEditBootstrap::success_evidence_members(),
-                        work,
-                    )
-                });
-            if let Err(cause) = qualified {
-                drop(replacements);
-                drop(prepared);
-                *local_cause = Some(cause.into());
-                if let Err(cause) = operation.request_minimal_fallback(disposition, REJECTION_CODE)
-                {
+                let qualified = evidence_work
+                    .validation_work()
+                    .ok_or(baozi_operation::StoreRuntimeError::Plan(
+                        baozi_operation::StorePlanError::SizeOverflow,
+                    ))
+                    .and_then(|work| {
+                        operation.qualify_failure_validation_work(
+                            keys.work,
+                            SceneEditBootstrap::success_evidence_members(),
+                            work,
+                        )
+                    });
+                if let Err(cause) = qualified {
+                    drop(replacements);
+                    drop(prepared);
                     *local_cause = Some(cause.into());
+                    if let Err(cause) =
+                        operation.request_minimal_fallback(disposition, REJECTION_CODE)
+                    {
+                        *local_cause = Some(cause.into());
+                    }
+                    return Ok(());
                 }
-                return Ok(());
-            }
-            let mappings =
-                match crate::operation::runtime::with_execution(&mut operation, keys, |runtime| {
-                    baozi_core::__scene_integration::integration::SceneGeometryPlanStorage::try_new(
+                let mappings = match crate::operation::runtime::with_execution(
+                    &mut operation,
+                    keys,
+                    |runtime| {
+                        baozi_core::__scene_integration::integration::SceneGeometryPlanStorage::try_new(
                         runtime,
                         keys.planning,
                         keys.scratch,
                         replacements.values().len(),
                     )
-                }) {
+                    },
+                ) {
                     Ok(mappings) => mappings,
                     Err(cause) => {
                         drop(replacements);
@@ -528,77 +529,81 @@ fn run_canonical(
                         return Ok(());
                     }
                 };
-            let (admission, failure_requirements) = activation
-                .take()
-                .expect("the retained edit body activates at most once");
-            let owner = match operation.into_session_outcome_owner(
-                keys.session_policy(),
-                writer_limits,
-                failure_requirements,
-            ) {
-                Ok(owner) => owner,
-                Err(cause) => {
-                    drop(mappings);
-                    drop(replacements);
-                    drop(prepared);
-                    return Err(cause);
-                }
-            };
-            #[cfg(test)]
-            cleanup_tests::selection_ready(&prepared, replacements.values());
-            let requested = validate_changed(
-                source,
-                owner,
-                EditCanonicalSlots {
-                    output: parts.output,
-                    proof: parts.proof,
-                    activation: parts.activation,
-                    validation: parts.validation,
-                },
-                admission,
-                PreparedEdit::Selection {
-                    replacements: replacements.values(),
-                    mappings,
-                    digest: options.digest(),
-                    limits: baozi_core::SceneValidationLimits::default()
-                        .with_max_work(options.budgets.max_work_actions)
-                        .with_max_scratch_bytes(options.budgets.storage_bytes)
-                        .with_max_canonical_bytes(options.budgets.storage_bytes),
-                },
-                disposition,
-            );
-            drop(replacements);
-            drop(prepared);
-            requested
-        },
-    );
-    let mut invocation_error = None;
-    let mut result = match body {
-        Ok(finish) => {
-            crate::scene_edit::finish_bound_edit(finish, did_attach.get(), &mut invocation_error)
+                let (admission, failure_requirements) = activation
+                    .take()
+                    .expect("the retained edit body activates at most once");
+                let owner = match operation.into_session_outcome_owner(
+                    keys.session_policy(),
+                    writer_limits,
+                    failure_requirements,
+                ) {
+                    Ok(owner) => owner,
+                    Err(cause) => {
+                        drop(mappings);
+                        drop(replacements);
+                        drop(prepared);
+                        return Err(cause);
+                    }
+                };
+                #[cfg(test)]
+                cleanup_tests::selection_ready(&prepared, replacements.values());
+                let requested = validate_changed(
+                    source,
+                    owner,
+                    EditCanonicalSlots {
+                        output: parts.output,
+                        proof: parts.proof,
+                        activation: parts.activation,
+                        validation: parts.validation,
+                    },
+                    admission,
+                    PreparedEdit::Selection {
+                        replacements: replacements.values(),
+                        mappings,
+                        digest: options.digest(),
+                        limits: baozi_core::SceneValidationLimits::default()
+                            .with_max_work(options.budgets.max_work_actions)
+                            .with_max_scratch_bytes(options.budgets.storage_bytes)
+                            .with_max_canonical_bytes(options.budgets.storage_bytes),
+                    },
+                    disposition,
+                );
+                drop(replacements);
+                drop(prepared);
+                requested
+            },
+        );
+        let mut invocation_error = None;
+        let mut result = match body {
+            Ok(finish) => crate::scene_edit::finish_bound_edit(
+                finish,
+                did_attach.get(),
+                &mut invocation_error,
+            ),
+            Err(error) => Err(EditFailure::invocation(error, &mut invocation_error)),
+        };
+        let mut invocation_failure = None;
+        match &mut result {
+            Ok(EditTerminal::Unchanged { resources } | EditTerminal::Changed { resources, .. }) => {
+                resources.prepend_preparation(&prefix);
+            }
+            Err(EditFailure::Semantic(error)) => match &mut error.resources {
+                Some(resources) => resources.prepend_preparation(&prefix),
+                None => error.resources = Some(prefix),
+            },
+            Err(EditFailure::Invocation) => {
+                invocation_failure = Some(
+                    crate::PostProcessInvocationFailure::new(
+                        invocation_error
+                            .take()
+                            .expect("the entry owns its original invocation error"),
+                    )
+                    .with_preparation_resources(prefix),
+                );
+            }
         }
-        Err(error) => Err(EditFailure::invocation(error, &mut invocation_error)),
+        (result, invocation_failure, body_cause)
     };
-    let mut invocation_failure = None;
-    match &mut result {
-        Ok(EditTerminal::Unchanged { resources } | EditTerminal::Changed { resources, .. }) => {
-            resources.prepend_preparation(&prefix);
-        }
-        Err(EditFailure::Semantic(error)) => match &mut error.resources {
-            Some(resources) => resources.prepend_preparation(&prefix),
-            None => error.resources = Some(prefix),
-        },
-        Err(EditFailure::Invocation) => {
-            invocation_failure = Some(
-                crate::PostProcessInvocationFailure::new(
-                    invocation_error
-                        .take()
-                        .expect("the entry owns its original invocation error"),
-                )
-                .with_preparation_resources(prefix),
-            );
-        }
-    }
     finish_preparation(
         input,
         invocation,
@@ -612,19 +617,17 @@ fn run_canonical(
 
 #[allow(clippy::result_large_err)]
 fn reject_canonical_start(
-    input: ValidatedScene,
     control: crate::operation::RuntimePostProcessControl,
     resources: PostProcessResourceEvidence,
     invocation: Invocation,
     cause: Option<PreparationCause>,
-) -> PostProcessRunFailure {
+) -> PostProcessRunError {
     let cause = match control.finish_read_only(None) {
         Err(cause) => Some(baozi_operation::StoreRuntimeError::Control(cause).into()),
         Ok(()) => cause,
     };
     match cause {
         Some(cause) => failure(
-            input,
             PreparationFailure {
                 cause,
                 resources: Some(resources),
@@ -632,33 +635,30 @@ fn reject_canonical_start(
             },
             invocation,
         ),
-        None => PostProcessRunFailure::new(
-            input,
-            PostProcessRunError::Preparation {
-                failure: PreparationFailure {
-                    cause: PreparationCause::Initialization,
-                    resources: Some(resources),
-                    owner: FailureOwner::None,
-                },
+        None => PostProcessRunError::Preparation {
+            failure: PreparationFailure {
+                cause: PreparationCause::Initialization,
+                resources: Some(resources),
+                owner: FailureOwner::None,
             },
-        ),
+        },
     }
 }
 
 // Build the public result after materialization releases its nested stack frames.
 #[expect(
     clippy::result_large_err,
-    reason = "the public failure owns its original Scene and invocation residue without allocating"
+    reason = "the public error owns its original invocation residue without allocating"
 )]
 fn finish_preparation(
-    input: ValidatedScene,
+    input: &mut ValidatedScene,
     invocation: Invocation,
     options: TrianglePreparationOptions,
     source_generation: baozi_core::SceneGenerationId,
     result: Result<EditTerminal, EditFailure>,
     invocation_failure: &mut Option<crate::PostProcessInvocationFailure>,
     body_cause: Option<PreparationCause>,
-) -> Result<PostProcessRunOutcome, PostProcessRunFailure> {
+) -> Result<PostProcessReport, PostProcessRunError> {
     match result {
         Ok(EditTerminal::Unchanged { resources }) => {
             let report = report_for(
@@ -669,10 +669,10 @@ fn finish_preparation(
                 resources,
                 None,
             );
-            Ok(PostProcessRunOutcome::new(input, report))
+            Ok(report)
         }
         Ok(EditTerminal::Changed {
-            scene,
+            mut scene,
             evidence: SceneEditEvidence::Selection(evidence),
             resources,
         }) => {
@@ -684,21 +684,19 @@ fn finish_preparation(
                 resources,
                 Some(evidence),
             );
-            Ok(PostProcessRunOutcome::new(scene, report))
+            std::mem::swap(input, &mut scene);
+            drop(scene);
+            Ok(report)
         }
         Ok(_) => Err(failure(
-            input,
             PreparationFailure::new(PreparationCause::Transaction),
             invocation,
         )),
-        Err(EditFailure::Invocation) => Err(PostProcessRunFailure::new(
-            input,
-            PostProcessRunError::Invocation {
-                failure: invocation_failure
-                    .take()
-                    .expect("the entry owns its original invocation failure and preparation"),
-            },
-        )),
+        Err(EditFailure::Invocation) => Err(PostProcessRunError::Invocation {
+            failure: invocation_failure
+                .take()
+                .expect("the entry owns its original invocation failure and preparation"),
+        }),
         Err(EditFailure::Semantic(error)) => {
             let mut error = PreparationFailure::from(error);
             if let Some(cause) = body_cause {
@@ -713,7 +711,7 @@ fn finish_preparation(
                     cause => cause,
                 };
             }
-            Err(failure(input, error, invocation))
+            Err(failure(error, invocation))
         }
     }
 }
@@ -774,18 +772,14 @@ fn report_for(
     }
 }
 
-fn failure(
-    input: ValidatedScene,
-    e: PreparationFailure,
-    invocation: Invocation,
-) -> PostProcessRunFailure {
+fn failure(e: PreparationFailure, invocation: Invocation) -> PostProcessRunError {
     use crate::{NormalCause as N, TangentCause as T, TriangulationCause as P};
     let PreparationFailure {
         cause,
         resources,
         owner,
     } = e;
-    let error = match invocation {
+    match invocation {
         Invocation::Preparation => PostProcessRunError::Preparation {
             failure: PreparationFailure {
                 cause,
@@ -925,8 +919,7 @@ fn failure(
                 },
             }
         }
-    };
-    PostProcessRunFailure::new(input, error)
+    }
 }
 
 #[cfg(test)]
@@ -976,27 +969,27 @@ mod terminal_work_tests {
 
     #[test]
     fn default_work_and_storage_budgets_admit_empty_selection() {
-        let scene = crate::test_fixtures::canonical_triangle_scene();
+        let mut scene = crate::test_fixtures::canonical_triangle_scene();
         let generation = scene.generation();
         let result = prepare_triangles(
-            scene,
+            &mut scene,
             &[],
             TrianglePreparationOptions::default(),
             PostProcessControl::default(),
         )
         .unwrap();
-        assert_eq!(result.scene().generation(), generation);
+        assert_eq!(scene.generation(), generation);
         assert_eq!(
-            result.report().disposition(),
+            result.disposition(),
             crate::PostProcessRunDisposition::Unchanged
         );
-        assert_eq!(result.report().resources().current_live_bytes(), 0);
-        assert_eq!(result.report().resources().active_reservations(), 0);
+        assert_eq!(result.resources().current_live_bytes(), 0);
+        assert_eq!(result.resources().active_reservations(), 0);
     }
 
     #[test]
     fn default_work_and_storage_budgets_publish_the_actual_quad_evidence() {
-        let scene = crate::test_fixtures::canonical_quad_scene();
+        let mut scene = crate::test_fixtures::canonical_quad_scene();
         let target = scene
             .meshes()
             .next()
@@ -1007,19 +1000,19 @@ mod terminal_work_tests {
             .id();
         let generation = scene.generation();
         let result = prepare_triangles(
-            scene,
+            &mut scene,
             &[target],
             TrianglePreparationOptions::default(),
             PostProcessControl::default(),
         )
         .unwrap();
-        assert_ne!(result.scene().generation(), generation);
+        assert_ne!(scene.generation(), generation);
         assert_eq!(
-            result.report().disposition(),
+            result.disposition(),
             crate::PostProcessRunDisposition::Changed
         );
-        assert_eq!(result.report().geometry_preparation().unwrap().len(), 1);
-        let resources = result.report().resources();
+        assert_eq!(result.geometry_preparation().unwrap().len(), 1);
+        let resources = result.resources();
         assert_eq!(resources.current_live_bytes(), 0);
         assert_eq!(resources.active_reservations(), 0);
         assert!(
@@ -1031,7 +1024,7 @@ mod terminal_work_tests {
 
     #[test]
     fn small_admitted_work_budget_returns_the_input_with_terminal_evidence() {
-        let (scene, import) = crate::test_fixtures::canonical_quad_import().into_parts();
+        let (mut scene, import) = crate::test_fixtures::canonical_quad_import().into_parts();
         let target = scene
             .meshes()
             .next()
@@ -1056,11 +1049,16 @@ mod terminal_work_tests {
             },
             ..Default::default()
         };
-        let failure = prepare_triangles(scene, &[target], options, PostProcessControl::default())
-            .unwrap_err();
-        assert_eq!(failure.input().generation(), generation);
-        assert!(import.matches_scene(failure.input()));
-        let PostProcessRunError::Preparation { failure } = failure.error() else {
+        let failure = prepare_triangles(
+            &mut scene,
+            &[target],
+            options,
+            PostProcessControl::default(),
+        )
+        .unwrap_err();
+        assert_eq!(scene.generation(), generation);
+        assert!(import.matches_scene(&scene));
+        let PostProcessRunError::Preparation { failure } = &failure else {
             panic!("selected preparation failure")
         };
         let PreparationCause::Triangulation(crate::TriangulationCause::Runtime {
@@ -1122,14 +1120,9 @@ mod failure_tests {
         let (control, prefix) = host.into_parts();
         assert_eq!(prefix.attempted_work_actions(), 2);
         assert_eq!(prefix.consumed_work_actions(), 2);
-        let failure = reject_canonical_start(
-            scene,
-            control,
-            prefix,
-            Invocation::Triangulation(target),
-            None,
-        );
-        let (scene, error) = failure.into_parts();
+        let failure =
+            reject_canonical_start(control, prefix, Invocation::Triangulation(target), None);
+        let error = failure;
         assert_eq!(scene.generation(), generation);
         assert!(import.matches_scene(&scene));
         drop(scene);
@@ -1154,7 +1147,7 @@ mod failure_tests {
     #[test]
     fn known_limits_survive_preparation_and_direct_operation_boundaries() {
         for operation in 0..4 {
-            let (scene, import) = crate::test_fixtures::canonical_quad_import().into_parts();
+            let (mut scene, import) = crate::test_fixtures::canonical_quad_import().into_parts();
             let generation = scene.generation();
             let target = scene
                 .meshes()
@@ -1178,7 +1171,7 @@ mod failure_tests {
                 ),
             };
             let failure = finish_preparation(
-                scene,
+                &mut scene,
                 invocation,
                 TrianglePreparationOptions::default(),
                 generation,
@@ -1198,9 +1191,9 @@ mod failure_tests {
                 None,
             )
             .unwrap_err();
-            assert_eq!(failure.input().generation(), generation);
-            assert!(import.matches_scene(failure.input()));
-            let message = match failure.error() {
+            assert_eq!(scene.generation(), generation);
+            assert!(import.matches_scene(&scene));
+            let message = match &failure {
                 PostProcessRunError::Preparation { failure } => {
                     assert!(matches!(
                         failure.cause(),

@@ -630,7 +630,7 @@ fn snapshot(scene: &ValidatedScene) -> SceneSnapshot {
 fn normal_edits_reject_dependent_morph_deltas_without_publishing() {
     for semantic in [MorphDeltaSemantic::Normal, MorphDeltaSemantic::Tangent] {
         for (sparse, empty) in [(false, false), (true, false), (true, true)] {
-            let (scene, import_evidence) = import_fixture(Fixture::NormalEdit {
+            let (mut scene, import_evidence) = import_fixture(Fixture::NormalEdit {
                 semantic,
                 sparse,
                 empty,
@@ -647,7 +647,7 @@ fn normal_edits_reject_dependent_morph_deltas_without_publishing() {
             let generation = scene.generation();
             let before = snapshot(&scene);
             let result = generate_normals(
-                scene,
+                &mut scene,
                 target,
                 NormalOptions {
                     existing: ExistingNormals::Replace,
@@ -659,11 +659,11 @@ fn normal_edits_reject_dependent_morph_deltas_without_publishing() {
             );
             let failure = result.expect_err("dependent morph delta must reject normal replacement");
             assert!(matches!(
-                failure.error(),
+                &failure,
                 PostProcessRunError::Normals { failure }
                     if matches!(failure.cause(), NormalCause::MorphDeltas { semantic: actual } if *actual == semantic)
             ));
-            let (scene, _) = failure.into_parts();
+            drop(failure);
             assert_eq!(scene.generation(), generation);
             assert_eq!(snapshot(&scene).digest(), before.digest());
             assert!(import_evidence.matches_scene(&scene));
@@ -678,7 +678,7 @@ fn normal_preservation_and_position_only_morphs_keep_their_meaning() {
         MorphDeltaSemantic::Normal,
         MorphDeltaSemantic::Tangent,
     ] {
-        let (scene, import_evidence) = import_fixture(Fixture::NormalEdit {
+        let (mut scene, import_evidence) = import_fixture(Fixture::NormalEdit {
             semantic,
             sparse: true,
             empty: false,
@@ -693,21 +693,20 @@ fn normal_preservation_and_position_only_morphs_keep_their_meaning() {
             .unwrap()
             .id();
         let before = snapshot(&scene);
-        let (scene, report) = generate_normals(
-            scene,
+        let report = generate_normals(
+            &mut scene,
             target,
             NormalOptions::default(),
             baozi_postprocess::TangentPolicy::Preserve,
             PostProcessControl::default(),
         )
-        .unwrap()
-        .into_parts();
+        .unwrap();
         assert_eq!(report.disposition(), PostProcessRunDisposition::Unchanged);
         assert!(import_evidence.matches_scene(&scene));
         assert_eq!(snapshot(&scene).digest(), before.digest());
         if semantic == MorphDeltaSemantic::Position {
-            let (scene, report) = generate_normals(
-                scene,
+            let report = generate_normals(
+                &mut scene,
                 target,
                 NormalOptions {
                     existing: ExistingNormals::Replace,
@@ -717,8 +716,7 @@ fn normal_preservation_and_position_only_morphs_keep_their_meaning() {
                 baozi_postprocess::TangentPolicy::Remove,
                 PostProcessControl::default(),
             )
-            .unwrap()
-            .into_parts();
+            .unwrap();
             assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
             let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
             assert!(
@@ -1038,17 +1036,17 @@ fn assert_finished(resources: &PostProcessResourceEvidence) {
 
 #[test]
 fn conversion_conjugates_skin_matrices_and_transports_all_morph_representations() {
-    let (input, import_evidence) = import_fixture(Fixture::Valid).into_parts();
+    let (mut input, import_evidence) = import_fixture(Fixture::Valid).into_parts();
     let generation = input.generation();
-    let (scene, report) = convert_scene_space(
-        input,
+    let report = convert_scene_space(
+        &mut input,
         mixed_options(0.5),
         PostProcessControl::default(),
     )
     .expect(
         "all four domains must survive materialization, correspondence, and exact work admission",
-    )
-    .into_parts();
+    );
+    let scene = input;
     assert_ne!(scene.generation(), generation);
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
     assert!(report.matches_scene(&scene));
@@ -1115,11 +1113,14 @@ fn conversion_conjugates_skin_matrices_and_transports_all_morph_representations(
 
 #[test]
 fn conversion_preserves_curve_metadata_and_maps_arbitrary_cubic_quaternion_derivatives() {
-    let (input, _) = import_fixture(Fixture::Valid).into_parts();
-    let (scene, report) =
-        convert_scene_space(input, mixed_options(0.5), PostProcessControl::default())
-            .expect("mixed curve widths and tangent pools must pass exact correspondence work")
-            .into_parts();
+    let (mut input, _) = import_fixture(Fixture::Valid).into_parts();
+    let report = convert_scene_space(
+        &mut input,
+        mixed_options(0.5),
+        PostProcessControl::default(),
+    )
+    .expect("mixed curve widths and tangent pools must pass exact correspondence work");
+    let scene = input;
     assert_finished(report.resources());
     assert_animation_headers(&scene);
     let clips: Vec<_> = scene.animation_clips().collect();
@@ -1236,23 +1237,21 @@ fn numeric_failures_retain_typed_dense_locations_and_the_complete_unchanged_inpu
         ),
     ];
     for (fixture, units, expected) in cases {
-        let (input, import_evidence) = import_fixture(fixture).into_parts();
+        let (mut input, import_evidence) = import_fixture(fixture).into_parts();
         let generation = input.generation();
         let before = snapshot(&input);
-        let failure =
-            convert_scene_space(input, mixed_options(units), PostProcessControl::default())
-                .expect_err(
-                    "preflight must inspect later matrices, tuples, keys, and tangent streams",
-                );
-        assert_eq!(failure.input().generation(), generation, "{fixture:?}");
-        assert!(
-            import_evidence.matches_scene(failure.input()),
-            "{fixture:?}"
-        );
-        let after = snapshot(failure.input());
+        let failure = convert_scene_space(
+            &mut input,
+            mixed_options(units),
+            PostProcessControl::default(),
+        )
+        .expect_err("preflight must inspect later matrices, tuples, keys, and tangent streams");
+        assert_eq!(input.generation(), generation, "{fixture:?}");
+        assert!(import_evidence.matches_scene(&input), "{fixture:?}");
+        let after = snapshot(&input);
         assert_eq!(after.digest(), before.digest(), "{fixture:?}");
         assert_eq!(after.preview(), before.preview(), "{fixture:?}");
-        let PostProcessRunError::SpaceConversion { failure } = failure.error() else {
+        let PostProcessRunError::SpaceConversion { failure } = &failure else {
             panic!("expected a typed space-conversion failure for {fixture:?}");
         };
         let SpaceConversionCause::Issue { issue } = failure.cause() else {
@@ -1270,7 +1269,7 @@ fn numeric_failures_retain_typed_dense_locations_and_the_complete_unchanged_inpu
 
 #[test]
 fn winding_only_shares_deformation_and_animation_storage_and_preserves_every_value_bit() {
-    let (input, _) = import_fixture(Fixture::Valid).into_parts();
+    let (mut input, _) = import_fixture(Fixture::Valid).into_parts();
     let source_morph = input
         .meshes()
         .next()
@@ -1303,9 +1302,9 @@ fn winding_only_shares_deformation_and_animation_storage_and_preserves_every_val
         .unwrap(),
         source_assumptions: None,
     };
-    let (scene, report) = convert_scene_space(input, options, PostProcessControl::default())
-        .expect("winding-only conversion must admit correspondence over both shared owners")
-        .into_parts();
+    let report = convert_scene_space(&mut input, options, PostProcessControl::default())
+        .expect("winding-only conversion must admit correspondence over both shared owners");
+    let scene = input;
     assert_finished(report.resources());
     assert!(
         report
@@ -1377,15 +1376,18 @@ fn winding_only_shares_deformation_and_animation_storage_and_preserves_every_val
 
 #[test]
 fn populated_deformation_animation_conversion_fits_a_one_mib_stack() {
-    let (input, import_evidence) = import_fixture(Fixture::Valid).into_parts();
+    let (mut input, import_evidence) = import_fixture(Fixture::Valid).into_parts();
     let input_generation = input.generation();
     let success = std::thread::Builder::new()
         .stack_size(1024 * 1024)
         .spawn(move || {
-            let success =
-                convert_scene_space(input, mixed_options(0.5), PostProcessControl::default())
-                    .expect("conversion of populated deformation/animation must fit a 1 MiB stack");
-            let skin = success.scene().skins().next().unwrap();
+            let success = convert_scene_space(
+                &mut input,
+                mixed_options(0.5),
+                PostProcessControl::default(),
+            )
+            .expect("conversion of populated deformation/animation must fit a 1 MiB stack");
+            let skin = input.skins().next().unwrap();
             assert_matrix_bits(
                 skin.inverse_bind_matrices().next().unwrap(),
                 Mat4 {
@@ -1397,24 +1399,18 @@ fn populated_deformation_animation_conversion_fits_a_one_mib_stack() {
                     ],
                 },
             );
-            let rotation = success
-                .scene()
-                .animation_clips()
-                .next()
-                .unwrap()
-                .channel(1)
-                .unwrap();
+            let rotation = input.animation_clips().next().unwrap().channel(1).unwrap();
             assert_f32_bits(
                 &rotation.in_tangents().unwrap()[..4],
                 &[4.0, -2.0, 3.0, 5.0],
             );
-            assert_finished(success.report().resources());
-            success
+            assert_finished(success.resources());
+            (input, success)
         })
         .unwrap()
         .join()
         .expect("conversion thread must complete on its ordinary caller stack");
-    let (scene, report) = success.into_parts();
+    let (scene, report) = success;
     assert_animation_headers(&scene);
     assert_eq!(scene.skin_count(), 1);
     assert!(report.matches_scene(&scene));
@@ -1433,11 +1429,14 @@ fn ordinary_host_unwind_releases_populated_converted_scene_and_detached_report()
     const HOST_UNWIND: &str = "host unwind while owning converted deformation and animation";
     let run = || {
         let unwound = std::panic::catch_unwind(|| {
-            let (input, import_evidence) = import_fixture(Fixture::Valid).into_parts();
-            let (scene, report) =
-                convert_scene_space(input, mixed_options(0.5), PostProcessControl::default())
-                    .expect("host unwind must follow a fully published conversion")
-                    .into_parts();
+            let (mut input, import_evidence) = import_fixture(Fixture::Valid).into_parts();
+            let report = convert_scene_space(
+                &mut input,
+                mixed_options(0.5),
+                PostProcessControl::default(),
+            )
+            .expect("host unwind must follow a fully published conversion");
+            let scene = input;
             assert_eq!(scene.skin_count(), 1);
             assert_eq!(scene.animation_clip_count(), 4);
             assert!(report.matches_scene(&scene));

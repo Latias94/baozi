@@ -9,9 +9,9 @@ use baozi::{
     SourceObjectLocatorRef, SourceScopeSelectionOutcome, SourceScopeSelectionRequest, TargetSpace,
     TopologyKind, ValidatedScene,
     postprocess::{
-        NormalMode, NormalOptions, PostProcessControl, SpaceConversionOptions, TangentPolicy,
-        TrianglePreparationOptions, convert_scene_space, generate_normals, list_vertices,
-        prepare_triangles,
+        NormalMode, NormalOptions, NormalOrientation, PostProcessControl, PostProcessRunError,
+        SpaceConversionOptions, TangentPolicy, TrianglePreparationOptions, convert_scene_space,
+        generate_normals, list_vertices, prepare_triangles,
     },
 };
 use baozi_asset_consumer::{
@@ -97,7 +97,7 @@ fn flat_normal_seams_reindex_morphs_and_influences_after_scene_drop() -> Result<
     let report = Importer::new()?.read_bytes("deformation-seams.gltf", &document)?;
     assert!(report.diagnostics().is_empty());
     assert!(report.loss_evidence().is_empty());
-    let (scene, _) = report.into_parts();
+    let (mut scene, _) = report.into_parts();
     assert_eq!(
         (
             scene.mesh_count(),
@@ -114,8 +114,8 @@ fn flat_normal_seams_reindex_morphs_and_influences_after_scene_drop() -> Result<
     assert!(primitive.normals(AttributeDomain::Corner).is_none());
     let target = primitive.id();
 
-    let (scene, _) = generate_normals(
-        scene,
+    generate_normals(
+        &mut scene,
         target,
         NormalOptions {
             mode: NormalMode::Flat,
@@ -123,8 +123,7 @@ fn flat_normal_seams_reindex_morphs_and_influences_after_scene_drop() -> Result<
         },
         TangentPolicy::default(),
         PostProcessControl::default(),
-    )?
-    .into_parts();
+    )?;
     let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
     assert_eq!((primitive.vertex_count(), primitive.corner_count()), (4, 6));
     assert_eq!(primitive.indices(), Some(CORNERS.as_slice()));
@@ -572,7 +571,7 @@ fn selected_gltf_depth_survives_topology_only_preparation_and_detached_buffers()
             report.diagnostics()[0].code().as_str(),
             "gltf.influence_weight_sum"
         );
-        let (scene, evidence) = report.into_parts();
+        let (mut scene, evidence) = report.into_parts();
         assert_eq!(
             (
                 scene.mesh_count(),
@@ -591,8 +590,8 @@ fn selected_gltf_depth_survives_topology_only_preparation_and_detached_buffers()
             .find(|node| node.name() == Some("first"))
             .unwrap()
             .id();
-        let (scene, prepared) = prepare_triangles(
-            scene,
+        let prepared = prepare_triangles(
+            &mut scene,
             &[input_target],
             TrianglePreparationOptions {
                 normals: None,
@@ -600,8 +599,7 @@ fn selected_gltf_depth_survives_topology_only_preparation_and_detached_buffers()
                 ..TrianglePreparationOptions::default()
             },
             PostProcessControl::default(),
-        )?
-        .into_parts();
+        )?;
         assert_ne!(scene.generation(), old_generation);
         assert!(scene.node(old_first).is_err());
         let preparation = prepared
@@ -945,7 +943,7 @@ fn detached_bound_seams() -> Result<(ApplicationAsset, ApplicationAsset)> {
         DiagnosticSeverity::Warning
     );
     assert!(report.loss_evidence().is_empty());
-    let (scene, evidence) = report.into_parts();
+    let (mut scene, evidence) = report.into_parts();
     assert_eq!(
         (
             scene.mesh_count(),
@@ -959,8 +957,8 @@ fn detached_bound_seams() -> Result<(ApplicationAsset, ApplicationAsset)> {
     assert!(primitive.normals(AttributeDomain::Vertex).is_none());
     assert!(primitive.normals(AttributeDomain::Corner).is_none());
     let target = primitive.id();
-    let (scene, normals) = generate_normals(
-        scene,
+    let normals = generate_normals(
+        &mut scene,
         target,
         NormalOptions {
             mode: NormalMode::Flat,
@@ -968,11 +966,10 @@ fn detached_bound_seams() -> Result<(ApplicationAsset, ApplicationAsset)> {
         },
         TangentPolicy::default(),
         PostProcessControl::default(),
-    )?
-    .into_parts();
+    )?;
     let source = ApplicationAsset::from_scene(&scene)?;
-    let (scene, conversion) = convert_scene_space(
-        scene,
+    let conversion = convert_scene_space(
+        &mut scene,
         SpaceConversionOptions {
             target: TargetSpace::try_new(
                 Handedness::Left,
@@ -984,8 +981,7 @@ fn detached_bound_seams() -> Result<(ApplicationAsset, ApplicationAsset)> {
             source_assumptions: None,
         },
         PostProcessControl::default(),
-    )?
-    .into_parts();
+    )?;
     let converted = ApplicationAsset::from_scene(&scene)?;
     drop(scene);
     drop(conversion);
@@ -1560,25 +1556,49 @@ fn static_completion_budget_denial_keeps_the_real_producer_failure_and_input() -
             },
         )
         .unwrap_err();
-        let failure = error
-            .downcast::<baozi::postprocess::PostProcessRunFailure>()
-            .unwrap();
-        let primitive = failure
-            .input()
+        let failure = error.downcast::<PostProcessRunError>().unwrap();
+        let (mut scene, evidence) = Importer::new()?
+            .read_asset(&io, AssetPath::new("policy.payload")?)?
+            .into_parts();
+        let target = scene
             .meshes()
             .next()
             .unwrap()
             .primitives()
             .next()
-            .unwrap();
+            .unwrap()
+            .id();
+        let generation = scene.generation();
+        let rejected = prepare_triangles(
+            &mut scene,
+            &[target],
+            TrianglePreparationOptions {
+                normals: Some(NormalOptions {
+                    mode: NormalMode::Flat,
+                    ..NormalOptions::default()
+                }),
+                orientation: NormalOrientation::SceneFrontFace {
+                    assume_unknown: None,
+                },
+                budgets,
+                ..TrianglePreparationOptions::default()
+            },
+            PostProcessControl::default(),
+        )
+        .unwrap_err();
+        assert_eq!(scene.generation(), generation);
+        assert!(evidence.matches_scene(&scene));
+        let primitive = scene.primitive(target)?;
         assert_eq!(primitive.indices(), Some(CORNERS.as_slice()));
         assert!(primitive.normals(AttributeDomain::Vertex).is_none());
         assert!(primitive.normals(AttributeDomain::Corner).is_none());
-        if let baozi::postprocess::PostProcessRunError::Preparation { failure } = failure.error()
-            && let Some(resources) = failure.resources()
-        {
-            assert_eq!(resources.current_live_bytes(), 0);
-            assert_eq!(resources.active_reservations(), 0);
+        for error in [failure.as_ref(), &rejected] {
+            if let PostProcessRunError::Preparation { failure } = error
+                && let Some(resources) = failure.resources()
+            {
+                assert_eq!(resources.current_live_bytes(), 0);
+                assert_eq!(resources.active_reservations(), 0);
+            }
         }
     }
     Ok(())
@@ -1590,36 +1610,62 @@ fn explicit_normal_replacement_keeps_dependent_authored_morph_rejection() -> Res
     let mut document: serde_json::Value = serde_json::from_slice(&folded_quad_gltf()?)?;
     document["meshes"][0]["primitives"][0]["targets"][0]["NORMAL"] = json!(2);
     let io = folded_policy_io(document, Some(("NORMAL", "VEC3", &normals)))?;
+    let normals = NormalOptions {
+        mode: NormalMode::Flat,
+        existing: baozi::postprocess::ExistingNormals::Replace,
+    };
     let error = run_folded(
         &io,
         NormalIntent::GeometryEdit {
-            normals: NormalOptions {
-                mode: NormalMode::Flat,
-                existing: baozi::postprocess::ExistingNormals::Replace,
-            },
+            normals,
             tangents: TangentPolicy::Preserve,
         },
     )
     .unwrap_err();
-    let failure = error
-        .downcast::<baozi::postprocess::PostProcessRunFailure>()
-        .unwrap();
-    let baozi::postprocess::PostProcessRunError::Preparation { failure: reason } = failure.error()
-    else {
-        panic!("expected original preparation failure: {failure:?}");
-    };
-    assert!(matches!(
-        reason.cause(),
-        baozi::postprocess::PreparationCause::MorphDependency(MorphDeltaSemantic::Normal)
-    ));
-    let primitive = failure
-        .input()
+    let failure = error.downcast::<PostProcessRunError>().unwrap();
+    let (mut scene, evidence) = Importer::new()?
+        .read_asset(&io, AssetPath::new("policy.payload")?)?
+        .into_parts();
+    let target = scene
         .meshes()
         .next()
         .unwrap()
         .primitives()
         .next()
-        .unwrap();
+        .unwrap()
+        .id();
+    let generation = scene.generation();
+    let rejected = prepare_triangles(
+        &mut scene,
+        &[target],
+        TrianglePreparationOptions {
+            normals: Some(normals),
+            tangents: TangentPolicy::Preserve,
+            orientation: NormalOrientation::SceneFrontFace {
+                assume_unknown: None,
+            },
+            ..TrianglePreparationOptions::default()
+        },
+        PostProcessControl::default(),
+    )
+    .unwrap_err();
+    for error in [failure.as_ref(), &rejected] {
+        let PostProcessRunError::Preparation { failure: reason } = error else {
+            panic!("expected original preparation failure: {error:?}");
+        };
+        assert!(matches!(
+            reason.cause(),
+            baozi::postprocess::PreparationCause::MorphDependency(MorphDeltaSemantic::Normal)
+        ));
+        let resources = reason
+            .resources()
+            .expect("dependent-delta rejection retains terminal evidence");
+        assert_eq!(resources.current_live_bytes(), 0);
+        assert_eq!(resources.active_reservations(), 0);
+    }
+    assert_eq!(scene.generation(), generation);
+    assert!(evidence.matches_scene(&scene));
+    let primitive = scene.primitive(target)?;
     assert!(primitive.normals(AttributeDomain::Vertex).is_some());
     assert!(primitive.normals(AttributeDomain::Corner).is_none());
     assert!(
@@ -1630,10 +1676,5 @@ fn explicit_normal_replacement_keeps_dependent_authored_morph_rejection() -> Res
             .delta(MorphDeltaSemantic::Normal)
             .is_some()
     );
-    let resources = reason
-        .resources()
-        .expect("dependent-delta rejection retains terminal evidence");
-    assert_eq!(resources.current_live_bytes(), 0);
-    assert_eq!(resources.active_reservations(), 0);
     Ok(())
 }

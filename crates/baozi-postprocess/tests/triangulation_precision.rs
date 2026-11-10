@@ -15,7 +15,7 @@ use baozi_import::{
 };
 use baozi_io::AssetPath;
 use baozi_postprocess::{
-    PostProcessControl, PostProcessRunDisposition, PostProcessRunError, PostProcessRunOutcome,
+    PostProcessControl, PostProcessReport, PostProcessRunDisposition, PostProcessRunError,
     TriangulationCause, TriangulationIssue, triangulate_primitive,
 };
 
@@ -197,23 +197,22 @@ fn assert_positions(primitive: PrimitiveRef<'_>, fixture: Fixture) {
     }
 }
 
-fn triangulate(fixture: Fixture) -> PostProcessRunOutcome {
-    let (scene, import_evidence) = import_fixture(fixture).into_parts();
+fn triangulate(fixture: Fixture) -> PostProcessReport {
+    let (mut scene, import_evidence) = import_fixture(fixture).into_parts();
     let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
     assert_positions(primitive, fixture);
     let target = primitive.id();
-    let outcome = triangulate_primitive(scene, target, PostProcessControl::default())
+    let report = triangulate_primitive(&mut scene, target, PostProcessControl::default())
         .expect("a well-conditioned F64 quad must triangulate without narrowing");
-    let report = outcome.report();
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
-    assert!(report.matches_scene(outcome.scene()));
-    assert!(!import_evidence.matches_scene(outcome.scene()));
+    assert!(report.matches_scene(&scene));
+    assert!(!import_evidence.matches_scene(&scene));
     assert_eq!(report.resources().current_live_bytes(), 0);
     assert_eq!(report.resources().active_reservations(), 0);
     let remap = report.triangulation_remap().unwrap();
     assert_eq!(remap.input_target(), target);
     assert_eq!(remap.source_face_triangle_offsets(), &[0, 2]);
-    let primitive = outcome.scene().primitive(remap.output_target()).unwrap();
+    let primitive = scene.primitive(remap.output_target()).unwrap();
     assert_eq!(primitive.topology(), TopologyKind::TriangleList);
     assert_eq!(primitive.face_count(), 2);
     assert_eq!(primitive.corner_count(), 6);
@@ -266,7 +265,7 @@ fn triangulate(fixture: Fixture) -> PostProcessRunOutcome {
         .collect::<Vec<_>>();
     assert_bits(values, &expected_values);
     assert_bits(default, &CORNER_VALUES[..2]);
-    outcome
+    report
 }
 
 fn adjacent_large_positions() -> [[f64; 3]; 4] {
@@ -321,7 +320,7 @@ fn precision_contract_sparse_f64_large_logical_domain_keeps_work_and_storage_bou
             logical_count: 1_000_003,
         },
     });
-    let resources = outcome.report().resources();
+    let resources = outcome.resources();
     assert!(resources.peak_staging_bytes() < 64 * 1024);
     assert!(resources.committed_canonical_bytes() < 64 * 1024);
     assert!(resources.attempted_work_actions() < 100_000);
@@ -339,7 +338,7 @@ fn precision_contract_degenerate_f64_polygon_returns_numeric_cause_and_original_
             ],
             storage,
         };
-        let (scene, import_evidence) = import_fixture(fixture).into_parts();
+        let (mut scene, import_evidence) = import_fixture(fixture).into_parts();
         let target = scene
             .meshes()
             .next()
@@ -348,14 +347,14 @@ fn precision_contract_degenerate_f64_polygon_returns_numeric_cause_and_original_
             .next()
             .unwrap()
             .id();
-        let failure = triangulate_primitive(scene, target, PostProcessControl::default())
+        let failure = triangulate_primitive(&mut scene, target, PostProcessControl::default())
             .expect_err("F64 collinear vertices must reject without publishing a new generation");
-        assert!(import_evidence.matches_scene(failure.input()));
-        assert_eq!(failure.input().generation(), target.generation());
-        let primitive = failure.input().primitive(target).unwrap();
+        assert!(import_evidence.matches_scene(&scene));
+        assert_eq!(scene.generation(), target.generation());
+        let primitive = scene.primitive(target).unwrap();
         assert_eq!(primitive.topology(), TopologyKind::Polygons);
         assert_positions(primitive, fixture);
-        let PostProcessRunError::Triangulation { failure } = failure.error() else {
+        let PostProcessRunError::Triangulation { failure } = &failure else {
             panic!("F64 numeric rejection must retain triangulation evidence");
         };
         assert!(matches!(

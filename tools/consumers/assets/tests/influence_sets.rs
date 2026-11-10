@@ -408,12 +408,12 @@ fn exercise_influence_sets(sets: usize) -> Result<()> {
     let report = Importer::new()?.read_asset(&io, AssetPath::new("influence-sets.gltf")?)?;
     assert!(report.diagnostics().is_empty());
     assert!(report.loss_evidence().is_empty());
-    let (scene, evidence) = report.into_parts();
+    let (mut scene, evidence) = report.into_parts();
     assert_scene(&scene, sets, &weights, &INDICES)?;
     let original = ApplicationAsset::from_scene(&scene)?;
     let generation = scene.generation();
-    let (scene, conversion) = convert_scene_space(
-        scene,
+    let conversion = convert_scene_space(
+        &mut scene,
         SpaceConversionOptions {
             target: TargetSpace::try_new(
                 Handedness::Left,
@@ -425,8 +425,7 @@ fn exercise_influence_sets(sets: usize) -> Result<()> {
             source_assumptions: None,
         },
         PostProcessControl::default(),
-    )?
-    .into_parts();
+    )?;
     assert_eq!(conversion.disposition(), PostProcessRunDisposition::Changed);
     assert_ne!(scene.generation(), generation);
     assert!(conversion.matches_scene(&scene));
