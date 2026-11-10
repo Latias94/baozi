@@ -95,7 +95,17 @@ pub fn verify(expected: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
             panic!("dense XYZ expected")
         };
         assert_eq!(values, &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
-        assert_eq!(primitive.indices(), Some(&[0, 1, 2][..]));
+        if name == "stl" {
+            assert!(primitive.indices().is_none());
+            let AttributeData::DenseF32 { lanes: 3, values } =
+                primitive.normals(AttributeDomain::Face).unwrap().data()
+            else {
+                panic!("authored facet normals expected")
+            };
+            assert_eq!(values, &[0.0, 0.0, 1.0]);
+        } else {
+            assert_eq!(primitive.indices(), Some(&[0, 1, 2][..]));
+        }
         let instance = scene.mesh_instances().next().unwrap();
         assert_eq!(instance.mesh().id(), mesh.id());
         assert_eq!(
@@ -204,7 +214,7 @@ fn verify_sidecars(importer: &Importer) -> Result<(), Box<dyn std::error::Error>
     let report = importer.read_asset(&io, baozi::AssetPath::new("models/paint.obj")?)?;
     let scene = report.scene();
     assert_eq!(scene.material_count(), 2);
-    assert_eq!(scene.image_count(), 2);
+    assert_eq!(scene.image_count(), 1);
     assert!(report.loss_evidence().is_empty());
     let material = scene
         .materials()

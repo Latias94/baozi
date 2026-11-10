@@ -774,7 +774,7 @@ fn unrepresentable_record_envelope_is_rejected_before_session_start() -> TestRes
         error,
         baozi_import::ImportRunError::Initialization {
             source: baozi_import::ImportInitializationError::RetainedStore {
-                code: "retained-store-bootstrap-rejected"
+                code: "retained-store-plan-rejected"
             }
         }
     ));

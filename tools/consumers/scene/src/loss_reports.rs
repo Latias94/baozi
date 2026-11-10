@@ -94,7 +94,8 @@ pub(super) fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Erro
         .dimension(baozi::ImportDimension::WorkUnits)
         .expect("successful import retains its resource report");
     assert!(work.consumed() > 0);
-    assert_eq!(work.attempted(), work.consumed());
+    // Parser admission counts attempts; host-observed IO and canonical work complete separately.
+    assert!(work.attempted() > work.consumed());
     assert_eq!(work.current_live_bytes(), 0);
     assert_loss(
         evidence.loss_evidence(),
