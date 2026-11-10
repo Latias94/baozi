@@ -7,11 +7,11 @@ publish = false
 
 [workspace]
 resolver = "3"
+members = ["fixtures/external-format"]
 
 [profile.release]
 lto = "thin"
 codegen-units = 1
-members = ["fixtures/external-format"]
 
 [dependencies]
 baozi = { path = "../../../crates/baozi", default-features = false }
