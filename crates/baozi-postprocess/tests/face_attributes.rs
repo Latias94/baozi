@@ -32,6 +32,25 @@ const POSITIONS: [f32; 12] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 
 const UVS: [f32; 8] = [0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0];
 const NORMALS: [f64; 6] = [-0.0, 0.0, 2.0, 0.0, -0.0, -4.0];
 const VALUES: [[i32; 2]; 4] = [[-1, 11], [-2, 12], [-3, 13], [i32::MIN, i32::MAX]];
+const COLOR_DEFAULT: [f64; 4] = [
+    -0.0,
+    f64::from_bits(0x3fb9_9999_9999_9999),
+    f64::from_bits(0x3fb9_9999_9999_999b),
+    1.0,
+];
+const COLOR_EXPLICIT: [[f64; 4]; 2] = [
+    [0.25, -0.0, f64::from_bits(0x3fb9_9999_9999_999b), 0.5],
+    [f64::from_bits(0x3fb9_9999_9999_9999), 0.75, -0.0, 0.0],
+];
+const COLORS: [[f64; 4]; 7] = [
+    COLOR_DEFAULT,
+    COLOR_EXPLICIT[0],
+    COLOR_DEFAULT,
+    COLOR_EXPLICIT[1],
+    COLOR_DEFAULT,
+    COLOR_DEFAULT,
+    COLOR_DEFAULT,
+];
 
 #[derive(Clone, Copy)]
 struct Model {
@@ -118,6 +137,35 @@ impl Format for Model {
                 &UVS,
                 Presence::Absent,
             ));
+            for (domain, count) in [
+                (AttributeDomain::Vertex, 4),
+                (AttributeDomain::Corner, indices.len()),
+                (AttributeDomain::Face, 2),
+            ] {
+                let explicit = if domain == AttributeDomain::Face {
+                    1
+                } else {
+                    2
+                };
+                attributes.push(if self.sparse {
+                    GeometryAttributeAuthoring::sparse_f64(
+                        AttributeSemantic::Color(0),
+                        domain,
+                        4,
+                        count as u32,
+                        &[1, 3][..explicit],
+                        COLOR_EXPLICIT[..explicit].as_flattened(),
+                        &COLOR_DEFAULT,
+                    )
+                } else {
+                    GeometryAttributeAuthoring::f64(
+                        AttributeSemantic::Color(0),
+                        domain,
+                        4,
+                        COLORS[..count].as_flattened(),
+                    )
+                });
+            }
             if self.custom {
                 for (key, values) in KEYS.into_iter().zip(&VALUES) {
                     attributes.push(GeometryAttributeAuthoring::i32(
@@ -221,6 +269,165 @@ fn assert_custom_fields(primitive: PrimitiveRef<'_>, source_faces: &[usize]) {
     }
 }
 
+fn assert_color_bits(element: AttributeElement<'_>, source_element: usize) {
+    let AttributeElement::F64(actual) = element else {
+        panic!("source Color must remain F64");
+    };
+    assert_eq!(
+        actual.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        COLORS[source_element].map(f64::to_bits)
+    );
+}
+
+fn assert_color_fields(
+    primitive: PrimitiveRef<'_>,
+    corners: &[usize],
+    faces: &[usize],
+    sparse: bool,
+) {
+    for (domain, origins) in [
+        (AttributeDomain::Vertex, &[0, 1, 2, 3][..]),
+        (AttributeDomain::Corner, corners),
+        (AttributeDomain::Face, faces),
+    ] {
+        let color = primitive
+            .attribute(AttributeSemanticRef::Color(0), domain)
+            .unwrap();
+        assert_eq!(color.len(), origins.len());
+        assert_eq!(
+            matches!(color.data(), AttributeData::SparseF64 { .. }),
+            sparse
+        );
+        for (element, &source) in origins.iter().enumerate() {
+            assert_color_bits(color.element(element).unwrap(), source);
+        }
+    }
+}
+
+fn assert_draw_colors(
+    primitive: PrimitiveRef<'_>,
+    vertices: &[usize],
+    corners: &[usize],
+    faces: &[usize],
+) {
+    let layout = list_vertices(primitive).unwrap();
+    for (domain, origins) in [
+        (AttributeDomain::Vertex, vertices),
+        (AttributeDomain::Corner, corners),
+        (AttributeDomain::Face, faces),
+    ] {
+        let colors = layout
+            .attribute(AttributeSemanticRef::Color(0), domain)
+            .unwrap();
+        assert_eq!(layout.len(), origins.len());
+        for (draw_corner, &source) in origins.iter().enumerate() {
+            assert_color_bits(colors.element(draw_corner).unwrap(), source);
+        }
+    }
+}
+
+#[test]
+fn f64_color_list_sampling_follows_vertex_corner_and_face_domains_before_lowering() {
+    for sparse in [false, true] {
+        for (topology, vertices, corners) in [
+            (
+                TopologyKind::TriangleStrip,
+                [0, 1, 3, 1, 2, 3],
+                [0, 1, 2, 1, 3, 2],
+            ),
+            (
+                TopologyKind::TriangleFan,
+                [1, 2, 0, 2, 3, 0],
+                [1, 2, 0, 2, 3, 0],
+            ),
+        ] {
+            let scene = scene(topology, sparse, false);
+            let primitive = primitive(&scene, 0);
+            assert_color_fields(primitive, &[0, 1, 2, 3], &[0, 1], sparse);
+            assert_draw_colors(primitive, &vertices, &corners, &[0, 0, 0, 1, 1, 1]);
+        }
+    }
+}
+
+#[test]
+fn f64_colors_keep_literal_bits_through_selected_triangulation_and_numeric_space_conversion() {
+    for sparse in [false, true] {
+        let scene = scene(TopologyKind::Polygons, sparse, false);
+        let target = primitive(&scene, 0).id();
+        let (prepared, report) = prepare_triangles(
+            scene,
+            &[target],
+            TrianglePreparationOptions {
+                tangents: TangentPolicy::Generate(TangentOptions::new(
+                    AttributeDomain::Face,
+                    0,
+                    AttributeDomain::Vertex,
+                )),
+                ..Default::default()
+            },
+            PostProcessControl::default(),
+        )
+        .unwrap()
+        .into_parts();
+        let remap = report.geometry_preparation().unwrap().target(0).unwrap();
+        assert_eq!(remap.source_face_triangle_offsets().unwrap(), &[0, 2, 3]);
+        let corners: Vec<_> = remap
+            .source_corner_origins()
+            .unwrap()
+            .iter()
+            .map(|&c| c as usize)
+            .collect();
+        let source_indices = [0, 1, 2, 3, 0, 2, 3];
+        let vertices: Vec<_> = corners.iter().map(|&c| source_indices[c]).collect();
+        let prepared_primitive = primitive(&prepared, 0);
+        assert_color_fields(prepared_primitive, &corners, &[0, 0, 1], sparse);
+        assert_draw_colors(
+            prepared_primitive,
+            &vertices,
+            &corners,
+            &[0, 0, 0, 0, 0, 0, 1, 1, 1],
+        );
+        assert_color_fields(
+            primitive(&prepared, 1),
+            &[0, 1, 2, 3, 4, 5, 6],
+            &[0, 1],
+            sparse,
+        );
+        let output = convert_scene_space(
+            prepared,
+            SpaceConversionOptions {
+                target: TargetSpace::try_new(
+                    Handedness::Left,
+                    Axis::PositiveY,
+                    Axis::NegativeZ,
+                    0.01,
+                    FrontFaceWinding::Clockwise,
+                )
+                .unwrap(),
+                source_assumptions: None,
+            },
+            PostProcessControl::default(),
+        )
+        .unwrap()
+        .into_parts()
+        .0;
+        let converted = primitive(&output, 0);
+        let Some(AttributeElement::F32(position)) = converted.positions().unwrap().element(1)
+        else {
+            panic!("source F32 position");
+        };
+        assert_eq!(position[0].abs().to_bits(), 100.0_f32.to_bits());
+        assert_color_fields(converted, &corners, &[0, 0, 1], sparse);
+        assert_draw_colors(converted, &vertices, &corners, &[0, 0, 0, 0, 0, 0, 1, 1, 1]);
+        assert_color_fields(
+            primitive(&output, 1),
+            &[0, 1, 2, 3, 4, 5, 6],
+            &[0, 1],
+            sparse,
+        );
+    }
+}
+
 #[test]
 fn initial_model_and_snapshot_preserve_exact_names_and_sparse_face_normal_bits() {
     for sparse in [false, true] {
@@ -319,10 +526,10 @@ fn selected_lowering_and_tangents_follow_original_faces_and_leave_sibling_source
 }
 
 #[test]
-fn replacing_face_normals_keeps_custom_keys_and_binds_tangents_to_generated_corner_normals() {
+fn replacing_face_normals_keeps_custom_keys_colors_and_binds_tangents_to_corner_normals() {
     let scene = scene(TopologyKind::Polygons, true, true);
     let target = primitive(&scene, 0).id();
-    let output = prepare_triangles(
+    let (output, report) = prepare_triangles(
         scene,
         &[target],
         TrianglePreparationOptions {
@@ -340,9 +547,19 @@ fn replacing_face_normals_keeps_custom_keys_and_binds_tangents_to_generated_corn
         PostProcessControl::default(),
     )
     .unwrap()
-    .into_parts()
-    .0;
+    .into_parts();
     let selected = primitive(&output, 0);
+    let corners: Vec<_> = report
+        .geometry_preparation()
+        .unwrap()
+        .target(0)
+        .unwrap()
+        .source_corner_origins()
+        .unwrap()
+        .iter()
+        .map(|&c| c as usize)
+        .collect();
+    assert_color_fields(selected, &corners, &[0, 0, 1], true);
     assert!(selected.normals(AttributeDomain::Face).is_none());
     assert_custom_fields(selected, &[0, 0, 1]);
     let normals = selected.normals(AttributeDomain::Corner).unwrap();
@@ -357,6 +574,7 @@ fn replacing_face_normals_keeps_custom_keys_and_binds_tangents_to_generated_corn
             .is_some()
     );
     assert_fields(primitive(&output, 1), &[0, 1]);
+    assert_color_fields(primitive(&output, 1), &[0, 1, 2, 3, 4, 5, 6], &[0, 1], true);
 }
 
 #[test]
@@ -402,6 +620,13 @@ fn winding_edit_retains_custom_identity_and_face_sampling() {
     let primitive = primitive(&output, 0);
     assert_eq!(primitive.indices(), Some([0, 2, 1, 0, 3, 2].as_slice()));
     assert_fields(primitive, &[0, 1]);
+    assert_color_fields(primitive, &[0, 2, 1, 3, 5, 4], &[0, 1], true);
+    assert_draw_colors(
+        primitive,
+        &[0, 2, 1, 0, 3, 2],
+        &[0, 2, 1, 3, 5, 4],
+        &[0, 0, 0, 1, 1, 1],
+    );
     let normal = triangle_vertices(primitive)
         .unwrap()
         .attribute(AttributeSemanticRef::Normal, AttributeDomain::Face)

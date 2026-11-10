@@ -379,8 +379,9 @@ fn f64_custom_attributes_enforce_lanes_shape_and_domain_cardinality() {
 }
 
 #[test]
-fn f64_color_payloads_keep_the_existing_f32_contract() {
-    let values = [0.0_f64; 4];
+fn color_payloads_still_reject_integer_scalar_kinds() {
+    let values = [0_u32; 4];
+    let signed_values = [0_i32; 4];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
     let primitives = [GeometryPrimitiveAuthoring::new(
         GeometryTopologyAuthoring::Points,
@@ -388,32 +389,41 @@ fn f64_color_payloads_keep_the_existing_f32_contract() {
         crate::MaterialAssignment::Unspecified,
         AuthoringRange::new(0, 1),
     )];
-    for sparse in [false, true] {
-        let attributes = [if sparse {
-            GeometryAttributeAuthoring::sparse_f64(
+    for domain in [
+        AttributeDomain::Vertex,
+        AttributeDomain::Corner,
+        AttributeDomain::Face,
+    ] {
+        for attribute in [
+            GeometryAttributeAuthoring::u32(AttributeSemantic::Color(0), domain, 4, &values),
+            GeometryAttributeAuthoring::sparse_u32(
                 AttributeSemantic::Color(0),
-                AttributeDomain::Vertex,
+                domain,
                 4,
                 1,
                 &[0],
                 &values,
                 &values,
-            )
-        } else {
-            GeometryAttributeAuthoring::f64(
-                AttributeSemantic::Color(0),
-                AttributeDomain::Vertex,
-                4,
-                &values,
-            )
-        }];
-        assert!(matches!(
-            reject_geometry(
-                GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
-                0
             ),
-            GeometryAuthoringSemanticError::AttributeSchema { attribute: 0 }
-        ));
+            GeometryAttributeAuthoring::i32(AttributeSemantic::Color(0), domain, 4, &signed_values),
+            GeometryAttributeAuthoring::sparse_i32(
+                AttributeSemantic::Color(0),
+                domain,
+                4,
+                1,
+                &[0],
+                &signed_values,
+                &signed_values,
+            ),
+        ] {
+            assert!(matches!(
+                reject_geometry(
+                    GeometryAuthoringBatch::new(&meshes, &primitives, &[attribute], &[]),
+                    0
+                ),
+                GeometryAuthoringSemanticError::AttributeSchema { attribute: 0 }
+            ));
+        }
     }
 }
 

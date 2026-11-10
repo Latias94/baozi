@@ -2529,7 +2529,7 @@ fn validate_attribute_schema(
             matches!(
                 attribute.domain(),
                 AttributeDomain::Vertex | AttributeDomain::Corner | AttributeDomain::Face
-            ) && scalar_kind == GeometryAttributeScalarKind::F32
+            ) && floating_geometry
                 && matches!(lanes, 3 | 4)
         }
         AttributeSemanticKind::SmoothingGroup => {

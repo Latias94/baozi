@@ -107,6 +107,7 @@ fn precision_contract_f64_builtins_reject_nonfinite_dense_sparse_and_default_wri
         (AttributeSemantic::Normal, 3),
         (AttributeSemantic::Tangent, 4),
         (AttributeSemantic::Texcoord(1), 2),
+        (AttributeSemantic::Color(0), 4),
     ] {
         for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             for location in 0..3 {
@@ -175,8 +176,8 @@ fn precision_contract_f64_builtins_reject_nonfinite_dense_sparse_and_default_wri
 }
 
 #[test]
-fn precision_contract_f64_admission_keeps_builtin_lanes_domains_and_color_restrictions() {
-    let values = [0.0_f64; 4];
+fn precision_contract_f64_admission_keeps_builtin_lanes_and_domains() {
+    let values = [0.0_f64; 5];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
     let primitives = [GeometryPrimitiveAuthoring::new(
         GeometryTopologyAuthoring::Points,
@@ -193,7 +194,10 @@ fn precision_contract_f64_admission_keeps_builtin_lanes_domains_and_color_restri
         (AttributeSemantic::Tangent, AttributeDomain::Corner, 3),
         (AttributeSemantic::Texcoord(0), AttributeDomain::Face, 2),
         (AttributeSemantic::Texcoord(0), AttributeDomain::Vertex, 4),
-        (AttributeSemantic::Color(0), AttributeDomain::Face, 3),
+        (AttributeSemantic::Color(0), AttributeDomain::Vertex, 5),
+        (AttributeSemantic::Color(0), AttributeDomain::Corner, 1),
+        (AttributeSemantic::Color(0), AttributeDomain::Face, 2),
+        (AttributeSemantic::Color(0), AttributeDomain::Instance, 4),
         (AttributeSemantic::SmoothingGroup, AttributeDomain::Face, 1),
         (AttributeSemantic::Normal, AttributeDomain::Instance, 3),
     ] {

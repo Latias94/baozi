@@ -505,7 +505,7 @@ fn attribute_schema(attribute: &StoredAttribute) -> bool {
         }
         StoredAttributeSemantic::Color(_) => {
             attribute.domain != AttributeDomain::Instance
-                && f32_payload
+                && floating_geometry
                 && matches!(attribute.lanes, 3 | 4)
         }
         StoredAttributeSemantic::SmoothingGroup => {
