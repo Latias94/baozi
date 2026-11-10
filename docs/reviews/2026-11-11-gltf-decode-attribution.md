@@ -69,3 +69,34 @@ Machine-local evidence uses `target/review/format-depth-execution/gltf-decode-at
 the successful build manifest, both source snapshots, preserved binary, raw child outputs, summary
 and decision. Ownership and exact cleanup receipts are in
 `.git/baozi-review/format-depth-execution/gltf-decode-attribution/`.
+
+## JSON admission follow-up
+
+A second isolated diagnostic added three children of JSON admission: the scanner, duplicate-key
+qualification and source-map finishing. It used the same accepted runtime, two real inputs,
+three discarded warmups and 20 retained fresh children per case. All 46 children again passed
+the existing semantic expectations. No build, test or sampler ran concurrently.
+
+| JSON boundary | GLB1 median (IQR), us | GLB32 median (IQR), us |
+| --- | ---: | ---: |
+| Admission, inclusive | 39.354 (8.553) | 102.625 (12.022) |
+| Scanner child | 26.354 (5.812) | 57.792 (6.812) |
+| Duplicate-key child | 8.126 (0.812) | 36.209 (4.437) |
+| Source-map finish child | 1.167 (0.177) | 4.646 (0.626) |
+| Admission, self | 3.584 (1.199) | 3.729 (1.290) |
+
+The scanner owns syntax, Unicode, index construction, source ranges and canonical key hashing.
+Duplicate qualification owns decoded key identity, including escaped/literal equivalence;
+source-map finishing orders the existing lookup tables. The child times do not establish that
+one of these entire responsibilities is redundant. Key hashing is an unmeasured subset of the
+scanner, and no current evidence prices a replacement or a safely removed repeated scan.
+These observations do not justify another JSON implementation experiment.
+
+The second diagnostic binary SHA-256 is
+`50a5e55808dc8a14d246bf3e19c1db50c65ca2be83e0bbee13ea26faf2796c75`.
+Its build binds 1,657 frozen inputs and 506 compiled workspace inputs. All nine owned isolated
+overlays were hash-checked and cleaned; main runtime source was never changed. Separate raw
+outputs, source snapshot, binary, summary and decision use the `gltf-json-attribution*` prefix,
+with ownership/cleanup under `.git/baozi-review/format-depth-execution/gltf-json-attribution/`.
+The different marker layout means these endpoint medians cannot be compared as ordinary wins
+with the earlier six-span diagnostic. U9 and its existing target remain open.
