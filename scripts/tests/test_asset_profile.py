@@ -1,7 +1,8 @@
-"""Exercise the collector CLI using only short-lived synthetic probe processes."""
+"""Exercise native RSS parsing and the collector CLI with short-lived synthetic probes."""
 
 from copy import deepcopy
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -9,9 +10,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "run_asset_profile.py"
+SPEC = importlib.util.spec_from_file_location("run_asset_profile", SCRIPT)
+COLLECTOR = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(COLLECTOR)
 FACTS = {
     "draws": 1, "placements": 1, "tuples": 24,
     "bounds": [[0, 0, 0], [2, 2, 0]], "area": 4,
@@ -87,6 +92,51 @@ print(json.dumps(response))
 print("synthetic diagnostic", file=sys.stderr)
 sys.exit(0 if response["status"] == "success" else 2)
 '''
+
+
+class NativeRss(unittest.TestCase):
+    def test_darwin_rss_parser_keeps_native_bytes_and_ignores_other_diagnostics(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "stderr.log"
+            path.write_text("synthetic diagnostic\n"
+                            "        0.02 real         0.01 user         0.00 sys\n"
+                            "\t24911872  maximum resident set size\n"
+                            "       1802240  peak memory footprint\n", encoding="utf-8")
+            self.assertEqual(COLLECTOR.read_darwin_peak_rss(path), (24911872, None))
+
+    def test_darwin_rss_missing_or_invalid_output_is_unavailable_instead_of_zero(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "stderr.log"
+            for text in (None, "child diagnostic only\n", "0 maximum resident set size\n",
+                         "-1 maximum resident set size\n", "invalid maximum resident set size\n"):
+                with self.subTest(text=text):
+                    if text is not None:
+                        path.write_text(text, encoding="utf-8")
+                    value, reason = COLLECTOR.read_darwin_peak_rss(path)
+                    self.assertIsNone(value)
+                    self.assertIn("Darwin time -l", reason)
+
+    def test_platform_selection_keeps_darwin_memory_explicit_without_fallback(self):
+        for native_platform, requested, tool_exists, method, unit, available, reason in (
+            ("darwin", False, True, None, None, False, "--darwin-memory"),
+            ("darwin", True, True, "darwin-time-l", "bytes", True, None),
+            ("darwin", True, False, "darwin-time-l", "bytes", False, "unavailable"),
+            ("linux", False, True, "gnu-time-percent-M", "KiB", True, None),
+            ("linux", True, True, "darwin-time-l", "bytes", False, "platform=linux"),
+            ("win32", False, True, None, None, False, "platform=win32"),
+        ):
+            with self.subTest(platform=native_platform, requested=requested, tool_exists=tool_exists):
+                with (patch.object(sys, "platform", native_platform),
+                      patch.object(Path, "is_file", return_value=tool_exists)):
+                    metadata = COLLECTOR.rss_metadata(requested)
+                self.assertEqual(metadata["rss_method"], method)
+                self.assertEqual(metadata["rss_source_unit"], unit)
+                self.assertEqual(metadata["rss_unit"], "bytes")
+                self.assertEqual(metadata["rss_tool"], str(COLLECTOR.SYSTEM_TIME) if available else None)
+                if available:
+                    self.assertIsNone(metadata["rss_unavailable_reason"])
+                else:
+                    self.assertIn(reason, metadata["rss_unavailable_reason"])
 
 
 class AssetProfileCLI(unittest.TestCase):
@@ -190,9 +240,14 @@ class AssetProfileCLI(unittest.TestCase):
         self.assertTrue(report["binaries"]["assimp"]["build_manifest_binary_verified"])
         self.assertIn("git_dirty", report)
         self.assertTrue(report["source_manifests"])
+        self.assertEqual(report["measurement_mode"], "ordinary")
+        self.assertTrue(report["timing_eligible"])
         if sys.platform != "linux":
             self.assertIsNone(samples[0]["peak_rss_bytes"])
             self.assertTrue(samples[0]["rss_unavailable_reason"])
+        if sys.platform == "darwin":
+            self.assertEqual(samples[0]["argv"], samples[0]["probe_argv"])
+            self.assertIsNone(report["rss_tool"])
         self.assertIsNone(report["heap"]["metrics"])
 
     def test_stale_build_manifest_rejects_before_any_worker_launch(self):
@@ -446,6 +501,7 @@ class AssetProfileCLI(unittest.TestCase):
         self.assertNotIn("synthetic-secret-must-not-be-recorded", text)
         report = json.loads(text)
         self.assertEqual(report["mode"], "asset")
+        self.assertFalse(report["timing_eligible"])
         self.assertNotIn("series", report)
         samples = [entry for entry in report["commands"] if entry["kind"] == "asset"]
         self.assertEqual(len(samples), 2)
@@ -475,6 +531,49 @@ class AssetProfileCLI(unittest.TestCase):
             self.assertGreater(sample["peak_rss_bytes"], 16 * 1024 * 1024)
             self.assertIsNone(sample["rss_unavailable_reason"])
             self.assertEqual(sample["peak_rss_bytes"], int((artifacts / sample["rss_log"]).read_text()) * 1024)
+
+    @unittest.skipUnless(sys.platform == "darwin" and Path("/usr/bin/time").is_file(), "Darwin time required")
+    def test_darwin_memory_measures_both_touched_children_separately_from_speed_results(self):
+        touched = 16 * 1024 * 1024
+        result, report, artifacts = self.collect([self.case()], repetitions=2,
+            config={"touch_bytes": touched}, extra=["--darwin-memory"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(report["measurement_mode"], "darwin-memory")
+        self.assertFalse(report["timing_eligible"])
+        self.assertEqual(report["rss_method"], "darwin-time-l")
+        self.assertEqual(report["rss_source_unit"], "bytes")
+        self.assertIn("not heap-only", report["measurement_note"])
+        self.assertIsNone(report["heap"]["metrics"])
+        samples = [entry for entry in report["commands"] if entry["kind"] == "comparison"]
+        self.assertEqual([entry["engine"] for entry in samples], ["baozi", "assimp", "assimp", "baozi"])
+        for sample in samples:
+            self.assertEqual(sample["argv"], ["/usr/bin/time", "-l", *sample["probe_argv"]])
+            self.assertEqual(sample["rss_scope"], "whole_child_lifetime")
+            self.assertEqual(sample["rss_method"], "darwin-time-l")
+            self.assertEqual(sample["rss_source_unit"], "bytes")
+            self.assertEqual(sample["rss_log"], sample["stderr"])
+            self.assertGreater(sample["peak_rss_bytes"], touched)
+            self.assertEqual(COLLECTOR.read_darwin_peak_rss(artifacts / sample["rss_log"]),
+                             (sample["peak_rss_bytes"], None))
+            self.assertIsNone(sample["rss_unavailable_reason"])
+            self.assertIn("synthetic diagnostic", (artifacts / sample["stderr"]).read_text())
+        series = report["series"][0]
+        self.assertEqual(series["ratios"]["peak_rss_bytes"]["statistics"]["count"], 2)
+        for engine in ("baozi", "assimp"):
+            self.assertEqual(series["engines"][engine]["peak_rss_bytes"]["count"], 2)
+
+    @unittest.skipUnless(sys.platform == "darwin" and Path("/usr/bin/time").is_file(), "Darwin time required")
+    def test_darwin_memory_keeps_failed_child_logs_without_admitting_a_ratio(self):
+        result, report, artifacts = self.collect([self.case(fault={"assimp": "crash"})],
+                                               extra=["--darwin-memory"])
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(report["status"], "partial")
+        sample = next(entry for entry in report["commands"] if entry.get("engine") == "assimp")
+        self.assertEqual(sample["status"], "crash")
+        self.assertEqual(sample["returncode"], 7)
+        self.assertIn("crash diagnostic", (artifacts / sample["stderr"]).read_text())
+        self.assertIsNone(report["series"][0]["engines"]["assimp"]["peak_rss_bytes"])
+        self.assertIsNone(report["series"][0]["ratios"]["peak_rss_bytes"]["statistics"])
 
     @unittest.skipUnless(sys.platform == "win32", "Windows process API required")
     def test_windows_lifetime_peaks_survive_child_exit_without_becoming_linux_rss(self):

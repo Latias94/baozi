@@ -7,16 +7,19 @@ No Baozi library or production implementation is linked or changed.
 
 ## Source and configuration
 
-Use Assimp **6.0.5**, commit **`392a658f9c271be965271f45e7521a1b80ea4392`**, already available on disk.
-The later `repo-ref/assimp` checkout is for reading only and is rejected as the primary source.
+Use Assimp **6.0.6**, commit **`a79ff6bbce54d3e01186a918dc6374ed55317426`**, already available on disk.
+The clean `repo-ref/assimp` checkout at this pin is an eligible source. Historical 6.0.5 reports retain their original identities.
 CMake uses `add_subdirectory`; it never fetches source, dependencies, images or test assets.
 Selective source archives must include root `assimp.pc.in`: upstream configures it unconditionally, even with installation disabled.
 Unused readers, all exporters, upstream tools/samples/tests, Hunter, Draco and USD/VRML integrations are disabled.
-The default static F32 configuration enables only OBJ, STL, PLY and glTF readers, with bundled local zlib.
+The default static F32 configuration enables only OBJ, STL, PLY and glTF readers, with bundled local zlib except on Darwin, where the platform zlib avoids an upstream `TARGET_OS_MAC`/`fdopen` conflict with current SDK headers.
+AppleClang builds explicitly disable upstream warnings-as-errors to accept new compiler warnings without patching the release; optimization is unchanged.
+The build receipt records both settings.
 
 `BAOZI_ASSIMP_PRECISION=f32|f64` explicitly controls both Assimp and consumer headers.
 A compile-time assertion checks `sizeof(ai_real)` against that configuration.
-Before import, a runtime check compares it with `aiGetCompileFlags()` and requires version 6.0.5.
+Before import, a runtime check compares it with `aiGetCompileFlags()` and requires version 6.0.6.
+CMake defines the expected version and full revision once and supplies the probe and control metadata.
 A clean Git source must resolve to the full pinned commit, and its runtime revision must match.
 An exported source archive needs no standalone `.git` and is accepted with an `archive-declared-pin` identity.
 `BAOZI_ASSIMP_SOURCE_REVISION` explicitly declares the full pin (defaulting to the required commit); any different declaration is rejected.
@@ -30,16 +33,16 @@ Consequently the F64 variant must not be taken as evidence of double-width glTF 
 No reference source is patched to work around that behavior.
 
 Configure/build/test commands below are instructions for the integration owner; no execution is implied by this README.
-Run builds serially, outside measured workers, and retain their exact commands and logs.
+Keep builds and tests outside measured workers, and retain their exact commands and logs.
 Use the same compiler, optimization, CPU flags, link mode, runtime and allocator policy for the corresponding Baozi observations.
 
 ```text
-cmake -S tools/consumers/assimp -B target/assimp-comparison/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBAOZI_ASSIMP_SOURCE_DIR=<existing-release-source> -DBAOZI_ASSIMP_PRECISION=f32 -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=ON
-cmake --build target/assimp-comparison/build --parallel 1
+cmake -S tools/consumers/assimp -B target/assimp-comparison/build -DCMAKE_BUILD_TYPE=Release -DBAOZI_ASSIMP_SOURCE_DIR=<existing-release-source> -DBAOZI_ASSIMP_PRECISION=f32 -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=ON
+cmake --build target/assimp-comparison/build --parallel
 ctest --test-dir target/assimp-comparison/build --output-on-failure -j 1
 
-cmake -S tools/consumers/assimp -B target/assimp-comparison/build-f64 -G Ninja -DCMAKE_BUILD_TYPE=Release -DBAOZI_ASSIMP_SOURCE_DIR=<existing-release-source> -DBAOZI_ASSIMP_PRECISION=f64 -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=ON
-cmake --build target/assimp-comparison/build-f64 --parallel 1
+cmake -S tools/consumers/assimp -B target/assimp-comparison/build-f64 -DCMAKE_BUILD_TYPE=Release -DBAOZI_ASSIMP_SOURCE_DIR=<existing-release-source> -DBAOZI_ASSIMP_PRECISION=f64 -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=ON
+cmake --build target/assimp-comparison/build-f64 --parallel
 ctest --test-dir target/assimp-comparison/build-f64 --output-on-failure -j 1
 ```
 

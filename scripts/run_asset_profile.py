@@ -20,7 +20,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 CONSUMER = ROOT / "tools/consumers/assets"
-GNU_TIME = Path("/usr/bin/time")
+SYSTEM_TIME = Path("/usr/bin/time")
 PROTOCOL = "baozi-assimp-observation/v1"
 STAGES = ("import", "prepare", "extract", "pipeline")
 IO_MODES = ("file", "memory")
@@ -95,6 +95,40 @@ def read_peak_rss(path: Path) -> tuple[int | None, str | None]:
     return None, "GNU time did not provide a positive whole-child peak RSS value"
 
 
+def read_darwin_peak_rss(path: Path) -> tuple[int | None, str | None]:
+    """Darwin time -l reports maximum resident set size in bytes, not KiB or heap bytes."""
+    try:
+        for line in reversed(path.read_text(encoding="utf-8").splitlines()):
+            fields = line.split()
+            if fields[1:] == ["maximum", "resident", "set", "size"]:
+                value = int(fields[0])
+                if value > 0:
+                    return value, None
+    except (OSError, ValueError):
+        pass
+    return None, "Darwin time -l did not provide a positive whole-child peak RSS value in bytes"
+
+
+def rss_metadata(darwin_memory: bool) -> dict:
+    """Select a native RSS method without changing ordinary Darwin timing runs."""
+    if darwin_memory:
+        method, source_unit = "darwin-time-l", "bytes"
+        reason = (f"requires Darwin /usr/bin/time -l; platform={sys.platform}"
+                  if sys.platform != "darwin" else "Darwin /usr/bin/time is unavailable")
+        available = sys.platform == "darwin" and SYSTEM_TIME.is_file()
+    elif sys.platform == "linux":
+        method, source_unit = "gnu-time-percent-M", "KiB"
+        reason = "Linux GNU /usr/bin/time is unavailable"
+        available = SYSTEM_TIME.is_file()
+    else:
+        method, source_unit, available = None, None, False
+        reason = ("Darwin RSS requires a separate --darwin-memory run" if sys.platform == "darwin"
+                  else f"requires Linux GNU time or Darwin --darwin-memory; platform={sys.platform}")
+    return {"rss_tool": str(SYSTEM_TIME) if available else None, "rss_method": method,
+            "rss_source_unit": source_unit, "rss_unit": "bytes",
+            "rss_unavailable_reason": None if available else reason}
+
+
 class WindowsMemory:
     """Keep a query handle through termination; read lifetime peaks before closing it."""
 
@@ -145,7 +179,7 @@ class WindowsMemory:
 
 
 def stop_child(process: subprocess.Popen, timeout: float) -> None:
-    # GNU time and its worker share this fresh POSIX process group.
+    # Native time and its worker share this fresh POSIX process group.
     if os.name == "posix":
         try:
             os.killpg(process.pid, signal.SIGKILL)
@@ -169,14 +203,20 @@ def run_command(arguments: argparse.Namespace, artifact_root: Path, report: dict
     rss_path = artifact_root / f"{name}.rss-kib.txt"
     if measure_rss:
         record.update(probe_argv=command, peak_rss_bytes=None, rss_scope="whole_child_lifetime",
-                      rss_unavailable_reason=f"requires Linux /usr/bin/time; platform={sys.platform}",
+                      rss_method=report["rss_method"], rss_source_unit=report["rss_source_unit"],
+                      rss_unit="bytes",
+                      rss_unavailable_reason=report["rss_unavailable_reason"] or "child not launched",
                       windows_peak_working_set_bytes=None, windows_peak_commit_bytes=None,
                       windows_memory_scope="whole_child_lifetime",
                       windows_memory_unavailable_reason="child not launched" if sys.platform == "win32"
                       else f"requires Windows process API; platform={sys.platform}")
         if report["rss_tool"] and skip is None:
-            record["argv"] = [report["rss_tool"], "-q", "-f", "%M", "-o", str(rss_path),
-                              "--", *command]
+            if report["rss_method"] == "darwin-time-l":
+                record["argv"] = [report["rss_tool"], "-l", *command]
+                rss_path = artifact_root / record["stderr"]
+            else:
+                record["argv"] = [report["rss_tool"], "-q", "-f", "%M", "-o", str(rss_path),
+                                  "--", *command]
             record["rss_log"] = rss_path.name
     report["commands"].append(record)
     if kind != "comparison":
@@ -221,7 +261,8 @@ def run_command(arguments: argparse.Namespace, artifact_root: Path, report: dict
         record["finished_at"] = now()
         record["host_load"] = host_load()
         if measure_rss and report["rss_tool"] and record["launched"]:
-            record["peak_rss_bytes"], record["rss_unavailable_reason"] = read_peak_rss(rss_path)
+            reader = read_darwin_peak_rss if report["rss_method"] == "darwin-time-l" else read_peak_rss
+            record["peak_rss_bytes"], record["rss_unavailable_reason"] = reader(rss_path)
         if windows_memory is not None:
             record.update(windows_memory.finish())
         if kind != "comparison":
@@ -656,6 +697,8 @@ def main() -> int:
     parser.add_argument("--case", action="append", help="exact comparison case ID; repeatable (default: all)")
     parser.add_argument("--stage", choices=STAGES, action="append", help="comparison stage; repeatable (default: all admitted)")
     parser.add_argument("--io-mode", choices=IO_MODES, action="append", help="comparison IO mode; repeatable (default: both)")
+    parser.add_argument("--darwin-memory", action="store_true",
+                        help="separate macOS /usr/bin/time -l run: whole-child RSS bytes, not heap or speed results")
     for engine in ("baozi", "assimp", "assimp-double"):
         parser.add_argument(f"--{engine}-build-manifest", type=Path,
                             help="retain build metadata whose binary.sha256 matches the selected executable")
@@ -690,6 +733,8 @@ def main() -> int:
         "schema": "baozi-assimp-report/v1" if arguments.comparison_cases else "baozi-asset-profile/v1",
         "protocol": PROTOCOL if arguments.comparison_cases else None,
         "mode": "comparison" if arguments.comparison_cases else "asset", "status": "running",
+        "measurement_mode": "darwin-memory" if arguments.darwin_memory else "ordinary",
+        "timing_eligible": not (arguments.darwin_memory or arguments.allocation_metrics),
         "started_at": now(), "cwd": str(ROOT), "collector_argv": sys.argv,
         "allocation_metrics": arguments.allocation_metrics, "toolchain": arguments.toolchain,
         "repetitions": arguments.repetitions, "warmups": arguments.warmups if arguments.comparison_cases else 0,
@@ -702,14 +747,19 @@ def main() -> int:
             "CARGO_BUILD_JOBS", "CARGO_TERM_COLOR", "OMP_NUM_THREADS", "MKL_NUM_THREADS",
             "OPENBLAS_NUM_THREADS", "RAYON_NUM_THREADS", "MALLOC_ARENA_MAX") if key in arguments.environment},
         "environment_scope": "selected build/thread/allocator controls only; other inherited values are not recorded",
-        "rss_tool": str(GNU_TIME) if sys.platform == "linux" and GNU_TIME.is_file() else None,
-        "rss_scope": "whole-child peak RSS, including setup, validation and serialization; never a stage peak",
+        **rss_metadata(arguments.darwin_memory),
+        "rss_scope": "whole-child peak RSS, including setup, validation and serialization; never a stage or heap-only peak",
         "windows_memory_tool": "kernel32!K32GetProcessMemoryInfo" if sys.platform == "win32" else None,
         "windows_memory_scope": "whole-child lifetime PeakWorkingSetSize and PeakPagefileUsage, queried after wait with a retained query handle; never stage peaks or Linux RSS",
         "parent_clock": {"implementation": clock.implementation, "resolution_ns": clock.resolution * 1e9},
         "statistics_policy": "median; inclusive linear quartiles; IQR=Q3-Q1; warmups excluded; no aggregate winner",
         "tolerances": TOLERANCES,
-        "measurement_note": "Warm caches, fresh serial children. Parent wall includes startup and checks. Tiny times are descriptive; worker timer resolution may be unknown.",
+        "measurement_note": (
+            "Separate Darwin /usr/bin/time -l memory observation; both engines use the same method. "
+            "Native maximum resident set size is in bytes, not KiB. RSS is not heap-only or stage-local. "
+            "Instrumented timings in this report must not be used as speed results."
+            if arguments.darwin_memory else
+            "Warm caches, fresh serial children. Parent wall includes startup and checks. Tiny times are descriptive; worker timer resolution may be unknown."),
         "heap": {"metrics": None, "available_tool": shutil.which("heaptrack"),
                  "unavailable_reason": "no separate verified heaptrack interception campaign; profiled timings are never speed results"},
     }

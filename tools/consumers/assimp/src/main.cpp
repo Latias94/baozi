@@ -367,10 +367,12 @@ void check_runtime() {
     const auto library_width = (aiGetCompileFlags() & ASSIMP_CFLAGS_DOUBLE_SUPPORT) != 0 ? 8u : 4u;
     require(library_width == sizeof(ai_real), Status::SemanticMismatch,
             "Assimp header/library scalar widths disagree");
-    require(aiGetVersionMajor() == 6 && aiGetVersionMinor() == 0 && aiGetVersionPatch() == 5,
-            Status::Unsupported, "The comparison requires Assimp 6.0.5");
+    require(aiGetVersionMajor() == BAOZI_ASSIMP_RELEASE_MAJOR &&
+            aiGetVersionMinor() == BAOZI_ASSIMP_RELEASE_MINOR &&
+            aiGetVersionPatch() == BAOZI_ASSIMP_RELEASE_PATCH,
+            Status::Unsupported, "The comparison requires Assimp " BAOZI_ASSIMP_RELEASE_VERSION);
     if (std::strcmp(BAOZI_ASSIMP_SOURCE_IDENTITY, "git-verified") == 0) {
-        require(aiGetVersionRevision() == 0x392a658fu, Status::SemanticMismatch,
+        require(aiGetVersionRevision() == BAOZI_ASSIMP_RUNTIME_REVISION, Status::SemanticMismatch,
                 "Assimp runtime revision disagrees with the verified release source");
     }
 }
@@ -740,7 +742,8 @@ void write_report(std::ostream &stream, const Request &request, const Report &re
            << ",\"library_scalar_bytes\":" << ((aiGetCompileFlags() & ASSIMP_CFLAGS_DOUBLE_SUPPORT) != 0 ? 8 : 4)
            << ",\"assimp_version\":\"" << aiGetVersionMajor() << '.' << aiGetVersionMinor() << '.' << aiGetVersionPatch() << '"'
            << ",\"assimp_runtime_revision\":" << aiGetVersionRevision()
-           << ",\"assimp_expected_revision\":\"392a658f9c271be965271f45e7521a1b80ea4392\",\"source_identity\":";
+           << ",\"assimp_expected_version\":\"" BAOZI_ASSIMP_RELEASE_VERSION "\""
+           << ",\"assimp_expected_revision\":\"" BAOZI_ASSIMP_RELEASE_REVISION "\",\"source_identity\":";
     quote(stream, BAOZI_ASSIMP_SOURCE_IDENTITY);
     stream << ",\"max_work_units\":" << request.max_work_units
            << ",\"max_work_units_enforced\":false,\"work_budget_note\":\"Baozi-specific request record; Assimp has no equivalent enforcement\""

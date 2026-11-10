@@ -495,6 +495,8 @@ void test_json(const std::filesystem::path &corpus) {
                  "\"fields\":\"position\"", "\"normal_policy\":\"preserve\"", "\"output\":null",
                  "\"io_backend\":\"ReadFile + exact-primary preloaded IOSystem\"",
                  "\"max_work_units\":0", "\"max_work_units_enforced\":false", "\"finite\":true",
+                 "\"assimp_expected_version\":\"" BAOZI_ASSIMP_RELEASE_VERSION "\"",
+                 "\"assimp_expected_revision\":\"" BAOZI_ASSIMP_RELEASE_REVISION "\"",
                  "\"output_scalar_bytes\":8", "\"observation_scalar_bytes\":8", "\"normal_bounds\":null",
                  "\"uv0_bounds\":null", "\"tuples\":3", "\"placements\":1", "\"draws\":1"}) {
         expect(text.find(required) != std::string::npos, "Missing success JSON field: " + std::string(required));

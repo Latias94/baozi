@@ -18,10 +18,12 @@ Existing real-asset successes and named rejections from `expectations.json` rema
 Missing images/sidecars, skin evaluation and full material extraction cannot silently disappear from one engine's timed task.
 
 Use optimized uninstrumented binaries for timing and ordinary RSS.
-Primary Assimp is v6.0.5, commit `392a658f9c271be965271f45e7521a1b80ea4392`, with only OBJ/STL/PLY/glTF importers and no optional postprocess preset.
+Primary Assimp is v6.0.6, commit `a79ff6bbce54d3e01186a918dc6374ed55317426`, with only OBJ/STL/PLY/glTF importers and no optional postprocess preset.
 Build Assimp's double-precision variant separately for F64 PLY; record matching header/library precision, compiler, CPU flags, link mode, CRT/stdlib and allocator.
-The later development reference checkout is not the primary release comparator.
-Do not change its contents to obtain the release source.
+The clean `repo-ref/assimp` checkout at this exact release pin is eligible; do not alter reference source.
+The maintained CMake definition supplies the same expected version/revision to both native executables.
+On Darwin, it uses platform zlib and disables upstream warnings-as-errors for AppleClang while retaining the selected optimization profile.
+Historical 6.0.5 reports remain attributed to their original source and host.
 
 Retain ordinary and symbolized workers as distinct immutable files. An external build directory
 can be overwritten by a later diagnostic build. Each supplied `--*-build-manifest` must contain
@@ -142,6 +144,15 @@ Retain every sample, median, interquartile range, min/max, timer-resolution limi
 Do not put builds, fixture generation, downloads, profiler injection or global cache flushing inside timed workers.
 
 Linux `/usr/bin/time -f %M` supplies each child's whole-lifetime peak RSS in KiB, converted to bytes.
+On Darwin, ordinary timing launches probes directly. Run a separate collection with
+`--darwin-memory --stage pipeline --io-mode memory --warmups 0 --repetitions 3`
+and a fresh artifact directory for memory observations. Both engines use `/usr/bin/time -l`;
+its `maximum resident set size` is already in bytes. The collector records
+`rss_method: "darwin-time-l"`, `measurement_mode: "darwin-memory"` and
+`timing_eligible: false`. These instrumented times do not qualify speed results.
+The peak covers the whole child, including setup, checks and serialization, and is neither
+a stage-local measurement nor a heap-only peak. Missing tools or invalid output leave nulls
+with an explicit reason. Compare only observations made by the same named native method.
 On Windows, the collector opens a `PROCESS_QUERY_LIMITED_INFORMATION` handle immediately after
 launch and retains it through termination. `K32GetProcessMemoryInfo` supplies
 `windows_peak_working_set_bytes` (`PeakWorkingSetSize`) and `windows_peak_commit_bytes`
@@ -152,7 +163,7 @@ nulls with an explicit reason. Windows leaves `peak_rss_bytes` null.
 The API and field meanings follow Microsoft's [process memory query](https://learn.microsoft.com/en-us/windows/win32/api/psapi/nf-psapi-getprocessmemoryinfo)
 and [counter definitions](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex).
 Never subtract idle RSS or consecutive high-water marks to invent stage peaks.
-Linux/Windows values are separate series.
+Linux, Darwin and Windows values are separate series.
 
 Heaptrack is a separate instrumented campaign on both native executables with debug symbols.
 Verify Rust System/malloc/realloc/alignment/C++ new/thread/dependency interception first.

@@ -1,14 +1,14 @@
 # Assimp progress and false-return control observations
 
 `src/control.cpp` implements a separate C++17 diagnostic executable for the
-unmodified Assimp **6.0.5** release, revision
-`392a658f9c271be965271f45e7521a1b80ea4392`. It records progress callbacks and their
+unmodified Assimp **6.0.6** release, revision
+`a79ff6bbce54d3e01186a918dc6374ed55317426`. It records progress callbacks and their
 boolean decisions around a fixed set of geometry imports. It collects no timing
 and does not implement cancellation on Assimp's behalf.
 
-The fixed F32 matrix has been compiled and executed on Windows and Linux; see
+The historical 6.0.5 fixed F32 matrix was compiled and executed on Windows and Linux; see
 the [qualified observations](../../../docs/reviews/2026-11-02-assimp-control-observations.md)
-for exact source, build and report identities. Ordinary probe endpoints,
+for exact source, build and report identities. Those outcomes do not qualify this new pin. Ordinary probe endpoints,
 fixtures, timings, and benchmark protocol remain independent of this executable.
 
 ## Integration and invocation
@@ -27,8 +27,7 @@ endif()
 Enable `BAOZI_ASSIMP_BUILD_CONTROL=ON` in the existing F32 configuration, then
 build target `baozi-assimp-control`. It uses the same pinned `assimp` target,
 headers, link settings, and scalar/source-identity definitions as the ordinary
-probe. Retained source is at
-`target/assimp-comparison/windows-assimp-6.0.5-source`. `src/main.cpp` supplies only
+probe. Use the existing clean pinned source, such as `repo-ref/assimp`. `src/main.cpp` supplies only
 the linked comparison implementation; this diagnostic calls its public
 `comparison::check_runtime` and does not call its benchmark operations or clocks.
 The existing F64 configuration enables PLY only and is rejected by this matrix.
@@ -140,7 +139,7 @@ events; absence of such an event in the other seven inputs is a separately
 reported coverage limit. Postprocess step indices include registered inactive
 steps and do not demonstrate callbacks within normal generation.
 
-Both qualified hosts observed 40 `false_return_ignored` import records, 14
+Both historical 6.0.5 qualified hosts observed 40 `false_return_ignored` import records, 14
 `trigger_not_reached` records, and 18 `accepted` import records, matching the
 pinned source prediction. The three adapter records each produced
 `adapter_observed`. These results qualify the fixed release and cases only.

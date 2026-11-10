@@ -25,7 +25,7 @@
 namespace {
 namespace fs = std::filesystem;
 
-constexpr const char *release_revision = "392a658f9c271be965271f45e7521a1b80ea4392";
+constexpr const char *release_revision = BAOZI_ASSIMP_RELEASE_REVISION;
 constexpr std::size_t large_obj_bytes = 33 * 1024 * 1024 + 512 * 1024;
 constexpr std::size_t event_limit = 256;
 constexpr std::size_t text_limit = 4096;

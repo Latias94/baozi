@@ -1,20 +1,28 @@
 cmake_minimum_required(VERSION 3.22)
 project(baozi_assimp_comparison LANGUAGES C CXX)
 
-set(BAOZI_ASSIMP_SOURCE_DIR "" CACHE PATH "Existing, unmodified Assimp 6.0.5 source; never downloaded")
-set(BAOZI_ASSIMP_SOURCE_REVISION "392a658f9c271be965271f45e7521a1b80ea4392"
+set(assimp_release_version "6.0.6")
+set(assimp_release_revision "a79ff6bbce54d3e01186a918dc6374ed55317426")
+string(SUBSTRING "${assimp_release_revision}" 0 8 assimp_release_short_revision)
+string(REPLACE "." ";" assimp_version_components "${assimp_release_version}")
+string(REPLACE "." "\\." assimp_release_version_pattern "${assimp_release_version}")
+list(GET assimp_version_components 0 assimp_release_major)
+list(GET assimp_version_components 1 assimp_release_minor)
+list(GET assimp_version_components 2 assimp_release_patch)
+
+set(BAOZI_ASSIMP_SOURCE_DIR "" CACHE PATH "Existing, unmodified Assimp ${assimp_release_version} source; never downloaded")
+set(BAOZI_ASSIMP_SOURCE_REVISION "${assimp_release_revision}"
     CACHE STRING "Caller-declared source revision; archive provenance must be retained externally")
 set(BAOZI_ASSIMP_PRECISION "f32" CACHE STRING "Assimp retained geometry precision: f32 or f64")
 set_property(CACHE BAOZI_ASSIMP_PRECISION PROPERTY STRINGS f32 f64)
 set(BAOZI_ASSIMP_CORPUS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../target/assimp-comparison/corpus"
     CACHE PATH "Previously generated comparison corpus for semantic tests")
-set(assimp_release_revision "392a658f9c271be965271f45e7521a1b80ea4392")
 if(NOT BAOZI_ASSIMP_SOURCE_REVISION STREQUAL assimp_release_revision)
     message(FATAL_ERROR "BAOZI_ASSIMP_SOURCE_REVISION must be ${assimp_release_revision}")
 endif()
 
 if(NOT EXISTS "${BAOZI_ASSIMP_SOURCE_DIR}/include/assimp/Importer.hpp")
-    message(FATAL_ERROR "Set BAOZI_ASSIMP_SOURCE_DIR to existing Assimp 6.0.5 source")
+    message(FATAL_ERROR "Set BAOZI_ASSIMP_SOURCE_DIR to existing Assimp ${assimp_release_version} source")
 endif()
 if(NOT EXISTS "${BAOZI_ASSIMP_SOURCE_DIR}/assimp.pc.in")
     message(FATAL_ERROR "Release source archive must include root assimp.pc.in; upstream configures it even with ASSIMP_INSTALL=OFF")
@@ -24,8 +32,8 @@ if(NOT BAOZI_ASSIMP_PRECISION MATCHES "^(f32|f64)$")
 endif()
 file(REAL_PATH "${BAOZI_ASSIMP_SOURCE_DIR}" assimp_source)
 file(READ "${assimp_source}/CMakeLists.txt" assimp_cmake)
-if(NOT assimp_cmake MATCHES "PROJECT\\(Assimp VERSION 6\\.0\\.5[ \r\n]")
-    message(FATAL_ERROR "The comparator requires the Assimp 6.0.5 release source")
+if(NOT assimp_cmake MATCHES "PROJECT\\(Assimp VERSION ${assimp_release_version_pattern}[ \r\n]")
+    message(FATAL_ERROR "The comparator requires the Assimp ${assimp_release_version} release source")
 endif()
 
 set(assimp_source_identity "archive-declared-pin")
@@ -77,11 +85,20 @@ foreach(option_name IN ITEMS ASSIMP_BUILD_ASSIMP_TOOLS ASSIMP_BUILD_SAMPLES ASSI
         ASSIMP_BUILD_FRAMEWORK ASSIMP_COVERALLS ASSIMP_ASAN ASSIMP_UBSAN)
     set(${option_name} OFF CACHE BOOL "" FORCE)
 endforeach()
-set(ASSIMP_BUILD_ZLIB ON CACHE BOOL "Use only bundled local zlib" FORCE)
+if(APPLE)
+    # The bundled zlib's TARGET_OS_MAC fdopen macro conflicts with current SDK headers.
+    set(ASSIMP_BUILD_ZLIB OFF CACHE BOOL "Use platform zlib on Darwin" FORCE)
+else()
+    set(ASSIMP_BUILD_ZLIB ON CACHE BOOL "Use bundled local zlib" FORCE)
+endif()
+if(APPLE AND CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
+    # New SDK/compiler warnings must not require changes to the pinned reference.
+    set(ASSIMP_WARNINGS_AS_ERRORS OFF CACHE BOOL "Allow upstream warnings with AppleClang" FORCE)
+endif()
 set(ASSIMP_IGNORE_GIT_HASH ON CACHE BOOL "Avoid attributing an archive to its enclosing repository" FORCE)
 set(GIT_COMMIT_HASH 0)
 if(assimp_source_identity STREQUAL "git-verified")
-    set(GIT_COMMIT_HASH 392a658f)
+    set(GIT_COMMIT_HASH ${assimp_release_short_revision})
 endif()
 
 set(assimp_float_importers ON)
@@ -113,6 +130,12 @@ function(configure_probe target)
     endif()
     target_compile_definitions(${target} PRIVATE
         BAOZI_ASSIMP_SCALAR_BYTES=${assimp_scalar_bytes}
+        BAOZI_ASSIMP_RELEASE_VERSION="${assimp_release_version}"
+        BAOZI_ASSIMP_RELEASE_MAJOR=${assimp_release_major}
+        BAOZI_ASSIMP_RELEASE_MINOR=${assimp_release_minor}
+        BAOZI_ASSIMP_RELEASE_PATCH=${assimp_release_patch}
+        BAOZI_ASSIMP_RELEASE_REVISION="${assimp_release_revision}"
+        BAOZI_ASSIMP_RUNTIME_REVISION=0x${assimp_release_short_revision}u
         BAOZI_ASSIMP_SOURCE_IDENTITY="${assimp_source_identity}")
     if(MSVC)
         target_compile_options(${target} PRIVATE /W4 /permissive-)
@@ -146,7 +169,8 @@ if(BUILD_TESTING)
 endif()
 
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/comparison-build-$<CONFIG>.txt" CONTENT
-"expected_assimp_revision=${assimp_release_revision}
+"expected_assimp_version=${assimp_release_version}
+expected_assimp_revision=${assimp_release_revision}
 declared_source_revision=${BAOZI_ASSIMP_SOURCE_REVISION}
 source=${assimp_source}
 source_identity=${assimp_source_identity}
@@ -158,6 +182,8 @@ configuration=$<CONFIG>
 generator=${CMAKE_GENERATOR}
 system=${CMAKE_SYSTEM_NAME}/${CMAKE_SYSTEM_PROCESSOR}
 shared=${BUILD_SHARED_LIBS}
+bundled_zlib=${ASSIMP_BUILD_ZLIB}
+warnings_as_errors=${ASSIMP_WARNINGS_AS_ERRORS}
 msvc_runtime=${CMAKE_MSVC_RUNTIME_LIBRARY}
 cxx_flags=${CMAKE_CXX_FLAGS}
 release_flags=${CMAKE_CXX_FLAGS_RELEASE}
