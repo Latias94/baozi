@@ -130,7 +130,7 @@ fn run() -> Result<()> {
             result = Some(process_file(&root, &source, options));
         });
         (
-            result.expect("measurement executed the consumer")?,
+            processing_result(result.expect("measurement executed the consumer"), options)?,
             json!({
                 "requested_peak_bytes": measured.bytes_max,
                 "requested_total_bytes": measured.bytes_total,
@@ -142,7 +142,7 @@ fn run() -> Result<()> {
     };
     #[cfg(not(feature = "allocation-metrics"))]
     let (output, allocations) = (
-        process_file(&root, &source, options)?,
+        processing_result(process_file(&root, &source, options), options)?,
         serde_json::Value::Null,
     );
     let asset = &output.asset;
@@ -178,16 +178,78 @@ fn run() -> Result<()> {
     Ok(())
 }
 
+fn processing_result<T>(result: Result<T>, options: Options) -> Result<T> {
+    use baozi::postprocess::{
+        LedgerCause, PostProcessRunError, PostProcessRunFailure, PreparationCause,
+        StoreDimensionKey, StoreRuntimeError,
+    };
+    if let Err(error) = &result
+        && let Some(failure) = error.downcast_ref::<PostProcessRunFailure>()
+    {
+        let mut source = Some(error.as_ref());
+        let mut budget_denied = matches!(
+            failure.error(),
+            PostProcessRunError::ResourcePolicyInitialization
+        );
+        while let Some(cause) = source {
+            budget_denied |= matches!(
+                cause.downcast_ref::<PreparationCause>(),
+                Some(PreparationCause::Limit {
+                    resource: "preparation work" | "preparation selection",
+                    ..
+                })
+            );
+            if let Some(cause) = cause.downcast_ref::<LedgerCause<StoreDimensionKey>>() {
+                budget_denied |= matches!(cause, LedgerCause::LimitExceeded { .. });
+            }
+            if let Some(cause) = cause.downcast_ref::<StoreRuntimeError>() {
+                budget_denied |= matches!(
+                    cause,
+                    StoreRuntimeError::PhysicalByteLimit { .. }
+                        | StoreRuntimeError::PhysicalAllocationLimit { .. }
+                );
+            }
+            source = cause.source();
+        }
+        if budget_denied {
+            eprintln!(
+                "postprocess budgets: {} work actions, {} bytes; configure --postprocess-actions or --postprocess-bytes for this operation",
+                options.postprocess_budgets.max_work_actions,
+                options.postprocess_budgets.storage_bytes,
+            );
+        }
+    }
+    result
+}
+
+fn write_failure(error: &(dyn std::error::Error + 'static), output: &mut impl std::io::Write) {
+    let mut messages = Vec::new();
+    let mut source = Some(error);
+    while let Some(cause) = source {
+        let message = cause.to_string();
+        if !messages
+            .iter()
+            .any(|previous: &String| previous.contains(&message))
+        {
+            messages.push(message);
+        }
+        source = cause.source();
+    }
+    for (index, message) in messages.iter().enumerate() {
+        let prefix = if index == 0 {
+            "asset processing failed"
+        } else {
+            "caused by"
+        };
+        let _ = writeln!(output, "{prefix}: {message}");
+    }
+}
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("asset processing failed: {error}");
-            let mut source = error.source();
-            while let Some(cause) = source {
-                eprintln!("caused by: {cause}");
-                source = cause.source();
-            }
+            write_failure(error.as_ref(), &mut std::io::stderr().lock());
             ExitCode::FAILURE
         }
     }
