@@ -41,6 +41,14 @@ execution status. Subsequent work starts with an ordinary external caller, remai
 import costs and one demonstrated workflow blocker; new producer/export profiles follow their
 named use cases. This tranche does not make every Assimp capability a release requirement.
 
+The [existing-format depth and extension plan](plans/2026-11-10-1234-refactor-format-depth-extension-plan.md)
+now owns the current development direction against the pinned Assimp 6.0.6 control. It deepens
+STL, OBJ/MTL, PLY and glTF/GLB through the same public parser and authoring path used by an
+independent test format. Pre-release interfaces may change and replaced implementations are
+removed. The plan's complete-workflow timing and memory targets remain execution criteria;
+intermediate improvements are not final qualification. Additional production formats follow
+this depth work.
+
 ## Product Direction
 
 Baozi is trusted, fidelity-preserving, engine-neutral 3D asset ingestion and offline compilation
