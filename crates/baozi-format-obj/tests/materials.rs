@@ -108,7 +108,7 @@ fn mtl_opacity_redefinitions_in_one_library_replace_the_whole_material() -> Test
         ("d 1\nTr 0.25", 0.75, AlphaMode::Blend),
     ] {
         let statements = format!(
-            "Kd 1 0 0\nKa 0.25\nKs 0.5\nd 0.25\nmap_Kd old.png\nnewmtl paint\n{last_definition}"
+            "Kd 1 0 0\nKa 0.25\nKs 0.5\nd 0.25\nmap_Kd old.png\nmap_Ks old.png\nmap_d old.png\nbump -bm -2 old.png\nnewmtl paint\n{last_definition}"
         );
         let report = import_opacity_material(&statements)?;
         assert_material_opacity(&report, opacity, alpha_mode);
@@ -131,7 +131,7 @@ fn mtl_opacity_redefinitions_in_one_library_replace_the_whole_material() -> Test
 #[test]
 fn mtl_opacity_redefinitions_across_libraries_replace_the_whole_material() -> TestResult<()> {
     let obj = b"mtllib first.mtl second.mtl\nusemtl paint\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
-    let first = b"newmtl paint\nKd 1 0 0\nKa 0.25\nKs 0.5\nTr 0.75\nmap_Kd old.png\n";
+    let first = b"newmtl paint\nKd 1 0 0\nKa 0.25\nKs 0.5\nTr 0.75\nmap_Kd old.png\nmap_Ks old.png\nmap_d old.png\nmap_bump old.png\n";
 
     for (last_definition, opacity, alpha_mode) in [
         ("", 1.0, AlphaMode::Opaque),

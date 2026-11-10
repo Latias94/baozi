@@ -26,7 +26,7 @@ use baozi_import::{
 };
 
 pub const FORMAT_ID: &str = "org.baozi.obj";
-const DIFFUSE_TEXTURE_ROLE: &str = "diffuse-texture";
+const MATERIAL_TEXTURE_ROLE: &str = "material-texture";
 const MATERIAL_LIBRARY_ROLE: &str = "material-library";
 
 pub struct ObjImporter;
@@ -72,7 +72,7 @@ pub fn format_descriptor() -> FormatDescriptor {
     ])
     .dependency_roles([
         (
-            diffuse_texture_role(),
+            material_texture_role(),
             baozi_import::DependencyRequirement::Optional,
         ),
         (
@@ -80,7 +80,7 @@ pub fn format_descriptor() -> FormatDescriptor {
             baozi_import::DependencyRequirement::Optional,
         ),
     ])
-    .notes("OBJ/MTL importer for ordered point, line and surface geometry, vertex colors and session-snapshotted diffuse textures")
+    .notes("OBJ/MTL importer for ordered point, line and surface geometry, vertex colors and session-snapshotted diffuse, specular, opacity and height textures")
     .docs_path("docs/formats/obj.md")
     .build()
     .expect("static OBJ descriptor must be valid")
@@ -123,8 +123,8 @@ pub(crate) fn material_library_role() -> baozi_import::DependencyRoleId {
         .expect("static OBJ dependency role must be valid")
 }
 
-pub(crate) fn diffuse_texture_role() -> baozi_import::DependencyRoleId {
-    baozi_import::DependencyRoleId::new(DIFFUSE_TEXTURE_ROLE)
+pub(crate) fn material_texture_role() -> baozi_import::DependencyRoleId {
+    baozi_import::DependencyRoleId::new(MATERIAL_TEXTURE_ROLE)
         .expect("static OBJ dependency role must be valid")
 }
 
@@ -194,11 +194,11 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![
                 (
-                    DIFFUSE_TEXTURE_ROLE,
+                    MATERIAL_LIBRARY_ROLE,
                     baozi_import::DependencyRequirement::Optional
                 ),
                 (
-                    MATERIAL_LIBRARY_ROLE,
+                    MATERIAL_TEXTURE_ROLE,
                     baozi_import::DependencyRequirement::Optional
                 ),
             ]

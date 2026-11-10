@@ -1,39 +1,35 @@
 use crate::mtl::{
-    self, MaterialLibrary, ParsedMaterial, ParsedMetadata, ParsedMetadataValue, ParsedTexture,
+    self, MaterialLibrary, MaterialSource, ParsedMaterial, ParsedMetadata, ParsedMetadataValue,
+    ParsedTexture,
 };
 use crate::obj::{ParsedObj, PrimitiveKind, PrimitiveRecord, StateNameId, VertexReference};
 use crate::parser::usize_amount;
-use crate::{FORMAT_ID, ObjFailure, diffuse_texture_role};
+use crate::{FORMAT_ID, ObjFailure, material_texture_role};
 use baozi_import::authoring::{
     AlphaMode, AnimationAuthoringBatch, AppearanceAuthoringBatch, AttributeDomain,
-    AttributeSemantic, AuthoredTransform, AuthoringRange, Color, ColorInterpretation,
-    CustomAttributeSemantic, DeformationAuthoringBatch, ExtensionValueRef, FormatId,
-    GeometryAttributeAuthoring, GeometryAuthoringBatch, GeometryLogicalMeshAuthoring,
-    GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
-    ImageAuthoring, ImageLocalId, LegacyMaterialFactors, LineageAuthoringBatch, LogicalMeshLocalId,
-    LogicalMorphAuthoring, MAX_ENTITY_NAME_BYTES, MaterialAuthoring, MaterialBindingAuthoring,
-    MaterialFactors, MaterialLocalId, MeshInstanceDeformationAuthoring, MetadataAuthoringBatch,
+    AttributeSemantic, AuthoredTransform, AuthoringRange, Color, CustomAttributeSemantic,
+    DeformationAuthoringBatch, ExtensionValueRef, FormatId, GeometryAttributeAuthoring,
+    GeometryAuthoringBatch, GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring,
+    GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, ImageAuthoring, ImageLocalId,
+    LegacyMaterialFactors, LineageAuthoringBatch, LogicalMeshLocalId, LogicalMorphAuthoring,
+    MAX_ENTITY_NAME_BYTES, MaterialAuthoring, MaterialBindingAuthoring, MaterialFactors,
+    MaterialLocalId, MeshInstanceDeformationAuthoring, MetadataAuthoringBatch,
     MetadataAuthoringEntry, NamespacedName, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId,
-    ObservedResourceAuthoring, OwnerProvenanceAuthoring, Presence, PrimitiveDeformationAuthoring,
-    ProfileAuthoringBatch, ProfileOwner, ProvenanceLocalId, ProvenanceNodeAuthoring,
-    ResourceIdentity, ResourceIdentityLocalId, ResourceSnapshotAuthoring, SamplerAuthoring,
-    SamplerLocalId, SamplerState, SceneAuthoringBatch, SceneSpace, SessionOpaqueReason,
+    OwnerProvenanceAuthoring, Presence, PrimitiveDeformationAuthoring, ProfileAuthoringBatch,
+    ProfileOwner, ProvenanceLocalId, ProvenanceNodeAuthoring, ResourceIdentityLocalId,
+    SamplerAuthoring, SamplerLocalId, SceneAuthoringBatch, SceneSpace,
     ShadingModel as CanonicalShadingModel, SourceIdentityAuthoring, SourceIdentityLocalId,
     SourceObjectKind, SourceObjectLocator, SpatialAuthoringBatch, TextureAuthoring,
-    TextureBlendOperation, TextureChannelSwizzle, TextureLocalId, TextureRole, TextureSourceKey,
-    TextureStrength, TextureTransform, Vec3,
+    TextureBlendOperation, TextureLocalId, Vec3,
 };
 use baozi_import::{
-    DependencySnapshot, DiagnosticCode, ImportWorkClass, MeteredVec, ParseContext, ParseResult,
-    SourceScopeEntityKind,
+    DiagnosticCode, ImportWorkClass, MeteredVec, ParseContext, ParseResult, SourceScopeEntityKind,
 };
 
 mod dense;
 
 #[cfg(test)]
 mod dense_tests;
-
-const FALLBACK_RESOURCE_IDENTITY: &str = "session/obj-primary";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SegmentKey {
@@ -986,15 +982,13 @@ struct BuiltMaterial<'input, 'session> {
     shading_model: CanonicalShadingModel,
     alpha_mode: AlphaMode,
     factors: MaterialFactors,
-    metadata: Option<&'input ParsedMetadata<'session>>,
-    diffuse_texture: Option<BuiltTexture<'session>>,
+    definition: Option<&'input ParsedMaterial<'session>>,
+    textures: MeteredVec<'session, BuiltTexture<'input, 'session>>,
 }
 
-struct BuiltTexture<'session> {
-    identity: ResourceIdentity,
-    snapshot: DependencySnapshot<'session>,
-    transform: TextureTransform,
-    sampler: SamplerState,
+struct BuiltTexture<'input, 'session> {
+    parsed: &'input ParsedTexture<'session>,
+    resource: ResourceIdentityLocalId,
 }
 
 struct MaterialProjection<'session, 'input> {
@@ -1094,13 +1088,11 @@ fn build_material<'input, 'session>(
         material_from_factors(
             context,
             name,
-            CanonicalShadingModel::Phong,
             Vec3::ZERO,
             Color::WHITE,
             Vec3::ZERO,
             Color::linear_rgba(0.0, 0.0, 0.0, 1.0),
             0.0,
-            None,
             None,
         )
     }
@@ -1111,37 +1103,34 @@ fn material_from_parsed<'input, 'session>(
     library: &'input MaterialLibrary<'session>,
     parsed: &'input ParsedMaterial<'session>,
 ) -> ParseResult<BuiltMaterial<'input, 'session>> {
-    let diffuse_texture = parsed
-        .diffuse_texture
-        .as_ref()
-        .map(|texture| load_diffuse_texture(context, library, texture))
-        .transpose()?
-        .flatten();
-
-    material_from_factors(
+    let mut material = material_from_factors(
         context,
         parsed.name.as_str(),
-        CanonicalShadingModel::Phong,
         parsed.ambient,
         parsed.base_color,
         parsed.specular,
         parsed.emissive,
         parsed_shininess(&parsed.metadata),
-        Some(&parsed.metadata),
-        diffuse_texture,
-    )
+        Some(parsed),
+    )?;
+    for texture in parsed.textures.as_slice() {
+        if let Some(texture) = load_material_texture(context, library, texture)? {
+            context.push(&mut material.textures, texture)?;
+        }
+    }
+    Ok(material)
 }
 
-fn load_diffuse_texture<'session>(
+fn load_material_texture<'input, 'session>(
     context: &mut ParseContext<'session, '_>,
     library: &MaterialLibrary<'session>,
-    texture: &ParsedTexture<'_>,
-) -> ParseResult<Option<BuiltTexture<'session>>> {
+    texture: &'input ParsedTexture<'session>,
+) -> ParseResult<Option<BuiltTexture<'input, 'session>>> {
     let origin = library
         .origin(texture.origin)
         .ok_or_else(|| context.format_failure(ObjFailure::internal("texture-origin-missing")))?;
     let outcome =
-        context.dependency(origin, &diffuse_texture_role(), texture.reference.as_str())?;
+        context.dependency(origin, &material_texture_role(), texture.reference.as_str())?;
     let snapshot = match outcome.into_result() {
         Ok(snapshot) => snapshot,
         Err(evidence) => {
@@ -1150,7 +1139,7 @@ fn load_diffuse_texture<'session>(
                 None,
                 "obj.mtl_texture_unavailable",
                 format_args!(
-                    "optional diffuse texture '{}' is unavailable; owner={:?}, cache={:?}",
+                    "optional material texture '{}' is unavailable; owner={:?}, cache={:?}",
                     evidence.normalized_path(),
                     evidence.owner(),
                     evidence.cache_disposition()
@@ -1159,28 +1148,23 @@ fn load_diffuse_texture<'session>(
             return Ok(None);
         }
     };
-    let identity = ResourceIdentity::new(snapshot.identity().path().as_str())
-        .map_err(|_| context.format_failure(ObjFailure::internal("texture-identity-invalid")))?;
+    let resource = context.resource(&snapshot)?;
     Ok(Some(BuiltTexture {
-        identity,
-        snapshot,
-        transform: texture.transform,
-        sampler: texture.sampler,
+        parsed: texture,
+        resource,
     }))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn material_from_factors<'input, 'session>(
-    context: &mut ParseContext<'_, '_>,
+    context: &mut ParseContext<'session, '_>,
     name: &'input str,
-    shading_model: CanonicalShadingModel,
     ambient: Vec3,
     base_color: Color,
     specular: Vec3,
     emissive: Color,
     shininess: f32,
-    metadata: Option<&'input ParsedMetadata<'session>>,
-    diffuse_texture: Option<BuiltTexture<'session>>,
+    definition: Option<&'input ParsedMaterial<'session>>,
 ) -> ParseResult<BuiltMaterial<'input, 'session>> {
     let legacy = LegacyMaterialFactors::try_new(
         ambient,
@@ -1206,11 +1190,11 @@ fn material_from_factors<'input, 'session>(
         .with_legacy(Some(legacy));
     Ok(BuiltMaterial {
         name,
-        shading_model,
+        shading_model: CanonicalShadingModel::Phong,
         alpha_mode,
         factors,
-        metadata,
-        diffuse_texture,
+        definition,
+        textures: context.vec("obj-material-textures"),
     })
 }
 
@@ -1503,15 +1487,14 @@ fn submit_complete_batch<'session>(
         |_, range| {
             texture_count += materials.as_slice()[range]
                 .iter()
-                .filter(|material| material.diffuse_texture.is_some())
-                .count();
+                .map(|material| material.textures.len())
+                .sum::<usize>();
             Ok(())
         },
     )?;
-    let source_key = TextureSourceKey::try_new("map_Kd")
-        .map_err(|_| context.format_failure(ObjFailure::internal("invalid-texture-source-key")))?;
     let (images, samplers, textures, material_bindings, material_authoring) = {
         let mut images = context.vec("obj-complete-batch-images");
+        let mut image_ids = context.ordered_map("obj-image-resource-ids");
         let mut samplers = context.vec("obj-complete-batch-samplers");
         let mut textures = context.vec("obj-complete-batch-textures");
         let mut material_bindings = context.vec("obj-complete-batch-material-bindings");
@@ -1522,9 +1505,6 @@ fn submit_complete_batch<'session>(
         context.reserve(&mut material_bindings, texture_count)?;
         context.reserve(&mut material_authoring, materials.len())?;
 
-        let texture_role = TextureRole::Diffuse;
-        let channel_mapping = TextureChannelSwizzle::RGBA;
-        let color_interpretation = ColorInterpretation::SrgbColor;
         let blend = TextureBlendOperation::Replace;
 
         mtl::for_work_chunks(
@@ -1538,46 +1518,55 @@ fn submit_complete_batch<'session>(
                         material_bindings.len(),
                         "obj-material-binding-offset",
                     )?;
-                    let binding_count = if let Some(texture) = &material.diffuse_texture {
-                        let image_index =
-                            canonical_u32(context, images.len(), "obj-image-local-id")?;
+                    for texture in material.textures.as_slice() {
+                        let image = if let Some(id) = image_ids.get(&texture.resource) {
+                            *id
+                        } else {
+                            let id = ImageLocalId::new(canonical_u32(
+                                context,
+                                images.len(),
+                                "obj-image-local-id",
+                            )?);
+                            context.insert(&mut image_ids, texture.resource, id)?;
+                            images.try_push_reserved(ImageAuthoring::session_resource(
+                                texture.resource,
+                                Presence::Absent,
+                            ))?;
+                            id
+                        };
+                        let parsed = texture.parsed;
                         let sampler_index =
                             canonical_u32(context, samplers.len(), "obj-sampler-local-id")?;
                         let texture_index =
                             canonical_u32(context, textures.len(), "obj-texture-local-id")?;
-                        let resource_index = image_index.checked_add(1).ok_or_else(|| {
-                            context.allocation_failure("obj-texture-resource-local-id")
-                        })?;
-                        images.try_push_reserved(ImageAuthoring::session_resource(
-                            ResourceIdentityLocalId::new(resource_index),
-                            Presence::Absent,
-                        ))?;
-                        samplers.try_push_reserved(SamplerAuthoring::new(texture.sampler))?;
+                        samplers.try_push_reserved(SamplerAuthoring::new(parsed.sampler))?;
                         textures.try_push_reserved(TextureAuthoring::new(
-                            ImageLocalId::new(image_index),
+                            image,
                             SamplerLocalId::new(sampler_index),
                         ))?;
                         material_bindings.try_push_reserved(
                             MaterialBindingAuthoring::try_from_parts(
                                 TextureLocalId::new(texture_index),
-                                texture_role,
+                                parsed.kind.role(),
                                 0,
-                                channel_mapping,
-                                color_interpretation,
-                                texture.transform,
-                                TextureStrength::ONE,
+                                parsed.kind.channels(),
+                                parsed.kind.interpretation(),
+                                parsed.transform,
+                                parsed.strength,
                                 blend,
-                                Some(&source_key),
+                                Some(&parsed.source_key),
                             )
                             .map_err(|_| {
                                 context
                                     .format_failure(ObjFailure::internal("invalid-texture-binding"))
                             })?,
                         )?;
-                        1
-                    } else {
-                        0
-                    };
+                    }
+                    let binding_count = canonical_u32(
+                        context,
+                        material.textures.len(),
+                        "obj-material-binding-count",
+                    )?;
                     let authored = MaterialAuthoring::try_from_parts(
                         AuthoringRange::new(binding_offset, binding_count),
                         material.shading_model,
@@ -1613,8 +1602,27 @@ fn submit_complete_batch<'session>(
             |context, range| {
                 for index in range {
                     let material = &materials.as_slice()[index];
-                    if let Some(metadata) = material.metadata {
-                        append_material_metadata(context, &mut pending_metadata, index, metadata)?;
+                    if let Some(definition) = material.definition {
+                        append_material_metadata(
+                            context,
+                            &mut pending_metadata,
+                            index,
+                            &definition.metadata,
+                        )?;
+                        let owner = ProfileOwner::Material(canonical_u32(
+                            context,
+                            index,
+                            "obj-map-metadata-owner",
+                        )?);
+                        for texture in definition.textures.as_slice() {
+                            push_metadata(
+                                context,
+                                &mut pending_metadata,
+                                owner,
+                                texture.metadata_key(),
+                                BorrowedMetadataValue::String(texture.source_text.as_str()),
+                            )?;
+                        }
                     }
                 }
                 Ok(())
@@ -1704,77 +1712,73 @@ fn submit_complete_batch<'session>(
     };
 
     let source_provenance = [ProvenanceLocalId::new(0)];
-    let (resource_identity, resource_stability, format) = {
-        let (identity, stability) = profile_resource_identity(context)?;
-        let format = FormatId::new(FORMAT_ID)
-            .map_err(|_| context.allocation_failure("obj-profile-format-id"))?;
-        (identity, stability, format)
-    };
-    let (resources, resource_snapshots, source_locators) = {
-        let resource_count = texture_count
-            .checked_add(1)
-            .ok_or_else(|| context.allocation_failure("obj-profile-resource-count"))?;
-        let mut resources = context.vec("obj-complete-batch-resources");
-        let mut resource_snapshots = context.vec("obj-complete-batch-resource-snapshots");
+    let format = FormatId::new(FORMAT_ID)
+        .map_err(|_| context.allocation_failure("obj-profile-format-id"))?;
+    let (source_locators, material_provenance, appearance_provenance) = {
+        let source_count = 1usize
+            .checked_add(mesh_count)
+            .and_then(|count| count.checked_add(materials.len()))
+            .and_then(|count| count.checked_add(texture_count))
+            .ok_or_else(|| context.allocation_failure("obj-source-identity-count"))?;
         let mut source_locators = context.vec("obj-complete-batch-source-locators");
-        context.reserve(&mut resources, resource_count)?;
-        context.reserve(&mut resource_snapshots, resource_count)?;
-        context.reserve(
-            &mut source_locators,
-            resource_count
-                .checked_add(mesh_count)
-                .ok_or_else(|| context.allocation_failure("obj-source-identity-count"))?,
-        )?;
-        resources.try_push_reserved(ObservedResourceAuthoring::session_opaque(
-            &resource_identity,
-            resource_stability,
+        context.reserve(&mut source_locators, source_count)?;
+        source_locators.try_push_reserved((
+            ResourceIdentityLocalId::new(0),
+            SourceObjectLocator::indexed(SourceObjectKind::Document, 0),
         ))?;
-        resource_snapshots.try_push_reserved(ResourceSnapshotAuthoring::absent())?;
-        source_locators
-            .try_push_reserved(SourceObjectLocator::indexed(SourceObjectKind::Document, 0))?;
-        mtl::for_work_chunks(
-            context,
-            materials.len(),
-            "obj-authoring-resources-work",
-            |context, range| {
-                for material in &materials.as_slice()[range] {
-                    let Some(texture) = material.diffuse_texture.as_ref() else {
-                        continue;
-                    };
-                    let image_index = resources.len() - 1;
-                    resources.try_push_reserved(ObservedResourceAuthoring::session_opaque(
-                        &texture.identity,
-                        SessionOpaqueReason::UnregisteredResolver,
-                    ))?;
-                    resource_snapshots.try_push_reserved(
-                        ResourceSnapshotAuthoring::snapshotted(texture.snapshot.bytes()),
-                    )?;
-                    source_locators.try_push_reserved(SourceObjectLocator::indexed(
-                        SourceObjectKind::Image,
-                        u64::try_from(image_index)
-                            .map_err(|_| context.allocation_failure("obj-profile-image-locator"))?,
-                    ))?;
-                }
-                Ok(())
-            },
-        )?;
-
         mtl::for_work_chunks(
             context,
             mesh_count,
             "obj-authoring-object-locators-work",
             |_, range| {
                 for index in range {
-                    source_locators.try_push_reserved(SourceObjectLocator::indexed(
-                        SourceObjectKind::Mesh,
-                        object_ranges.as_slice()[index].object as u64,
+                    source_locators.try_push_reserved((
+                        ResourceIdentityLocalId::new(0),
+                        SourceObjectLocator::indexed(
+                            SourceObjectKind::Mesh,
+                            object_ranges.as_slice()[index].object as u64,
+                        ),
                     ))?;
                 }
                 Ok(())
             },
         )?;
 
-        (resources, resource_snapshots, source_locators)
+        let mut material_provenance = context.vec("obj-material-definition-provenance");
+        let mut appearance_provenance = context.vec("obj-map-statement-provenance");
+        context.reserve(&mut material_provenance, materials.len())?;
+        context.reserve(&mut appearance_provenance, texture_count)?;
+        mtl::for_work_chunks(
+            context,
+            materials.len(),
+            "obj-material-source-locators-work",
+            |context, range| {
+                for material in &materials.as_slice()[range] {
+                    let source = if let Some(definition) = material.definition {
+                        mtl_source_provenance(
+                            context,
+                            &mut source_locators,
+                            definition.source,
+                            SourceObjectKind::Material,
+                        )?
+                    } else {
+                        source_provenance
+                    };
+                    material_provenance.try_push_reserved(source)?;
+                    for texture in material.textures.as_slice() {
+                        let source = mtl_source_provenance(
+                            context,
+                            &mut source_locators,
+                            texture.parsed.source,
+                            SourceObjectKind::Statement,
+                        )?;
+                        appearance_provenance.try_push_reserved(source)?;
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        (source_locators, material_provenance, appearance_provenance)
     };
 
     let (source_identities, provenance_nodes) = {
@@ -1789,16 +1793,10 @@ fn submit_complete_batch<'session>(
             "obj-authoring-source-identities-work",
             |context, range| {
                 for index in range {
-                    let locator = &source_locators.as_slice()[index];
+                    let (resource, locator) = &source_locators.as_slice()[index];
                     let local = canonical_u32(context, index, "obj-profile-source-identity")?;
                     source_identities.try_push_reserved(SourceIdentityAuthoring::new(
-                        ResourceIdentityLocalId::new(if index < resources.len() {
-                            local
-                        } else {
-                            0
-                        }),
-                        &format,
-                        locator,
+                        *resource, &format, locator,
                     ))?;
                     provenance_nodes.try_push_reserved(ProvenanceNodeAuthoring::source(
                         SourceIdentityLocalId::new(local),
@@ -1822,7 +1820,7 @@ fn submit_complete_batch<'session>(
                 for index in range {
                     values.try_push_reserved([ProvenanceLocalId::new(canonical_u32(
                         context,
-                        resources.len() + index,
+                        1 + index,
                         "obj-object-provenance-id",
                     )?)])?;
                 }
@@ -1832,37 +1830,13 @@ fn submit_complete_batch<'session>(
         values
     };
 
-    let appearance_provenance = {
-        let mut appearance_provenance = context.vec("obj-complete-batch-appearance-provenance");
-        context.reserve(&mut appearance_provenance, texture_count)?;
-        mtl::for_work_chunks(
-            context,
-            texture_count,
-            "obj-authoring-appearance-provenance-work",
-            |context, range| {
-                for index in range {
-                    let resource = canonical_u32(
-                        context,
-                        index
-                            .checked_add(1)
-                            .ok_or_else(|| context.allocation_failure("obj-texture-provenance"))?,
-                        "obj-texture-provenance",
-                    )?;
-                    appearance_provenance.try_push_reserved(ProvenanceLocalId::new(resource))?;
-                }
-                Ok(())
-            },
-        )?;
-        appearance_provenance
-    };
-
     let owner_provenance = {
         let appearance_owner_count = texture_count
-            .checked_mul(4)
+            .checked_mul(3)
             .ok_or_else(|| context.allocation_failure("obj-profile-appearance-owner-count"))?;
-        let owner_count = 2usize
-            .checked_add(nodes.len())
-            .and_then(|count| count.checked_add(appearance_owner_count))
+        let owner_count = nodes
+            .len()
+            .checked_add(appearance_owner_count)
             .and_then(|count| count.checked_add(material_authoring.len()))
             .and_then(|count| count.checked_add(logical_meshes.len()))
             .and_then(|count| count.checked_add(primitives.len()))
@@ -1871,14 +1845,6 @@ fn submit_complete_batch<'session>(
             .ok_or_else(|| context.allocation_failure("obj-profile-owner-count"))?;
         let mut owner_provenance = context.vec("obj-complete-batch-owner-provenance");
         context.reserve(&mut owner_provenance, owner_count)?;
-        owner_provenance.try_push_reserved(OwnerProvenanceAuthoring::new(
-            ProfileOwner::Scene,
-            &source_provenance,
-        ))?;
-        owner_provenance.try_push_reserved(OwnerProvenanceAuthoring::new(
-            ProfileOwner::SyntheticRoot,
-            &source_provenance,
-        ))?;
         let mut attribute_index = 0;
         for (index, source) in object_ranges.as_slice().iter().enumerate() {
             context.poll()?;
@@ -1930,9 +1896,8 @@ fn submit_complete_batch<'session>(
             |context, range| {
                 for index in range {
                     let local = canonical_u32(context, index, "obj-profile-appearance-owner")?;
-                    let provenance = &appearance_provenance.as_slice()[index..=index];
+                    let provenance = &appearance_provenance.as_slice()[index];
                     for owner in [
-                        ProfileOwner::Image(local),
                         ProfileOwner::Sampler(local),
                         ProfileOwner::Texture(local),
                         ProfileOwner::TextureBinding(local),
@@ -1944,13 +1909,23 @@ fn submit_complete_batch<'session>(
                 Ok(())
             },
         )?;
-        push_indexed_owners(
+        mtl::for_work_chunks(
             context,
-            &mut owner_provenance,
             material_authoring.len(),
             "obj-profile-material-owner",
-            ProfileOwner::Material,
-            &source_provenance,
+            |context, range| {
+                for index in range {
+                    owner_provenance.try_push_reserved(OwnerProvenanceAuthoring::new(
+                        ProfileOwner::Material(canonical_u32(
+                            context,
+                            index,
+                            "obj-profile-material-owner",
+                        )?),
+                        &material_provenance.as_slice()[index],
+                    ))?;
+                }
+                Ok(())
+            },
         )?;
 
         owner_provenance
@@ -1981,14 +1956,13 @@ fn submit_complete_batch<'session>(
     let animations = AnimationAuthoringBatch::empty();
     let profile = ProfileAuthoringBatch::new(
         LineageAuthoringBatch::new(
-            resources.as_slice(),
+            &[],
             source_identities.as_slice(),
             provenance_nodes.as_slice(),
             owner_provenance.as_slice(),
         ),
         MetadataAuthoringBatch::new(metadata_entries.as_slice()),
-    )
-    .with_resource_snapshots(resource_snapshots.as_slice());
+    );
     let input = SceneAuthoringBatch::new(
         spatial,
         node_batch,
@@ -2084,24 +2058,18 @@ fn push_metadata<'session, 'input>(
     context.push(output, PendingMetadata { owner, key, value })
 }
 
-fn push_indexed_owners<'session, 'input>(
+fn mtl_source_provenance<'session>(
     context: &mut ParseContext<'session, '_>,
-    output: &mut MeteredVec<'session, OwnerProvenanceAuthoring<'input>>,
-    count: usize,
-    resource: &'static str,
-    owner: impl Fn(u32) -> ProfileOwner,
-    provenance: &'input [ProvenanceLocalId],
-) -> ParseResult<()> {
-    mtl::for_work_chunks(context, count, resource, |context, range| {
-        for index in range {
-            output.try_push_reserved(OwnerProvenanceAuthoring::new(
-                owner(canonical_u32(context, index, resource)?),
-                provenance,
-            ))?;
-        }
-        Ok(())
-    })?;
-    Ok(())
+    output: &mut MeteredVec<'session, (ResourceIdentityLocalId, SourceObjectLocator)>,
+    source: MaterialSource,
+    kind: SourceObjectKind,
+) -> ParseResult<[ProvenanceLocalId; 1]> {
+    let id = ProvenanceLocalId::new(canonical_u32(context, output.len(), "obj-mtl-source-id")?);
+    output.try_push_reserved((
+        source.resource,
+        SourceObjectLocator::indexed(kind, u64::from(source.line)),
+    ))?;
+    Ok([id])
 }
 
 fn canonical_u32(
@@ -2110,15 +2078,4 @@ fn canonical_u32(
     resource: &'static str,
 ) -> ParseResult<u32> {
     u32::try_from(value).map_err(|_| context.allocation_failure(resource))
-}
-
-fn profile_resource_identity(
-    context: &ParseContext<'_, '_>,
-) -> ParseResult<(ResourceIdentity, SessionOpaqueReason)> {
-    match ResourceIdentity::new(context.source().as_str()) {
-        Ok(identity) => Ok((identity, SessionOpaqueReason::CallerLabel)),
-        Err(_) => ResourceIdentity::new(FALLBACK_RESOURCE_IDENTITY)
-            .map(|identity| (identity, SessionOpaqueReason::SessionFallback))
-            .map_err(|_| context.allocation_failure("obj-profile-resource-identity")),
-    }
 }

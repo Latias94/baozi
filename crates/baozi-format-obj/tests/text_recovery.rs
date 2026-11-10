@@ -710,29 +710,33 @@ fn strict_mtl_invalid_utf8_is_terminal_instead_of_skipped() -> TestResult<()> {
 #[test]
 fn mtl_recovers_only_names_and_map_paths() -> TestResult<()> {
     let obj = "mtllib material.mtl\nusemtl r\u{fffd}d\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
-    let mtl = b"newmtl r\xffd\nKd 1 0 0\nmap_Kd textures/\xff.png\n";
-    let report = expected_success(import_assets_result_with_text_policy(
-        "model.obj",
-        [
-            ("model.obj", obj.as_bytes()),
-            ("material.mtl", mtl.as_slice()),
-        ],
-        ResourceLimits::default(),
-        true,
-        Some(replacement_options()),
-        ConformancePolicy::AllowDeclaredRecovery,
-        true,
-    )?);
+    for keyword in ["map_Kd", "map_Ks", "map_d", "bump", "map_bump"] {
+        let mut mtl = b"newmtl r\xffd\nKd 1 0 0\n".to_vec();
+        mtl.extend_from_slice(keyword.as_bytes());
+        mtl.extend_from_slice(b" textures/\xff.png\n");
+        let report = expected_success(import_assets_result_with_text_policy(
+            "model.obj",
+            [
+                ("model.obj", obj.as_bytes()),
+                ("material.mtl", mtl.as_slice()),
+            ],
+            ResourceLimits::default(),
+            true,
+            Some(replacement_options()),
+            ConformancePolicy::AllowDeclaredRecovery,
+            true,
+        )?);
 
-    assert_eq!(report.loss_evidence().len(), 2);
-    assert!(
-        report
-            .loss_evidence()
-            .iter()
-            .all(|evidence| evidence.source().as_str() == "material.mtl")
-    );
-    let snapshot = scene_snapshot(&report)?;
-    assert!(snapshot_line(&snapshot, "material[0]").contains(" name=r\u{fffd}d"));
+        assert_eq!(report.loss_evidence().len(), 2);
+        assert!(
+            report
+                .loss_evidence()
+                .iter()
+                .all(|evidence| evidence.source().as_str() == "material.mtl")
+        );
+        let snapshot = scene_snapshot(&report)?;
+        assert!(snapshot_line(&snapshot, "material[0]").contains(" name=r\u{fffd}d"));
+    }
     Ok(())
 }
 
@@ -774,6 +778,10 @@ fn recovery_remains_strict_in_mtl_keyword_and_numeric_syntax() -> TestResult<()>
         b"new\xffmtl red\n".as_slice(),
         b"newmtl red\nKd 1 \xff 0\n".as_slice(),
         b"newmtl red\nmap_Kd -s \xff 1 texture.png\n".as_slice(),
+        b"newmtl red\nmap_Ks -s \xff 1 texture.png\n".as_slice(),
+        b"newmtl red\nmap_d -clamp \xff texture.png\n".as_slice(),
+        b"newmtl red\nbump -bm \xff texture.png\n".as_slice(),
+        b"newmtl red\nmap_bump -bm \xff texture.png\n".as_slice(),
     ] {
         let offset = mtl
             .iter()

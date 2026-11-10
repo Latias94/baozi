@@ -19,7 +19,7 @@
 | Geometry | Supported | Imports ordered `p`, `l`, and `f` geometry, RGB/RGBA vertex colors, independent Corner-domain UV/normal indices, and negative indices without duplicating shared positions. | `geometry.rs`, `mixed_primitives.rs`, `vertex_colors.rs` |
 | Hierarchy and transforms | Partial | Each populated source object owns one logical mesh, node, and placement. Ordered primitive partitions retain material/topology/channel changes; groups remain descriptive metadata. OBJ has no general transform stack. | `object_identity.rs`, `mixed_primitives.rs` |
 | Materials | Partial | Loads `newmtl`, `Kd`, `d`, `Tr`, `Ke`, `Ns`, `Ni`, `illum`, and typed legacy RGB `Ka`/`Ks`; retains source metadata and replaces duplicate materials as complete definitions. | `materials.rs`, `mtl_semantics.rs` |
-| Textures and sidecars | Partial | Resolves `mtllib` and `map_Kd` through the origin-qualified dependency resolver; maps two-dimensional `-o`/`-s` and `-clamp` into typed binding/sampler state; owns encoded image bytes without pixel decoding. | `materials.rs`, `mtl_semantics.rs`, `crates/baozi/tests/obj_facade.rs` |
+| Textures and sidecars | Partial | Resolves `mtllib` and the finite `map_Kd`, `map_Ks`, `map_d`, `bump`/`map_bump` set through the declaring MTL origin; retains role, UV transform, sampler, and scalar height strength. Bindings can share one encoded image without pixel decoding. | `texture_roles.rs`, `material_sources.rs`, `materials.rs`, `mtl_semantics.rs` |
 | Cameras and lights | Unsupported | OBJ/MTL support does not expose camera or light data. | not applicable |
 | Animation | Unsupported | OBJ has no animation model in this importer slice. | not applicable |
 | Skinning | Unsupported | OBJ has no skinning model in this importer slice. | not applicable |
@@ -95,9 +95,9 @@ Invalid UTF-8 is rejected by default. A caller that needs declared legacy-text r
 Even with all four gates enabled, replacement is limited to these textual value ranges:
 
 - OBJ values following `o`, `g`, `usemtl`, and `mtllib`.
-- MTL values following `newmtl`, and the `map_Kd` path after its option operands have valid arity and required numeric syntax.
+- MTL values following `newmtl`, and the paths of `map_Kd`, `map_Ks`, `map_d`, `bump`, and `map_bump` after their option operands have valid arity and required numeric syntax.
 
-OBJ/MTL keywords, numeric fields, smoothing values, face references, `map_Kd` option operands, and all other required syntax remain strict. Invalid UTF-8 in those regions is terminal rather than replaced. When replacement is applied, the import report records a bounded `obj.invalid_utf8_replaced` diagnostic and `FormatRecovery` loss evidence with the original raw-byte range. Recovery count/raw bytes and loss-evidence count/bytes are charged through the import ledger; exhausting any applicable limit is terminal. In replacement mode, invalid bytes wholly inside a discarded `#` comment tail are ignored without a diagnostic, loss evidence, or recovery-ledger charge. In the default `RejectInvalid` mode, invalid UTF-8 is rejected before comment-tail recovery filtering.
+OBJ/MTL keywords, numeric fields, smoothing values, point/line/face references, texture option operands, and all other required syntax remain strict. Invalid UTF-8 in those regions is terminal rather than replaced. When replacement is applied, the import report records a bounded `obj.invalid_utf8_replaced` diagnostic and `FormatRecovery` loss evidence with the original raw-byte range. Recovery count/raw bytes and loss-evidence count/bytes are charged through the import ledger; exhausting any applicable limit is terminal. In replacement mode, invalid bytes wholly inside a discarded `#` comment tail are ignored without a diagnostic, loss evidence, or recovery-ledger charge. In the default `RejectInvalid` mode, invalid UTF-8 is rejected before comment-tail recovery filtering.
 
 ## MTL Mapping
 
@@ -119,6 +119,9 @@ OBJ/MTL keywords, numeric fields, smoothing values, face references, `map_Kd` op
 | `Ns` | legacy shininess plus `obj:ns` metadata |
 | `Ni`, `illum` | namespaced `obj:ni` / `obj:illum` metadata |
 | `map_Kd` | encoded image/texture dependency plus a typed `TextureRole::Diffuse` binding, UV transform and sampler; exact option/path text in `obj:map_kd` metadata |
+| `map_Ks` | `TextureRole::Specular` RGB color binding; exact option/path text in `obj:map_ks` metadata |
+| `map_d` | `TextureRole::Opacity` scalar data binding; exact option/path text in `obj:map_d` metadata |
+| `bump`, `map_bump` | One `TextureRole::Height` scalar data slot, with finite signed `-bm` strength; exact option/path text in `obj:bump` or `obj:map_bump` metadata |
 
 `Ka` and `Ks` accept one to three finite RGB components. Omitted green/blue components use red,
 as specified by the original manual's scalar RGB shorthand. Nonnegative values above one remain
@@ -133,7 +136,43 @@ or across `mtllib` sidecars, the last complete definition wins, with
 `obj.mtl_duplicate_material`. Fields, textures, sampler state and metadata from an earlier
 definition are not merged into the replacement. Missing ambient/specular factors default to zero.
 
-### Diffuse Texture Options
+Each material owns at most one effective binding per admitted role. The last admitted map
+statement for that role replaces the entire earlier map, including path, transform, sampler,
+strength, source key, source text, and statement provenance. `bump` and `map_bump` replace the
+same Height slot. Surviving bindings follow their effective statements' source order; replacing
+an earlier role moves it after intervening bindings. Discarded maps are not acquired. Syntax and
+recognized semantic omissions are still checked as each source statement is parsed.
+
+This profile uses the following explicit channel defaults without inspecting image pixels:
+
+| Role | Source channels | Interpretation | Strength |
+| --- | --- | --- | --- |
+| Diffuse | RGBA | sRGB color | One |
+| Specular | RGB | sRGB color | One |
+| Opacity | Red | Scalar data | One |
+| Height | Red | Scalar data | `-bm`, default one |
+
+Height strength is dimensionless, finite, and signed. Negative, zero, and finite values above one
+are retained. It is not interpreted as a tangent-space normal or a length-valued displacement,
+and unit conversion does not scale it. Legacy Phong factors remain legacy factors; maps do not
+trigger conversion to a PBR model. These defaults define this bounded importer profile rather
+than every MTL channel-selection dialect. In particular, `-imfchan` is not interpreted and retains
+the unknown-option warning and one-operand handling described below.
+
+All image references use the single optional `material-texture` dependency role. Resolution starts
+from the declaring MTL snapshot, including when material names are replaced by a later sidecar.
+The host registers each acquired resource once; bindings with the same returned resource identity
+share one encoded image, while each usage retains its own role, sampler, transform, and statement.
+Repeated references share the session's cached snapshot/open. Equal raw relative paths in different
+MTL origins do not identify the same image, and equal bytes from distinct resources are not merged.
+
+Public provenance identifies each material's declaring MTL with a `Material` locator whose index
+is the one-based `newmtl` line. Each binding, texture, and sampler identifies its declaring MTL
+with a `Statement` locator whose index is the one-based effective map line. Image provenance
+identifies the acquired image resource. Resource snapshots and default document coverage come
+from `ParseContext::resource` and the common authoring completion path.
+
+### Texture Options
 
 The **Baozi OBJ/MTL UV Sampling Profile** selects the common ecosystem interpretation of authored
 offset and scale as a direct sampling transform. The [original MTL manual](https://paulbourke.net/dataformats/mtl/)
@@ -152,7 +191,7 @@ The profile scales the UV coordinates about `(0, 0)`, then adds the offset, inde
 options' textual order. For example, `-o 0.25 -0.5 -s 2 0.5` maps authored UV `(0.25, 0.75)` to
 sampling UV `(0.75, -0.125)`. There is no V flip or center pivot. With repeating addressing,
 `-s 1.2` covers 1.2 horizontal texture periods per unit source-U interval in this selected profile.
-The complete authored option/path text remains available as `obj:map_kd` metadata. Tests assert
+The effective authored option/path text remains available under the map's metadata key. Tests assert
 typed transform values and this profile's equation without treating the manual's examples as
 independent proof of the equation.
 
@@ -167,6 +206,7 @@ requires it. No implementation code is copied.
 | `-o u [v [w]]` | One to three finite values; omitted components are zero. | Retains authored U/V as canonical sampling offset. Neutral `w=0` needs no loss permission. |
 | `-s u [v [w]]` | One to three finite values; omitted components are one. | Retains authored U/V as canonical sampling scale, including signed and zero values. Neutral `w=1` needs no loss permission. |
 | `-clamp on\|off` | Exactly `on` or `off`; default `off`. | `on` sets U/V to `Decal`; `off` sets U/V to `Repeat`. W and filtering retain the canonical defaults. |
+| `-bm value` on `bump` / `map_bump` | One finite value; default one. | Retains signed dimensionless Height strength. On the three other admitted roles, this remains a recognized semantic omission. |
 
 The manual's clamped texture is a single copy with the underlying material unchanged outside its
 extent. The canonical `Decal` coverage rule expresses that behavior: if transformed sampling U or V
@@ -200,17 +240,18 @@ Each branch below rejects under `LossPolicy::preserve_or_fail()`. Adding
 `ImportLossDisposition::Applied`, including under strict conformance. Rejected omissions retain
 `RejectedByLossPolicy` evidence. `FormatRecovery` permission alone never substitutes for this
 authority, and neither loss permission nor declared-recovery conformance accepts malformed syntax.
-Even apparently neutral operands on the six unimplemented recognized map options require this
-authority; they are not silently interpreted as supported no-ops.
+Even apparently neutral operands on unimplemented recognized map options require this authority;
+they are not silently interpreted as supported no-ops. Height's implemented `-bm` is the only
+role-specific exception to the omission table.
 
 | Branch | Loss code | Authorized result |
 | --- | --- | --- |
-| `map_Kd -t` | `obj.mtl_texture_turbulence_omitted` | Omits turbulence; validates one to three finite operands. |
-| `map_Kd -mm` | `obj.mtl_texture_range_omitted` | Omits range adjustment; validates two finite operands. |
-| `map_Kd -bm` | `obj.mtl_texture_bump_multiplier_omitted` | Omits the recognized compatibility option; validates one finite operand. |
-| `map_Kd -boost` | `obj.mtl_texture_boost_omitted` | Omits sharpness adjustment; validates one finite nonnegative operand. |
-| `map_Kd -type` | `obj.mtl_texture_type_omitted` | Omits projection; validates `sphere` or one of `cube_top`, `cube_bottom`, `cube_front`, `cube_back`, `cube_left`, `cube_right`. |
-| `map_Kd -texres` | `obj.mtl_texture_resolution_omitted` | Omits image resolution selection; validates a positive U32 integer. |
+| Any admitted map's `-t` | `obj.mtl_texture_turbulence_omitted` | Omits turbulence; validates one to three finite operands. |
+| Any admitted map's `-mm` | `obj.mtl_texture_range_omitted` | Omits range adjustment; validates two finite operands. |
+| `map_Kd` / `map_Ks` / `map_d` with `-bm` | `obj.mtl_texture_bump_multiplier_omitted` | Omits the recognized compatibility option; validates one finite operand. |
+| Any admitted map's `-boost` | `obj.mtl_texture_boost_omitted` | Omits sharpness adjustment; validates one finite nonnegative operand. |
+| Any admitted map's `-type` | `obj.mtl_texture_type_omitted` | Omits projection; validates `sphere` or one of `cube_top`, `cube_bottom`, `cube_front`, `cube_back`, `cube_left`, `cube_right`. |
+| Any admitted map's `-texres` | `obj.mtl_texture_resolution_omitted` | Omits image resolution selection; validates a positive U32 integer. |
 | Effective nonzero offset W | `obj.mtl_texture_offset_w_omitted` | Keeps the UV transform, omits W. |
 | Effective scale W other than one | `obj.mtl_texture_scale_w_omitted` | Keeps the UV transform, omits W. |
 | Negative `Ka` / `Ks` RGB | `obj.mtl_ambient_omitted` / `obj.mtl_specular_omitted` | Retains source text, uses zero for that whole legacy factor. |
@@ -224,14 +265,14 @@ is descriptive evidence alongside typed fields and authorized omissions, not a s
 
 MTL is optional enrichment only at the dependency-acquisition boundary. A missing, policy-denied, unreadable, or acquisition-budget-exhausted MTL may be represented as unavailable, emit structured optional-dependency diagnostics, and preserve valid OBJ geometry only when the request loss policy explicitly allows `ImportLossKind::OptionalDependencyUnavailable`. Without that authorization, the dependency failure is terminal.
 
-Once an MTL snapshot is available, it is parsed under the same text, resource, and operation controls as the primary OBJ. Any failure returned while decoding or parsing that snapshot is terminal and cannot be reclassified as optional unavailability. In particular, invalid UTF-8 is terminal in `RejectInvalid` mode and invalid UTF-8 outside the narrowly recoverable `newmtl` and `map_Kd` path values is terminal in every mode. Statements that the MTL parser explicitly classifies as warnings may continue, but malformed sidecars do not receive a blanket optional-dependency waiver. Unknown `usemtl` references create a placeholder material with a warning so the mesh can keep a stable material binding.
+Once an MTL snapshot is available, it is parsed under the same text, resource, and operation controls as the primary OBJ. Any failure returned while decoding or parsing that snapshot is terminal and cannot be reclassified as optional unavailability. In particular, invalid UTF-8 is terminal in `RejectInvalid` mode and invalid UTF-8 outside the narrowly recoverable `newmtl` and admitted map path values is terminal in every mode. Statements that the MTL parser explicitly classifies as warnings may continue, but malformed sidecars do not receive a blanket optional-dependency waiver. Unknown `usemtl` references create a placeholder material with a warning so the mesh can keep a stable material binding. Missing optional images likewise require `OptionalDependencyUnavailable` permission; acquired malformed map statements remain terminal regardless of that permission.
 
 ## Known Limitations
 
 - Points, position/UV polylines, polygon surfaces, and RGB/RGBA suffixes are covered by the bounded profiles above. Free-form curves, surfaces, parameter spaces, bevel/interp directives, and other exporter dialects remain unimplemented with their existing warning behavior.
 - The importer does not repair degenerate faces, generate normals, normalize coordinates, infer units, flip winding, decode image files, or fetch remote assets.
-- The completed recognized MTL option list is exactly `-o`, `-s`, `-clamp`, `-t`, `-mm`, `-bm`, `-boost`, `-type`, and `-texres`. Unknown options keep the earlier warning and one-operand skipping behavior; other MTL maps and syntax remain outside this bounded audit. This does not claim that all unknown source semantics are loss-gated.
-- MTL PBR extensions are preserved through namespaced material metadata/properties where possible, but are not promoted to first-class PBR fields yet.
+- The admitted map set is exactly `map_Kd`, `map_Ks`, `map_d`, `bump`, and `map_bump`, with the last two sharing one role. The recognized MTL option list is exactly `-o`, `-s`, `-clamp`, `-t`, `-mm`, `-bm`, `-boost`, `-type`, and `-texres`. Unknown options keep the earlier warning and one-operand skipping behavior; other MTL maps and syntax remain outside this bounded audit. This does not claim that all unknown source semantics are loss-gated.
+- MTL PBR extensions and other map statements are outside this profile and retain the existing unknown-statement diagnostics. Only the fields and source metadata listed above are retained; this importer does not promise generic preservation of unknown MTL properties.
 - OBJ/MTL syntax is UTF-8 and strict by default. The only encoding recovery is the explicitly gated `ReplaceInvalidUtf8` behavior for the textual value ranges listed above.
 
 ## Security Notes
@@ -262,5 +303,6 @@ Once an MTL snapshot is available, it is parsed under the same text, resource, a
 | --- | --- | --- | --- |
 | hand-authored in tests | triangles, quads, N-gons, separate indices, materials, sidecars, malformed input, limits | Baozi project license | direct assertions and `SceneSnapshot` support |
 | `mixed_primitives.rs`, `vertex_colors.rs`, `object_identity.rs` | ordered mixed topology, independent line statements, complete-element channel partitions, RGB/RGBA presence, repeated object names, group ranges, and source ordinals | Baozi project license; independently authored fixture bytes | borrowed typed Scene assertions |
+| `texture_roles.rs`, `material_sources.rs` | four typed MTL roles, signed Height strength, map/material replacement, shared images and physical opens, declaring MTL paths and statement provenance | Baozi project license; independently authored fixture bytes | borrowed typed Scene, IO-count, and report-evidence assertions |
 | `mtl_semantics.rs`, `geometry_loss.rs` | typed UV transforms, sampler/factor defaults, named UV sampling profile, finite zero/extreme transform components, full-definition replacement, and each recognized omission/conformance branch | Baozi project license; independently authored fixture bytes | borrowed typed Scene assertions and bounded report evidence |
 | `fuzz/corpus/obj_import/*` | seed inputs for sanitizer fuzzing | Baozi project license | fuzz target corpus |

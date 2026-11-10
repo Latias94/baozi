@@ -1,7 +1,9 @@
 use crate::parser;
 use crate::{ObjImportOptions, material_library_role};
 use baozi_import::authoring::{
-    Color, SamplerState, TextureAddressMode, TextureTransform, Vec2, Vec3,
+    Color, ColorInterpretation, ResourceIdentityLocalId, SamplerState, TextureAddressMode,
+    TextureChannelSwizzle, TextureRole, TextureSourceKey, TextureStrength, TextureTransform, Vec2,
+    Vec3,
 };
 use baozi_import::{
     ConformedTextInput, DependencyOrigin, DependencySnapshot, DiagnosticCode, DiagnosticSeverity,
@@ -129,7 +131,7 @@ pub(crate) fn interruptible_str_eq(
 
 pub(crate) struct MaterialLibrary<'session> {
     materials: MeteredVec<'session, ParsedMaterial<'session>>,
-    origins: MeteredVec<'session, DependencyOrigin<'session>>,
+    origins: MeteredVec<'session, MaterialOrigin<'session>>,
     next_order: usize,
 }
 
@@ -141,14 +143,87 @@ pub(crate) struct ParsedMaterial<'session> {
     pub specular: Vec3,
     pub emissive: Color,
     pub metadata: ParsedMetadata<'session>,
-    pub diffuse_texture: Option<ParsedTexture<'session>>,
+    pub source: MaterialSource,
+    pub textures: MeteredVec<'session, ParsedTexture<'session>>,
+}
+
+struct MaterialOrigin<'session> {
+    dependency: DependencyOrigin<'session>,
+    resource: ResourceIdentityLocalId,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct MaterialSource {
+    pub resource: ResourceIdentityLocalId,
+    pub line: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MapKind {
+    Diffuse,
+    Specular,
+    Opacity,
+    Height,
+}
+
+impl MapKind {
+    fn from_keyword(keyword: &str) -> Option<Self> {
+        match keyword {
+            "map_Kd" => Some(Self::Diffuse),
+            "map_Ks" => Some(Self::Specular),
+            "map_d" => Some(Self::Opacity),
+            "bump" | "map_bump" => Some(Self::Height),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn role(self) -> TextureRole {
+        match self {
+            Self::Diffuse => TextureRole::Diffuse,
+            Self::Specular => TextureRole::Specular,
+            Self::Opacity => TextureRole::Opacity,
+            Self::Height => TextureRole::Height,
+        }
+    }
+
+    pub(crate) const fn channels(self) -> TextureChannelSwizzle {
+        match self {
+            Self::Diffuse => TextureChannelSwizzle::RGBA,
+            Self::Specular => TextureChannelSwizzle::RGB,
+            Self::Opacity | Self::Height => TextureChannelSwizzle::RED,
+        }
+    }
+
+    pub(crate) const fn interpretation(self) -> ColorInterpretation {
+        match self {
+            Self::Diffuse | Self::Specular => ColorInterpretation::SrgbColor,
+            Self::Opacity | Self::Height => ColorInterpretation::Data,
+        }
+    }
 }
 
 pub(crate) struct ParsedTexture<'session> {
     pub reference: MeteredString<'session>,
     pub origin: usize,
+    pub source: MaterialSource,
+    pub kind: MapKind,
+    pub source_key: TextureSourceKey,
+    pub source_text: MeteredString<'session>,
     pub transform: TextureTransform,
     pub sampler: SamplerState,
+    pub strength: TextureStrength,
+}
+
+impl ParsedTexture<'_> {
+    pub(crate) fn metadata_key(&self) -> &'static str {
+        match self.source_key.as_str() {
+            "map_Kd" => "obj:map_kd",
+            "map_Ks" => "obj:map_ks",
+            "map_d" => "obj:map_d",
+            "map_bump" => "obj:map_bump",
+            _ => "obj:bump",
+        }
+    }
 }
 
 pub(crate) struct ParsedMetadata<'session> {
@@ -192,6 +267,7 @@ impl<'session> ParsedMaterial<'session> {
         context: &mut ParseContext<'session, '_>,
         name: MeteredString<'session>,
         order: usize,
+        source: MaterialSource,
     ) -> Self {
         Self {
             name,
@@ -203,7 +279,8 @@ impl<'session> ParsedMaterial<'session> {
             metadata: ParsedMetadata {
                 entries: context.ordered_map("obj-mtl-metadata-entries"),
             },
-            diffuse_texture: None,
+            source,
+            textures: context.vec("obj-mtl-texture-bindings"),
         }
     }
 }
@@ -234,7 +311,11 @@ pub(crate) fn load_libraries<'session>(
         match outcome.into_result() {
             Ok(snapshot) => {
                 let origin = library.origins.len();
-                let dependency_origin = snapshot.origin();
+                let resource = context.resource(&snapshot)?;
+                library.origins.try_push_reserved(MaterialOrigin {
+                    dependency: snapshot.origin(),
+                    resource,
+                })?;
                 let raw_limit = context.limits().max_dependency_asset_bytes;
                 parser::with_obj_dependency_text_limit(
                     context,
@@ -247,7 +328,6 @@ pub(crate) fn load_libraries<'session>(
                     },
                 )?;
                 drop(snapshot);
-                library.origins.try_push_reserved(dependency_origin)?;
             }
             Err(evidence) => push_warning(
                 context,
@@ -281,7 +361,10 @@ impl<'session> MaterialLibrary<'session> {
     }
 
     pub(crate) fn origin(&self, index: usize) -> Option<&DependencyOrigin<'session>> {
-        self.origins.as_slice().get(index)
+        self.origins
+            .as_slice()
+            .get(index)
+            .map(|origin| &origin.dependency)
     }
 }
 
@@ -293,6 +376,7 @@ fn parse_mtl<'session>(
     origin: usize,
     library: &mut MaterialLibrary<'session>,
 ) -> ParseResult<()> {
+    let resource = library.origins.as_slice()[origin].resource;
     let mut current = None;
     let mut tokens = MtlTokenBuffer {
         values: context.vec("obj-mtl-tokens"),
@@ -307,7 +391,9 @@ fn parse_mtl<'session>(
         let keyword = tokens.first().map(|token| token.text);
         let allowed_value = match keyword {
             Some("newmtl") => trailing_mtl_token_range(&tokens),
-            Some("map_Kd") => recovery_map_path_range(context, &tokens[1..])?,
+            Some(keyword) if MapKind::from_keyword(keyword).is_some() => {
+                recovery_map_path_range(context, &tokens[1..])?
+            }
             _ => None,
         };
         parser::authorize_line_recoveries(
@@ -348,7 +434,15 @@ fn parse_mtl<'session>(
                         .checked_add(1)
                         .ok_or_else(|| context.allocation_failure("obj-mtl-material-order"))?;
                     let name = owned_string(context, name, "obj-mtl-material-name")?;
-                    current = Some(ParsedMaterial::new(context, name, order));
+                    current = Some(ParsedMaterial::new(
+                        context,
+                        name,
+                        order,
+                        MaterialSource {
+                            resource,
+                            line: line_number,
+                        },
+                    ));
                 }
             }
             "Kd" => {
@@ -447,7 +541,8 @@ fn parse_mtl<'session>(
                     }
                 }
             }
-            "map_Kd" => {
+            keyword if MapKind::from_keyword(keyword).is_some() => {
+                let kind = MapKind::from_keyword(keyword).expect("matched finite MTL map set");
                 // Validate the complete option prefix before consulting omission authority.
                 let arguments = parse_map_arguments(context, &tokens[1..], line_number)?;
                 if let Some(material) = current.as_mut() {
@@ -457,34 +552,58 @@ fn parse_mtl<'session>(
                         &tokens[1..],
                         &arguments,
                         line_number,
+                        kind,
                     )?;
                     let path = &tokens[1 + arguments.path_index..];
                     match texture_path_from_tokens(context, raw_line, path)? {
                         TexturePathOutcome::Value(texture_path) => {
-                            let source = owned_string(
+                            let source_text = owned_string(
                                 context,
                                 trailing_text_after_keyword(raw_line, &tokens).unwrap_or_default(),
                                 "obj-mtl-map-source",
                             )?;
-                            insert_metadata(
-                                context,
-                                material,
-                                "obj:map_kd",
-                                ParsedMetadataValue::String(source),
+                            let source_key = TextureSourceKey::try_new(keyword).map_err(|_| {
+                                context.format_failure(crate::ObjFailure::internal(
+                                    "invalid-texture-source-key",
+                                ))
+                            })?;
+                            let strength = TextureStrength::try_new(if kind == MapKind::Height {
+                                arguments.bump_multiplier
+                            } else {
+                                1.0
+                            })
+                            .map_err(|_| {
+                                context.format_failure(crate::ObjFailure::internal(
+                                    "invalid-texture-strength",
+                                ))
+                            })?;
+                            // The collection contains at most one binding per admitted role.
+                            // Replacing a role moves its effective statement to the end.
+                            material.textures.retain(|texture| texture.kind != kind);
+                            context.push(
+                                &mut material.textures,
+                                ParsedTexture {
+                                    reference: texture_path,
+                                    origin,
+                                    source: MaterialSource {
+                                        resource,
+                                        line: line_number,
+                                    },
+                                    kind,
+                                    source_key,
+                                    source_text,
+                                    transform,
+                                    sampler,
+                                    strength,
+                                },
                             )?;
-                            material.diffuse_texture = Some(ParsedTexture {
-                                reference: texture_path,
-                                origin,
-                                transform,
-                                sampler,
-                            });
                         }
                         TexturePathOutcome::TooLong => push_dependency_warning(
                             context,
                             snapshot,
                             Some((line_number, 1)),
                             "obj.mtl_texture_path_limit",
-                            format_args!("MTL map_Kd texture path exceeded max_string_bytes"),
+                            format_args!("MTL {keyword} texture path exceeded max_string_bytes"),
                         )?,
                     }
                 }
@@ -785,6 +904,7 @@ struct MapArguments {
     offset: [f32; 3],
     scale: [f32; 3],
     clamp: bool,
+    bump_multiplier: f32,
     offset_index: Option<usize>,
     scale_index: Option<usize>,
     path_index: usize,
@@ -799,6 +919,7 @@ fn parse_map_arguments(
         offset: [0.0; 3],
         scale: [1.0; 3],
         clamp: false,
+        bump_multiplier: 1.0,
         offset_index: None,
         scale_index: None,
         path_index: 0,
@@ -854,6 +975,7 @@ fn parse_map_arguments(
                         arguments.scale = values;
                         arguments.scale_index = Some(index);
                     }
+                    "-bm" => arguments.bump_multiplier = values[0],
                     "-boost" if values[0] < 0.0 => {
                         return Err(map_syntax_failure(
                             context,
@@ -921,7 +1043,7 @@ fn parse_map_arguments(
         index += 1 + consumed;
     }
     Err(context.format_failure(crate::ObjFailure::statement(
-        "map_Kd",
+        "mtl-material",
         "missing-texture-path",
         line_number,
         1,
@@ -977,6 +1099,7 @@ fn map_texture_options(
     tokens: &[MtlToken<'_>],
     arguments: &MapArguments,
     line_number: u32,
+    kind: MapKind,
 ) -> ParseResult<(TextureTransform, SamplerState)> {
     let mut index = 0;
     while index < arguments.path_index {
@@ -985,7 +1108,7 @@ fn map_texture_options(
         let code = match option.text {
             "-t" => Some("obj.mtl_texture_turbulence_omitted"),
             "-mm" => Some("obj.mtl_texture_range_omitted"),
-            "-bm" => Some("obj.mtl_texture_bump_multiplier_omitted"),
+            "-bm" if kind != MapKind::Height => Some("obj.mtl_texture_bump_multiplier_omitted"),
             "-boost" => Some("obj.mtl_texture_boost_omitted"),
             "-type" => Some("obj.mtl_texture_type_omitted"),
             "-texres" => Some("obj.mtl_texture_resolution_omitted"),
@@ -1006,7 +1129,7 @@ fn map_texture_options(
                 snapshot,
                 Some((line_number, option.column)),
                 "obj.mtl_unsupported_texture_option",
-                format_args!("MTL map_Kd option '{}' is not supported", option.text),
+                format_args!("MTL texture option '{}' is not supported", option.text),
             )?;
         }
         index += 1 + map_option_arity(option.text, &tokens[index + 1..]);
