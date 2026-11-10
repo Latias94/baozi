@@ -131,6 +131,7 @@ Publication, package uploads and a release decision remain outside this plan.
 - KTD19. **Test source-shaped admission for glTF owner-run ordering.** Current-source fresh spans locate 92.042 us in GLB32 owner association; warm native stacks identify repeated host admission beneath its real ordinal heapsort and deduplication. The candidate admitted the existing heapsort's conservative `2 * n * bit_length(n)` integer-comparison envelope before sorting, and `n - 1` before deduplication, rather than entering the host for every comparison. It kept the same fallible algorithms, exact sorted unique source rows, capacity owners, phase/error order, at-most-64-comparison cancellation and final polls before truncation/publication. Empty/singleton runs kept zero comparison admission. It changed no global operation rule, locator, directory, decoder, extras comparison, format set or validation. All 554 glTF tests and strict lint passed, with no unresolved independent production finding. Two ordinary40 comparisons found no gain beyond both endpoint IQRs; all three owned paths were withdrawn. The proposed attempted-work definition is not retained.
 - KTD20. **Test removing predicate-free profile payload replay.** Central profile validation executes one action per byte in valid String/opaque byte pools and per i64/u64 value without testing any property. The candidate deleted those identity-only loops and their exact planned work together, keeping every shape, UTF-8 boundary, complete range coverage, grammar, owner/reference/depth, bool-byte `<= 1` and finite-float check. Actual String and integer storage establish their value domains without an inherited proof, skip flag or new owner token. The proposed v9 work definition kept cardinality limits, actual construction work, retained capacity, final control and failure precedence. Full behavior passed, but GLB32 extraction repeatedly regressed in ordinary rounds and direct alternating file/memory contrasts. The exact 12 owned paths were withdrawn; v8 remains accepted.
 - KTD21. **Test one selected-accessor source projection inside glTF association.** The candidate resolved each accessor's selected declaration/view/buffer ordinals on first use and reused its bounded sorted unique chain. It used one row per selected accessor in the existing inventory's Accessor slice; omitted indices and maximum source ordinals did not size the allocation. It retained actual owner order, sparse base/index/value relationships, source identities, primitive unions, role-specific resource preflight and immediate failure propagation. Each Attribute wrote the resolved Primitive prefix and ordered chain directly into the real owner range. GLB32's 92.042 us association span is a loose opportunity ceiling; the candidate eliminated repeated lookups and 96 Attribute sorts, adding projection storage/lookups. All 555 glTF tests and strict lint passed; the source review recorded a first-fill polling difference from its proposal. Two ordinary40 rounds had no repeated qualifying gain, and the exact three paths were withdrawn. No projection, previous experimental variant or Operation change is retained.
+- KTD22. **Test structured source locations through the existing locator contract.** Use one format-neutral `Structural` value with kind, full-width optional parent ordinal, original index and checked half-open byte range. Keep `Indexed` for index-only authors and `Namespaced` for genuine extension schemas. Cut all selected primary glTF declarations over together, including actual retained storage, public readers, snapshot encoding and copied source metadata; delete the glTF string locator path. Preserve external resource identities and all actual owner relations. The target layout probe permits a complete experiment with an explicit common-row cost; no production migration or speedup is yet accepted.
 
 ### High-Level Technical Design
 
@@ -661,6 +662,48 @@ memory rounds. The GLB32 pipeline directionally improved by 38.167 / 9.396 us, w
 The [projection receipt](../reviews/2026-11-11-accessor-source-projection-experiment.md) records
 the independent review, no qualifying gain and hash-verified three-file withdrawal. Close this
 local association experiment line; continue with a separately established larger work reduction.
+
+**Next implementation experiment: typed source locations.** Selected glTF declarations serialize
+their kind, optional parent ordinal, local source ordinal and original byte range into a bounded
+namespaced string. Core then copies the schema/value text into the retained profile and exposes
+the text through public readers. Consumers that need these fields must interpret the string. The
+normalization receipt locates the whole selected source inventory at 59.626 us for GLB32; the
+warm native stacks locate actual formatting/storage service calls within it. Downstream lineage
+text construction and validation are separate costs. None of those observations prices the
+complete proposed change or explains the complete import gap.
+
+Evaluate one complete replacement of the glTF source locator text with a `Structural` arm of the
+existing `SourceObjectLocator`. One shared value carries the original fields through public
+authoring, actual retained storage, reader, snapshot encoding and copied application output.
+Keep `Namespaced` for genuine third-party schemas and `Indexed` for index-only authors. Establish
+bounded range arithmetic and retain absolute primary GLB offsets, source-local ordinals and the
+declaring resource. It must not attach a primary JSON span to a dependency identity or invent
+names/indices for absent data. Retain all actual source owners and relation coverage. Delete the
+superseded glTF formatting, text allocation and interpretation; do not keep a compatibility
+parser or change only the temporary string buffer. Follow the
+[draft snapshot policy](../adr/0026-validation-snapshot-and-fuzz-gates.md#snapshot-schema-lifecycle):
+encode the actual typed fields and replace affected vectors in the current draft schema. Keep
+actual numeric/text accounting and range/owner checks at their owning boundaries rather than
+adding per-byte checks.
+
+The independent feasibility review counted 46 selected GLB32 declarations, 2,426 value bytes and
+1,288 schema bytes. These 3,714 lineage text bytes disappear in the proposed representation;
+the old builder writes them and central validation visits them. Two isolated Rust 1.95 release
+layout tests measured the actual current types and field-identical models of the proposed arms
+on aarch64 Darwin. `StoredSource` is 120 bytes today and the proposed model is 128; the public
+locator reader is 40 versus 48, and the owned authoring locator remains 96. Explicit parent
+presence did not shrink either enclosing type, so prefer `Option<u64>` and preserve the full
+index domain. For GLB32, 46 × 8 extra row bytes compare with the 3,714 removed text bytes;
+that is an initialized-byte estimate, neither allocation capacity nor RSS. Index-only rows pay
+the same eight-byte increase without deleting any text. Include real STL, OBJ and PLY controls.
+
+Implement the complete authoring/storage/reader/snapshot/application slice as one candidate.
+Reuse literal JSON/GLB ranges, nested ordinals, selected/omitted and sparse/external relations,
+owned metadata and genuine extension fixtures. Before retention verify the actual type layouts
+and run affected ordinary import, prepare, extract and pipeline lanes, with the common index-only
+cost explicitly covered. The layout probes and their two isolated overlays were recorded and
+cleaned; no production source changed. The complete 3x timing/RSS criteria and existing Assimp
+comparator remain unchanged.
 
 **Files:** New `tools/consumers/scene/fixtures/external-format/{Cargo.toml,src/lib.rs}` and original fixture bytes; `tools/consumers/scene/{Cargo.toml,Cargo.lock,src/custom_scene.rs,tests/contracts.rs}`; `scripts/check_packages.py`; `docs/contributing/{format-onboarding,package-consumer-checks}.md`, format/model/ADR documentation affected by U2–U8, `README.md`, `docs/roadmap.md`; new dated final comparison receipt and lane export under `docs/reviews/`.
 
