@@ -650,11 +650,19 @@ fn semantic_counters(
 }
 
 #[test]
-fn semantic_execution_polls_at_entry_256_actions_and_finish() {
-    for (copy, actions) in [false, true]
-        .into_iter()
-        .flat_map(|copy| [255_u64, 256, 257].map(|actions| (copy, actions)))
-    {
+fn semantic_execution_polls_at_entry_256_control_credits_and_finish() {
+    for (copy, max_cost, actions) in [
+        (false, 1_u16),
+        (true, 1),
+        (true, 32),
+        (true, 255),
+        (true, 256),
+    ]
+    .into_iter()
+    .flat_map(|(copy, cost)| {
+        let per_poll = 256 / u64::from(cost);
+        [per_poll - 1, per_poll, per_poll + 1].map(|actions| (copy, cost, actions))
+    }) {
         let polls = Arc::new(AtomicUsize::new(0));
         let control = OperationControl::default().with_cancellation(Stop {
             cancelled: Arc::new(AtomicBool::new(false)),
@@ -683,7 +691,7 @@ fn semantic_execution_polls_at_entry_256_actions_and_finish() {
                             let baseline = semantic_counters(semantic, keys);
                             for completed in 1..=actions {
                                 if copy {
-                                    semantic.run_copy_unit(|| ()).unwrap();
+                                    semantic.run_copy_unit_with_cost(max_cost, || ()).unwrap();
                                 } else {
                                     semantic.run_unit(|| ()).unwrap();
                                 }
@@ -691,7 +699,9 @@ fn semantic_execution_polls_at_entry_256_actions_and_finish() {
                                     semantic_counters(semantic, keys),
                                     (baseline.0 + completed, baseline.1 + completed)
                                 );
-                                let block_polls = usize::try_from((completed - 1) / 256).unwrap();
+                                let block_polls =
+                                    usize::try_from((completed - 1) / (256 / u64::from(max_cost)))
+                                        .unwrap();
                                 assert_eq!(
                                     polls.load(Ordering::Relaxed),
                                     before_entry + 1 + block_polls
@@ -718,7 +728,7 @@ fn semantic_execution_polls_at_entry_256_actions_and_finish() {
 
 #[test]
 fn semantic_returned_error_completes_before_any_checkpoint() {
-    for copy in [false, true] {
+    for (copy, max_cost) in [(false, 1), (true, 1), (true, 32)] {
         let mut invocation_host = InvocationHost::new();
         let mut retained_account = None;
         let finish = invocation_host
@@ -738,7 +748,9 @@ fn semantic_returned_error_completes_before_any_checkpoint() {
                             let baseline = semantic_counters(semantic, keys);
                             assert_eq!(
                                 if copy {
-                                    semantic.run_copy_unit(|| Err::<(), _>("invalid domain value"))
+                                    semantic.run_copy_unit_with_cost(max_cost, || {
+                                        Err::<(), _>("invalid domain value")
+                                    })
                                 } else {
                                     semantic.run_unit(|| Err::<(), _>("invalid domain value"))
                                 }
@@ -768,7 +780,9 @@ fn semantic_returned_error_completes_before_any_checkpoint() {
 
 #[test]
 fn semantic_consumed_limit_denies_the_callback_before_execution() {
-    for (copy, completed_prefix) in [(false, 0_u64), (true, 0), (true, 1)] {
+    for (copy, max_cost, completed_prefix) in
+        [(false, 1, 0_u64), (true, 1, 0), (true, 1, 1), (true, 32, 1)]
+    {
         let mut invocation_host = InvocationHost::new();
         let mut retained_account = None;
         let finish = invocation_host
@@ -799,10 +813,10 @@ fn semantic_consumed_limit_denies_the_callback_before_execution() {
                                 )
                                 .unwrap();
                             for _ in 0..completed_prefix {
-                                semantic.run_copy_unit(|| ()).unwrap();
+                                semantic.run_copy_unit_with_cost(max_cost, || ()).unwrap();
                             }
                             let denial = if copy {
-                                semantic.run_copy_unit(|| executed.set(true))
+                                semantic.run_copy_unit_with_cost(max_cost, || executed.set(true))
                             } else {
                                 semantic.run_unit(|| executed.set(true))
                             };
@@ -846,7 +860,7 @@ fn semantic_consumed_limit_denies_the_callback_before_execution() {
 
 #[test]
 fn semantic_copy_panic_preserves_the_numeric_prefix_and_denies_reuse() {
-    for completed_prefix in [0_u64, 1] {
+    for (max_cost, completed_prefix) in [(1, 0_u64), (1, 1), (32, 1)] {
         let mut invocation_host = InvocationHost::new();
         let body = invocation_host.run_body(|parts, _disposition| {
             let CanonicalBodyParts {
@@ -863,10 +877,10 @@ fn semantic_copy_panic_preserves_the_numeric_prefix_and_denies_reuse() {
                     let finished = planning.with_semantic_work(|semantic| {
                         let baseline = semantic_counters(semantic, keys);
                         for _ in 0..completed_prefix {
-                            semantic.run_copy_unit(|| ()).unwrap();
+                            semantic.run_copy_unit_with_cost(max_cost, || ()).unwrap();
                         }
                         let panicked = catch_unwind(AssertUnwindSafe(|| {
-                            let _ = semantic.run_copy_unit(|| -> () {
+                            let _ = semantic.run_copy_unit_with_cost(max_cost, || -> () {
                                 panic!("Copy semantic leaf panic");
                             });
                         }));
@@ -955,7 +969,7 @@ fn semantic_copy_units_can_cross_storage_and_owned_callback_boundaries() {
 
 #[test]
 fn semantic_scratch_boundaries_poll_before_the_action_cadence_is_due() {
-    for boundary in ["reserve", "resize", "validate"] {
+    for boundary in ["reserve", "resize", "validate", "weighted-copy"] {
         let cancelled = Arc::new(AtomicBool::new(false));
         let control = OperationControl::default().with_cancellation(Stop {
             cancelled: cancelled.clone(),
@@ -980,16 +994,30 @@ fn semantic_scratch_boundaries_poll_before_the_action_cadence_is_due() {
                         let finished = planning.with_semantic_work(|semantic| {
                             let mut scratch = semantic.reserve(4).unwrap();
                             semantic.run_copy_unit(|| ()).unwrap();
+                            if boundary == "weighted-copy" {
+                                for _ in 0..7 {
+                                    semantic.run_copy_unit_with_cost(32, || ()).unwrap();
+                                }
+                            }
                             let before = scratch.raw.covered_bytes_for_test();
                             let physical_before = account.snapshot();
+                            let work_before = semantic_counters(semantic, keys);
+                            let executed = std::cell::Cell::new(false);
                             cancelled.store(true, Ordering::Relaxed);
                             let result = match boundary {
                                 "reserve" => semantic.reserve(8).map(drop),
                                 "resize" => semantic.resize(&mut scratch, 8),
                                 "validate" => semantic.validate_live_owner(&scratch),
+                                "weighted-copy" => {
+                                    semantic.run_copy_unit_with_cost(32, || executed.set(true))
+                                }
                                 _ => unreachable!(),
                             };
                             assert!(matches!(result, Err(StoreRuntimeError::Control(_))));
+                            assert!(!executed.get());
+                            if boundary == "weighted-copy" {
+                                assert_eq!(semantic_counters(semantic, keys), work_before);
+                            }
                             assert_eq!(scratch.raw.covered_bytes_for_test(), before);
                             assert_eq!(account.snapshot(), physical_before);
                             drop(scratch);

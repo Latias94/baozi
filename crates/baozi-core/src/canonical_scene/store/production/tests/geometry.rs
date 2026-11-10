@@ -546,8 +546,8 @@ fn obj_corner_domains_preserve_shared_positions_without_tuple_vertex_expansion()
         validated.canonical_bytes(),
         expected_geometry_bytes([1, 1, 4, 1], [39, 0, 8, 0], 0)
     );
-    assert_eq!(validated.validation_work(), 62);
-    assert_eq!(control.work, 62);
+    assert_eq!(validated.validation_work(), 35);
+    assert_eq!(control.work, 35);
 
     let primitive = validated
         .primitive(0)
@@ -748,8 +748,8 @@ fn sparse_integer_scalar_count_keeps_defaults_and_excludes_indices() {
         validated.canonical_bytes(),
         expected_geometry_bytes([1, 1, 3, 0], [9, 0, 6, 4], 10)
     );
-    assert_eq!(validated.validation_work(), 35);
-    assert_eq!(control.work, 35);
+    assert_eq!(validated.validation_work(), 33);
+    assert_eq!(control.work, 33);
     let primitive = validated.primitive(0).expect("validated integer primitive");
     let default_only = primitive.attribute(1).expect("default-only U32 attribute");
     assert_eq!(default_only.element_count(), 3);
@@ -1140,6 +1140,170 @@ fn malformed_indices_topology_and_projection_are_rejected_during_preparation() {
 }
 
 #[test]
+fn source_chunks_keep_exact_work_caps_and_full_storage_counts() {
+    let positions = [0.0_f32; 3];
+    let source = [0.0_f32; 66];
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+    for count in [0_usize, 1, 31, 32, 33, 64, 65] {
+        let indices = vec![0_u32; count];
+        let attributes = [
+            GeometryAttributeAuthoring::f32(
+                AttributeSemantic::Position,
+                AttributeDomain::Vertex,
+                3,
+                &positions,
+                Presence::Absent,
+            ),
+            GeometryAttributeAuthoring::f32(
+                AttributeSemantic::Normal,
+                AttributeDomain::Corner,
+                3,
+                &source,
+                Presence::Present(&indices),
+            ),
+        ];
+        let primitives = [GeometryPrimitiveAuthoring::new(
+            GeometryTopologyAuthoring::Points,
+            Presence::Present(&indices),
+            crate::MaterialAssignment::Unspecified,
+            AuthoringRange::new(0, 2),
+        )];
+        let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
+        // Each index stream rounds independently; the full 66-scalar source takes three actions.
+        let expected_work = 17 + 3 + 2 * count.div_ceil(32) as u64;
+        let limits = SceneValidationLimits::default().with_max_work(expected_work);
+        let mut control = TestControl::default();
+        let batch = prepare_geometry_batch_with_control(input, 0, 0, limits, &mut control)
+            .expect("the exact source-action cap must admit every chunk");
+        assert_eq!(batch.validation_work(), expected_work);
+        assert_eq!(control.work, expected_work);
+        assert_eq!(batch.f32_scalar_count(), (3 + 3 * count) as u64);
+        assert_eq!(batch.u32_scalar_count(), count as u64);
+        assert_eq!(batch.semantic_cell_count(), (3 + 4 * count) as u64);
+        assert_eq!(batch.payload_block_count(), if count == 0 { 1 } else { 3 });
+        assert_eq!(
+            batch.canonical_bytes(),
+            expected_geometry_bytes([1, 1, 2, 0], [3 + 3 * count, 0, count, 0], 0)
+        );
+        let storage = GeometryStoragePlan::new(&batch).unwrap();
+        assert_eq!(storage.work().unwrap(), (7 + 4 * count) as u64);
+        assert_eq!(storage.validation_work().unwrap(), 5);
+        drop(batch);
+        assert_eq!(control.live.get(), 0);
+        assert_eq!(control.current_bytes.get(), 0);
+
+        let mut bounded = TestControl::default();
+        assert!(matches!(
+            expect_semantic(prepare_geometry_batch_with_control(
+                input,
+                0,
+                0,
+                limits.with_max_work(expected_work - 1),
+                &mut bounded,
+            )),
+            GeometryAuthoringSemanticError::LimitExceeded {
+                limit: GeometryAuthoringLimit::Work,
+                actual,
+                maximum,
+            } if actual == expected_work && maximum == expected_work - 1
+        ));
+        assert_eq!(bounded.work, expected_work - 1);
+        assert_eq!(bounded.live.get(), 0);
+        assert_eq!(bounded.current_bytes.get(), 0);
+    }
+}
+
+#[test]
+fn index_source_chunks_report_the_first_invalid_global_coordinate() {
+    let positions = [0.0_f32; 3];
+    let source = [0.0_f32; 3];
+    let valid_indices = [0_u32; 66];
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+    for projected in [false, true] {
+        for first in [0, 31, 32, 64] {
+            let mut indices = valid_indices;
+            indices[first] = 7;
+            indices[first + 1] = 9;
+            let attributes = [
+                GeometryAttributeAuthoring::f32(
+                    AttributeSemantic::Position,
+                    AttributeDomain::Vertex,
+                    3,
+                    &positions,
+                    Presence::Absent,
+                ),
+                GeometryAttributeAuthoring::f32(
+                    AttributeSemantic::Normal,
+                    AttributeDomain::Corner,
+                    3,
+                    &source,
+                    Presence::Present(&indices),
+                ),
+            ];
+            let primitives = [GeometryPrimitiveAuthoring::new(
+                GeometryTopologyAuthoring::Points,
+                Presence::Present(if projected { &valid_indices } else { &indices }),
+                crate::MaterialAssignment::Unspecified,
+                AuthoringRange::new(0, 2),
+            )];
+            let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
+            let mut control = TestControl::default();
+            let error = expect_semantic(prepare_geometry_batch_with_control(
+                input,
+                0,
+                0,
+                SceneValidationLimits::default(),
+                &mut control,
+            ));
+            let rejecting_work = (if projected { 20 } else { 13 }) + (first / 32) as u64 + 1;
+            assert_eq!(control.work, rejecting_work);
+            assert_eq!(control.live.get(), 0);
+            assert_eq!(control.current_bytes.get(), 0);
+            if projected {
+                assert!(matches!(
+                    error,
+                    GeometryAuthoringSemanticError::SourceProjectionOutOfRange {
+                        attribute: 1,
+                        element,
+                        index: 7,
+                        source_count: 1,
+                    } if element == first
+                ));
+            } else {
+                assert!(matches!(
+                    error,
+                    GeometryAuthoringSemanticError::VertexIndexOutOfRange {
+                        primitive: 0,
+                        corner,
+                        index: 7,
+                        vertex_count: 1,
+                    } if corner == first
+                ));
+            }
+
+            let mut bounded = TestControl::default();
+            assert!(matches!(
+                expect_semantic(prepare_geometry_batch_with_control(
+                    input,
+                    0,
+                    0,
+                    SceneValidationLimits::default().with_max_work(rejecting_work - 1),
+                    &mut bounded,
+                )),
+                GeometryAuthoringSemanticError::LimitExceeded {
+                    limit: GeometryAuthoringLimit::Work,
+                    actual,
+                    maximum,
+                } if actual == rejecting_work && maximum == rejecting_work - 1
+            ));
+            assert_eq!(bounded.work, rejecting_work - 1);
+            assert_eq!(bounded.live.get(), 0);
+            assert_eq!(bounded.current_bytes.get(), 0);
+        }
+    }
+}
+
+#[test]
 fn ordinary_f32_dense_sparse_values_and_defaults_reject_at_checked_writes() {
     let mesh = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
     let points = [GeometryPrimitiveAuthoring::new(
@@ -1203,7 +1367,6 @@ fn ordinary_f32_dense_sparse_values_and_defaults_reject_at_checked_writes() {
 #[test]
 fn projected_f32_checks_unselected_source_values_and_keeps_source_coordinates() {
     let positions = [0.0_f32; 9];
-    let projection = [0_u32; 3];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
     let primitives = [GeometryPrimitiveAuthoring::new(
         GeometryTopologyAuthoring::TriangleList,
@@ -1211,8 +1374,20 @@ fn projected_f32_checks_unselected_source_values_and_keeps_source_coordinates() 
         crate::MaterialAssignment::Unspecified,
         AuthoringRange::new(0, 2),
     )];
-    for unused in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1.0] {
-        let source = [0.0, 0.0, 1.0, unused, 0.0, 0.0];
+    for (scalar, unused) in [
+        (3, f32::NAN),
+        (31, f32::INFINITY),
+        (32, f32::NEG_INFINITY),
+        (64, f32::NAN),
+        (64, 1.0),
+    ] {
+        let mut source = [0.0_f32; 66];
+        source[scalar] = unused;
+        // Source finiteness must win even if the first projection index is also invalid.
+        let projection = [if unused.is_finite() { 0_u32 } else { 22 }; 3];
+        if !unused.is_finite() {
+            source[65] = f32::INFINITY;
+        }
         let attributes = [
             GeometryAttributeAuthoring::f32(
                 AttributeSemantic::Position,
@@ -1234,13 +1409,13 @@ fn projected_f32_checks_unselected_source_values_and_keeps_source_coordinates() 
             GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
             0,
             0,
-            SceneValidationLimits::default().with_max_work(26),
+            SceneValidationLimits::default().with_max_work(21),
             &mut control,
         );
         if unused.is_finite() {
             let batch = result.expect("finite unselected source values must prepare");
-            assert_eq!(batch.validation_work(), 26);
-            assert_eq!(control.work, 26);
+            assert_eq!(batch.validation_work(), 21);
+            assert_eq!(control.work, 21);
             assert_eq!(batch.f32_scalar_count(), 18);
             assert_eq!(batch.semantic_cell_count(), 18);
             assert_eq!(
@@ -1248,7 +1423,7 @@ fn projected_f32_checks_unselected_source_values_and_keeps_source_coordinates() 
                 expected_geometry_bytes([1, 1, 2, 0], [18, 0, 0, 0], 0)
             );
             let normal = batch.attribute(1).unwrap();
-            assert_eq!(normal.source_element_count(), 2);
+            assert_eq!(normal.source_element_count(), 22);
             assert_eq!(normal.element_count(), 3);
             assert_eq!(normal.canonical_scalar_count(), 9);
             drop(batch);
@@ -1257,10 +1432,10 @@ fn projected_f32_checks_unselected_source_values_and_keeps_source_coordinates() 
                 expect_semantic(result),
                 GeometryAuthoringSemanticError::NonFiniteAttributeValue {
                     attribute: 1,
-                    scalar: 3,
-                }
+                    scalar: actual,
+                } if actual == scalar
             ));
-            assert_eq!(control.work, 20);
+            assert_eq!(control.work, 17 + (scalar / 32) as u64);
             assert_eq!(
                 control.last_work(),
                 Some(crate::SceneValidationWork::PayloadCell)
@@ -1280,8 +1455,15 @@ fn present_empty_projection_checks_its_entire_f32_source_without_retaining_cells
         crate::MaterialAssignment::Unspecified,
         AuthoringRange::new(0, 1),
     )];
-    for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1.0] {
-        let source = [value, 0.0, 0.0];
+    for (scalar, value) in [
+        (0, f32::NAN),
+        (31, f32::INFINITY),
+        (32, f32::NEG_INFINITY),
+        (64, f32::NAN),
+        (64, 1.0),
+    ] {
+        let mut source = [0.0_f32; 66];
+        source[scalar] = value;
         let attributes = [GeometryAttributeAuthoring::f32(
             AttributeSemantic::Normal,
             AttributeDomain::Corner,
@@ -1309,7 +1491,7 @@ fn present_empty_projection_checks_its_entire_f32_source_without_retaining_cells
                 expected_geometry_bytes([1, 1, 1, 0], [0; 4], 0)
             );
             let normal = batch.attribute(0).unwrap();
-            assert_eq!(normal.source_element_count(), 1);
+            assert_eq!(normal.source_element_count(), 22);
             assert_eq!(normal.element_count(), 0);
             assert_eq!(normal.canonical_scalar_count(), 0);
             assert_eq!(batch.primitive(0).unwrap().corner_count(), 0);
@@ -1319,10 +1501,10 @@ fn present_empty_projection_checks_its_entire_f32_source_without_retaining_cells
                 expect_semantic(result),
                 GeometryAuthoringSemanticError::NonFiniteAttributeValue {
                     attribute: 0,
-                    scalar: 0,
-                }
+                    scalar: actual,
+                } if actual == scalar
             ));
-            assert_eq!(control.work, 13);
+            assert_eq!(control.work, 13 + (scalar / 32) as u64);
             assert_eq!(
                 control.last_work(),
                 Some(crate::SceneValidationWork::PayloadCell)
@@ -1651,6 +1833,131 @@ fn empty_attribute_semantic_pass_is_work_bounded_and_cancellable() {
 }
 
 #[test]
+fn weighted_source_cancellation_preserves_chunk_frontiers_and_releases_storage() {
+    let positions = [0.0_f32; 900];
+    for (stream, first, completed_work, post_action_poll) in [
+        (0, 224, 20, false),
+        (1, 224, 23, false),
+        (2, 224, 24, false),
+        (1, 223, 39, true),
+    ] {
+        let mut indices = [0_u32; 300];
+        let mut source = [0.0_f32; 900];
+        let mut projection = [0_u32; 300];
+        match stream {
+            0 => indices[first] = 300,
+            1 => source[first] = f32::NAN,
+            2 => projection[first] = 1,
+            _ => unreachable!(),
+        }
+        let attributes = [
+            GeometryAttributeAuthoring::f32(
+                AttributeSemantic::Position,
+                AttributeDomain::Vertex,
+                3,
+                &positions,
+                Presence::Absent,
+            ),
+            GeometryAttributeAuthoring::f32(
+                AttributeSemantic::Normal,
+                AttributeDomain::Corner,
+                3,
+                if stream == 1 {
+                    &source[..]
+                } else {
+                    &source[..3]
+                },
+                Presence::Present(&projection),
+            ),
+        ];
+        let primitives = [GeometryPrimitiveAuthoring::new(
+            GeometryTopologyAuthoring::Points,
+            if stream == 0 {
+                Presence::Present(&indices)
+            } else {
+                Presence::Absent
+            },
+            crate::MaterialAssignment::Unspecified,
+            AuthoringRange::new(0, 2),
+        )];
+        let mesh = GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1));
+        let meshes = [if post_action_poll {
+            // Sixteen name bytes make the seventh source chunk end at exactly 256 credits.
+            mesh.with_name("0123456789abcdef")
+        } else {
+            mesh
+        }];
+        let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
+        let mut cancelled = TestControl {
+            cancel_on_poll: Some(2),
+            ..TestControl::default()
+        };
+        assert!(matches!(
+            prepare_geometry_batch_with_control(
+                input,
+                0,
+                0,
+                SceneValidationLimits::default(),
+                &mut cancelled,
+            ),
+            Err(GeometryAuthoringFailure::Control(
+                TestControlError::Cancelled
+            ))
+        ));
+        assert_eq!(cancelled.polls, 2);
+        assert_eq!(cancelled.work, completed_work);
+        assert_eq!(
+            cancelled.last_work(),
+            Some(crate::SceneValidationWork::PayloadCell)
+        );
+        assert_eq!(cancelled.reserves, 1);
+        assert!(cancelled.peak_bytes() > 0);
+        assert_eq!(cancelled.live.get(), 0);
+        assert_eq!(cancelled.current_bytes.get(), 0);
+
+        let mut control = TestControl::default();
+        let error = expect_semantic(prepare_geometry_batch_with_control(
+            input,
+            0,
+            0,
+            SceneValidationLimits::default(),
+            &mut control,
+        ));
+        match (stream, error) {
+            (
+                0,
+                GeometryAuthoringSemanticError::VertexIndexOutOfRange {
+                    primitive: 0,
+                    corner,
+                    index: 300,
+                    vertex_count: 300,
+                },
+            ) if corner == first => {}
+            (
+                1,
+                GeometryAuthoringSemanticError::NonFiniteAttributeValue {
+                    attribute: 1,
+                    scalar,
+                },
+            ) if scalar == first => {}
+            (
+                2,
+                GeometryAuthoringSemanticError::SourceProjectionOutOfRange {
+                    attribute: 1,
+                    element,
+                    index: 1,
+                    source_count: 1,
+                },
+            ) if element == first => {}
+            (_, error) => panic!("the uncancelled chunk must retain its source error: {error}"),
+        }
+        assert_eq!(control.work, completed_work + u64::from(!post_action_poll));
+        assert_eq!(control.live.get(), 0);
+        assert_eq!(control.current_bytes.get(), 0);
+    }
+}
+
+#[test]
 fn periodic_cancellation_and_drop_order_cover_compiled_geometry_storage() {
     let positions = [0.0_f32; 900];
     let projection: [u32; 300] = std::array::from_fn(|index| index as u32);
@@ -1696,7 +2003,9 @@ fn periodic_cancellation_and_drop_order_cover_compiled_geometry_storage() {
         ))
     ));
     assert_eq!(cancelled.polls, 2);
-    assert_eq!(cancelled.work, crate::SCENE_VALIDATION_POLL_INTERVAL);
+    // Sixteen ordinary actions and seven full chunks leave 240 cost credits outstanding.
+    // The next 32-scalar chunk must poll before it can exceed the 256-credit frontier.
+    assert_eq!(cancelled.work, 23);
     assert_eq!(
         cancelled.last_work(),
         Some(crate::SceneValidationWork::PayloadCell)
@@ -1737,6 +2046,8 @@ fn periodic_cancellation_and_drop_order_cover_compiled_geometry_storage() {
         &mut control,
     )
     .expect("geometry plan must validate without cancellation");
+    assert_eq!(validated.validation_work(), 56);
+    assert_eq!(control.work, 56);
     validated.install_storage_drop_probe(Rc::clone(&stage));
     drop(validated);
     assert_eq!(stage.get(), 2);

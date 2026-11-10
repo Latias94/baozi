@@ -42,6 +42,7 @@ enum Input {
     Triangle,
     InvalidParent,
     InvalidVertexIndex,
+    InvalidVertexIndexPastChunk,
     InvalidAttributeCardinality,
     InvalidTextureImage,
     InvalidMaterialName,
@@ -211,9 +212,15 @@ fn submit_triangle(scope: &mut ParseContext<'_, '_>, input: Input) -> ParseResul
             2
         },
     ];
+    let mut long_indices = [0_u32; 33];
+    long_indices[32] = 3;
     let primitives = [GeometryPrimitiveAuthoring::new(
         GeometryTopologyAuthoring::TriangleList,
-        Presence::Present(&indices),
+        Presence::Present(if matches!(input, Input::InvalidVertexIndexPastChunk) {
+            &long_indices[..]
+        } else {
+            &indices[..]
+        }),
         baozi_import::authoring::MaterialAssignment::Unspecified,
         AuthoringRange::new(0, 2),
     )];
@@ -496,6 +503,22 @@ fn custom_index_rejection_retains_primitive_corner_and_needed_vertex_count() {
     assert_eq!(detail.code(), "geometry.vertex-index-out-of-range");
     assert!(failure.to_string().contains("primitive 0"));
     assert!(failure.to_string().contains("corner 2"));
+    assert_requested_failure(&failure);
+}
+
+#[test]
+fn custom_index_rejection_past_a_source_chunk_retains_literal_coordinates() {
+    let failure = failure(Input::InvalidVertexIndexPastChunk);
+    let detail = SceneValidationError::VertexIndexOutOfRange {
+        primitive: 0,
+        corner: 32,
+        index: 3,
+        vertex_count: 3,
+    };
+    assert_eq!(failure.scene_validation_error(), Some(&detail));
+    assert_eq!(detail.code(), "geometry.vertex-index-out-of-range");
+    assert!(failure.to_string().contains("primitive 0"));
+    assert!(failure.to_string().contains("corner 32"));
     assert_requested_failure(&failure);
 }
 

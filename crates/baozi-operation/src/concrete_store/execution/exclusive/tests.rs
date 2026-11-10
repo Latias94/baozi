@@ -143,6 +143,29 @@ fn with_cancellable_operation(
 }
 
 #[test]
+fn copy_actions_reject_invalid_cost_before_admitting_work() {
+    for max_cost in [0, 257] {
+        with_operation(|operation, key, _polls| {
+            let mut context = operation.invocation_context(None).unwrap();
+            let layout = context.bind_work([key]).unwrap();
+            let mut pending = None;
+            context
+                .run_copy_unit(layout, &mut pending, 1, || ())
+                .unwrap();
+            let before = context.work_counters(key).unwrap();
+            let executed = Cell::new(false);
+            assert!(matches!(
+                context.run_copy_unit(layout, &mut pending, max_cost, || executed.set(true)),
+                Err(StoreRuntimeError::FallbackOnly)
+            ));
+            assert!(!executed.get());
+            assert!(pending.is_none());
+            assert_eq!(context.work_counters(key).unwrap(), before);
+        });
+    }
+}
+
+#[test]
 fn host_completion_failure_cleans_the_suffix_before_any_result_is_disposed() {
     let (mut owner, key) = actual_ledger();
     let (mut exclusive, mut storage) = owner.view().into_exclusive().unwrap();

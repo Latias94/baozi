@@ -42,16 +42,17 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         &mut self,
         layout: StoreInvocationLayout<'op, 1>,
         pending: &mut Option<WorkFrame<1>>,
+        max_cost: u16,
         action: impl FnOnce() -> R + Copy,
     ) -> Result<R, StoreRuntimeError> {
         // A real poll can transfer control. Release the completed envelope before that frontier.
         if matches!(
-            checked_action_debt(self.parts.ordinary.debt.get(), 1),
+            checked_action_debt(self.parts.ordinary.debt.get(), max_cost),
             Ok(None)
         ) {
             self.close_copy_units(layout, pending)?;
         }
-        if let Err(cause) = self.before_metered_action(1) {
+        if let Err(cause) = self.before_metered_action(max_cost) {
             let _ = self.close_copy_units(layout, pending);
             return Err(cause);
         }
@@ -98,7 +99,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
             let _ = self.close_copy_units(layout, pending);
             return Err(cause);
         }
-        if let Err(cause) = self.completed_metered_action(1) {
+        if let Err(cause) = self.completed_metered_action(max_cost) {
             let _ = self.close_copy_units(layout, pending);
             return Err(cause);
         }

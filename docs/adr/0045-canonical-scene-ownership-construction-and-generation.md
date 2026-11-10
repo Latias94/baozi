@@ -289,6 +289,21 @@ Runtime, resource, control or structural rejection can precede an ordinary inval
 has not been observed. Once a cause is observed, existing first-cause and cleanup ownership
 rules apply. Unpublished historical prevalidation ordering does not require another float pass.
 
+Import catalog `baozi-import-led` revision 2 counts each nonempty source-check chunk of at most
+32 original primitive indices, projected F32 source scalars, or projection indices as one work
+action. Chunk boundaries restart for each source slice: a successful slice of length `n` contributes
+`n / 32 + (n % 32 != 0)` actions, with no action for an empty slice. Each Copy action searches
+its admitted slice for the first invalid offset; a normally returned rejecting search consumes
+one action and retains the original primitive/corner or attribute/scalar/element coordinates.
+The complete projected F32 source remains checked before any projection index, including an
+empty projection. Canonical scalar, cell and byte counts, writes, and central validation work
+retain their full counts. Work actions and cancellation cost remain separate: each chunk declares
+its actual length as a conservative scalar/comparison cost. Both geometry preparation and the
+operation's global executor poll before admitting a chunk that would exceed 256 outstanding
+control-cost credits, and retain the due post-action poll at exactly 256. This preserves the
+256-credit cancellation bound while changing source work admission and evidence. The selected-edit
+`bounded-preparation-actions/v7` contract is unchanged.
+
 A node-transform edit replaces its node table and shares the unchanged geometry, spatial,
 deformation, and animation owners and both appearance children.
 Geometry tables and their payload pools retain their original addresses and one physical charge

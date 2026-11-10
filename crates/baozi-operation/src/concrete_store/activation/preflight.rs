@@ -1169,6 +1169,18 @@ where
         &mut self,
         action: impl FnOnce() -> R + Copy,
     ) -> Result<R, StoreRuntimeError> {
+        self.run_copy_unit_with_cost(1, action)
+    }
+
+    /// Runs one Copy action with a conservative scalar/comparison cost for cancellation.
+    ///
+    /// The cost must be positive and at most the invocation's control-credit interval.
+    /// It changes the polling frontier, while attempted and consumed work each remain one action.
+    pub fn run_copy_unit_with_cost<R: Copy>(
+        &mut self,
+        max_cost: u16,
+        action: impl FnOnce() -> R + Copy,
+    ) -> Result<R, StoreRuntimeError> {
         if let Some(cause) = preserved_fault(self.first_fault) {
             return Err(cause);
         }
@@ -1176,9 +1188,9 @@ where
             first_fault: self.first_fault,
             armed: true,
         };
-        let result = self
-            .context
-            .run_copy_unit(self.work_group, &mut self.copy_frame, action);
+        let result =
+            self.context
+                .run_copy_unit(self.work_group, &mut self.copy_frame, max_cost, action);
         guard.armed = false;
         let result = preserve_first_fault(guard.first_fault, result);
         if result.is_ok() {

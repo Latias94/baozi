@@ -39,6 +39,18 @@ pub(in crate::canonical_scene::store) trait CanonicalAuthoringControl {
         self.run_unit(work, action)
     }
 
+    /// Runs one action whose conservative cancellation cost is independent of its work charge.
+    /// Geometry preparation tracks that cost locally; the scoped adapter also forwards it to
+    /// the operation's global cancellation frontier.
+    fn run_copy_unit_with_cost<R: Copy>(
+        &mut self,
+        work: SceneValidationWork,
+        _max_cost: u16,
+        action: impl Fn() -> R + Copy,
+    ) -> Result<R, Self::Error> {
+        self.run_copy_unit(work, action)
+    }
+
     fn reserve_scratch(&mut self, bytes: u64) -> Result<Self::Reservation, Self::Error>;
 
     fn validate_scratch(&mut self, reservation: &Self::Reservation) -> Result<(), Self::Error>;
@@ -114,6 +126,15 @@ where
         action: impl Fn() -> R + Copy,
     ) -> Result<R, Self::Error> {
         self.session.run_copy_unit(action)
+    }
+
+    fn run_copy_unit_with_cost<R: Copy>(
+        &mut self,
+        _work: SceneValidationWork,
+        max_cost: u16,
+        action: impl Fn() -> R + Copy,
+    ) -> Result<R, Self::Error> {
+        self.session.run_copy_unit_with_cost(max_cost, action)
     }
 
     fn reserve_scratch(&mut self, bytes: u64) -> Result<Self::Reservation, Self::Error> {

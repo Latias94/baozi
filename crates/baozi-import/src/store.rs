@@ -56,8 +56,10 @@ pub(crate) use scene_activation::{
     ImportStoreFinishRequest, ImportStoreSceneBoundary, finish_scene,
 };
 
-const IMPORT_STORE_CATALOG: StoreSemanticCatalogId =
-    StoreSemanticCatalogId::new(*b"baozi-import-led", NonZeroU32::MIN);
+const IMPORT_STORE_CATALOG: StoreSemanticCatalogId = StoreSemanticCatalogId::new(
+    *b"baozi-import-led",
+    NonZeroU32::new(2).expect("the import semantic catalog revision is nonzero"),
+);
 const IMPORT_DIMENSION_COUNT: usize = ImportDimension::DependencyAcquisitionWork as usize + 1;
 const IMPORT_STORE_FALLBACK_CODE: u32 = 0x494d_0001;
 const MIN_CANONICAL_RETAINED_MEMBER_LIMIT: u64 = 1;
@@ -2085,6 +2087,8 @@ mod tests {
 
     #[test]
     fn bootstrap_maps_the_complete_import_vocabulary_into_one_store_domain() {
+        assert_eq!(IMPORT_STORE_CATALOG.namespace(), *b"baozi-import-led");
+        assert_eq!(IMPORT_STORE_CATALOG.revision().get(), 2);
         let bootstrap = try_import_store_bootstrap(&ResourceLimits::default())
             .expect("default import store bootstrap must be valid");
         let ImportStoreBootstrap {

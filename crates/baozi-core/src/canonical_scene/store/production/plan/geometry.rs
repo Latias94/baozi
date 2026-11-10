@@ -27,6 +27,8 @@ use super::super::input::geometry::{
     GeometryAuthoringBatch, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
 };
 
+const SOURCE_VALUE_CHUNK_SIZE: usize = 32;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::canonical_scene::store) enum GeometryAuthoringLimit {
     Entities,
@@ -709,7 +711,7 @@ struct GeometryPreparationContext<'control, C: CanonicalAuthoringControl> {
     control: &'control mut C,
     limits: SceneValidationLimits,
     work: u64,
-    work_since_poll: u64,
+    cost_since_poll: u64,
     edges: u64,
     references: u64,
     semantic_cells: u64,
@@ -731,7 +733,7 @@ impl<'control, C: CanonicalAuthoringControl> GeometryPreparationContext<'control
             control,
             limits,
             work: 0,
-            work_since_poll: 0,
+            cost_since_poll: 0,
             edges: 0,
             references: 0,
             semantic_cells: 0,
@@ -752,7 +754,7 @@ impl<'control, C: CanonicalAuthoringControl> GeometryPreparationContext<'control
         self.control
             .poll()
             .map_err(GeometryAuthoringFailure::Control)?;
-        self.work_since_poll = 0;
+        self.cost_since_poll = 0;
         Ok(())
     }
 
@@ -765,19 +767,23 @@ impl<'control, C: CanonicalAuthoringControl> GeometryPreparationContext<'control
         kind: SceneValidationWork,
         action: impl FnMut() -> R,
     ) -> GeometryPreparationResult<R, C> {
-        self.run_controlled_unit(|control| control.run_unit(kind, action))
+        self.run_controlled_unit(1, |control| control.run_unit(kind, action))
     }
 
-    fn run_copy_unit<R: Copy>(
+    fn run_copy_unit_with_cost<R: Copy>(
         &mut self,
         kind: SceneValidationWork,
+        max_cost: u16,
         action: impl Fn() -> R + Copy,
     ) -> GeometryPreparationResult<R, C> {
-        self.run_controlled_unit(|control| control.run_copy_unit(kind, action))
+        self.run_controlled_unit(max_cost, |control| {
+            control.run_copy_unit_with_cost(kind, max_cost, action)
+        })
     }
 
     fn run_controlled_unit<R>(
         &mut self,
+        max_cost: u16,
         action: impl FnOnce(&mut C) -> Result<R, C::Error>,
     ) -> GeometryPreparationResult<R, C> {
         let final_work =
@@ -792,10 +798,14 @@ impl<'control, C: CanonicalAuthoringControl> GeometryPreparationContext<'control
             self.limits.max_work(),
         )?;
 
+        let cost = u64::from(max_cost);
+        if self.cost_since_poll + cost > SCENE_VALIDATION_POLL_INTERVAL {
+            self.poll_now()?;
+        }
         let result = action(self.control).map_err(GeometryAuthoringFailure::Control)?;
         self.work = final_work;
-        self.work_since_poll += 1;
-        if self.work_since_poll == SCENE_VALIDATION_POLL_INTERVAL {
+        self.cost_since_poll += cost;
+        if self.cost_since_poll == SCENE_VALIDATION_POLL_INTERVAL {
             self.poll_now()?;
         }
         Ok(result)
@@ -1575,14 +1585,17 @@ where
                 0,
                 block_for_len(indices.len()),
             )?;
-            for (corner, &index) in indices.iter().enumerate() {
-                if !context
-                    .run_copy_unit(SceneValidationWork::PayloadCell, || index < vertex_count)?
-                {
+            for (chunk_index, chunk) in indices.chunks(SOURCE_VALUE_CHUNK_SIZE).enumerate() {
+                let invalid = context.run_copy_unit_with_cost(
+                    SceneValidationWork::PayloadCell,
+                    chunk.len() as u16,
+                    || chunk.iter().position(|&index| index >= vertex_count),
+                )?;
+                if let Some(offset) = invalid {
                     return Err(GeometryAuthoringSemanticError::VertexIndexOutOfRange {
                         primitive: primitive_index,
-                        corner,
-                        index,
+                        corner: chunk_index * SOURCE_VALUE_CHUNK_SIZE + offset,
+                        index: chunk[offset],
                         vertex_count,
                     }
                     .into());
@@ -1816,14 +1829,21 @@ where
 
             if let Some(indices) = projection {
                 inspect_f32_values(attribute_index, source_values, context)?;
-                for (element, &index) in indices.iter().enumerate() {
-                    if !context.run_copy_unit(SceneValidationWork::PayloadCell, || {
-                        index < source_element_count
-                    })? {
+                for (chunk_index, chunk) in indices.chunks(SOURCE_VALUE_CHUNK_SIZE).enumerate() {
+                    let invalid = context.run_copy_unit_with_cost(
+                        SceneValidationWork::PayloadCell,
+                        chunk.len() as u16,
+                        || {
+                            chunk
+                                .iter()
+                                .position(|&index| index >= source_element_count)
+                        },
+                    )?;
+                    if let Some(offset) = invalid {
                         return Err(GeometryAuthoringSemanticError::SourceProjectionOutOfRange {
                             attribute: attribute_index,
-                            element,
-                            index,
+                            element: chunk_index * SOURCE_VALUE_CHUNK_SIZE + offset,
+                            index: chunk[offset],
                             source_count: source_element_count,
                         }
                         .into());
@@ -2562,13 +2582,16 @@ fn inspect_f32_values<C>(
 where
     C: CanonicalAuthoringControl,
 {
-    for (scalar, value) in values.iter().enumerate() {
-        let finite =
-            context.run_copy_unit(SceneValidationWork::PayloadCell, || value.is_finite())?;
-        if !finite {
+    for (chunk_index, chunk) in values.chunks(SOURCE_VALUE_CHUNK_SIZE).enumerate() {
+        let invalid = context.run_copy_unit_with_cost(
+            SceneValidationWork::PayloadCell,
+            chunk.len() as u16,
+            || chunk.iter().position(|value| !value.is_finite()),
+        )?;
+        if let Some(offset) = invalid {
             return Err(GeometryAuthoringSemanticError::NonFiniteAttributeValue {
                 attribute: attribute_index,
-                scalar,
+                scalar: chunk_index * SOURCE_VALUE_CHUNK_SIZE + offset,
             }
             .into());
         }
