@@ -137,6 +137,45 @@ existing tests and raw ordinary reports. Only the isolated `control.rs` was chan
 hash was checked before restoring accepted contents. Main was never modified. This supplies new
 evidence for one explicitly bounded visibility repair experiment, not acceptance of KTD17.
 
+## Single visibility repair variant
+
+KTD18 reconstructed the exact 53-file KTD17 implementation and added only `#[inline(always)]`
+to `deliver_progress_to`. No Rust semantic body changed from the behavior-qualified candidate.
+Integrated all-target/all-feature compilation passed. The static gate confirmed local observer
+and cancellation absence handling on successful read-only completion, no extracted-delivery call
+in preparation, eight whole-body cancellation-helper call sites rather than KTD17's nine, and
+continued actual import/edit convergence on one central address. All six shared algorithm groups
+still totaled 40,248 bytes; complete text was 5,531,348 bytes, below accepted 5,609,184.
+
+All 457 selected existing control/progress/cancellation, factory and typed-storage tests passed.
+Two contemporaneous ordinary36 rounds then passed all semantic lanes but failed retention again.
+The broad approximately 2 us unchanged-prepare regressions mostly disappeared. No improvement
+exceeded both endpoint IQRs twice, while grid128 import, preparation and pipeline still had
+repeated regressions. Eighteen candidate lanes exceeded 3x in each round.
+
+| Workload / stage | Round 1 accepted → repair | Round 2 accepted → repair |
+| --- | ---: | ---: |
+| STL1 / unchanged prepare, us | 2.708 → 3.250 | 2.583 → 2.917 |
+| GLB32 / unchanged prepare, us | 3.604 → 3.896 | 3.479 → 3.812 |
+| One-face OBJ / changed prepare, us | 147.438 → 128.563 | 147.042 → 124.209 |
+| grid128 / import, ms | 20.938 → 21.458 | 20.873 → 21.662 |
+| grid128 / pipeline, ms | 21.958 → 22.405 | 21.976 → 22.437 |
+
+Changed one-face medians again moved downward without passing the dispersion criterion. The
+grid import/pipeline increases exceeded both IQRs in both rounds, despite still meeting their
+absolute 3x ratios. The repaired variant is therefore rejected; the causal diagnostic remains
+useful, but does not justify retaining the larger execution cut or tuning it further.
+
+`visible-delivery-execution-*` artifacts preserve the variant, actual binary, static checks,
+focused tests, both ordinary rounds and the decision/rollback. Binary SHA-256 is
+`a597ab65e767a671780593c488605e58f8688510edf8a022b37ab2c188945e38`;
+the source-input fingerprint is
+`da8a43a7b3d1f99148ac9914d820a0ada175a943a1737c3f37dd82f0e4e1fb3e`.
+All 53 owned Rust files matched frozen hashes before restoration in main and the isolated build
+copy. Main returned clean. No repaired execution backend, additional inline sweep or other
+production tuning remains. Continue attribution on accepted source rather than extending this
+failed variant.
+
 ## Evidence and owned cleanup
 
 Machine-local `target/review/format-depth-execution/concrete-execution-*` artifacts preserve the
