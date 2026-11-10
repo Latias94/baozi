@@ -563,7 +563,7 @@ fn validate_local<C: TypedStorageBuildControl>(
     u32::try_from(corners).map_err(|_| overflow())?;
     for i in 0..edit.normals.map_or(0, VectorValues::len) {
         if !control
-            .run_unit(|| {
+            .run_copy_unit(|| {
                 edit.normals.is_some_and(|n| {
                     n.len() == corners
                         && n.get(i).is_some_and(|v| {
@@ -580,7 +580,7 @@ fn validate_local<C: TypedStorageBuildControl>(
     }
     for i in 0..edit.tangents.map_or(0, VectorValues::len) {
         if !control
-            .run_unit(|| {
+            .run_copy_unit(|| {
                 edit.tangents.is_some_and(|n| {
                     n.len() == corners
                         && n.get(i).is_some_and(|v| {

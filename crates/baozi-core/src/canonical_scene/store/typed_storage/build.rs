@@ -49,6 +49,12 @@ impl<E> From<TypedStorageBuildError<E>> for GeometryStorageBuildError<E> {
 pub(in crate::canonical_scene::store) trait TypedStorageBuildControl {
     type Error;
     fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error>;
+    fn run_copy_unit<R: Copy>(
+        &mut self,
+        action: impl FnOnce() -> R + Copy,
+    ) -> Result<R, Self::Error> {
+        self.run_unit(action)
+    }
     fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error>;
 }
 
@@ -57,6 +63,13 @@ impl<C: TypedStorageBuildControl + ?Sized> TypedStorageBuildControl for &mut C {
 
     fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
         C::run_unit(self, action)
+    }
+
+    fn run_copy_unit<R: Copy>(
+        &mut self,
+        action: impl FnOnce() -> R + Copy,
+    ) -> Result<R, Self::Error> {
+        C::run_copy_unit(self, action)
     }
 
     fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {

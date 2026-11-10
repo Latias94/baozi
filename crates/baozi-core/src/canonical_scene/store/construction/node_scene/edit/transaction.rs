@@ -1292,6 +1292,13 @@ where
         })
     }
 
+    fn run_copy_unit<R: Copy>(
+        &mut self,
+        action: impl FnOnce() -> R + Copy,
+    ) -> Result<R, Self::Error> {
+        CanonicalSemanticWorkSession::run_copy_unit(self, action)
+    }
+
     fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
         TypedStorageBuildControl::run_unit(self, action)
     }
