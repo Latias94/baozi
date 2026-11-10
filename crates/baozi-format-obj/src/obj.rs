@@ -5,6 +5,7 @@ use baozi_import::{
     TextInputLine, TextInputRecoveryTracker,
 };
 use std::num::NonZeroU32;
+use std::ops::Range;
 
 use parser::usize_amount;
 
@@ -18,7 +19,8 @@ pub(crate) struct ParsedObj<'session> {
     pub colors: Option<MeteredVec<'session, ParsedVertexColor>>,
     pub texcoords: MeteredVec<'session, ParsedTexcoord>,
     pub normals: MeteredVec<'session, [f32; 3]>,
-    pub primitives: MeteredVec<'session, PrimitiveRecord<'session>>,
+    pub primitives: MeteredVec<'session, PrimitiveRecord>,
+    pub vertex_references: MeteredVec<'session, VertexReference>,
     pub objects: MeteredVec<'session, SourceObject>,
     pub mtllibs: MeteredVec<'session, MeteredString<'session>>,
     state_names: MeteredVec<'session, MeteredString<'session>>,
@@ -58,9 +60,9 @@ pub(crate) enum PrimitiveKind {
     Polygons,
 }
 
-pub(crate) struct PrimitiveRecord<'session> {
+pub(crate) struct PrimitiveRecord {
     pub kind: PrimitiveKind,
-    pub vertices: MeteredVec<'session, VertexReference>,
+    pub vertices: Range<usize>,
     pub object: usize,
     pub group: Option<StateNameId>,
     pub material: Option<StateNameId>,
@@ -138,6 +140,7 @@ pub(crate) fn parse<'session>(
             texcoords: context.vec("obj-texcoords"),
             normals: context.vec("obj-normals"),
             primitives: context.vec("obj-primitives"),
+            vertex_references: context.vec("obj-source-vertex-references"),
             objects: context.vec("obj-source-objects"),
             mtllibs: context.vec("obj-material-library-references"),
             state_names: context.vec("obj-state-names"),
@@ -294,15 +297,15 @@ impl<'session> ObjParser<'session> {
                 usize_amount(context, count, "obj-face-topology-cells")?,
             ),
         ])?;
-        let mut vertices = context.vec("obj-face-vertices");
+        let first_vertex = self.parsed.vertex_references.len();
         let mut channels = RecordChannels::EMPTY;
-        context.reserve(&mut vertices, count)?;
+        context.reserve(&mut self.parsed.vertex_references, count)?;
         for chunk in tokens[1..].chunks(64) {
             context.poll()?;
             for token in chunk {
                 let vertex = parse_face_vertex(context, *token, &self.parsed, line_number)?;
                 channels.observe(vertex, &self.parsed);
-                vertices.try_push_reserved(vertex)?;
+                self.parsed.vertex_references.try_push_reserved(vertex)?;
             }
         }
         #[cfg(test)]
@@ -316,7 +319,7 @@ impl<'session> ObjParser<'session> {
             } else {
                 PrimitiveKind::Polygons
             },
-            vertices,
+            first_vertex..self.parsed.vertex_references.len(),
             channels,
         )
     }
@@ -325,7 +328,7 @@ impl<'session> ObjParser<'session> {
         &mut self,
         context: &mut ParseContext<'session, '_>,
         kind: PrimitiveKind,
-        vertices: MeteredVec<'session, VertexReference>,
+        vertices: Range<usize>,
         channels: RecordChannels,
     ) -> ParseResult<()> {
         let object = if let Some(ordinal) = self.object {

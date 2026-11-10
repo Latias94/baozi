@@ -50,7 +50,7 @@ fn bounded_entity_name(name: &str) -> Option<&str> {
 }
 
 impl SegmentKey {
-    fn from_record(record: &PrimitiveRecord<'_>) -> Self {
+    fn from_record(record: &PrimitiveRecord) -> Self {
         let channel = |state| CornerChannelState {
             has_source: state & 1 != 0,
             has_missing: state & 2 != 0,
@@ -265,7 +265,7 @@ impl<'session> SegmentBuilder<'session> {
     fn push_record(
         &mut self,
         context: &mut ParseContext<'session, '_>,
-        face: &PrimitiveRecord<'_>,
+        face: &PrimitiveRecord,
         parsed: &ParsedObj<'_>,
     ) -> ParseResult<()> {
         let count = face.vertices.len();
@@ -379,7 +379,7 @@ impl<'session> SegmentBuilder<'session> {
                 } else {
                     index
                 };
-                let vertex = &face.vertices.as_slice()[source];
+                let vertex = &parsed.vertex_references.as_slice()[face.vertices.start + source];
                 self.corner_references.try_push_reserved(*vertex)?;
                 if let Some(colors) = parsed.colors.as_ref() {
                     self.has_colors |= colors.as_slice()[vertex.position].components != 0;

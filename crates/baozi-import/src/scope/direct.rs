@@ -154,6 +154,10 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
         values: &mut MeteredVec<'session, T>,
         additional: usize,
     ) -> ParseResult<()> {
+        self.check_session(values.identity.issuer)?;
+        if additional <= values.capacity() - values.len() {
+            return self.poll();
+        }
         self.with_services(|services| values.try_reserve(services, additional))
     }
 
@@ -193,6 +197,10 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
         value: &mut MeteredString<'session>,
         additional: usize,
     ) -> ParseResult<()> {
+        self.check_session(value.identity.issuer)?;
+        if additional <= value.capacity() - value.len() {
+            return self.poll();
+        }
         self.with_services(|services| value.try_reserve(services, additional))
     }
 

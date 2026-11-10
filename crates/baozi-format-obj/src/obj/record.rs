@@ -25,9 +25,9 @@ impl<'session> ObjParser<'session> {
             )));
         }
         context.charge(ImportWorkClass::TopologyCells, count as u64)?;
-        let mut vertices = context.vec("obj-point-or-line-references");
+        let first_vertex = self.parsed.vertex_references.len();
         let mut channels = RecordChannels::EMPTY;
-        context.reserve(&mut vertices, count)?;
+        context.reserve(&mut self.parsed.vertex_references, count)?;
         for chunk in tokens[1..].chunks(64) {
             context.poll()?;
             for token in chunk {
@@ -73,7 +73,7 @@ impl<'session> ObjParser<'session> {
                     normal: None,
                 };
                 channels.observe(vertex, &self.parsed);
-                vertices.try_push_reserved(vertex)?;
+                self.parsed.vertex_references.try_push_reserved(vertex)?;
             }
         }
         self.push_primitive(
@@ -83,7 +83,7 @@ impl<'session> ObjParser<'session> {
             } else {
                 PrimitiveKind::Points
             },
-            vertices,
+            first_vertex..self.parsed.vertex_references.len(),
             channels,
         )
     }
