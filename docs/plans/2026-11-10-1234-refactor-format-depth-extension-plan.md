@@ -510,6 +510,13 @@ records the exact candidate, limits and cleanup. Runtime remains `abb3878` with 
 contract. Continue fixed-cost attribution; do not retain inheritance merely because its semantic
 premise is sound or revive previously rejected layout changes without new evidence.
 
+The [current accepted-runtime checkpoint](../reviews/2026-11-11-accepted-runtime-checkpoint.md)
+then ran both complete 110-lane rounds, five same-method Darwin RSS cases and actual archive
+rehearsal on `abb3878`. All semantic lanes, all five RSS ratios and the 12 fixed/archive plus
+eight independent-format tests pass. Exactly the same 43 timing lanes exceed 3x in each round,
+so U9 and the active goal remain incomplete. The full lane export and immutable raw reports
+preserve that difference; later source changes require source-matched final qualification.
+
 **Files:** New `tools/consumers/scene/fixtures/external-format/{Cargo.toml,src/lib.rs}` and original fixture bytes; `tools/consumers/scene/{Cargo.toml,Cargo.lock,src/custom_scene.rs,tests/contracts.rs}`; `scripts/check_packages.py`; `docs/contributing/{format-onboarding,package-consumer-checks}.md`, format/model/ADR documentation affected by U2–U8, `README.md`, `docs/roadmap.md`; new dated final comparison receipt and lane export under `docs/reviews/`.
 
 **Approach:** Keep the fixture format independent of built-in format crates, test support, `baozi-operation` and hidden integration APIs. Parse a small real magic/version/count-based input with dynamic F64 positions, Corner UVs, one scalar option and a nested material/texture reference. Stage the same format/app source outside root feature unification and through the existing extracted-artifact rehearsal. Prune obsolete wrappers/tests/docs and run final affected/workspace/package checks once. Complete same-host comparison and memory acceptance from the final source under the Success Criteria; retain open failures rather than changing the task.
