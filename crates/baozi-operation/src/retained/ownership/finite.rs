@@ -48,10 +48,8 @@ impl<O: OperationOwner, P: Copy + Ord, D: Copy + Ord, F>
                 account,
             ));
         }
-        // The original owner was just qualified; moving it into the private exact wrapper
-        // performs no callback, allocation or repeated graph validation.
-        let exact = ExactRetainedPart { inner: fallback };
-        let (fallback_batch, fallback) = exact.into_detached();
+        // The original owner was just qualified; detachment performs no callback or allocation.
+        let (fallback_batch, fallback) = fallback.into_detached();
         Ok(Self {
             fallback: Some(fallback),
             account: Some(account),

@@ -212,59 +212,6 @@ where
     account: Option<PhysicalStorageAccount>,
 }
 
-/// A retained part whose physical owner, attribution batch, and account witness are exact.
-///
-/// Keeping the original owner intact until detachment makes the exact-to-detached transition
-/// infallible while preserving its storage-before-attribution destructor on every earlier exit.
-struct ExactRetainedPart<T, Destination, O, P, D>
-where
-    O: OperationOwner,
-    P: Copy + Ord,
-    D: Copy + Ord,
-    Destination: PublicationDestination,
-{
-    inner: RetainedPart<T, Destination, O, P, D>,
-}
-
-impl<T, Destination, O, P, D> ExactRetainedPart<T, Destination, O, P, D>
-where
-    O: OperationOwner,
-    P: Copy + Ord,
-    D: Copy + Ord,
-    Destination: PublicationDestination,
-{
-    fn into_inner(self) -> RetainedPart<T, Destination, O, P, D> {
-        self.inner
-    }
-
-    fn into_detached(
-        mut self,
-    ) -> (
-        AttributionReservationBatch<O, P, D, Destination>,
-        DetachedRetainedPart<T>,
-    ) {
-        let batch = match self.inner.batch.take() {
-            Some(batch) => batch,
-            None => unreachable_final_owner_state(),
-        };
-        let allocation = match self.inner.allocation.take() {
-            Some(allocation) => allocation,
-            None => unreachable_final_owner_state(),
-        };
-        let account = match self.inner.account.take() {
-            Some(account) => account,
-            None => unreachable_final_owner_state(),
-        };
-        (
-            batch,
-            DetachedRetainedPart {
-                allocation: Some(allocation),
-                account: Some(account),
-            },
-        )
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RetainedPartCleanupError {
     NewFaultAlreadyRecorded(AccountPoisonEventWitness),
@@ -499,11 +446,33 @@ where
         }
     }
 
-    fn try_into_exact(self) -> Result<ExactRetainedPart<T, Destination, O, P, D>, Self> {
-        if !self.has_exact_product_graph() {
-            return Err(self);
-        }
-        Ok(ExactRetainedPart { inner: self })
+    /// Detaches immediately after the enclosing startup owner qualifies its complete graph.
+    /// No callback or mutation of these fields occurs between qualification and this transfer.
+    fn into_detached(
+        mut self,
+    ) -> (
+        AttributionReservationBatch<O, P, D, Destination>,
+        DetachedRetainedPart<T>,
+    ) {
+        let batch = match self.batch.take() {
+            Some(batch) => batch,
+            None => unreachable_final_owner_state(),
+        };
+        let allocation = match self.allocation.take() {
+            Some(allocation) => allocation,
+            None => unreachable_final_owner_state(),
+        };
+        let account = match self.account.take() {
+            Some(account) => account,
+            None => unreachable_final_owner_state(),
+        };
+        (
+            batch,
+            DetachedRetainedPart {
+                allocation: Some(allocation),
+                account: Some(account),
+            },
+        )
     }
 
     fn try_discard_allocation_before_batch_release(
@@ -1179,45 +1148,17 @@ where
             Some(fallback) => fallback,
             None => unreachable_final_owner_state(),
         };
-        let fallback = match fallback.try_into_exact() {
-            Ok(fallback) => fallback,
-            Err(fallback) => {
-                self.fallback = Some(fallback);
-                self.new_fault_and_fail_closed(AccountPoisonReason::OwnershipGraphUnverified);
-                return Err(RetainedWriterError::StorageDropUnverified);
-            }
-        };
         let evidence = match self.evidence.take() {
             Some(evidence) => evidence,
             None => unreachable_final_owner_state(),
         };
-        let evidence = match evidence.try_into_exact() {
-            Ok(evidence) => evidence,
-            Err(evidence) => {
-                self.evidence = Some(evidence);
-                self.fallback = Some(fallback.into_inner());
-                self.new_fault_and_fail_closed(AccountPoisonReason::OwnershipGraphUnverified);
-                return Err(RetainedWriterError::StorageDropUnverified);
-            }
-        };
         let canonical_assembly = match self.canonical_assembly.take() {
             Some(batch) => batch,
-            None => {
-                self.fallback = Some(fallback.into_inner());
-                self.evidence = Some(evidence.into_inner());
-                self.new_fault_and_fail_closed(AccountPoisonReason::OwnershipGraphUnverified);
-                return Err(RetainedWriterError::StorageDropUnverified);
-            }
+            None => unreachable_final_owner_state(),
         };
         let evidence_assembly = match self.evidence_assembly.take() {
             Some(batch) => batch,
-            None => {
-                self.canonical_assembly = Some(canonical_assembly);
-                self.fallback = Some(fallback.into_inner());
-                self.evidence = Some(evidence.into_inner());
-                self.new_fault_and_fail_closed(AccountPoisonReason::OwnershipGraphUnverified);
-                return Err(RetainedWriterError::StorageDropUnverified);
-            }
+            None => unreachable_final_owner_state(),
         };
         let (fallback_batch, fallback) = fallback.into_detached();
         let (evidence_batch, evidence) = evidence.into_detached();
