@@ -126,6 +126,7 @@ Publication, package uploads and a release decision remain outside this plan.
 - KTD14. **Borrow published geometry through its sealed owner.** An internal geometry-view constructor may accept only the immutable, centrally validated `SceneStorage` already exposed through `ValidatedScene`, rather than pair raw storage and a separate count proof again at each public getter. Keep actual construction/central semantic qualification on the checked raw-storage/proof path. Preserve public view layout, generation/owner/range errors, scalar precision, source identity and payload checks. This is a bounded ownership-boundary candidate, not a general unchecked reader or a replay of the rejected direct-getter experiment. Its performance retention still requires normal comparisons.
 - KTD15. **Share only the actual geometry validator's control-independent algorithm.** The linked import/postprocess geometry validators use identical concrete tables and production error type but retain two algorithm bodies. Test one borrowed boolean-action method on the existing private validation-control trait, preserving its original generic method for other validators. Keep geometry predicates and their exact work, cancellation, panic and error order; production still delegates to the same output execution. Before runtime testing, require one shared production algorithm and a smaller combined algorithm/adapter/predicate-thunk text footprint under the same build profile. Reject re-specialization or no shrink without adding a framework or forced outlining. Polygon/sparse indirect-call cost remains a risk. No authoring/materialization erasure or other-domain conversion is included.
 - KTD16. **Test unchanged Selected validation through centrally checked inheritance.** Keep one proof-minting central validator for every operation. The entire current closed Selected program may lend its exact published source and bound plan; the validator checks actual shared owners and output dependency correspondence, fully validates the new geometry/profile, and inherits only unchanged-domain facts whose actual arguments remain valid. Fresh construction and Space keep full traversal. Preserve the complete destination validation plan in the proof, while this invocation admits and records only residual checks and profile scratch. No copied/rebound old proof, caller skip flags, cached mutable counts, dependency graph, specialized single-target route or second validator is allowed. Actual normal/tangent morph guards, source/owner/generation identity and final control remain mandatory. The complete candidate passed correctness checks but failed two ordinary performance comparisons and was removed; its proposed v9 work-contract change is not retained.
+- KTD17. **Use one concrete production output executor over the existing loans.** Remove owner/progress type propagation from the actual output/action/build-control implementation, storage-reservation implementation and polling loan. Core construction, both edit programs and full central validation consume the same concrete executor. Typed outer controls/progress rows and arbitrary public ledger/coordinator vocabularies remain where their values matter. Retain the current numeric owners/backing, real work layout, source/domain/origin identity, factory result types, physical release and failure precedence. Bind any output progress pair at the existing execution opening; reporting borrows the original typed authority synchronously. Replace the obsolete hidden generic output/reservation signatures rather than adding a compatibility backend. Require actual common algorithms and net relevant linked-text reduction under natural ThinLTO before behavioral/performance qualification. This is an unqualified experiment, not an asserted speedup.
 
 ### High-Level Technical Design
 
@@ -516,6 +517,60 @@ rehearsal on `abb3878`. All semantic lanes, all five RSS ratios and the 12 fixed
 eight independent-format tests pass. Exactly the same 43 timing lanes exceed 3x in each round,
 so U9 and the active goal remain incomplete. The full lane export and immutable raw reports
 preserve that difference; later source changes require source-matched final qualification.
+
+**Next execution experiment under KTD17:** Read-only inspection of the accepted ordinary binary
+finds six production-reachable central/domain pairs totaling 73,716 bytes, plus five control/storage
+helper pairs with matching normalized instruction streams totaling 5,552 bytes. These are actual
+surviving spans, not a promised saving. KTD15's boolean seam left separate concrete executors behind
+its adapters; KTD17 instead changes the implementation loan consumed by both workflows. KTD12's
+backing representation and cached role bindings remain rejected and are outside this experiment.
+
+Use the existing exclusive work/storage/control loan. The output executor and reserved-row build
+control become concrete; typed factory payload/preparation/rejection parameters remain because
+fresh authoring and Space builders perform different semantic work. `ExecutionOrdinaryStorage`
+must no longer carry the owner/progress triple in its implementation. Split polling from typed
+observer/progress ownership without allocating another control, moving extension disposal earlier,
+or holding accounting guards during callbacks. Storage may erase a phantom owner only by a safe
+field move that preserves the exact original shared owner and disarms the moved token. Generic
+outer `LiveReservation` ownership checks and compile-fail lifetime guarantees remain authoritative.
+
+The chosen hidden integration surface is deliberately breaking: `StoreOutputExecution` and
+`StoreOutputStorageBuildControl` lose the owner/progress parameters; actual store reservations use
+one concrete internal owner while retaining their existing public storage/release operations.
+`with_output_execution` binds an optional typed `(phase, unit)` at entry, and the concrete executor
+reports only `(completed, total)`. Fresh Core `materialize` takes only that executor and still emits
+the Validate event at the real built-tables/central-validation boundary. Failed validation retains
+the real DraftBuilt fact. `SceneGeometryPlanStorage` also loses its obsolete owner parameter while
+its construction still borrows the original typed action entry and its payload drops before its
+reservation. No compatibility output host, generic action function table, boxed
+executor, unsafe cast, duplicate mutable control state or per-scalar virtual predicate is allowed.
+Typed outer action/progress conveniences may remain only where their actual vocabulary is needed;
+their common numeric/storage/poll implementation must be shared. Change no parser, geometric
+algorithm, validation schedule, terminal protocol or v8 work definition.
+
+Implementation write sets are disjoint: Operation owns its existing execution, polling,
+reservation and opening internals plus directly affected tests; the main owner migrates Core,
+Import and Postprocess integration/call sites and current documentation. Both maintain original
+source/owner/ledger identity, sticky/caught-panic rejection, 256-credit debt, final control and
+Requested/trusted-cause precedence. Existing private validator test controls remain generic.
+No broad test-control rewrite or new execution framework is part of the cut.
+
+Before runtime qualification, build the exact ordinary candidate and inspect actual import/edit
+callers. They must reach the same central implementation, with corresponding geometry,
+deformation/payload, profile and animation owner-specific copies eliminated. Account for the whole
+related algorithms, action/poll/storage helpers, reporter thunks, adapters and destruction paths;
+require net text reduction and record total text as a cross-check. Necessary distinct factory
+builders are not interchangeable. If natural ThinLTO clones the common implementation or new
+adapters erase the reduction, stop without forced outlining, new no-inline/cold barriers, black-box
+interventions, profile/link changes or a universal factory protocol.
+
+After that static gate, run existing factory, control/progress, reservation/identity, capability
+lifetime, actual central-validation and Selected/Space tests, then integrated workspace/docs/lint,
+external consumers/fuzz and exact archives. Add only focused coverage for the new binding seam.
+Two contemporaneous ordinary affected rounds must establish a repeatable gain beyond both endpoint
+IQRs without material repeated regression. Final two-round 110-lane, RSS and archive acceptance
+remain source-specific. The unchanged-path caller investigation supplies no central-executor
+speed claim and authorizes no benchmark-boundary or selection-interface change in this candidate.
 
 **Files:** New `tools/consumers/scene/fixtures/external-format/{Cargo.toml,src/lib.rs}` and original fixture bytes; `tools/consumers/scene/{Cargo.toml,Cargo.lock,src/custom_scene.rs,tests/contracts.rs}`; `scripts/check_packages.py`; `docs/contributing/{format-onboarding,package-consumer-checks}.md`, format/model/ADR documentation affected by U2–U8, `README.md`, `docs/roadmap.md`; new dated final comparison receipt and lane export under `docs/reviews/`.
 
