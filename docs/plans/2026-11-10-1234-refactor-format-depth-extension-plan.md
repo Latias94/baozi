@@ -121,6 +121,7 @@ Publication, package uploads and a release decision remain outside this plan.
 - KTD9. **Preserve known failure detail instead of reconstructing it later.** Public preparation errors retain known runtime/validation/publication causes and existing resource evidence. If the host has no finer cause, expose transaction rejection with detail unavailable. The CLI reports the correct operation and applicable budgets; it must not suggest raising import work for a postprocess denial. Implements R9.
 - KTD10. **Borrow the caller's Scene for direct postprocessing.** Each direct operation accepts `&mut ValidatedScene` and returns `Result<PostProcessReport, PostProcessRunError>`. Build and validate against the existing generation without changing its buffers; construct the complete report before the final root replacement. Every returned failure leaves the caller's Scene unchanged. Delete the success/failure wrappers that carried the Scene, including their unpacking/recovery paths. Keep the actual owned invocation failure and its evidence; this interface simplification does not assert that its remaining inline capacity is small or that it improves timing. This execution decision uses the authorized pre-release interface replacement and implements R9, R11.
 - KTD11. **Publish the actual typed Scene owners without a legacy record directory.** Replace the Scene-specific generic activation/root/count-mirror/publication graph with one concrete construction/edit session. Keep the existing numerical invocation, physical retained owners, actual central validation, real edit evidence, final control and generation admission. Carry the exact published source and shared account through an opaque inline operation-owned lineage receipt; no directory, count record or alternate owner registry is required. Fresh imports and both production edit programs must switch together. Remove their replaced implementation and protocol-only fixtures after migrating unique behavior tests. This implements KTD3/KTD5 and R8–R11; it is a distinct runtime hypothesis whose retention still requires ordinary measurements.
+- KTD12. **Keep the finite numerical layout in the real shared owner.** For the existing six-dimension/three-phase edit operation, replace conversion into three dynamic row vectors with one Fixed/Dynamic backing over the existing storage/work kernels. Keep the actual fixed rows through both sharing triggers, reservation, weak rollback, snapshots, terminal recovery and commit; reuse only the invocation's actual immutable role bindings across action, output, evidence and terminal regions. Work remains local and exclusive. Remove replaced conversion/forwarding rather than retaining another runtime or mutable mirror. Import may remain Dynamic in the same owner and must pass regression lanes. This is an unqualified performance experiment: current-source stage/locality evidence motivates it but does not prove a speedup.
 
 ### High-Level Technical Design
 
@@ -397,6 +398,21 @@ complete only normally returned actions and retain the invocation's shared cance
 Builder-caught action panics remain permanently ineligible for publication. Ordinary measurements
 of this corrected candidate and the final external/package acceptance are still required; this
 implementation status does not close U9 or relax the 3x criteria.
+
+**Next bounded runtime experiment under KTD12:**
+[Current-source stage attribution](../reviews/2026-11-11-runtime-stage-attribution.md) measures
+one-face OBJ preparation at about 151 us, with only 3.3 us in the actual normal numeric kernel.
+Independent repeated-operation diagnostics reduce about 155 us on first use to 18 us on subsequent
+real operations, with similar first-use differences across build, validation and publication.
+This supports investigating complete fixed overhead and code/state locality. It does not assign
+the difference to three allocations or establish that semantic checks are redundant. The finite
+candidate must cover the real changed selection from startup through returned-owner cleanup,
+using the same numerical owner and existing work/storage views throughout. Keep exact capacity
+admission, original error ownership, current policy/mode/domain checks, shared control debt,
+source lineage and late account eligibility. Include Dynamic import and unchanged-path regression
+lanes because the common backing can change payload sizes and code layout. Retain or reject only
+after correct behavior and two ordinary affected comparisons; do not use warm-loop timings for
+the fresh-child target.
 
 **Files:** New `tools/consumers/scene/fixtures/external-format/{Cargo.toml,src/lib.rs}` and original fixture bytes; `tools/consumers/scene/{Cargo.toml,Cargo.lock,src/custom_scene.rs,tests/contracts.rs}`; `scripts/check_packages.py`; `docs/contributing/{format-onboarding,package-consumer-checks}.md`, format/model/ADR documentation affected by U2–U8, `README.md`, `docs/roadmap.md`; new dated final comparison receipt and lane export under `docs/reviews/`.
 
