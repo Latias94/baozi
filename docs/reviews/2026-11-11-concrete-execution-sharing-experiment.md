@@ -100,6 +100,43 @@ that full central validation dominates the unchanged path. The unchanged path do
 the central algorithms. Its regression motivates examining the actual control/caller path and
 any lost specialization separately; no causal conclusion follows from the text reduction alone.
 
+## Independent delivery-extraction contrast
+
+A subsequent bounded static review showed that unchanged preparation does not call the new
+common poll body. Its successful read-only completion instead gained an absent-observer delivery
+helper call and a surviving cancellation-closure call. Initial default-checkpoint elimination
+still worked; the preparation caller frame shrank by 48 bytes with the same probe count. The
+evidence did not support blaming the full regression on common polling or caller-stack growth.
+
+One isolated contrast then changed only accepted v8's delivery function: its existing body moved
+behind the same unannotated generic helper used by KTD17. Generic polling, storage, Core,
+Postprocess and the consumer remained accepted source. Static inspection reproduced both added
+final-control call edges. All 142 existing selected control/progress/cancellation tests passed.
+
+Two contemporaneous ordinary comparisons covered six unchanged cases and their prepare/extract
+lanes, using the existing clocks, three fresh warmups and 20 retained alternating pairs. All 12
+lanes passed semantics in both rounds. Every prepare increase exceeded both endpoint IQRs in
+both rounds. Five cases also met the prospective reproduction threshold of at least 1 us per
+round; GLB32's first-round increase was smaller. Representative medians are microseconds:
+
+| Workload / prepare | Round 1 accepted → extraction-only | Round 2 accepted → extraction-only |
+| --- | ---: | ---: |
+| STL1 | 2.667 → 3.979 | 2.646 → 4.167 |
+| GLB1 | 2.583 → 3.958 | 2.562 → 4.188 |
+| PLY1 | 2.708 → 4.125 | 2.438 → 4.167 |
+| OBJ grid128 | 3.188 → 4.708 | 3.209 → 4.667 |
+
+This establishes a harmful delivery-extraction treatment on the accepted implementation,
+including its natural code-generation/layout effects. It does not assign every nanosecond to
+the call itself or explain KTD17's entire regression. GLB32 extraction moved directionally
+upward but did not exceed both IQRs in either round. Its separate KTD17 regression remains open.
+
+`readonly-delivery-extraction-*` artifacts preserve the one-file source treatment, executable
+`16d5c4b3ea901a7d4d8a2fcc91502f843cf0cf5c057a5b4ea728772cec1cb441`, build/static decisions,
+existing tests and raw ordinary reports. Only the isolated `control.rs` was changed; its treatment
+hash was checked before restoring accepted contents. Main was never modified. This supplies new
+evidence for one explicitly bounded visibility repair experiment, not acceptance of KTD17.
+
 ## Evidence and owned cleanup
 
 Machine-local `target/review/format-depth-execution/concrete-execution-*` artifacts preserve the

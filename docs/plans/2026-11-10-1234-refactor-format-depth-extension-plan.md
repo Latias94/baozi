@@ -127,6 +127,7 @@ Publication, package uploads and a release decision remain outside this plan.
 - KTD15. **Share only the actual geometry validator's control-independent algorithm.** The linked import/postprocess geometry validators use identical concrete tables and production error type but retain two algorithm bodies. Test one borrowed boolean-action method on the existing private validation-control trait, preserving its original generic method for other validators. Keep geometry predicates and their exact work, cancellation, panic and error order; production still delegates to the same output execution. Before runtime testing, require one shared production algorithm and a smaller combined algorithm/adapter/predicate-thunk text footprint under the same build profile. Reject re-specialization or no shrink without adding a framework or forced outlining. Polygon/sparse indirect-call cost remains a risk. No authoring/materialization erasure or other-domain conversion is included.
 - KTD16. **Test unchanged Selected validation through centrally checked inheritance.** Keep one proof-minting central validator for every operation. The entire current closed Selected program may lend its exact published source and bound plan; the validator checks actual shared owners and output dependency correspondence, fully validates the new geometry/profile, and inherits only unchanged-domain facts whose actual arguments remain valid. Fresh construction and Space keep full traversal. Preserve the complete destination validation plan in the proof, while this invocation admits and records only residual checks and profile scratch. No copied/rebound old proof, caller skip flags, cached mutable counts, dependency graph, specialized single-target route or second validator is allowed. Actual normal/tangent morph guards, source/owner/generation identity and final control remain mandatory. The complete candidate passed correctness checks but failed two ordinary performance comparisons and was removed; its proposed v9 work-contract change is not retained.
 - KTD17. **Test one concrete production output executor over the existing loans.** Remove owner/progress type propagation from the actual output/action/build-control implementation, storage-reservation implementation and polling loan. Core construction, both edit programs and full central validation consume the same concrete executor. Typed outer controls/progress rows and arbitrary public ledger/coordinator vocabularies remain where their values matter. Retain the current numeric owners/backing, real work layout, source/domain/origin identity, factory result types, physical release and failure precedence. Bind any output progress pair at the existing execution opening; reporting borrows the original typed authority synchronously. Replace the obsolete hidden generic output/reservation signatures rather than adding a compatibility backend. Require actual common algorithms and net relevant linked-text reduction under natural ThinLTO before behavioral/performance qualification. The complete candidate passed that static gate and behavior qualification, then failed ordinary retention with seven repeated regressions; all owned runtime changes were removed.
+- KTD18. **Test one measured visibility repair to the concrete-execution candidate.** The independent accepted-v8 delivery-extraction contrast reproduced added final-control calls and repeated unchanged-prepare regressions. Reconstruct the exact withdrawn KTD17 source and add only the missing inline visibility to its extracted delivery helper. Retain the same semantics, hidden breaking surface and actual shared execution. First require accepted-style absent-observer/cancellation handling in the caller and continued single central/domain algorithms with net text reduction. If either gate fails, stop without adding more controls or tuning barriers. After focused existing controls, compare two ordinary affected rounds; only a measured winner proceeds to complete source qualification. This is one unqualified repair variant, not acceptance or reopening of a broad execution framework.
 
 ### High-Level Technical Design
 
@@ -582,6 +583,29 @@ Rust files were restored after hash checks in main and the isolated source. The
 records real sharing separately from failed latency retention. Accepted source remains `abb3878`;
 diagnose the unchanged caller/control regression before another execution cut. Do not infer that
 central sharing explains a path that never invokes central validation.
+
+**One visibility repair under KTD18:** The independent one-file accepted-v8 contrast reproduced
+the delivery/cancellation call edges without concrete polling or execution changes. All 142
+existing selected controls passed. In two ordinary 12-lane comparisons, all six unchanged-prepare
+case increases exceeded both endpoint IQRs twice; five also exceeded the prospective 1 us scale
+twice. GLB32 extraction did not reproduce its qualifying regression. The new evidence supports
+only one repair variant of the already implemented candidate: restore complete-chain inline
+visibility on `deliver_progress_to`, preserving its actual observer ownership and disposal.
+
+Reuse the exact KTD17 bodies, plans and three seam tests; do not add a new numerical owner,
+policy cache, validation shortcut, progress mode or fallback. The attribute repair changes no
+Rust semantic body or v8 work definition. Require that natural ordinary compilation removes the
+new absent-observer call and its extra cancellation edge on the successful read-only route,
+while both actual import/edit callers still use one central/domain implementation and total
+related text remains smaller. A failed visibility or sharing gate ends the variant; no further
+inlining sweep, forced no-inline/cold barrier, link flag, clock change or prewarming is included.
+
+Compile the integrated variant and run the existing focused control/progress/cancellation and
+factory boundaries before its two ordinary affected comparisons. The full KTD17 qualification
+remains attributed to its original bytes; a retained repair must pass complete workspace/docs/
+strict checks, public consumers, exact archives and final source-matched timing/RSS. Retention
+still needs a repeated gain beyond both endpoint IQRs with no material repeated regression.
+Directional changed-prepare medians, correct sharing and a smaller binary alone cannot retain it.
 
 **Files:** New `tools/consumers/scene/fixtures/external-format/{Cargo.toml,src/lib.rs}` and original fixture bytes; `tools/consumers/scene/{Cargo.toml,Cargo.lock,src/custom_scene.rs,tests/contracts.rs}`; `scripts/check_packages.py`; `docs/contributing/{format-onboarding,package-consumer-checks}.md`, format/model/ADR documentation affected by U2–U8, `README.md`, `docs/roadmap.md`; new dated final comparison receipt and lane export under `docs/reviews/`.
 
