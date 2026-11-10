@@ -132,6 +132,21 @@ byte saving or latency benefit is established. The machine-local
 already-shared helpers, a narrow possible interface and its static rejection gate. It does not
 justify a new generalized operation port.
 
+The KTD15 boolean-control candidate was implemented and compiled with all workspace targets and
+features, then rejected at its planned static gate. Under the same release profile, ThinLTO still
+emitted two geometry algorithm bodies, 4,268 bytes each, at `0x1002c9bf4` and `0x100431948`.
+Import and postprocess retained separate direct calls to those bodies. Predicate thunks were
+duplicated too, and the two boolean adapters occupied 264 / 268 bytes. The selected algorithm,
+predicate and adapter symbols total 12,300 bytes, versus 13,736 bytes for the original two
+algorithms and their matched wrappers. That narrow sum is not a complete removable-code budget;
+the required single shared algorithm was not achieved.
+
+The experiment stopped before nextest or performance measurement. No forced outlining or wider
+validation framework was added. All 21 owned source/test-control files were restored after
+checking frozen hashes, with full source, executable, build manifest, static inventory,
+disassembly and decision retained under `shared-geometry-validation-*`. No runtime failure or
+latency result is claimed for this compile-only candidate.
+
 The separate published-geometry-view candidate subsequently replaced repeated raw storage/proof
 pairing in public reads with one constructor accepting only the sealed `SceneStorage`. Independent
 review confirmed the immutable-owner premise, with zero remaining P1/P2 findings. All 700 core

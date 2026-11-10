@@ -472,6 +472,12 @@ specializations and is outside this evidence. Do not infer a saving from the com
 successful static gate followed by the existing interruption/schema tests and normal large/small
 comparisons can justify retention. Keep one implementation candidate at a time.
 
+KTD15 failed that static gate: ThinLTO retained two 4,268-byte production geometry algorithm
+bodies and duplicated predicates. Its smaller selected symbol sum does not meet the one-body
+criterion. The compile-qualified candidate was removed precisely without running an unnecessary
+runtime campaign or extending the interface. Continue architecture attribution from the accepted
+runtime; the observed first-touch contribution is not a reason to retain an ineffective seam.
+
 **Files:** New `tools/consumers/scene/fixtures/external-format/{Cargo.toml,src/lib.rs}` and original fixture bytes; `tools/consumers/scene/{Cargo.toml,Cargo.lock,src/custom_scene.rs,tests/contracts.rs}`; `scripts/check_packages.py`; `docs/contributing/{format-onboarding,package-consumer-checks}.md`, format/model/ADR documentation affected by U2–U8, `README.md`, `docs/roadmap.md`; new dated final comparison receipt and lane export under `docs/reviews/`.
 
 **Approach:** Keep the fixture format independent of built-in format crates, test support, `baozi-operation` and hidden integration APIs. Parse a small real magic/version/count-based input with dynamic F64 positions, Corner UVs, one scalar option and a nested material/texture reference. Stage the same format/app source outside root feature unification and through the existing extracted-artifact rehearsal. Prune obsolete wrappers/tests/docs and run final affected/workspace/package checks once. Complete same-host comparison and memory acceptance from the final source under the Success Criteria; retain open failures rather than changing the task.
