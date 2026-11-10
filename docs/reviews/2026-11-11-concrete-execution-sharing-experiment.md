@@ -1,0 +1,124 @@
+# Concrete output execution: real code sharing, rejected latency result
+
+KTD17 achieved actual production code sharing and passed full correctness qualification. It was
+then rejected: two contemporaneous ordinary rounds established seven repeated regressions and no
+gain beyond both endpoint IQRs. All 53 owned Rust changes were removed after hash checks in main
+and the isolated build source. Accepted production remains `abb3878` with the v8 work contract.
+The active performance goal and U9 remain incomplete.
+
+## What the candidate changed
+
+Core construction, Selected and Space reconstruction, scratch admission and central validation
+used one concrete `StoreOutputExecution`. The existing action state, storage loan, polling loan
+and reserved-row build control no longer carried the import/postprocess owner/progress triple.
+General public ledgers, typed progress rows and genuine factory payload/preparation/rejection
+types stayed intact. No new backing representation, ledger, account, execution scheduler or
+validation inheritance was introduced.
+
+The hidden output/build/reservation signatures deliberately lost obsolete generic parameters.
+Output openings bound an optional actual typed progress pair; the concrete executor synchronously
+reported completed/total values through the original authority. Import still emitted Validate at
+the real built-tables boundary and retained DraftBuilt on later rejection. The forwarding
+`ScopedAuthoringControl` was deleted. General `LiveReservation` retained its owner brand, while
+store reservations safely moved the original Arc/Weak edges and disarmed the moved token.
+
+The candidate preserved the accepted full validation and v8 work schedule. Typed morph and
+precision errors, first-cause precedence, shared 256-credit control debt, caught-panic rejection,
+source/domain/origin identity, physical-before-attribution release and final account eligibility
+were intended to remain unchanged. `record_terminal_cause_with_precedence` was compared directly
+with accepted source and is byte-equivalent. No new forced outlining, no-inline/cold barrier,
+black box, compiler profile, linker flag or benchmark path was added.
+
+## Static qualification
+
+Both workflows actually reached the same central function at `0x10009bf54`: the import caller
+entered Core's concrete `SceneConstruction::materialize`, while changed edits called from
+`SceneEditTransaction::build`. That common function called the single geometry, deformation,
+animation and profile algorithms. The result was checked through actual disassembled call
+instructions, not inferred from generic source names or absent symbols.
+
+| Identified code scope | Accepted bytes | Candidate bytes |
+| --- | ---: | ---: |
+| Six central/domain algorithm groups | 73,716 at twelve addresses | 40,248 at six addresses |
+| Named Core/Operation spans | 1,910,496 | 1,810,968 |
+| Named Core/Operation/Import/Postprocess spans | 3,440,212 | 3,340,560 |
+| Complete executable `__text` | 5,609,184 | 5,529,976 |
+
+Address-deduplicated named spans include the corresponding helpers, adapters, closures and
+destructors. They do not label all code removable or prove a complete attribution of total text.
+The full text cross-check also decreases, by 79,208 bytes. Necessary fresh/Space factory builders
+remain genuinely different; the experiment did not demand one universal factory body.
+
+The exact ordinary build uses Rust 1.95 release, System allocation, ThinLTO and one codegen unit.
+Cargo's JSON output identifies its real artifact. All 1,653 frozen inputs agree before and after
+building, including 505 actual compiled workspace inputs. This passed KTD17's static gate; it
+did not qualify latency.
+
+## Behavior qualification
+
+The integrated candidate passed 3,678 workspace tests with six existing configured skips and all
+78 doctests, including compile-fail capability examples. Separate consumers passed 142 assets
+tests with one existing skip, nine scene tests and 16 fuzz lifecycle/seed tests. Workspace,
+assets, scene and fuzz-library strict Clippy passed, together with all relevant format checks.
+
+Three focused new cases exercised the actual bound progress pair across dynamic and finite
+openings, original row/coalescing continuity, same-ledger callback release, absent reporting
+without extra polls, and exact foreign-ledger reservation rejection after safe owner transfer.
+Existing tests retained returned-owner destructor panic, extension disposal, debt, final double
+poll, semantic detail, Validate cancellation and physical lifetime assertions. Independent
+review of the frozen 53-file delta found zero remaining P1/P2. No failure-priority rule or old
+poll ordinal was weakened to make these checks pass.
+
+## Two ordinary rounds
+
+Each round compared immutable accepted/candidate binaries over the existing nine-case, 36-lane
+memory subset, using three discarded fresh warmups and 20 retained fresh alternating engine
+pairs per lane. Assimp remained the maintained 6.0.6 F32/F64 control. All lanes succeeded
+semantically for both binaries in both rounds. No Cargo, test, profiler or other measurement ran
+concurrently. Candidate and baseline preparation/extraction boundaries remained unchanged.
+
+Representative Baozi medians below are microseconds; the complete decision preserves both
+endpoint IQRs and every passing or failing lane.
+
+| Workload / stage | Round 1 accepted → candidate | Round 2 accepted → candidate |
+| --- | ---: | ---: |
+| STL1 / unchanged prepare | 2.896 → 4.917 | 2.605 → 4.354 |
+| GLB1 / unchanged prepare | 2.792 → 5.271 | 2.625 → 4.813 |
+| GLB32 / unchanged prepare | 3.480 → 6.167 | 3.500 → 5.417 |
+| GLB32 / extract | 10.209 → 12.146 | 10.584 → 11.896 |
+| One-face OBJ / changed prepare | 147.125 → 134.771 | 146.083 → 129.708 |
+
+Repeated differences exceeding both endpoint IQRs occur in six unchanged preparation lanes
+(STL1, GLB1, GLB32, PLY1, grid2 and grid128) plus GLB32 extraction, all regressions. The one-face
+changed-preparation medians decrease in both rounds, but their differences do not exceed both
+IQRs: accepted/candidate IQRs are 32.146/37.625 us and 28.157/20.270 us. No lane meets the
+prospective repeated-gain criterion. Seventeen candidate lanes remain above 3x in each round.
+
+This rejects the implemented execution cut, despite successful sharing. It does not imply that
+shared code is inherently slower, that changed preparation has no directional difference, or
+that full central validation dominates the unchanged path. The unchanged path does not run
+the central algorithms. Its regression motivates examining the actual control/caller path and
+any lost specialization separately; no causal conclusion follows from the text reduction alone.
+
+## Evidence and owned cleanup
+
+Machine-local `target/review/format-depth-execution/concrete-execution-*` artifacts preserve the
+full source, binary, build manifest, patch, static decision, two ordinary reference/candidate
+reports and all raw child records. The candidate binary SHA-256 is
+`85e5fc6f6d7ee2eb78cfba44800eb59a220311f2f2db8db7ea4d052151f16c6c`;
+the source-input fingerprint is
+`dd3e6acd727bd8429d33e79c7e071aea0232de9ad36cc419f99fd5b187e39c4a`.
+`concrete-execution-decision.json` owns the rejection and links its exact rollback receipt.
+
+Private feasibility, implementation and independent review reports, baseline/candidate linked
+inventories, disassembly and the 53-path freeze remain under
+`.git/baozi-review/format-depth-execution/`. Before removal, each of the 32 Operation-owned and
+21 main-owned files matched its frozen candidate hash in main and the isolated source. Only
+those owned files were restored to their accepted contents; no unknown edit was overwritten.
+No candidate execution facade or compatibility backend remains in production.
+
+The rejected candidate did not run an unnecessary complete 110-lane, RSS or archive campaign
+after its ordinary failure. The [accepted-runtime checkpoint](2026-11-11-accepted-runtime-checkpoint.md)
+still owns the latest complete 110-lane, RSS and actual archive results for `abb3878`: 43 timing
+lanes fail in both rounds, while selected memory and package gates pass. Those results cannot
+qualify a later runtime.
