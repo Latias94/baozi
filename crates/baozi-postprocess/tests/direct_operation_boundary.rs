@@ -42,7 +42,7 @@ fn unchanged_operation_preserves_input_identity_and_import_evidence() {
     assert_no_canonical_write(report.resources());
     assert_eq!(
         report.resources().work_action_contract(),
-        "bounded-preparation-actions/v4"
+        "bounded-preparation-actions/v5"
     );
     assert!(report.resources().consumed_work_actions() > 0);
 
@@ -145,7 +145,7 @@ fn changed_budget_rejection_keeps_actual_work_after_input_is_released() {
         .expect("the consumed failure keeps actual preparation and canonical counters");
     assert_eq!(
         resources.work_action_contract(),
-        "bounded-preparation-actions/v4"
+        "bounded-preparation-actions/v5"
     );
     // Two read-only discovery actions precede the six actual canonical preparation actions.
     assert_eq!(resources.attempted_work_actions(), 8);

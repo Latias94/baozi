@@ -64,9 +64,11 @@ one finite request. `TriangleLowering::Lists` lowers polygons, strips and fans; 
 geometry reconstruction and central validation publish at most one new generation. Work and
 storage caps come from `PostProcessBudgets::max_work_actions` and `storage_bytes`. Resource
 evidence exposes attempted/consumed work actions with its explicit `work_action_contract`;
-normal operations and bounded Copy chunks use `bounded-preparation-actions/v4`, with delegated
-core/share/terminal units on the same ledger. New normal and tangent payloads are written and
-compared one three- or four-scalar vector per action, retaining finite checks and exact bits.
+normal operations and bounded Copy chunks use `bounded-preparation-actions/v5`, with delegated
+core/share/terminal units on the same ledger. New normal and tangent payloads are written one three- or four-scalar vector per action.
+The private constructor copies or projects immutable source values at their original width, then
+moves the output into immutable retained storage. Selected edits perform no second value replay;
+central validation still checks topology, descriptor shape and cross-table relations.
 Control-cost credits are separate from consumed actions. Duplicate/stale targets, unsupported
 dependencies, a later target's numerical failure or cancellation return the original immutable Scene.
 Consumed work never exceeds the supplied cap. Attempted-work evidence also retains the final

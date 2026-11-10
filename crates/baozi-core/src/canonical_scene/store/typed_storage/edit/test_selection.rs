@@ -1,4 +1,4 @@
-//! Test fixture adapter. All reconstruction and correspondence use the production selection.
+//! Test fixture adapter over the production selection builder.
 
 use super::selected::{
     GeometrySelectionPlan, LocalMapping, SceneGeometryPlanScratch, SceneGeometryReplacement,
@@ -134,12 +134,5 @@ impl<'a> TestSelection<'a> {
         control: &mut C,
     ) -> EditResult<GeometryStorage, C::Error> {
         self.with_plan(|p| p.materialize(control))
-    }
-    pub fn validate_correspondence<C: super::super::validation::TypedStorageValidationControl>(
-        self,
-        actual: &GeometryStorage,
-        control: &mut C,
-    ) -> Result<bool, C::Error> {
-        self.with_plan(|p| p.validate_correspondence(actual, control))
     }
 }

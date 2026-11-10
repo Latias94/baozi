@@ -112,9 +112,6 @@ impl<'a> GeometryTriangulationPlan<'a> {
     pub(in crate::canonical_scene::store) const fn work(self) -> u64 {
         self.fixture.work
     }
-    pub(in crate::canonical_scene::store) const fn correspondence_work(self) -> u64 {
-        self.fixture.work
-    }
     pub(in crate::canonical_scene::store) const fn validation_work(self) -> u64 {
         self.fixture.validation_work
     }
@@ -133,21 +130,7 @@ impl<'a> GeometryTriangulationPlan<'a> {
     ) -> EditResult<GeometryStorage, C::Error> {
         self.fixture.materialize(control)
     }
-    pub(in crate::canonical_scene::store) fn validate_correspondence<
-        C: super::validation::TypedStorageValidationControl,
-    >(
-        self,
-        actual: &GeometryStorage,
-        control: &mut C,
-    ) -> Result<bool, C::Error> {
-        self.fixture.validate_correspondence(actual, control)
-    }
 }
-#[cfg(test)]
-fn same_range<T>(left: TableRange<T>, right: TableRange<T>) -> bool {
-    left == right
-}
-
 fn capacity<T, E>(count: usize) -> EditResult<CapacityPlan, E> {
     CapacityPlan::for_type::<T>(0, 0, count).map_err(TypedStorageBuildError::Capacity)
 }
@@ -557,12 +540,6 @@ mod tests {
                 Ok(true)
             );
             assert_eq!(validation.completed, plan.validation_work());
-            let mut correspondence = Control::default();
-            assert_eq!(
-                plan.validate_correspondence(&output, &mut correspondence),
-                Ok(true)
-            );
-            assert_eq!(correspondence.completed, plan.correspondence_work());
             assert_eq!(
                 output.attributes[row].semantic,
                 source.attributes[row].semantic
@@ -600,16 +577,6 @@ mod tests {
                     .collect::<Vec<_>>(),
                 tuples[0].map(f64::to_bits)
             );
-            for scalar in [values.start(), default.start()] {
-                let mut corrupted = plan.materialize(&mut Control::default()).unwrap();
-                let mut f64_values = corrupted.f64_values.to_vec();
-                f64_values[scalar] = 0.0;
-                corrupted.f64_values = FiniteScalarPool::fixture(&f64_values);
-                assert_eq!(
-                    plan.validate_correspondence(&corrupted, &mut Control::default()),
-                    Ok(false)
-                );
-            }
             assert_eq!(
                 source
                     .f64_values
@@ -687,6 +654,12 @@ mod tests {
                 version: std::num::NonZeroU32::new(3).unwrap(),
             },
         });
+        let tangents = [
+            [1.0_f32, -0.0, 0.0, -1.0],
+            [0.0, 1.0, -0.0, 1.0],
+            [-0.0, 0.0, 1.0, -1.0],
+            [1.0, 0.0, 0.0, 1.0],
+        ];
         let source = GeometryStorage {
             integer_attribute_scalar_count: 0,
             logical_meshes: vec![StoredLogicalMesh {
@@ -726,7 +699,9 @@ mod tests {
             ],
             mesh_instances: vec![],
             names: [basis.as_bytes(), encoding.as_bytes()].concat(),
-            f32_values: FiniteScalarPool::fixture(&[0.0; 28]),
+            f32_values: FiniteScalarPool::fixture(
+                &[&[0.0; 12][..], tangents.as_flattened()].concat(),
+            ),
             f64_values: FiniteScalarPool::fixture(&[]),
             u32_values: vec![4, 0, 1, 2, 3].into(),
             i32_values: vec![],
@@ -747,7 +722,7 @@ mod tests {
             &mut Control::default(),
         )
         .unwrap();
-        let mut output = plan.materialize(&mut Control::default()).unwrap();
+        let output = plan.materialize(&mut Control::default()).unwrap();
         assert_eq!(output.attributes[1].element_count, 6);
         assert_eq!(output.attributes[1].tangent_conventions, declarations);
         assert_eq!(output.names, source.names);
@@ -755,18 +730,28 @@ mod tests {
             output.validate(&mut Control::default(), [1, 1, 2, 0], 1, 0),
             Ok(true)
         );
+        let StoredAttributePayload::DenseF32(range) = output.attributes[1].payload else {
+            panic!("authored tangents retain F32 width");
+        };
         assert_eq!(
-            plan.validate_correspondence(&output, &mut Control::default()),
-            Ok(true)
-        );
-        output.attributes[1]
-            .tangent_conventions
-            .as_mut()
-            .unwrap()
-            .basis = StoredTangentBasis::Unknown;
-        assert_eq!(
-            plan.validate_correspondence(&output, &mut Control::default()),
-            Ok(false)
+            range
+                .get(&output.f32_values)
+                .unwrap()
+                .iter()
+                .map(|value| value.to_bits())
+                .collect::<Vec<_>>(),
+            [
+                tangents[0],
+                tangents[1],
+                tangents[2],
+                tangents[0],
+                tangents[2],
+                tangents[3]
+            ]
+            .as_flattened()
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>()
         );
     }
 

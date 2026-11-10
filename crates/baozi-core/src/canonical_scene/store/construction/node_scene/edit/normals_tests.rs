@@ -54,7 +54,6 @@ use crate::canonical_scene::store::profile_provenance::ProfileProvenanceRef;
 use crate::canonical_scene::store::schema::{
     NODE_SCENE_EVIDENCE_FIELD_COUNT, NodeSceneOutcomeEvidenceSchema, SceneDirectorySchema,
 };
-use crate::canonical_scene::store::typed_storage::SceneTables;
 use crate::canonical_scene::store::typed_storage::build::TypedStorageBuildControl;
 use crate::canonical_scene::store::typed_storage::edit::VectorValues;
 use crate::canonical_scene::store::typed_storage::edit::normals::{
@@ -66,6 +65,7 @@ use crate::canonical_scene::store::typed_storage::profile::{
     StoredProvenanceKind,
 };
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
+use crate::canonical_scene::store::typed_storage::{SceneTables, StoredAttributePayload};
 use crate::extension::{ExtensionArrayRef, ExtensionMediaType, ExtensionValueRef};
 use crate::identity::SceneGenerationId;
 use crate::namespaced::NamespacedName;
@@ -835,10 +835,22 @@ fn smooth_replacement_retains_distinct_parent_sets_and_compacts_removed_tangent_
             CanonicalProfileOwner::Attribute(7)
         )
     );
-    assert!(
-        geometry
-            .validate_correspondence(output.output().geometry.as_ref(), &mut Control::default(),)
-            .expect("infallible correspondence control")
+    let output_geometry = output.output().geometry.as_ref();
+    let StoredAttributePayload::DenseF32(range) = output_geometry.attributes[1].payload else {
+        panic!("generated normals retain F32 width")
+    };
+    assert_eq!(
+        range
+            .get(&output_geometry.f32_values)
+            .unwrap()
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>(),
+        GENERATED_NORMALS
+            .as_flattened()
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>()
     );
 
     let validation_facts = ProfileValidationFacts::from(plan);
@@ -927,10 +939,22 @@ fn adding_smooth_normals_reindexes_following_owners_without_copying_metadata_pay
             .start(),
         5
     );
-    assert!(
-        geometry
-            .validate_correspondence(output.output().geometry.as_ref(), &mut Control::default(),)
-            .expect("infallible correspondence control")
+    let output_geometry = output.output().geometry.as_ref();
+    let StoredAttributePayload::DenseF32(range) = output_geometry.attributes[1].payload else {
+        panic!("generated normals retain F32 width")
+    };
+    assert_eq!(
+        range
+            .get(&output_geometry.f32_values)
+            .unwrap()
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>(),
+        GENERATED_NORMALS
+            .as_flattened()
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>()
     );
 
     let validation_facts = ProfileValidationFacts::from(plan);
@@ -1014,10 +1038,22 @@ fn flat_replacement_excludes_smoothing_group_and_unrelated_attribute_provenance(
         source.scene.tables.profile.metadata.as_ref(),
         profile.metadata.as_ref()
     ));
-    assert!(
-        geometry
-            .validate_correspondence(output.output().geometry.as_ref(), &mut Control::default(),)
-            .expect("infallible correspondence control")
+    let output_geometry = output.output().geometry.as_ref();
+    let StoredAttributePayload::DenseF32(range) = output_geometry.attributes[1].payload else {
+        panic!("generated normals retain F32 width")
+    };
+    assert_eq!(
+        range
+            .get(&output_geometry.f32_values)
+            .unwrap()
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>(),
+        GENERATED_NORMALS
+            .as_flattened()
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>()
     );
 
     let validation_facts = ProfileValidationFacts::from(plan);

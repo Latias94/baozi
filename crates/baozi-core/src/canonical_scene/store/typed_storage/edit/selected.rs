@@ -1,4 +1,4 @@
-//! A source-bound selection, planned by shape and reconstructed with exact scalar replay.
+//! A source-bound selection, planned by shape and built into privately owned geometry.
 
 #[cfg(test)]
 mod tests;
@@ -7,7 +7,7 @@ mod storage;
 pub use storage::{SceneGeometryPlanScratch, SceneGeometryPlanStorage};
 
 mod writer;
-use writer::{Mode, NameKind, Writer};
+use writer::{Mode, Writer};
 
 use baozi_operation::CapacityPlan;
 
@@ -18,7 +18,6 @@ use crate::identity::PrimitiveId;
 use super::super::build::finish;
 use super::super::finite::FiniteScalarPool;
 use super::super::indices::GeometryU32Pool;
-use super::super::validation::TypedStorageValidationControl;
 use super::super::{
     StoredAttributeSemantic as Semantic, StoredPrimitiveView, StoredTangentBasis,
     StoredTangentConventions, StoredTangentEncoding, TextRange,
@@ -180,7 +179,7 @@ impl<'a> GeometrySelectionPlan<'a> {
             )?;
             (
                 writer.counts,
-                writer.replay_work,
+                writer.build_work,
                 writer.integer_attribute_scalar_count,
                 writer.primitive_index_count,
             )
@@ -234,9 +233,6 @@ impl<'a> GeometrySelectionPlan<'a> {
     }
     /// Future materialization actions, independent of the planner's actual consumed prefix.
     pub(in crate::canonical_scene::store) const fn work(self) -> u64 {
-        self.work
-    }
-    pub(in crate::canonical_scene::store) const fn correspondence_work(self) -> u64 {
         self.work
     }
     pub(in crate::canonical_scene::store) const fn validation_work(self) -> u64 {
@@ -299,7 +295,7 @@ impl<'a> GeometrySelectionPlan<'a> {
                 &mut writer,
             )?;
             if writer.counts != p.map(|p| p.desired_capacity())
-                || writer.replay_work != self.work
+                || writer.build_work != self.work
                 || writer.integer_attribute_scalar_count != self.integer_attribute_scalar_count
             {
                 return Err(TypedStorageBuildError::Invariant);
@@ -315,51 +311,6 @@ impl<'a> GeometrySelectionPlan<'a> {
         finish(&output.u32_values, p[7])?;
         finish(&output.i32_values, p[8])?;
         Ok(output)
-    }
-
-    pub(in crate::canonical_scene::store) fn validate_correspondence<
-        C: TypedStorageValidationControl,
-    >(
-        self,
-        actual: &GeometryStorage,
-        control: &mut C,
-    ) -> Result<bool, C::Error> {
-        if [
-            actual.logical_meshes.len(),
-            actual.primitives.len(),
-            actual.attributes.len(),
-            actual.mesh_instances.len(),
-            actual.names.len(),
-            actual.f32_values.len(),
-            actual.f64_values.len(),
-            actual.u32_values.len(),
-            actual.i32_values.len(),
-        ] != self.capacities.map(|p| p.desired_capacity())
-        {
-            return Ok(false);
-        }
-        struct Adapter<'a, C>(&'a mut C);
-        impl<C: TypedStorageValidationControl> TypedStorageBuildControl for Adapter<'_, C> {
-            type Error = Option<C::Error>;
-            fn run_unit<R>(&mut self, f: impl FnOnce() -> R) -> Result<R, Self::Error> {
-                self.0.run_unit(f).map_err(Some)?.ok_or(None)
-            }
-            fn run_string_unit<R>(&mut self, f: impl FnOnce() -> R) -> Result<R, Self::Error> {
-                self.run_unit(f)
-            }
-        }
-        let mut adapter = Adapter(control);
-        let mut writer = Writer::new(Mode::Compare(actual), &mut adapter);
-        match reconstruct(
-            self.source,
-            self.edits,
-            MappingPass::Sealed(self.mappings),
-            &mut writer,
-        ) {
-            Ok(()) => Ok(writer.replay_work == self.work),
-            Err(TypedStorageBuildError::Control(Some(error))) => Err(error),
-            Err(_) => Ok(false),
-        }
     }
 
     pub(in crate::canonical_scene::store) fn edit_for_primitive(
@@ -713,14 +664,14 @@ fn reconstruct<C: TypedStorageBuildControl>(
             attribute.payload = copy_payload(source, attribute, edit, count, w)?;
             attribute.element_count = count as u32;
             if let Semantic::Custom(name) = attribute.semantic {
-                attribute.semantic = Semantic::Custom(w.name(source, name, NameKind::Custom)?);
+                attribute.semantic = Semantic::Custom(w.name(source, name)?);
             }
             if let Some(conventions) = &mut attribute.tangent_conventions {
                 if let StoredTangentBasis::Namespaced { name, .. } = &mut conventions.basis {
-                    *name = w.name(source, *name, NameKind::TangentBasis)?;
+                    *name = w.name(source, *name)?;
                 }
                 if let StoredTangentEncoding::Namespaced { name, .. } = &mut conventions.encoding {
-                    *name = w.name(source, *name, NameKind::TangentEncoding)?;
+                    *name = w.name(source, *name)?;
                 }
             }
             let output_index = w.attribute(attribute)? as u32;
@@ -760,7 +711,6 @@ fn reconstruct<C: TypedStorageBuildControl>(
     selected = 0;
     let mut start = 0;
     for (row, &primitive) in source.primitives.iter().enumerate() {
-        let actual = w.actual_primitive()?;
         let edit = edits
             .get(selected)
             .filter(|_| mappings.get(selected).is_some_and(|m| m.row == row));
@@ -782,7 +732,6 @@ fn reconstruct<C: TypedStorageBuildControl>(
                 .transpose()?;
             let output_indices = w.indices(
                 primitive.vertex_count,
-                actual.and_then(|p| p.indices),
                 Some((
                     origins
                         .triangles
@@ -804,29 +753,24 @@ fn reconstruct<C: TypedStorageBuildControl>(
             output.polygon_boundaries = None;
             output_indices
         } else {
-            let mut copy = |range: Option<TableRange<u32>>,
-                            actual: Option<TableRange<u32>>|
-             -> EditResult<Option<TableRange<u32>>, C::Error> {
-                range
-                    .map(|r| {
-                        let start = w.counts[7];
-                        w.project(7, actual);
-                        let values = r
-                            .get(&source.u32_values)
-                            .ok_or(TypedStorageBuildError::Invariant)?;
-                        if !w.plan_span(7, values.len(), 0)? {
-                            for &value in values {
-                                w.u32(value)?;
+            let mut copy =
+                |range: Option<TableRange<u32>>| -> EditResult<Option<TableRange<u32>>, C::Error> {
+                    range
+                        .map(|r| {
+                            let start = w.counts[7];
+                            let values = r
+                                .get(&source.u32_values)
+                                .ok_or(TypedStorageBuildError::Invariant)?;
+                            if !w.plan_span(7, values.len(), 0)? {
+                                for &value in values {
+                                    w.u32(value)?;
+                                }
                             }
-                        }
-                        Ok(TableRange::new(start, w.counts[7] - start))
-                    })
-                    .transpose()
-            };
-            output.polygon_boundaries = copy(
-                primitive.polygon_boundaries,
-                actual.and_then(|p| p.polygon_boundaries),
-            )?;
+                            Ok(TableRange::new(start, w.counts[7] - start))
+                        })
+                        .transpose()
+                };
+            output.polygon_boundaries = copy(primitive.polygon_boundaries)?;
             let values = primitive
                 .indices
                 .map(|indices| {
@@ -837,7 +781,6 @@ fn reconstruct<C: TypedStorageBuildControl>(
                 .transpose()?;
             w.indices(
                 primitive.vertex_count,
-                actual.and_then(|p| p.indices),
                 values.map(|values| (values.len(), values.iter().copied().map(Ok))),
             )?
         };
@@ -848,10 +791,7 @@ fn reconstruct<C: TypedStorageBuildControl>(
         }
     }
     for &mesh in &source.logical_meshes {
-        let name = mesh
-            .name
-            .map(|n| w.name(source, n, NameKind::Mesh))
-            .transpose()?;
+        let name = mesh.name.map(|n| w.name(source, n)).transpose()?;
         w.mesh(StoredLogicalMesh { name, ..mesh })?;
     }
     for &instance in &source.mesh_instances {
@@ -899,15 +839,8 @@ fn copy_payload<C: TypedStorageBuildControl>(
     let lanes = usize::from(a.lanes);
     let remapped = edit.is_some_and(|e| e.origins.is_some())
         && matches!(a.domain, AttributeDomain::Corner | AttributeDomain::Face);
-    let actual = w.actual_payload()?;
     macro_rules! dense {
         ($range:expr, $pool:ident, $slot:expr, $emit:ident, $variant:ident) => {{
-            let actual = match actual {
-                Some(Payload::$variant(range)) => Some(range),
-                None => None,
-                _ => return Err(TypedStorageBuildError::Invariant),
-            };
-            w.project($slot, actual);
             let values = $range
                 .get(&source.$pool)
                 .ok_or(TypedStorageBuildError::Invariant)?;
@@ -941,15 +874,6 @@ fn copy_payload<C: TypedStorageBuildControl>(
     }
     macro_rules! sparse {
         ($indices:expr, $values:expr, $default:expr, $pool:ident, $slot:expr, $emit:ident, $variant:ident) => {{
-            let (actual_indices, actual_values, actual_default) = match actual {
-                Some(Payload::$variant {
-                    indices,
-                    values,
-                    default,
-                }) => (Some(indices), Some(values), Some(default)),
-                None => (None, None, None),
-                _ => return Err(TypedStorageBuildError::Invariant),
-            };
             let indices = $indices
                 .get(&source.u32_values)
                 .ok_or(TypedStorageBuildError::Invariant)?;
@@ -961,10 +885,9 @@ fn copy_payload<C: TypedStorageBuildControl>(
                 .ok_or(TypedStorageBuildError::Invariant)?;
             let start = w.counts[7];
             let mut face = 0;
-            w.project(7, actual_indices);
             let planned_values = if w.planning() {
                 let (entries, projection_work) = if remapped {
-                    let before = w.replay_work;
+                    let before = w.build_work;
                     let mut entries = 0_usize;
                     for destination in 0..count {
                         let index = source_element(a, edit, destination, &mut face, w)?;
@@ -972,8 +895,8 @@ fn copy_payload<C: TypedStorageBuildControl>(
                             entries = entries.checked_add(1).ok_or_else(overflow)?;
                         }
                     }
-                    // Build and Compare each project twice: once for indices, once for values.
-                    (entries, w.replay_work - before)
+                    // Materialization projects twice: once for indices, once for values.
+                    (entries, w.build_work - before)
                 } else {
                     (indices.len(), 0)
                 };
@@ -1003,7 +926,6 @@ fn copy_payload<C: TypedStorageBuildControl>(
             let output_indices = TableRange::new(start, w.counts[7] - start);
             let start = w.counts[$slot];
             let mut face = 0;
-            w.project($slot, actual_values);
             if let Some(length) = planned_values {
                 w.plan_span($slot, length, 0)?;
             } else if remapped {
@@ -1025,7 +947,6 @@ fn copy_payload<C: TypedStorageBuildControl>(
             }
             let output_values = TableRange::new(start, w.counts[$slot] - start);
             let start = w.counts[$slot];
-            w.project($slot, actual_default);
             if !w.plan_span($slot, defaults.len(), 0)? {
                 for &value in defaults {
                     w.$emit(value)?;
@@ -1119,15 +1040,8 @@ fn generated<const N: usize, C: TypedStorageBuildControl>(
     values: VectorValues<'_, N>,
     w: &mut Writer<'_, C>,
 ) -> EditResult<Payload, C::Error> {
-    let actual = w.actual_payload()?;
     Ok(match values {
         VectorValues::F32(values) => {
-            let actual = match actual {
-                Some(Payload::DenseF32(range)) => Some(range),
-                None => None,
-                _ => return Err(TypedStorageBuildError::Invariant),
-            };
-            w.project(5, actual);
             let first = w.counts[5];
             if !w.plan_span_work(5, values.as_flattened().len(), values.len() as u64)? {
                 for value in values {
@@ -1137,12 +1051,6 @@ fn generated<const N: usize, C: TypedStorageBuildControl>(
             Payload::DenseF32(TableRange::new(first, w.counts[5] - first))
         }
         VectorValues::F64(values) => {
-            let actual = match actual {
-                Some(Payload::DenseF64(range)) => Some(range),
-                None => None,
-                _ => return Err(TypedStorageBuildError::Invariant),
-            };
-            w.project(6, actual);
             let first = w.counts[6];
             if !w.plan_span_work(6, values.as_flattened().len(), values.len() as u64)? {
                 for value in values {

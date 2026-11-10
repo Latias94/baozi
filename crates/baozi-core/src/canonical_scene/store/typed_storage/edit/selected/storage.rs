@@ -8,7 +8,7 @@ use baozi_operation::{
     StoreRuntimeError,
 };
 
-/// One invocation owns this scratch until candidate correspondence and evidence are complete.
+/// One invocation owns this scratch through construction and central validation of edit evidence.
 /// Destroy it before terminal preparation. Shared replacements never contain plan state.
 pub struct SceneGeometryPlanStorage<O: OperationOwner> {
     mappings: Option<Vec<LocalMapping>>,

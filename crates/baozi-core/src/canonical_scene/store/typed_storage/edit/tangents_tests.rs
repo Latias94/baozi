@@ -1,5 +1,6 @@
 use super::*;
 use crate::canonical_scene::store::typed_storage::finite::{FiniteScalar, FiniteScalarPool};
+use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use crate::canonical_scene::store::typed_storage::{
     StoredAttributePayload, StoredLogicalMeshIndex, StoredNodeIndex, TextRange,
 };
@@ -27,7 +28,6 @@ struct Control {
     completed: u64,
     strings: u64,
     reject_before: Option<u64>,
-    omit_before: Option<u64>,
 }
 
 impl TypedStorageBuildControl for Control {
@@ -53,9 +53,6 @@ impl TypedStorageValidationControl for Control {
     type Error = u64;
 
     fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<Option<R>, Self::Error> {
-        if self.omit_before == Some(self.completed) {
-            return Ok(None);
-        }
         TypedStorageBuildControl::run_unit(self, action).map(Some)
     }
 }
@@ -354,22 +351,16 @@ fn add_and_replace_preserve_sparse_payloads_and_exact_name_owner_layouts() {
             Ok(true)
         );
         assert_eq!(validation.completed, plan.validation_work());
-        let mut correspondence = Control::default();
-        assert_eq!(
-            plan.validate_correspondence(&output, &mut correspondence),
-            Ok(true)
-        );
-        assert_eq!(correspondence.completed, plan.correspondence_work());
         let mapping = plan.attribute_mapping();
         assert_eq!(mapping.tangent_attribute(), 5);
         assert_eq!(mapping.source_position(), 2);
         assert_eq!(mapping.source_normal(), 3);
         assert_eq!(mapping.source_uv(), 6 + u32::from(had_tangent));
         assert_eq!(mapping.source_tangent(), had_tangent.then_some(5));
-        assert!(same_range(
+        assert_eq!(
             source.primitives[0].attributes,
             output.primitives[0].attributes
-        ));
+        );
         assert_eq!(
             source.primitives[1].attributes.start(),
             output.primitives[1].attributes.start()
@@ -409,9 +400,66 @@ fn add_and_replace_preserve_sparse_payloads_and_exact_name_owner_layouts() {
                 .map(|v| v.to_bits())
                 .collect::<Vec<_>>()
         );
-        let names = std::str::from_utf8(&output.names).unwrap();
-        assert!(names.contains("test:retained_basis"));
-        assert!(!names.contains("test:removed_basis"));
+        assert_eq!(
+            output.names.as_slice(),
+            b"test:retained_basistest:encodingtest:a_sparsetest:b_precisemesh \xce\xb1"
+        );
+        assert_eq!(
+            output.primitives[1]
+                .indices
+                .unwrap()
+                .get(&output.u32_values),
+            Some(&[0, 1, 2, 0, 2, 3][..])
+        );
+        assert!(output.primitives[0].indices.is_none());
+        assert!(output.primitives[2].indices.is_none());
+        let StoredAttributePayload::SparseF32 {
+            indices,
+            values,
+            default,
+        } = output.attributes[3].payload
+        else {
+            panic!("authored normals retain sparse F32 encoding")
+        };
+        assert_eq!(indices.get(&output.u32_values), Some(&[2][..]));
+        for (range, expected) in [(values, [0.0_f32, -0.0, 1.0]), (default, [-0.0, 0.0, 1.0])] {
+            assert_eq!(
+                range
+                    .get(&output.f32_values)
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>(),
+                expected.map(f32::to_bits)
+            );
+        }
+        let StoredAttributePayload::SparseI32 {
+            indices,
+            values,
+            default,
+        } = output.attributes[8].payload
+        else {
+            panic!("custom fields retain sparse integer encoding")
+        };
+        assert_eq!(indices.get(&output.u32_values), Some(&[0, 5][..]));
+        assert_eq!(values.get(&output.i32_values), Some(&[0, i32::MIN][..]));
+        assert_eq!(default.get(&output.i32_values), Some(&[0][..]));
+        let StoredAttributePayload::DenseF64(range) = output.attributes[9].payload else {
+            panic!("custom face fields retain F64 width")
+        };
+        assert_eq!(
+            range
+                .get(&output.f64_values)
+                .unwrap()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            [(-0.0_f64).to_bits(), 0x3ff0_0000_0000_0001]
+        );
+        let StoredAttributePayload::DenseF32(range) = output.attributes[10].payload else {
+            panic!("unchanged sibling positions retain F32 width")
+        };
+        assert_eq!(range.get(&output.f32_values), Some(&[2.0; 9][..]));
         let removed = if had_tangent {
             "test:removed_basis".len() + "test:encoding".len()
         } else {
@@ -453,7 +501,7 @@ fn generated_f64_tangents_use_the_f64_pool_and_preserve_candidate_bits() {
             source.f64_values.len() + 24
         );
         let mut build = Control::default();
-        let mut output = plan.materialize(&mut build).unwrap();
+        let output = plan.materialize(&mut build).unwrap();
         assert_eq!(build.completed, plan.work());
         assert_eq!(output.f32_values.len(), expected_f32);
         let mut validation = Control::default();
@@ -479,19 +527,6 @@ fn generated_f64_tangents_use_the_f64_pool_and_preserve_candidate_bits() {
                 .iter()
                 .map(|v| v.to_bits())
                 .collect::<Vec<_>>()
-        );
-        let mut correspondence = Control::default();
-        assert_eq!(
-            plan.validate_correspondence(&output, &mut correspondence),
-            Ok(true)
-        );
-        assert_eq!(correspondence.completed, plan.correspondence_work());
-        let mut f64_values = output.f64_values.to_vec();
-        f64_values[range.start() + 2] = 0.0;
-        output.f64_values = FiniteScalarPool::fixture(&f64_values);
-        assert_eq!(
-            plan.validate_correspondence(&output, &mut Control::default()),
-            Ok(false)
         );
         assert_eq!(source.primitives[1].corner_count, 6);
     }
@@ -602,7 +637,7 @@ fn sparse_f64_survives_tangent_addition_and_replacement_with_exact_work() {
             Some(source_row as u32)
         );
         let mut build = Control::default();
-        let mut output = plan.materialize(&mut build).unwrap();
+        let output = plan.materialize(&mut build).unwrap();
         assert_eq!(build.completed, plan.work());
         let mut validation = Control::default();
         assert_eq!(
@@ -610,12 +645,6 @@ fn sparse_f64_survives_tangent_addition_and_replacement_with_exact_work() {
             Ok(true)
         );
         assert_eq!(validation.completed, plan.validation_work());
-        let mut correspondence = Control::default();
-        assert_eq!(
-            plan.validate_correspondence(&output, &mut correspondence),
-            Ok(true)
-        );
-        assert_eq!(correspondence.completed, plan.correspondence_work());
         let StoredAttributePayload::SparseF64 {
             indices,
             values,
@@ -647,56 +676,6 @@ fn sparse_f64_survives_tangent_addition_and_replacement_with_exact_work() {
                 .map(|v| v.to_bits())
                 .collect::<Vec<_>>()
         );
-        for scalar in [values.start(), default.start()] {
-            let mut corrupted = plan.materialize(&mut Control::default()).unwrap();
-            let mut f64_values = corrupted.f64_values.to_vec();
-            f64_values[scalar] = 0.0;
-            corrupted.f64_values = FiniteScalarPool::fixture(&f64_values);
-            assert_eq!(
-                plan.validate_correspondence(&corrupted, &mut Control::default()),
-                Ok(false)
-            );
-        }
-
-        // Correspondence compares payloads independently of their compacted scalar offsets.
-        let split = values.len();
-        let length = output.f64_values.len();
-        let mut f64_values = output.f64_values.to_vec();
-        f64_values.rotate_left(split);
-        output.f64_values = FiniteScalarPool::fixture(&f64_values);
-        let relocate = |range: TableRange<f64>| {
-            TableRange::new(
-                if range.start() < split {
-                    length - split + range.start()
-                } else {
-                    range.start() - split
-                },
-                range.len(),
-            )
-        };
-        for row in &mut output.attributes {
-            row.payload = match row.payload {
-                StoredAttributePayload::DenseF64(range) => {
-                    StoredAttributePayload::DenseF64(relocate(range))
-                }
-                StoredAttributePayload::SparseF64 {
-                    indices,
-                    values,
-                    default,
-                } => StoredAttributePayload::SparseF64 {
-                    indices,
-                    values: relocate(values),
-                    default: relocate(default),
-                },
-                other => other,
-            };
-        }
-        let mut correspondence = Control::default();
-        assert_eq!(
-            plan.validate_correspondence(&output, &mut correspondence),
-            Ok(true)
-        );
-        assert_eq!(correspondence.completed, plan.correspondence_work());
     }
 }
 
@@ -817,7 +796,7 @@ fn source_selection_replacement_policy_and_generated_declarations_are_checked() 
 }
 
 #[test]
-fn invalid_values_counts_and_candidate_corruption_cannot_be_published() {
+fn invalid_generated_values_and_counts_are_rejected() {
     let source = geometry(true);
     for value in [
         [0.0; 4],
@@ -857,37 +836,12 @@ fn invalid_values_counts_and_candidate_corruption_cannot_be_published() {
         ),
         Err(TypedStorageBuildError::Invariant)
     ));
-    let plan = plan(&source, true);
-    for corruption in 0..6 {
-        let mut output = plan.materialize(&mut Control::default()).unwrap();
-        let mut f32_values = output.f32_values.to_vec();
-        let mut f64_values = output.f64_values.to_vec();
-        match corruption {
-            0 => output.attributes[5].tangent_conventions = Some(StoredTangentConventions::UNKNOWN),
-            1 => f32_values[0] = -0.0,
-            2 => f64_values[0] = 0.0,
-            3 => output.names[0] = b'X',
-            4 => output.primitives[1].indices = None,
-            5 => {
-                let StoredAttributePayload::DenseF32(range) = output.attributes[5].payload else {
-                    panic!("dense generated tangents")
-                };
-                f32_values[range.start() + 1] = 0.0;
-            }
-            _ => unreachable!(),
-        }
-        output.f32_values = FiniteScalarPool::fixture(&f32_values);
-        output.f64_values = FiniteScalarPool::fixture(&f64_values);
-        assert_eq!(
-            plan.validate_correspondence(&output, &mut Control::default()),
-            Ok(false)
-        );
-    }
 }
 
 #[test]
-fn planning_materialization_and_correspondence_have_interruptible_exact_work() {
+fn planning_and_materialization_have_interruptible_exact_work() {
     let source = geometry(true);
+    let original: Vec<_> = source.f32_values.iter().map(|v| v.to_bits()).collect();
     let mut planning = Control::default();
     let plan = GeometryTangentsPlan::try_new(
         &source,
@@ -920,17 +874,14 @@ fn planning_materialization_and_correspondence_have_interruptible_exact_work() {
             matches!(plan.materialize(&mut control), Err(TypedStorageBuildError::Control(at)) if at == reject_before)
         );
     }
-    let output = plan.materialize(&mut Control::default()).unwrap();
-    for omit_before in 0..plan.correspondence_work() {
-        let mut control = Control {
-            omit_before: Some(omit_before),
-            ..Control::default()
-        };
-        assert_eq!(
-            plan.validate_correspondence(&output, &mut control),
-            Ok(false)
-        );
-    }
     assert_eq!(source.attributes[5].domain, AttributeDomain::Vertex);
     assert_eq!(source.primitives[1].corner_count, 6);
+    assert_eq!(
+        source
+            .f32_values
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>(),
+        original
+    );
 }

@@ -624,12 +624,12 @@ impl EditStoragePlan<'_> {
     fn correspondence_work(self) -> u64 {
         match self {
             #[cfg(test)]
-            Self::Triangulation(v) => v.correspondence_work(),
+            Self::Triangulation(_) => 0,
             #[cfg(test)]
-            Self::Normals(v) => v.correspondence_work(),
+            Self::Normals(_) => 0,
             #[cfg(test)]
-            Self::Tangents(v) => v.correspondence_work(),
-            Self::Selection(plan) => plan.correspondence_work(),
+            Self::Tangents(_) => 0,
+            Self::Selection(_) => 0,
             Self::ConvertSpace(plan) => plan.correspondence_work(),
         }
     }
@@ -696,7 +696,7 @@ impl EditStoragePlan<'_> {
                         0,
                     ],
                     digest: evidence::digest_words(digest),
-                    units: [plan.work(), plan.correspondence_work()],
+                    units: [plan.work(), 0],
                 })
             }
             (Self::ConvertSpace(plan), EditRequest::ConvertSpace(resolved)) => {
@@ -706,28 +706,6 @@ impl EditStoragePlan<'_> {
                     .then(|| evidence::SceneEditFacts::space(resolved))
             }
             _ => None,
-        }
-    }
-    fn validate_correspondence<
-        C: crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl,
-    >(
-        self,
-        actual: &crate::canonical_scene::store::typed_storage::SceneTables,
-        control: &mut C,
-    ) -> Result<bool, C::Error> {
-        match self {
-            #[cfg(test)]
-            Self::Triangulation(plan) => {
-                plan.validate_correspondence(actual.geometry.as_ref(), control)
-            }
-            #[cfg(test)]
-            Self::Normals(plan) => plan.validate_correspondence(actual.geometry.as_ref(), control),
-            #[cfg(test)]
-            Self::Tangents(plan) => plan.validate_correspondence(actual.geometry.as_ref(), control),
-            Self::Selection(plan) => {
-                plan.validate_correspondence(actual.geometry.as_ref(), control)
-            }
-            Self::ConvertSpace(plan) => plan.validate_correspondence(actual, control),
         }
     }
 }
@@ -916,8 +894,8 @@ pub struct SceneEditTransaction<'a> {
 
 /// Borrowed postflight description, independent of the operation and its scoped scratch owner.
 ///
-/// The unchanged source and origin buffers stay alive until core has checked actual candidate
-/// correspondence. Failure evidence remains available even when preflight rejected the request.
+/// The source and origin buffers stay borrowed until core has checked the candidate and rooted
+/// edit evidence. Failure evidence remains available even when preflight rejected the request.
 pub struct SceneEditPostflight<'a> {
     input: &'a ValidatedScene,
     replacement: EditRequest<'a>,

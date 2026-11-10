@@ -29,7 +29,7 @@ use super::{
     SceneEditRejection, SceneGeometryCornerOriginsTag, SceneGeometryFaceOffsetsTag, schema,
 };
 
-/// Proof of the actual canonical graph, scalar correspondence, and rooted edit evidence.
+/// Proof of the actual canonical graph and rooted edit evidence.
 #[derive(Clone, Copy)]
 pub struct SceneEditValidationProof {
     pub(super) scene: NodeSceneValidationProof,
@@ -175,7 +175,9 @@ impl SceneEditPostflight<'_> {
         else {
             return Ok(None);
         };
-        if !storage.validate_correspondence(&scene.tables, session)? {
+        if let super::EditStoragePlan::ConvertSpace(plan) = storage
+            && !plan.validate_correspondence(&scene.tables, session)?
+        {
             return Ok(None);
         }
         let mut scratch = scratch.metered_view();

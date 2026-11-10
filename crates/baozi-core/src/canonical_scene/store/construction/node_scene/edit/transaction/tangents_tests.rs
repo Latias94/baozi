@@ -249,6 +249,7 @@ fn actual_candidate_width_rejects_each_f64_dependency_without_changing_the_sourc
     use crate::canonical_scene::store::construction::node_scene::tests::{
         test_account, test_factory,
     };
+    use crate::canonical_scene::store::typed_storage::StoredAttributePayload;
 
     let normals32 = [[0.0_f32, 0.0, 1.0]; 3];
     let normals64 = [[0.0_f64, 0.0, 1.0]; 3];
@@ -335,7 +336,24 @@ fn actual_candidate_width_rejects_each_f64_dependency_without_changing_the_sourc
                             )
                             .unwrap();
                             let output = plan.materialize(&mut control).unwrap();
-                            assert!(plan.validate_correspondence(&output, &mut control).unwrap());
+                            let StoredAttributePayload::DenseF64(range) =
+                                output.attributes[plan.normal_attribute() as usize].payload
+                            else {
+                                panic!("generated normals retain F64 width")
+                            };
+                            assert_eq!(
+                                range
+                                    .get(&output.f64_values)
+                                    .unwrap()
+                                    .iter()
+                                    .map(|v| v.to_bits())
+                                    .collect::<Vec<_>>(),
+                                normals64
+                                    .as_flattened()
+                                    .iter()
+                                    .map(|v| v.to_bits())
+                                    .collect::<Vec<_>>()
+                            );
                         }
                         EditRequest::Tangents(replacement) => {
                             let plan = GeometryTangentsPlan::try_new(
@@ -351,7 +369,25 @@ fn actual_candidate_width_rejects_each_f64_dependency_without_changing_the_sourc
                             )
                             .unwrap();
                             let output = plan.materialize(&mut control).unwrap();
-                            assert!(plan.validate_correspondence(&output, &mut control).unwrap());
+                            let StoredAttributePayload::DenseF64(range) = output.attributes
+                                [plan.attribute_mapping().tangent_attribute() as usize]
+                                .payload
+                            else {
+                                panic!("generated tangents retain F64 width")
+                            };
+                            assert_eq!(
+                                range
+                                    .get(&output.f64_values)
+                                    .unwrap()
+                                    .iter()
+                                    .map(|v| v.to_bits())
+                                    .collect::<Vec<_>>(),
+                                tangents64
+                                    .as_flattened()
+                                    .iter()
+                                    .map(|v| v.to_bits())
+                                    .collect::<Vec<_>>()
+                            );
                         }
                         _ => unreachable!(),
                     }

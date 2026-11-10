@@ -1,6 +1,7 @@
 use super::*;
 use crate::canonical_scene::store::typed_storage::StoredAttributeSemantic;
 use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
+use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use crate::identity::{LogicalMeshId, SceneGenerationId};
 
 #[derive(Default)]
@@ -127,7 +128,7 @@ fn planning_admits_span_sizes_without_consuming_future_scalar_writes() {
     let mut build = Control::default();
     let output = plan.materialize(&mut build).unwrap();
     // Generated vectors use one bounded tuple action; inherited scalars retain their own visits.
-    assert_eq!(build.completed, 2 * CORNERS as u64 + 16);
+    assert_eq!(build.completed, 2 * CORNERS as u64 + 13);
     assert_eq!(build.completed, plan.work());
     assert!(planning.completed < build.completed);
     assert_eq!(output.u32_values.as_slice(), source.u32_values.as_slice());
@@ -141,16 +142,6 @@ fn planning_admits_span_sizes_without_consuming_future_scalar_writes() {
             .iter()
             .map(|v| v.to_bits())
             .collect::<Vec<_>>()
-    );
-    let mut correspondence = Control::default();
-    assert_eq!(
-        plan.validate_correspondence(&output, &mut correspondence),
-        Ok(true)
-    );
-    assert_eq!(correspondence.completed, build.completed);
-    eprintln!(
-        "corners={CORNERS} planning_consumed={} build_consumed={} correspondence_consumed={}",
-        planning.completed, build.completed, correspondence.completed
     );
 }
 
@@ -183,12 +174,6 @@ fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
             Ok(true)
         );
         assert_eq!(validation.completed, plan.validation_work());
-        let mut correspondence = Control::default();
-        assert_eq!(
-            plan.validate_correspondence(&output, &mut correspondence),
-            Ok(true)
-        );
-        assert_eq!(correspondence.completed, plan.correspondence_work());
         if let Some(work) = previous {
             assert!(plan.work() <= work * 4);
             assert!(plan.work() >= work * 4 - 16);
@@ -205,10 +190,14 @@ fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
                     .iter()
                     .map(|v| v.to_bits())
                     .collect::<Vec<_>>(),
-                source.f64_values[i * 9..i * 9 + 9]
-                    .iter()
-                    .map(|v| v.to_bits())
-                    .collect::<Vec<_>>()
+                [0.0_f64, -0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0].map(f64::to_bits)
+            );
+            let Payload::DenseF64(range) = output.attributes[2 * i + 1].payload else {
+                panic!("generated normals retain F64 width")
+            };
+            assert_eq!(
+                range.get(&output.f64_values),
+                Some(&[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0][..])
             );
         }
     }
@@ -286,7 +275,7 @@ fn indexed_lowering_uses_source_vertex_indices_and_rejects_an_invalid_writer_val
         .unwrap();
         let output = plan.materialize(&mut Control::default());
         if bad.is_some() {
-            // The fixture can corrupt storage; production sources cannot mutate a qualified span.
+            // The fixture bypasses construction; remapped indices still check their vertex domain.
             assert!(matches!(output, Err(TypedStorageBuildError::Invariant)));
         } else {
             let output = output.unwrap();
@@ -399,51 +388,13 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
             output.validate(&mut Control::default(), [1, 1, 6, 0], 1, 0),
             Ok(true)
         );
-        assert_eq!(
-            plan.validate_correspondence(&output, &mut Control::default()),
-            Ok(true)
-        );
-    }
-}
-
-#[test]
-fn correspondence_follows_relocated_generated_and_source_payloads_and_rejects_changed_bits() {
-    let source = source(1, TopologyKind::TriangleList);
-    let mut edits = requests(1);
-    edits[0].normals = Some(VectorValues::F64(&[[0.0, 0.0, 1.0]; 3]));
-    let mut mappings = Vec::with_capacity(edits.len());
-    let plan = GeometrySelectionPlan::try_new(
-        &source,
-        &edits,
-        SceneGeometryPlanScratch::for_test(&mut mappings),
-        &mut Control::default(),
-    )
-    .unwrap();
-    let mut output = plan.materialize(&mut Control::default()).unwrap();
-    let mut f64_values = output.f64_values.to_vec();
-    f64_values.rotate_left(9);
-    output.f64_values = FiniteScalarPool::fixture(&f64_values);
-    for a in &mut output.attributes {
-        let Payload::DenseF64(range) = a.payload else {
-            panic!("dense fixture")
+        assert_eq!(plan.mapping(0).output_tangent, Some(4));
+        let Payload::DenseF64(range) = output.attributes[4].payload else {
+            panic!("generated tangents retain F64 width")
         };
-        a.payload = Payload::DenseF64(TableRange::new((range.start() + 9) % 18, range.len()));
-    }
-    let mut control = Control::default();
-    assert_eq!(
-        plan.validate_correspondence(&output, &mut control),
-        Ok(true)
-    );
-    assert_eq!(control.completed, plan.correspondence_work());
-    for scalar in [0, 9] {
-        let original = output.f64_values[scalar];
-        f64_values[scalar] = f64::from_bits(original.to_bits() ^ 1);
-        output.f64_values = FiniteScalarPool::fixture(&f64_values);
         assert_eq!(
-            plan.validate_correspondence(&output, &mut Control::default()),
-            Ok(false)
+            range.get(&output.f64_values),
+            Some(&[1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0][..])
         );
-        f64_values[scalar] = original;
-        output.f64_values = FiniteScalarPool::fixture(&f64_values);
     }
 }

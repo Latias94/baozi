@@ -67,8 +67,8 @@ remains fatal containment rather than a clean fallback.
 Concrete executors keep activation, central validation, and terminal publication in separate
 private phase functions. Their linear owners still follow this single protocol. Mutually exclusive
 failure continuations must not force every successful caller to reserve all their debug stack
-temporaries. Caller-owned scratch remains alive through correspondence validation and is released
-before ordinary terminal preparation. Ordinary-stack acceptance runs the complete public workflow
+temporaries. Caller-owned scratch remains alive through construction and central validation and
+is released before ordinary terminal preparation. Ordinary-stack acceptance runs the complete public workflow
 in debug and release, including the unpacked-package consumer; isolated operation tests alone do
 not establish that composed caller footprint.
 
@@ -231,14 +231,21 @@ finite error owner and exposes discovery-only counters through `preparation_reso
 
 `PostProcessBudgets::max_work_actions` and `storage_bytes` supply hard operation action and storage
 limits. Resource evidence names attempted/consumed work actions and exposes
-`work_action_contract() == "bounded-preparation-actions/v4"`. A normally returned bounded action
+`work_action_contract() == "bounded-preparation-actions/v5"`. A normally returned bounded action
 is consumed even on semantic error; an unwind does not fabricate completion. Numeric normal
 loops admit chunks of at most 64 rows, tightened for sparse lookups and face arithmetic so each
 chunk stays within the fixed cancellation frontier. Flat face chunks include their three-corner
 output; Copy scans retain their at-most-32-record bound. Generated normal and tangent storage
-writes and correspondence visits use one three- or four-scalar vector action. The existing
-finite tuple writer admits the whole vector and rejects non-finite values before mutation;
-correspondence still compares every scalar bit. The catalog also includes actual
+writes use one three- or four-scalar vector action. The existing finite tuple writer admits the
+whole vector and rejects non-finite values before mutation. Selected geometry has one private
+constructor over immutable source/replacement borrows; its output moves directly into retained
+storage exposing shared reads only. Source projection and precision are construction behavior,
+covered by literal source-to-output tests. Replaying that constructor would repeat the same
+mapping algorithm and adds no independent check, so selected edits do not perform value
+correspondence replay. Origin domains, vector shape and conventions qualify before writing;
+central validation still establishes topology, sparse-index order and uniqueness, descriptor
+cardinality, cross-table relations and publication bindings. Space conversion retains its
+separate correspondence contract. The catalog also includes actual
 selection/core/share/protected-terminal work. Conservative control debt is separate from this
 budget. Earlier action vocabularies have no supported numeric conversion or compatibility alias.
 `NormalOptions` contains only

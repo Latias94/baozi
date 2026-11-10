@@ -1,5 +1,4 @@
 //! Test fixture headers over the sole production selected reconstruction engine.
-use super::super::validation::TypedStorageValidationControl;
 use super::super::{
     StoredAttributeSemantic, StoredTangentBasis, StoredTangentConventions, StoredTangentEncoding,
 };
@@ -7,7 +6,6 @@ use super::test_selection::TestSelection;
 use super::{
     EditResult, GeometryStorage, StoredAttribute, StoredAttributePayload, StoredLogicalMesh,
     StoredMeshInstance, TableRange, TypedStorageBuildControl, TypedStorageBuildError, VectorValues,
-    same_range,
 };
 use crate::attribute::{
     AttributeDomain, TangentBasisConvention, TangentConventions, TangentHandednessEncoding,
@@ -176,10 +174,6 @@ impl<'a> GeometryTangentsPlan<'a> {
         self.fixture.validation_work
     }
 
-    pub(in crate::canonical_scene::store) const fn correspondence_work(&self) -> u64 {
-        self.fixture.work
-    }
-
     pub(in crate::canonical_scene::store) const fn name_bytes(&self) -> usize {
         self.fixture.capacities[4].desired_capacity()
     }
@@ -203,15 +197,6 @@ impl<'a> GeometryTangentsPlan<'a> {
         control: &mut C,
     ) -> EditResult<GeometryStorage, C::Error> {
         self.fixture.materialize(control)
-    }
-    pub(in crate::canonical_scene::store) fn validate_correspondence<
-        C: TypedStorageValidationControl,
-    >(
-        &self,
-        actual: &GeometryStorage,
-        control: &mut C,
-    ) -> Result<bool, C::Error> {
-        self.fixture.validate_correspondence(actual, control)
     }
 }
 #[cfg(test)]
