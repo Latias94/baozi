@@ -442,9 +442,11 @@ recording exact source, evidence and remaining limits. One-face preparation did 
 then separated code-page and stack contributions on the accepted source. Text-only reads remove
 most stage faults and about two microseconds from unchanged preparation in that diagnostic, but
 leave a substantial changed-operation first-use cost. The intervention itself is expensive and
-cannot enter product startup or ordinary qualification. Investigate a bounded rare-checkpoint
-outlining candidate before any broader representation change. Continue U9 attribution; final
-full-lane, memory and package gates remain required.
+cannot enter product startup or ordinary qualification. A bounded rare-checkpoint outlining
+candidate reduced the linked caller by about 5 KiB but failed two ordinary retention comparisons
+and was removed. Narrow the remaining read-only caller costs and establish actual linked control
+duplication before any broader representation change. Continue U9 attribution; final full-lane,
+memory and package gates remain required.
 
 **Files:** New `tools/consumers/scene/fixtures/external-format/{Cargo.toml,src/lib.rs}` and original fixture bytes; `tools/consumers/scene/{Cargo.toml,Cargo.lock,src/custom_scene.rs,tests/contracts.rs}`; `scripts/check_packages.py`; `docs/contributing/{format-onboarding,package-consumer-checks}.md`, format/model/ADR documentation affected by U2–U8, `README.md`, `docs/roadmap.md`; new dated final comparison receipt and lane export under `docs/reviews/`.
 

@@ -67,6 +67,17 @@ control state and failure. A smaller body or fewer faults would remain diagnosti
 uninstrumented ordinary comparison can retain the change. Prior mapped-error and finite-root
 experiments remain rejected and are not revived by this result.
 
+The rare-debt-checkpoint candidate was then implemented as one private helper extraction, with
+the exact 256-action frontier and original control/error behavior. All 327 postprocess tests,
+strict Clippy and fmt passed. It reduced the linked preparation caller to 15,252 bytes, with a
+628-byte out-of-line helper. Two contemporaneous 36-lane ordinary comparisons succeeded
+semantically but produced no latency improvement exceeding both endpoint IQRs in both rounds.
+STL1 preparation moved from 2.792 / 2.688 us to 2.500 / 2.583 us; candidate IQRs were
+0.885 / 0.666 us. The implementation was rejected and its single owned file restored after
+hash verification. `cold-debt-checkpoint-*` artifacts retain the source, binary, linked sizes,
+raw reports and decision. This negative result does not remove the measured first-touch effect;
+it rejects this particular code-layout intervention.
+
 ## Evidence and cleanup
 
 Machine-local evidence is under `target/review/format-depth-execution/cold-text-prefault/`:
