@@ -1,3 +1,7 @@
+use super::super::execution::{
+    StoreFailureStorage, StoreImporterBoundary, StoreInvocationError, execute_failure_storage,
+    map_execution_error,
+};
 use super::super::{RawStoreAssembly, StoreFallbackState, bind_resolved_success_failure};
 use super::central_driver::{
     CentralFailureFacts, CentralPendingDecision, CentralValidationFacts, CentralValidationRequest,
@@ -542,6 +546,18 @@ where
 
     pub const fn outcome_evidence_member_count(&self) -> u64 {
         self.destinations.outcome_evidence_members.get()
+    }
+
+    /// Lends only admitted failure storage while the validated candidate remains immutable.
+    /// The original operation retains its control, logical capacity and physical lease owners.
+    pub fn with_failure_storage<R, E: From<StoreInvocationError>>(
+        &mut self,
+        boundary: &StoreImporterBoundary,
+        body: impl for<'borrow, 'op> FnOnce(StoreFailureStorage<'borrow, 'op, O, PP, U>) -> Result<R, E>,
+    ) -> Result<R, E> {
+        let store = self.owner.storage_mut().storage_mut();
+        let parts = store.raw.failure_parts().map_err(map_execution_error)?;
+        execute_failure_storage(parts, &store.domain, boundary, body)
     }
 
     /// Leaves the actual candidate and proof in their host until the retained body is disposed.

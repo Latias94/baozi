@@ -685,6 +685,7 @@ enum FailureEvidenceMode {
 struct LifecycleFormatCause {
     mode: FailureEvidenceMode,
     visits: Arc<AtomicUsize>,
+    drops: Arc<AtomicUsize>,
 }
 
 impl fmt::Display for LifecycleFormatCause {
@@ -728,6 +729,7 @@ impl FormatFailureEvidenceProducer for LifecycleFormatCause {
 
 impl Drop for LifecycleFormatCause {
     fn drop(&mut self) {
+        self.drops.fetch_add(1, Ordering::AcqRel);
         if matches!(self.mode, FailureEvidenceMode::DropPanics) {
             panic!("format failure producer drop panic");
         }
@@ -820,12 +822,15 @@ enum FailureReturnMode {
     Return,
     Swallow,
     CancelAfterCreate,
+    RejectBeforeCreate,
 }
 
 struct LifecycleFailureImporter {
     evidence: FailureEvidenceMode,
     return_mode: FailureReturnMode,
+    submit_before_failure: bool,
     visits: Arc<AtomicUsize>,
+    drops: Arc<AtomicUsize>,
     cancellation: Option<CancellationToken>,
 }
 
@@ -1149,6 +1154,7 @@ impl Format for TerminalLatchImporter {
             let terminal_failure = context.format_failure(LifecycleFormatCause {
                 mode: FailureEvidenceMode::Normal,
                 visits: Arc::clone(&self.format_detail_callbacks),
+                drops: Arc::new(AtomicUsize::new(0)),
             });
             Err(terminal_failure)
         })();
@@ -1164,7 +1170,9 @@ impl LifecycleFailureImporter {
         Self {
             evidence,
             return_mode: FailureReturnMode::Return,
+            submit_before_failure: false,
             visits,
+            drops: Arc::new(AtomicUsize::new(0)),
             cancellation: None,
         }
     }
@@ -1206,13 +1214,20 @@ impl Format for LifecycleFailureImporter {
         _options: &Self::Options,
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
+        if self.submit_before_failure {
+            support::submit_minimal_scene(context)?;
+        }
+        if matches!(self.return_mode, FailureReturnMode::RejectBeforeCreate) {
+            drop(context.resource_limit_exceeded("test-before-format-failure", 0));
+        }
         {
             let failure = context.format_failure(LifecycleFormatCause {
                 mode: self.evidence,
                 visits: Arc::clone(&self.visits),
+                drops: Arc::clone(&self.drops),
             });
             match self.return_mode {
-                FailureReturnMode::Return => Err(failure),
+                FailureReturnMode::Return | FailureReturnMode::RejectBeforeCreate => Err(failure),
                 FailureReturnMode::Swallow => {
                     drop(failure);
                     Ok::<(), baozi_import::ParseFailure>(())
@@ -1226,7 +1241,11 @@ impl Format for LifecycleFailureImporter {
                 }
             }
         }?;
-        support::submit_minimal_scene(context)
+        if self.submit_before_failure {
+            Ok(())
+        } else {
+            support::submit_minimal_scene(context)
+        }
     }
 }
 
@@ -3294,7 +3313,7 @@ fn large_format_failure_producer_is_destroyed_after_bounded_evidence_capture() {
 
 #[test]
 fn format_failure_storage_survives_all_terminal_evidence_paths() {
-    for mode in [
+    for (submit_before_failure, mode) in [
         FailureEvidenceMode::Normal,
         FailureEvidenceMode::CodePanics,
         FailureEvidenceMode::InvalidCode,
@@ -3302,12 +3321,15 @@ fn format_failure_storage_survives_all_terminal_evidence_paths() {
         FailureEvidenceMode::DetailsPanic,
         FailureEvidenceMode::DetailsRejected,
         FailureEvidenceMode::DropPanics,
-    ] {
+    ]
+    .into_iter()
+    .flat_map(|mode| [false, true].map(|submitted| (submitted, mode)))
+    {
         let visits = Arc::new(AtomicUsize::new(0));
-        let request = request_for(LifecycleFailureImporter::returning(
-            mode,
-            Arc::clone(&visits),
-        ));
+        let mut importer = LifecycleFailureImporter::returning(mode, Arc::clone(&visits));
+        importer.submit_before_failure = submit_before_failure;
+        let drops = Arc::clone(&importer.drops);
+        let request = request_for(importer);
         let failure = read_bytes(
             &request,
             AssetPath::new("asset.lifecycle-failure").unwrap(),
@@ -3318,7 +3340,17 @@ fn format_failure_storage_survives_all_terminal_evidence_paths() {
 
         match mode {
             FailureEvidenceMode::Normal => {
-                assert!(matches!(failure.cause(), ImportCause::Format(_)));
+                let ImportCause::Format(envelope) = failure.cause() else {
+                    panic!(
+                        "expected typed format evidence after submit={submit_before_failure}: {:?}",
+                        failure.cause()
+                    )
+                };
+                assert_eq!(envelope.code(), "test.lifecycle_failure");
+                assert!(matches!(
+                    envelope.details().get(0).unwrap().value(),
+                    FormatFailureDetailValue::Unsigned(7)
+                ));
                 assert_eq!(visits.load(Ordering::Acquire), 1);
             }
             FailureEvidenceMode::CodePanics
@@ -3357,7 +3389,9 @@ fn format_failure_storage_survives_all_terminal_evidence_paths() {
                 assert_eq!(visits.load(Ordering::Acquire), 1);
             }
         }
+        assert_eq!(drops.load(Ordering::Acquire), 1);
         assert_eq!(failure.ledger().current_live_bytes(), 0);
+        assert_eq!(failure.ledger().committed_canonical_members(), 0);
     }
 }
 
@@ -3446,106 +3480,174 @@ fn diagnostic_callback_panics_have_their_own_stable_boundary_and_code() {
 
 #[test]
 fn format_failure_storage_is_admitted_before_trusted_callbacks() {
-    let baseline_visits = Arc::new(AtomicUsize::new(0));
-    let baseline_request = request_for(LifecycleFailureImporter::returning(
-        FailureEvidenceMode::Normal,
-        Arc::clone(&baseline_visits),
-    ));
-    let source = AssetPath::new("asset.lifecycle-failure").unwrap();
-    let baseline = read_bytes(
-        &baseline_request,
-        source.clone(),
-        b"primary",
-        ImportOperationControl::default(),
-    )
-    .expect_err("baseline format failure");
-    assert_eq!(baseline_visits.load(Ordering::Acquire), 1);
-
-    let mut limits = ResourceLimits::default();
-    limits.max_live_bytes = baseline
-        .ledger()
-        .peak_live_bytes()
-        .checked_sub(1)
-        .expect("format failure admission raises the live peak");
-    let rejected_visits = Arc::new(AtomicUsize::new(0));
-    let rejected_request = request_for_with_limits(
-        LifecycleFailureImporter::returning(
+    for submit_before_failure in [false, true] {
+        let baseline_visits = Arc::new(AtomicUsize::new(0));
+        let mut importer = LifecycleFailureImporter::returning(
             FailureEvidenceMode::Normal,
-            Arc::clone(&rejected_visits),
-        ),
-        limits,
-    );
-    let rejected = read_bytes(
-        &rejected_request,
-        source,
-        b"primary",
-        ImportOperationControl::default(),
-    )
-    .expect_err("one byte below the observed peak must reject admission");
+            Arc::clone(&baseline_visits),
+        );
+        importer.submit_before_failure = submit_before_failure;
+        let baseline_request = request_for(importer);
+        let source = AssetPath::new("asset.lifecycle-failure").unwrap();
+        let baseline = read_bytes(
+            &baseline_request,
+            source.clone(),
+            b"primary",
+            ImportOperationControl::default(),
+        )
+        .expect_err("baseline format failure");
+        assert_eq!(baseline_visits.load(Ordering::Acquire), 1);
 
-    assert_eq!(rejected_visits.load(Ordering::Acquire), 0);
-    assert!(matches!(rejected.cause(), ImportCause::Scope(_)));
-    assert_eq!(rejected.ledger().current_live_bytes(), 0);
+        let mut limits = ResourceLimits::default();
+        limits.max_live_bytes = baseline
+            .ledger()
+            .peak_live_bytes()
+            .checked_sub(1)
+            .expect("format failure admission raises the live peak");
+        for mode in [FailureEvidenceMode::Normal, FailureEvidenceMode::DropPanics] {
+            let rejected_visits = Arc::new(AtomicUsize::new(0));
+            let mut importer =
+                LifecycleFailureImporter::returning(mode, Arc::clone(&rejected_visits));
+            importer.submit_before_failure = submit_before_failure;
+            let drops = Arc::clone(&importer.drops);
+            let rejected_request = request_for_with_limits(importer, limits.clone());
+            let rejected = read_bytes(
+                &rejected_request,
+                source.clone(),
+                b"primary",
+                ImportOperationControl::default(),
+            )
+            .expect_err("one byte below the observed peak must reject admission");
+
+            assert_eq!(rejected_visits.load(Ordering::Acquire), 0);
+            assert_eq!(drops.load(Ordering::Acquire), 1);
+            if submit_before_failure {
+                assert_eq!(rejected.last_completed().phase(), ImportPhase::Validated);
+                assert!(matches!(
+                    rejected.cause(),
+                    ImportCause::OperationTerminal(cause)
+                        if cause.class() == ImportTerminalFailureClass::Ledger
+                ));
+            } else {
+                assert!(matches!(
+                    rejected.cause(),
+                    ImportCause::Scope(abort)
+                        if matches!(abort.cause(), ScopeAbortCause::Ledger(LedgerCause::LimitExceeded { .. }))
+                ));
+            }
+            assert!(matches!(
+                rejected.ledger().terminal_cause(),
+                ImportTerminalCause::Failure(cause)
+                    if cause.class() == ImportTerminalFailureClass::Ledger
+            ));
+            assert_eq!(rejected.ledger().current_live_bytes(), 0);
+            assert_eq!(rejected.ledger().committed_canonical_members(), 0);
+        }
+    }
+}
+
+#[test]
+fn terminal_format_failure_entry_disposes_the_producer_and_preserves_the_first_cause() {
+    for submit_before_failure in [false, true] {
+        let visits = Arc::new(AtomicUsize::new(0));
+        let mut importer = LifecycleFailureImporter::returning(
+            FailureEvidenceMode::DropPanics,
+            Arc::clone(&visits),
+        );
+        importer.submit_before_failure = submit_before_failure;
+        importer.return_mode = FailureReturnMode::RejectBeforeCreate;
+        let drops = Arc::clone(&importer.drops);
+        let failure = read_bytes(
+            &request_for(importer),
+            AssetPath::new("asset.lifecycle-failure").unwrap(),
+            b"primary",
+            ImportOperationControl::default(),
+        )
+        .expect_err("a denied evidence producer cannot replace the latched failure");
+
+        assert!(matches!(
+            failure.cause(),
+            ImportCause::Scope(abort)
+                if matches!(abort.cause(), ScopeAbortCause::ResourceLimit {
+                    resource: "test-before-format-failure",
+                    limit: 0,
+                })
+        ));
+        assert_eq!(visits.load(Ordering::Acquire), 0);
+        assert_eq!(drops.load(Ordering::Acquire), 1);
+        assert_eq!(failure.ledger().current_live_bytes(), 0);
+        assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    }
 }
 
 #[test]
 fn swallowed_format_failure_is_a_descriptor_contract_failure() {
-    let visits = Arc::new(AtomicUsize::new(0));
-    let request = request_for(LifecycleFailureImporter {
-        evidence: FailureEvidenceMode::Normal,
-        return_mode: FailureReturnMode::Swallow,
-        visits: Arc::clone(&visits),
-        cancellation: None,
-    });
-    let failure = read_bytes(
-        &request,
-        AssetPath::new("asset.lifecycle-failure").unwrap(),
-        b"primary",
-        ImportOperationControl::default(),
-    )
-    .expect_err("a parser cannot swallow a format failure capability");
+    for submit_before_failure in [false, true] {
+        let visits = Arc::new(AtomicUsize::new(0));
+        let request = request_for(LifecycleFailureImporter {
+            evidence: FailureEvidenceMode::Normal,
+            return_mode: FailureReturnMode::Swallow,
+            submit_before_failure,
+            visits: Arc::clone(&visits),
+            drops: Arc::new(AtomicUsize::new(0)),
+            cancellation: None,
+        });
+        let failure = read_bytes(
+            &request,
+            AssetPath::new("asset.lifecycle-failure").unwrap(),
+            b"primary",
+            ImportOperationControl::default(),
+        )
+        .expect_err("a parser cannot swallow a format failure capability");
 
-    let ImportCause::Scope(abort) = failure.cause() else {
-        panic!("expected a scope contract failure")
-    };
-    assert!(
-        matches!(
-            abort.cause(),
-            ScopeAbortCause::DescriptorContract { code }
-                if *code == "format-failure-was-swallowed"
-        ),
-        "unexpected swallowed failure: {:?}",
-        abort.cause()
-    );
-    assert_eq!(visits.load(Ordering::Acquire), 1);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
+        let ImportCause::Scope(abort) = failure.cause() else {
+            panic!("expected a scope contract failure")
+        };
+        assert!(
+            matches!(
+                abort.cause(),
+                ScopeAbortCause::DescriptorContract { code }
+                    if *code == "format-failure-was-swallowed"
+            ),
+            "unexpected swallowed failure: {:?}",
+            abort.cause()
+        );
+        assert_eq!(visits.load(Ordering::Acquire), 1);
+        assert_eq!(failure.ledger().current_live_bytes(), 0);
+        assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    }
 }
 
 #[test]
 fn post_parse_cancellation_releases_staged_format_failure_storage() {
-    let cancellation = CancellationToken::new();
-    let visits = Arc::new(AtomicUsize::new(0));
-    let request = request_for(LifecycleFailureImporter {
-        evidence: FailureEvidenceMode::Normal,
-        return_mode: FailureReturnMode::CancelAfterCreate,
-        visits: Arc::clone(&visits),
-        cancellation: Some(cancellation.clone()),
-    });
-    let control = ImportOperationControl::default().with_cancellation(cancellation);
-    let failure = read_bytes(
-        &request,
-        AssetPath::new("asset.lifecycle-failure").unwrap(),
-        b"primary",
-        control,
-    )
-    .expect_err("post-parse cancellation must override the returned format failure");
+    for submit_before_failure in [false, true] {
+        let cancellation = CancellationToken::new();
+        let visits = Arc::new(AtomicUsize::new(0));
+        let request = request_for(LifecycleFailureImporter {
+            evidence: FailureEvidenceMode::Normal,
+            return_mode: FailureReturnMode::CancelAfterCreate,
+            submit_before_failure,
+            visits: Arc::clone(&visits),
+            drops: Arc::new(AtomicUsize::new(0)),
+            cancellation: Some(cancellation.clone()),
+        });
+        let control = ImportOperationControl::default().with_cancellation(cancellation);
+        let failure = read_bytes(
+            &request,
+            AssetPath::new("asset.lifecycle-failure").unwrap(),
+            b"primary",
+            control,
+        )
+        .expect_err("post-parse cancellation must override the returned format failure");
 
-    let ImportCause::Scope(abort) = failure.cause() else {
-        panic!("expected a cancellation scope failure")
-    };
-    assert!(matches!(abort.cause(), ScopeAbortCause::Control(_)));
-    assert_eq!(visits.load(Ordering::Acquire), 1);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
+        let ImportCause::Scope(abort) = failure.cause() else {
+            panic!("expected a cancellation scope failure")
+        };
+        assert!(matches!(abort.cause(), ScopeAbortCause::Control(_)));
+        assert_eq!(visits.load(Ordering::Acquire), 1);
+        assert_eq!(failure.ledger().current_live_bytes(), 0);
+        assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    }
 }
 
 #[test]

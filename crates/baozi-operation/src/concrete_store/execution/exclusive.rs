@@ -1093,6 +1093,26 @@ where
     execute_invocation_region(context, RegionPolicy::Exclusive, body)
 }
 
+pub(in crate::concrete_store) fn execute_failure_storage<'op, O, PP, U, R, E>(
+    parts: ExclusiveOperationParts<'op, O, StorePhaseKey, PP, U, StoreDimensionKey>,
+    domain: &'op StoreKeyDomain,
+    boundary: &'op StoreImporterBoundary,
+    body: impl for<'borrow, 'region> FnOnce(
+        StoreFailureStorage<'borrow, 'region, O, PP, U>,
+    ) -> Result<R, E>,
+) -> Result<R, E>
+where
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    E: From<StoreInvocationError>,
+{
+    let context = bind_invocation_context(parts, domain, Some(boundary))?;
+    execute_invocation_region(context, RegionPolicy::Service, |context| {
+        body(context.failure_storage())
+    })
+}
+
 fn execute_invocation_region<
     'op,
     O: OperationOwner,

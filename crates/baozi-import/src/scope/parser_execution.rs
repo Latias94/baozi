@@ -78,6 +78,64 @@ impl<'borrow, 'op, 'session> ParseServices<'borrow, 'op, 'session> {
 }
 
 impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
+    pub(super) fn capture_format_failure<P: FormatFailureEvidenceProducer>(
+        &mut self,
+        producer: P,
+    ) -> ParseFailure {
+        let mut producer = Some(producer);
+        let captured = (|| {
+            preflight_terminal(self.terminal)?;
+            if self.callback_active.get() {
+                return Err(self.descriptor_contract_failure("parse-capability-reentered"));
+            }
+            let result = self
+                .store_owner
+                .with_failure_storage(|storage, vocabulary| {
+                    capture_format_failure(
+                        FormatFailureHost::bind(
+                            (storage, vocabulary),
+                            &self.entry,
+                            self.terminal,
+                            &self.callback_active,
+                            self.format_failure_storage,
+                        ),
+                        producer
+                            .take()
+                            .expect("failure capture executes at most once"),
+                    )
+                });
+            match result {
+                Ok(failure) => Ok(failure),
+                Err(cause) => Err(self
+                    .store_owner
+                    .parser_runtime_failure(cause, self.terminal)),
+            }
+        })();
+
+        if let Some(producer) = producer.take() {
+            let _callback = if self.callback_active.replace(true) {
+                None
+            } else {
+                Some(ParseCallbackGuard {
+                    active: &self.callback_active,
+                })
+            };
+            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(producer))) {
+                discard_untrusted_panic_payload(payload);
+                return latch_abort(
+                    self.terminal,
+                    ScopeAbortCause::TrustedExtension {
+                        boundary: TrustedExtensionBoundary::FormatFailureDetail,
+                        code: "format-failure-producer-drop-panicked",
+                    },
+                );
+            }
+        }
+        match captured {
+            Ok(failure) | Err(failure) => failure,
+        }
+    }
+
     /// Replacement entry: the real registry and the actual session outcome owner close it.
     #[allow(
         clippy::result_large_err,
@@ -183,7 +241,7 @@ pub(super) struct FormatFailureHost<'b, 'op> {
     format_failure_storage: &'b RefCell<FailureEvidenceStorage>,
 }
 impl<'b, 'op> FormatFailureHost<'b, 'op> {
-    pub(crate) fn services(
+    pub(crate) fn bind(
         (storage, vocabulary): (FailureStorage<'b, 'op>, &'b ImportStoreVocabulary),
         entry: &'b RegistryEntry,
         terminal: &'b RefCell<Option<ScopeAbortCause>>,

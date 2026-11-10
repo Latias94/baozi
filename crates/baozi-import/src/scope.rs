@@ -1799,24 +1799,6 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
     }
 }
 
-impl ParseServices<'_, '_, '_> {
-    pub fn format_failure<P>(&mut self, producer: P) -> ParseFailure
-    where
-        P: FormatFailureEvidenceProducer,
-    {
-        parser_execution::capture_format_failure(
-            parser_execution::FormatFailureHost::services(
-                self.store.failure_storage(),
-                self.views.entry,
-                self.views.terminal,
-                self.views.callback_active,
-                self.views.failure_storage,
-            ),
-            producer,
-        )
-    }
-}
-
 impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
     fn dependency_failure(
         &self,

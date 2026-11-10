@@ -106,9 +106,7 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
         &mut self,
         producer: P,
     ) -> ParseFailure {
-        match self.with_services(|services| Ok(services.format_failure(producer))) {
-            Ok(failure) | Err(failure) => failure,
-        }
+        self.capture_format_failure(producer)
     }
 
     /// Creates fallible typed scratch storage owned by this session.

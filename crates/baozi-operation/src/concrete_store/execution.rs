@@ -7,7 +7,9 @@ pub use exclusive::{
     StoreActionExecution, StoreExtensionResult, StoreFailureStorage, StoreImporterBoundary,
     StoreInvocation, StoreInvocationLayout, StoreInvocationServices,
 };
-pub(super) use exclusive::{execute_store_action_parts, execute_store_parts};
+pub(super) use exclusive::{
+    execute_failure_storage, execute_store_action_parts, execute_store_parts,
+};
 
 /// Ordinary storage and real poll authority, borrowing no numeric work or progress state.
 pub struct StoreOrdinaryStorage<'b, 'op: 'b, O, PP, U> {

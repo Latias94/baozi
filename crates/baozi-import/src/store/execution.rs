@@ -155,15 +155,6 @@ impl<'loan, 'op> ImportStoreServices<'loan, 'op> {
             )
             .map_err(|cause| self.runtime_error(cause))
     }
-
-    pub(crate) fn failure_storage(
-        &mut self,
-    ) -> (
-        StoreFailureStorage<'_, 'op, ImportOperationOwner, ImportProgressPhase, ImportProgressUnit>,
-        &ImportStoreVocabulary,
-    ) {
-        (self.raw.failure_storage(), self.vocabulary)
-    }
 }
 
 pub(crate) struct ImportOrdinaryStorage<'b, 'op: 'b> {
@@ -361,5 +352,38 @@ impl ImportStoreSessionOwner<'_> {
             ));
         };
         owner.with_service_execution(importer_boundary, |numeric| action(numeric, vocabulary))
+    }
+
+    pub(crate) fn with_failure_storage<R>(
+        &mut self,
+        action: impl for<'borrow, 'op> FnOnce(
+            StoreFailureStorage<
+                'borrow,
+                'op,
+                ImportOperationOwner,
+                ImportProgressPhase,
+                ImportProgressUnit,
+            >,
+            &ImportStoreVocabulary,
+        ) -> R,
+    ) -> Result<R, StoreInvocationError> {
+        let ImportStoreSessionData {
+            state,
+            vocabulary,
+            importer_boundary,
+            ..
+        } = &mut self.storage[0];
+        match state {
+            ImportStoreSessionState::Dormant(owner) => owner
+                .with_service_execution(importer_boundary, |numeric| {
+                    Ok(action(numeric.failure_storage(), vocabulary))
+                }),
+            ImportStoreSessionState::Pending(scene_activation::ImportPendingScene::Candidate {
+                owner,
+                ..
+            }) => owner
+                .with_failure_storage(importer_boundary, |storage| Ok(action(storage, vocabulary))),
+            _ => Err(baozi_operation::StoreRuntimeError::FallbackOnly),
+        }
     }
 }
