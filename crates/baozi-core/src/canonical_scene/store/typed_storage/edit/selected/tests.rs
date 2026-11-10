@@ -97,6 +97,63 @@ fn requests<'a>(count: usize) -> Vec<SceneGeometryReplacement<'a>> {
 }
 
 #[test]
+fn planning_admits_span_sizes_without_consuming_future_scalar_writes() {
+    const CORNERS: usize = 3 * 1024;
+    let mut source = source(1, TopologyKind::TriangleList);
+    source.u32_values = [0, 1, 2].repeat(CORNERS / 3).into();
+    source.primitives[0].indices = Some(TableRange::new(0, CORNERS));
+    source.primitives[0].corner_count = CORNERS as u32;
+    source.primitives[0].face_count = (CORNERS / 3) as u32;
+    let normals = vec![[0.0_f64, -0.0, 1.0]; CORNERS];
+    let mut edits = requests(1);
+    edits[0].normals = Some(VectorValues::F64(&normals));
+    let mut mappings = Vec::with_capacity(1);
+    // Validate every new vector, with a fixed allowance for the source descriptors and plan.
+    let mut planning = Control {
+        completed: 0,
+        stop: Some(CORNERS as u64 + 32),
+    };
+    let plan = GeometrySelectionPlan::try_new(
+        &source,
+        &edits,
+        SceneGeometryPlanScratch::for_test(&mut mappings),
+        &mut planning,
+    )
+    .expect("planning must not spend the later scalar-write allowance");
+    assert_eq!(
+        plan.capacities().map(|p| p.desired_capacity()),
+        [1, 1, 2, 0, 0, 0, 9 + CORNERS * 3, CORNERS, 0]
+    );
+    let mut build = Control::default();
+    let output = plan.materialize(&mut build).unwrap();
+    assert_eq!(build.completed, 4 * CORNERS as u64 + 16);
+    assert_eq!(build.completed, plan.work());
+    assert!(planning.completed < build.completed);
+    assert_eq!(output.u32_values.as_slice(), source.u32_values.as_slice());
+    assert_eq!(
+        output.f64_values[9..]
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>(),
+        normals
+            .as_flattened()
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>()
+    );
+    let mut correspondence = Control::default();
+    assert_eq!(
+        plan.validate_correspondence(&output, &mut correspondence),
+        Ok(true)
+    );
+    assert_eq!(correspondence.completed, build.completed);
+    eprintln!(
+        "corners={CORNERS} planning_consumed={} build_consumed={} correspondence_consumed={}",
+        planning.completed, build.completed, correspondence.completed
+    );
+}
+
+#[test]
 fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
     let mut previous = None;
     for count in [32, 128, 512] {
