@@ -1396,7 +1396,7 @@ fn dependent_normal_and_tangent_morph_deltas_reject_while_position_only_is_prese
                 target,
                 replacement(vertex_options()),
                 PostProcessControl::default(),
-                |cause| matches!(cause, TangentCause::MorphDeltas),
+                |cause| matches!(cause, TangentCause::MorphDeltas { semantic: actual } if *actual == semantic),
             )
         };
         assert!(
@@ -1436,7 +1436,14 @@ fn preserve_returns_before_morph_rejection_but_replace_rejects_the_same_input() 
         target,
         replacement(vertex_options()),
         PostProcessControl::default(),
-        |cause| matches!(cause, TangentCause::MorphDeltas),
+        |cause| {
+            matches!(
+                cause,
+                TangentCause::MorphDeltas {
+                    semantic: MorphDeltaSemantic::Normal
+                }
+            )
+        },
     ));
 }
 

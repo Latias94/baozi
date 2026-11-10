@@ -16,26 +16,27 @@ use crate::prepare::cleanup_tests::{self, Branch, Event};
 use crate::{PostProcessControlCause, PostProcessResourceEvidence};
 use baozi_core::__scene_integration::integration::{
     PreparedFiniteSceneEditPublication, ResolvedSceneSpaceConversion, SceneCanonicalRootTag,
-    SceneEditAdmission, SceneEditEvidence, SceneEditEvidenceTag, SceneEditGenerationRejection,
-    SceneEditOutput, SceneEditPostflight, SceneEditRejection, SceneEditTransaction,
-    SceneEditValidationProof, SceneSpaceConversionIssue, consume_finite_scene_edit_freeze_permit,
+    SceneEditAdmission, SceneEditCompileError, SceneEditEvidence, SceneEditEvidenceTag,
+    SceneEditGenerationRejection, SceneEditOutput, SceneEditPostflight, SceneEditRejection,
+    SceneEditTransaction, SceneEditValidationProof, SceneSpaceConversionIssue,
+    consume_finite_scene_edit_freeze_permit,
 };
 use baozi_core::{SceneValidationLimits, ValidatedScene};
 use baozi_operation::__retained_store_integration::activation::{
-    CanonicalActivationSeal, CanonicalActivationSlots, CanonicalFinal, CanonicalGenerationSlots,
-    CanonicalOutputSlot, CanonicalProofSlot, CanonicalSemanticWorkError,
-    CanonicalValidationProgress, CanonicalValidationSlots, FiniteActivatedSession,
-    FiniteCanonicalActivationOutcome, FiniteCanonicalCentralValidationOutcome,
-    FiniteCanonicalFreezePermitIssue, FiniteCanonicalInvocationOutcome,
-    FiniteCanonicalOperationPublication, FiniteCentralCandidate, FiniteSessionOutcomeOwner,
-    StoreCanonicalRejection, StoreNeverActivatedCause,
+    CanonicalActivationSeal, CanonicalActivationSlots, CanonicalFinal, CanonicalFreezeInterruption,
+    CanonicalFreezeInterruptionClass, CanonicalGenerationSlots, CanonicalOutputSlot,
+    CanonicalProofSlot, CanonicalSemanticWorkError, CanonicalValidationProgress,
+    CanonicalValidationSlots, FiniteActivatedSession, FiniteCanonicalActivationOutcome,
+    FiniteCanonicalCentralValidationOutcome, FiniteCanonicalFreezePermitIssue,
+    FiniteCanonicalInvocationOutcome, FiniteCanonicalOperationPublication, FiniteCentralCandidate,
+    FiniteSessionOutcomeOwner, StoreCanonicalRejection, StoreNeverActivatedCause,
 };
 use baozi_operation::__retained_store_integration::authority::{
     CanonicalInheritanceSource, PreparedFiniteStoreEvidenceOnlyOutcome, PreparedFiniteStoreFallback,
 };
 use baozi_operation::{
     PublishedFiniteStoreFallbackParts, RecordBlock, StorePreparationFailureClass,
-    StoreRuntimeError, StoreTerminalCause,
+    StoreRuntimeError, StoreTerminalCause, StoreWorkError,
 };
 
 #[allow(
@@ -92,7 +93,17 @@ pub(crate) enum EditCause {
         cause: PostProcessControlCause,
     },
     FinalControl,
-    CoreRejected,
+    TangentDependency,
+    Limit {
+        resource: &'static str,
+        unit: crate::SceneEditLimitUnit,
+        actual: u64,
+        maximum: u64,
+    },
+    CompileInvalidTarget,
+    CompileSemanticRead,
+    CompileInvalidSource,
+    CompileSizeOverflow,
     PrecisionLoss {
         semantic: baozi_core::AttributeSemanticKind,
     },
@@ -102,8 +113,17 @@ pub(crate) enum EditCause {
     SpaceIssue {
         issue: SceneSpaceConversionIssue,
     },
-    CentralValidation,
+    CentralValidation {
+        source: StoreWorkError,
+    },
     Publication,
+    PublicationRejected {
+        class: StorePreparationFailureClass,
+        code: u32,
+    },
+    GenerationExhausted {
+        code: u32,
+    },
 }
 
 impl EditCause {
@@ -306,7 +326,10 @@ pub(crate) fn finish_bound_edit(
             if cause.class() == StorePreparationFailureClass::Control {
                 EditCause::FinalControl
             } else {
-                EditCause::Publication
+                EditCause::PublicationRejected {
+                    class: cause.class(),
+                    code: cause.code(),
+                }
             },
             resources,
             FailureOwner::None,
@@ -380,11 +403,13 @@ fn finish_edit(
             ))
         }
         FiniteCanonicalInvocationOutcome::Interrupted(interrupted) => {
-            let cause = interrupted
-                .cause()
-                .control_cause()
-                .cloned()
-                .map_or(EditCause::CentralValidation, EditCause::control);
+            let source = interrupted.cause();
+            let cause = match source.control_cause() {
+                Some(control) => EditCause::control(control.clone()),
+                None => EditCause::CentralValidation {
+                    source: source.clone(),
+                },
+            };
             #[cfg(test)]
             cleanup_tests::record(Event::Preparing(Branch::Interrupted));
             Err(resolve_fallback(
@@ -477,11 +502,7 @@ fn publish_candidate<'inv>(
     let permit = match freeze {
         FiniteCanonicalFreezePermitIssue::Ready(permit) => permit,
         FiniteCanonicalFreezePermitIssue::Interrupted(rooted) => {
-            let cause = rooted
-                .cause()
-                .control_cause()
-                .cloned()
-                .map_or(EditCause::Publication, EditCause::control);
+            let cause = publication_interruption(rooted.cause());
             return Err(resolve_fallback(
                 || rooted.prepare_minimal_fallback(),
                 cause,
@@ -489,11 +510,7 @@ fn publish_candidate<'inv>(
             ));
         }
         FiniteCanonicalFreezePermitIssue::DestinationRejected(rooted) => {
-            let cause = rooted
-                .cause()
-                .control_cause()
-                .cloned()
-                .map_or(EditCause::Publication, EditCause::control);
+            let cause = publication_interruption(rooted.cause());
             return Err(resolve_fallback(
                 || rooted.prepare_minimal_fallback(),
                 cause,
@@ -517,14 +534,52 @@ fn publish_candidate<'inv>(
                 resources,
             })
         }
-        PreparedFiniteSceneEditPublication::MinimalFallback { store } => {
-            Err(publish_fallback(store, EditCause::Publication))
+        PreparedFiniteSceneEditPublication::MinimalFallback { store } => Err(publish_fallback(
+            store,
+            EditCause::GenerationExhausted {
+                code: SceneEditGenerationRejection.stable_code(),
+            },
+        )),
+    }
+}
+
+fn publication_interruption(cause: &CanonicalFreezeInterruption) -> EditCause {
+    if let Some(control) = cause.control_cause() {
+        return EditCause::control(control.clone());
+    }
+    let class = match cause.class() {
+        CanonicalFreezeInterruptionClass::Control => StorePreparationFailureClass::Control,
+        CanonicalFreezeInterruptionClass::ProductGraph => {
+            StorePreparationFailureClass::ProductGraph
         }
+        CanonicalFreezeInterruptionClass::Ledger => StorePreparationFailureClass::Ledger,
+    };
+    EditCause::PublicationRejected {
+        class,
+        code: cause.stable_code(),
     }
 }
 
 fn core_requested(cause: &SceneEditRejection) -> EditCause {
     match cause {
+        SceneEditRejection::TangentDependency => EditCause::TangentDependency,
+        SceneEditRejection::Limit {
+            resource,
+            unit,
+            actual,
+            maximum,
+        } => EditCause::Limit {
+            resource,
+            unit: *unit,
+            actual: *actual,
+            maximum: *maximum,
+        },
+        SceneEditRejection::Compile(source) => match source {
+            SceneEditCompileError::InvalidTarget => EditCause::CompileInvalidTarget,
+            SceneEditCompileError::SemanticRead => EditCause::CompileSemanticRead,
+            SceneEditCompileError::InvalidSource => EditCause::CompileInvalidSource,
+            SceneEditCompileError::SizeOverflow => EditCause::CompileSizeOverflow,
+        },
         SceneEditRejection::Runtime(cause) => cause.clone().into(),
         SceneEditRejection::PrecisionLoss { semantic } => EditCause::PrecisionLoss {
             semantic: *semantic,
@@ -533,7 +588,6 @@ fn core_requested(cause: &SceneEditRejection) -> EditCause {
         SceneEditRejection::MorphDependency { semantic } => EditCause::MorphDependency {
             semantic: *semantic,
         },
-        _ => EditCause::CoreRejected,
     }
 }
 
@@ -570,11 +624,22 @@ fn terminal_cause(cause: EditCause, terminal: StoreTerminalCause) -> EditCause {
             if failure.class() == StorePreparationFailureClass::Control =>
         {
             match cause {
-                cause @ EditCause::Control { .. } => cause,
+                cause @ EditCause::Control { .. }
+                | cause @ EditCause::PublicationRejected {
+                    class: StorePreparationFailureClass::Control,
+                    ..
+                } => cause,
                 _ => EditCause::FinalControl,
             }
         }
-        _ => cause,
+        StoreTerminalCause::Failure(failure) => match cause {
+            EditCause::Publication => EditCause::PublicationRejected {
+                class: failure.class(),
+                code: failure.code(),
+            },
+            cause => cause,
+        },
+        StoreTerminalCause::Success => cause,
     }
 }
 
@@ -605,4 +670,103 @@ fn published_fallback(
             _terminal_account: terminal_account,
         },
     )
+}
+
+#[cfg(test)]
+mod error_tests {
+    use super::*;
+    use baozi_core::__scene_integration::integration::SceneEditCompileError;
+
+    fn semantic(rejection: &SceneEditRejection) -> EditSemanticFailure {
+        EditSemanticFailure {
+            cause: core_requested(rejection),
+            resources: None,
+            owner: FailureOwner::None,
+        }
+    }
+
+    #[test]
+    fn known_edit_limits_reach_each_public_operation_cause() {
+        use crate::SceneEditLimitUnit;
+
+        for (resource, unit) in [
+            ("central validation scratch", SceneEditLimitUnit::Bytes),
+            ("provenance depth", SceneEditLimitUnit::Depth),
+            ("central validation work", SceneEditLimitUnit::WorkActions),
+        ] {
+            let rejection = SceneEditRejection::Limit {
+                resource,
+                unit,
+                actual: 1_025,
+                maximum: 1_024,
+            };
+            let preparation = crate::PreparationFailure::from(semantic(&rejection));
+            assert!(matches!(
+                preparation.cause(),
+                crate::PreparationCause::Limit {
+                    resource: actual_resource,
+                    unit: actual_unit,
+                    actual: 1_025,
+                    maximum: 1_024,
+                } if *actual_resource == resource && *actual_unit == unit
+            ));
+            let triangulation = crate::TriangulationFailure::from(semantic(&rejection));
+            assert!(matches!(
+                triangulation.cause(),
+                crate::TriangulationCause::Limit { unit: actual, .. } if *actual == unit
+            ));
+            let normals = crate::NormalFailure::from(semantic(&rejection));
+            assert!(matches!(
+                normals.cause(),
+                crate::NormalCause::Limit { unit: actual, .. } if *actual == unit
+            ));
+            let tangents = crate::TangentFailure::from(semantic(&rejection));
+            assert!(matches!(
+                tangents.cause(),
+                crate::TangentCause::Limit { unit: actual, .. } if *actual == unit
+            ));
+            let space = crate::SpaceConversionFailure::from(semantic(&rejection));
+            assert!(matches!(
+                space.cause(),
+                crate::SpaceConversionCause::Limit { unit: actual, .. } if *actual == unit
+            ));
+            let expected = format!("Scene-edit {resource} value 1025 exceeds limit 1024 ({unit})");
+            for message in [
+                preparation.to_string(),
+                triangulation.to_string(),
+                normals.to_string(),
+                tangents.to_string(),
+                space.to_string(),
+            ] {
+                assert_eq!(message, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn compile_rejections_retain_the_specific_source_reason() {
+        for source in [
+            SceneEditCompileError::InvalidTarget,
+            SceneEditCompileError::SemanticRead,
+            SceneEditCompileError::InvalidSource,
+            SceneEditCompileError::SizeOverflow,
+        ] {
+            let rejection = SceneEditRejection::Compile(source);
+            let failure = crate::PreparationFailure::from(semantic(&rejection));
+            assert_eq!(failure.to_string(), source.to_string());
+        }
+    }
+
+    #[test]
+    fn unknown_transaction_rejections_explicitly_report_unavailable_detail() {
+        for message in [
+            crate::PreparationCause::Transaction.to_string(),
+            crate::TriangulationCause::CoreRejected.to_string(),
+            crate::NormalCause::CoreRejected.to_string(),
+            crate::TangentCause::CoreRejected.to_string(),
+            crate::SpaceConversionCause::CoreRejected.to_string(),
+        ] {
+            assert!(message.contains("detail unavailable"), "{message}");
+        }
+    }
 }

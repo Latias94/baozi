@@ -854,6 +854,27 @@ fn map_animation_space(error: AnimationSpacePlanError<StoreRuntimeError>) -> Sce
     }
 }
 
+/// Unit shared by the observed value and maximum in a Scene-edit limit rejection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SceneEditLimitUnit {
+    /// Retained or temporary byte capacity.
+    Bytes,
+    /// Maximum provenance graph depth.
+    Depth,
+    /// Bounded semantic work actions.
+    WorkActions,
+}
+
+impl std::fmt::Display for SceneEditLimitUnit {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Bytes => "bytes",
+            Self::Depth => "depth",
+            Self::WorkActions => "work actions",
+        })
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum SceneEditRejection {
     #[error("normal replacement requires explicit replacement or removal of the dependent tangent")]
@@ -872,9 +893,10 @@ pub enum SceneEditRejection {
     Compile(#[from] SceneEditCompileError),
     #[error("Scene-edit planning or storage admission failed")]
     Runtime(#[from] StoreRuntimeError),
-    #[error("Scene-edit {resource} needs {actual} bytes, above its {maximum} byte limit")]
+    #[error("Scene-edit {resource} value {actual} exceeds limit {maximum} ({unit})")]
     Limit {
         resource: &'static str,
+        unit: SceneEditLimitUnit,
         actual: u64,
         maximum: u64,
     },
@@ -946,6 +968,7 @@ impl<'a> SceneEditTransaction<'a> {
         if actual > self.limits.max_scratch_bytes() {
             return Err(SceneEditRejection::Limit {
                 resource: "central validation scratch",
+                unit: SceneEditLimitUnit::Bytes,
                 actual,
                 maximum: self.limits.max_scratch_bytes(),
             });
@@ -981,6 +1004,7 @@ impl<'a> SceneEditTransaction<'a> {
         if bytes > self.limits.max_scratch_bytes() {
             return Err(SceneEditRejection::Limit {
                 resource: "sealed plan",
+                unit: SceneEditLimitUnit::Bytes,
                 actual: bytes,
                 maximum: self.limits.max_scratch_bytes(),
             });
@@ -1191,6 +1215,7 @@ impl<'a> SceneEditTransaction<'a> {
         if u64::from(pending.counts.profile.maximum_depth) > self.limits.max_provenance_depth() {
             return Err(SceneEditRejection::Limit {
                 resource: "provenance depth",
+                unit: SceneEditLimitUnit::Depth,
                 actual: u64::from(pending.counts.profile.maximum_depth),
                 maximum: self.limits.max_provenance_depth(),
             });
@@ -1224,6 +1249,7 @@ impl<'a> SceneEditTransaction<'a> {
         if extra_work.get() > self.limits.max_work() {
             return Err(SceneEditRejection::Limit {
                 resource: "central validation work",
+                unit: SceneEditLimitUnit::WorkActions,
                 actual: extra_work.get(),
                 maximum: self.limits.max_work(),
             });
@@ -1757,6 +1783,7 @@ mod tests {
                     result,
                     Err(SceneEditRejection::Limit {
                         resource: "central validation scratch",
+                        unit: SceneEditLimitUnit::Bytes,
                         actual,
                         maximum,
                     }) if actual == required && maximum == one_below

@@ -119,6 +119,7 @@ pub use attribute::{
 pub use base_pose::{
     BasePoseWorldTransforms, SpatialQueryError, SpatialQueryLimit, SpatialQueryLimits,
 };
+pub use canonical_scene::store::api::integration::SceneEditLimitUnit;
 pub use canonical_scene::store::api::read::{
     AnimationChannelRef, AnimationClipRef, AnimationTarget,
 };

@@ -41,12 +41,52 @@ pub enum TriangulationCause {
         #[source]
         source: StoreRuntimeError,
     },
-    #[error("the core rejected the geometry edit")]
+    #[error("the core rejected the geometry edit; detail unavailable")]
     CoreRejected,
-    #[error("central validation rejected the geometry edit")]
-    CentralValidation,
-    #[error("the geometry edit could not acquire or bind its final generation")]
+    #[error("Scene-edit {resource} value {actual} exceeds limit {maximum} ({unit})")]
+    Limit {
+        resource: &'static str,
+        unit: crate::SceneEditLimitUnit,
+        actual: u64,
+        maximum: u64,
+    },
+    #[error("the Scene edit target is not valid for the input generation")]
+    CompileInvalidTarget,
+    #[error("the validated Scene semantic view could not be read")]
+    CompileSemanticRead,
+    #[error("the validated Scene cannot support the requested edit")]
+    CompileInvalidSource,
+    #[error("the Scene edit shape exceeded its checked bounds")]
+    CompileSizeOverflow,
+    #[error("normal replacement invalidates a dependent tangent")]
+    TangentDependency,
+    #[error("the geometry edit would narrow its {semantic:?} precision dependency")]
+    PrecisionLoss {
+        semantic: baozi_core::AttributeSemanticKind,
+    },
+    #[error("the geometry edit would invalidate authored {semantic:?} morph deltas")]
+    MorphDependency {
+        semantic: baozi_core::MorphDeltaSemantic,
+    },
+    #[error("scene conversion cannot preserve a present semantic: {issue}")]
+    Space {
+        #[source]
+        issue: crate::SpaceConversionIssue,
+    },
+    #[error("central validation rejected the geometry edit: {source}")]
+    CentralValidation {
+        #[source]
+        source: baozi_operation::StoreWorkError,
+    },
+    #[error("the geometry edit could not publish its final generation; detail unavailable")]
     Publication,
+    #[error("geometry edit publication failed: {class:?}, code {code}; further detail unavailable")]
+    PublicationRejected {
+        class: baozi_operation::StorePreparationFailureClass,
+        code: u32,
+    },
+    #[error("Scene generation admission was exhausted (code {code})")]
+    GenerationExhausted { code: u32 },
 }
 
 impl From<StoreRuntimeError> for TriangulationCause {
@@ -145,12 +185,37 @@ impl From<crate::scene_edit::EditSemanticFailure> for TriangulationFailure {
             EditCause::Runtime { source } => TriangulationCause::Runtime { source },
             EditCause::Control { cause } => TriangulationCause::Control { cause },
             EditCause::FinalControl => TriangulationCause::FinalControl,
-            EditCause::CoreRejected => TriangulationCause::CoreRejected,
-            EditCause::PrecisionLoss { .. } => TriangulationCause::CoreRejected,
-            EditCause::MorphDependency { .. } => TriangulationCause::CoreRejected,
-            EditCause::SpaceIssue { .. } => TriangulationCause::CoreRejected,
-            EditCause::CentralValidation => TriangulationCause::CentralValidation,
+            EditCause::TangentDependency => TriangulationCause::TangentDependency,
+            EditCause::Limit {
+                resource,
+                unit,
+                actual,
+                maximum,
+            } => TriangulationCause::Limit {
+                resource,
+                unit,
+                actual,
+                maximum,
+            },
+            EditCause::CompileInvalidTarget => TriangulationCause::CompileInvalidTarget,
+            EditCause::CompileSemanticRead => TriangulationCause::CompileSemanticRead,
+            EditCause::CompileInvalidSource => TriangulationCause::CompileInvalidSource,
+            EditCause::CompileSizeOverflow => TriangulationCause::CompileSizeOverflow,
+            EditCause::PrecisionLoss { semantic } => TriangulationCause::PrecisionLoss { semantic },
+            EditCause::MorphDependency { semantic } => {
+                TriangulationCause::MorphDependency { semantic }
+            }
+            EditCause::SpaceIssue { issue } => TriangulationCause::Space { issue },
+            EditCause::CentralValidation { source } => {
+                TriangulationCause::CentralValidation { source }
+            }
             EditCause::Publication => TriangulationCause::Publication,
+            EditCause::PublicationRejected { class, code } => {
+                TriangulationCause::PublicationRejected { class, code }
+            }
+            EditCause::GenerationExhausted { code } => {
+                TriangulationCause::GenerationExhausted { code }
+            }
         };
         Self {
             cause,

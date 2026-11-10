@@ -247,7 +247,7 @@ fn local_failure(
         owner,
     } = error;
     let cause = match terminal_cause {
-        EditCause::Publication => cause,
+        EditCause::Publication | EditCause::PublicationRejected { .. } => cause,
         EditCause::FinalControl => match cause {
             cause @ SpaceConversionCause::Control { .. } => cause,
             _ => SpaceConversionCause::FinalControl,

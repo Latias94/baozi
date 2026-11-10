@@ -128,6 +128,12 @@ fn public_direct_operation_types_preserve_thread_transfer_contracts() {
     fn assert_send<T: Send>() {}
     fn assert_send_sync<T: Send + Sync>() {}
 
+    assert_send_sync::<baozi_postprocess::CounterClass>();
+    assert_send_sync::<baozi_postprocess::LedgerCause<baozi_postprocess::StoreDimensionKey>>();
+    assert_send_sync::<baozi_postprocess::SceneEditLimitUnit>();
+    assert_send_sync::<baozi_postprocess::StorePreparationFailureClass>();
+    assert_send_sync::<baozi_postprocess::StoreRuntimeError>();
+    assert_send_sync::<baozi_postprocess::StoreWorkError>();
     assert_send_sync::<PostProcessOperation>();
     assert_send_sync::<PostProcessCancellationToken>();
     assert_send_sync::<PostProcessControlCause>();

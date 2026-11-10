@@ -30,8 +30,10 @@ pub enum TangentCause {
         "tangent generation cannot choose among multiple authored TANGENT domains for replacement"
     )]
     MultipleTangentFields,
-    #[error("the base-only tangent profile cannot preserve authored morph deltas")]
-    MorphDeltas,
+    #[error("tangent generation would invalidate authored {semantic:?} morph deltas")]
+    MorphDeltas {
+        semantic: baozi_core::MorphDeltaSemantic,
+    },
     #[error("tangent generation failed: {issue:?}")]
     Issue { issue: TangentIssue },
     #[error("tangent generation stopped: {cause}")]
@@ -46,16 +48,48 @@ pub enum TangentCause {
         #[source]
         source: StoreRuntimeError,
     },
-    #[error("the core rejected the geometry edit")]
+    #[error("the core rejected the geometry edit; detail unavailable")]
     CoreRejected,
+    #[error("Scene-edit {resource} value {actual} exceeds limit {maximum} ({unit})")]
+    Limit {
+        resource: &'static str,
+        unit: crate::SceneEditLimitUnit,
+        actual: u64,
+        maximum: u64,
+    },
+    #[error("the Scene edit target is not valid for the input generation")]
+    CompileInvalidTarget,
+    #[error("the validated Scene semantic view could not be read")]
+    CompileSemanticRead,
+    #[error("the validated Scene cannot support the requested edit")]
+    CompileInvalidSource,
+    #[error("the Scene edit shape exceeded its checked bounds")]
+    CompileSizeOverflow,
+    #[error("normal replacement invalidates a dependent tangent")]
+    TangentDependency,
+    #[error("scene conversion cannot preserve a present semantic: {issue}")]
+    Space {
+        #[source]
+        issue: crate::SpaceConversionIssue,
+    },
     #[error("tangent generation would narrow its {semantic:?} precision dependency")]
     PrecisionLoss {
         semantic: baozi_core::AttributeSemanticKind,
     },
-    #[error("central validation rejected the geometry edit")]
-    CentralValidation,
-    #[error("the geometry edit could not acquire or bind its final generation")]
+    #[error("central validation rejected the geometry edit: {source}")]
+    CentralValidation {
+        #[source]
+        source: baozi_operation::StoreWorkError,
+    },
+    #[error("the geometry edit could not publish its final generation; detail unavailable")]
     Publication,
+    #[error("geometry edit publication failed: {class:?}, code {code}; further detail unavailable")]
+    PublicationRejected {
+        class: baozi_operation::StorePreparationFailureClass,
+        code: u32,
+    },
+    #[error("Scene generation admission was exhausted (code {code})")]
+    GenerationExhausted { code: u32 },
 }
 
 impl From<StoreRuntimeError> for TangentCause {
@@ -145,12 +179,31 @@ impl From<crate::scene_edit::EditSemanticFailure> for TangentFailure {
             EditCause::Runtime { source } => TangentCause::Runtime { source },
             EditCause::Control { cause } => TangentCause::Control { cause },
             EditCause::FinalControl => TangentCause::FinalControl,
-            EditCause::CoreRejected => TangentCause::CoreRejected,
+            EditCause::TangentDependency => TangentCause::TangentDependency,
+            EditCause::Limit {
+                resource,
+                unit,
+                actual,
+                maximum,
+            } => TangentCause::Limit {
+                resource,
+                unit,
+                actual,
+                maximum,
+            },
+            EditCause::CompileInvalidTarget => TangentCause::CompileInvalidTarget,
+            EditCause::CompileSemanticRead => TangentCause::CompileSemanticRead,
+            EditCause::CompileInvalidSource => TangentCause::CompileInvalidSource,
+            EditCause::CompileSizeOverflow => TangentCause::CompileSizeOverflow,
             EditCause::PrecisionLoss { semantic } => TangentCause::PrecisionLoss { semantic },
-            EditCause::MorphDependency { .. } => TangentCause::MorphDeltas,
-            EditCause::SpaceIssue { .. } => TangentCause::CoreRejected,
-            EditCause::CentralValidation => TangentCause::CentralValidation,
+            EditCause::MorphDependency { semantic } => TangentCause::MorphDeltas { semantic },
+            EditCause::SpaceIssue { issue } => TangentCause::Space { issue },
+            EditCause::CentralValidation { source } => TangentCause::CentralValidation { source },
             EditCause::Publication => TangentCause::Publication,
+            EditCause::PublicationRejected { class, code } => {
+                TangentCause::PublicationRejected { class, code }
+            }
+            EditCause::GenerationExhausted { code } => TangentCause::GenerationExhausted { code },
         };
         Self {
             cause,

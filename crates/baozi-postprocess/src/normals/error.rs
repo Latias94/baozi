@@ -98,16 +98,46 @@ pub enum NormalCause {
         #[source]
         source: StoreRuntimeError,
     },
-    #[error("the core rejected the geometry edit")]
+    #[error("the core rejected the geometry edit; detail unavailable")]
     CoreRejected,
+    #[error("Scene-edit {resource} value {actual} exceeds limit {maximum} ({unit})")]
+    Limit {
+        resource: &'static str,
+        unit: crate::SceneEditLimitUnit,
+        actual: u64,
+        maximum: u64,
+    },
+    #[error("the Scene edit target is not valid for the input generation")]
+    CompileInvalidTarget,
+    #[error("the validated Scene semantic view could not be read")]
+    CompileSemanticRead,
+    #[error("the validated Scene cannot support the requested edit")]
+    CompileInvalidSource,
+    #[error("the Scene edit shape exceeded its checked bounds")]
+    CompileSizeOverflow,
+    #[error("scene conversion cannot preserve a present semantic: {issue}")]
+    Space {
+        #[source]
+        issue: crate::SpaceConversionIssue,
+    },
     #[error("normal generation would narrow its {semantic:?} precision dependency")]
     PrecisionLoss {
         semantic: baozi_core::AttributeSemanticKind,
     },
-    #[error("central validation rejected the geometry edit")]
-    CentralValidation,
-    #[error("the geometry edit could not acquire or bind its final generation")]
+    #[error("central validation rejected the geometry edit: {source}")]
+    CentralValidation {
+        #[source]
+        source: baozi_operation::StoreWorkError,
+    },
+    #[error("the geometry edit could not publish its final generation; detail unavailable")]
     Publication,
+    #[error("geometry edit publication failed: {class:?}, code {code}; further detail unavailable")]
+    PublicationRejected {
+        class: baozi_operation::StorePreparationFailureClass,
+        code: u32,
+    },
+    #[error("Scene generation admission was exhausted (code {code})")]
+    GenerationExhausted { code: u32 },
 }
 
 impl From<StoreRuntimeError> for NormalCause {
@@ -197,12 +227,31 @@ impl From<crate::scene_edit::EditSemanticFailure> for NormalFailure {
             EditCause::Runtime { source } => NormalCause::Runtime { source },
             EditCause::Control { cause } => NormalCause::Control { cause },
             EditCause::FinalControl => NormalCause::FinalControl,
-            EditCause::CoreRejected => NormalCause::CoreRejected,
+            EditCause::TangentDependency => NormalCause::TangentsRequireRemoval,
+            EditCause::Limit {
+                resource,
+                unit,
+                actual,
+                maximum,
+            } => NormalCause::Limit {
+                resource,
+                unit,
+                actual,
+                maximum,
+            },
+            EditCause::CompileInvalidTarget => NormalCause::CompileInvalidTarget,
+            EditCause::CompileSemanticRead => NormalCause::CompileSemanticRead,
+            EditCause::CompileInvalidSource => NormalCause::CompileInvalidSource,
+            EditCause::CompileSizeOverflow => NormalCause::CompileSizeOverflow,
             EditCause::PrecisionLoss { semantic } => NormalCause::PrecisionLoss { semantic },
             EditCause::MorphDependency { semantic } => NormalCause::MorphDeltas { semantic },
-            EditCause::SpaceIssue { .. } => NormalCause::CoreRejected,
-            EditCause::CentralValidation => NormalCause::CentralValidation,
+            EditCause::SpaceIssue { issue } => NormalCause::Space { issue },
+            EditCause::CentralValidation { source } => NormalCause::CentralValidation { source },
             EditCause::Publication => NormalCause::Publication,
+            EditCause::PublicationRejected { class, code } => {
+                NormalCause::PublicationRejected { class, code }
+            }
+            EditCause::GenerationExhausted { code } => NormalCause::GenerationExhausted { code },
         };
         Self {
             cause,

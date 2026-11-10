@@ -26,7 +26,11 @@ mod vertices;
 #[path = "../tests/common/mod.rs"]
 mod test_fixtures;
 
-pub use baozi_core::SceneGenerationId;
+pub use baozi_core::{SceneEditLimitUnit, SceneGenerationId};
+pub use baozi_operation::{
+    CounterClass, LedgerCause, StoreDimensionKey, StorePreparationFailureClass, StoreRuntimeError,
+    StoreWorkError,
+};
 pub use precision::GeometryNumericIssue;
 
 pub use direct_error::{TriangulationCause, TriangulationFailure};

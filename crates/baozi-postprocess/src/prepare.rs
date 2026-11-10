@@ -88,7 +88,7 @@ pub(crate) enum Invocation {
 #[derive(Debug, thiserror::Error)]
 pub enum PreparationCause {
     #[error("the target primitive could not be looked up: {0}")]
-    Target(baozi_core::SceneLookupError),
+    Target(#[source] baozi_core::SceneLookupError),
     #[error("the selected primitive appears more than once")]
     DuplicateTarget,
     #[error("the selected primitive has unsupported topology: {0:?}")]
@@ -98,23 +98,54 @@ pub enum PreparationCause {
     #[error("preserving a tangent invalidated by normal replacement requires an explicit policy")]
     InvalidatedTangent,
     #[error("triangle preparation failed: {0}")]
-    Triangulation(crate::TriangulationCause),
+    Triangulation(#[source] crate::TriangulationCause),
     #[error("normal preparation failed: {0}")]
-    Normal(crate::NormalCause),
+    Normal(#[source] crate::NormalCause),
     #[error("tangent preparation failed: {0}")]
-    Tangent(crate::TangentCause),
+    Tangent(#[source] crate::TangentCause),
     #[error("operation control stopped final publication")]
     FinalControl,
-    #[error("preparation was rejected by the canonical transaction")]
+    #[error("preparation was rejected by the canonical transaction; detail unavailable")]
     Transaction,
+    #[error("Scene-edit {resource} value {actual} exceeds limit {maximum} ({unit})")]
+    Limit {
+        resource: &'static str,
+        unit: crate::SceneEditLimitUnit,
+        actual: u64,
+        maximum: u64,
+    },
+    #[error("the Scene edit target is not valid for the input generation")]
+    CompileInvalidTarget,
+    #[error("the validated Scene semantic view could not be read")]
+    CompileSemanticRead,
+    #[error("the validated Scene cannot support the requested edit")]
+    CompileInvalidSource,
+    #[error("the Scene edit shape exceeded its checked bounds")]
+    CompileSizeOverflow,
+    #[error("central validation rejected the geometry edit: {source}")]
+    CentralValidation {
+        #[source]
+        source: baozi_operation::StoreWorkError,
+    },
+    #[error("the geometry edit could not publish its final generation; detail unavailable")]
+    Publication,
+    #[error("geometry edit publication failed: {class:?}, code {code}; further detail unavailable")]
+    PublicationRejected {
+        class: baozi_operation::StorePreparationFailureClass,
+        code: u32,
+    },
+    #[error("Scene generation admission was exhausted (code {code})")]
+    GenerationExhausted { code: u32 },
+    #[error("scene conversion cannot preserve a present semantic: {0}")]
+    Space(#[source] crate::SpaceConversionIssue),
     #[error("preparation would invalidate authored {0:?} morph deltas")]
     MorphDependency(baozi_core::MorphDeltaSemantic),
     #[error("preparation would narrow the {0:?} dependency")]
     PrecisionLoss(baozi_core::AttributeSemanticKind),
     #[error("preparation was interrupted: {0}")]
-    Runtime(baozi_operation::StoreRuntimeError),
+    Runtime(#[source] baozi_operation::StoreRuntimeError),
     #[error("preparation stopped: {0}")]
-    Control(crate::PostProcessControlCause),
+    Control(#[source] crate::PostProcessControlCause),
 }
 
 pub struct PreparationFailure {
@@ -171,9 +202,35 @@ impl From<crate::scene_edit::EditSemanticFailure> for PreparationFailure {
             EditCause::Runtime { source } => source.into(),
             EditCause::Control { cause } => PreparationCause::Control(cause),
             EditCause::FinalControl => PreparationCause::FinalControl,
+            EditCause::TangentDependency => PreparationCause::InvalidatedTangent,
+            EditCause::Limit {
+                resource,
+                unit,
+                actual,
+                maximum,
+            } => PreparationCause::Limit {
+                resource,
+                unit,
+                actual,
+                maximum,
+            },
+            EditCause::CompileInvalidTarget => PreparationCause::CompileInvalidTarget,
+            EditCause::CompileSemanticRead => PreparationCause::CompileSemanticRead,
+            EditCause::CompileInvalidSource => PreparationCause::CompileInvalidSource,
+            EditCause::CompileSizeOverflow => PreparationCause::CompileSizeOverflow,
             EditCause::MorphDependency { semantic } => PreparationCause::MorphDependency(semantic),
             EditCause::PrecisionLoss { semantic } => PreparationCause::PrecisionLoss(semantic),
-            _ => PreparationCause::Transaction,
+            EditCause::SpaceIssue { issue } => PreparationCause::Space(issue),
+            EditCause::CentralValidation { source } => {
+                PreparationCause::CentralValidation { source }
+            }
+            EditCause::Publication => PreparationCause::Publication,
+            EditCause::PublicationRejected { class, code } => {
+                PreparationCause::PublicationRejected { class, code }
+            }
+            EditCause::GenerationExhausted { code } => {
+                PreparationCause::GenerationExhausted { code }
+            }
         };
         Self {
             cause,
@@ -478,7 +535,9 @@ fn finish_preparation(
             let mut error = PreparationFailure::from(error);
             if let Some(cause) = body_cause {
                 error.cause = match error.cause {
-                    PreparationCause::Transaction => cause,
+                    PreparationCause::Transaction
+                    | PreparationCause::Publication
+                    | PreparationCause::PublicationRejected { .. } => cause,
                     PreparationCause::FinalControl => match cause {
                         cause @ PreparationCause::Control(_) => cause,
                         _ => PreparationCause::FinalControl,
@@ -580,6 +639,28 @@ fn failure(
                 PreparationCause::PrecisionLoss(semantic) => N::PrecisionLoss { semantic },
                 PreparationCause::Runtime(source) => source.into(),
                 PreparationCause::Control(cause) => N::Control { cause },
+                PreparationCause::Limit {
+                    resource,
+                    unit,
+                    actual,
+                    maximum,
+                } => N::Limit {
+                    resource,
+                    unit,
+                    actual,
+                    maximum,
+                },
+                PreparationCause::CompileInvalidTarget => N::CompileInvalidTarget,
+                PreparationCause::CompileSemanticRead => N::CompileSemanticRead,
+                PreparationCause::CompileInvalidSource => N::CompileInvalidSource,
+                PreparationCause::CompileSizeOverflow => N::CompileSizeOverflow,
+                PreparationCause::CentralValidation { source } => N::CentralValidation { source },
+                PreparationCause::Publication => N::Publication,
+                PreparationCause::PublicationRejected { class, code } => {
+                    N::PublicationRejected { class, code }
+                }
+                PreparationCause::GenerationExhausted { code } => N::GenerationExhausted { code },
+                PreparationCause::Space(issue) => N::Space { issue },
                 _ => N::CoreRejected,
             };
             PostProcessRunError::Normals {
@@ -595,10 +676,33 @@ fn failure(
                 PreparationCause::FinalControl => T::FinalControl,
                 PreparationCause::Target(source) => T::Target { source },
                 PreparationCause::UnsupportedTopology(_) => T::UnsupportedTopology,
-                PreparationCause::MorphDependency(_) => T::MorphDeltas,
+                PreparationCause::MorphDependency(semantic) => T::MorphDeltas { semantic },
                 PreparationCause::PrecisionLoss(semantic) => T::PrecisionLoss { semantic },
+                PreparationCause::InvalidatedTangent => T::TangentDependency,
                 PreparationCause::Runtime(source) => source.into(),
                 PreparationCause::Control(cause) => T::Control { cause },
+                PreparationCause::Limit {
+                    resource,
+                    unit,
+                    actual,
+                    maximum,
+                } => T::Limit {
+                    resource,
+                    unit,
+                    actual,
+                    maximum,
+                },
+                PreparationCause::CompileInvalidTarget => T::CompileInvalidTarget,
+                PreparationCause::CompileSemanticRead => T::CompileSemanticRead,
+                PreparationCause::CompileInvalidSource => T::CompileInvalidSource,
+                PreparationCause::CompileSizeOverflow => T::CompileSizeOverflow,
+                PreparationCause::CentralValidation { source } => T::CentralValidation { source },
+                PreparationCause::Publication => T::Publication,
+                PreparationCause::PublicationRejected { class, code } => {
+                    T::PublicationRejected { class, code }
+                }
+                PreparationCause::GenerationExhausted { code } => T::GenerationExhausted { code },
+                PreparationCause::Space(issue) => T::Space { issue },
                 _ => T::CoreRejected,
             };
             PostProcessRunError::Tangents {
@@ -618,6 +722,31 @@ fn failure(
                 }
                 PreparationCause::Runtime(source) => source.into(),
                 PreparationCause::Control(cause) => P::Control { cause },
+                PreparationCause::MorphDependency(semantic) => P::MorphDependency { semantic },
+                PreparationCause::PrecisionLoss(semantic) => P::PrecisionLoss { semantic },
+                PreparationCause::InvalidatedTangent => P::TangentDependency,
+                PreparationCause::Limit {
+                    resource,
+                    unit,
+                    actual,
+                    maximum,
+                } => P::Limit {
+                    resource,
+                    unit,
+                    actual,
+                    maximum,
+                },
+                PreparationCause::CompileInvalidTarget => P::CompileInvalidTarget,
+                PreparationCause::CompileSemanticRead => P::CompileSemanticRead,
+                PreparationCause::CompileInvalidSource => P::CompileInvalidSource,
+                PreparationCause::CompileSizeOverflow => P::CompileSizeOverflow,
+                PreparationCause::CentralValidation { source } => P::CentralValidation { source },
+                PreparationCause::Publication => P::Publication,
+                PreparationCause::PublicationRejected { class, code } => {
+                    P::PublicationRejected { class, code }
+                }
+                PreparationCause::GenerationExhausted { code } => P::GenerationExhausted { code },
+                PreparationCause::Space(issue) => P::Space { issue },
                 _ => P::CoreRejected,
             };
             PostProcessRunError::Triangulation {
@@ -765,6 +894,29 @@ mod terminal_work_tests {
         let PostProcessRunError::Preparation { failure } = failure.error() else {
             panic!("selected preparation failure")
         };
+        let PreparationCause::Triangulation(crate::TriangulationCause::Runtime {
+            source:
+                baozi_operation::StoreRuntimeError::Ledger(
+                    baozi_operation::LedgerCause::LimitExceeded {
+                        class: baozi_operation::CounterClass::Attempted,
+                        dimension,
+                        value,
+                        limit,
+                    },
+                ),
+        }) = failure.cause()
+        else {
+            panic!("the actual denied work admission must remain typed: {failure:?}")
+        };
+        assert!(value > limit);
+        assert_eq!(*limit, 10);
+        assert_eq!(
+            dimension.semantic_id(),
+            crate::operation::runtime::dimension_semantic(
+                crate::operation::runtime::RuntimeDimension::Work,
+            )
+        );
+        assert!(std::error::Error::source(failure.cause()).is_some());
         let resources = failure
             .resources()
             .expect("startup admitted the minimal terminal guarantee");
@@ -772,5 +924,158 @@ mod terminal_work_tests {
         assert!(resources.consumed_work_actions() > 0);
         assert_eq!(resources.current_live_bytes(), 0);
         assert_eq!(resources.active_reservations(), 0);
+    }
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+
+    #[test]
+    fn known_limits_survive_preparation_and_direct_operation_boundaries() {
+        for operation in 0..4 {
+            let (scene, import) = crate::test_fixtures::canonical_quad_import().into_parts();
+            let generation = scene.generation();
+            let target = scene
+                .meshes()
+                .next()
+                .unwrap()
+                .primitives()
+                .next()
+                .unwrap()
+                .id();
+            let invocation = match operation {
+                0 => Invocation::Preparation,
+                1 => Invocation::Triangulation(target),
+                2 => Invocation::Normals(target, crate::NormalOptions::default()),
+                _ => Invocation::Tangents(
+                    target,
+                    crate::TangentOptions::new(
+                        baozi_core::AttributeDomain::Corner,
+                        0,
+                        baozi_core::AttributeDomain::Vertex,
+                    ),
+                ),
+            };
+            let failure = finish_preparation(
+                scene,
+                invocation,
+                TrianglePreparationOptions::default(),
+                generation,
+                Err(EditFailure::Semantic(
+                    crate::scene_edit::EditSemanticFailure {
+                        cause: EditCause::Limit {
+                            resource: "central validation work",
+                            unit: crate::SceneEditLimitUnit::WorkActions,
+                            actual: 101,
+                            maximum: 100,
+                        },
+                        resources: None,
+                        owner: FailureOwner::None,
+                    },
+                )),
+                &mut None,
+                None,
+            )
+            .unwrap_err();
+            assert_eq!(failure.input().generation(), generation);
+            assert!(import.matches_scene(failure.input()));
+            let message = match failure.error() {
+                PostProcessRunError::Preparation { failure } => {
+                    assert!(matches!(
+                        failure.cause(),
+                        PreparationCause::Limit {
+                            unit: crate::SceneEditLimitUnit::WorkActions,
+                            actual: 101,
+                            maximum: 100,
+                            ..
+                        }
+                    ));
+                    assert!(failure.resources().is_none());
+                    failure.to_string()
+                }
+                PostProcessRunError::Triangulation { failure } => {
+                    assert!(matches!(
+                        failure.cause(),
+                        crate::TriangulationCause::Limit {
+                            unit: crate::SceneEditLimitUnit::WorkActions,
+                            actual: 101,
+                            maximum: 100,
+                            ..
+                        }
+                    ));
+                    assert!(failure.resources().is_none());
+                    failure.to_string()
+                }
+                PostProcessRunError::Normals { failure } => {
+                    assert!(matches!(
+                        failure.cause(),
+                        crate::NormalCause::Limit {
+                            unit: crate::SceneEditLimitUnit::WorkActions,
+                            actual: 101,
+                            maximum: 100,
+                            ..
+                        }
+                    ));
+                    assert!(failure.resources().is_none());
+                    failure.to_string()
+                }
+                PostProcessRunError::Tangents { failure } => {
+                    assert!(matches!(
+                        failure.cause(),
+                        crate::TangentCause::Limit {
+                            unit: crate::SceneEditLimitUnit::WorkActions,
+                            actual: 101,
+                            maximum: 100,
+                            ..
+                        }
+                    ));
+                    assert!(failure.resources().is_none());
+                    failure.to_string()
+                }
+                other => panic!("the selected operation must retain its own failure: {other:?}"),
+            };
+            assert_eq!(
+                message,
+                "Scene-edit central validation work value 101 exceeds limit 100 (work actions)"
+            );
+        }
+    }
+
+    #[test]
+    fn publication_facts_and_generation_exhaustion_remain_distinct() {
+        let failure = PreparationFailure::from(crate::scene_edit::EditSemanticFailure {
+            cause: EditCause::PublicationRejected {
+                class: baozi_operation::StorePreparationFailureClass::Ledger,
+                code: 17,
+            },
+            resources: None,
+            owner: FailureOwner::None,
+        });
+        assert!(matches!(
+            failure.cause(),
+            PreparationCause::PublicationRejected {
+                class: baozi_operation::StorePreparationFailureClass::Ledger,
+                code: 17,
+            }
+        ));
+        assert!(
+            failure
+                .to_string()
+                .contains("Ledger, code 17; further detail unavailable")
+        );
+        let failure = PreparationFailure::from(crate::scene_edit::EditSemanticFailure {
+            cause: EditCause::GenerationExhausted { code: 23 },
+            resources: None,
+            owner: FailureOwner::None,
+        });
+        assert!(matches!(
+            failure.cause(),
+            PreparationCause::GenerationExhausted { code: 23 }
+        ));
+        assert_eq!(
+            failure.to_string(),
+            "Scene generation admission was exhausted (code 23)"
+        );
     }
 }

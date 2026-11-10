@@ -34,12 +34,47 @@ pub enum SpaceConversionCause {
     },
     #[error("operation control stopped final publication")]
     FinalControl,
-    #[error("the core rejected the Scene edit")]
+    #[error("the core rejected the Scene edit; detail unavailable")]
     CoreRejected,
-    #[error("central validation rejected the Scene edit")]
-    CentralValidation,
-    #[error("the Scene edit could not acquire or bind its final generation")]
+    #[error("Scene-edit {resource} value {actual} exceeds limit {maximum} ({unit})")]
+    Limit {
+        resource: &'static str,
+        unit: crate::SceneEditLimitUnit,
+        actual: u64,
+        maximum: u64,
+    },
+    #[error("the Scene edit target is not valid for the input generation")]
+    CompileInvalidTarget,
+    #[error("the validated Scene semantic view could not be read")]
+    CompileSemanticRead,
+    #[error("the validated Scene cannot support the requested edit")]
+    CompileInvalidSource,
+    #[error("the Scene edit shape exceeded its checked bounds")]
+    CompileSizeOverflow,
+    #[error("normal replacement invalidates a dependent tangent")]
+    TangentDependency,
+    #[error("the Scene edit would narrow its {semantic:?} precision dependency")]
+    PrecisionLoss {
+        semantic: baozi_core::AttributeSemanticKind,
+    },
+    #[error("the Scene edit would invalidate authored {semantic:?} morph deltas")]
+    MorphDependency {
+        semantic: baozi_core::MorphDeltaSemantic,
+    },
+    #[error("central validation rejected the Scene edit: {source}")]
+    CentralValidation {
+        #[source]
+        source: baozi_operation::StoreWorkError,
+    },
+    #[error("the Scene edit could not publish its final generation; detail unavailable")]
     Publication,
+    #[error("Scene edit publication failed: {class:?}, code {code}; further detail unavailable")]
+    PublicationRejected {
+        class: baozi_operation::StorePreparationFailureClass,
+        code: u32,
+    },
+    #[error("Scene generation admission was exhausted (code {code})")]
+    GenerationExhausted { code: u32 },
 }
 
 impl From<StoreRuntimeError> for SpaceConversionCause {
@@ -96,12 +131,39 @@ impl From<crate::scene_edit::EditSemanticFailure> for SpaceConversionFailure {
             EditCause::Runtime { source } => SpaceConversionCause::Runtime { source },
             EditCause::Control { cause } => SpaceConversionCause::Control { cause },
             EditCause::FinalControl => SpaceConversionCause::FinalControl,
-            EditCause::CoreRejected => SpaceConversionCause::CoreRejected,
-            EditCause::PrecisionLoss { .. } => SpaceConversionCause::CoreRejected,
-            EditCause::MorphDependency { .. } => SpaceConversionCause::CoreRejected,
+            EditCause::TangentDependency => SpaceConversionCause::TangentDependency,
+            EditCause::Limit {
+                resource,
+                unit,
+                actual,
+                maximum,
+            } => SpaceConversionCause::Limit {
+                resource,
+                unit,
+                actual,
+                maximum,
+            },
+            EditCause::CompileInvalidTarget => SpaceConversionCause::CompileInvalidTarget,
+            EditCause::CompileSemanticRead => SpaceConversionCause::CompileSemanticRead,
+            EditCause::CompileInvalidSource => SpaceConversionCause::CompileInvalidSource,
+            EditCause::CompileSizeOverflow => SpaceConversionCause::CompileSizeOverflow,
+            EditCause::PrecisionLoss { semantic } => {
+                SpaceConversionCause::PrecisionLoss { semantic }
+            }
+            EditCause::MorphDependency { semantic } => {
+                SpaceConversionCause::MorphDependency { semantic }
+            }
             EditCause::SpaceIssue { issue } => SpaceConversionCause::Issue { issue },
-            EditCause::CentralValidation => SpaceConversionCause::CentralValidation,
+            EditCause::CentralValidation { source } => {
+                SpaceConversionCause::CentralValidation { source }
+            }
             EditCause::Publication => SpaceConversionCause::Publication,
+            EditCause::PublicationRejected { class, code } => {
+                SpaceConversionCause::PublicationRejected { class, code }
+            }
+            EditCause::GenerationExhausted { code } => {
+                SpaceConversionCause::GenerationExhausted { code }
+            }
         };
         Self {
             cause,
