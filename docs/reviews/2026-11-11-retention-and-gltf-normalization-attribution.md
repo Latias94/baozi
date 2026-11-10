@@ -111,8 +111,50 @@ A focused behavior check and two ordinary affected comparisons decide retention.
 candidate is removed with its exact owned changes. This is distinct from the rejected locator
 buffer and executor-layout experiments.
 
-All observations are diagnostic only. Different marker layouts and ordinary binaries are not
-comparable performance variants. Parent and child medians must not be added. The accepted
+## KTD19 result: candidate withdrawn
+
+The complete candidate changed only source-owner ordinal ordering, its coupled admission tests,
+and the glTF work description. Sorting admitted the checked `2 * n * bit_length(n)` bound and
+deduplication separately admitted `n - 1`. Extras retained per-comparison admission. The current
+fallible algorithms, physical-comparison countdown, exact relations, capacities, final polls and
+suffix-truncation order were preserved. Global Operation precedence was not changed.
+
+All 554 glTF nextest tests and strict all-target/all-feature glTF Clippy passed. Independent
+complexity/contract review found no production P1/P2; its in-flight transfer-test budget finding
+was resolved before the successful full glTF run and frozen ordinary build. The candidate was
+not promoted to workspace/archive qualification without a performance result.
+
+Two ordinary 40-lane memory comparisons each cover the three GLB sizes and seven unchanged
+control cases, with three fresh warmups and 20 alternating retained Baozi/Assimp pairs per lane.
+Each round measured both the frozen accepted binary and candidate; round two reversed their
+campaign order. No Cargo, tests or sampler ran concurrently. All retained observations passed
+semantics. Ratios divide the engines' own medians, rather than inverting or reusing a paired ratio.
+
+| GLB32 endpoint | Reference R1 / R2, us | Candidate R1 / R2, us | Reference IQR R1 / R2, us | Candidate IQR R1 / R2, us |
+| --- | ---: | ---: | ---: | ---: |
+| Import | 910.001 / 890.209 | 870.188 / 880.313 | 96.979 / 120.427 | 79.980 / 67.406 |
+| Pipeline | 930.292 / 961.896 | 901.688 / 924.854 | 107.344 / 108.584 | 120.375 / 127.459 |
+
+The pipeline medians decrease by 28.604 / 37.042 us, but neither exceeds both endpoint IQRs.
+No improvement or regression qualifies in either round. Candidate/Assimp GLB32 pipeline ratios
+remain 5.30 / 5.31. Twenty / twenty-one of the 40 candidate lanes exceed 3x; these affected
+subsets do not replace the accepted full110 checkpoint.
+
+The experiment is rejected. All three owned paths in main and the isolated copy were checked
+against their frozen candidate hashes, then restored to the recorded baseline bytes and checked
+again. The proposed work allowances and their test changes are not retained. Source, patch,
+binary, tests, review and raw comparisons remain available under `source-run-admission*` in the
+existing private and target evidence roots. The candidate binary hash is
+`9430fdd0c6b184c28e85a710beb2b583c808f44fd2a03aa2c614030bfccae9fe`;
+its manifest binds 1,656 inputs and 505 compiled workspace inputs.
+
+This rejects repeated-service batching as implemented. It does not make source association free
+or authorize losing actual owner relations. A later candidate needs a concrete reduction in
+repeated physical work, with an explicit replacement owner, rather than another allowance or
+code-layout variation. Accepted runtime remains `abb3878`; the goal remains incomplete.
+
+The stage spans and native samples are diagnostic only. Different marker layouts cannot be
+compared as ordinary performance variants. Parent and child medians must not be added. The accepted
 [full 110-lane checkpoint](2026-11-11-accepted-runtime-checkpoint.md) still has 43 repeated timing
 failures, and the goal remains active.
 
