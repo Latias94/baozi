@@ -1,0 +1,432 @@
+---
+title: "Existing Format Depth and Extension Interfaces - Plan"
+type: refactor
+date: 2026-11-10
+artifact_contract: ce-unified-plan/v1
+product_contract_source: ce-plan-bootstrap
+execution: code
+baseline: 7baa112657b75550ced932ce515f85150a930153
+assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
+---
+
+# Existing Format Depth and Extension Interfaces - Plan
+
+## Goal Capsule
+
+- **Objective:** Applications can use richer STL, OBJ/MTL, PLY and glTF assets without losing the admitted source semantics, and independent Rust developers can implement a format through the same practical public interfaces as Baozi's built-ins.
+- **Means:** Simplify the existing parse/context and authoring paths, then exercise the shared model with the bounded format slices in R2–R6; measure the resulting complete workflows against Assimp 6.0.6.
+- **Authority:** The Product Contract owns behavior; the Planning Contract owns implementation decisions; existing ADRs supply constraints where consistent with this plan. Superseded pre-release implementation rules must be updated with their replacement rather than preserved as compatibility obligations.
+- **Execution profile:** One coordinated change set with focused implementation commits in dependency order. This plan does not require a PR, publication or registry action. Normal build/test parallelism is available on the current machine; retained timing runs without competing builds, tests, profiling or another timed worker.
+- **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
+- **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or declare performance completion from instruction counts alone. A failed performance criterion remains unfinished work; it is not silently converted into a passing average.
+
+---
+
+## Product Contract
+
+### Summary
+
+Deepen the four existing formats through source-shaped attributes, mixed geometry, real material bindings and custom glTF data.
+Use those paths to simplify the public authoring interface and its runtime, keeping one owned Scene and explicit postprocessing.
+An independent test format proves the extension contract, while native measurements establish the cost of the resulting workflows.
+
+### Problem Frame
+
+Baozi already has four working importers, typed Scene readers, explicit geometry operations and extensive behavior tests.
+Useful source data is still omitted or forced into an unnecessarily expanded representation: OBJ points/lines/colors, non-diffuse MTL maps, PLY Face/Corner data, STL facet fields and glTF custom attributes.
+Format authors also encounter root/child execution roles and complete-batch boilerplate unrelated to their source semantics.
+
+The new Apple M4 Pro baseline against Assimp 6.0.6 confirms material costs: the grid OBJ128 memory pipeline takes 77.093/8.803 ms and GLB32 takes 1.710/0.178 ms, Baozi/Assimp.
+A second round confirms approximately 8.8x and 9.7x differences respectively.
+Native OBJ sampling finds common execution preflight, completion and accounting functions among the leaf leaders, alongside real parsing work.
+The evidence justifies investigating the shared execution path; it does not predict how much a particular rewrite will save.
+See `docs/reviews/2026-11-10-depth-assimp-606-baseline.md` for source identities, dispersion, build adaptations and memory observations.
+
+### Key Decisions
+
+- **Depth of existing formats takes priority over new-format breadth.** This makes actual source semantics the test of the shared design. Governs R1–R6. (session-settled: user-directed — chosen over the proposed FBX/new-format expansion: strengthen the current formats and extension seam first.)
+- **Pre-release interfaces can be replaced and obsolete implementations deleted.** Retaining duplicate paths has no published compatibility benefit. Governs R7, R11. (session-settled: user-directed — chosen over compatibility-preserving adapters: the library has not shipped.)
+- **Assimp 6.0.6 is the new comparison authority.** Historical 6.0.5 measurements keep their original identity. Governs R10. (session-settled: user-directed — chosen over keeping the previous 6.0.5 pin: the alignment target has advanced.)
+
+### Requirements
+
+**Format semantics**
+
+- R1. Keep the production format set STL, OBJ/MTL, PLY and glTF/GLB, and finish each admitted slice through public readers or explicit operations rather than parser acceptance alone.
+- R2. Preserve custom attribute namespace and exact source-local name separately, admit Face normals, and retain STL facet normals/colors without fabricated authored indices or material assignments.
+- R3. Import OBJ point, line and face records with source object identity, ordered draw partitions, Corner attributes and the documented RGB/RGBA vertex-color profile.
+- R4. Import exactly `map_Kd`, `map_Ks`, `map_d` and `bump`/`map_bump` for this MTL tranche, preserving binding roles/options, declaring-resource origins and shared encoded-image identity.
+- R5. Import PLY Face normals/colors/custom scalars and the documented `face.texcoord` list profile, preserving declared scalar precision and correct Corner/Face relations through triangulation.
+- R6. Import glTF application attributes with exact names and typed values, and admit contiguous indexed attribute sets under actual resource limits instead of a fixed eight-set ceiling.
+
+**Author and application interfaces**
+
+- R7. A third-party format crate uses the same public registration, parsing, dependency and Scene-authoring path as built-ins without composing execution lanes, guards, completion arrays, physical accounts or publication tokens.
+- R8. Preserve source domains, declared precision, authored/implicit distinctions and owned-result lifetimes; normal generation, coordinate conversion, application indexing, welding and layout choices remain explicit.
+- R9. Preserve typed syntax, dependency, control, resource, semantic-validation and publication failures through public boundaries, including original-Scene recovery for a failed postprocess request.
+
+**Performance and maintenance**
+
+- R10. Establish and improve same-task native performance against Assimp 6.0.6 with the precision, fields, normal policies and endpoint boundaries declared by the comparison protocol.
+- R11. Remove replaced pre-release APIs, duplicate authoring/validation paths and abandoned experimental machinery, and update the maintained documentation to describe the implemented path.
+
+### Success Criteria
+
+- Every accepted format slice has literal source-to-reader expectations plus the relevant explicit-operation handoff; the old general `Unverified` maturity label is not substituted for this finite evidence.
+- One external format crate parses real bytes, exercises a scalar typed option and nested host IO, and produces usable owned output against both local public dependencies and extracted package artifacts.
+- Adopt the previous 3x engineering checkpoint for the **new same-host 6.0.6 comparison**: every admitted import/preparation/extraction/pipeline lane has a Baozi median at most 3x its control, independently checked in two completed rounds. This is a development target, not a user-promised ratio or release authorization.
+- Every selected memory/pipeline case in the final same-method Darwin whole-child observation has a median ratio at most 3x. Heap attribution is required only to explain a remaining breach or an otherwise unexplained increase; it is not another mandatory campaign.
+- A runtime refactor is retained only when its targeted ordinary import/pipeline improvement exceeds observed dispersion in both rounds and affected lanes show no unexplained time or memory regression. Report absolute times and IQRs for short endpoints; unresolved noise remains unresolved.
+- The full existing 14-case/110-lane comparison is run for the final source, including the separately built F64 PLY control. Intermediate changes use affected subsets. Historical Windows/GNU gaps and platform release qualification remain distinct work.
+
+### Acceptance Examples
+
+- AE1. An OBJ object contains a textured quad, a triangle missing normals, an unselected sibling and separate line records. Preparing only the selected surfaces preserves authored Corner fields, ordered material partitions and the unchanged sibling; all returned IDs belong to the final Scene. Covers R3, R4, R8, R9.
+- AE2. A PLY quad has F64 custom/Face values and four Corner UV pairs. Explicit triangulation duplicates the Face values and follows actual Corner origins without narrowing values or welding vertices. Covers R2, R5, R8.
+- AE3. Explicit glTF scene 1 selects nonzero source ordinals and contains two differently skinned instances, sparse morphs, animation targets and custom fields. Topology-only lowering preserves references, complete influences and exact source keys after dense projection. Covers R6, R8, R9.
+- AE4. An independent format's primary file names a material sidecar that names a texture relative to itself. The format parses dynamic geometry using public services, the host opens the correct resource once for repeated references, and copied application buffers remain valid after every Baozi owner is dropped. Covers R7–R9.
+
+### Scope Boundaries
+
+This tranche includes destructive refactoring where it removes a concrete source limitation, execution cost or extension burden.
+Its limits are deliberate:
+
+- No new supported production format, exporter, dynamic plugin ABI or plugin sandbox. The external format is a test fixture.
+- No automatic source-domain unification, global welding, cross-material smoothing, GPU buffer layout or Phong-to-PBR conversion.
+- No mandatory preservation of internal micro-work totals, role layouts, reservation transcripts or the present generic permit hierarchy. Keep their user-visible behavior and document any revised accounting units.
+- No new validation framework, source-analysis proof system, benchmark supervisor, provider router or arbitrary-list attribute language. Existing compiler/tests, comparison tools and package rehearsal suffice.
+- No new image/texture codec or third-party parser dependency is needed for the accepted slices. Encoded-image retention remains separate from pixel decoding.
+
+### Deferred to Follow-Up Work
+
+UV/color morph deltas, optical material extensions, Draco decoding/fallback, MikkTSpace generation, mesh optimization and public animation evaluation each need a separate asset-driven slice.
+Cross-material normal smoothing is deferred rather than implied by OBJ object grouping.
+The old Windows/GNU ordinary/raw-pair/heap gaps remain historical obligations for claims about those sources and hosts; Mac results do not fill them.
+Publication, package uploads and a release decision remain outside this plan.
+
+---
+
+## Planning Contract
+
+### Key Technical Decisions
+
+- KTD1. **Use one explicit 6.0.6 comparator pin.** CMake owns the expected version/revision and supplies runtime/control metadata from that definition. Keep semantic tasks fixed; add only the small Darwin build/memory adaptations established by the baseline. Do not auto-follow a moving upstream branch. Implements R10.
+- KTD2. **Simplify `Format` and `ParseContext` in place.** Expose source/dependency snapshots, fallible typed temporary writers, bounded control/diagnostic services and synchronous submission. Keep typed registry/default/options compilation. Migrate real built-in loops and remove the public root/child/lane execution protocol instead of adding another facade. Implements R7, R11.
+- KTD3. **One session owns admission and publication.** Derive bytes/elements from actual reads and typed writes, and use bounded source chunks or semantic batches for cooperative work checks. Latch terminal failures, preserve pre-allocation limits and final control, and validate each necessary semantic invariant at its owning boundary. Replace generic accounting/permit layers when a concrete session/writer suffices. Implements R8–R11.
+- KTD4. **Complete existing authoring data centrally.** Evolve `StaticSceneBuilder` into the common composable authoring path, with only present appearance/metadata/deformation/animation supplied. The host derives truthful document/resource coverage and aligned empty rows; fine locators remain format-owned. Retain the full data-only batch as a bulk input to the same completion/validation path. Implements R2, R5–R8, R11.
+- KTD5. **Carry established invariants through typed ownership.** Seal custom-key identity and primitive-local index/domain constraints when writing final storage; remove equivalent later value scans only after every writer establishes them. Keep cross-table, topology and semantic checks that establish different facts. Use ordinary Rust privacy and ownership, without a per-value proof graph. Implements R2, R8, R10, R11.
+- KTD6. **Separate source objects from draw partitions.** OBJ source object ordinals own logical meshes/placements; topology, material and complete-element channel changes partition ordered primitives. Group memberships are metadata, not an invented hierarchy. Missing per-corner channels within one element remain an explicit unsupported/loss boundary; fully missing optional channels stay absent. Implements R3, R8.
+- KTD7. **Texture identity and binding interpretation are different.** A finite ordered MTL binding collection replaces the diffuse special case. Reuse Diffuse/Specular/Opacity roles and add scalar Height for bump; bump strength is dimensionless and is not a tangent-space normal or length-valued displacement. Last material/map definition wins under the documented dialect. Implements R4, R8.
+- KTD8. **Use one lossless custom-key representation across import, storage, edits and readers.** Keep the namespace controlled while preserving case and punctuation of the source-local key under existing text limits. Do not relax unrelated qualified IDs. Preserve integer custom payloads and explicit F32/F64 width. Implements R2, R5, R6, R8.
+- KTD9. **Preserve known failure detail instead of reconstructing it later.** Public preparation errors retain known runtime/validation/publication causes and existing resource evidence. If the host has no finer cause, expose transaction rejection with detail unavailable. The CLI reports the correct operation and applicable budgets; it must not suggest raising import work for a postprocess denial. Implements R9.
+
+### High-Level Technical Design
+
+The extension seam has one host-owned retention path:
+
+```mermaid
+flowchart TB
+  A[Built-in or independent Format] --> B[ParseContext source and dependency services]
+  B --> C[Typed temporary writers and bounded checkpoints]
+  C --> D[Common data-only authoring completion]
+  D --> E[Owned storage construction and semantic validation]
+  E --> F[Final host publication]
+  F --> G[Immutable source-domain Scene readers]
+  G --> H[Explicit selected geometry operations]
+  G --> I[Application-selected owned buffers]
+  H --> I
+```
+
+Admission precedes observable work and publication remains a single terminal decision:
+
+```mermaid
+stateDiagram-v2
+  [*] --> Parsing
+  Parsing --> PrivateCandidate: complete authoring submission
+  PrivateCandidate --> FinalControl: parser returns success
+  FinalControl --> Published: validation and control accept
+  Parsing --> Failed: syntax, dependency, limit, control or panic
+  PrivateCandidate --> Failed: later parser failure or panic
+  FinalControl --> Failed: terminal cause or cancellation
+  Failed --> [*]: release operation scratch and retain failure evidence
+  Published --> [*]: transfer owned Scene and evidence
+```
+
+These diagrams specify ownership/staging, not a new set of runtime traits.
+The failure/success contracts already exist; the refactor reduces the machinery implementing them.
+
+### Behavior and Performance Evidence
+
+- The custom triangle in `crates/baozi-import/tests/static_scene_authoring.rs` already proves ordinary authors do not allocate accounts or publication tokens. The extension problem is the real parser's execution protocol and the jump to complete authoring when adding metadata/resources.
+- `tools/consumers/scene/src/custom_scene.rs` is a genuine external API consumer, but mostly constructs fixed scenes. It does not replace AE4's real parser/options/dependency acceptance.
+- `crates/baozi-import/src/scope/parser_execution.rs` and `crates/baozi-operation/src/concrete_store/execution/exclusive.rs` expose the repeated preflight/guard/completion path found in native sampling.
+- `crates/baozi-core/src/canonical_scene/store/typed_storage/finite.rs` is the existing precedent for sealing a value invariant at write time. The index change in KTD5 must cover initial construction, selected rebuild and space conversion before equivalent scans are removed.
+- The [glTF mesh specification](https://github.com/KhronosGroup/glTF/blob/main/specification/2.0/Specification.adoc#meshes) admits application attributes and defines indexed semantic syntax/contiguity. The eight-set ceiling is Baozi's restriction, not a glTF maximum. New core slices do not imply full-profile or optional-extension conformance.
+- Assimp 6.0.6's `repo-ref/assimp/code/Common/BaseImporter.cpp`, `Importer.cpp` and format implementations demonstrate distinct parse/preprocess/postprocess responsibilities. Borrow their separation of responsibilities; do not adopt source-flattening behavior or C++ interface shape as a requirement.
+
+### Assumptions and Alternatives
+
+The current machine is available for normal parallel builds and tests, as directed by the user.
+That does not justify concurrent retained measurements; isolated timing prevents interference from changing the result being optimized.
+Rust 1.95.0 remains the qualification toolchain while the default local toolchain is newer.
+
+The 3x checkpoint is retained as an engineering target, not interpreted as exact parity.
+If the target is not met after the named refactors, U9 remains incomplete and attribution continues within the same four-format scope.
+No fallback target is created by averaging lanes or dropping work.
+
+An extra ecosystem facade was rejected because it would preserve the old protocol beneath another API.
+Mutable public canonical storage was rejected because formats already have a usable data-only seam and owned publication boundary.
+A general authoring graph and blanket validation removal were rejected because neither addresses the traced burdens precisely.
+The existing bulk authoring model can support the chosen changes; no consequential alternative needs a new prototype before implementation begins.
+
+### Sequencing and Deletion
+
+U1 establishes the new comparison authority.
+U2 replaces the execution path through all four existing parsers while holding semantics steady.
+U3 completes shared authoring/attribute work through STL; U4–U7 then exercise more demanding format semantics.
+U8 closes selected-operation and failure handoffs; U9 finishes external/package and performance acceptance.
+Draft AE4's small external fixture while U2/U3 are being designed so the interface is tested by actual author code rather than documentation alone.
+
+Delete each replaced path in the unit that completes its callers.
+This includes old public execution exports, format-local default tables/source-coverage loops, fixed-set arrays, diffuse-only material plumbing and compatibility tests that assert retired mechanics.
+Preserve precise behavior tests and historical reports.
+Do not delete layered borrowed adapters merely because they are verbose: prove that their ownership/lifetime purpose is supplied by the replacement.
+
+---
+
+## Implementation Units
+
+### U1. Make Assimp 6.0.6 the maintained comparison control
+
+**Goal:** Future measurements use the actual target release with unchanged semantic tasks. Covers R10.
+
+**Dependencies:** None.
+
+**Files:** `tools/consumers/assimp/CMakeLists.txt`, `src/main.cpp`, `src/control.cpp`, `tests/semantic.cpp`, `README.md`, `CONTROL.md`; `docs/testing/assimp-comparison.md`; `scripts/run_asset_profile.py`, `scripts/tests/test_asset_profile.py`.
+
+**Approach:** Implement KTD1. Consolidate version/hash literals into the existing build definition and retain clean-release verification. Use platform zlib on the affected Darwin build and an explicit warnings policy without modifying reference source. Add a small Darwin whole-child memory observation using the existing collector/result shape; keep the platform/method named. Mark 6.0.5 reports historical rather than rewriting them.
+
+**Test scenarios:**
+
+1. The clean 6.0.6 reference configures and reports matching runtime/header precision, source revision and expected version; the old release is rejected as the new primary control.
+2. Existing semantic scenarios pass for F32, and F64 PLY uses its separately configured precision. A mixed-width header/library is still rejected.
+3. A Darwin touched-buffer child produces the documented whole-child native memory field; missing tooling yields an explicit unavailable reason rather than a zero measurement.
+
+**Verification:** Build/run the comparator's semantic checks, then reproduce the baseline's affected lanes with recorded binary identities. Packaging/network fetch automation is not added.
+
+### U2. Replace public parser execution choreography with concrete context services
+
+**Goal:** Real parsers use direct source, writer, control and dependency services with less repeated execution work. Covers R7–R11.
+
+**Dependencies:** U1.
+
+**Files:** `crates/baozi-import/src/{lib,format,scope,metered_storage,text_input,session}.rs`, `src/scope/{parser_execution,storage}.rs`, `src/store/{execution,scene_activation}.rs`; `crates/baozi-operation/src/concrete_store/execution/exclusive.rs`, `src/ledger/work/kernel.rs`, affected session/control integration; all four `crates/baozi-format-*/src/parser*` call sites; `crates/baozi-import/tests/{session_contract,cancellation_contract,cancellation_stage_contract,work_callback_contract,dependency_failure_context,scene_submission_errors}.rs`.
+
+**Approach:** Implement KTD2/KTD3 in vertical slices. Start with text scanning/typed vector growth and binary/accessor loops, derive work from actual bounded chunks/elements, and use one mutable session owner for stable execution state. Remove public `ParseRoot`, `ParseChildren`, `ParseParser`, `ParseWorkLayout`, service/storage loans and returned-completion choreography after migrating callers. Delete unused row/guard/permit adapters; keep a mechanism only if a surviving contract or measured caller needs it. Preserve terminal latching, dependency authority/cache and final publication behavior. Revise tests/documented accounting units when exact old micro-totals no longer describe the new implementation.
+
+**Execution note:** Keep existing behavior oracles while replacing mechanics; profile the same ordinary binaries after each substantive vertical slice. Do not write a second generalized execution framework.
+
+**Test scenarios:**
+
+1. OBJ text, binary STL/PLY and glTF dense/sparse accessors produce unchanged admitted scenes while loops use the new services.
+2. Cancellation at a bounded read/parse/write checkpoint prevents subsequent input-driven work; cached dependencies still honor terminal control.
+3. Input-controlled growth is rejected before allocation when its configured dimension is exhausted; multi-field failure cannot leave a partially published Scene.
+4. A parser that ignores a required dependency failure, submits then fails, or panics cannot publish success; successful reentrant/concurrent plans retain their intended ownership behavior.
+
+**Verification:** Focused nextest suites for the changed context/lifecycle seams, then affected import/pipeline lanes. Report targeted improvement and remaining hotspots; do not preserve a slower duplicate path for old tests.
+
+### U3. Complete shared authoring and source attributes through STL
+
+**Goal:** A simple producer can add optional data without rebuilding unrelated framework tables, and STL uses source-shaped facet fields. Covers R2, R7, R8, R10, R11.
+
+**Dependencies:** U2.
+
+**Files:** `crates/baozi-import/src/authoring.rs`, `src/authoring/static_scene.rs`; `crates/baozi-core/src/attribute.rs`, `src/canonical_scene/store/production/input.rs`, `input/{geometry,appearance}.rs`, `production/plan/geometry.rs`, typed storage build/validation/read/snapshot/edit paths; `crates/baozi-format-stl/src/{ascii,binary,parser}.rs`; `crates/baozi-postprocess/src/{vertices,tangents/input,prepare/input}.rs`; existing `crates/baozi-import/tests/static_scene_authoring.rs`, `crates/baozi-format-stl/tests/{ascii,binary,color_composition}.rs`, `crates/baozi-postprocess/tests/{vertices,tangents,space_domains}.rs`; new `crates/baozi-core/tests/attribute_identity.rs`, `crates/baozi-format-stl/tests/facet_domains.rs`.
+
+**Approach:** Implement KTD4/KTD5/KTD8. Centralize absent-domain completion and acquired-resource linkage in the current authoring model, including the optional populated domains required by later units. Migrate all four adapters off equivalent empty/source-coverage boilerplate without erasing fine source locators. Seal final-storage index/name/domain constraints and remove only equivalent scans after every actual writer is covered. Admit Face Normal sampling, preserve source-local custom names, use implicit sequential STL indices, and store facet normal/composed color once per face. Generated STL material assignment is an implicit default. Preserve source solid ordinals even when empty solids are omitted from geometry.
+
+**Test scenarios:**
+
+1. A static triangle gains one metadata field or acquired image without supplying unrelated empty deformation/profile tables; complete-batch and convenience inputs produce equivalent semantics.
+2. Two STL facets with coincident positions and different nonunit/signed-zero normals retain six source vertices, two Face rows, implicit indices and the same draw tuples.
+3. Header/facet color composition and effective material values stay unchanged; authored versus generated assignment remains observable.
+4. `_TEMPERATURE`, `_temperature` and PLY `Temperature` remain distinct exact local names; unrelated format/role identifier validation is unchanged.
+5. Face normals work through explicit triangle reads, tangent dependencies and space conversion; initial construction and every edit writer reject out-of-range indices with precise source errors.
+
+**Verification:** Format-to-reader checks plus shared geometry/edit regressions prove the representation change. Measure repeated STL and affected OBJ/glTF paths; retained storage and whole-child memory must be reported separately.
+
+### U4. Preserve OBJ mixed geometry, colors and object identity
+
+**Goal:** One source object can contain points, separate lines and surfaces with ordered material/channel partitions. Covers R3, R8, R11.
+
+**Dependencies:** U3.
+
+**Files:** `crates/baozi-format-obj/src/{obj,parser,mesh_builder,lib}.rs`, `src/obj/record.rs`, `src/mesh_builder/dense.rs`; existing `tests/{geometry,geometry_loss,record_fidelity,limits}.rs`, `crates/baozi/tests/{obj_facade,material_assignments}.rs`; new `crates/baozi-format-obj/tests/{mixed_primitives,vertex_colors,object_identity}.rs`.
+
+**Approach:** Implement KTD6. Replace the face-only collection with ordered primitive records, reuse source-index resolution/remapping, and scan all record kinds for materials. Preserve source object identity while partitioning complete elements by topology/material/channel presence. Encode RGB/RGBA suffixes without confusing homogeneous positions. For mixed colored/uncolored source vertices, retain effective fallback color plus an explicit source-presence field; never label fallback values authored. Preserve overlapping group membership as metadata. Delete the admitted omission paths for implemented records.
+
+**Test scenarios:**
+
+1. An object with `p -1`, a UV line and a UV face produces one logical mesh/placement and correct ordered primitives; point-only and line-only files succeed.
+2. Two separate two-vertex line statements produce two edges with no invented connecting edge.
+3. Red→blue→red material switches produce three ordered partitions under one source object; repeated object display names do not merge identities.
+4. Four-component homogeneous positions remain divided by W, while six/seven-component color suffixes preserve RGB/RGBA and presence information.
+5. Bad references and an intra-element mixture of missing/present Corner channels retain named errors/loss behavior, with no partial publication.
+
+**Verification:** Literal source/importer/facade assertions and AE1's mixed-subset handoff. Repeat grid/repeated OBJ timing because partition/remap changes must not conceal a regression.
+
+### U5. Replace diffuse-only MTL plumbing with finite typed bindings
+
+**Goal:** Common color, specular, opacity and height uses survive from MTL declaration to public appearance readers. Covers R4, R8, R11.
+
+**Dependencies:** U3, U4.
+
+**Files:** `crates/baozi-format-obj/src/{mtl,mesh_builder,lib}.rs`; `crates/baozi-core/src/appearance.rs`, appearance input/plan/storage/read/snapshot and `typed_storage/edit/space_appearance.rs`; existing `crates/baozi-format-obj/tests/{materials,mtl_semantics,text_recovery}.rs`, `crates/baozi/tests/typed_appearance.rs`, `crates/baozi-postprocess/tests/space_appearance.rs`; new `crates/baozi-format-obj/tests/{texture_roles,material_sources}.rs`.
+
+**Approach:** Implement KTD7 with R4's exact map set. Retain raw keys/options as source metadata beside interpreted bindings, with explicit channel defaults and last-definition rules. Resolve from each declaring MTL origin and attach material-definition/statement provenance. Reuse the acquired resource/image where multiple usages share bytes. Use one small declared material-texture dependency relation and existing loss policy. Remove `diffuse_texture`-specific adapter paths after the collection is used end to end.
+
+**Test scenarios:**
+
+1. Diffuse and opacity maps referencing one image yield distinct color/data bindings and one physical snapshot/open.
+2. RGB specular remains RGB; `bump -bm 0.25` is scalar height with dimensionless strength, unchanged by unit conversion.
+3. Nested MTL-relative paths resolve to the declaring sidecar; provenance identifies the definition, not just the OBJ or image.
+4. A later `newmtl` replacement drops prior maps; a duplicate map follows the documented replacement policy.
+5. Missing optional images require explicit loss authority, while malformed acquired MTL remains a typed parse failure. Phong factors are not silently converted to PBR.
+
+**Verification:** Public appearance readers, dependency-cache/loss tests and AE1 prove the role/resource distinction. Encoded bytes are sufficient; no image decoder is introduced.
+
+### U6. Preserve PLY Face and Corner property domains
+
+**Goal:** PLY polygon properties remain usable after the existing explicit surface transaction. Covers R5, R8, R11.
+
+**Dependencies:** U3.
+
+**Files:** `crates/baozi-format-ply/src/{parser,error}.rs`; affected `crates/baozi-core/src/canonical_scene/store/typed_storage/edit/selected*` remapping; existing `crates/baozi-format-ply/tests/{custom_attributes,geometry,precision,partial_channels,malformed}.rs`; new `crates/baozi-format-ply/tests/{face_attributes,corner_texcoords}.rs`, `crates/baozi/tests/format_domain_postprocess.rs`.
+
+**Approach:** Add an explicit domain to the existing property/accumulator dispatch for Face normal/color/custom scalars and the chosen Face UV list profile. Keep scalar widths and exact source names. Use existing semantic-loss channels for still-unsupported properties rather than warning-only claims. Reuse Corner/Face origin remapping in triangulation; do not add an arbitrary-list attribute subsystem or interpret an integer `material_id` as a resolved material table.
+
+**Test scenarios:**
+
+1. A quad with eight UV scalars, Face RGBA and custom material ID 7 retains four Corner UVs and one Face row per field; triangulation duplicates the Face value and follows actual Corner origins. Covers AE2.
+2. Adjacent faces sharing a vertex retain different Corner UV samples rather than overwriting a Vertex field.
+3. F64 normals/custom values and signed zero survive lowering; nonspatial custom scalars are unchanged by coordinate conversion.
+4. ASCII and both binary byte orders yield the same declared semantics; malformed UV-list cardinality produces a named error without a partial Scene.
+
+**Verification:** Real importer→operation→reader assertions supplement existing precision/encoding tests. Retained properties no longer emit their former omission warning/loss.
+
+### U7. Retain glTF core custom fields and resource-bounded attribute sets
+
+**Goal:** Application-defined glTF data survives selection, authoring and borrowed reads without ordinal-only names or forced F32 conversion. Covers R6, R8, R11.
+
+**Dependencies:** U3.
+
+**Files:** `crates/baozi-format-gltf/src/document/{schema,decode,validate,mesh_encoding,read}.rs`, `src/parser.rs`, `src/parser/{accessor,model,normalized,source_profile}.rs`; existing `tests/{document_semantics,primitive_modes,source_mapping,resource_closure,sparse_accessors,scene_selection}.rs`; new `crates/baozi-format-gltf/tests/{custom_attributes,attribute_sets}.rs`.
+
+**Approach:** Use KTD8 throughout document semantics, normalized staging and canonical storage. Retain source semantic text until owned publication, preserve integer payloads, and enumerate actual semantic descriptors instead of `[false; 8]` arrays/range loops. Keep indexed semantic syntax and contiguity; count present fields without allocating by the maximum attacker-chosen set number. Use the selected accessor/resource closure and existing sparse decoding. Remove replaced ordinal-only custom paths and unsupported boundaries only for the newly admitted slice.
+
+**Test scenarios:**
+
+1. `_TEMPERATURE` F32, `_temperature` F32 and `_ID` unnormalized U16 retain distinct exact keys/types/values after document owners are dropped.
+2. Dense and sparse custom fields using selected external buffers preserve values, accessor provenance and dependency closure.
+3. Contiguous TEXCOORD_0…TEXCOORD_8 imports within configured limits; gaps, invalid index syntax and huge sparse set numbers fail without max-index-sized allocations.
+4. Existing normal/tangent bits, ordinary morphs, skin influences, material assignment and selected-scene scope remain unchanged; arbitrary custom fields are not transformed as spatial directions.
+
+**Verification:** Source→selected document→Scene→borrowed tuple assertions prove the complete new path. GLB1/GLB32 and a larger accessor workload check U2's execution changes without claiming the new custom fields caused speedups in old cases.
+
+### U8. Close selected-operation handoffs and preserve actionable failures
+
+**Goal:** Format depth remains correct across changed generations, and failures identify the known operation/cause. Covers R8, R9.
+
+**Dependencies:** U3–U7.
+
+**Files:** `crates/baozi-postprocess/src/{prepare,scene_edit,error}.rs`, affected remap/report paths; `crates/baozi-postprocess/tests/{selected_geometry,vertices,triangulation_boundary}.rs`; `tools/consumers/scene/src/postprocess.rs`; `tools/consumers/assets/src/main.rs`, `tests/{workflow,indexing,scene_selection,deformation_seams}.rs`.
+
+**Approach:** Implement KTD9 and AE1–AE3 through the existing public consumers. Reacquire final-generation handles and verify selected/unselected material, domain, skin, morph and animation references together. Keep topology-only edits distinct from normal replacement. Surface existing known limit dimensions/units/caps and resource evidence in the consumer. Replace repeated generic transaction strings with preserved typed detail, without adding a telemetry framework or guessing unknown causes.
+
+**Test scenarios:**
+
+1. Prepare targets in reverse source order in a real mixed OBJ; selected origin maps and unchanged sibling semantics are correct after generation change. Covers AE1.
+2. A nonzero selected glTF scene with omitted earlier source objects, two skins, sparse morphs and animation retains every intended final owner through topology-only lowering and copied output. Covers AE3.
+3. Replacing a normal with authored normal morph dependency rejects with the original Scene; a later target failure never publishes an edited subset.
+4. A small deterministic postprocess action/byte denial reports the known postprocess dimension and cap, preserves the original generation and does not advise changing import-work limits.
+5. A known core validation/publication cause remains typed; an unknown transaction rejection explicitly states unavailable detail. The observed large-quad failure is tracked as an unresolved diagnostic observation, not a parser bug or successful performance lane.
+
+**Verification:** Joined real-format consumer tests catch cross-layer remapping that isolated feature tests miss. Reuse existing detailed cancellation/budget suites instead of multiplying permutations.
+
+### U9. Prove independent extension, remove leftovers and qualify the new source
+
+**Goal:** The simplified public route works for another crate and the final four-format source meets the finite behavior/performance contract. Covers R1, R7–R11.
+
+**Dependencies:** U1–U8.
+
+**Files:** New `tools/consumers/scene/fixtures/external-format/{Cargo.toml,src/lib.rs}` and original fixture bytes; `tools/consumers/scene/{Cargo.toml,Cargo.lock,src/custom_scene.rs,tests/contracts.rs}`; `scripts/check_packages.py`; `docs/contributing/{format-onboarding,package-consumer-checks}.md`, format/model/ADR documentation affected by U2–U8, `README.md`, `docs/roadmap.md`; new dated final comparison receipt and lane export under `docs/reviews/`.
+
+**Approach:** Keep the fixture format independent of built-in format crates, test support, `baozi-operation` and hidden integration APIs. Parse a small real magic/version/count-based input with dynamic F64 positions, Corner UVs, one scalar option and a nested material/texture reference. Stage the same format/app source outside root feature unification and through the existing extracted-artifact rehearsal. Prune obsolete wrappers/tests/docs and run final affected/workspace/package checks once. Complete same-host comparison and memory acceptance from the final source under the Success Criteria; retain open failures rather than changing the task.
+
+**Test scenarios:**
+
+1. Only the fixture format is registered; correct magic parses despite an unhelpful extension, wrong magic contradicts forced selection, and source bytes actually determine output. Covers AE4.
+2. Caller scalar options override preset/default values; malformed options reject before IO and an accepted vertex cap is enforced before input-driven growth.
+3. A nested material-relative texture resolves correctly despite a decoy primary-relative path; duplicate references open one snapshot. Required failure remains terminal even if caught; optional loss follows caller authority.
+4. Parsed bad indices preserve typed semantic details; truncated payload, cancellation, submit-then-error/panic and final-control failure cannot publish a partial Scene.
+5. Explicit application indexing reconstructs exact selected tuples and seams; arrays survive dropping Scene/report/plan/importer/IO. Both local public-dependency and extracted-artifact runs use the same Rust source.
+
+**Verification:** The independent parser/application and final package rehearsal pass with no privileged built-in route. Final timing/memory tables identify exact source, control, flags, methods and limitations; all criteria and deletion obligations are checked before completion.
+
+---
+
+## Verification Contract
+
+Use the repository's existing target directory and normal build/test parallelism.
+Run focused tests while changing a seam, then the integrated checks after the final source stabilizes.
+Do not repeat full campaigns after documentation-only changes.
+
+| Scope | Existing entry point | Completion evidence |
+| --- | --- | --- |
+| Changed Rust behavior | `cargo +1.95.0 nextest run --locked` with affected packages/tests | Literal format, ownership, control and error assertions described by each unit |
+| Integrated workspace | `cargo +1.95.0 nextest run --locked --workspace --all-features` | All maintained tests pass with existing manual skips named |
+| Documentation examples | `cargo +1.95.0 test --locked --workspace --all-features --doc` | Current public API examples compile and execute |
+| Static checks | `cargo +1.95.0 clippy --locked --workspace --all-targets --all-features -- -D warnings`; `cargo +1.95.0 fmt --all -- --check` | No warnings or formatting drift in the changed source |
+| Public consumers | Existing `tools/consumers/scene` and `tools/consumers/assets` nextest targets | AE1–AE4 plus source/owned-buffer seams pass outside workspace-only access |
+| Package artifacts | Existing `scripts/check_packages.py` archive/directory-source rehearsal | Exact package roots resolve and the unchanged independent format/app executes |
+| Assimp semantics | CTest in the F32/F64 comparison builds | Runtime identity, precision and existing analytic semantic tasks pass |
+| Native performance | `scripts/generate_asset_workloads.py --comparison`; existing `scripts/run_asset_profile.py` with prebuilt probes and lane filters | Intermediate affected subsets and final 14-case/110-lane rounds satisfy the Success Criteria |
+| Memory | Existing collector extended only for Darwin's named whole-child method | Separate same-method observations; no ledger or output-capacity substitute for whole-child memory |
+
+Precise internal poll counts and old work transcripts are updated when KTD2/KTD3 changes their definition; observable cancellation boundaries, actual allocation admission, failure classifications and ownership remain behavior oracles.
+No script reconstructs Rust name resolution, closures, receiver types or safety provenance.
+Full-format conformance, other-host performance and release readiness are not inferred from this finite verification.
+
+### Risks and Limits
+
+The execution rewrite can weaken a boundary if it merely removes checks; prove each replaced check's new owner before deleting it.
+Lossless attribute names and Face normals cross snapshots, edits and readers, so a parser-only patch is insufficient.
+OBJ object grouping changes identity and partition counts; use source ordinals and explicit remap reports rather than old accidental segmentation.
+MTL/PLY dialects need exact documented profiles; do not promote one convention to a universal format rule.
+The baseline uses platform zlib and a temporary comparator adaptation on macOS, so a final maintained comparator run must replace it before qualification.
+
+---
+
+## Definition of Done
+
+- R1–R11 are satisfied through their units and public acceptance examples, with updated format/profile documentation.
+- All four built-in parsers and the independent fixture use the simplified public route; no parallel legacy facade or privileged built-in bypass remains.
+- Default authoring completion, exact attribute identity, source-domain remapping and material/resource distinctions work through final owned readers.
+- Typed failure detail and original-Scene recovery survive the changed runtime and operations.
+- Final native timing and memory meet the Success Criteria, or the plan remains explicitly unfinished with its failing lanes and evidence retained.
+- Replaced APIs, dead adapters, obsolete compatibility tests and abandoned experimental code are removed from the final diff; historical measurement reports remain intact.
+- Current ADR/model/onboarding material describes the implemented authority and interface boundaries without requiring retired execution mechanics.
+- No new production format, package publication, registry operation or PR is implied by this completion record.
+
+---
+
+## Sources and Research
+
+- `docs/reviews/2026-11-10-main-handoff.md`: integrated source identity, historical qualification and missing cross-device artifacts.
+- `docs/reviews/2026-11-10-depth-assimp-606-baseline.md` and `2026-11-10-depth-assimp-606-lanes.csv`: new same-host ordinary timing, confirmation, separate memory and native sampling.
+- `docs/plans/2026-11-03-0900-perf-assimp-convergence-plan.md`: previous engineering targets and historical Windows/GNU obligations; its future execution direction is superseded by this plan.
+- `crates/baozi-import/tests/static_scene_authoring.rs`, `dependency_failure_context.rs`, `scene_submission_errors.rs`, `cancellation_stage_contract.rs`: existing extension/lifecycle behavior anchors.
+- `crates/baozi-core/src/canonical_scene/store/typed_storage/finite.rs`, `production/plan/geometry.rs`, `typed_storage/validation.rs`: write-time invariant precedent and remaining index traversal boundaries.
+- `tools/consumers/assets/src/buffers.rs`, `tests/indexing.rs`, `tests/deformation_seams.rs`: source identity, exact tuple bits and owned extraction behavior.
+- [Assimp 6.0.6 release](https://github.com/assimp/assimp/releases/tag/v6.0.6) and local `repo-ref/assimp` at the recorded pin: current reference and stage/format implementations.
+- [Khronos glTF mesh specification](https://github.com/KhronosGroup/glTF/blob/main/specification/2.0/Specification.adoc#meshes): core application attributes and indexed semantic rules. The exact raw specification read for this plan is retained machine-locally with SHA-256 `43c441329389b0275f5f92b83eabab4c6896e45b98e2b3b6228c6e8b09b25fcc` under the baseline run root; the documented admitted profile governs this work.

@@ -8,6 +8,9 @@ baseline: e0a7b387371b71c28bc40f6e2cfd4c1ff5f91726
 
 # Assimp Performance Convergence
 
+The [existing-format depth and extension plan](2026-11-10-1234-refactor-format-depth-extension-plan.md) supersedes this document's future execution direction and advances the reference to Assimp 6.0.6.
+This document retains the historical 6.0.5 experiments, source qualifications and incomplete Windows/GNU campaign obligations; its recorded results are not reattributed to the new control.
+
 The user requires comparable performance before the first usable release. The completed
 pre-release evolution does not satisfy this new release condition. Necessary interface,
 ownership, execution and representation changes may break compatibility. Publication remains
