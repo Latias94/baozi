@@ -161,3 +161,21 @@ The typed terminal's empty generic batch carriers are a separate, narrower candi
 needs an actual implementation comparison before claiming a gain. Semantic table validation,
 original failure ownership, invocation/source identity, budget truthfulness and cancellation
 frontiers remain required. Full 110-lane, RSS and package acceptance remain open.
+
+Subsequent work qualified the [typed-terminal carrier deletion](2026-11-11-typed-terminal-carriers.md):
+OBJ16384 preparation improves by about 61–82 us in both ordinary rounds, while tiny preparation
+remains unchanged. The [complete fixed-backing experiment](2026-11-11-fixed-numerical-backing-experiment.md)
+did not produce a repeatable latency win and was removed. The
+[executable first-touch experiment](2026-11-11-executable-first-touch.md) then established that
+code-page first touch contributes substantially to the remaining stage faults; its prefault
+intervention is deliberately excluded from product startup and ordinary qualification. Smaller
+caller code, a sealed published-reader shortcut and a boolean-control geometry-validator seam
+were each tested and rejected rather than counted as improvements.
+
+The current KTD16 experiment changes central Selected validation itself. Selected shares
+unchanged node, spatial, appearance, deformation and animation owners but presently re-executes
+their full validators. The proposed central qualification inherits only source facts whose actual
+owners and dependencies remain valid, while fully validating new geometry/profile and checking
+actual cross-domain correspondence. It must retain a complete destination proof and admit only
+the current residual work/scratch. This is planned implementation, not measured progress toward
+the small-path target. Final full-lane, memory and archive acceptance remain open.
