@@ -1,0 +1,81 @@
+# Executable first-touch attribution
+
+Main-executable text first touch is a concrete contributor to the remaining small-path cost. An
+isolated intervention that reads code pages before the first real pipeline removes most stage
+faults; stack-only prefaulting removes far fewer. It does not explain the entire first-use penalty
+and is not a retained performance optimization.
+
+The accepted runtime is `abb3878`. A diagnostic consumer adds only stage fault recording and a
+native helper in its own binary. Product source and the consumer library's unsafe-code prohibition
+are unchanged. The helper uses the installed macOS SDK's Mach-O/dyld layouts to locate the main
+executable's `__TEXT,__text`, then reads one byte per 16,384-byte OS page. It does not execute a
+Baozi operation or reuse a Scene before the measured first call.
+
+Four fresh-child modes isolate no intervention, a 256 KiB stack prefault, text-page reads, and
+both. The diagnostic binary has 5,438,920 text bytes; text modes perform 332 page-spaced reads and
+one final-byte read. Clock, fault-counter and diagnostic metadata setup are primed equally in all
+modes. Each child performs three complete public pipelines, with a new importer, plan, import and
+operation each time. All returned Scene and output owners reach their normal drops.
+
+Three discarded fresh warmups and 20 retained fresh children per mode/case cover STL1, GLB1 and
+one-face OBJ: 276 children, including 240 retained children. Mode and case order rotate. All 828
+pipeline observations match the existing corpus's semantic expectations using the collector's
+field tolerances. No build, test or profiler runs concurrently.
+
+## What changes
+
+Values are first-call median microseconds / stage fault count, with 20 observations per cell.
+These values belong to this diagnostic binary and must not be compared directly with ordinary
+qualification binaries or earlier diagnostic layouts.
+
+| Import endpoint | No intervention | Stack only | Text only | Both |
+| --- | ---: | ---: | ---: | ---: |
+| STL1 | 199.3 / 117 | 206.9 / 110 | 152.7 / 17 | 135.8 / 10 |
+| GLB1 | 409.9 / 196 | 474.0 / 186 | 341.3 / 33 | 319.0 / 22 |
+| OBJ1 | 239.6 / 134 | 227.2 / 126 | 156.4 / 17 | 149.6 / 9 |
+
+| Preparation endpoint | No intervention | Stack only | Text only | Both |
+| --- | ---: | ---: | ---: | ---: |
+| STL1, unchanged | 3.146 / 3 | 3.208 / 3 | 1.125 / 0 | 1.000 / 0 |
+| GLB1, unchanged | 2.938 / 3 | 3.688 / 3 | 1.042 / 0 | 1.042 / 0 |
+| OBJ1, generate normals | 113.9 / 71 | 129.5 / 66 | 70.8 / 6 | 67.6 / 1 |
+
+Text-page reads eliminate about 100–163 import faults and 65 changed-preparation faults in this
+binary. Unchanged preparation loses its three faults and falls by about two microseconds. Those
+small preparation differences exceed both endpoint IQRs. Import and changed-preparation timings
+have much wider dispersion; the exact saved time must not be inferred by multiplying faults by a
+single price or subtracting medians without their uncertainty.
+
+The residual first-use cost remains material. With both interventions, changed preparation still
+takes 67.6 us on first use versus 28.0 us for the two subsequent complete operations per child,
+despite only one first-stage fault. Prefaulting pages does not fully warm instruction caches,
+branch prediction, allocator state or other first-use data. The experiment identifies a contributor,
+not an exclusive explanation for the remaining difference.
+
+## Consequence for implementation
+
+Prefaulting moves work outside an endpoint. Text-only intervention itself costs about 218–227 us
+and faults about 318 pages. It cannot qualify ordinary latency and must not enter product startup.
+The useful implementation question is whether the real first-call code working set can be reduced
+without changing semantics.
+
+Static inspection of the accepted binary finds a 20,484-byte preparation caller with repeated
+inlined control/panic-cleanup branches, including debt checkpoints that tiny operations never
+reach. That size alone proves no latency cause. Together with the intervention, it motivates one
+bounded experiment outlining the rare debt checkpoint while preserving its exact work frontier,
+control state and failure. A smaller body or fewer faults would remain diagnostic; only an
+uninstrumented ordinary comparison can retain the change. Prior mapped-error and finite-root
+experiments remain rejected and are not revived by this result.
+
+## Evidence and cleanup
+
+Machine-local evidence is under `target/review/format-depth-execution/cold-text-prefault/`:
+`build-manifest.json`, `probe`, `retained/report.json`, every raw child record and `summary.json`.
+The executable SHA-256 is
+`a774d4acbeced1aa5c494b7db58c103cedc37ac9307c882b57742207aa9ac4fd`.
+Its exact four-file source overlay and cleanup receipt are under
+`.git/baozi-review/format-depth-execution/cold-text-prefault/`.
+
+Both modified isolated consumer files were restored from their verified baseline, and both new
+diagnostic files were removed after checking their hashes. Main product source was never
+instrumented; the checkout was clean after cleanup. The helper and raw results remain archived.

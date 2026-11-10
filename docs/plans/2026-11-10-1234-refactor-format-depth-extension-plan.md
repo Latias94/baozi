@@ -438,10 +438,13 @@ The complete KTD13 implementation passed 3,675 workspace tests, the separate con
 checks, then improved real OBJ16384 preparation in both contemporaneous ordinary rounds beyond
 both endpoint IQRs. It is retained, with the [typed-terminal receipt](../reviews/2026-11-11-typed-terminal-carriers.md)
 recording exact source, evidence and remaining limits. One-face preparation did not improve, and
-17–18 affected lanes remain above 3x. The next locating measurement should separate executable
-text first touch from the already-tested stack contribution on the accepted source. Such a
-diagnostic intervention must not enter product startup or ordinary qualification. Continue U9
-attribution; final full-lane, memory and package gates remain required.
+17–18 affected lanes remain above 3x. The [executable first-touch diagnostic](../reviews/2026-11-11-executable-first-touch.md)
+then separated code-page and stack contributions on the accepted source. Text-only reads remove
+most stage faults and about two microseconds from unchanged preparation in that diagnostic, but
+leave a substantial changed-operation first-use cost. The intervention itself is expensive and
+cannot enter product startup or ordinary qualification. Investigate a bounded rare-checkpoint
+outlining candidate before any broader representation change. Continue U9 attribution; final
+full-lane, memory and package gates remain required.
 
 **Files:** New `tools/consumers/scene/fixtures/external-format/{Cargo.toml,src/lib.rs}` and original fixture bytes; `tools/consumers/scene/{Cargo.toml,Cargo.lock,src/custom_scene.rs,tests/contracts.rs}`; `scripts/check_packages.py`; `docs/contributing/{format-onboarding,package-consumer-checks}.md`, format/model/ADR documentation affected by U2–U8, `README.md`, `docs/roadmap.md`; new dated final comparison receipt and lane export under `docs/reviews/`.
 
