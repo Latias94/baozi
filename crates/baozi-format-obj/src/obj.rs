@@ -200,7 +200,7 @@ impl<'session> ObjParser<'session> {
         tokens: &mut TokenBuffer<'session, 'input>,
     ) -> ParseResult<()> {
         let raw_line = decoded_line.text();
-        tokenize(context, decoded_line, line_number, tokens)?;
+        tokenize(context, decoded_line, tokens)?;
         let token_values = tokens.values.as_slice();
         let allowed_value = token_values.first().and_then(|first| match first.text {
             "o" | "g" | "usemtl" | "mtllib" => trailing_token_range(token_values),
@@ -462,7 +462,6 @@ fn parse_smoothing_group(
 fn tokenize<'session, 'input>(
     context: &mut ParseContext<'session, '_>,
     decoded_line: &TextInputLine<'input, '_>,
-    line_number: u32,
     tokens: &mut TokenBuffer<'session, 'input>,
 ) -> ParseResult<()> {
     tokens.values.truncate(0);
@@ -476,20 +475,8 @@ fn tokenize<'session, 'input>(
     let mut length = 0;
     tokens.comment_start = parser::scan_token_ranges(
         context,
-        line,
+        decoded_line,
         "obj-token-scan-work",
-        |context, index, character| {
-            if character == '\0' {
-                let column = token_column(context, index)?;
-                return Err(context.format_failure(ObjFailure::statement(
-                    "token",
-                    "contains-nul",
-                    line_number,
-                    column,
-                )));
-            }
-            Ok(())
-        },
         |context, start, end| {
             let text = &line[start..end];
             let column = token_column(context, start)?;
@@ -534,7 +521,9 @@ fn append_token_batch<'session, 'input>(
             usize_amount(context, bytes, "obj-token-bytes")?,
         ),
     ])?;
-    context.reserve(output, tokens.len())?;
+    if tokens.len() > output.capacity() - output.len() {
+        context.reserve(output, tokens.len())?;
+    }
     for token in tokens {
         output.try_push_reserved(*token)?;
     }

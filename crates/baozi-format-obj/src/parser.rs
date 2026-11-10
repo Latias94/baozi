@@ -188,37 +188,54 @@ fn document_byte_failure(
 
 pub(crate) fn scan_token_ranges<'session, 'inv: 'session>(
     context: &mut ParseContext<'session, 'inv>,
-    line: &str,
+    decoded_line: &TextInputLine<'_, '_>,
     resource: &'static str,
-    mut inspect: impl FnMut(&mut ParseContext<'session, 'inv>, usize, char) -> ParseResult<()>,
     mut visit: impl FnMut(&mut ParseContext<'session, 'inv>, usize, usize) -> ParseResult<()>,
 ) -> ParseResult<Option<usize>> {
+    let line = decoded_line.text();
+    let bytes = line.as_bytes();
     let mut token_start = None;
-    let mut chunk_start = 0;
-    while chunk_start < line.len() {
-        let chunk_end = str_chunk_end(line, chunk_start);
+    let mut index = 0;
+    while index < line.len() {
+        let chunk_end = str_chunk_end(line, index);
         context.charge(
             ImportWorkClass::DecodeWork,
-            usize_amount(context, chunk_end - chunk_start, resource)?,
+            usize_amount(context, chunk_end - index, resource)?,
         )?;
-        for (relative, character) in line[chunk_start..chunk_end].char_indices() {
-            let index = chunk_start + relative;
-            if character == '#' {
+        while index < chunk_end {
+            let byte = bytes[index];
+            if byte == b'#' {
                 if let Some(start) = token_start.take() {
                     visit(context, start, index)?;
                 }
                 return Ok(Some(index));
             }
-            inspect(context, index, character)?;
-            if character.is_whitespace() {
+            let (whitespace, width) = if byte.is_ascii() {
+                // Match char::is_whitespace for ASCII, including vertical tab.
+                (matches!(byte, b' ' | b'\t'..=b'\r'), 1)
+            } else {
+                let character = line[index..chunk_end]
+                    .chars()
+                    .next()
+                    .expect("cursor points to a character in the admitted chunk");
+                (character.is_whitespace(), character.len_utf8())
+            };
+            if whitespace {
                 if let Some(start) = token_start.take() {
                     visit(context, start, index)?;
                 }
-            } else if token_start.is_none() {
-                token_start = Some(index);
+                index += width;
+            } else {
+                token_start.get_or_insert(index);
+                index += width;
+                while index < chunk_end
+                    && bytes[index].is_ascii()
+                    && !matches!(bytes[index], b'#' | b' ' | b'\t'..=b'\r')
+                {
+                    index += 1;
+                }
             }
         }
-        chunk_start = chunk_end;
     }
     if let Some(start) = token_start {
         visit(context, start, line.len())?;

@@ -712,9 +712,8 @@ fn tokenize_mtl<'session, 'input>(
     let line = decoded_line.text();
     tokens.comment_start = parser::scan_token_ranges(
         context,
-        line,
+        decoded_line,
         "obj-mtl-token-scan-work",
-        |_, _, _| Ok(()),
         |context, start, end| {
             context.charge_batch([
                 (ImportWorkClass::Tokens, 1),
