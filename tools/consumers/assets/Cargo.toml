@@ -22,3 +22,7 @@ baozi-import = { path = "../../../crates/baozi-import", version = "=0.1.0", defa
 
 [features]
 allocation-metrics = ["dep:allocation-counter"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

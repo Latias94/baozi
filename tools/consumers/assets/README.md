@@ -349,6 +349,11 @@ The thin Python driver builds one release executable and launches a fresh proces
 successful fixture. Python 3.10 or newer is required. These measurements are observations without
 performance thresholds:
 
+The repository and standalone scene/assets consumers enable ThinLTO and one codegen unit in
+their release profiles. Downstream applications own their final Cargo profile; library manifests
+cannot impose these settings on an application. Use the same profile when reproducing native
+comparisons, and retain the actual build flags with each executable.
+
 ```text
 python scripts/run_asset_profile.py --toolchain 1.95.0 --timeout 1800
 python scripts/run_asset_profile.py --toolchain 1.95.0 --allocation-metrics --timeout 1800
