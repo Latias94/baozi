@@ -702,13 +702,13 @@ fn reused_obj_scan_finishes_later_record_chunks_before_token_rejection() -> Test
         limits,
     )?);
     assert_ledger_limit(&failure, ImportDimension::Tokens);
-    // Both text passes, three complete line scans and the first seven token byte lengths
-    // are consumed; the eighth token's byte charge is never attempted.
-    for (dimension, attempted, _consumed) in [
-        (ImportDimension::DecodeWork, 49_258, 49_258),
-        (ImportDimension::Tokens, 8, 7),
-        (ImportDimension::Records, 3, 3),
-        (ImportDimension::Vertices, 1, 1),
+    // Text scanning reaches the third record, but its whole token batch is rejected before
+    // token storage or vertex processing. Attempted parser work does not claim completion.
+    for (dimension, attempted) in [
+        (ImportDimension::DecodeWork, 49_257),
+        (ImportDimension::Tokens, 10),
+        (ImportDimension::Records, 3),
+        (ImportDimension::Vertices, 1),
     ] {
         let snapshot = failure.ledger().dimension(dimension).unwrap();
         assert_eq!(snapshot.attempted(), attempted, "{dimension:?}");

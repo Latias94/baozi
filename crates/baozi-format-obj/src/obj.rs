@@ -467,6 +467,13 @@ fn tokenize<'session, 'input>(
 ) -> ParseResult<()> {
     tokens.values.truncate(0);
     let line = decoded_line.text();
+    let mut batch = [Token {
+        text: "",
+        column: 0,
+        start: 0,
+        end: 0,
+    }; 64];
+    let mut length = 0;
     tokens.comment_start = parser::scan_token_ranges(
         context,
         line,
@@ -485,25 +492,52 @@ fn tokenize<'session, 'input>(
         },
         |context, start, end| {
             let text = &line[start..end];
-            context.charge_batch([
-                (ImportWorkClass::Tokens, 1),
-                (
-                    ImportWorkClass::TokenBytes,
-                    usize_amount(context, text.len(), "obj-token-bytes")?,
-                ),
-            ])?;
             let column = token_column(context, start)?;
-            context.push(
-                &mut tokens.values,
-                Token {
-                    text,
-                    column,
-                    start,
-                    end,
-                },
-            )
+            batch[length] = Token {
+                text,
+                column,
+                start,
+                end,
+            };
+            length += 1;
+            if length == batch.len() {
+                append_token_batch(context, &mut tokens.values, &batch)?;
+                length = 0;
+            }
+            Ok(())
         },
     )?;
+    append_token_batch(context, &mut tokens.values, &batch[..length])
+}
+
+fn append_token_batch<'session, 'input>(
+    context: &mut ParseContext<'session, '_>,
+    output: &mut MeteredVec<'session, Token<'input>>,
+    tokens: &[Token<'input>],
+) -> ParseResult<()> {
+    if tokens.is_empty() {
+        return Ok(());
+    }
+    let maximum = context.limits().max_token_bytes;
+    if tokens.iter().any(|token| token.text.len() > maximum) {
+        context.poll()?;
+        return Err(context.resource_limit_exceeded("token-bytes", maximum as u64));
+    }
+    let bytes = tokens
+        .iter()
+        .try_fold(0usize, |total, token| total.checked_add(token.text.len()))
+        .ok_or_else(|| context.allocation_failure("obj-token-bytes"))?;
+    context.charge_batch([
+        (ImportWorkClass::Tokens, tokens.len() as u64),
+        (
+            ImportWorkClass::DecodeWork,
+            usize_amount(context, bytes, "obj-token-bytes")?,
+        ),
+    ])?;
+    context.reserve(output, tokens.len())?;
+    for token in tokens {
+        output.try_push_reserved(*token)?;
+    }
     Ok(())
 }
 
