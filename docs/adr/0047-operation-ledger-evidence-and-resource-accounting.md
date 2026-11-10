@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-08-19
-updated: 2026-11-10
+updated: 2026-11-11
 authors:
   - Codex
 decision_type: architecture
@@ -286,6 +286,15 @@ final control and account eligibility. It contains no Scene directory or count-m
 cannot classify a changed Scene as evidence-only success. Removing those records also removes their
 construction and validation work; it does not erase work for unrelated retained owners. The import
 catalog revision is 3 and the preparation action contract is `typed-scene-preparation-actions/v8`.
+
+Typed publication stages one invocation-bound Scene/evidence commitment pair in its original
+assembly. Complete destination qualification precedes final control and generation; transactional
+binding into the admitted baseline follows them. A zero domain-evidence count still requires a
+valid destination and participates in aggregate policy checks with numerical evidence. An absent
+domain table has no source batch, capacity cover or deferred empty shell. Real edit evidence keeps
+its actual table and attribution. The final exact-account eligibility and joint commit remain the
+only authority to apply those commitments; rejected generation or control cannot leave a Scene
+success row in fallback.
 
 ## Consequences
 
