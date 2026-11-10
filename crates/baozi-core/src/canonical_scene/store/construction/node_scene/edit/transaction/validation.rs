@@ -511,6 +511,7 @@ fn decode_tangent_domain(value: u32) -> Option<AttributeDomain> {
     match value {
         0 => Some(AttributeDomain::Vertex),
         1 => Some(AttributeDomain::Corner),
+        2 => Some(AttributeDomain::Face),
         _ => None,
     }
 }

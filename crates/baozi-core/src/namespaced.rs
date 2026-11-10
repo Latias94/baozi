@@ -131,20 +131,13 @@ pub(crate) fn validate_namespaced_name(value: &str) -> Result<(), NamespacedName
         return Err(NamespacedNameError::Separator);
     }
 
-    for (offset, byte) in value.bytes().enumerate() {
-        let valid = if offset < separator {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'-')
-        } else if offset == separator {
-            true
-        } else {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
-        };
-        if !valid {
+    validate_namespace(&value[..separator])?;
+    for (offset, byte) in value.bytes().enumerate().skip(separator + 1) {
+        if !(byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')) {
             return Err(NamespacedNameError::InvalidByte { offset });
         }
     }
 
-    validate_namespace_components(&value.as_bytes()[..separator])?;
     if value.as_bytes()[separator + 1].is_ascii_punctuation()
         || value.as_bytes()[value.len() - 1].is_ascii_punctuation()
     {
@@ -152,6 +145,15 @@ pub(crate) fn validate_namespaced_name(value: &str) -> Result<(), NamespacedName
     }
 
     Ok(())
+}
+
+pub(crate) fn validate_namespace(namespace: &str) -> Result<(), NamespacedNameError> {
+    for (offset, byte) in namespace.bytes().enumerate() {
+        if !(byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'-')) {
+            return Err(NamespacedNameError::InvalidByte { offset });
+        }
+    }
+    validate_namespace_components(namespace.as_bytes())
 }
 
 fn validate_namespace_components(namespace: &[u8]) -> Result<(), NamespacedNameError> {

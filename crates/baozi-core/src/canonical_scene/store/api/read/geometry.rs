@@ -36,6 +36,24 @@ pub enum AttributeSemanticRef<'s> {
     Custom(&'s str),
 }
 
+impl<'s> AttributeSemanticRef<'s> {
+    /// Returns the controlled namespace of a custom semantic.
+    pub fn namespace(self) -> Option<&'s str> {
+        match self {
+            Self::Custom(name) => name.split_once(':').map(|(namespace, _)| namespace),
+            _ => None,
+        }
+    }
+
+    /// Returns the exact source-local custom name, preserving case and punctuation.
+    pub fn local_name(self) -> Option<&'s str> {
+        match self {
+            Self::Custom(name) => name.split_once(':').map(|(_, local_name)| local_name),
+            _ => None,
+        }
+    }
+}
+
 /// The tangent construction convention, including borrowed extension identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TangentBasisRef<'s> {

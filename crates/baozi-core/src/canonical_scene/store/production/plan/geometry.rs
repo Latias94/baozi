@@ -2495,7 +2495,7 @@ fn validate_attribute_schema(
         AttributeSemanticKind::Normal => {
             matches!(
                 attribute.domain(),
-                AttributeDomain::Vertex | AttributeDomain::Corner
+                AttributeDomain::Vertex | AttributeDomain::Corner | AttributeDomain::Face
             ) && floating_geometry
                 && lanes == 3
         }

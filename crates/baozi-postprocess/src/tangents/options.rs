@@ -13,8 +13,9 @@ pub enum ExistingTangents {
 
 /// Explicit field selection for the Triangle UV Derivative v1 algorithm.
 ///
-/// The selected Normal and Texcoord domains are independent. Vertex and Corner reads
-/// preserve their existing indexing; this operation never guesses a preferred domain or UV set.
+/// The selected Normal and Texcoord domains are independent. Normals may use Vertex, Corner or
+/// Face; Texcoords may use Vertex or Corner. Reads preserve their source indexing; this operation
+/// never guesses a preferred domain or UV set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TangentOptions {
     pub normal_domain: AttributeDomain,

@@ -492,6 +492,10 @@ fn stale_and_foreign_targets_reject_without_changing_a_readable_scene() {
 fn wrong_uv_set_domains_and_missing_fields_have_typed_atomic_rejections() {
     for (options, expected_normal) in [
         (
+            TangentOptions::new(AttributeDomain::Face, 0, AttributeDomain::Corner),
+            true,
+        ),
+        (
             TangentOptions::new(AttributeDomain::Vertex, 0, AttributeDomain::Corner),
             true,
         ),
@@ -547,7 +551,6 @@ fn wrong_uv_set_domains_and_missing_fields_have_typed_atomic_rejections() {
         ));
     }
     for options in [
-        TangentOptions::new(AttributeDomain::Face, 0, AttributeDomain::Corner),
         TangentOptions::new(AttributeDomain::Corner, 0, AttributeDomain::Face),
         TangentOptions::new(AttributeDomain::Instance, 0, AttributeDomain::Corner),
         TangentOptions::new(AttributeDomain::Corner, 0, AttributeDomain::Instance),

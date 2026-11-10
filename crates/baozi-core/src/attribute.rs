@@ -1,4 +1,4 @@
-use crate::namespaced::{NamespacedName, NamespacedNameError};
+use crate::namespaced::{MAX_NAMESPACED_NAME_LEN, NamespacedNameError, validate_namespace};
 
 mod tangent;
 
@@ -16,30 +16,82 @@ pub enum AttributeDomain {
     Instance,
 }
 
-/// A validated namespaced custom attribute semantic.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// A bounded custom attribute identity with a controlled namespace and an exact source-local name.
+///
+/// The namespace follows the lowercase ASCII namespace rules used by other Baozi identifiers.
+/// The nonempty local name is UTF-8 without control characters and is never case-folded or
+/// sanitized; punctuation, including additional colons, belongs to the local name. The complete
+/// `namespace:local_name` is limited to 64 encoded bytes, like other namespaced identifiers.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CustomAttributeSemantic {
-    name: NamespacedName,
+    bytes: [u8; MAX_NAMESPACED_NAME_LEN],
 }
 
 impl CustomAttributeSemantic {
     pub fn new(value: impl AsRef<str>) -> Result<Self, NamespacedNameError> {
-        Ok(Self {
-            name: NamespacedName::new(value)?,
-        })
+        let value = value.as_ref();
+        validate_custom_attribute_name(value)?;
+        let mut bytes = [0; MAX_NAMESPACED_NAME_LEN];
+        bytes[..value.len()].copy_from_slice(value.as_bytes());
+        Ok(Self { bytes })
     }
 
-    pub fn from_name(name: NamespacedName) -> Self {
-        Self { name }
+    pub fn namespace(&self) -> &str {
+        self.as_str()
+            .split_once(':')
+            .expect("validated namespace")
+            .0
     }
 
-    pub fn name(&self) -> &NamespacedName {
-        &self.name
+    pub fn local_name(&self) -> &str {
+        self.as_str()
+            .split_once(':')
+            .expect("validated local name")
+            .1
     }
 
     pub fn as_str(&self) -> &str {
-        self.name.as_str()
+        let len = self
+            .bytes
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(self.bytes.len());
+        std::str::from_utf8(&self.bytes[..len]).expect("validated UTF-8 custom attribute name")
     }
+}
+
+impl std::fmt::Debug for CustomAttributeSemantic {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_tuple("CustomAttributeSemantic")
+            .field(&self.as_str())
+            .finish()
+    }
+}
+
+pub(crate) fn validate_custom_attribute_name(value: &str) -> Result<(), NamespacedNameError> {
+    if value.is_empty() {
+        return Err(NamespacedNameError::Empty);
+    }
+    if value.len() > MAX_NAMESPACED_NAME_LEN {
+        return Err(NamespacedNameError::TooLong {
+            maximum: MAX_NAMESPACED_NAME_LEN,
+        });
+    }
+    let (namespace, local_name) = value
+        .split_once(':')
+        .filter(|(namespace, local_name)| !namespace.is_empty() && !local_name.is_empty())
+        .ok_or(NamespacedNameError::Separator)?;
+    validate_namespace(namespace)?;
+    if let Some((offset, _)) = local_name
+        .char_indices()
+        .find(|(_, character)| character.is_control())
+    {
+        return Err(NamespacedNameError::InvalidByte {
+            offset: namespace.len() + 1 + offset,
+        });
+    }
+    Ok(())
 }
 
 /// Canonical built-in and extension attribute semantics.

@@ -96,7 +96,7 @@ impl<'a> GeometryTangentsPlan<'a> {
             || primitive.corner_count == 0
             || !matches!(
                 normal_domain,
-                AttributeDomain::Vertex | AttributeDomain::Corner
+                AttributeDomain::Vertex | AttributeDomain::Corner | AttributeDomain::Face
             )
             || !matches!(uv_domain, AttributeDomain::Vertex | AttributeDomain::Corner)
             || !matches!(

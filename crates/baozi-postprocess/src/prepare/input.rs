@@ -390,7 +390,7 @@ pub(super) fn prepare(
             let t = tangent_options.expect("requested tangents");
             if !matches!(
                 t.normal_domain,
-                AttributeDomain::Vertex | AttributeDomain::Corner
+                AttributeDomain::Vertex | AttributeDomain::Corner | AttributeDomain::Face
             ) || !matches!(
                 t.uv_domain,
                 AttributeDomain::Vertex | AttributeDomain::Corner
@@ -417,7 +417,10 @@ pub(super) fn prepare(
                 positions,
                 source_normal,
                 uvs,
-                origins.as_ref().map(|o| o.triangles.values().as_slice()),
+                origins.as_ref().map(|o| super::SceneTriangleOrigins {
+                    triangles: o.triangles.values(),
+                    face_offsets: o.face_offsets.values(),
+                }),
                 tangent_wide,
                 operation,
             )

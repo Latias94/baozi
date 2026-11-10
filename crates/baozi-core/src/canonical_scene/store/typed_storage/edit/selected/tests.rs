@@ -240,16 +240,25 @@ fn every_materialization_action_is_cancellable_and_source_remains_unchanged() {
 fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
     let mut source = source(1, TopologyKind::TriangleList);
     let mut f64_values = source.f64_values.to_vec();
-    for domain in [AttributeDomain::Vertex, AttributeDomain::Corner] {
+    for domain in [
+        AttributeDomain::Vertex,
+        AttributeDomain::Corner,
+        AttributeDomain::Face,
+    ] {
+        let count = if domain == AttributeDomain::Face {
+            1
+        } else {
+            3
+        };
         let start = f64_values.len();
-        f64_values.extend_from_slice(&[0.0, 0.0, 1.0].repeat(3));
+        f64_values.extend_from_slice(&[0.0, 0.0, 1.0].repeat(count));
         source.attributes.push(StoredAttribute {
             semantic: Semantic::Normal,
             tangent_conventions: None,
             domain,
             lanes: 3,
-            element_count: 3,
-            payload: Payload::DenseF64(TableRange::new(start, 9)),
+            element_count: count as u32,
+            payload: Payload::DenseF64(TableRange::new(start, count * 3)),
         });
     }
     let start = f64_values.len();
@@ -263,8 +272,12 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
         element_count: 3,
         payload: Payload::DenseF64(TableRange::new(start, 6)),
     });
-    source.primitives[0].attributes = TableRange::new(0, 4);
-    for (domain, normal) in [(AttributeDomain::Vertex, 1), (AttributeDomain::Corner, 2)] {
+    source.primitives[0].attributes = TableRange::new(0, 5);
+    for (domain, normal) in [
+        (AttributeDomain::Vertex, 1),
+        (AttributeDomain::Corner, 2),
+        (AttributeDomain::Face, 3),
+    ] {
         let mut edits = requests(1);
         edits[0].normal_domain = domain;
         edits[0].tangents = Some(VectorValues::F64(&[[1.0, 0.0, 0.0, 1.0]; 3]));
@@ -280,7 +293,7 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
         assert_eq!(plan.output_attribute(normal), Some(normal));
         let output = plan.materialize(&mut Control::default()).unwrap();
         assert_eq!(
-            output.validate(&mut Control::default(), [1, 1, 5, 0], 1, 0),
+            output.validate(&mut Control::default(), [1, 1, 6, 0], 1, 0),
             Ok(true)
         );
         assert_eq!(

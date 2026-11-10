@@ -3,7 +3,7 @@
     reason = "resource and control failures propagate inline without rejection-path allocation"
 )]
 
-use baozi_core::__scene_integration::integration::SceneVectorValues;
+use baozi_core::__scene_integration::integration::{SceneTriangleOrigins, SceneVectorValues};
 use baozi_core::{AttributeData, AttributeDomain, AttributeRef, AttributeSemanticRef};
 use baozi_operation::StoreRuntimeError;
 
@@ -31,7 +31,7 @@ pub(crate) struct TangentInput<'s> {
     indices: Option<&'s [u32]>,
     positions: AttributeRef<'s>,
     normals: ProjectedNormals<'s>,
-    origins: Option<&'s [[u32; 3]]>,
+    origins: Option<SceneTriangleOrigins<'s>>,
     uvs: AttributeRef<'s>,
     sources: super::wide::Sources,
     wide_output: bool,
@@ -70,7 +70,20 @@ pub(crate) fn generate(
     } else {
         PendingTangents::F32(None)
     };
+    let mut source_face = 0;
     for face in 0..source.corners as usize / 3 {
+        if matches!(source.normals, ProjectedNormals::Authored(a) if a.domain() == AttributeDomain::Face)
+        {
+            if let Some(origins) = source.origins {
+                while run_unit(operation, || {
+                    origins.face_offsets[source_face + 1] as usize <= face
+                })? {
+                    source_face += 1;
+                }
+            } else {
+                source_face = face;
+            }
+        }
         let mut positions = [[0.0; 3]; 3];
         let mut normals = [[0.0; 3]; 3];
         let mut uvs = [[0.0; 2]; 3];
@@ -79,11 +92,13 @@ pub(crate) fn generate(
             let vertex = run_unit(operation, || {
                 source.indices.map_or(corner, |ids| ids[corner] as usize)
             })?;
-            positions[local] = read(source.positions, vertex, corner, operation)?;
-            let original_corner = source.origins.map_or(corner, |o| o[face][local] as usize);
+            positions[local] = read(source.positions, vertex, corner, face, operation)?;
+            let original_corner = source
+                .origins
+                .map_or(corner, |o| o.triangles[face][local] as usize);
             normals[local] = match source.normals {
                 ProjectedNormals::Authored(attribute) => {
-                    read(attribute, vertex, original_corner, operation)?
+                    read(attribute, vertex, original_corner, source_face, operation)?
                 }
                 ProjectedNormals::Generated(SceneVectorValues::F32(values)) => {
                     run_unit(operation, || values[corner].map(f64::from))?
@@ -92,7 +107,7 @@ pub(crate) fn generate(
                     run_unit(operation, || values[corner])?
                 }
             };
-            uvs[local] = read(source.uvs, vertex, original_corner, operation)?;
+            uvs[local] = read(source.uvs, vertex, original_corner, source_face, operation)?;
         }
         match &mut values {
             PendingTangents::F32(values) => {
@@ -263,12 +278,14 @@ pub(crate) fn read<const N: usize>(
     attribute: AttributeRef<'_>,
     vertex: usize,
     corner: usize,
+    face: usize,
     operation: &mut ActiveRuntime<'_>,
 ) -> Result<[f64; N], InputError> {
     let index = match attribute.domain() {
         AttributeDomain::Vertex => vertex,
         AttributeDomain::Corner => corner,
-        AttributeDomain::Face | AttributeDomain::Instance => {
+        AttributeDomain::Face => face,
+        AttributeDomain::Instance => {
             return Err(InputError::UnsupportedDomain);
         }
     };
@@ -350,7 +367,7 @@ impl<'a> TangentInput<'a> {
         positions: AttributeRef<'a>,
         normals: ProjectedNormals<'a>,
         uvs: AttributeRef<'a>,
-        origins: Option<&'a [[u32; 3]]>,
+        origins: Option<SceneTriangleOrigins<'a>>,
         replaced_wide: bool,
         operation: &mut ActiveRuntime<'_>,
     ) -> Result<Self, InputError> {

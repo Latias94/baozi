@@ -4,6 +4,7 @@ use baozi_operation::{
     PhysicalStorageAccountFactoryLimits, PhysicalStorageAccountLimits,
 };
 
+mod face_attributes;
 mod public_deformation;
 mod public_read;
 mod tangent_attributes;

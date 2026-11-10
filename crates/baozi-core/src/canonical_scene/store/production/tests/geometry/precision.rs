@@ -187,7 +187,7 @@ fn precision_contract_f64_admission_keeps_builtin_lanes_domains_and_color_restri
     for (semantic, domain, lanes) in [
         (AttributeSemantic::Position, AttributeDomain::Corner, 3),
         (AttributeSemantic::Position, AttributeDomain::Vertex, 2),
-        (AttributeSemantic::Normal, AttributeDomain::Face, 3),
+        (AttributeSemantic::Normal, AttributeDomain::Face, 2),
         (AttributeSemantic::Normal, AttributeDomain::Vertex, 2),
         (AttributeSemantic::Tangent, AttributeDomain::Face, 4),
         (AttributeSemantic::Tangent, AttributeDomain::Corner, 3),

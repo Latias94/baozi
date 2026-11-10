@@ -3,8 +3,9 @@
 use baozi_operation::__retained_store_integration::activation::CanonicalValidationSession;
 use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreWorkError};
 
+use crate::attribute::validate_custom_attribute_name;
 use crate::entity::{MAX_ENTITY_NAME_BYTES, validate_entity_name_str};
-use crate::namespaced::{MAX_NAMESPACED_NAME_LEN, NamespacedName};
+use crate::namespaced::MAX_NAMESPACED_NAME_LEN;
 
 use super::*;
 
@@ -344,7 +345,7 @@ impl GeometryStorage {
                     return None;
                 }
                 let name = range.get(&self.names)?;
-                NamespacedName::new(name).ok()?;
+                validate_custom_attribute_name(name).ok()?;
                 (6, 0, name)
             }
         };
@@ -497,7 +498,9 @@ fn attribute_schema(attribute: &StoredAttribute) -> bool {
             attribute.domain == AttributeDomain::Vertex && floating_geometry && attribute.lanes == 3
         }
         StoredAttributeSemantic::Normal => {
-            vertex_or_corner && floating_geometry && attribute.lanes == 3
+            attribute.domain != AttributeDomain::Instance
+                && floating_geometry
+                && attribute.lanes == 3
         }
         StoredAttributeSemantic::Tangent => {
             vertex_or_corner && floating_geometry && attribute.lanes == 4

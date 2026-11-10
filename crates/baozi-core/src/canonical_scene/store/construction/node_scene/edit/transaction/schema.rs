@@ -103,9 +103,8 @@ pub(super) const fn tangent_domain_word(domain: crate::attribute::AttributeDomai
     match domain {
         crate::attribute::AttributeDomain::Vertex => Some(0),
         crate::attribute::AttributeDomain::Corner => Some(1),
-        crate::attribute::AttributeDomain::Face | crate::attribute::AttributeDomain::Instance => {
-            None
-        }
+        crate::attribute::AttributeDomain::Face => Some(2),
+        crate::attribute::AttributeDomain::Instance => None,
     }
 }
 
