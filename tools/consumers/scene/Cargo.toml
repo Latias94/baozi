@@ -7,10 +7,14 @@ publish = false
 
 [workspace]
 resolver = "3"
+members = ["fixtures/external-format"]
 
 [dependencies]
 baozi = { path = "../../../crates/baozi", default-features = false }
 baozi-import = { path = "../../../crates/baozi-import", default-features = false }
+
+[dev-dependencies]
+baozi-external-format-fixture = { path = "fixtures/external-format" }
 
 [features]
 default = ["baozi/default"]

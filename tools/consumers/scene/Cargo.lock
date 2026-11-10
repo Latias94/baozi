@@ -29,6 +29,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "baozi-external-format-fixture"
+version = "0.0.0"
+dependencies = [
+ "baozi-core",
+ "baozi-import",
+]
+
+[[package]]
 name = "baozi-format-gltf"
 version = "0.1.0"
 dependencies = [
@@ -102,6 +110,7 @@ name = "baozi-scene-consumer"
 version = "0.0.0"
 dependencies = [
  "baozi",
+ "baozi-external-format-fixture",
  "baozi-import",
 ]
 
