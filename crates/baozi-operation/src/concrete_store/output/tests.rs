@@ -115,6 +115,14 @@ fn direct_typed_success_commits_real_owners_and_one_primary_destination() {
         3
     );
     assert!(published.outcome_evidence.is_none());
+    assert_eq!(
+        published
+            .ledger_evidence
+            .dimension(keys.dimension)
+            .unwrap()
+            .published_outcome_evidence(),
+        1
+    );
     drop(published);
     drop(root);
     assert_eq!(drops.load(Ordering::SeqCst), 0);
@@ -1398,10 +1406,297 @@ fn destination_denial_retains_the_original_ledger_cause_before_generation() {
     };
     assert!(matches!(rejected.cause(), StoreRuntimeError::Ledger(_)));
     drop(storage);
-    drop(rejected.reject(41).unwrap());
+    let fallback = rejected.reject(41).unwrap().handoff();
+    assert_eq!(
+        fallback
+            .ledger_evidence
+            .dimension(keys.dimension)
+            .unwrap()
+            .committed_canonical_output(),
+        0
+    );
+    drop(fallback);
     drop(root);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     assert!(!account.snapshot().poisoned());
+}
+
+#[test]
+fn zero_domain_evidence_still_rejects_unknown_and_foreign_evidence_dimensions() {
+    for foreign in [false, true] {
+        let account = test_account(&test_factory());
+        let drops = Arc::new(AtomicUsize::new(0));
+        let mut root = Root::new();
+        let (ledger, start, keys) = test_operation_plan(u64::MAX, u64::MAX, u64::MAX, 1);
+        let mut operation = RetainedStoreOperation::try_start(
+            &mut root,
+            OperationControl::default(),
+            ledger,
+            &account,
+            start,
+        )
+        .unwrap();
+        let storage = operation
+            .with_output_execution::<_, StoreRuntimeError>(policy(keys), None, |execution| {
+                build(execution, &drops)
+            })
+            .unwrap();
+        let mut output_policy = policy(keys);
+        let (foreign_ledger, _, foreign_keys) =
+            test_operation_plan(u64::MAX, u64::MAX, u64::MAX, 1);
+        output_policy.evidence_dimension = if foreign {
+            foreign_keys.dimension
+        } else {
+            keys.unregistered_dimension
+        };
+        let before = account.snapshot();
+        let rejected = match operation.try_output_assembly(output_policy, None) {
+            Ok(_) => panic!("an unadmitted zero-evidence destination must be rejected"),
+            Err(error) => error,
+        };
+        if foreign {
+            assert!(
+                matches!(rejected.cause(), StoreRuntimeError::ForeignDimensionDomain { dimension }
+                if *dimension == foreign_keys.dimension)
+            );
+        } else {
+            assert!(matches!(
+                rejected.cause(),
+                StoreRuntimeError::InvalidPublicationPlan
+            ));
+        }
+        assert_eq!(account.snapshot(), before);
+        drop(storage);
+        let fallback = rejected.reject(41).unwrap().handoff();
+        assert_eq!(
+            fallback
+                .ledger_evidence
+                .dimension(keys.dimension)
+                .unwrap()
+                .committed_canonical_output(),
+            0
+        );
+        drop((fallback, root, foreign_ledger));
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        assert!(!account.snapshot().poisoned());
+        assert_eq!(account.snapshot().live_retained_allocations(), 0);
+    }
+}
+
+#[test]
+fn typed_late_poison_before_eligibility_contains_after_fallback_discard() {
+    for with_evidence in [false, true] {
+        let account = test_account(&test_factory());
+        let drops = Arc::new(AtomicUsize::new(0));
+        let mut root = Root::new();
+        let (ledger, start, keys) = test_operation_plan(u64::MAX, u64::MAX, u64::MAX, 1);
+        let mut operation = RetainedStoreOperation::try_start(
+            &mut root,
+            OperationControl::default(),
+            ledger,
+            &account,
+            start,
+        )
+        .unwrap();
+        let (storage, origin) = operation
+            .with_output_execution::<_, StoreRuntimeError>(policy(keys), None, |execution| {
+                Ok((build(execution, &drops)?, execution.origin()))
+            })
+            .unwrap();
+        let evidence_plan = with_evidence.then(|| {
+            RetainedStoreBlockTablePlan::new(
+                RetainedStoreWriterPlan::new(
+                    keys.phase,
+                    keys.dimension,
+                    keys.dimension,
+                    RetainedStoreBatchLimits::new(2, 1).unwrap(),
+                ),
+                1,
+                1,
+            )
+            .unwrap()
+        });
+        let mut assembly = operation
+            .try_output_assembly(policy(keys), evidence_plan)
+            .unwrap();
+        let evidence_root = with_evidence.then(|| {
+            assembly
+                .ordinary()
+                .try_retain_outcome_evidence_sequence_controlled(
+                    SequencePlan::<u32>::new(1).unwrap(),
+                    keys.work_dimension,
+                    EvidenceTag,
+                    |writer, control| {
+                        control.run_unit(|| writer.push(29))?;
+                        Ok(())
+                    },
+                )
+                .unwrap()
+        });
+        let seal = evidence_root.map(|root| {
+            assembly
+                .validate_evidence(root, |session, root| {
+                    session
+                        .sequence(root)
+                        .is_some_and(|values| values.as_slice() == [29])
+                })
+                .unwrap()
+        });
+        let probe = assembly.inner.raw.loan().test_ledger_probe();
+        let permit = assembly
+            .issue_finalization(origin, seal, progress())
+            .unwrap();
+        assert_eq!(
+            probe
+                .dimension_evidence(keys.dimension)
+                .unwrap()
+                .committed_canonical_output(),
+            0
+        );
+        let before = account.snapshot();
+        crate::retained::reject_next_account_bound_commit();
+        let error = match permit.commit() {
+            Ok(_) => panic!("poison before eligibility must reject typed publication"),
+            Err(error) => error,
+        };
+        assert!(matches!(
+            error,
+            StorePrepareError::FinalizationContainment(_)
+        ));
+        assert!(account.snapshot().poisoned());
+        assert_eq!(
+            account.snapshot().live_retained_allocations() + 1,
+            before.live_retained_allocations()
+        );
+        assert!(!probe.is_available());
+        assert_eq!(storage.as_ref().values, [11, 17, 23]);
+        drop((storage, root));
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[test]
+fn typed_eligibility_permit_commits_after_later_real_payload_drop_poison() {
+    struct PanickingPayload;
+    impl Drop for PanickingPayload {
+        fn drop(&mut self) {
+            panic!("typed eligibility payload drop probe");
+        }
+    }
+
+    for with_evidence in [false, true] {
+        let account = test_account(&test_factory());
+        let drops = Arc::new(AtomicUsize::new(0));
+        let mut root = Root::new();
+        let (ledger, start, keys) = test_operation_plan(u64::MAX, u64::MAX, u64::MAX, 1);
+        let mut operation = RetainedStoreOperation::try_start(
+            &mut root,
+            OperationControl::default(),
+            ledger,
+            &account,
+            start,
+        )
+        .unwrap();
+        let (storage, poisoner, origin) = operation
+            .with_output_execution::<_, StoreRuntimeError>(policy(keys), None, |execution| {
+                let storage = build(execution, &drops)?;
+                let poisoner = execution
+                    .try_retain_storage([], 0, 0, |_| Ok((PanickingPayload, 0, 0)))
+                    .map_err(StoreOutputStorageBuildError::<Infallible>::into_runtime)?;
+                Ok((storage, poisoner, execution.origin()))
+            })
+            .unwrap();
+        let evidence_plan = with_evidence.then(|| {
+            RetainedStoreBlockTablePlan::new(
+                RetainedStoreWriterPlan::new(
+                    keys.phase,
+                    keys.dimension,
+                    keys.dimension,
+                    RetainedStoreBatchLimits::new(2, 1).unwrap(),
+                ),
+                1,
+                1,
+            )
+            .unwrap()
+        });
+        let mut assembly = operation
+            .try_output_assembly(policy(keys), evidence_plan)
+            .unwrap();
+        let evidence_root = with_evidence.then(|| {
+            assembly
+                .ordinary()
+                .try_retain_outcome_evidence_sequence_controlled(
+                    SequencePlan::<u32>::new(1).unwrap(),
+                    keys.work_dimension,
+                    EvidenceTag,
+                    |writer, control| {
+                        control.run_unit(|| writer.push(29))?;
+                        Ok(())
+                    },
+                )
+                .unwrap()
+        });
+        let seal = evidence_root.map(|root| {
+            assembly
+                .validate_evidence(root, |session, root| {
+                    session
+                        .sequence(root)
+                        .is_some_and(|values| values.as_slice() == [29])
+                })
+                .unwrap()
+        });
+        let probe = assembly.inner.raw.loan().test_ledger_probe();
+        let permit = assembly
+            .issue_finalization(origin, seal, progress())
+            .unwrap();
+        let before = account.snapshot();
+        let entered = Arc::new(std::sync::Barrier::new(2));
+        let resume = Arc::new(std::sync::Barrier::new(2));
+        let (published, poisoned) = std::thread::scope(|scope| {
+            let worker_entered = Arc::clone(&entered);
+            let worker_resume = Arc::clone(&resume);
+            let account = &account;
+            let worker = scope.spawn(move || {
+                worker_entered.wait();
+                assert!(!probe.is_available());
+                assert!(!account.snapshot().poisoned());
+                assert_eq!(
+                    account.snapshot().live_retained_allocations() + 1,
+                    before.live_retained_allocations()
+                );
+                drop(poisoner);
+                let poisoned = account.snapshot();
+                assert!(poisoned.poisoned());
+                worker_resume.wait();
+                poisoned
+            });
+            crate::retained::install_publication_eligibility_pause(entered, resume);
+            let published = permit.commit().unwrap();
+            (published, worker.join().unwrap())
+        });
+        assert_eq!(
+            published
+                .ledger_evidence
+                .dimension(keys.dimension)
+                .unwrap()
+                .committed_canonical_output(),
+            1
+        );
+        assert_eq!(published.outcome_evidence.is_some(), with_evidence);
+        assert_eq!(
+            published
+                .ledger_evidence
+                .dimension(keys.dimension)
+                .unwrap()
+                .published_outcome_evidence(),
+            1 + u64::from(with_evidence)
+        );
+        assert_eq!(account.snapshot(), poisoned);
+        assert_eq!(storage.as_ref().values, [11, 17, 23]);
+        assert!(published.lineage.account().is_same_account(&account));
+        drop((published, root, storage));
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+    }
 }
 
 #[test]

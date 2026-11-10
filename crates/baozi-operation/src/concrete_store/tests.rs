@@ -46,7 +46,7 @@ pub(super) struct TestKeys {
     pub(super) dimension: StoreDimensionKey,
     pub(super) work_dimension: StoreDimensionKey,
     failure_terminal_dimension: StoreDimensionKey,
-    unregistered_dimension: StoreDimensionKey,
+    pub(super) unregistered_dimension: StoreDimensionKey,
 }
 
 fn test_vocabulary() -> (StoreKeyDomain, TestKeys) {

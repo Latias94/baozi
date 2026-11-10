@@ -111,6 +111,13 @@ where
         &self,
         plan: &RetainedStorePublicationPlan,
     ) -> Result<(), StoreRuntimeError> {
+        if let Some(policy) = plan.typed_output_policy() {
+            policy.validate(self.domain)?;
+            self.validate_writer_keys(
+                policy.phase,
+                [policy.scratch_dimension, policy.retained_dimension],
+            )?;
+        }
         for table in plan.tables_for_validation().into_iter().flatten() {
             let (phase, dimensions) = table.keys_for_publication_validation();
             self.validate_writer_keys(phase, dimensions)?;

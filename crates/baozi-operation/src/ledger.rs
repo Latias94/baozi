@@ -18,7 +18,7 @@ mod evidence;
 mod exclusive;
 pub(crate) mod finite;
 pub(crate) use attached::{TypedTerminalBatches, TypedTerminalLayout, TypedTerminalRoles};
-pub(crate) use borrowed::{LedgerReadView, LedgerView};
+pub(crate) use borrowed::{LedgerReadView, LedgerView, TypedOutputCommitmentPair};
 pub(crate) use exclusive::{ExclusiveStorage, ExclusiveWork};
 mod reservation;
 mod snapshot;

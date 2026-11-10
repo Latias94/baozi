@@ -1847,6 +1847,7 @@ where
     canonical: Option<&'inv mut Option<AttributionReservationBatch<O, P, D, CanonicalOutput>>>,
     evidence:
         Option<&'inv mut Option<AttributionReservationBatch<O, P, D, OutcomeEvidenceDestination>>>,
+    typed_output: Option<&'inv mut Option<crate::ledger::TypedOutputCommitmentPair<D>>>,
 }
 
 impl<'inv, O, P, D> PrimaryPublicationBatches<'inv, O, P, D>
@@ -1860,10 +1861,12 @@ where
         evidence: Option<
             &'inv mut Option<AttributionReservationBatch<O, P, D, OutcomeEvidenceDestination>>,
         >,
+        typed_output: Option<&'inv mut Option<crate::ledger::TypedOutputCommitmentPair<D>>>,
     ) -> Self {
         Self {
             canonical,
             evidence,
+            typed_output,
         }
     }
 }
@@ -1899,6 +1902,21 @@ where
     }
 
     fn try_bind(&mut self, publish_canonical: bool) -> Result<(), LedgerCause<D>> {
+        if let Some(staged) = self.batches.typed_output.as_deref_mut() {
+            if !publish_canonical || self.batches.canonical.is_some() {
+                return Err(LedgerCause::OwnerMismatch);
+            }
+            self.ledger.as_read().try_bind_typed_output_rows(
+                self.baseline.reborrow(),
+                self.batches
+                    .evidence
+                    .as_deref_mut()
+                    .and_then(Option::as_mut),
+                staged.as_ref().ok_or(LedgerCause::OwnerMismatch)?,
+            )?;
+            *staged = None;
+            return Ok(());
+        }
         self.ledger.as_read().try_bind_primary_rows(
             self.baseline.reborrow(),
             self.batches

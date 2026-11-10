@@ -7,7 +7,7 @@ use super::StorePlanError;
 use crate::ledger::{DimensionPolicy, LedgerLimits};
 use crate::retained::{
     RetainedBatchLimits, RetainedBlockTablePlan, RetainedFailureTerminalWorkPlan,
-    RetainedHandleSharePlan, RetainedPublicationPlan, RetainedWriterPlan,
+    RetainedHandleSharePlan, RetainedPublicationPlan, RetainedTypedOutputRoles, RetainedWriterPlan,
 };
 
 pub(super) mod finite;
@@ -988,9 +988,9 @@ impl RetainedStoreBlockTablePlan {
 /// Independent canonical and outcome-evidence table plans.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetainedStorePublicationPlan {
-    typed_output: bool,
+    typed_output: Option<super::StoreOutputPolicy>,
     canonical: Option<RetainedStoreBlockTablePlan>,
-    outcome_evidence: RetainedStoreBlockTablePlan,
+    outcome_evidence: Option<RetainedStoreBlockTablePlan>,
 }
 
 impl RetainedStorePublicationPlan {
@@ -1000,60 +1000,65 @@ impl RetainedStorePublicationPlan {
         outcome_evidence: RetainedStoreBlockTablePlan,
     ) -> Self {
         Self {
-            typed_output: false,
+            typed_output: None,
             canonical: Some(canonical),
-            outcome_evidence,
+            outcome_evidence: Some(outcome_evidence),
         }
     }
 
     /// Creates an evidence-only publication plan.
     pub const fn rich_failure(outcome_evidence: RetainedStoreBlockTablePlan) -> Self {
         Self {
-            typed_output: false,
+            typed_output: None,
             canonical: None,
-            outcome_evidence,
+            outcome_evidence: Some(outcome_evidence),
         }
     }
 
     pub(super) fn typed_output(
-        writer: RetainedStoreWriterPlan,
-        evidence_writer: RetainedStoreWriterPlan,
+        policy: super::StoreOutputPolicy,
         evidence: Option<RetainedStoreBlockTablePlan>,
     ) -> Self {
-        let empty = |writer| RetainedStoreBlockTablePlan {
-            writer,
-            total_blocks: 0,
-            max_new_blocks: 0,
-        };
         Self {
-            typed_output: true,
-            canonical: Some(empty(writer)),
-            outcome_evidence: evidence.unwrap_or_else(|| empty(evidence_writer)),
+            typed_output: Some(policy),
+            canonical: None,
+            outcome_evidence: evidence,
         }
     }
 
+    pub(super) const fn typed_output_policy(&self) -> Option<super::StoreOutputPolicy> {
+        self.typed_output
+    }
+
     pub(super) const fn tables_for_validation(&self) -> [Option<RetainedStoreBlockTablePlan>; 2] {
-        [self.canonical, Some(self.outcome_evidence)]
+        [self.canonical, self.outcome_evidence]
     }
 
     pub(super) const fn into_raw(
         self,
     ) -> RetainedPublicationPlan<StorePhaseKey, StoreDimensionKey> {
-        if self.typed_output {
+        if let Some(policy) = self.typed_output {
             return RetainedPublicationPlan::typed_output(
-                match self.canonical {
-                    Some(plan) => plan.into_raw(),
-                    None => unreachable!(),
+                RetainedTypedOutputRoles {
+                    phase: policy.phase,
+                    capacity_dimension: policy.scratch_dimension,
+                    attribution_dimension: policy.retained_dimension,
+                    output_dimension: policy.output_dimension,
+                    evidence_dimension: policy.evidence_dimension,
                 },
-                self.outcome_evidence.into_raw(),
+                match self.outcome_evidence {
+                    Some(plan) => Some(plan.into_raw()),
+                    None => None,
+                },
             );
         }
+        let evidence = match self.outcome_evidence {
+            Some(plan) => plan.into_raw(),
+            None => unreachable!(),
+        };
         match self.canonical {
-            Some(canonical) => RetainedPublicationPlan::success(
-                canonical.into_raw(),
-                self.outcome_evidence.into_raw(),
-            ),
-            None => RetainedPublicationPlan::rich_failure(self.outcome_evidence.into_raw()),
+            Some(canonical) => RetainedPublicationPlan::success(canonical.into_raw(), evidence),
+            None => RetainedPublicationPlan::rich_failure(evidence),
         }
     }
 }

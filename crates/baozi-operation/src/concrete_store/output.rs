@@ -20,7 +20,7 @@ impl TerminalStoreLineage {
 }
 
 /// Concrete numerical roles. The domain retains its own closed tables and validation result.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StoreOutputPolicy {
     pub phase: StorePhaseKey,
     pub work_dimension: StoreDimensionKey,
@@ -59,14 +59,7 @@ impl StoreOutputPolicy {
     }
 
     fn plan(self, evidence: Option<RetainedStoreBlockTablePlan>) -> RetainedStorePublicationPlan {
-        let limits = RetainedStoreBatchLimits::new(1, 1).expect("one typed destination slot");
-        let writer = RetainedStoreWriterPlan::new(
-            self.phase,
-            self.scratch_dimension,
-            self.retained_dimension,
-            limits,
-        );
-        RetainedStorePublicationPlan::typed_output(writer, writer, evidence)
+        RetainedStorePublicationPlan::typed_output(self, evidence)
     }
 }
 

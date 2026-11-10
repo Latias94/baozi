@@ -2,6 +2,50 @@
 
 use super::*;
 
+pub(super) struct TypedOutputTerminal<P, D> {
+    roles: RetainedTypedOutputRoles<P, D>,
+    pub(super) commitments: Option<crate::ledger::TypedOutputCommitmentPair<D>>,
+}
+
+impl<P, D> TypedOutputTerminal<P, D> {
+    pub(super) fn new(roles: RetainedTypedOutputRoles<P, D>) -> Self {
+        Self {
+            roles,
+            commitments: None,
+        }
+    }
+}
+
+impl<O: OperationOwner, P: Copy + Ord, D: Copy + Ord, CB, EB>
+    PublicationAssemblyFields<O, P, D, CB, EB>
+{
+    pub(super) fn has_exact_typed_output_storage(&self) -> bool {
+        let Some(account) = self.account.as_ref() else {
+            return false;
+        };
+        self.mode == RetainedOutcomeMode::TypedOutput
+            && self.typed_output.is_some()
+            && self.canonical_plan.is_none()
+            && self.canonical_table.is_none()
+            && self.canonical_batch.is_none()
+            && match (
+                self.evidence_table.as_ref(),
+                self.evidence_batch.as_ref(),
+                self.evidence_plan,
+            ) {
+                (Some(table), Some(batch), Some(_)) => retained_block_table_is_exact(
+                    table,
+                    batch,
+                    account,
+                    self.set_id,
+                    RetainedMembershipDestination::OutcomeEvidence,
+                ),
+                (None, None, None) => true,
+                _ => false,
+            }
+    }
+}
+
 /// Inline account and exact publication identity carried by the domain's immutable output.
 /// It contains no payload table, count directory, or owner registry.
 pub struct StoreOutputLineage {
@@ -157,30 +201,13 @@ where
     }
 
     pub(super) fn typed_output_storage_is_exact(&self) -> bool {
-        let (Some(account), Some(canonical), Some(evidence), Some(operation)) = (
-            self.fields.account.as_ref(),
-            self.fields.canonical_batch.as_ref(),
-            self.fields.evidence_batch.as_ref(),
-            self.operation.as_ref(),
-        ) else {
+        let (Some(account), Some(operation)) =
+            (self.fields.account.as_ref(), self.operation.as_ref())
+        else {
             return false;
         };
-        self.fields.mode == RetainedOutcomeMode::TypedOutput
-            && self.fields.canonical_table.is_none()
-            && canonical.attribution_len() == 0
+        self.fields.has_exact_typed_output_storage()
             && account.is_same_account(operation.retained.baseline.account())
-            && match self.fields.evidence_table.as_ref() {
-                Some(table) => retained_block_table_is_exact(
-                    table,
-                    evidence,
-                    account,
-                    self.fields.set_id,
-                    RetainedMembershipDestination::OutcomeEvidence,
-                ),
-                None => {
-                    self.fields.evidence_plan.total_blocks() == 0 && evidence.attribution_len() == 0
-                }
-            }
     }
 
     pub(crate) fn qualify_typed_output_without_evidence(
@@ -228,41 +255,39 @@ where
         progress: FinalProgress<PP, U>,
     ) -> Result<RetainedTypedOutputFreezeDecision<D>, FinalizationContainmentError> {
         if !self.typed_output_closure_is_current(closure)
-            || self.canonical_commitment_len() != 0
+            || self.fields.typed_output.as_ref().is_none_or(|typed| {
+                typed.commitments.is_some()
+                    || typed.roles.output_dimension != output_dimension
+                    || typed.roles.evidence_dimension != evidence_dimension
+            })
             || self.outcome_evidence_commitment_len() != 0
         {
             return Err(self.contain_activation_fault());
         }
         let staged = {
             let operation = self.operation.as_ref().expect("original typed operation");
-            let fields = &mut *self.fields;
+            let fields = &*self.fields;
             operation.retained.baseline.batch_read().map(|baseline| {
-                operation
-                    .common
-                    .as_read()
-                    .try_qualify_and_push_exact_primary_commitment_pair_rows(
-                        baseline,
-                        fields.canonical_batch.as_mut().expect("typed output batch"),
-                        OutputCommitment::new(output_dimension, 1),
-                        fields
-                            .evidence_batch
-                            .as_mut()
-                            .expect("typed evidence batch"),
-                        OutputCommitment::new(evidence_dimension, closure.evidence_count as u64),
-                    )
+                operation.common.as_read().try_qualify_typed_output_pair(
+                    baseline,
+                    fields.evidence_batch.as_ref(),
+                    output_dimension,
+                    evidence_dimension,
+                    closure.evidence_count as u64,
+                )
             })
         };
         match staged {
-            Some(Ok(())) => {}
+            Some(Ok(pair)) => {
+                self.fields
+                    .typed_output
+                    .as_mut()
+                    .expect("typed terminal")
+                    .commitments = Some(pair);
+            }
             Some(Err(cause)) => {
                 self.record_terminal_cause(PreparationFailureCode::ledger());
-                let cause = match cause {
-                    CommitmentPairPushError::Ledger(cause) => RetainedWriterError::Ledger(cause),
-                    CommitmentPairPushError::CanonicalBatchFull
-                    | CommitmentPairPushError::OutcomeEvidenceBatchFull => {
-                        RetainedWriterError::CommitmentBatchFull
-                    }
-                };
+                let cause = RetainedWriterError::Ledger(cause);
                 return Ok(RetainedTypedOutputFreezeDecision::DestinationRejected { cause });
             }
             None => return Err(self.contain_activation_fault()),
@@ -295,8 +320,13 @@ where
         closure: RetainedTypedOutputClosure,
     ) -> Result<DeferredAttachedTerminal, RetainedPublicationPrepareError> {
         if !self.typed_output_closure_is_current(&closure)
-            || self.canonical_commitment_len() != 1
-            || self.outcome_evidence_commitment_len() != 1
+            || self
+                .fields
+                .typed_output
+                .as_ref()
+                .and_then(|typed| typed.commitments.as_ref())
+                .is_none_or(|pair| pair.evidence_count() != closure.evidence_count as u64)
+            || self.outcome_evidence_commitment_len() != 0
             || self
                 .operation
                 .as_ref()
@@ -391,7 +421,7 @@ where
     CB: Send + Sync + 'static,
     EB: Send + Sync + 'static,
 {
-    /// Typed output has no canonical table. Retire real evidence before both numeric batches,
+    /// Typed output has no canonical table. Retire real evidence before its numeric batch,
     /// then let the original baseline produce its usual minimal fallback.
     pub(crate) fn discard_typed_output_for_fallback(
         &mut self,
@@ -403,7 +433,11 @@ where
             RetainedStorageDropOutcome::Clean => {}
             _ => return Err(self.contain_activation_fault()),
         }
-        drop(self.fields.canonical_batch.take());
+        self.fields
+            .typed_output
+            .as_mut()
+            .expect("typed terminal")
+            .commitments = None;
         drop(self.fields.evidence_batch.take());
         drop(self.fields.account.take());
         Ok(())

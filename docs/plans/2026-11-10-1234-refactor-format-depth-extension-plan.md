@@ -396,9 +396,11 @@ source-identity, cancellation, failure-owner and generation tests use the actual
 paths. Native attribution of its first ordinary large-OBJ regression identified per-scalar generic
 work admission inside typed factories. Those factories now admit one known Producer envelope,
 complete only normally returned actions and retain the invocation's shared cancellation debt.
-Builder-caught action panics remain permanently ineligible for publication. Ordinary measurements
-of this corrected candidate and the final external/package acceptance are still required; this
-implementation status does not close U9 or relax the 3x criteria.
+Builder-caught action panics remain permanently ineligible for publication. Two ordinary affected
+rounds qualified this corrected candidate, as recorded in the
+[concrete-runtime checkpoint](../reviews/2026-11-11-concrete-scene-runtime.md). Final full-lane,
+memory and external/package acceptance remain open; this checkpoint does not close U9 or relax
+the 3x criteria.
 
 **Completed, rejected runtime experiment under KTD12:**
 [Current-source stage attribution](../reviews/2026-11-11-runtime-stage-attribution.md) measures
@@ -422,7 +424,7 @@ retained. The [experiment receipt](../reviews/2026-11-11-fixed-numerical-backing
 records the comparison and its limits. It does not close U9 or establish that all fixed overhead is
 irreducible.
 
-KTD13 is the next bounded candidate. Source tracing confirms that fresh typed Scene publication
+KTD13 removes another bounded transport layer. Source tracing confirmed that fresh typed Scene publication
 creates two additional generic batches and four nonzero vector reserve requests even though it has
 no canonical block table or domain evidence table. Their attribution vectors remain empty; the one
 Scene and zero domain-evidence commitments still have real destination meaning. Represent those
@@ -431,6 +433,15 @@ post-generation transactional binding, and absorb only real evidence. Keep the e
 proof, original fallback, final account-eligibility transaction and physical owner lifetime. Do not
 replace the empty transport with zero-capacity batch shells, restore KTD12, or generalize another
 publication framework. Source-level reserve removal is not a measured allocation or latency result.
+
+The complete KTD13 implementation passed 3,675 workspace tests, the separate consumers and strict
+checks, then improved real OBJ16384 preparation in both contemporaneous ordinary rounds beyond
+both endpoint IQRs. It is retained, with the [typed-terminal receipt](../reviews/2026-11-11-typed-terminal-carriers.md)
+recording exact source, evidence and remaining limits. One-face preparation did not improve, and
+17–18 affected lanes remain above 3x. The next locating measurement should separate executable
+text first touch from the already-tested stack contribution on the accepted source. Such a
+diagnostic intervention must not enter product startup or ordinary qualification. Continue U9
+attribution; final full-lane, memory and package gates remain required.
 
 **Files:** New `tools/consumers/scene/fixtures/external-format/{Cargo.toml,src/lib.rs}` and original fixture bytes; `tools/consumers/scene/{Cargo.toml,Cargo.lock,src/custom_scene.rs,tests/contracts.rs}`; `scripts/check_packages.py`; `docs/contributing/{format-onboarding,package-consumer-checks}.md`, format/model/ADR documentation affected by U2–U8, `README.md`, `docs/roadmap.md`; new dated final comparison receipt and lane export under `docs/reviews/`.
 

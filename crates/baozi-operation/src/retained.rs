@@ -272,6 +272,8 @@ use operation_start::{
     admit_internal_share_before_physical, map_account_action_admission_error, map_batch_error,
     map_faulted_pending_rollback, map_pending_rollback_or, try_open_publication_account,
 };
+#[cfg(test)]
+pub(crate) use physical::reject_next_account_bound_commit;
 use publication_contract::RetainedPublicationOpenDisposition;
 pub(super) use publication_contract::retained_publication_error_requires_containment;
 use publication_contract::{
@@ -282,7 +284,7 @@ use publication_contract::{
 pub(crate) use publication_contract::{
     RetainedEvidenceClosureProof, RetainedPublicationError, RetainedPublicationOpenError,
     RetainedPublicationOpenRecovery, RetainedPublicationPlan, RetainedSuccessClosureProof,
-    RetainedTerminalRequest,
+    RetainedTerminalRequest, RetainedTypedOutputRoles,
 };
 use range::{CanonicalBatchPreflightContext, try_preflight_canonical_batch};
 pub(crate) use range::{
@@ -370,7 +372,8 @@ where
     canonical_lineage: CanonicalLineageAuthority,
     set_id: RetainedSetId,
     canonical_plan: Option<RetainedBlockTablePlan<P, D>>,
-    evidence_plan: RetainedBlockTablePlan<P, D>,
+    evidence_plan: Option<RetainedBlockTablePlan<P, D>>,
+    typed_output: Option<typed_output::TypedOutputTerminal<P, D>>,
     ordinary_handle_share_work: RetainedHandleSharePlan<D>,
     failure_evidence_handle_share_work: Option<RetainedHandleSharePlan<D>>,
     failure_terminal_work_state: FailureTerminalWorkState,
@@ -465,25 +468,26 @@ where
     }
 
     fn has_deferred_storage(&self) -> bool {
-        (self.evidence_table.is_some() || self.mode == RetainedOutcomeMode::TypedOutput)
+        if self.mode == RetainedOutcomeMode::TypedOutput {
+            return self.has_exact_typed_output_storage();
+        }
+        self.evidence_table.is_some()
             && self.evidence_batch.is_some()
+            && self.evidence_plan.is_some()
             && self.account.is_some()
+            && self.typed_output.is_none()
             && match self.mode {
                 RetainedOutcomeMode::SuccessCapable => {
                     self.canonical_table.is_some()
                         && self.canonical_batch.is_some()
                         && self.canonical_plan.is_some()
                 }
-                RetainedOutcomeMode::TypedOutput => {
-                    self.canonical_table.is_none()
-                        && self.canonical_batch.is_some()
-                        && (self.evidence_table.is_some() || self.evidence_plan.total_blocks() == 0)
-                }
                 RetainedOutcomeMode::FailureOnly => {
                     self.canonical_table.is_none()
                         && self.canonical_batch.is_none()
                         && self.canonical_plan.is_none()
                 }
+                RetainedOutcomeMode::TypedOutput => unreachable!(),
             }
     }
 }
@@ -2718,6 +2722,9 @@ where
             self.fields.failure_terminal_work_state == FailureTerminalWorkState::Active;
         let handle_share_work = self.outcome_evidence_handle_share_work()?;
         let fields = &mut *self.fields;
+        let evidence_plan = fields
+            .evidence_plan
+            .ok_or(RetainedPublicationError::WrongOutcomeMode)?;
         let result = try_retain_block(
             &mut self
                 .operation
@@ -2729,8 +2736,8 @@ where
                 .as_ref()
                 .ok_or(RetainedPublicationError::Poisoned)?,
             handle_share_work,
-            fields.evidence_plan.writer.phase,
-            fields.evidence_plan.writer.attribution_dimension,
+            evidence_plan.writer.phase,
+            evidence_plan.writer.attribution_dimension,
             fields
                 .evidence_batch
                 .as_mut()
@@ -2798,6 +2805,9 @@ where
             .ok_or(RetainedPublicationError::Poisoned)?
             .split_work_control(work_dimension);
         let fields = &mut *self.fields;
+        let evidence_plan = fields
+            .evidence_plan
+            .ok_or(RetainedPublicationError::WrongOutcomeMode)?;
         let result = try_retain_block(
             &mut root,
             fields
@@ -2805,8 +2815,8 @@ where
                 .as_ref()
                 .ok_or(RetainedPublicationError::Poisoned)?,
             fields.ordinary_handle_share_work,
-            fields.evidence_plan.writer.phase,
-            fields.evidence_plan.writer.attribution_dimension,
+            evidence_plan.writer.phase,
+            evidence_plan.writer.attribution_dimension,
             fields
                 .evidence_batch
                 .as_mut()
@@ -2859,6 +2869,9 @@ where
             .ok_or(RetainedPublicationError::Poisoned)?
             .split_failure_terminal_work_control(handle_share_work);
         let fields = &mut *self.fields;
+        let evidence_plan = fields
+            .evidence_plan
+            .ok_or(RetainedPublicationError::WrongOutcomeMode)?;
         let result = try_retain_block(
             &mut root,
             fields
@@ -2866,8 +2879,8 @@ where
                 .as_ref()
                 .ok_or(RetainedPublicationError::Poisoned)?,
             handle_share_work,
-            fields.evidence_plan.writer.phase,
-            fields.evidence_plan.writer.attribution_dimension,
+            evidence_plan.writer.phase,
+            evidence_plan.writer.attribution_dimension,
             fields
                 .evidence_batch
                 .as_mut()
@@ -3758,28 +3771,7 @@ where
             return false;
         }
         if self.fields.mode == RetainedOutcomeMode::TypedOutput {
-            let (Some(account), Some(canonical), Some(evidence)) = (
-                self.fields.account.as_ref(),
-                self.fields.canonical_batch.as_ref(),
-                self.fields.evidence_batch.as_ref(),
-            ) else {
-                return false;
-            };
-            return self.fields.canonical_table.is_none()
-                && canonical.attribution_len() == 0
-                && match self.fields.evidence_table.as_ref() {
-                    Some(table) => retained_block_table_is_exact(
-                        table,
-                        evidence,
-                        account,
-                        self.fields.set_id,
-                        RetainedMembershipDestination::OutcomeEvidence,
-                    ),
-                    None => {
-                        self.fields.evidence_plan.total_blocks() == 0
-                            && evidence.attribution_len() == 0
-                    }
-                };
+            return self.fields.has_exact_typed_output_storage();
         }
         let (Some(evidence), Some(evidence_batch), Some(account)) = (
             self.fields.evidence_table.as_ref(),
@@ -3947,7 +3939,8 @@ where
         let evidence = match fields.evidence_table.take() {
             Some(evidence) => drop_retained_table_with_account_anchor(evidence, account),
             None if fields.mode == RetainedOutcomeMode::TypedOutput
-                && fields.evidence_plan.total_blocks() == 0 =>
+                && fields.evidence_plan.is_none()
+                && fields.evidence_batch.is_none() =>
             {
                 RetainedStorageDropOutcome::Clean
             }
@@ -4551,7 +4544,7 @@ fn take_failure_guard_injection(rail: FailureTerminalRail, stage: FailureGuardDr
 }
 
 #[cfg(test)]
-fn install_publication_eligibility_pause(
+pub(crate) fn install_publication_eligibility_pause(
     entered: std::sync::Arc<std::sync::Barrier>,
     resume: std::sync::Arc<std::sync::Barrier>,
 ) {

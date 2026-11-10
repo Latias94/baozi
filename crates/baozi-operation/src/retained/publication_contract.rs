@@ -14,8 +14,17 @@ use super::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RetainedPublicationPlan<P, D> {
     pub(super) canonical: Option<RetainedBlockTablePlan<P, D>>,
-    pub(super) outcome_evidence: RetainedBlockTablePlan<P, D>,
-    pub(super) typed_output: bool,
+    pub(super) outcome_evidence: Option<RetainedBlockTablePlan<P, D>>,
+    pub(super) typed_output: Option<RetainedTypedOutputRoles<P, D>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RetainedTypedOutputRoles<P, D> {
+    pub(crate) phase: P,
+    pub(crate) capacity_dimension: D,
+    pub(crate) attribution_dimension: D,
+    pub(crate) output_dimension: D,
+    pub(crate) evidence_dimension: D,
 }
 
 impl<P: Copy, D: Copy> RetainedPublicationPlan<P, D> {
@@ -26,20 +35,20 @@ impl<P: Copy, D: Copy> RetainedPublicationPlan<P, D> {
     ) -> Self {
         Self {
             canonical: Some(canonical),
-            outcome_evidence,
-            typed_output: false,
+            outcome_evidence: Some(outcome_evidence),
+            typed_output: None,
         }
     }
 
     /// Publishes externally held typed owners with an optional real evidence graph.
     pub(crate) const fn typed_output(
-        output: RetainedBlockTablePlan<P, D>,
-        outcome_evidence: RetainedBlockTablePlan<P, D>,
+        roles: RetainedTypedOutputRoles<P, D>,
+        outcome_evidence: Option<RetainedBlockTablePlan<P, D>>,
     ) -> Self {
         Self {
-            canonical: Some(output),
+            canonical: None,
             outcome_evidence,
-            typed_output: true,
+            typed_output: Some(roles),
         }
     }
 
@@ -47,8 +56,8 @@ impl<P: Copy, D: Copy> RetainedPublicationPlan<P, D> {
     pub const fn rich_failure(outcome_evidence: RetainedBlockTablePlan<P, D>) -> Self {
         Self {
             canonical: None,
-            outcome_evidence,
-            typed_output: false,
+            outcome_evidence: Some(outcome_evidence),
+            typed_output: None,
         }
     }
 }

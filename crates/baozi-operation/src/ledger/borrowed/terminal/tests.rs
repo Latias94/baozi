@@ -662,6 +662,247 @@ fn foreign_primary_sources_keep_each_entry_points_existing_integrity_precedence(
 }
 
 #[test]
+fn inline_typed_pair_stages_without_mutation_and_binds_only_after_final_control() {
+    let mut ledger = ledger();
+    let mut baseline = baseline(&mut ledger);
+    let mut output = ledger.view().reserve(1, 1, 13).unwrap();
+    output.retain_for_output().unwrap();
+    ledger.view().seal_ordinary_work().unwrap();
+    let before = observe(&ledger);
+    let pair = ledger
+        .as_read()
+        .try_qualify_typed_output_pair(baseline.as_read(), None, 1, 1, 0)
+        .unwrap();
+    assert_eq!(observe(&ledger), before);
+    assert_eq!(baseline.canonical_assembly.commitment_len(), 1);
+    assert_eq!(baseline.evidence_assembly.commitment_len(), 0);
+    assert_eq!(baseline.evidence.commitment_len(), 1);
+    assert_eq!(
+        ledger
+            .as_read()
+            .try_bind_typed_output_rows(baseline.view(), None, &pair),
+        Err(LedgerCause::PublicationAlreadyPending)
+    );
+    assert_eq!(observe(&ledger), before);
+    assert_eq!(baseline.canonical_assembly.commitment_len(), 1);
+    assert_eq!(baseline.evidence_assembly.commitment_len(), 0);
+    ledger.view().close_work().unwrap();
+    let before = observe(&ledger);
+    ledger
+        .as_read()
+        .try_bind_typed_output_rows(baseline.view(), None, &pair)
+        .unwrap();
+    assert_eq!(observe(&ledger), before);
+    assert_eq!(baseline.canonical_assembly.attribution_len(), 0);
+    assert_eq!(baseline.canonical_assembly.commitment_len(), 2);
+    assert_eq!(
+        baseline.canonical_assembly.commitments[1],
+        OutputCommitment {
+            dimension: 1,
+            amount: 1,
+            dimension_position: 0,
+            destination: PhantomData,
+        }
+    );
+    assert_eq!(baseline.evidence_assembly.attribution_len(), 1);
+    assert_eq!(baseline.evidence_assembly.commitment_len(), 2);
+    assert_eq!(baseline.evidence_assembly.commitments[0].amount, 0);
+    assert_eq!(baseline.evidence_assembly.commitments[1].amount, 4);
+    assert!(baseline.evidence.is_empty_storage_shell());
+    drop((baseline, output));
+    assert_eq!(ledger.as_read().terminal_residue_cause(), None);
+}
+
+#[test]
+fn zero_evidence_pair_checks_unknown_keys_and_aggregates_original_numerical_evidence() {
+    let mut ledger = ledger();
+    let baseline = baseline(&mut ledger);
+    let before = observe(&ledger);
+    assert!(matches!(
+        ledger
+            .as_read()
+            .try_qualify_typed_output_pair(baseline.as_read(), None, 1, 99, 0),
+        Err(LedgerCause::UnknownDimension { dimension: 99 })
+    ));
+    assert_eq!(observe(&ledger), before);
+    ledger
+        .view()
+        .tighten_dimension_policy(1, policy(64, 3))
+        .unwrap();
+    let before = observe(&ledger);
+    assert!(matches!(
+        ledger
+            .as_read()
+            .try_qualify_typed_output_pair(baseline.as_read(), None, 1, 1, 0),
+        Err(LedgerCause::LimitExceeded {
+            class: CounterClass::PublishedOutcomeEvidence,
+            dimension: 1,
+            value: 4,
+            limit: 3,
+        })
+    ));
+    assert_eq!(observe(&ledger), before);
+    assert_eq!(baseline.canonical_assembly.commitment_len(), 1);
+    assert_eq!(baseline.evidence_assembly.commitment_len(), 0);
+    assert_eq!(baseline.evidence.commitment_len(), 1);
+}
+
+#[test]
+fn direct_typed_bind_rechecks_capacity_policy_owner_and_coverage_before_any_mutation() {
+    for rejection in [
+        "canonical capacity",
+        "evidence capacity",
+        "canonical policy",
+        "evidence policy",
+        "active coverage",
+        "live coverage",
+        "snapshot shape",
+        "foreign source",
+        "foreign pair",
+    ] {
+        let mut owner = ledger();
+        let mut foreign = ledger();
+        let mut baseline = baseline(&mut owner);
+        let mut evidence = attributed_batch(&mut owner, 17);
+        let mut foreign_evidence = attributed_batch(&mut foreign, 17);
+        let pair = owner
+            .as_read()
+            .try_qualify_typed_output_pair(baseline.as_read(), Some(&evidence), 1, 1, 2)
+            .unwrap();
+        let foreign_baseline = self::baseline(&mut foreign);
+        let foreign_pair = foreign
+            .as_read()
+            .try_qualify_typed_output_pair(
+                foreign_baseline.as_read(),
+                Some(&foreign_evidence),
+                1,
+                1,
+                2,
+            )
+            .unwrap();
+        let mut scratch = None;
+        let expected = match rejection {
+            "canonical capacity" | "evidence capacity" => {
+                if rejection == "canonical capacity" {
+                    for _ in 0..2 {
+                        assert!(
+                            owner
+                                .as_read()
+                                .try_push_commitment(
+                                    &mut baseline.canonical_assembly,
+                                    OutputCommitment::new(1, 0)
+                                )
+                                .is_ok()
+                        );
+                    }
+                } else {
+                    for _ in 0..2 {
+                        assert!(
+                            owner
+                                .as_read()
+                                .try_push_commitment(
+                                    &mut baseline.evidence_assembly,
+                                    OutputCommitment::new(1, 0)
+                                )
+                                .is_ok()
+                        );
+                    }
+                }
+                LedgerCause::ActiveReservationsRemain { count: u64::MAX }
+            }
+            "canonical policy" => {
+                owner
+                    .view()
+                    .tighten_dimension_policy(1, policy(5, 64))
+                    .unwrap();
+                LedgerCause::LimitExceeded {
+                    class: CounterClass::Committed,
+                    dimension: 1,
+                    value: 6,
+                    limit: 5,
+                }
+            }
+            "evidence policy" => {
+                owner
+                    .view()
+                    .tighten_dimension_policy(1, policy(64, 5))
+                    .unwrap();
+                LedgerCause::LimitExceeded {
+                    class: CounterClass::PublishedOutcomeEvidence,
+                    dimension: 1,
+                    value: 6,
+                    limit: 5,
+                }
+            }
+            "active coverage" => {
+                scratch = Some(owner.view().reserve(1, 1, 13).unwrap());
+                LedgerCause::ActiveReservationsRemain {
+                    count: observe(&owner).totals.2,
+                }
+            }
+            "live coverage" => {
+                owner.storage.write().view_mut().current_live_bytes += 1;
+                LedgerCause::PublicationLiveMismatch {
+                    transaction_bytes: baseline.canonical_assembly.live_bytes().unwrap()
+                        + baseline.evidence_assembly.live_bytes().unwrap()
+                        + 11
+                        + 17,
+                    ledger_bytes: observe(&owner).totals.0
+                        - baseline.fallback.live_bytes().unwrap()
+                        - baseline.evidence.account_capacity_bytes()
+                        - evidence.account_capacity_bytes(),
+                }
+            }
+            "snapshot shape" => {
+                lock(owner.storage.shared().unwrap()).phases[1].state_position = 3;
+                LedgerCause::FinalSnapshotShapeMismatch
+            }
+            "foreign source" | "foreign pair" => LedgerCause::OwnerMismatch,
+            _ => unreachable!(),
+        };
+        owner.view().seal_ordinary_work().unwrap();
+        owner.view().close_work().unwrap();
+        let before = observe(&owner);
+        let foreign_before = observe(&foreign);
+        let canonical_commitments = baseline.canonical_assembly.commitment_len();
+        let evidence_commitments = baseline.evidence_assembly.commitment_len();
+        assert_eq!(
+            owner.as_read().try_bind_typed_output_rows(
+                baseline.view(),
+                Some(if rejection == "foreign source" {
+                    &mut foreign_evidence
+                } else {
+                    &mut evidence
+                }),
+                if rejection == "foreign pair" {
+                    &foreign_pair
+                } else {
+                    &pair
+                },
+            ),
+            Err(expected),
+            "{rejection}"
+        );
+        assert_eq!(observe(&owner), before, "{rejection}");
+        assert_eq!(observe(&foreign), foreign_before, "{rejection}");
+        assert_eq!(
+            baseline.canonical_assembly.commitment_len(),
+            canonical_commitments
+        );
+        assert_eq!(
+            baseline.evidence_assembly.commitment_len(),
+            evidence_commitments
+        );
+        assert_eq!(baseline.evidence_assembly.attribution_len(), 0);
+        assert_eq!(baseline.evidence.attribution_len(), 1);
+        assert_eq!(baseline.evidence.commitment_len(), 1);
+        assert_eq!(evidence.attribution_len(), 1);
+        assert_eq!(foreign_evidence.attribution_len(), 1);
+        drop(scratch);
+    }
+}
+
+#[test]
 fn terminal_binding_keeps_publication_state_ahead_of_open_channel_errors() {
     for (publication, mode, cause) in [
         (

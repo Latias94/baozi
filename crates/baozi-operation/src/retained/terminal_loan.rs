@@ -62,11 +62,26 @@ impl<'inv, P, D, F, CB, EB> TerminalPhysicalSlot<'inv, P, D, F, CB, EB> {
                 fields.evidence_table.take(),
                 fields.account.take(),
                 PrimaryPublicationBatches::new(
-                    Some(&mut fields.canonical_batch),
-                    Some(&mut fields.evidence_batch),
+                    fields
+                        .canonical_batch
+                        .is_some()
+                        .then_some(&mut fields.canonical_batch),
+                    fields
+                        .evidence_batch
+                        .is_some()
+                        .then_some(&mut fields.evidence_batch),
+                    fields
+                        .typed_output
+                        .as_mut()
+                        .map(|typed| &mut typed.commitments),
                 ),
             ),
-            None => (None, None, None, PrimaryPublicationBatches::new(None, None)),
+            None => (
+                None,
+                None,
+                None,
+                PrimaryPublicationBatches::new(None, None, None),
+            ),
         };
         match (self, baseline) {
             (Self::Dynamic(slot), FallbackPublicationBaselineLoan::Dynamic(baseline)) => {

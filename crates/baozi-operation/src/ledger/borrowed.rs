@@ -8,6 +8,19 @@ mod qualification;
 mod terminal;
 use super::*;
 
+/// Positioned destinations qualified against one original invocation, before final control.
+pub(crate) struct TypedOutputCommitmentPair<D> {
+    identity: LedgerIdentity,
+    canonical: OutputCommitment<D, CanonicalOutput>,
+    evidence: OutputCommitment<D, OutcomeEvidenceDestination>,
+}
+
+impl<D> TypedOutputCommitmentPair<D> {
+    pub(crate) fn evidence_count(&self) -> u64 {
+        self.evidence.amount
+    }
+}
+
 pub(crate) struct LedgerReadView<'loan, O, P, D> {
     pub(super) identity: LedgerIdentity,
     pub(super) work: WorkReadView<'loan, D>,

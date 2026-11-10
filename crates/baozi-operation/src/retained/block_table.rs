@@ -2360,7 +2360,6 @@ pub(super) fn try_qualify_retained_block_table_plan<O, P, D, Destination, Block>
     source: RetainedBlockTablePlan<P, D>,
     terminal_limits: RetainedBatchLimits,
     membership_destination: RetainedMembershipDestination,
-    allow_empty: bool,
 ) -> Result<QualifiedRetainedBlockTablePlan<O, P, D, Destination, Block>, RetainedWriterError<D>>
 where
     O: OperationOwner,
@@ -2372,7 +2371,7 @@ where
         .max_new_blocks
         .checked_add(1)
         .ok_or(RetainedWriterError::InvalidPublicationPlan)?;
-    if (source.total_blocks == 0 && !allow_empty)
+    if source.total_blocks == 0
         || source.max_new_blocks > source.total_blocks
         || u64::try_from(source.total_blocks).is_err()
         || required_attributions > source.writer.limits.attribution_slots

@@ -212,6 +212,94 @@ impl<O: OperationOwner, P: Copy + Ord, D: Copy + Ord + fmt::Debug> LedgerReadVie
         Ok(())
     }
 
+    /// Qualifies the actual Scene and evidence destinations without creating source owners.
+    pub(crate) fn try_qualify_typed_output_pair(
+        &self,
+        baseline: FallbackBatchReadView<'_, O, P, D>,
+        evidence_source: Option<&AttributionReservationBatch<O, P, D, OutcomeEvidenceDestination>>,
+        output_dimension: D,
+        evidence_dimension: D,
+        evidence_count: u64,
+    ) -> Result<TypedOutputCommitmentPair<D>, LedgerCause<D>> {
+        self.work.check_integrity()?;
+        let mut canonical = OutputCommitment::new(output_dimension, 1);
+        let mut evidence = OutputCommitment::new(evidence_dimension, evidence_count);
+        canonical.dimension_position =
+            self.work
+                .catalog
+                .binary_search(&output_dimension)
+                .map_err(|_| LedgerCause::UnknownDimension {
+                    dimension: output_dimension,
+                })?;
+        evidence.dimension_position = self
+            .work
+            .catalog
+            .binary_search(&evidence_dimension)
+            .map_err(|_| LedgerCause::UnknownDimension {
+                dimension: evidence_dimension,
+            })?;
+        self.preflight_primary_publication_locked(
+            &self.storage.read(),
+            &baseline,
+            None,
+            evidence_source,
+            true,
+            Some(&canonical),
+            Some(&evidence),
+        )?;
+        Ok(TypedOutputCommitmentPair {
+            identity: self.identity,
+            canonical,
+            evidence,
+        })
+    }
+
+    /// Checks the complete graph before appending either row or absorbing real evidence.
+    /// Ordinary rejection leaves the baseline, source and ledger unchanged.
+    pub(crate) fn try_bind_typed_output_rows(
+        &self,
+        baseline: FallbackBatchView<'_, O, P, D>,
+        evidence_source: Option<
+            &mut AttributionReservationBatch<O, P, D, OutcomeEvidenceDestination>,
+        >,
+        pair: &TypedOutputCommitmentPair<D>,
+    ) -> Result<(), LedgerCause<D>> {
+        self.work.check_integrity()?;
+        if pair.identity != self.identity {
+            return Err(LedgerCause::OwnerMismatch);
+        }
+        let selected = self.storage.read();
+        self.preflight_primary_publication_locked(
+            &selected,
+            &baseline.as_read(),
+            None,
+            evidence_source.as_deref(),
+            true,
+            Some(&pair.canonical),
+            Some(&pair.evidence),
+        )?;
+        Ledger::<O, P, D>::ensure_terminal_preflight(selected.view().header, self.work.header)?;
+        drop(selected);
+
+        baseline
+            .canonical_assembly
+            .push_positioned_commitment(pair.canonical);
+        baseline
+            .evidence_assembly
+            .push_positioned_commitment(pair.evidence);
+        if let Some(evidence) = baseline.numerical_evidence {
+            baseline
+                .evidence_assembly
+                .absorb_proven_retaining_source_storage(evidence);
+        }
+        if let Some(source) = evidence_source {
+            baseline
+                .evidence_assembly
+                .absorb_proven_retaining_source_storage(source);
+        }
+        Ok(())
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "the private preflight keeps the exact primary graph and optional U4 pair explicit"

@@ -3350,14 +3350,29 @@ where
         CanonicalBlock: Send + Sync + 'static,
         EvidenceBlock: Send + Sync + 'static,
     {
-        let failure_only = plan.canonical.is_none();
         let typed_output = plan.typed_output;
+        let failure_only = typed_output.is_none() && plan.canonical.is_none();
         let writer_is_admitted = |writer: RetainedWriterPlan<P, D>| {
             self.contains_phase(writer.phase)
                 && self.contains_dimension(writer.capacity_dimension)
                 && self.contains_dimension(writer.attribution_dimension)
         };
-        if !writer_is_admitted(plan.outcome_evidence.writer)
+        if plan
+            .outcome_evidence
+            .is_some_and(|evidence| !writer_is_admitted(evidence.writer))
+            || typed_output.is_some_and(|roles| {
+                !self.contains_phase(roles.phase)
+                    || [
+                        roles.capacity_dimension,
+                        roles.attribution_dimension,
+                        roles.output_dimension,
+                        roles.evidence_dimension,
+                    ]
+                    .into_iter()
+                    .any(|dimension| !self.contains_dimension(dimension))
+            })
+            || (typed_output.is_none() && plan.outcome_evidence.is_none())
+            || (typed_output.is_some() && plan.canonical.is_some())
             || plan
                 .canonical
                 .is_some_and(|canonical| !writer_is_admitted(canonical.writer))
@@ -3387,23 +3402,23 @@ where
         }
         let terminal_limits = self.retained.metadata.terminal_writer.limits;
         let canonical_assembly_limits = self.retained.metadata.canonical_assembly_limits;
-        let evidence_qualified = match try_qualify_retained_block_table_plan::<
-            O,
-            P,
-            D,
-            OutcomeEvidenceDestination,
-            EvidenceBlock,
-        >(
-            self.account(),
-            plan.outcome_evidence,
-            terminal_limits,
-            RetainedMembershipDestination::OutcomeEvidence,
-            typed_output,
-        ) {
-            Ok(qualified) => qualified,
-            Err(cause) => {
-                return Err(self.into_publication_open_error(cause, true));
-            }
+        let evidence_qualified = match plan.outcome_evidence {
+            Some(evidence) => match try_qualify_retained_block_table_plan::<
+                O,
+                P,
+                D,
+                OutcomeEvidenceDestination,
+                EvidenceBlock,
+            >(
+                self.account(),
+                evidence,
+                terminal_limits,
+                RetainedMembershipDestination::OutcomeEvidence,
+            ) {
+                Ok(qualified) => Some(qualified),
+                Err(cause) => return Err(self.into_publication_open_error(cause, true)),
+            },
+            None => None,
         };
         let canonical_qualified = match plan.canonical {
             Some(canonical) => match try_qualify_retained_block_table_plan::<
@@ -3417,7 +3432,6 @@ where
                 canonical,
                 canonical_assembly_limits,
                 RetainedMembershipDestination::Canonical,
-                typed_output,
             ) {
                 Ok(qualified) => Some(qualified),
                 Err(cause) => {
@@ -3427,7 +3441,9 @@ where
             None => None,
         };
         if let Some(capability) = self.retained.metadata.failure_terminal_work.as_ref()
-            && plan.outcome_evidence.total_blocks() > capability.max_evidence_members
+            && plan
+                .outcome_evidence
+                .is_some_and(|evidence| evidence.total_blocks() > capability.max_evidence_members)
         {
             return Err(
                 self.into_publication_open_error(RetainedWriterError::InvalidPublicationPlan, true)
@@ -3516,26 +3532,32 @@ where
             } else {
                 (None, None, None)
             };
-        let QualifiedRetainedBlockTablePlan {
-            source: evidence_plan,
-            batch: evidence_batch_plan,
-            storage: evidence_storage,
-        } = evidence_qualified;
-        let mut evidence_batch = match self
-            .common
-            .view()
-            .coordinator
-            .ledger_mut()
-            .try_attribution_batch_from_plan(evidence_batch_plan)
-        {
-            Ok(batch) => batch,
-            Err(error) => {
-                drop(canonical_batch);
-                drop(account);
-                return Err(self.into_publication_open_error(map_batch_error(error), true));
-            }
-        };
-        let canonical_table = if !typed_output && let Some(storage) = canonical_storage {
+        let (evidence_plan, mut evidence_batch, evidence_storage) =
+            if let Some(qualified) = evidence_qualified {
+                let QualifiedRetainedBlockTablePlan {
+                    source,
+                    batch: batch_plan,
+                    storage,
+                } = qualified;
+                let batch = match self
+                    .common
+                    .view()
+                    .coordinator
+                    .ledger_mut()
+                    .try_attribution_batch_from_plan(batch_plan)
+                {
+                    Ok(batch) => batch,
+                    Err(error) => {
+                        drop(canonical_batch);
+                        drop(account);
+                        return Err(self.into_publication_open_error(map_batch_error(error), true));
+                    }
+                };
+                (Some(source), Some(batch), Some(storage))
+            } else {
+                (None, None, None)
+            };
+        let canonical_table = if let Some(storage) = canonical_storage {
             let batch = match canonical_batch.as_mut() {
                 Some(batch) => batch,
                 None => unreachable_final_owner_state(),
@@ -3562,16 +3584,16 @@ where
         } else {
             None
         };
-        let evidence_table = if typed_output && evidence_plan.total_blocks() == 0 {
-            None
-        } else {
+        let evidence_table = if let Some(storage) = evidence_storage {
             Some(
                 match try_create_retained_block_table(
                     &mut self.internal_work_root(),
                     &account,
                     open_handle_share_work,
-                    &mut evidence_batch,
-                    evidence_storage,
+                    evidence_batch
+                        .as_mut()
+                        .expect("a real evidence plan owns its batch"),
+                    storage,
                     set_id,
                     RetainedMembershipDestination::OutcomeEvidence,
                 ) {
@@ -3593,6 +3615,8 @@ where
                     }
                 },
             )
+        } else {
+            None
         };
         let canonical_lineage = self.common.lifecycle().canonical_lineage;
         let fields = self
@@ -3603,17 +3627,18 @@ where
                 canonical_table,
                 evidence_table,
                 canonical_batch,
-                evidence_batch: Some(evidence_batch),
+                evidence_batch,
                 account: Some(account),
                 canonical_lineage,
                 set_id,
                 canonical_plan,
                 evidence_plan,
+                typed_output: typed_output.map(super::typed_output::TypedOutputTerminal::new),
                 ordinary_handle_share_work,
                 failure_evidence_handle_share_work,
                 failure_terminal_work_state,
                 success_outcome_rejected: failure_only,
-                mode: if typed_output {
+                mode: if typed_output.is_some() {
                     RetainedOutcomeMode::TypedOutput
                 } else if canonical_plan.is_some() {
                     RetainedOutcomeMode::SuccessCapable
