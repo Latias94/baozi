@@ -1576,17 +1576,17 @@ where
                 block_for_len(indices.len()),
             )?;
             for (corner, &index) in indices.iter().enumerate() {
-                context.run_unit(SceneValidationWork::PayloadCell, || {
-                    if index >= vertex_count {
-                        return Err(GeometryAuthoringSemanticError::VertexIndexOutOfRange {
-                            primitive: primitive_index,
-                            corner,
-                            index,
-                            vertex_count,
-                        });
+                if !context
+                    .run_copy_unit(SceneValidationWork::PayloadCell, || index < vertex_count)?
+                {
+                    return Err(GeometryAuthoringSemanticError::VertexIndexOutOfRange {
+                        primitive: primitive_index,
+                        corner,
+                        index,
+                        vertex_count,
                     }
-                    Ok(())
-                })??;
+                    .into());
+                }
             }
             Ok(index_count)
         }
@@ -1817,19 +1817,17 @@ where
             if let Some(indices) = projection {
                 inspect_f32_values(attribute_index, source_values, context)?;
                 for (element, &index) in indices.iter().enumerate() {
-                    context.run_unit(SceneValidationWork::PayloadCell, || {
-                        if index >= source_element_count {
-                            return Err(
-                                GeometryAuthoringSemanticError::SourceProjectionOutOfRange {
-                                    attribute: attribute_index,
-                                    element,
-                                    index,
-                                    source_count: source_element_count,
-                                },
-                            );
+                    if !context.run_copy_unit(SceneValidationWork::PayloadCell, || {
+                        index < source_element_count
+                    })? {
+                        return Err(GeometryAuthoringSemanticError::SourceProjectionOutOfRange {
+                            attribute: attribute_index,
+                            element,
+                            index,
+                            source_count: source_element_count,
                         }
-                        Ok(())
-                    })??;
+                        .into());
+                    }
                 }
             }
             Ok(PreparedGeometryAttribute {
