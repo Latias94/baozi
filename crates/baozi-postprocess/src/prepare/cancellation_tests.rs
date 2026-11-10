@@ -145,7 +145,7 @@ fn read_only_selection_cancellation_stops_at_the_bounded_work_frontier() {
     let resources = failure.resources().unwrap();
     assert_eq!(resources.attempted_work_actions(), interval as u64);
     assert_eq!(resources.consumed_work_actions(), interval as u64);
-    assert!(resources.peak_staging_bytes() > 0);
+    assert_eq!(resources.peak_staging_bytes(), 0);
     assert_eq!(resources.current_live_bytes(), 0);
     assert_eq!(resources.active_reservations(), 0);
     assert_eq!(resources.published_terminal_evidence_records(), 0);

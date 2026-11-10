@@ -99,6 +99,31 @@ impl Host {
                 self.needs_edit(primitive, options)
             }
             _ => {
+                let mut previous = None;
+                let mut ordered = true;
+                for &target in targets {
+                    ordered &= self
+                        .unit(|| {
+                            scene.primitive(target).map(|primitive| {
+                                let current = primitive.id();
+                                let follows = previous.is_none_or(|old| old < current);
+                                previous = Some(current);
+                                follows
+                            })
+                        })?
+                        .map_err(PreparationCause::Target)?;
+                }
+                if ordered {
+                    for &target in targets {
+                        let primitive = self
+                            .unit(|| scene.primitive(target))?
+                            .map_err(PreparationCause::Target)?;
+                        if self.needs_edit(primitive, options)? {
+                            return Ok(true);
+                        }
+                    }
+                    return Ok(false);
+                }
                 let plan = CapacityPlan::for_type::<PrimitiveRef<'_>>(0, 0, targets.len())
                     .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
                 let bytes = plan

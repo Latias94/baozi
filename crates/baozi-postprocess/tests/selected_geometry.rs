@@ -286,13 +286,15 @@ fn empty_and_unchanged_preparation_finish_without_retained_terminal_publication(
 
 #[test]
 fn unchanged_preparation_needs_only_its_actual_work_and_selection_storage() {
-    for count in [0, 1, 3] {
+    for (count, reverse) in [(0, false), (1, false), (3, false), (3, true)] {
         let (scene, evidence) = import(Fixture::lists(count.max(1))).into_parts();
         let generation = scene.generation();
         let mut ids = targets(&scene);
         ids.truncate(count);
-        ids.reverse();
-        let storage_bytes = if count > 1 { 4096 } else { 0 };
+        if reverse {
+            ids.reverse();
+        }
+        let storage_bytes = if reverse { 4096 } else { 0 };
         let outcome = prepare_triangles(
             scene,
             &ids,
@@ -325,12 +327,14 @@ fn unchanged_preparation_needs_only_its_actual_work_and_selection_storage() {
 
 #[test]
 fn unchanged_preparation_records_each_denied_action_and_releases_selection_storage() {
-    for count in [1, 3] {
+    for (count, reverse) in [(1, false), (3, false), (3, true)] {
         let (scene, evidence) = import(Fixture::lists(count)).into_parts();
         let generation = scene.generation();
         let original = field_bits(&scene);
         let mut ids = targets(&scene);
-        ids.reverse();
+        if reverse {
+            ids.reverse();
+        }
         let outcome = prepare_triangles(
             scene,
             &ids,
@@ -597,7 +601,7 @@ fn caller_order_lookup_failures_precede_valid_duplicates_and_unsupported_topolog
             resources.attempted_work_actions(),
             resources.consumed_work_actions()
         );
-        if requested.len() > 1 {
+        if expected_invalid.is_none() && requested.len() > 1 {
             assert!(resources.peak_staging_bytes() > 0);
         } else {
             assert_eq!(resources.peak_staging_bytes(), 0);
