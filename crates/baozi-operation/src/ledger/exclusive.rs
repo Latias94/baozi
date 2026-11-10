@@ -117,6 +117,14 @@ impl<D> ExclusiveWork<'_, D> {
 }
 
 impl<D: Copy + Ord + fmt::Debug> ExclusiveWork<'_, D> {
+    pub(crate) fn charge_attempted_dimensions<const N: usize>(
+        &mut self,
+        dimensions: [D; N],
+        amounts: [u64; N],
+    ) -> Result<(), LedgerCause<D>> {
+        self.work.charge_attempted_dimensions(dimensions, amounts)
+    }
+
     pub(crate) fn reserve_operation_attribution<
         Destination: PublicationDestination,
         O: OperationOwner,

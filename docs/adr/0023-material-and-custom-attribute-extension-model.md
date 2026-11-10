@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-09
-updated: 2026-10-31
+updated: 2026-11-10
 authors:
   - Codex
 decision_type: architecture
@@ -104,6 +104,12 @@ Custom attributes are not metadata. Each declares a namespaced semantic, scalar 
 lane count, normalization/encoding, attribute domain, payload representation, and provenance. The
 component type preserves signedness and width; PLY `uchar` and `uint`, for example, do not both
 become `f32`. Domain cardinality follows ADR 0030.
+
+Custom keys retain a controlled namespace and an exact source-local name. The local name is
+bounded text, not a normalized qualified identifier: source case, punctuation and Unicode
+remain distinct across authoring, storage, snapshots, edits and reads. `CustomAttributeKey`
+exposes `namespace()`, `local_name()` and `as_str()`; the former ambiguous `name()` and
+`from_name()` interfaces are removed before release.
 
 Promotion from an extension to a canonical typed field removes the duplicate extension on newly
 imported scenes in the same breaking change. Conversion tests prove the old source key maps to the

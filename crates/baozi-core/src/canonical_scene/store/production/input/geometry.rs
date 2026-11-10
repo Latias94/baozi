@@ -373,7 +373,7 @@ impl<'a> GeometryPrimitiveAuthoring<'a> {
         self.material
     }
 
-    pub(in crate::canonical_scene::store) const fn attributes(self) -> AuthoringRange {
+    pub const fn attributes(self) -> AuthoringRange {
         self.attributes
     }
 }
@@ -398,7 +398,7 @@ impl<'a> GeometryLogicalMeshAuthoring<'a> {
         self
     }
 
-    pub(in crate::canonical_scene::store) const fn primitives(self) -> AuthoringRange {
+    pub const fn primitives(self) -> AuthoringRange {
         self.primitives
     }
 
@@ -459,27 +459,19 @@ impl<'a> GeometryAuthoringBatch<'a> {
         }
     }
 
-    pub(in crate::canonical_scene::store) const fn logical_meshes(
-        self,
-    ) -> &'a [GeometryLogicalMeshAuthoring<'a>] {
+    pub const fn logical_meshes(self) -> &'a [GeometryLogicalMeshAuthoring<'a>] {
         self.logical_meshes
     }
 
-    pub(in crate::canonical_scene::store) const fn primitives(
-        self,
-    ) -> &'a [GeometryPrimitiveAuthoring<'a>] {
+    pub const fn primitives(self) -> &'a [GeometryPrimitiveAuthoring<'a>] {
         self.primitives
     }
 
-    pub(in crate::canonical_scene::store) const fn attributes(
-        self,
-    ) -> &'a [GeometryAttributeAuthoring<'a>] {
+    pub const fn attributes(self) -> &'a [GeometryAttributeAuthoring<'a>] {
         self.attributes
     }
 
-    pub(in crate::canonical_scene::store) const fn mesh_instances(
-        self,
-    ) -> &'a [GeometryMeshInstanceAuthoring] {
+    pub const fn mesh_instances(self) -> &'a [GeometryMeshInstanceAuthoring] {
         self.mesh_instances
     }
 }

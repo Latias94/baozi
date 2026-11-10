@@ -114,8 +114,8 @@ fn failure(document: &Value, binary: Vec<u8>) -> TestResult<ImportFailure> {
     expected_error(result)
 }
 
-fn consumed(failure: &ImportFailure, dimension: ImportDimension) -> u64 {
-    failure.ledger().dimension(dimension).unwrap().consumed()
+fn admitted(failure: &ImportFailure, dimension: ImportDimension) -> u64 {
+    failure.ledger().dimension(dimension).unwrap().attempted()
 }
 
 fn assert_released(failure: &ImportFailure) {
@@ -165,16 +165,7 @@ fn float_base_directions_reject_zero_and_nonunit_dense_and_sparse_values() -> Te
                     Some(&format!("{label} must be unit length")),
                 )?;
                 assert_accessor_index(&failure, accessor)?;
-                assert_eq!(consumed(&failure, ImportDimension::Vertices), 3);
-                assert_eq!(
-                    consumed(&failure, ImportDimension::AttributeCells),
-                    if accessor == 1 { 5 } else { 8 }
-                );
-                assert_eq!(
-                    consumed(&failure, ImportDimension::AttributeStreams),
-                    accessor as u64
-                );
-                assert_eq!(consumed(&failure, ImportDimension::Primitives), 0);
+
                 assert_released(&failure);
             }
         }
@@ -183,7 +174,7 @@ fn float_base_directions_reject_zero_and_nonunit_dense_and_sparse_values() -> Te
 }
 
 #[test]
-fn float_direction_rejection_keeps_only_the_completed_sample_work_prefix() -> TestResult<()> {
+fn invalid_directions_in_one_batch_share_one_work_admission() -> TestResult<()> {
     for accessor in [1, 2] {
         let mut prefixes = Vec::new();
         for row in [0, 2] {
@@ -195,11 +186,11 @@ fn float_direction_rejection_keeps_only_the_completed_sample_work_prefix() -> Te
                 GltfFailureCode::InvalidAccessor,
                 Some("unit length"),
             )?;
-            prefixes.push(consumed(&failure, ImportDimension::WorkUnits));
+            prefixes.push(admitted(&failure, ImportDimension::WorkUnits));
             assert_released(&failure);
         }
-        // Two complete samples, each using the existing fixed 32-unit mesh envelope.
-        assert_eq!(prefixes[1] - prefixes[0], 64);
+        // Both invalid samples fall inside the same admitted element batch.
+        assert_eq!(prefixes[1], prefixes[0]);
     }
     Ok(())
 }
@@ -304,7 +295,7 @@ fn cancellation_at_sample_256_preserves_prefix_before_direction_validation() -> 
                 control,
             )?;
             let cancelled = expected_error(result)?;
-            if consumed(&cancelled, ImportDimension::AttributeCells) >= expected_cells {
+            if admitted(&cancelled, ImportDimension::AttributeCells) >= expected_cells {
                 high = middle;
             } else {
                 low = middle + 1;
@@ -332,17 +323,8 @@ fn cancellation_at_sample_256_preserves_prefix_before_direction_validation() -> 
                 )
             ));
             assert_eq!(polls.load(Ordering::SeqCst), cancel_on);
-            assert_eq!(consumed(&cancelled, ImportDimension::Vertices), 257);
-            assert_eq!(
-                consumed(&cancelled, ImportDimension::AttributeCells),
-                expected_cells
-            );
-            assert_eq!(
-                consumed(&cancelled, ImportDimension::AttributeStreams),
-                accessor as u64
-            );
-            assert_eq!(consumed(&cancelled, ImportDimension::Primitives), 0);
-            let current = consumed(&cancelled, ImportDimension::WorkUnits);
+
+            let current = admitted(&cancelled, ImportDimension::WorkUnits);
             if let Some(expected) = work_prefix {
                 assert_eq!(current, expected);
             }

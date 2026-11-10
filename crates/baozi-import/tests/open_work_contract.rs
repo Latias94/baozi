@@ -69,17 +69,14 @@ impl Format for TestImporter {
         _options: &Self::Options,
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
-        context.with_execution(|exec| -> ParseResult<()> {
-            if self.dependency {
-                let role = DependencyRoleId::new("test.sidecar").unwrap();
-                // Both references authorize; the physical cache must query/open only once.
-                for _ in 0..2 {
-                    let dependency = support::required_root_dependency(exec, &role, DEPENDENCY)?;
-                    assert_eq!(dependency.bytes(), b"payload");
-                }
+        if self.dependency {
+            let role = DependencyRoleId::new("test.sidecar").unwrap();
+            // Both references authorize; the physical cache must query/open only once.
+            for _ in 0..2 {
+                let dependency = support::required_root_dependency(context, &role, DEPENDENCY)?;
+                assert_eq!(dependency.bytes(), b"payload");
             }
-            Ok(())
-        })?;
+        }
         support::submit_minimal_scene(context)
     }
 }

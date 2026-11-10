@@ -109,14 +109,21 @@ fn obj_unique_vertices_preserve_typed_geometry_and_bound_metered_work_growth() {
         ] {
             let evidence = ledger.dimension(dimension).expect("metered OBJ dimension");
             assert_eq!(evidence.attempted(), expected, "{dimension:?} attempted");
-            assert_eq!(evidence.consumed(), expected, "{dimension:?} consumed");
+            assert!(evidence.consumed() <= evidence.attempted(), "{dimension:?}");
             assert_eq!(evidence.current_live_bytes(), 0, "{dimension:?} live bytes");
         }
         let evidence = ledger
             .dimension(ImportDimension::WorkUnits)
             .expect("real import pipeline work evidence");
-        let work = evidence.consumed();
-        assert_eq!(evidence.attempted(), work);
+        assert_eq!(
+            ledger
+                .dimension(ImportDimension::PrimaryBytes)
+                .unwrap()
+                .consumed(),
+            document.len() as u64,
+            "host input acquisition records actual consumed bytes",
+        );
+        let work = evidence.attempted();
         assert_eq!(evidence.current_live_bytes(), 0);
         // Source hashing charges every byte. In addition, the OBJ normalizer has six complete
         // corner passes: reference copy, first-occurrence initialization, grouping, index
@@ -124,7 +131,7 @@ fn obj_unique_vertices_preserve_typed_geometry_and_bound_metered_work_growth() {
         assert!(work >= document.len() as u64 + 6 * vertex_count as u64);
         eprintln!(
             "Unique vertices: triangles={triangle_count}, vertices={vertex_count}, \
-             input_bytes={}, consumed_work={work}, peak_declared_bytes={}",
+             input_bytes={}, attempted_work={work}, peak_declared_bytes={}",
             document.len(),
             ledger.peak_live_bytes()
         );
@@ -143,7 +150,7 @@ fn obj_unique_vertices_preserve_typed_geometry_and_bound_metered_work_growth() {
             assert!(work > previous, "unique-vertex pipeline work must increase");
             assert!(
                 work <= maximum,
-                "{triangle_count} triangles: consumed {work} work units exceeds \
+                "{triangle_count} triangles: attempted {work} work units exceeds \
                  fourfold previous work {previous} plus heap-sort allowance {sort_allowance} \
                  (maximum {maximum})"
             );

@@ -143,7 +143,7 @@ impl<'a> AnimationClipAuthoring<'a> {
         self.time_domain
     }
 
-    pub(in crate::canonical_scene::store) const fn channels(self) -> AuthoringRange {
+    pub const fn channels(self) -> AuthoringRange {
         self.channels
     }
 }
@@ -167,13 +167,11 @@ impl<'a> AnimationAuthoringBatch<'a> {
         Self { clips, channels }
     }
 
-    pub(in crate::canonical_scene::store) const fn clips(self) -> &'a [AnimationClipAuthoring<'a>] {
+    pub const fn clips(self) -> &'a [AnimationClipAuthoring<'a>] {
         self.clips
     }
 
-    pub(in crate::canonical_scene::store) const fn channels(
-        self,
-    ) -> &'a [AnimationChannelAuthoring<'a>] {
+    pub const fn channels(self) -> &'a [AnimationChannelAuthoring<'a>] {
         self.channels
     }
 }

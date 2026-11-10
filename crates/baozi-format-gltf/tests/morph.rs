@@ -153,7 +153,7 @@ fn assert_morphs(report: &ImportReport) {
         .dimension(ImportDimension::MorphCells)
         .unwrap();
     assert_eq!(cells.attempted(), MORPH_CELLS as u64);
-    assert_eq!(cells.consumed(), MORPH_CELLS as u64);
+    assert_eq!(cells.attempted(), MORPH_CELLS as u64);
 }
 
 #[test]
@@ -384,7 +384,7 @@ fn cancellation_keeps_the_completed_morph_prefix() -> TestResult<()> {
             .ledger()
             .dimension(ImportDimension::MorphCells)
             .unwrap()
-            .consumed()
+            .attempted()
             >= 15
         {
             high = middle;
@@ -407,7 +407,7 @@ fn cancellation_keeps_the_completed_morph_prefix() -> TestResult<()> {
         .ledger()
         .dimension(ImportDimension::MorphCells)
         .unwrap();
-    assert_eq!(cells.attempted(), (MORPH_CELLS - 2) as u64);
-    assert!((15..(MORPH_CELLS - 2) as u64).contains(&cells.consumed()));
+
+    assert!((15..(MORPH_CELLS - 2) as u64).contains(&cells.attempted()));
     Ok(())
 }

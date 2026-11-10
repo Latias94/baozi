@@ -18,30 +18,82 @@
 `baozi-format-ply` imports common vertex and face geometry into Baozi's owned IR. It is marked
 `publish = false` while fixture coverage, fuzzing, and managed format evidence are still growing.
 
-## Supported MVP
+## Supported Import Profile
 
 - ASCII, binary little-endian, and binary big-endian PLY.
 - Vertex positions from `x`, `y`, `z`.
-- Optional normals from `nx`, `ny`, `nz`.
-- Optional vertex colors from `red/green/blue/alpha` or `r/g/b/a`.
-- Optional texture coordinates from `s/t`, `u/v`, or `texture_u/texture_v`.
+- Optional Vertex and Face normals from complete `nx`, `ny`, `nz` groups. Authored normals are
+  retained without normalization or generated replacements.
+- Optional Vertex and Face colors from `red/green/blue/alpha` or `r/g/b/a`, under the color profile
+  below. The two domains remain separate even when both declare the same semantic and set.
+- Optional Vertex texture coordinates from `s/t`, `u/v`, or `texture_u/texture_v`.
+- Optional Corner texture coordinates from the Face `texcoord` list profile below.
 - Point clouds when no face element is present.
 - Triangle faces and polygon faces from `vertex_indices` or `vertex_index` list properties.
-- Unknown scalar vertex properties preserved as `ply:<name>` custom vertex attributes when they map
-  to Baozi's current typed attribute model.
-- Custom `float`/`float32` properties retain `f32` storage, and `double`/`float64` properties retain
-  `f64` storage in every encoding. Finite custom `f64` values preserve their exact parsed values,
-  including values outside the finite `f32` range. Non-finite custom floating-point values are
-  rejected. Supported integer custom properties retain the existing `i32`/`u32` storage mapping.
+- Other scalar properties on Vertex or Face elements are retained as custom attributes in their
+  source domain. The controlled namespace is `ply`; the source-local name retains its exact case
+  and punctuation. `ply:Temperature`, `ply:temperature`, and `ply:sample.ID` are distinct keys;
+  there is no lowercasing or sanitization.
 - Comments and `obj_info` lines preserved as mesh metadata.
 - Resource-limit checks for primary and decoded UTF-8 bytes, header line/token/string sizes, numeric
-  literals, vertex count, custom vertex attribute stream/cell counts, face count, list lengths, mesh
-  count, diagnostics, and cooperative cancellation checkpoints.
+  literals, vertex count, attribute stream/cell counts, face count, list lengths, mesh count,
+  diagnostics, loss evidence, and cooperative cancellation checkpoints. The historically named
+  `max_vertex_attribute_streams_per_mesh` and `max_total_vertex_attribute_cells` also cover retained
+  Face and Corner attributes.
+
+Custom scalar storage preserves the declared floating width and all admitted integer values:
+
+| Declared custom scalar type | Retained storage |
+| --- | --- |
+| `float` / `float32` | F32, one lane |
+| `double` / `float64` | F64, one lane |
+| `char` / `int8`, `short` / `int16`, `int` / `int32` | I32, one lane |
+| `uchar` / `uint8`, `ushort` / `uint16`, `uint` / `uint32` | U32, one lane |
+
+Finite custom floating-point values preserve their parsed bits, including signed zero and F64
+values outside the finite F32 range. NaN and infinity are rejected. Integer custom fields are
+neither normalized nor projected through floating point. An integer `material_id`, including
+value 7, is an ordinary custom Face attribute; it does not resolve a material table or create a
+material assignment. Imported PLY primitives retain `MaterialAssignment::Unspecified`.
+
+## Face Topology and Corner UV Lists
+
+A declared Face element must have exactly one topology list named `vertex_indices` or
+`vertex_index`. Both its count and its vertex indices must use integer scalar types. Every face
+record has at least three indices, all referring to retained vertices. Triangle-only input uses
+TriangleList topology; input containing a polygon retains polygon boundaries for the explicit
+triangulation operation. Import does not triangulate, weld vertices, or generate normals.
+
+Baozi admits one list named `texcoord` on a nonempty Face element, with an integer count type and
+`float`/`float32` or `double`/`float64` items. For a face with N vertex indices, the list must contain
+exactly 2 * N scalars, ordered `u0 v0 u1 v1 ...` in that face's vertex-index order. Its declaration
+may precede or follow the topology list. Duplicate `texcoord` lists and nonfloating item types
+are schema errors. A mismatched scalar count fails with `ply.invalid_texcoord_cardinality` and
+`face.texcoord` context; no partial Scene is published.
+
+The result is Texcoord set 0 in the Corner domain, with one pair per source corner. Float items
+retain F32; double items retain F64, including signed zero and finite values outside the F32
+range. UVs are not restricted to `[0,1]`. A Vertex Texcoord set 0 remains an independent attribute.
+Adjacent faces may share a vertex while keeping different Corner UVs; neither the Vertex field nor
+the neighboring face's UV is overwritten. Other list names do not acquire this interpretation.
+
+Explicit `triangulate_primitive` preserves Vertex values and order. Each output Face receives the
+normal, color, and custom scalars of its source Face, while Corner attributes follow the reported
+source-corner origins. F32/F64 widths, integer values, exact custom keys, and signed-zero bits
+survive this copying. A rejected polygon edit returns the original Scene and generation, including
+when an earlier face in the same request was valid.
+
+The joined public-facade cases in `crates/baozi/tests/format_domain_postprocess.rs` exercise a real
+PLY quad with an adjacent triangle, distinct Face fields, a shared-vertex UV seam, Vertex fields,
+draw sampling, and rejection on a second invalid polygon. The format-level Face and Corner tests
+cover equivalent declarations across ASCII and both binary byte orders; these finite cases do
+not establish full PLY conformance or managed format maturity.
 
 ## Retained Geometry Scalar Precision
 
-Position, Normal, and Texcoord streams select their scalar storage independently from their declared
-component types. The choice is made from the header before allocating the stream, in every encoding:
+Position, Vertex/Face Normal, Vertex Texcoord, and Corner Texcoord streams select their scalar storage
+independently from their declared component types. The choice is made from the header before
+allocating the stream, in every encoding:
 
 | Declared component type | Required stream storage |
 | --- | --- |
@@ -70,33 +122,55 @@ The color profile and custom scalar mappings remain independent of geometry widt
 
 ## Accepted Color Profile
 
-Baozi's PLY color profile interprets unsigned `uchar`, `ushort`, and `uint` channels as full-range
-normalized values. It divides by 255, 65535, or 4294967295 in F64, then rounds once to canonical
-F32 RGBA. This explicitly defined numeric mapping applies to alpha as well as RGB; it does not
-infer a transfer function or promise a universal convention for every PLY producer.
+Baozi's PLY color profile interprets unsigned `uchar`/`uint8`, `ushort`/`uint16`, and `uint`/`uint32`
+channels as full-range normalized values. It divides by 255, 65535, or 4294967295 in F64, then
+rounds once to canonical F32. This explicitly defined numeric mapping applies to alpha as well as
+RGB; it does not infer a transfer function or promise a universal convention for every PLY producer.
 
-`float` and `double` color channels must be finite and within `[0,1]` before narrowing. Values
-outside that interval are rejected, never saturated. Signed integer colors are rejected because
-this profile defines no signed-color dialect. Missing alpha defaults to one. In-range F32 values
-and exactly representable F64 values, including signed zero, retain their bits. An inexact F64 to
-F32 conversion (including a nonzero value rounding to zero) requires explicit `SourceSemanticLoss`
-authority and records `ply.color_precision_loss`, the vertex/property path, and original/output
-scalar bits. `FormatRecovery` permission alone is insufficient; conformance policy remains separate.
-Unsigned normalization's documented final F32 rounding is part of that profile's evaluated mapping.
-Custom scalar attributes keep their existing independent width/precision contract.
+`float`/`float32` and `double`/`float64` channels must be finite and within `[0,1]` in their declared
+source type. Values outside that interval are rejected, never saturated. Signed integer colors are
+rejected because this profile defines no signed-color dialect. Missing alpha defaults to one.
 
-Public facade regressions in `crates/baozi/tests/ply_colors.rs` check RGBA midpoint values and
-aliases across all three encodings, rejection before floating range narrowing, signed types,
-signed zero, and denied/authorized F64 precision loss.
+Vertex and Face RGBA streams each select their storage from the declared color components:
 
-Partial Normal (`nx/ny/nz`), Texcoord (the admitted pairs), or RGB groups require explicit
-`SourceSemanticLoss` authority before the incomplete group may be omitted. Preserve-or-fail
-rejects each group, even when `FormatRecovery` is allowed. Authorized omission retains its existing
-`ply.partial_*_ignored` code, the channel path, and header element location in structured details,
-once per schema rather than per vertex. It can succeed under `ConformancePolicy::Strict` because
-loss authority and malformed-input recovery are independent controls. Arbitrary face properties,
-vertex list properties and nongeometry elements remain under the separately documented warning
-and non-support policy; this change does not classify unknown PLY semantics.
+- Any double component, including alpha, selects F64 RGBA. Double values retain their parsed bits;
+  F32 components widen exactly. Values such as 0.1, adjacent doubles, subnormals, and signed zero
+  require no precision-loss permission and emit no precision-loss evidence.
+- Without a double component, the stream uses F32 RGBA and preserves the declared F32 values.
+- Integer components always follow the F64-division, single-F32-rounding normalization above.
+  When sharing an F64 stream, those evaluated F32 results widen exactly to F64. The documented
+  rounding remains part of the integer profile rather than a source-semantic-loss event.
+
+ASCII decimal parsing first rounds to the declared source type. Custom scalar fields retain their
+independent width and integer contracts. `crates/baozi-format-ply/tests/colors.rs` covers both color
+domains, RGB/RGBA, mixed component declarations, integer normalization, and literal scalar bits
+across all three encodings. The joined facade case also checks F64 color retention through explicit
+triangulation and draw sampling.
+
+## Unsupported Fields and Loss Authority
+
+For elements containing records, omissions require explicit `SourceSemanticLoss` authority:
+
+| Omitted source field | Loss code |
+| --- | --- |
+| Partial Vertex or Face `nx/ny/nz` group | `ply.partial_normals_ignored` |
+| Partial Vertex UV pair | `ply.partial_texcoords_ignored` |
+| Partial Vertex or Face RGB group, including alpha without RGB | `ply.partial_colors_ignored` |
+| Other Vertex list property | `ply.vertex_list_property_ignored` |
+| Other Face list property | `ply.face_list_property_ignored` |
+| Nongeometry element | `ply.element_ignored` |
+
+The default preserve-or-fail policy rejects each omission; allowing `FormatRecovery` alone does
+not authorize it. With permission, each omitted group or list records loss evidence and a diagnostic
+once per schema declaration, rather than once per record. A nongeometry element records one loss
+for the element. Evidence includes the element/property path and the declaration's raw byte and
+line/column location. Elements with zero records have no field values to omit.
+
+Loss authority is separate from malformed-input recovery, so authorized omission can succeed under
+`ConformancePolicy::Strict`. It does not repair an invalid supported field: malformed topology,
+invalid color values, or an invalid Face UV list still fail. Supported Face scalars and `texcoord`
+lists no longer use their former omission paths. Arbitrary lists are not imported as custom
+attributes, and no material interpretation is inferred from a custom scalar name.
 
 ## Text Surface, Tokenization, and Failure Offsets
 
@@ -116,17 +190,18 @@ and non-support policy; this change does not classify unknown PLY semantics.
   `DecodedTextBytes` and `LineIndexBytes` dimensions. Because records are processed incrementally,
   their peak text storage is bounded by the active line rather than the complete ASCII asset.
 - Token boundary discovery is one forward byte pass over each conformed line. It polls independently
-  every 4096 bytes, charges each token once, and reserves token-reference storage before insertion; it
-  does not perform an unmetered split/count prepass.
+  every 4096 bytes and admits fixed blocks of at most 64 tokens before numeric decoding. The body
+  uses a fixed token-reference array without an unmetered split/count prepass.
 - ASCII scalar literals and header element counts have a format-owned maximum of 4096 bytes. A
   4096-byte literal reaches the typed numeric parser; a 4097-byte literal is rejected before that
   parser is entered. Numeric syntax is locale-independent and uses a dot decimal separator.
 - The format-private `PlyFailure.byte_offset` and packed `byte_offset` detail are source-global raw
   offsets taken from shared line and violation ranges. Format grammar errors remain anchored at the
   physical line start, while text-profile failures use the exact offending byte.
-- `ParseExecution` copies the stable code plus bounded `reason`, `context`, and `byte_offset` details into
-  Baozi-owned `FormatFailureEvidence`, then destroys `PlyFailure` and any transient parser error. The
-  public error chain terminates at that host-owned evidence and exposes no PLY/backend downcast.
+- The direct `ParseContext` failure path copies the stable code plus bounded `reason`, `context`, and
+  `byte_offset` details into Baozi-owned `FormatFailureEvidence`, then destroys `PlyFailure` and any
+  transient parser error. The public error chain terminates at that host-owned evidence and exposes
+  no PLY/backend downcast.
 
 The profile, decoded-surface, numeric-boundary, global-offset, packed-evidence, and teardown contracts
 are covered by `crates/baozi-format-ply/tests/text_profile.rs` and the import session contract tests.
@@ -134,15 +209,18 @@ are covered by `crates/baozi-format-ply/tests/text_profile.rs` and the import se
 ## Cancellation and Collection Checkpoints
 
 - Shared record-boundary discovery polls at an at-most-4096-byte boundary. An ASCII line overrun
-  publishes only the bounded prefix through `max_line_bytes + 1`; each exact record otherwise
-  performs two metered decode passes for planning and construction. Tokenization and format-owned
-  string copies retain their own at-most-4096-byte checkpoints.
-- Header element/property loops, body element/record/property loops, scene-construction collections,
-  and other potentially large collection passes poll at least once per 4096 items through the shared
-  collection checkpoint.
-- Explicit parent work keeps attempted and consumed evidence distinct while shared decode and
-  format-owned token work run as children. A record admitted before profile, allocation,
-  cancellation, token, or numeric failure remains attempted but not consumed.
+  exposes only the bounded prefix through `max_line_bytes + 1`. Tokenization and format-owned string
+  copies retain their own at-most-4096-byte checkpoints.
+- ASCII rows are admitted individually. Binary rows are admitted in batches bounded by their
+  declared property count. Header/property and scene-construction collections, long topology lists,
+  and Corner UV lists check control in blocks of at most 256 items.
+- Parser source processing and construction use one mutable `ParseContext`. Work admission precedes
+  input-driven growth or bounded decode/write batches; reserved vector writes do not create a new
+  execution region for each scalar.
+- Parser batch charges record attempted work without claiming the unobserved parser body completed.
+  Host IO, canonical writes, and publication retain their own actual consumption/commit evidence.
+  An admitted batch may therefore remain attempted when cancellation, allocation, token, or numeric
+  processing fails; it cannot publish a partial Scene.
 
 Long-string copy cancellation is covered by `crates/baozi-format-ply/tests/limits.rs`; collection,
 profile, and failed-record accounting are exercised by the format integration suites.
@@ -150,6 +228,7 @@ profile, and failed-record accounting are exercised by the format integration su
 ## Known Non-Support
 
 - Materials, textures, cameras, lights, skinning, morph targets, and animation.
-- Non-scalar custom properties and non-geometry elements are skipped with diagnostics.
+- Non-scalar custom properties and nongeometry elements require the omission authority above;
+  diagnostics alone do not authorize discarding their values.
 - Coordinate system and unit metadata are not standardized by the format and remain `Unknown`.
 - The parser has no Baozi maturity until managed fuzz and broader fixture evidence are available.

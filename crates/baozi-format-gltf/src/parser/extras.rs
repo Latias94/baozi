@@ -1,6 +1,7 @@
 //! Descriptive source extras, preserved as exact JSON values without a second JSON model.
 
-use baozi_import::ParseServices;
+use baozi_import::ParseContext;
+
 use baozi_import::authoring::NamespacedName;
 
 use super::{Result, checked_add_with_limit, enforce_usize_limit, gltf_parse_error};
@@ -24,7 +25,7 @@ impl SourceExtras {
         })
     }
 
-    pub(super) fn bytes<'a>(&self, ctx: &mut ParseServices<'_, '_, 'a>) -> Result<&'a [u8]> {
+    pub(super) fn bytes<'a>(&self, ctx: &mut ParseContext<'a, '_>) -> Result<&'a [u8]> {
         let start = usize::try_from(self.range.byte_offset).ok();
         let length = usize::try_from(self.range.byte_length).ok();
         start
@@ -46,7 +47,7 @@ pub(super) struct ExtrasPreflight {
 impl ExtrasPreflight {
     pub(super) fn add(
         &mut self,
-        ctx: &mut ParseServices<'_, '_, '_>,
+        ctx: &mut ParseContext<'_, '_>,
         payload: &SourcePayload,
     ) -> Result<()> {
         let name = key(payload.site);

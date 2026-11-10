@@ -18,4 +18,5 @@ baozi-import.workspace = true
 baozi-core.workspace = true
 baozi-io.workspace = true
 baozi-operation.workspace = true
+baozi-postprocess.workspace = true
 baozi-test-support.workspace = true

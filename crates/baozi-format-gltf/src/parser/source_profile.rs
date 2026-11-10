@@ -1,4 +1,5 @@
 //! Selected source identities and their canonical owners, independent of decoder lifetimes.
+use baozi_import::ParseContext;
 
 use super::{
     ContentError, GltfFailure, PreparedDocument, Result, authoring_u32, extras::SourceExtras,
@@ -12,10 +13,7 @@ use baozi_import::ImportWorkClass;
 use baozi_import::authoring::{
     AttributeSemantic, ExtensionSchemaId, ProfileOwner, SourceLocatorValue, SourceObjectLocator,
 };
-use baozi_import::{
-    CapacityPlan, ImportStorageClass, MeteredOpaqueAllowance, MeteredVec, ParseParser, ParseResult,
-    ParseRoot, ParseServices,
-};
+use baozi_import::{CapacityPlan, MeteredOpaqueAllowance, MeteredVec, ParseResult};
 
 const SOURCE_SCHEMA: &str = "org.baozi.gltf:source-object";
 const COMPARISONS_BETWEEN_POLLS: u64 = 64;
@@ -25,27 +23,22 @@ mod tests;
 
 // Each comparison is one WorkUnit. Production callers compare fixed owner/entry ordinals
 // and validated NamespacedName keys of at most 64 ASCII bytes.
-struct ProfileComparisonWork<'meter, 'borrow, 'frame, 'ctx, 'op, 'session> {
-    work: &'meter mut ParseParser<'borrow, 'frame, 'ctx, 'op, 'session, 1, true>,
+struct ProfileComparisonWork<'ctx, 'session, 'inv> {
+    work: &'ctx mut ParseContext<'session, 'inv>,
     comparisons_until_poll: u64,
 }
 
-impl<'meter, 'borrow, 'frame, 'ctx, 'op, 'session>
-    ProfileComparisonWork<'meter, 'borrow, 'frame, 'ctx, 'op, 'session>
-{
-    fn new(work: &'meter mut ParseParser<'borrow, 'frame, 'ctx, 'op, 'session, 1, true>) -> Self {
+impl<'ctx, 'session, 'inv: 'session> ProfileComparisonWork<'ctx, 'session, 'inv> {
+    fn new(work: &'ctx mut ParseContext<'session, 'inv>) -> Self {
         Self {
             work,
             comparisons_until_poll: COMPARISONS_BETWEEN_POLLS,
         }
     }
 
-    fn run<T>(&mut self, compare: impl FnOnce() -> T) -> ParseResult<T> {
-        // Admit only this comparison; no later work precedes its physical completion.
-        self.work.replenish(1)?;
-        let value = self
-            .work
-            .run([1], || Ok::<_, baozi_import::ParseFailure>(compare()))?;
+    fn compare<T>(&mut self, compare: impl FnOnce() -> T) -> ParseResult<T> {
+        self.work.charge(ImportWorkClass::WorkUnits, 1)?;
+        let value = compare();
         #[cfg(test)]
         tests::comparison_completed();
         self.comparisons_until_poll -= 1;
@@ -154,37 +147,34 @@ pub(super) struct OwnerSourceRun<'scope> {
 }
 
 impl<'scope> OwnerSourceRun<'scope> {
-    pub(super) fn new(ctx: &mut ParseRoot<'_, '_, 'scope>) -> Result<Self> {
+    pub(super) fn new(ctx: &mut ParseContext<'scope, '_>) -> Result<Self> {
         Ok(Self {
             owner: None,
-            ordinals: ctx.services()?.metered_vec(
-                ImportStorageClass::FormatNormalization,
-                "gltf-selected-source-owner-scratch",
-            ),
+            ordinals: ctx.vec("gltf-selected-source-owner-scratch"),
         })
     }
 
-    fn order(&mut self, ctx: &mut ParseRoot<'_, '_, '_>) -> Result<()> {
+    fn order(&mut self, ctx: &mut ParseContext<'_, '_>) -> Result<()> {
         ctx.poll()?;
-        let group = ctx.bind_group([ImportWorkClass::WorkUnits])?;
+
         if self.ordinals.len() > 1 {
-            ctx.child(&group, [0], |ledger_work| {
-                let mut work = ProfileComparisonWork::new(ledger_work);
+            {
+                let mut work = ProfileComparisonWork::new(ctx);
                 #[cfg(test)]
                 tests::comparison_scope(tests::ComparisonSite::RunSort);
                 self.ordinals
-                    .try_sort_unstable_by(|left, right| work.run(|| left.cmp(right)))
-            })?;
+                    .try_sort_unstable_by(|left, right| work.compare(|| left.cmp(right)))
+            }?;
         }
         ctx.poll()?;
         let retained = if self.ordinals.len() > 1 {
-            ctx.child(&group, [0], |ledger_work| {
-                let mut work = ProfileComparisonWork::new(ledger_work);
+            {
+                let mut work = ProfileComparisonWork::new(ctx);
                 #[cfg(test)]
                 tests::comparison_scope(tests::ComparisonSite::RunDedup);
                 self.ordinals
-                    .try_partition_dedup_by(|left, right| work.run(|| left == right))
-            })?
+                    .try_partition_dedup_by(|left, right| work.compare(|| left == right))
+            }?
         } else {
             self.ordinals.len()
         };
@@ -221,42 +211,36 @@ pub(super) const DOCUMENT: SourceEntityId = entity(SourceEntityKind::Document, N
 
 impl<'scope> SelectedSourceProfile<'scope> {
     pub(super) fn from_source_map(
-        ctx: &mut ParseRoot<'_, '_, 'scope>,
+        ctx: &mut ParseContext<'scope, '_>,
         map: &GltfSourceMap<'_>,
         selected: impl Fn(SourceEntityId) -> bool,
     ) -> Result<Self> {
-        let mut entries = ctx.services()?.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "gltf-selected-source-identities",
-        );
-        let mut extras = ctx.services()?.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "gltf-selected-source-extras",
-        );
-        let work_group = ctx.bind_group([ImportWorkClass::WorkUnits])?;
+        let mut entries = ctx.vec("gltf-selected-source-identities");
+        let mut extras = ctx.vec("gltf-selected-source-extras");
+
         for &source in map.entities() {
-            let selected_source = ctx.child(&work_group, [1], |child| {
-                child.run([1], || {
-                    Ok::<_, baozi_import::ParseFailure>(selected(source.id))
-                })
-            })?;
+            let selected_source = {
+                ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                selected(source.id)
+            };
             if selected_source {
                 {
-                    let value = source_locator(&mut ctx.services()?, source)?;
-                    entries.try_push(&mut ctx.services()?, value)
+                    let value = source_locator(ctx, source)?;
+                    ctx.push(&mut entries, value)
                 }?;
                 let payloads = {
-                    let argument_0 = ctx.services()?.primary_bytes().len();
+                    let argument_0 = ctx.primary_bytes().len();
                     lookup(ctx, argument_0, 2, || map.payloads_for(source.id))
                 }?;
                 for payload in payloads {
-                    let kind = ctx.child(&work_group, [1], |child| {
-                        child.run([1], || Ok::<_, baozi_import::ParseFailure>(payload.kind))
-                    })?;
+                    let kind = {
+                        ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                        payload.kind
+                    };
                     if kind == SourcePayloadKind::Extras {
                         {
                             let value = SourceExtras::new(payload)?;
-                            extras.try_push(&mut ctx.services()?, value)
+                            ctx.push(&mut extras, value)
                         }?;
                     }
                 }
@@ -264,30 +248,24 @@ impl<'scope> SelectedSourceProfile<'scope> {
         }
         ctx.poll()?;
         if extras.len() > 1 {
-            ctx.child(&work_group, [0], |ledger_work| {
-                let mut work = ProfileComparisonWork::new(ledger_work);
+            {
+                let mut work = ProfileComparisonWork::new(ctx);
                 #[cfg(test)]
                 tests::comparison_scope(tests::ComparisonSite::ExtrasSort);
                 extras.try_sort_unstable_by(|left, right| {
-                    work.run(|| {
+                    work.compare(|| {
                         left.source
                             .cmp(&right.source)
                             .then_with(|| left.key.cmp(&right.key))
                     })
                 })
-            })?;
+            }?;
         }
         ctx.poll()?;
         let profile = Self {
             entries,
-            ordinals: ctx.services()?.metered_vec(
-                ImportStorageClass::FormatNormalization,
-                "gltf-selected-source-owner-ordinals",
-            ),
-            owners: ctx.services()?.metered_vec(
-                ImportStorageClass::FormatNormalization,
-                "gltf-selected-source-owner-ranges",
-            ),
+            ordinals: ctx.vec("gltf-selected-source-owner-ordinals"),
+            owners: ctx.vec("gltf-selected-source-owner-ranges"),
             directory: None,
             finished: false,
             extras,
@@ -310,7 +288,7 @@ impl<'scope> SelectedSourceProfile<'scope> {
 
     pub(super) fn required(
         &self,
-        ctx: &mut ParseRoot<'_, '_, '_>,
+        ctx: &mut ParseContext<'_, '_>,
         id: SourceEntityId,
     ) -> Result<&SelectedSource<'scope>> {
         let ordinal = self.required_ordinal(ctx, id)?;
@@ -319,7 +297,7 @@ impl<'scope> SelectedSourceProfile<'scope> {
 
     fn find_ordinal(
         &self,
-        ctx: &mut ParseRoot<'_, '_, '_>,
+        ctx: &mut ParseContext<'_, '_>,
         id: SourceEntityId,
     ) -> Result<Option<SelectedEntryOrdinal>> {
         lookup(ctx, self.entries.len(), 1, || {
@@ -333,7 +311,7 @@ impl<'scope> SelectedSourceProfile<'scope> {
 
     fn required_ordinal(
         &self,
-        ctx: &mut ParseRoot<'_, '_, '_>,
+        ctx: &mut ParseContext<'_, '_>,
         id: SourceEntityId,
     ) -> Result<SelectedEntryOrdinal> {
         self.find_ordinal(ctx, id)?.ok_or_else(|| {
@@ -345,45 +323,47 @@ impl<'scope> SelectedSourceProfile<'scope> {
 
     pub(super) fn link(
         &self,
-        ctx: &mut ParseRoot<'_, '_, 'scope>,
+        ctx: &mut ParseContext<'scope, '_>,
         run: &mut OwnerSourceRun<'scope>,
         owner: ProfileOwner,
         source: SourceEntityId,
     ) -> Result<()> {
         let ordinal = self.required_ordinal(ctx, source)?;
-        run.ordinals.try_reserve(&mut ctx.services()?, 1)?;
-        let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-        ctx.child(&layout, [1], |child| {
-            child.run([1], || {
+        ctx.reserve(&mut run.ordinals, 1)?;
+
+        {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            {
                 if self.finished || run.owner.is_some_and(|active| active != owner) {
                     return Err(GltfFailure::internal("glTF source owner run is not open").into());
                 }
                 run.ordinals.try_push_reserved(ordinal)?;
                 run.owner = Some(owner);
                 Ok::<_, ContentError>(())
-            })
-        })
+            }
+        }
     }
 
     pub(super) fn complete_owner(
         &mut self,
-        ctx: &mut ParseRoot<'_, '_, 'scope>,
+        ctx: &mut ParseContext<'scope, '_>,
         run: &mut OwnerSourceRun<'scope>,
         owner: ProfileOwner,
     ) -> Result<()> {
         ctx.poll()?;
-        let group = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-        ctx.child(&group, [1], |child| {
-            child.run([1], || {
+
+        {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            {
                 if self.finished || run.owner != Some(owner) || run.ordinals.is_empty() {
                     return Err(GltfFailure::internal("glTF source owner run is incomplete").into());
                 }
-                Ok::<_, ContentError>(())
-            })
-        })?;
+            }
+        };
         run.order(ctx)?;
-        let range = ctx.child(&group, [1], |child| {
-            child.run([1], || {
+        let range = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            {
                 let range = OwnerSourceRange {
                     owner,
                     start: self.ordinals.len(),
@@ -392,56 +372,57 @@ impl<'scope> SelectedSourceProfile<'scope> {
                 range.start.checked_add(range.length).ok_or_else(|| {
                     GltfFailure::internal("glTF source owner range exceeds usize")
                 })?;
-                Ok::<_, ContentError>(range)
-            })
-        })?;
-        self.ordinals
-            .try_reserve(&mut ctx.services()?, range.length)?;
-        self.owners.try_reserve(&mut ctx.services()?, 1)?;
-        ctx.child(&group, [0], |work| {
-            work.poll()?;
+                range
+            }
+        };
+        ctx.reserve(&mut self.ordinals, range.length)?;
+        ctx.reserve(&mut self.owners, 1)?;
+        {
+            ctx.poll()?;
             for (index, &ordinal) in run.ordinals.as_slice().iter().enumerate() {
-                work.replenish(1)?;
-                work.run([1], || {
-                    if self.entries.as_slice().get(ordinal.0).is_none() {
-                        return Err(
-                            GltfFailure::internal("glTF source entry ordinal is invalid").into(),
-                        );
+                {
+                    ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                    {
+                        if self.entries.as_slice().get(ordinal.0).is_none() {
+                            return Err(GltfFailure::internal(
+                                "glTF source entry ordinal is invalid",
+                            )
+                            .into());
+                        }
+                        self.ordinals.try_push_reserved(ordinal)?;
                     }
-                    self.ordinals.try_push_reserved(ordinal)?;
-                    Ok::<_, ContentError>(())
-                })?;
+                };
                 #[cfg(test)]
                 tests::ordinal_transferred();
                 if (index + 1) % COMPARISONS_BETWEEN_POLLS as usize == 0 {
-                    work.poll()?;
+                    ctx.poll()?;
                 }
             }
-            work.poll()?;
-            Ok::<_, ContentError>(())
-        })?;
-        ctx.child(&group, [1], |child| {
-            child.run([1], || {
+            ctx.poll()?;
+        };
+        {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            {
                 self.owners.try_push_reserved(range)?;
                 run.ordinals.truncate(0);
                 run.owner = None;
-                Ok::<_, ContentError>(())
-            })
-        })?;
+            }
+        };
         ctx.poll()?;
         Ok(())
     }
 
     pub(super) fn finish(
         &mut self,
-        ctx: &mut ParseRoot<'_, '_, 'scope>,
+        ctx: &mut ParseContext<'scope, '_>,
         ordinary: &OwnerSourceRun<'_>,
         suspended: &OwnerSourceRun<'_>,
     ) -> Result<()> {
         ctx.poll()?;
-        let group = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-        ctx.child(&group, [1], |child| {
-            child.run([1], || {
+
+        {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            {
                 if self.finished
                     || self.directory.is_some()
                     || ordinary.owner.is_some()
@@ -453,117 +434,115 @@ impl<'scope> SelectedSourceProfile<'scope> {
                         GltfFailure::internal("glTF source owner runs are incomplete").into(),
                     );
                 }
-                Ok::<_, ContentError>(())
-            })
-        })?;
+            }
+        };
         let mut maxima = [0_usize; OWNER_CLASSES];
         let mut invalid_domain = false;
-        let covered = ctx.child(&group, [0], |work| {
-            work.poll()?;
+        let covered = {
+            ctx.poll()?;
             let mut covered = 0;
             for (index, range) in self.owners.as_slice().iter().enumerate() {
-                work.replenish(1)?;
-                covered = work.run([1], || -> Result<_> {
-                    let end = range
-                        .start
-                        .checked_add(range.length)
-                        .filter(|&end| {
-                            range.start == covered
-                                && range.length != 0
-                                && end <= self.ordinals.len()
-                        })
-                        .ok_or_else(|| {
-                            ContentError::from(GltfFailure::internal(
-                                "glTF source owner range is invalid",
-                            ))
-                        })?;
-                    let (class, local) = owner_key(range.owner);
-                    if let Some(length) = usize::try_from(local)
-                        .ok()
-                        .and_then(|index| index.checked_add(1))
+                covered = {
+                    ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
                     {
-                        maxima[class] = maxima[class].max(length);
-                    } else {
-                        // Keep all original range/coverage errors ahead of domain errors.
-                        invalid_domain = true;
+                        let end = range
+                            .start
+                            .checked_add(range.length)
+                            .filter(|&end| {
+                                range.start == covered
+                                    && range.length != 0
+                                    && end <= self.ordinals.len()
+                            })
+                            .ok_or_else(|| {
+                                ContentError::from(GltfFailure::internal(
+                                    "glTF source owner range is invalid",
+                                ))
+                            })?;
+                        let (class, local) = owner_key(range.owner);
+                        if let Some(length) = usize::try_from(local)
+                            .ok()
+                            .and_then(|index| index.checked_add(1))
+                        {
+                            maxima[class] = maxima[class].max(length);
+                        } else {
+                            // Keep all original range/coverage errors ahead of domain errors.
+                            invalid_domain = true;
+                        }
+                        end
                     }
-                    Ok(end)
-                })?;
+                };
                 #[cfg(test)]
                 tests::directory_range_covered();
                 if (index + 1) % COMPARISONS_BETWEEN_POLLS as usize == 0 {
-                    work.poll()?;
+                    ctx.poll()?;
                 }
             }
-            work.poll()?;
-            Ok::<_, ContentError>(covered)
-        })?;
-        let shape = ctx.child(&group, [1], |child| {
-            child.run([1], || {
+            ctx.poll()?;
+            covered
+        };
+        let shape = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            {
                 if covered != self.ordinals.len() {
                     return Err(
                         GltfFailure::internal("glTF source owner ranges are incomplete").into(),
                     );
                 }
                 OwnerDirectoryShape::from_maxima(maxima, invalid_domain, self.owners.len())
-            })
-        })?;
+            }
+        }?;
         let mut directory = OwnerDirectory {
             shape,
-            ranges: ctx.services()?.metered_vec(
-                ImportStorageClass::FormatNormalization,
-                "gltf-selected-source-owner-directory",
-            ),
+            ranges: ctx.vec("gltf-selected-source-owner-directory"),
         };
-        directory
-            .ranges
-            .try_reserve(&mut ctx.services()?, directory.shape.len())?;
-        ctx.child(&group, [0], |work| {
-            work.poll()?;
+        ctx.reserve(&mut directory.ranges, directory.shape.len())?;
+        {
+            ctx.poll()?;
             for index in 0..directory.shape.len() {
-                work.replenish(1)?;
-                work.run([1], || {
-                    directory.ranges.try_push_reserved(usize::MAX)?;
-                    Ok::<_, ContentError>(())
-                })?;
+                {
+                    ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                    {
+                        directory.ranges.try_push_reserved(usize::MAX)?;
+                    }
+                };
                 #[cfg(test)]
                 tests::directory_initialized();
                 if (index + 1) % COMPARISONS_BETWEEN_POLLS as usize == 0 {
-                    work.poll()?;
+                    ctx.poll()?;
                 }
             }
-            work.poll()?;
-            Ok::<_, ContentError>(())
-        })?;
-        ctx.child(&group, [0], |work| {
-            work.poll()?;
+            ctx.poll()?;
+        };
+        {
+            ctx.poll()?;
             for (index, range) in self.owners.as_slice().iter().enumerate() {
-                work.replenish(1)?;
-                work.run([1], || {
-                    let entry = directory
-                        .shape
-                        .slot(range.owner)
-                        .and_then(|slot| directory.ranges.as_mut_slice().get_mut(slot))
-                        .ok_or_else(|| {
-                            GltfFailure::internal("glTF source owner directory is invalid")
-                        })?;
-                    if *entry != usize::MAX {
-                        return Err(
-                            GltfFailure::internal("glTF source owner was completed twice").into(),
-                        );
+                {
+                    ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                    {
+                        let entry = directory
+                            .shape
+                            .slot(range.owner)
+                            .and_then(|slot| directory.ranges.as_mut_slice().get_mut(slot))
+                            .ok_or_else(|| {
+                                GltfFailure::internal("glTF source owner directory is invalid")
+                            })?;
+                        if *entry != usize::MAX {
+                            return Err(GltfFailure::internal(
+                                "glTF source owner was completed twice",
+                            )
+                            .into());
+                        }
+                        *entry = index;
                     }
-                    *entry = index;
-                    Ok::<_, ContentError>(())
-                })?;
+                };
                 #[cfg(test)]
                 tests::directory_registered();
                 if (index + 1) % COMPARISONS_BETWEEN_POLLS as usize == 0 {
-                    work.poll()?;
+                    ctx.poll()?;
                 }
             }
-            work.poll()?;
-            Ok::<_, ContentError>(())
-        })?;
+            ctx.poll()?;
+        };
         #[cfg(test)]
         tests::before_directory_publication();
         ctx.poll()?;
@@ -574,12 +553,12 @@ impl<'scope> SelectedSourceProfile<'scope> {
 
     pub(super) fn for_owner(
         &self,
-        ctx: &mut ParseRoot<'_, '_, '_>,
+        ctx: &mut ParseContext<'_, '_>,
         owner: ProfileOwner,
     ) -> Result<&[SelectedEntryOrdinal]> {
-        let group = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-        let range = ctx.child(&group, [1], |child| {
-            child.run([1], || {
+        let range = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            {
                 self.directory
                     .as_ref()
                     .and_then(|directory| {
@@ -595,12 +574,13 @@ impl<'scope> SelectedSourceProfile<'scope> {
                             "glTF canonical owner has no source mapping",
                         ))
                     })
-            })
-        })?;
+            }
+        }?;
         #[cfg(test)]
         tests::directory_query_completed(1);
-        ctx.child(&group, [1], |child| {
-            child.run([1], || {
+        {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            {
                 if !self.finished || range.length == 0 {
                     return Err(
                         GltfFailure::internal("glTF source owner directory is incomplete").into(),
@@ -613,23 +593,22 @@ impl<'scope> SelectedSourceProfile<'scope> {
                     .ok_or_else(|| {
                         GltfFailure::internal("glTF source owner range is invalid").into()
                     })
-            })
-        })
+            }
+        }
     }
 
     pub(super) fn source(
         &self,
-        ctx: &mut ParseRoot<'_, '_, '_>,
+        ctx: &mut ParseContext<'_, '_>,
         ordinal: SelectedEntryOrdinal,
     ) -> Result<&SelectedSource<'scope>> {
-        let group = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-        ctx.child(&group, [1], |child| {
-            child.run([1], || {
-                self.entries.as_slice().get(ordinal.0).ok_or_else(|| {
-                    GltfFailure::internal("glTF source entry ordinal is invalid").into()
-                })
-            })
-        })
+        ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+        {
+            self.entries
+                .as_slice()
+                .get(ordinal.0)
+                .ok_or_else(|| GltfFailure::internal("glTF source entry ordinal is invalid").into())
+        }
     }
 
     /// Resource sources retain their existing indices. The document reuses source zero; other
@@ -637,7 +616,7 @@ impl<'scope> SelectedSourceProfile<'scope> {
     /// same order, while metadata explicitly references a SourceIdentityLocalId.
     pub(super) fn source_index(
         &self,
-        ctx: &mut ParseRoot<'_, '_, '_>,
+        ctx: &mut ParseContext<'_, '_>,
         resource_count: usize,
         id: SourceEntityId,
     ) -> Result<u32> {
@@ -649,13 +628,13 @@ impl<'scope> SelectedSourceProfile<'scope> {
 
     pub(super) fn ordinal_source_index(
         &self,
-        ctx: &mut ParseRoot<'_, '_, '_>,
+        ctx: &mut ParseContext<'_, '_>,
         resource_count: usize,
         ordinal: SelectedEntryOrdinal,
     ) -> Result<u32> {
-        let group = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-        ctx.child(&group, [1], |child| {
-            child.run([1], || {
+        (|| {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            (|| {
                 if ordinal.0 >= self.entries.len() {
                     return Err(
                         GltfFailure::internal("glTF source entry ordinal is invalid").into(),
@@ -671,28 +650,29 @@ impl<'scope> SelectedSourceProfile<'scope> {
                     .ok_or_else(|| {
                         GltfFailure::internal("glTF source identity count exceeds u32").into()
                     })
-            })
-        })
+            })()
+        })()
     }
 }
 
 /// Binary search and partition_point perform at most bit_length(len) + 1 comparisons.
 /// Charge that bound before entering the bounded, allocation-free standard-library search.
 fn lookup<T>(
-    ctx: &mut ParseRoot<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     length: usize,
     searches: u64,
     search: impl FnOnce() -> T,
 ) -> Result<T> {
     let comparisons = u64::from(usize::BITS - length.leading_zeros()) + 1;
-    let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-    ctx.child(&layout, [comparisons * searches], |child| {
-        child.run([comparisons * searches], || Ok::<_, ContentError>(search()))
-    })
+
+    {
+        ctx.charge_batch([(ImportWorkClass::WorkUnits, comparisons * searches)])?;
+        Ok::<_, ContentError>(search())
+    }
 }
 
 fn source_locator<'scope>(
-    ctx: &mut ParseServices<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     source: SourceEntity,
 ) -> Result<SelectedSource<'scope>> {
     let end = source
@@ -726,17 +706,14 @@ fn source_locator<'scope>(
         SourceEntityKind::Camera => "camera",
         SourceEntityKind::Light => "light",
     };
-    let mut label = ctx.metered_string(
-        ImportStorageClass::FormatNormalization,
-        "gltf-source-object-locator-label",
-    );
-    label.try_write_fmt(ctx, format_args!("kind={kind};parent="))?;
+    let mut label = ctx.string("gltf-source-object-locator-label");
+    ctx.write_fmt(&mut label, format_args!("kind={kind};parent="))?;
     match source.id.parent_index {
-        Some(index) => label.try_push_usize(ctx, index)?,
-        None => label.try_push_str(ctx, "-")?,
+        Some(index) => ctx.write_fmt(&mut label, format_args!("{index}"))?,
+        None => ctx.append(&mut label, "-")?,
     }
-    label.try_write_fmt(
-        ctx,
+    ctx.write_fmt(
+        &mut label,
         format_args!(
             ";index={};offset={};length={}",
             source.id.source_index, source.range.byte_offset, source.range.byte_length,
@@ -747,8 +724,7 @@ fn source_locator<'scope>(
     let envelope = plan
         .envelope_delta_bytes()
         .map_err(|_| ctx.allocation_failure("gltf-source-object-locator"))?;
-    let storage =
-        ctx.metered_opaque_allowance(ImportStorageClass::FormatNormalization, envelope)?;
+    let storage = ctx.backend_allowance(envelope)?;
     let value = SourceLocatorValue::new(label.as_str())
         .map_err(|_| ctx.allocation_failure("gltf-source-object-locator"))?;
     plan.finish(0, value.capacity_bytes()).map_err(|_| {
@@ -770,7 +746,7 @@ fn source_locator<'scope>(
 /// Called before decoder teardown. Only source ordinals, raw ranges, and canonical local owner
 /// IDs cross this boundary; no JSON or backend object is retained by the normalized model.
 pub(super) fn associate<'session>(
-    ctx: &mut ParseRoot<'_, '_, 'session>,
+    ctx: &mut ParseContext<'session, '_>,
     document: &crate::document::Document<'_>,
     prepared: &PreparedDocument<'_, '_>,
     model: &mut NormalizedGltf<'session>,
@@ -796,11 +772,11 @@ pub(super) fn associate<'session>(
     )?;
     profile.complete_owner(ctx, &mut ordinary, ProfileOwner::SyntheticRoot)?;
 
-    let work_group = ctx.bind_group([ImportWorkClass::WorkUnits])?;
     for (index, id) in model.nodes.node_ids.as_slice().iter().enumerate() {
-        let id = ctx.child(&work_group, [1], |child| {
-            child.run([1], || Ok::<_, baozi_import::ParseFailure>(id.as_ref()))
-        })?;
+        let id = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            id.as_ref()
+        };
         if let Some(id) = id {
             profile.link(
                 ctx,
@@ -812,9 +788,10 @@ pub(super) fn associate<'session>(
         }
     }
     for (index, id) in model.cameras.camera_ids.as_slice().iter().enumerate() {
-        let id = ctx.child(&work_group, [1], |child| {
-            child.run([1], || Ok::<_, baozi_import::ParseFailure>(id.as_ref()))
-        })?;
+        let id = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            id.as_ref()
+        };
         if let Some(id) = id {
             profile.link(
                 ctx,
@@ -826,9 +803,10 @@ pub(super) fn associate<'session>(
         }
     }
     for (index, id) in model.lights.light_ids.as_slice().iter().enumerate() {
-        let id = ctx.child(&work_group, [1], |child| {
-            child.run([1], || Ok::<_, baozi_import::ParseFailure>(id.as_ref()))
-        })?;
+        let id = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            id.as_ref()
+        };
         if let Some(id) = id {
             profile.link(
                 ctx,
@@ -840,11 +818,8 @@ pub(super) fn associate<'session>(
         }
     }
     for (index, instance) in model.nodes.mesh_instances.as_slice().iter().enumerate() {
-        let owner = ProfileOwner::MeshInstance(authoring_u32(
-            &mut ctx.services()?,
-            index,
-            "gltf-source-mesh-instance",
-        )?);
+        let owner =
+            ProfileOwner::MeshInstance(authoring_u32(ctx, index, "gltf-source-mesh-instance")?);
         profile.link(
             ctx,
             &mut ordinary,
@@ -866,9 +841,10 @@ pub(super) fn associate<'session>(
     }
 
     for (index, id) in model.appearance.image_ids.as_slice().iter().enumerate() {
-        let id = ctx.child(&work_group, [1], |child| {
-            child.run([1], || Ok::<_, baozi_import::ParseFailure>(id.as_ref()))
-        })?;
+        let id = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            id.as_ref()
+        };
         let Some(id) = id else { continue };
         let owner = ProfileOwner::Image(id.index());
         profile.link(
@@ -883,9 +859,10 @@ pub(super) fn associate<'session>(
         profile.complete_owner(ctx, &mut ordinary, owner)?;
     }
     for (index, id) in model.appearance.sampler_ids.as_slice().iter().enumerate() {
-        let id = ctx.child(&work_group, [1], |child| {
-            child.run([1], || Ok::<_, baozi_import::ParseFailure>(id.as_ref()))
-        })?;
+        let id = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            id.as_ref()
+        };
         if let Some(id) = id {
             profile.link(
                 ctx,
@@ -897,9 +874,10 @@ pub(super) fn associate<'session>(
         }
     }
     for (index, id) in model.appearance.texture_ids.as_slice().iter().enumerate() {
-        let id = ctx.child(&work_group, [1], |child| {
-            child.run([1], || Ok::<_, baozi_import::ParseFailure>(id.as_ref()))
-        })?;
+        let id = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            id.as_ref()
+        };
         let Some(id) = id else { continue };
         let source = entity(SourceEntityKind::Texture, None, index);
         let owner = ProfileOwner::Texture(id.index());
@@ -932,25 +910,22 @@ pub(super) fn associate<'session>(
     }
     let mut binding_index = 0;
     for (index, id) in model.appearance.material_ids.as_slice().iter().enumerate() {
-        let id = ctx.child(&work_group, [1], |child| {
-            child.run([1], || Ok::<_, baozi_import::ParseFailure>(id.as_ref()))
-        })?;
+        let id = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            id.as_ref()
+        };
         let Some(id) = id else { continue };
         let source = entity(SourceEntityKind::Material, None, index);
         let owner = ProfileOwner::Material(id.index());
         profile.link(ctx, &mut ordinary, owner, source)?;
         profile.complete_owner(ctx, &mut ordinary, owner)?;
-        for binding in prepared
-            .material_contracts
-            .bindings(&mut ctx.services()?, index)?
-        {
-            let texture = ctx.child(&work_group, [1], |child| {
-                child.run([1], || {
-                    Ok::<_, baozi_import::ParseFailure>(binding.source_texture)
-                })
-            })?;
+        for binding in prepared.material_contracts.bindings(ctx, index)? {
+            let texture = {
+                ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                binding.source_texture
+            };
             let owner = ProfileOwner::TextureBinding(authoring_u32(
-                &mut ctx.services()?,
+                ctx,
                 binding_index,
                 "gltf-source-binding",
             )?);
@@ -981,11 +956,10 @@ pub(super) fn associate<'session>(
         .iter()
         .enumerate()
     {
-        let selected = ctx.child(&work_group, [1], |child| {
-            child.run([1], || {
-                Ok::<_, baozi_import::ParseFailure>(selected.is_some())
-            })
-        })?;
+        let selected = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            selected.is_some()
+        };
         if !selected {
             continue;
         }
@@ -1001,22 +975,18 @@ pub(super) fn associate<'session>(
             .ok_or_else(|| gltf_parse_error("glTF normalized mesh is missing"))?;
         let source = entity(SourceEntityKind::Mesh, None, source_index);
         {
-            let argument_0 = ProfileOwner::LogicalMesh(authoring_u32(
-                &mut ctx.services()?,
-                mesh_index,
-                "gltf-source-mesh",
-            )?);
+            let argument_0 =
+                ProfileOwner::LogicalMesh(authoring_u32(ctx, mesh_index, "gltf-source-mesh")?);
             profile.link(ctx, &mut ordinary, argument_0, source)?;
             profile.complete_owner(ctx, &mut ordinary, argument_0)
         }?;
         mesh_index += 1;
         let mut width = 0;
         for primitive in &mesh.primitives {
-            let targets = ctx.child(&work_group, [1], |child| {
-                child.run([1], || {
-                    Ok::<_, baozi_import::ParseFailure>(primitive.targets.as_ref())
-                })
-            })?;
+            let targets = {
+                ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                primitive.targets.as_ref()
+            };
             if let Some(targets) = targets {
                 width = targets.len();
                 break;
@@ -1024,7 +994,7 @@ pub(super) fn associate<'session>(
         }
         for _ in 0..width {
             let owner = ProfileOwner::MorphDefinition(authoring_u32(
-                &mut ctx.services()?,
+                ctx,
                 definition_index,
                 "gltf-source-morph-definition",
             )?);
@@ -1043,7 +1013,7 @@ pub(super) fn associate<'session>(
         {
             let source = entity(SourceEntityKind::Primitive, Some(source_index), index);
             let owner = ProfileOwner::Primitive(authoring_u32(
-                &mut ctx.services()?,
+                ctx,
                 primitive_index,
                 "gltf-source-primitive",
             )?);
@@ -1066,6 +1036,7 @@ pub(super) fn associate<'session>(
                     AttributeSemantic::Tangent => json::mesh::Semantic::Tangents,
                     AttributeSemantic::Texcoord(set) => json::mesh::Semantic::TexCoords(*set),
                     AttributeSemantic::Color(set) => json::mesh::Semantic::Colors(*set),
+                    AttributeSemantic::Custom(name) => json::mesh::Semantic::Custom(name.clone()),
                     _ => {
                         return Err(gltf_parse_error(
                             "glTF attribute source semantic is missing",
@@ -1077,7 +1048,7 @@ pub(super) fn associate<'session>(
                 })?
                 .ok_or_else(|| gltf_parse_error("glTF attribute source accessor is missing"))?;
                 let owner = ProfileOwner::Attribute(authoring_u32(
-                    &mut ctx.services()?,
+                    ctx,
                     attribute_index,
                     "gltf-source-attribute",
                 )?);
@@ -1087,18 +1058,13 @@ pub(super) fn associate<'session>(
                 attribute_index += 1;
             }
             for target in primitive.targets.iter().flatten() {
-                let accessors = ctx.child(&work_group, [1], |child| {
-                    child.run([1], || {
-                        Ok::<_, baozi_import::ParseFailure>([
-                            target.positions,
-                            target.normals,
-                            target.tangents,
-                        ])
-                    })
-                })?;
+                let accessors = {
+                    ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                    [target.positions, target.normals, target.tangents]
+                };
                 for accessor in accessors.into_iter().flatten() {
                     let owner = ProfileOwner::MorphDelta(authoring_u32(
-                        &mut ctx.services()?,
+                        ctx,
                         delta_index,
                         "gltf-source-morph-delta",
                     )?);
@@ -1119,19 +1085,14 @@ pub(super) fn associate<'session>(
 
     let mut skin_index = 0;
     for (index, selected) in model.skins.skin_ids.as_slice().iter().enumerate() {
-        let selected = ctx.child(&work_group, [1], |child| {
-            child.run([1], || {
-                Ok::<_, baozi_import::ParseFailure>(selected.is_some())
-            })
-        })?;
+        let selected = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            selected.is_some()
+        };
         if !selected {
             continue;
         }
-        let owner = ProfileOwner::Skin(authoring_u32(
-            &mut ctx.services()?,
-            skin_index,
-            "gltf-source-skin",
-        )?);
+        let owner = ProfileOwner::Skin(authoring_u32(ctx, skin_index, "gltf-source-skin")?);
         skin_index += 1;
         profile.link(
             ctx,
@@ -1161,25 +1122,21 @@ pub(super) fn associate<'session>(
     let mut channel_index = 0;
     let mut source_channel_index = 0;
     for (index, animation) in root.animations.iter().enumerate() {
-        let selected = ctx.child(&work_group, [1], |child| {
-            child.run([1], || {
-                Ok::<_, baozi_import::ParseFailure>(
-                    prepared
-                        .animation_contracts
-                        .selected_animations
-                        .as_slice()
-                        .get(index)
-                        .copied(),
-                )
-            })
-        })?;
+        let selected = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            {
+                prepared
+                    .animation_contracts
+                    .selected_animations
+                    .as_slice()
+                    .get(index)
+                    .copied()
+            }
+        };
         let selected = selected
             .ok_or_else(|| gltf_parse_error("glTF animation source selection is missing"))?;
-        let owner = ProfileOwner::AnimationClip(authoring_u32(
-            &mut ctx.services()?,
-            clip_index,
-            "gltf-source-animation",
-        )?);
+        let owner =
+            ProfileOwner::AnimationClip(authoring_u32(ctx, clip_index, "gltf-source-animation")?);
         if selected {
             profile.link(
                 ctx,
@@ -1190,11 +1147,10 @@ pub(super) fn associate<'session>(
             clip_index += 1;
         }
         for (local_channel, channel) in animation.channels.iter().enumerate() {
-            let has_target = ctx.child(&work_group, [1], |child| {
-                child.run([1], || {
-                    Ok::<_, baozi_import::ParseFailure>(channel.target.node.is_some())
-                })
-            })?;
+            let has_target = {
+                ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                channel.target.node.is_some()
+            };
             let retained = prepared
                 .animation_contracts
                 .source_channels
@@ -1226,7 +1182,7 @@ pub(super) fn associate<'session>(
             )?;
             if retained {
                 let owner = ProfileOwner::AnimationChannel(authoring_u32(
-                    &mut ctx.services()?,
+                    ctx,
                     channel_index,
                     "gltf-source-animation-channel",
                 )?);
@@ -1275,7 +1231,7 @@ pub(super) fn associate<'session>(
 }
 
 fn link_accessor<'session>(
-    ctx: &mut ParseRoot<'_, '_, 'session>,
+    ctx: &mut ParseContext<'session, '_>,
     profile: &SelectedSourceProfile<'session>,
     run: &mut OwnerSourceRun<'session>,
     root: &json::Tables<'_>,
@@ -1317,7 +1273,7 @@ fn link_accessor<'session>(
 }
 
 fn link_view<'session>(
-    ctx: &mut ParseRoot<'_, '_, 'session>,
+    ctx: &mut ParseContext<'session, '_>,
     profile: &SelectedSourceProfile<'session>,
     run: &mut OwnerSourceRun<'session>,
     root: &json::Tables<'_>,

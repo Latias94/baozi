@@ -881,7 +881,7 @@ fn data_uri_buffer_retains_only_the_declared_prefix() -> TestResult<()> {
             .ledger()
             .dimension(ImportDimension::DataUriBytes)
             .expect("data URI bytes are configured")
-            .consumed(),
+            .attempted(),
         declared_length as u64
     );
     Ok(())

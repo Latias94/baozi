@@ -84,18 +84,18 @@ fn assert_cancelled(failure: &baozi_import::ImportFailure) {
     );
 }
 
-fn work_consumed(failure: &baozi_import::ImportFailure, dimension: ImportDimension) -> u64 {
+fn work_attempted(failure: &baozi_import::ImportFailure, dimension: ImportDimension) -> u64 {
     failure
         .ledger()
         .dimension(dimension)
         .expect("tested work dimension is configured")
-        .consumed()
+        .attempted()
 }
 
 fn first_cancelled_dimension_prefix_at_least(
     total_polls: usize,
     dimension: ImportDimension,
-    target_consumed: u64,
+    target_attempted: u64,
     mut run_cancelled: impl FnMut(usize) -> TestResult<baozi_import::ImportFailure>,
 ) -> TestResult<(usize, baozi_import::ImportFailure)> {
     let mut low = 1usize;
@@ -103,14 +103,14 @@ fn first_cancelled_dimension_prefix_at_least(
     while low < high {
         let middle = low + (high - low) / 2;
         let failure = run_cancelled(middle)?;
-        if work_consumed(&failure, dimension) >= target_consumed {
+        if work_attempted(&failure, dimension) >= target_attempted {
             high = middle;
         } else {
             low = middle + 1;
         }
     }
     let failure = run_cancelled(low)?;
-    assert!(work_consumed(&failure, dimension) >= target_consumed);
+    assert!(work_attempted(&failure, dimension) >= target_attempted);
     Ok((low, failure))
 }
 
@@ -189,7 +189,7 @@ fn segmented_corner_projection_document(source_count: usize, segment_count: usiz
         document.push_str(&format!("vn 0 0 {}\n", source + 1));
     }
     for segment in 0..segment_count {
-        document.push_str(&format!("g segment-{segment}\n"));
+        document.push_str(&format!("o segment-{segment}\n"));
         document.push_str("f 1/1/1 2/2/2 3/3/3\n");
     }
     document
@@ -276,7 +276,7 @@ fn assert_attribute_stream_boundaries(
         .dimension(ImportDimension::AttributeStreams)
         .expect("attribute stream evidence remains queryable");
     assert_eq!(streams.attempted(), expected_work);
-    assert_eq!(streams.consumed(), expected_work);
+    assert_eq!(streams.consumed(), 0);
 
     let mut per_mesh_excess = ResourceLimits::default();
     per_mesh_excess.max_vertex_attribute_streams_per_mesh = one_short;
@@ -345,7 +345,7 @@ fn primary_utf8_and_line_scans_poll_within_fixed_byte_chunks() -> TestResult<()>
 
     assert_ledger_limit(&failure, ImportDimension::Records);
     assert_eq!(
-        work_consumed(&failure, ImportDimension::DecodeWork),
+        work_attempted(&failure, ImportDimension::DecodeWork),
         expected_decode_work
     );
     assert!(
@@ -391,10 +391,10 @@ fn primary_ascii_decode_adds_only_chunk_bounded_polls() -> TestResult<()> {
         "long ASCII decode added {actual_extra_polls} polls, expected at least {} chunk-boundary polls",
         extra_chunks * 2
     );
-    // Each extra chunk crosses the planning and decode callback boundaries plus the bounded
-    // line-index scan; the constant absorbs phase-level polls shared by short and long inputs.
+    // Planning, decoding and line indexing each admit bounded chunks. Keep a linear ceiling
+    // without fixing the host's internal service-entry poll count.
     assert!(
-        actual_extra_polls <= extra_chunks * 5 + 4,
+        actual_extra_polls <= extra_chunks * 8 + 4,
         "long ASCII decode added {actual_extra_polls} polls for {extra_chunks} extra chunks"
     );
 
@@ -411,7 +411,7 @@ fn primary_ascii_decode_adds_only_chunk_bounded_polls() -> TestResult<()> {
 }
 
 #[test]
-fn decode_polls_before_atomic_text_units_cross_the_four_kib_frontier() -> TestResult<()> {
+fn decode_admits_bounded_raw_ranges_before_records_cross_the_four_kib_frontier() -> TestResult<()> {
     let mut prefix = String::from("#\u{e9}\u{1f642}");
     prefix.push_str(&"#".repeat(SCAN_CHUNK_BYTES - 1 - prefix.len()));
     assert_eq!(prefix.len(), SCAN_CHUNK_BYTES - 1);
@@ -444,13 +444,13 @@ fn decode_polls_before_atomic_text_units_cross_the_four_kib_frontier() -> TestRe
             .dimension(ImportDimension::DecodeWork)
             .unwrap();
         assert_eq!(decode.attempted(), raw_bytes * 2, "{label}");
-        assert_eq!(decode.consumed(), raw_bytes * 2, "{label}");
+        assert_eq!(decode.consumed(), 0, "{label}");
         let total_polls = calibration_polls.load(Ordering::SeqCst);
         assert!(total_polls > 0);
 
         for (pass, previous_work) in [("planning", 0), ("build", raw_bytes)] {
             for (checkpoint, expected_prefix) in [
-                ("frontier", previous_work + u64::try_from(prefix.len())?),
+                ("frontier", previous_work + SCAN_CHUNK_BYTES as u64),
                 ("final", previous_work + raw_bytes),
             ] {
                 // Calibration can include polls after the Records failure is latched. Those
@@ -475,11 +475,11 @@ fn decode_polls_before_atomic_text_units_cross_the_four_kib_frontier() -> TestRe
                     .ledger()
                     .dimension(ImportDimension::DecodeWork)
                     .unwrap();
-                assert_eq!(decode.attempted(), previous_work + raw_bytes);
+                assert_eq!(decode.attempted(), expected_prefix);
                 assert_eq!(
                     decode.consumed(),
-                    expected_prefix,
-                    "{label} {pass} {checkpoint} must retain the exact classified raw-byte prefix"
+                    0,
+                    "{label} {pass} {checkpoint} must retain the admitted raw-byte range"
                 );
                 for dimension in [ImportDimension::Records, ImportDimension::Tokens] {
                     let snapshot = failure.ledger().dimension(dimension).unwrap();
@@ -549,8 +549,8 @@ fn mtl_utf8_and_line_scans_charge_each_fixed_byte_chunk() -> TestResult<()> {
     assert_ledger_limit(&long_failure, ImportDimension::Records);
     let extra_bytes = long_mtl.len() - short_mtl.len();
     assert_eq!(
-        work_consumed(&long_failure, ImportDimension::DecodeWork)
-            - work_consumed(&short_failure, ImportDimension::DecodeWork),
+        work_attempted(&long_failure, ImportDimension::DecodeWork)
+            - work_attempted(&short_failure, ImportDimension::DecodeWork),
         (extra_bytes * 2) as u64
     );
     let extra_scan_chunks =
@@ -587,7 +587,7 @@ fn reused_obj_scan_keeps_later_comment_chunk_admission_and_cancellation_prefixes
         .dimension(ImportDimension::DecodeWork)
         .unwrap();
     assert_eq!(decode.attempted(), 49_226);
-    assert_eq!(decode.consumed(), 45_130);
+    assert_eq!(decode.consumed(), 0);
 
     let mut limits = ResourceLimits::default();
     limits.max_records = 3;
@@ -605,7 +605,7 @@ fn reused_obj_scan_keeps_later_comment_chunk_admission_and_cancellation_prefixes
         .dimension(ImportDimension::DecodeWork)
         .unwrap();
     assert_eq!(decode.attempted(), 49_226);
-    assert_eq!(decode.consumed(), 49_226);
+    assert_eq!(decode.consumed(), 0);
     let total_polls = polls.load(Ordering::SeqCst);
     let (boundary_poll, cancelled) = first_cancelled_dimension_prefix_at_least(
         total_polls,
@@ -633,13 +633,13 @@ fn reused_obj_scan_keeps_later_comment_chunk_admission_and_cancellation_prefixes
                     .dimension(ImportDimension::Records)
                     .unwrap();
                 assert_eq!(records.attempted(), 4);
-                assert_eq!(records.consumed(), 3);
+                assert_eq!(records.consumed(), 0);
                 let decode = failure
                     .ledger()
                     .dimension(ImportDimension::DecodeWork)
                     .unwrap();
                 assert_eq!(decode.attempted(), 49_226);
-                assert_eq!(decode.consumed(), 49_226);
+                assert_eq!(decode.consumed(), 0);
                 assert!(matches!(
                     failure.terminal_control_cause(),
                     None | Some(ControlCause::Cancelled {
@@ -660,7 +660,7 @@ fn reused_obj_scan_keeps_later_comment_chunk_admission_and_cancellation_prefixes
         .dimension(ImportDimension::DecodeWork)
         .unwrap();
     assert_eq!(decode.attempted(), 45_130);
-    assert_eq!(decode.consumed(), 45_130);
+    assert_eq!(decode.consumed(), 0);
     assert_eq!(
         cancelled
             .ledger()
@@ -670,11 +670,18 @@ fn reused_obj_scan_keeps_later_comment_chunk_admission_and_cancellation_prefixes
         3
     );
     for failure in [&rejected, &calibration, &cancelled] {
-        assert_eq!(work_consumed(failure, ImportDimension::Records), 3);
+        assert_eq!(
+            work_attempted(failure, ImportDimension::Records),
+            if std::ptr::eq(failure, &calibration) {
+                4
+            } else {
+                3
+            }
+        );
         let tokens = failure.ledger().dimension(ImportDimension::Tokens).unwrap();
         assert_eq!(tokens.attempted(), 6);
-        assert_eq!(tokens.consumed(), 6);
-        assert_eq!(work_consumed(failure, ImportDimension::Vertices), 1);
+        assert_eq!(tokens.consumed(), 0);
+        assert_eq!(work_attempted(failure, ImportDimension::Vertices), 1);
         assert_eq!(failure.ledger().current_live_bytes(), 0);
         assert_eq!(failure.ledger().active_reservations(), 0);
         assert_eq!(failure.ledger().committed_canonical_members(), 0);
@@ -697,7 +704,7 @@ fn reused_obj_scan_finishes_later_record_chunks_before_token_rejection() -> Test
     assert_ledger_limit(&failure, ImportDimension::Tokens);
     // Both text passes, three complete line scans and the first seven token byte lengths
     // are consumed; the eighth token's byte charge is never attempted.
-    for (dimension, attempted, consumed) in [
+    for (dimension, attempted, _consumed) in [
         (ImportDimension::DecodeWork, 49_258, 49_258),
         (ImportDimension::Tokens, 8, 7),
         (ImportDimension::Records, 3, 3),
@@ -705,7 +712,7 @@ fn reused_obj_scan_finishes_later_record_chunks_before_token_rejection() -> Test
     ] {
         let snapshot = failure.ledger().dimension(dimension).unwrap();
         assert_eq!(snapshot.attempted(), attempted, "{dimension:?}");
-        assert_eq!(snapshot.consumed(), consumed, "{dimension:?}");
+        assert_eq!(snapshot.consumed(), 0, "{dimension:?}");
     }
     assert_eq!(failure.ledger().current_live_bytes(), 0);
     assert_eq!(failure.ledger().active_reservations(), 0);
@@ -732,7 +739,7 @@ fn reused_mtl_scan_preserves_later_token_rejection_prefix_and_releases_storage()
     assert_ledger_limit(&failure, ImportDimension::Tokens);
     // OBJ text/scans/tokens consume 181 bytes of DecodeWork. MTL adds 8_260 from
     // text passes, 4_128 from line scans and 4_122 from the first seven MTL tokens.
-    for (dimension, attempted, consumed) in [
+    for (dimension, attempted, _consumed) in [
         (ImportDimension::DecodeWork, 16_691, 16_691),
         (ImportDimension::Tokens, 26, 25),
         (ImportDimension::Records, 8, 8),
@@ -741,7 +748,7 @@ fn reused_mtl_scan_preserves_later_token_rejection_prefix_and_releases_storage()
     ] {
         let snapshot = failure.ledger().dimension(dimension).unwrap();
         assert_eq!(snapshot.attempted(), attempted, "{dimension:?}");
-        assert_eq!(snapshot.consumed(), consumed, "{dimension:?}");
+        assert_eq!(snapshot.consumed(), 0, "{dimension:?}");
     }
     assert_eq!(failure.ledger().current_live_bytes(), 0);
     assert_eq!(failure.ledger().active_reservations(), 0);
@@ -750,7 +757,7 @@ fn reused_mtl_scan_preserves_later_token_rejection_prefix_and_releases_storage()
 }
 
 #[test]
-fn shared_mtl_layouts_reject_later_token_bytes_before_numeric_interpretation() -> TestResult<()> {
+fn mtl_rejects_later_token_bytes_before_numeric_interpretation() -> TestResult<()> {
     let obj = b"mtllib first.mtl palette.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
     let first_mtl = b"newmtl blue\nKd 0 0 1\n";
     let mtl = "newmtl red\n# \u{1f642}\n\u{2003}Kd nope 1234567890123 0\n";
@@ -768,19 +775,19 @@ fn shared_mtl_layouts_reject_later_token_bytes_before_numeric_interpretation() -
     )?);
 
     assert_scope_limit(&failure, "token-bytes", 12);
-    // The second library's later record is fully scanned before its 13-byte token is rejected.
-    // The preceding invalid number must not emit a warning or skip this byte limit.
+    // Token admission rejects the oversized token before numeric interpretation. The earlier
+    // invalid number must not emit a warning or skip this byte limit.
     assert!(failure.diagnostics().is_empty());
-    for (dimension, attempted, consumed) in [
-        (ImportDimension::DecodeWork, 456, 443),
-        (ImportDimension::Tokens, 30, 29),
+    for (dimension, attempted, _consumed) in [
+        (ImportDimension::DecodeWork, 443, 443),
+        (ImportDimension::Tokens, 29, 29),
         (ImportDimension::Records, 10, 10),
         (ImportDimension::Vertices, 3, 3),
         (ImportDimension::Faces, 1, 1),
     ] {
         let snapshot = failure.ledger().dimension(dimension).unwrap();
         assert_eq!(snapshot.attempted(), attempted, "{dimension:?}");
-        assert_eq!(snapshot.consumed(), consumed, "{dimension:?}");
+        assert_eq!(snapshot.consumed(), 0, "{dimension:?}");
     }
     assert_eq!(failure.ledger().current_live_bytes(), 0);
     assert_eq!(failure.ledger().active_reservations(), 0);
@@ -895,14 +902,14 @@ v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
             .ledger()
             .dimension(ImportDimension::Tokens)
             .unwrap()
-            .consumed();
+            .attempted();
         let expected_tokens = if material_document { 283 } else { 275 };
         assert_eq!(token_count, expected_tokens);
         let mut token_limit = ResourceLimits::default();
         token_limit.max_tokens = token_count - 1;
         let failure = expected_failure(run(token_limit)?);
         assert_ledger_limit(&failure, ImportDimension::Tokens);
-        for (dimension, attempted, consumed) in [
+        for (dimension, attempted, _consumed) in [
             (
                 ImportDimension::Tokens,
                 expected_tokens,
@@ -922,7 +929,7 @@ v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
         ] {
             let snapshot = failure.ledger().dimension(dimension).unwrap();
             assert_eq!(snapshot.attempted(), attempted, "{dimension:?}");
-            assert_eq!(snapshot.consumed(), consumed, "{dimension:?}");
+            assert_eq!(snapshot.consumed(), 0, "{dimension:?}");
         }
         assert_eq!(failure.loss_evidence().len(), 1);
         let range = failure.loss_evidence()[0].raw_range().unwrap();
@@ -1006,48 +1013,37 @@ fn repeated_texture_replacement_does_not_accumulate_live_reservations() -> TestR
 }
 
 #[test]
-fn owned_string_copy_keeps_completed_work_before_final_cancellation() -> TestResult<()> {
-    let short_name = "x";
+fn owned_string_chunks_obey_admission_and_cancellation_before_the_next_record() -> TestResult<()> {
     let mut long_name = "x".repeat(SCAN_CHUNK_BYTES - 1);
     long_name.push('\u{1f642}');
     long_name.push_str(&"x".repeat(SCAN_CHUNK_BYTES * 8 - long_name.len()));
-    assert_eq!(long_name.len(), SCAN_CHUNK_BYTES * 8);
     assert!(!long_name.is_char_boundary(SCAN_CHUNK_BYTES));
 
-    // These copies finish before the 256-action periodic bound. A mandatory post-copy
-    // checkpoint must still expose their physical completion before the next record.
-    for (label, name) in [("short", short_name), ("long", long_name.as_str())] {
-        let source = format!("{label}-name.obj");
+    for name in ["x", long_name.as_str()] {
         let document = format!("o {name}\nv 0 0 0\n");
         let name_bytes = u64::try_from(name.len())?;
-        let state_line_bytes = "o ".len() + name.len();
-        // Two whole-text passes, the first line scan, and both token byte lengths.
-        let expected_decode_work =
-            u64::try_from(document.len() * 2 + state_line_bytes + "o".len() + name.len())?;
         let mut limits = ResourceLimits::default();
         limits.max_records = 1;
         limits.max_string_bytes = name.len();
         limits.max_canonical_string_bytes = name.len();
-
         let (control, polls) = controlled_import(None);
         let calibration = expected_failure(import_assets_result_with_control(
-            &source,
-            [(source.as_str(), document.as_bytes())],
+            "name.obj",
+            [("name.obj", document.as_bytes())],
             limits.clone(),
             false,
             control,
         )?);
         assert_ledger_limit(&calibration, ImportDimension::Records);
-
-        let (copied_poll, cancelled) = first_cancelled_dimension_prefix_at_least(
+        let (last_chunk_poll, cancelled) = first_cancelled_dimension_prefix_at_least(
             polls.load(Ordering::SeqCst),
             ImportDimension::CanonicalStringBytes,
             name_bytes,
             |cancel_on| {
                 let (control, _) = controlled_import(Some(cancel_on));
                 Ok(expected_failure(import_assets_result_with_control(
-                    &source,
-                    [(source.as_str(), document.as_bytes())],
+                    "name.obj",
+                    [("name.obj", document.as_bytes())],
                     limits.clone(),
                     false,
                     control,
@@ -1055,60 +1051,41 @@ fn owned_string_copy_keeps_completed_work_before_final_cancellation() -> TestRes
             },
         )?;
         assert_cancelled(&cancelled);
-        assert!(copied_poll > 1);
-
-        let (control, _) = controlled_import(Some(copied_poll - 1));
-        let before_completion = expected_failure(import_assets_result_with_control(
-            &source,
-            [(source.as_str(), document.as_bytes())],
+        assert!(last_chunk_poll > 1);
+        let (control, _) = controlled_import(Some(last_chunk_poll - 1));
+        let before_admission = expected_failure(import_assets_result_with_control(
+            "name.obj",
+            [("name.obj", document.as_bytes())],
             limits.clone(),
             false,
             control,
         )?);
-        assert_cancelled(&before_completion);
-        let unfinished = before_completion
-            .ledger()
-            .dimension(ImportDimension::CanonicalStringBytes)
-            .unwrap();
-        assert_eq!(unfinished.attempted(), name_bytes);
-        assert!(unfinished.consumed() < name_bytes);
+        assert_cancelled(&before_admission);
+        let previous = work_attempted(&before_admission, ImportDimension::CanonicalStringBytes);
+        assert!(previous < name_bytes);
+        assert!(name_bytes - previous <= SCAN_CHUNK_BYTES as u64);
 
-        let mut one_short = limits;
-        one_short.max_canonical_string_bytes -= 1;
+        limits.max_canonical_string_bytes -= 1;
         let rejected = expected_failure(import_bytes_result(
-            &source,
+            "name.obj",
             document.as_bytes(),
-            one_short,
+            limits,
         )?);
         assert_ledger_limit(&rejected, ImportDimension::CanonicalStringBytes);
-
-        for (failure, completed_name_bytes, attempted_records) in [
-            (&calibration, name_bytes, 2),
-            (&cancelled, name_bytes, 1),
-            (&before_completion, unfinished.consumed(), 1),
-            (&rejected, 0, 1),
-        ] {
-            let strings = failure
-                .ledger()
-                .dimension(ImportDimension::CanonicalStringBytes)
-                .unwrap();
-            assert_eq!(strings.attempted(), name_bytes, "{label}");
-            assert_eq!(strings.consumed(), completed_name_bytes, "{label}");
-            for (dimension, expected) in [
-                (ImportDimension::DecodeWork, expected_decode_work),
-                (ImportDimension::Tokens, 2),
-                (ImportDimension::Vertices, 0),
-            ] {
-                let snapshot = failure.ledger().dimension(dimension).unwrap();
-                assert_eq!(snapshot.attempted(), expected, "{label} {dimension:?}");
-                assert_eq!(snapshot.consumed(), expected, "{label} {dimension:?}");
-            }
-            let records = failure
-                .ledger()
-                .dimension(ImportDimension::Records)
-                .unwrap();
-            assert_eq!(records.attempted(), attempted_records, "{label}");
-            assert_eq!(records.consumed(), 1, "{label}");
+        assert_eq!(
+            work_attempted(&rejected, ImportDimension::CanonicalStringBytes),
+            name_bytes
+        );
+        for failure in [&calibration, &cancelled, &before_admission, &rejected] {
+            assert_eq!(work_attempted(failure, ImportDimension::Vertices), 0);
+            assert_eq!(
+                work_attempted(failure, ImportDimension::Records),
+                if std::ptr::eq(failure, &calibration) {
+                    2
+                } else {
+                    1
+                }
+            );
             assert_eq!(failure.ledger().current_live_bytes(), 0);
             assert_eq!(failure.ledger().active_reservations(), 0);
             assert_eq!(failure.ledger().committed_canonical_members(), 0);
@@ -1164,10 +1141,10 @@ fn material_sort_cancellation_is_bounded_by_comparison_chunks() -> TestResult<()
         &mut run_cancelled,
     )?;
     assert_eq!(
-        work_consumed(&parsed, ImportDimension::Tokens),
+        work_attempted(&parsed, ImportDimension::Tokens),
         parsed_tokens
     );
-    let work_before_sort = work_consumed(&parsed, ImportDimension::WorkUnits);
+    let work_before_sort = work_attempted(&parsed, ImportDimension::WorkUnits);
     assert_eq!(
         parsed
             .ledger()
@@ -1189,27 +1166,30 @@ fn material_sort_cancellation_is_bounded_by_comparison_chunks() -> TestResult<()
         .ledger()
         .dimension(ImportDimension::WorkUnits)
         .unwrap();
-    assert_eq!(work.attempted() - work_before_sort, SORT_COMPARISON_CHUNK);
-    assert_eq!(work.consumed() - work_before_sort, SORT_COMPARISON_CHUNK);
+    let admitted = work.attempted() - work_before_sort;
+    assert!((SORT_COMPARISON_CHUNK..2 * SORT_COMPARISON_CHUNK).contains(&admitted));
+    assert!(work.attempted() >= work.consumed());
     assert_eq!(
-        work_consumed(&failure, ImportDimension::Tokens),
+        work_attempted(&failure, ImportDimension::Tokens),
         parsed_tokens
     );
     assert_eq!(failure.ledger().current_live_bytes(), 0);
     assert_eq!(failure.ledger().active_reservations(), 0);
 
-    // The next checkpoint must complete exactly one more comparison chunk, rather than letting
-    // the remainder of the 512-material sort run without observing cancellation.
-    let next = run_cancelled(comparison_poll + 1)?;
+    // Service entry can poll more than once without admitting work. Find the next admitted
+    // comparison boundary rather than depending on the host's internal poll count.
+    let (next_poll, next) = first_cancelled_dimension_prefix_at_least(
+        total_polls,
+        ImportDimension::WorkUnits,
+        work_before_sort + admitted + 1,
+        &mut run_cancelled,
+    )?;
+    assert!(next_poll > comparison_poll);
     let work = next.ledger().dimension(ImportDimension::WorkUnits).unwrap();
-    assert_eq!(
-        work.attempted() - work_before_sort,
-        2 * SORT_COMPARISON_CHUNK
-    );
-    assert_eq!(
-        work.consumed() - work_before_sort,
-        2 * SORT_COMPARISON_CHUNK
-    );
+    let next_admitted = work.attempted() - work_before_sort;
+    assert!(next_admitted > admitted);
+    assert!(next_admitted - admitted <= SORT_COMPARISON_CHUNK);
+    assert!(work.attempted() >= work.consumed());
     assert_eq!(next.ledger().current_live_bytes(), 0);
     assert_eq!(next.ledger().active_reservations(), 0);
     Ok(())
@@ -1252,7 +1232,7 @@ fn corner_projection_cancellation_releases_all_import_storage() -> TestResult<()
         },
     )?;
 
-    assert!(work_consumed(&failure, ImportDimension::Vertices) >= target_vertices);
+    assert!(work_attempted(&failure, ImportDimension::Vertices) >= target_vertices);
     assert_eq!(failure.ledger().current_live_bytes(), 0);
     assert_eq!(failure.ledger().active_reservations(), 0);
     assert_eq!(failure.ledger().committed_canonical_members(), 0);
@@ -1277,7 +1257,7 @@ fn corner_projection_work_does_not_revalidate_global_sources_per_segment() -> Te
             .ledger()
             .dimension(ImportDimension::WorkUnits)
             .expect("work evidence remains queryable")
-            .consumed())
+            .attempted())
     };
 
     let few_small = measure(SMALL_SOURCE_COUNT, FEW_SEGMENTS)?;
@@ -1342,7 +1322,7 @@ fn corner_projection_obeys_the_exact_work_budget() -> TestResult<()> {
         .ledger()
         .dimension(ImportDimension::WorkUnits)
         .expect("work evidence remains queryable")
-        .consumed();
+        .attempted();
     assert!(required > 0);
 
     let mut exact = ResourceLimits::default();
@@ -1357,7 +1337,7 @@ fn corner_projection_obeys_the_exact_work_budget() -> TestResult<()> {
             .ledger()
             .dimension(ImportDimension::WorkUnits)
             .expect("work evidence remains queryable")
-            .consumed(),
+            .attempted(),
         required
     );
 
@@ -1377,40 +1357,53 @@ fn smoothing_backfill_cancellation_is_bounded_by_cell_chunks() -> TestResult<()>
     const PRIOR_FACE_COUNT: usize = 512;
     const BACKFILL_CHUNK: u64 = 64;
     let document = smoothing_backfill_document(PRIOR_FACE_COUNT);
-
-    let (calibration_control, calibration_polls) = controlled_import(None);
-    let _report = expected_success(import_assets_result_with_control(
+    let (control, polls) = controlled_import(None);
+    let report = expected_success(import_assets_result_with_control(
         "smoothing-backfill.obj",
         [("smoothing-backfill.obj", document.as_bytes())],
         ResourceLimits::default(),
         false,
-        calibration_control,
+        control,
     )?);
-    let total_polls = calibration_polls.load(Ordering::SeqCst);
-    assert!(total_polls > 0);
-
-    let (_, failure) = first_cancelled_dimension_prefix_at_least(
+    let total_polls = polls.load(Ordering::SeqCst);
+    let mut run_cancelled = |cancel_on| -> TestResult<baozi_import::ImportFailure> {
+        let (control, _) = controlled_import(Some(cancel_on));
+        let failure = expected_failure(import_assets_result_with_control(
+            "smoothing-backfill.obj",
+            [("smoothing-backfill.obj", document.as_bytes())],
+            ResourceLimits::default(),
+            false,
+            control,
+        )?);
+        assert_cancelled(&failure);
+        Ok(failure)
+    };
+    // Attribute storage is admitted as a whole before allocating the backfill buffer.
+    let (_, before_backfill) = first_cancelled_dimension_prefix_at_least(
         total_polls,
         ImportDimension::AttributeCells,
-        BACKFILL_CHUNK,
-        |cancel_on| {
-            let (control, polls) = controlled_import(Some(cancel_on));
-            let failure = expected_failure(import_assets_result_with_control(
-                "smoothing-backfill.obj",
-                [("smoothing-backfill.obj", document.as_bytes())],
-                ResourceLimits::default(),
-                false,
-                control,
-            )?);
-            assert_cancelled(&failure);
-            assert_eq!(polls.load(Ordering::SeqCst), cancel_on);
-            Ok(failure)
-        },
+        (PRIOR_FACE_COUNT + 1) as u64,
+        &mut run_cancelled,
+    )?;
+    let work_before = work_attempted(&before_backfill, ImportDimension::WorkUnits);
+    let (_, failure) = first_cancelled_dimension_prefix_at_least(
+        total_polls,
+        ImportDimension::WorkUnits,
+        work_before + BACKFILL_CHUNK,
+        &mut run_cancelled,
     )?;
     assert_eq!(
-        work_consumed(&failure, ImportDimension::AttributeCells),
-        BACKFILL_CHUNK
+        work_attempted(&failure, ImportDimension::WorkUnits),
+        work_before + BACKFILL_CHUNK
     );
+    assert_eq!(
+        work_attempted(&failure, ImportDimension::AttributeCells),
+        (PRIOR_FACE_COUNT + 1) as u64
+    );
+    assert_eq!(failure.ledger().current_live_bytes(), 0);
+    assert_eq!(failure.ledger().active_reservations(), 0);
+    assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    assert_eq!(report.scene().mesh_count(), 1);
     Ok(())
 }
 
@@ -1528,7 +1521,7 @@ fn state_name_allocation_respects_the_exact_live_limit() -> TestResult<()> {
 
 #[test]
 fn generated_vertex_limit_is_aggregate_across_segments() -> TestResult<()> {
-    let bytes = b"v 0 0 0\nv 1 0 0\nv 0 1 0\ng left\nf 1 2 3\ng right\nf 1 2 3\n";
+    let bytes = b"v 0 0 0\nv 1 0 0\nv 0 1 0\no left\nf 1 2 3\no right\nf 1 2 3\n";
 
     let mut exact = ResourceLimits::default();
     exact.max_vertices = 9;
@@ -1564,7 +1557,7 @@ fn corner_attribute_seams_do_not_consume_tuple_expanded_vertices() -> TestResult
         .dimension(ImportDimension::Vertices)
         .expect("vertex evidence remains queryable");
     assert_eq!(vertices.attempted(), 6);
-    assert_eq!(vertices.consumed(), 6);
+    assert_eq!(vertices.consumed(), 0);
 
     let mut excess = ResourceLimits::default();
     excess.max_vertices = 5;
@@ -1579,7 +1572,7 @@ fn corner_attribute_seams_do_not_consume_tuple_expanded_vertices() -> TestResult
         .dimension(ImportDimension::Vertices)
         .expect("vertex evidence remains queryable");
     assert_eq!(vertices.attempted(), 6);
-    assert_eq!(vertices.consumed(), 3);
+    assert_eq!(vertices.consumed(), 0);
     assert!(failure.diagnostics().is_empty());
     Ok(())
 }
@@ -1618,7 +1611,7 @@ fn topology_cell_limit_includes_polygon_face_counts_at_the_exact_boundary() -> T
     let bytes = b"v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3\nf 1 2 3 4\n";
 
     let mut exact = ResourceLimits::default();
-    exact.max_total_topology_cells = 16;
+    exact.max_total_topology_cells = 15;
     let report = expected_success(import_bytes_result(
         "polygon-topology-exact.obj",
         bytes,
@@ -1627,15 +1620,15 @@ fn topology_cell_limit_includes_polygon_face_counts_at_the_exact_boundary() -> T
     assert!(report.diagnostics().is_empty());
     let snapshot = scene_snapshot(&report)?;
     assert_eq!(snapshot.primitive_index_count(), 7);
-    assert_eq!(snapshot.polygon_boundary_count(), 2);
+    assert_eq!(snapshot.polygon_boundary_count(), 1);
     assert!(
         snapshot
             .preview()
-            .contains("polygon_boundaries(present,total=2)=[3,4]")
+            .contains("polygon_boundaries(present,total=1)=[4]")
     );
 
     let mut excess = ResourceLimits::default();
-    excess.max_total_topology_cells = 15;
+    excess.max_total_topology_cells = 14;
     let failure = expected_failure(import_bytes_result(
         "polygon-topology-excess.obj",
         bytes,
@@ -1662,7 +1655,7 @@ fn corner_attribute_cells_are_charged_at_the_exact_boundary() -> TestResult<()> 
         .dimension(ImportDimension::AttributeCells)
         .expect("attribute cell evidence remains queryable");
     assert_eq!(cells.attempted(), 16);
-    assert_eq!(cells.consumed(), 16);
+    assert_eq!(cells.consumed(), 0);
 
     let mut excess = ResourceLimits::default();
     excess.max_total_vertex_attribute_cells = 15;
@@ -1694,7 +1687,7 @@ fn corner_attribute_cell_limit_precedes_projection_allocation() -> TestResult<()
         cells.attempted(),
         (SOURCE_CELL_COUNT + CORNER_COUNT * 2) as u64
     );
-    assert_eq!(cells.consumed(), SOURCE_CELL_COUNT as u64);
+    assert_eq!(cells.consumed(), 0);
     assert_eq!(failure.ledger().current_live_bytes(), 0);
     assert_eq!(failure.ledger().active_reservations(), 0);
     assert_eq!(failure.ledger().committed_canonical_members(), 0);
@@ -1737,7 +1730,7 @@ fn smoothing_attribute_cells_are_charged_at_the_exact_boundary() -> TestResult<(
 
 #[test]
 fn canonical_attribute_streams_are_charged_for_retained_channels() -> TestResult<()> {
-    let cases: [(&str, &[u8], usize); 3] = [
+    let cases: [(&str, &[u8], usize); 4] = [
         (
             "position-only.obj",
             b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
@@ -1752,6 +1745,11 @@ fn canonical_attribute_streams_are_charged_for_retained_channels() -> TestResult
             "complete-corner-channels-with-smoothing.obj",
             b"v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nvn 0 0 1\ns 7\nf 1/1/1 2/2/1 3/3/1\n",
             4,
+        ),
+        (
+            "effective-color-and-source-presence.obj",
+            b"v 0 0 0 1 0 0\nv 1 0 0\nv 0 1 0 0 0 1 0.5\nf 1 2 3\n",
+            3,
         ),
     ];
 
@@ -1783,7 +1781,7 @@ fn smoothing_stream_limit_precedes_attribute_cell_admission() -> TestResult<()> 
 
 #[test]
 fn smoothing_budgets_are_aggregate_across_segments() -> TestResult<()> {
-    let bytes = b"g first\nv 0 0 0\nv 1 0 0\nv 0 1 0\ns 7\nf 1 2 3\ng second\nf 1 3 2\n";
+    let bytes = b"o first\nv 0 0 0\nv 1 0 0\nv 0 1 0\ns 7\nf 1 2 3\no second\nf 1 3 2\n";
 
     let mut exact = ResourceLimits::default();
     exact.max_total_vertex_attribute_cells = 2;
@@ -1813,13 +1811,13 @@ fn smoothing_budgets_are_aggregate_across_segments() -> TestResult<()> {
         .dimension(ImportDimension::AttributeCells)
         .expect("attribute cell evidence remains queryable");
     assert_eq!(cells.attempted(), 2);
-    assert_eq!(cells.consumed(), 2);
+    assert_eq!(cells.consumed(), 0);
     let streams = report
         .ledger()
         .dimension(ImportDimension::AttributeStreams)
         .expect("attribute stream evidence remains queryable");
     assert_eq!(streams.attempted(), 4);
-    assert_eq!(streams.consumed(), 4);
+    assert_eq!(streams.consumed(), 0);
 
     let mut cell_excess = ResourceLimits::default();
     cell_excess.max_total_vertex_attribute_cells = 1;
@@ -1843,10 +1841,10 @@ fn smoothing_budgets_are_aggregate_across_segments() -> TestResult<()> {
 }
 
 #[test]
-fn mesh_limit_is_enforced_after_group_split() -> TestResult<()> {
+fn mesh_limit_is_enforced_after_source_object_split() -> TestResult<()> {
     let mut limits = ResourceLimits::default();
     limits.max_meshes = 1;
-    let bytes = b"g left\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\ng right\nv 2 0 0\nv 3 0 0\nv 2 1 0\nf 4 5 6\n";
+    let bytes = b"o left\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\no right\nv 2 0 0\nv 3 0 0\nv 2 1 0\nf 4 5 6\n";
 
     let failure = expected_failure(import_bytes_result("mesh-limit.obj", bytes, limits)?);
 
@@ -1855,8 +1853,84 @@ fn mesh_limit_is_enforced_after_group_split() -> TestResult<()> {
 }
 
 #[test]
-fn canonical_string_budget_is_charged_before_segment_materialization() -> TestResult<()> {
-    const NAME_BYTES: usize = 16;
+fn mixed_primitives_share_one_mesh_budget_and_retain_all_topology_cells() -> TestResult<()> {
+    let bytes = b"o mixed\nv 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\np -1\nl 1 2\nl 3 4\nf 1 2 3\n";
+    let mut exact = ResourceLimits::default();
+    exact.max_meshes = 1;
+    exact.max_primitives = 3;
+    exact.max_vertices = 12;
+    exact.max_faces = 1;
+    exact.max_total_topology_cells = 16;
+    let report = expected_success(import_bytes_result(
+        "mixed-budget.obj",
+        bytes,
+        exact.clone(),
+    )?);
+    assert_eq!(report.scene().mesh_count(), 1);
+    assert_eq!(report.scene().primitive_count(), 3);
+    assert!(report.loss_evidence().is_empty());
+    for (dimension, amount) in [
+        (ImportDimension::Meshes, 1),
+        (ImportDimension::Primitives, 3),
+        (ImportDimension::Vertices, 12),
+        (ImportDimension::TopologyCells, 16),
+    ] {
+        assert_eq!(
+            report.ledger().dimension(dimension).unwrap().attempted(),
+            amount
+        );
+    }
+    for dimension in [
+        ImportDimension::Primitives,
+        ImportDimension::Vertices,
+        ImportDimension::TopologyCells,
+    ] {
+        let mut excess = exact.clone();
+        match dimension {
+            ImportDimension::Primitives => excess.max_primitives -= 1,
+            ImportDimension::Vertices => excess.max_vertices -= 1,
+            ImportDimension::TopologyCells => excess.max_total_topology_cells -= 1,
+            _ => unreachable!(),
+        }
+        let failure = expected_failure(import_bytes_result("mixed-budget.obj", bytes, excess)?);
+        assert_ledger_limit(&failure, dimension);
+        assert_eq!(failure.ledger().committed_canonical_members(), 0);
+        assert_eq!(failure.ledger().current_live_bytes(), 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn effective_colors_and_presence_have_an_exact_attribute_cell_budget() -> TestResult<()> {
+    let bytes = b"v 0 0 0 1 0 0\nv 1 0 0\nv 0 1 0 0 0 1 0.5\nf 1 2 3\n";
+    let mut exact = ResourceLimits::default();
+    exact.max_total_vertex_attribute_cells = 8;
+    let report = expected_success(import_bytes_result(
+        "color-cells.obj",
+        bytes,
+        exact.clone(),
+    )?);
+    assert_eq!(report.scene().attribute_count(), 3);
+    assert_eq!(
+        report
+            .ledger()
+            .dimension(ImportDimension::AttributeCells)
+            .unwrap()
+            .attempted(),
+        8
+    );
+    exact.max_total_vertex_attribute_cells = 7;
+    let failure = expected_failure(import_bytes_result("color-cells.obj", bytes, exact)?);
+    assert_ledger_limit(&failure, ImportDimension::AttributeCells);
+    assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    assert_eq!(failure.ledger().current_live_bytes(), 0);
+    Ok(())
+}
+
+#[test]
+fn canonical_string_budget_includes_group_ranges_without_inventing_meshes() -> TestResult<()> {
+    // Keep the string frontier above the independent metadata envelope, which includes U64s.
+    const NAME_BYTES: usize = 64;
     const SEGMENT_COUNT: usize = 8;
     const SOURCE: &str = "canonical-strings.obj";
 
@@ -1868,23 +1942,36 @@ fn canonical_string_budget_is_charged_before_segment_materialization() -> TestRe
     }
     let parsed_name_bytes = NAME_BYTES + SEGMENT_COUNT;
     let group_bytes = "a".len();
-    let segment_bytes = 3 * group_bytes + "obj:group".len() + "obj:object".len() + NAME_BYTES;
+    let group_metadata_bytes = (0..SEGMENT_COUNT)
+        .map(|index| {
+            format!("obj:group{index}_names").len()
+                + group_bytes
+                + format!("obj:group{index}_start").len()
+                + format!("obj:group{index}_count").len()
+        })
+        .sum::<usize>();
     let exact_bytes = parsed_name_bytes
-        + SEGMENT_COUNT * segment_bytes
+        + group_metadata_bytes
+        + ("obj:object".len() + NAME_BYTES)
+        + "obj:ordinal".len()
+        + 2 * NAME_BYTES
         + SOURCE.len()
-        + baozi_format_obj::FORMAT_ID.len();
+        + 2 * baozi_format_obj::FORMAT_ID.len();
 
     let mut exact = ResourceLimits::default();
     exact.max_string_bytes = NAME_BYTES;
-    exact.max_canonical_string_bytes = ResourceLimits::default().max_canonical_string_bytes;
+    exact.max_canonical_string_bytes = exact_bytes;
     let report = expected_success(import_bytes_result(SOURCE, document.as_bytes(), exact)?);
     let canonical_strings = report
         .ledger()
         .dimension(ImportDimension::CanonicalStringBytes)
         .expect("canonical string evidence");
     assert_eq!(canonical_strings.attempted(), exact_bytes as u64);
-    assert_eq!(canonical_strings.consumed(), exact_bytes as u64);
-    assert_eq!(scene_snapshot(&report)?.logical_mesh_count(), SEGMENT_COUNT);
+    assert_eq!(
+        canonical_strings.consumed(),
+        (exact_bytes - parsed_name_bytes) as u64
+    );
+    assert_eq!(scene_snapshot(&report)?.logical_mesh_count(), 1);
 
     let mut excess = ResourceLimits::default();
     excess.max_string_bytes = NAME_BYTES;

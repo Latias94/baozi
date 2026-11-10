@@ -167,7 +167,7 @@ impl<'loan, 'op> DetectionScope<'loan, 'op> {
 
     /// Checks a bounded probe against a text profile without allocating decoded text or line state.
     ///
-    /// Formal parsing must still use `ParseRoot::with_conformed_text_input`; this method exists so
+    /// Formal parsing must still use `ParseContext::with_conformed_text_input`; this method exists so
     /// detectors can share the same BOM, UTF-8, newline, lexical, and control classification.
     pub fn check_text_input_conformance(
         &mut self,

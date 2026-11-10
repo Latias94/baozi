@@ -80,7 +80,7 @@ pub fn format_descriptor() -> FormatDescriptor {
             baozi_import::DependencyRequirement::Optional,
         ),
     ])
-    .notes("OBJ/MTL importer for static face meshes and session-snapshotted diffuse textures")
+    .notes("OBJ/MTL importer for ordered point, line and surface geometry, vertex colors and session-snapshotted diffuse textures")
     .docs_path("docs/formats/obj.md")
     .build()
     .expect("static OBJ descriptor must be valid")

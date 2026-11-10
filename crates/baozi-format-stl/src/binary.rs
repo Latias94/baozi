@@ -3,29 +3,28 @@ use crate::error::{StlFailure, StlFailureCode};
 use crate::parser::{ParsedMesh, ParsedStl};
 use baozi_import::authoring::Color;
 use baozi_import::{
-    ImportStorageClass, ImportWorkClass, MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS, ParseFailure,
-    ParseResult, ParseRoot,
+    ImportWorkClass, MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS, ParseContext, ParseFailure, ParseResult,
 };
 
 const MATERIALISE_COLOR_TOKEN: &[u8] = b"COLOR=";
 
 pub(crate) fn parse<'session>(
-    root: &mut ParseRoot<'_, '_, 'session>,
+    context: &mut ParseContext<'session, '_>,
     bytes: &[u8],
     facets: u32,
 ) -> ParseResult<ParsedStl<'session>> {
     let face_count =
-        usize::try_from(facets).map_err(|_| root.allocation_failure("stl-binary-face-count"))?;
+        usize::try_from(facets).map_err(|_| context.allocation_failure("stl-binary-face-count"))?;
     let record_bytes = face_count
         .checked_mul(FACET_BYTES)
-        .ok_or_else(|| root.allocation_failure("stl-binary-size"))?;
+        .ok_or_else(|| context.allocation_failure("stl-binary-size"))?;
     let expected = BINARY_PREAMBLE_BYTES
         .checked_add(record_bytes)
-        .ok_or_else(|| root.allocation_failure("stl-binary-size"))?;
+        .ok_or_else(|| context.allocation_failure("stl-binary-size"))?;
     if expected != bytes.len() {
-        let expected = usize_amount(root, expected, "stl-expected-size")?;
-        let actual = usize_amount(root, bytes.len(), "stl-actual-size")?;
-        return Err(root.format_failure(
+        let expected = usize_amount(context, expected, "stl-expected-size")?;
+        let actual = usize_amount(context, bytes.len(), "stl-actual-size")?;
+        return Err(context.format_failure(
             StlFailure::content(
                 StlFailureCode::BinarySizeMismatch,
                 "facet-count",
@@ -35,7 +34,7 @@ pub(crate) fn parse<'session>(
         ));
     }
     if facets == 0 {
-        return Err(root.format_failure(StlFailure::content(
+        return Err(context.format_failure(StlFailure::content(
             StlFailureCode::EmptyGeometry,
             "binary-facets",
             "zero-facets",
@@ -43,150 +42,119 @@ pub(crate) fn parse<'session>(
     }
     let vertex_count = face_count
         .checked_mul(3)
-        .ok_or_else(|| root.allocation_failure("stl-binary-vertex-count"))?;
+        .ok_or_else(|| context.allocation_failure("stl-binary-vertex-count"))?;
     let Some(header) = bytes.get(..HEADER_BYTES) else {
-        return Err(root.format_failure(StlFailure::content(
+        return Err(context.format_failure(StlFailure::content(
             StlFailureCode::InvalidStructure,
             "binary-header",
             "truncated",
         )));
     };
-    let attribute_cell_count = vertex_count
-        .checked_mul(2)
-        .ok_or_else(|| root.allocation_failure("stl-binary-attribute-cells"))?;
-    let decode_bytes = usize_amount(root, bytes.len(), "stl-decode-work")?;
-    let preamble_bytes = usize_amount(root, BINARY_PREAMBLE_BYTES, "stl-binary-preamble")?;
-    let facet_bytes = usize_amount(root, FACET_BYTES, "stl-binary-facet-bytes")?;
-    let faces = usize_amount(root, face_count, "stl-binary-faces")?;
-    let vertices = usize_amount(root, vertex_count, "stl-binary-vertices")?;
-    let cells = usize_amount(root, attribute_cell_count, "stl-binary-attribute-cells")?;
-    let records_count = usize_amount(root, face_count, "stl-binary-records")?;
-    let decode_work = root.bind_group([
+    context.charge(
         ImportWorkClass::DecodeWork,
-        ImportWorkClass::Faces,
-        ImportWorkClass::Vertices,
-        ImportWorkClass::AttributeCells,
-        ImportWorkClass::Records,
-    ])?;
-    let (positions, normals, facet_colors, object_color, has_facet_colors, has_fallback_facets) =
-        root.child(
-            &decode_work,
-            [decode_bytes, faces, vertices, cells, records_count],
-            |child| -> ParseResult<_> {
-                let object_color = child.run([preamble_bytes, 0, 0, 0, 0], || {
-                    Ok(materialise_default_color(header))
-                })?;
-                let materialise = object_color.is_some();
-                let (mut positions, mut normals, mut facet_colors) = {
-                    let mut storage = child.storage()?;
-                    let mut positions = storage.metered_vec(
-                        ImportStorageClass::SceneConstruction,
-                        "stl-binary-positions",
-                    );
-                    storage.reserve_vec(&mut positions, vertex_count)?;
-                    let mut normals = storage
-                        .metered_vec(ImportStorageClass::SceneConstruction, "stl-binary-normals");
-                    storage.reserve_vec(&mut normals, vertex_count)?;
-                    let mut facet_colors = storage.metered_vec(
-                        ImportStorageClass::FormatNormalization,
-                        "stl-binary-facet-colors",
-                    );
-                    storage.reserve_vec(&mut facet_colors, face_count)?;
-                    (positions, normals, facet_colors)
-                };
-                let mut has_facet_colors = false;
-                let mut has_fallback_facets = false;
-                // The immutable exact-size proof above establishes exactly F complete 50-byte records.
-                for record in bytes[BINARY_PREAMBLE_BYTES..].chunks_exact(FACET_BYTES) {
-                    child.poll()?;
-                    child.run([facet_bytes, 1, 3, 6, 1], || -> ParseResult<()> {
-                        let record: &[u8; FACET_BYTES] =
-                            record.try_into().expect("exact binary STL record size");
-                        let facet = decode_facet(record, materialise);
-                        positions.try_extend_from_slice_reserved(&facet.positions)?;
-                        normals.try_extend_from_slice_reserved(&[facet.normal; 3])?;
-                        has_facet_colors |= facet.color.is_some();
-                        has_fallback_facets |= facet.color.is_none();
-                        facet_colors.try_push_reserved(facet.color)
-                    })?;
-                    #[cfg(test)]
-                    crate::control_tests::facet_completed(
-                        crate::control_tests::CompletionSite::BinaryFacet,
-                        facet_colors.len(),
-                        positions.as_slice(),
-                        normals.as_slice(),
-                    );
-                }
-                Ok((
-                    positions,
-                    normals,
-                    facet_colors,
-                    object_color,
-                    has_facet_colors,
-                    has_fallback_facets,
-                ))
-            },
-        )?;
+        usize_amount(context, BINARY_PREAMBLE_BYTES, "stl-binary-preamble")?,
+    )?;
+    let object_color = materialise_default_color(header);
+    let materialise = object_color.is_some();
+    let mut positions = context.vec("stl-binary-positions");
+    let mut normals = context.vec("stl-binary-normals");
+    let mut facet_colors = context.vec("stl-binary-facet-colors");
+    let mut has_facet_colors = false;
+    let mut has_fallback_facets = false;
+    // Exact input size establishes complete 50-byte records; each batch is admitted before growth.
+    for batch in
+        bytes[BINARY_PREAMBLE_BYTES..].chunks(FACET_BYTES * MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS)
+    {
+        let faces = batch.len() / FACET_BYTES;
+        let vertices = faces * 3;
+        context.charge_batch([
+            (
+                ImportWorkClass::DecodeWork,
+                usize_amount(context, batch.len(), "stl-binary-decode")?,
+            ),
+            (
+                ImportWorkClass::Faces,
+                usize_amount(context, faces, "stl-binary-faces")?,
+            ),
+            (
+                ImportWorkClass::Vertices,
+                usize_amount(context, vertices, "stl-binary-vertices")?,
+            ),
+            (
+                ImportWorkClass::AttributeCells,
+                usize_amount(context, vertices + faces, "stl-binary-attribute-cells")?,
+            ),
+            (
+                ImportWorkClass::Records,
+                usize_amount(context, faces, "stl-binary-records")?,
+            ),
+        ])?;
+        context.reserve(&mut positions, vertices)?;
+        context.reserve(&mut normals, faces)?;
+        context.reserve(&mut facet_colors, faces)?;
+        for record in batch.chunks_exact(FACET_BYTES) {
+            let record: &[u8; FACET_BYTES] =
+                record.try_into().expect("exact binary STL record size");
+            let facet = decode_facet(record, materialise);
+            positions.try_extend_from_slice_reserved(&facet.positions)?;
+            normals.try_push_reserved(facet.normal)?;
+            has_facet_colors |= facet.color.is_some();
+            has_fallback_facets |= facet.color.is_none();
+            facet_colors.try_push_reserved(facet.color)?;
+            #[cfg(test)]
+            crate::control_tests::facet_written(
+                crate::control_tests::WriteSite::BinaryFacet,
+                facet_colors.len(),
+                positions.as_slice(),
+                normals.as_slice(),
+            );
+        }
+    }
+    context.poll()?;
+    debug_assert_eq!(positions.len(), vertex_count);
     let colors = if has_facet_colors {
-        let color_work =
-            root.bind_group([ImportWorkClass::AttributeCells, ImportWorkClass::WorkUnits])?;
-        let color_cells = usize_amount(root, vertex_count, "stl-binary-color-cells")?;
-        let color_rows = usize_amount(root, face_count, "stl-binary-color-expansion")?;
-        Some(root.child(
-            &color_work,
-            [color_cells, color_rows],
-            |child| -> ParseResult<_> {
-                let fallback = object_color.unwrap_or(Color::WHITE);
-                let mut colors = {
-                    let mut storage = child.storage()?;
-                    let mut colors = storage
-                        .metered_vec(ImportStorageClass::SceneConstruction, "stl-binary-colors");
-                    storage.reserve_vec(&mut colors, vertex_count)?;
-                    colors
-                };
-                for (index, color) in facet_colors.as_slice().iter().copied().enumerate() {
-                    if index % MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS == 0 {
-                        child.poll()?;
-                    }
-                    child.run([3, 1], || {
-                        colors.try_extend_from_slice_reserved(
-                            &[color_components(color.unwrap_or(fallback)); 3],
-                        )
-                    })?;
-                    #[cfg(test)]
-                    crate::control_tests::color_row_completed(colors.as_slice());
-                }
-                Ok(colors)
-            },
-        )?)
+        let fallback = object_color.unwrap_or(Color::WHITE);
+        let mut colors = context.vec("stl-binary-colors");
+        for batch in facet_colors
+            .as_slice()
+            .chunks(MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS)
+        {
+            let faces = usize_amount(context, batch.len(), "stl-binary-color-composition")?;
+            context.charge_batch([
+                (ImportWorkClass::AttributeCells, faces),
+                (ImportWorkClass::WorkUnits, faces),
+            ])?;
+            context.reserve(&mut colors, batch.len())?;
+            for color in batch.iter().copied() {
+                colors.try_push_reserved(color_components(color.unwrap_or(fallback)))?;
+                #[cfg(test)]
+                crate::control_tests::color_row_written(colors.as_slice());
+            }
+        }
+        context.poll()?;
+        Some(colors)
     } else {
         None
     };
     let name_value = "<STL_BINARY>";
-    let name_byte_count = usize_amount(root, name_value.len(), "stl-binary-name")?;
-    let mesh_work = root.bind_group([ImportWorkClass::Meshes, ImportWorkClass::StringBytes])?;
-    let meshes = root.child(
-        &mesh_work,
-        [1, name_byte_count],
-        |child| -> ParseResult<_> {
-            let mut name = child
-                .storage()?
-                .metered_string(ImportStorageClass::SceneConstruction, "stl-binary-name");
-            child.append_string([0, name_byte_count], &mut name, name_value)?;
-            let mut meshes = child
-                .storage()?
-                .metered_vec(ImportStorageClass::FormatNormalization, "stl-binary-meshes");
-            child.push_growing(
-                [1, 0],
-                &mut meshes,
-                ParsedMesh {
-                    name: Some(name),
-                    positions,
-                    normals,
-                    colors,
-                },
-            )?;
-            Ok(meshes)
+    context.charge_batch([
+        (ImportWorkClass::Meshes, 1),
+        (
+            ImportWorkClass::StringBytes,
+            usize_amount(context, name_value.len(), "stl-binary-name")?,
+        ),
+    ])?;
+    let mut name = context.string("stl-binary-name");
+    context.append(&mut name, name_value)?;
+    let mut meshes = context.vec("stl-binary-meshes");
+    context.push(
+        &mut meshes,
+        ParsedMesh {
+            source_ordinal: 0,
+            name: Some(name),
+            positions,
+            normals,
+            colors,
         },
     )?;
     Ok(ParsedStl {
@@ -225,11 +193,11 @@ fn f32_at(record: &[u8; FACET_BYTES], offset: usize) -> f32 {
     f32::from_le_bytes(bytes)
 }
 fn usize_amount(
-    root: &ParseRoot<'_, '_, '_>,
+    context: &ParseContext<'_, '_>,
     value: usize,
     resource: &'static str,
 ) -> Result<u64, ParseFailure> {
-    u64::try_from(value).map_err(|_| root.allocation_failure(resource))
+    u64::try_from(value).map_err(|_| context.allocation_failure(resource))
 }
 
 fn materialise_default_color(header: &[u8]) -> Option<Color> {

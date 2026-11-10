@@ -2,97 +2,7 @@
 use super::*;
 use crate::store::ImportOrdinaryStorage;
 
-/// Short storage/poll borrow; returned containers retain only their session identity and token.
-///
-/// A session-owned container can leave a region and grow through the same session later:
-/// ```
-/// use baozi_import::{ParseContext, ParseFailure, ParseResult, MeteredVec, ImportStorageClass};
-/// fn owned<'s>(c: &mut ParseContext<'s, '_>) -> ParseResult<MeteredVec<'s, u32>> {
-///     let mut values = c.with_parser_execution::<_, ParseFailure>(|root| {
-///         let mut loan = root.storage()?;
-///         let mut values = loan.metered_vec(ImportStorageClass::SceneConstruction, "owned-proof");
-///         loan.reserve_vec(&mut values, 1)?;
-///         Ok(values)
-///     })?;
-///     c.with_execution(|root| values.try_push(&mut root.services()?, 7))?;
-///     Ok(values)
-/// }
-/// ```
-///
-/// The inner operation lifetime does not extend a temporary root or vocabulary borrow:
-/// ```
-/// use baozi_import::{ParseRoot, ParseResult, ParseStorage};
-/// fn short<'b, 'op: 'b, 's: 'b>(
-///     root: &'b mut ParseRoot<'_, 'op, 's>,
-/// ) -> ParseResult<ParseStorage<'b, 'op, 's>> {
-///     root.storage()
-/// }
-/// ```
-///
-/// A root storage loan ends before reporting progress through the same control owner:
-/// ```
-/// use baozi_import::{ImportProgressPhase, ImportProgressUnit, ParseRoot, ParseResult};
-/// fn sequential(exec: &mut ParseRoot<'_, '_, '_>) -> ParseResult<()> {
-///     { let mut loan = exec.storage()?; loan.poll()?; }
-///     exec.report_progress(ImportProgressPhase::Decode, ImportProgressUnit::Bytes, 1, None)
-/// }
-/// ```
-///
-/// A live root loan excludes that progress call until its last use:
-/// ```compile_fail
-/// use baozi_import::{ImportProgressPhase, ImportProgressUnit, ParseRoot, ParseResult};
-/// fn overlap(exec: &mut ParseRoot<'_, '_, '_>) -> ParseResult<()> {
-///     let mut loan = exec.storage()?;
-///     exec.report_progress(ImportProgressPhase::Decode, ImportProgressUnit::Bytes, 1, None)?;
-///     loan.poll()
-/// }
-/// ```
-///
-/// A loan cannot leave its execution region, although its owned container can:
-/// ```compile_fail
-/// use baozi_import::{ParseContext, ParseFailure};
-/// fn escape(context: &mut ParseContext<'_, '_>) {
-///     let _loan = context.with_execution::<_, ParseFailure>(|exec| exec.storage());
-/// }
-/// ```
-///
-/// The temporary storage borrow cannot escape its region:
-/// ```compile_fail
-/// use baozi_import::{ParseContext, ParseFailure};
-/// fn escape(c: &mut ParseContext<'_, '_>) {
-///     let _loan = c.with_parser_execution::<_, ParseFailure>(|root| root.storage());
-/// }
-/// ```
-///
-/// A live root loan excludes root reentry:
-/// ```compile_fail
-/// use baozi_import::{ParseRoot, ParseResult};
-/// fn overlap(root: &mut ParseRoot<'_, '_, '_>) -> ParseResult<()> {
-///     let mut loan = root.storage()?;
-///     root.poll()?;
-///     loan.poll()
-/// }
-/// ```
-///
-/// Parser loans support sequential reuse:
-/// ```
-/// use baozi_import::{ParseParser, ParseResult};
-/// fn sequential(parser: &mut ParseParser<'_, '_, '_, '_, '_, 1, true>) -> ParseResult<()> {
-///     { let mut loan = parser.storage()?; loan.poll()?; }
-///     parser.poll()
-/// }
-/// ```
-///
-/// A live parser loan excludes parser reentry:
-/// ```compile_fail
-/// use baozi_import::{ParseParser, ParseResult};
-/// fn overlap(parser: &mut ParseParser<'_, '_, '_, '_, '_, 1, true>) -> ParseResult<()> {
-///     let mut loan = parser.storage()?;
-///     parser.poll()?;
-///     loan.poll()
-/// }
-/// ```
-pub struct ParseStorage<'b, 'op: 'b, 'session: 'b> {
+pub(super) struct ParseStorage<'b, 'op: 'b, 'session: 'b> {
     raw: ImportOrdinaryStorage<'b, 'op>,
     identity: StorageIdentity<'session>,
     callback_active: &'b Cell<bool>,
@@ -171,6 +81,7 @@ impl<'b, 'op: 'b, 'session: 'b> ParseStorage<'b, 'op, 'session> {
         }
     }
     /// Creates an empty session-owned vector without allocating or polling.
+    #[cfg(test)]
     pub fn metered_vec<T>(
         &mut self,
         class: ImportStorageClass,
@@ -185,6 +96,7 @@ impl<'b, 'op: 'b, 'session: 'b> ParseStorage<'b, 'op, 'session> {
         }
     }
     /// Creates an empty session-owned string without allocating or polling.
+    #[cfg(test)]
     pub fn metered_string(
         &mut self,
         class: ImportStorageClass,

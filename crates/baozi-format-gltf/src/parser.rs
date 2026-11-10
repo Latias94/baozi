@@ -17,10 +17,10 @@ use baozi_import::authoring::{
     TexelFilter, TextureAddressMode, TextureAuthoring, TextureLocalId, Vec3,
 };
 use baozi_import::{
-    DiagnosticCode, DiagnosticSeverity, ImportStorageClass, ImportWorkClass, MeteredOrderedMap,
-    MeteredString, MeteredVec, ParseChildren, ParseContext, ParseFailure, ParseParser, ParseResult,
-    ParseRoot, ParseServices, ParseWorkLayout, SourceScopeDisposition, SourceScopeEntityKind,
-    SourceScopeRecordBuilder, SourceScopeSelectionOutcome, SourceScopeSelectionRequest,
+    DiagnosticCode, DiagnosticSeverity, ImportWorkClass, MeteredOrderedMap, MeteredString,
+    MeteredVec, ParseContext, ParseFailure, ParseResult, SourceScopeDisposition,
+    SourceScopeEntityKind, SourceScopeRecordBuilder, SourceScopeSelectionOutcome,
+    SourceScopeSelectionRequest,
 };
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::{DecodeError, DecodeSliceError, Engine as _};
@@ -97,32 +97,15 @@ pub(crate) fn read_gltf(
     options: &GltfImportOptions,
     context: &mut ParseContext<'_, '_>,
 ) -> ParseResult<()> {
-    let result = (|| {
-        let normalized = with_content(context, |exec| read_normalized_gltf(exec, options))?;
+    let result = (|| -> Result<()> {
+        let normalized = read_normalized_gltf(context, options)?;
         normalized::submit(context, &normalized)
     })();
     match result {
         Ok(()) => Ok(()),
         Err(ContentError::Scope(error)) => Err(error),
-        Err(error) => {
-            context.with_execution(|exec| Err(exec.format_failure(error.into_format_failure())))
-        }
+        Err(error) => Err(context.format_failure(error.into_format_failure())),
     }
-}
-
-/// Materializes format evidence before returning an error through the actual numeric root.
-fn with_content<'session, R>(
-    context: &mut ParseContext<'session, '_>,
-    action: impl for<'op> FnOnce(&mut ParseRoot<'_, 'op, 'session>) -> Result<R>,
-) -> Result<R> {
-    context
-        .with_execution(|root| {
-            action(root).map_err(|cause| match cause {
-                ContentError::Scope(cause) => cause,
-                ContentError::Format(cause) => root.format_failure(cause),
-            })
-        })
-        .map_err(ContentError::Scope)
 }
 
 fn to_u64(value: usize) -> u64 {
@@ -130,7 +113,7 @@ fn to_u64(value: usize) -> u64 {
 }
 
 fn authoring_u32(
-    ctx: &mut ParseServices<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     value: usize,
     resource: &'static str,
 ) -> Result<u32> {
@@ -138,7 +121,7 @@ fn authoring_u32(
 }
 
 fn enforce_usize_limit(
-    ctx: &mut ParseServices<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     resource: &'static str,
     attempted: usize,
     limit: usize,
@@ -147,25 +130,17 @@ fn enforce_usize_limit(
     Ok(())
 }
 
-fn selected_count(ctx: &mut ParseRoot<'_, '_, '_>, values: &[bool]) -> Result<usize> {
-    let work_group = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-    ctx.child(&work_group, [to_u64(values.len())], |child| -> Result<_> {
-        let mut count = 0usize;
-        for (index, selected) in values.iter().enumerate() {
-            poll_parser_loop(&mut child.services()?, index)?;
-            child.run([1], || -> Result<()> {
-                count = count.checked_add(usize::from(*selected)).ok_or_else(|| {
-                    ContentError::from(GltfFailure::internal("selection count overflow"))
-                })?;
-                Ok(())
-            })?;
-        }
-        Ok(count)
-    })
+fn selected_count(ctx: &mut ParseContext<'_, '_>, values: &[bool]) -> Result<usize> {
+    let mut count = 0;
+    for chunk in values.chunks(GEOMETRY_POLL_INTERVAL) {
+        ctx.charge(ImportWorkClass::WorkUnits, to_u64(chunk.len()))?;
+        count += chunk.iter().filter(|&&selected| selected).count();
+    }
+    Ok(count)
 }
 
 fn checked_add_with_limit(
-    ctx: &mut ParseServices<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     resource: &'static str,
     current: usize,
     amount: usize,
@@ -191,7 +166,7 @@ struct PreparedDocument<'scope, 'document> {
 /// Completes decoding before canonical construction can enter its own call chain.
 /// Prepared contracts, typed rows, and structural storage are released before submission.
 fn read_normalized_gltf<'scope>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     options: &GltfImportOptions,
 ) -> Result<NormalizedGltf<'scope>> {
     let surfaces = admission::admit(ctx)?;
@@ -201,11 +176,12 @@ fn read_normalized_gltf<'scope>(
     let mut resource_closure =
         build_resource_closure(ctx, &gltf, &node_graph, &animation_contracts)?;
     let material_contracts = materials::preflight(ctx, &gltf, &resource_closure)?;
-    let work_group = ctx.bind_group([ImportWorkClass::WorkUnits])?;
+
     for binding in material_contracts.all_bindings() {
-        let source_texture = ctx.child(&work_group, [1], |child| {
-            child.run([1], || Ok::<_, ParseFailure>(binding.source_texture))
-        })?;
+        let source_texture = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            binding.source_texture
+        };
         mark_texture(ctx, gltf.tables(), &mut resource_closure, source_texture)?;
     }
     source::preflight(
@@ -228,12 +204,7 @@ fn read_normalized_gltf<'scope>(
         &material_contracts,
     )?;
     accessor::validate_vertex_views(ctx, &gltf, &resource_closure)?;
-    let material_count = {
-        ctx.poll()?;
-        let value = gltf.materials().count();
-        ctx.poll()?;
-        Ok::<_, ContentError>(value)
-    }?;
+    let material_count = { gltf.materials().count() };
     let geometry_contracts = preflight_geometry_contracts(
         ctx,
         &gltf,
@@ -259,7 +230,7 @@ fn read_normalized_gltf<'scope>(
         morph_contracts,
     };
     record_source_scope(
-        &mut ctx.services()?,
+        ctx,
         &gltf,
         &prepared.node_graph,
         &prepared.animation_contracts,
@@ -274,27 +245,26 @@ fn read_normalized_gltf<'scope>(
 }
 
 fn owned_name<'scope>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     value: Option<&str>,
     resource: &'static str,
 ) -> Result<Option<MeteredString<'scope>>> {
     value
         .map(|value| {
-            let mut output = ctx
-                .services()?
-                .metered_string(ImportStorageClass::FormatNormalization, resource);
-            output.try_reserve(&mut ctx.services()?, value.len())?;
+            let mut output = ctx.string(resource);
+            ctx.reserve_string(&mut output, value.len())?;
             let mut remaining = value;
-            let work_group = ctx.bind_group([ImportWorkClass::WorkUnits])?;
+
             while !remaining.is_empty() {
                 let mut end = remaining.len().min(BYTE_POLL_INTERVAL);
                 while !remaining.is_char_boundary(end) {
                     end -= 1;
                 }
                 let (chunk, rest) = remaining.split_at(end);
-                ctx.child(&work_group, [to_u64(chunk.len())], |child| {
-                    child.append_string([to_u64(chunk.len())], &mut output, chunk)
-                })?;
+                {
+                    ctx.charge_batch([(ImportWorkClass::WorkUnits, to_u64(chunk.len()))])?;
+                    ctx.append(&mut output, chunk)
+                }?;
                 remaining = rest;
             }
             Ok(output)
@@ -305,17 +275,17 @@ fn owned_name<'scope>(
 /// Called only after retained payloads have passed profile admission. Unknown selected
 /// behavior is a hard error, so these diagnostics never claim to omit a retained payload.
 fn report_uninterpreted_extension_declarations(
-    ctx: &mut ParseRoot<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     root: &json::Tables<'_>,
 ) -> Result<()> {
-    let work_group = ctx.bind_group([ImportWorkClass::WorkUnits])?;
     for name in &root.extensions_used {
-        let supported = ctx.child(&work_group, [1], |child| {
-            child.run([1], || Ok::<_, ParseFailure>(is_supported_extension(name)))
-        })?;
+        let supported = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            is_supported_extension(name)
+        };
         if !supported {
             push_warning(
-                &mut ctx.services()?,
+                ctx,
                 "gltf.extension_uninterpreted_declaration",
                 format_args!(
                     "glTF optional extension {name:?} has no retained payload; its declaration is not interpreted"
@@ -327,135 +297,110 @@ fn report_uninterpreted_extension_declarations(
 }
 
 fn preflight_canonical_base_strings(
-    ctx: &mut ParseRoot<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     gltf: &crate::document::Document<'_>,
     graph: &NodeGraph<'_, '_>,
     closure: &ResourceClosure<'_>,
     lights: &lights::LightStorage<'_>,
 ) -> Result<usize> {
+    ctx.poll()?;
+    let value = {
+        let mut bytes = 0usize;
+        let limit = ctx.limits().max_canonical_string_bytes;
+
+        for (mesh_index, mesh) in gltf.meshes().enumerate() {
+            poll_parser_loop(ctx, mesh_index)?;
+            if !closure
+                .meshes
+                .as_slice()
+                .get(mesh_index)
+                .copied()
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            if let Some(name) = mesh.name() {
+                {
+                    let argument_0 = ctx.limits().max_string_bytes;
+                    enforce_usize_limit(ctx, "max_string_bytes", name.len(), argument_0)
+                }?;
+                add_repeated_string_bytes(ctx, &mut bytes, name.len(), limit)?;
+                let primitive_count = { mesh.primitives().len() };
+                for primitive_index in 0..primitive_count {
+                    let generated_len = primitive_name_len(ctx, name, primitive_index)?;
+                    {
+                        let argument_0 = ctx.limits().max_string_bytes;
+                        enforce_usize_limit(ctx, "max_string_bytes", generated_len, argument_0)
+                    }?;
+                }
+            }
+        }
+
+        for (node_index, selected) in graph.selected.as_slice().iter().copied().enumerate() {
+            poll_parser_loop(ctx, node_index)?;
+            if !selected {
+                continue;
+            }
+            let Some(node) = graph.document.node(node_index) else {
+                return Err(gltf_parse_error(format_args!(
+                    "glTF node graph references missing node {node_index}"
+                )));
+            };
+            if let Some(name) = node.name() {
+                {
+                    let argument_0 = ctx.limits().max_string_bytes;
+                    enforce_usize_limit(ctx, "max_string_bytes", name.len(), argument_0)
+                }?;
+                add_repeated_string_bytes(ctx, &mut bytes, name.len(), limit)?;
+            }
+        }
+
+        for (skin_index, skin) in gltf.skins().enumerate() {
+            poll_parser_loop(ctx, skin_index)?;
+            if closure.skins.as_slice().get(skin_index).copied() != Some(true) {
+                continue;
+            }
+            if let Some(name) = skin.name() {
+                {
+                    let argument_0 = ctx.limits().max_string_bytes;
+                    enforce_usize_limit(ctx, "max_string_bytes", name.len(), argument_0)
+                }?;
+                add_repeated_string_bytes(ctx, &mut bytes, name.len(), limit)?;
+            }
+        }
+
+        for (camera_index, camera) in gltf.cameras().enumerate() {
+            poll_parser_loop(ctx, camera_index)?;
+            if !closure
+                .cameras
+                .as_slice()
+                .get(camera_index)
+                .copied()
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            if let Some(name) = camera.name()
+                && name.len() <= ctx.limits().max_string_bytes
+            {
+                add_repeated_string_bytes(ctx, &mut bytes, name.len(), limit)?;
+            }
+        }
+
+        for name in lights.names.as_slice() {
+            let name = {
+                ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                name.as_ref()
+            };
+            if let Some(name) = name {
+                add_repeated_string_bytes(ctx, &mut bytes, name.len(), limit)?;
+            }
+        }
+        Ok(bytes)
+    };
     {
         ctx.poll()?;
-        let value = (|| {
-            let mut bytes = 0usize;
-            let limit = ctx.services()?.limits().max_canonical_string_bytes;
-
-            for (mesh_index, mesh) in gltf.meshes().enumerate() {
-                poll_parser_loop(&mut ctx.services()?, mesh_index)?;
-                if !closure
-                    .meshes
-                    .as_slice()
-                    .get(mesh_index)
-                    .copied()
-                    .unwrap_or(false)
-                {
-                    continue;
-                }
-                if let Some(name) = mesh.name() {
-                    {
-                        let argument_0 = ctx.services()?.limits().max_string_bytes;
-                        enforce_usize_limit(
-                            &mut ctx.services()?,
-                            "max_string_bytes",
-                            name.len(),
-                            argument_0,
-                        )
-                    }?;
-                    add_repeated_string_bytes(&mut ctx.services()?, &mut bytes, name.len(), limit)?;
-                    let primitive_count = {
-                        ctx.poll()?;
-                        let value = mesh.primitives().len();
-                        ctx.poll()?;
-                        Ok::<_, ContentError>(value)
-                    }?;
-                    for primitive_index in 0..primitive_count {
-                        let generated_len =
-                            primitive_name_len(&mut ctx.services()?, name, primitive_index)?;
-                        {
-                            let argument_0 = ctx.services()?.limits().max_string_bytes;
-                            enforce_usize_limit(
-                                &mut ctx.services()?,
-                                "max_string_bytes",
-                                generated_len,
-                                argument_0,
-                            )
-                        }?;
-                    }
-                }
-            }
-
-            for (node_index, selected) in graph.selected.as_slice().iter().copied().enumerate() {
-                poll_parser_loop(&mut ctx.services()?, node_index)?;
-                if !selected {
-                    continue;
-                }
-                let Some(node) = graph.document.node(node_index) else {
-                    return Err(gltf_parse_error(format_args!(
-                        "glTF node graph references missing node {node_index}"
-                    )));
-                };
-                if let Some(name) = node.name() {
-                    {
-                        let argument_0 = ctx.services()?.limits().max_string_bytes;
-                        enforce_usize_limit(
-                            &mut ctx.services()?,
-                            "max_string_bytes",
-                            name.len(),
-                            argument_0,
-                        )
-                    }?;
-                    add_repeated_string_bytes(&mut ctx.services()?, &mut bytes, name.len(), limit)?;
-                }
-            }
-
-            for (skin_index, skin) in gltf.skins().enumerate() {
-                poll_parser_loop(&mut ctx.services()?, skin_index)?;
-                if closure.skins.as_slice().get(skin_index).copied() != Some(true) {
-                    continue;
-                }
-                if let Some(name) = skin.name() {
-                    {
-                        let argument_0 = ctx.services()?.limits().max_string_bytes;
-                        enforce_usize_limit(
-                            &mut ctx.services()?,
-                            "max_string_bytes",
-                            name.len(),
-                            argument_0,
-                        )
-                    }?;
-                    add_repeated_string_bytes(&mut ctx.services()?, &mut bytes, name.len(), limit)?;
-                }
-            }
-
-            for (camera_index, camera) in gltf.cameras().enumerate() {
-                poll_parser_loop(&mut ctx.services()?, camera_index)?;
-                if !closure
-                    .cameras
-                    .as_slice()
-                    .get(camera_index)
-                    .copied()
-                    .unwrap_or(false)
-                {
-                    continue;
-                }
-                if let Some(name) = camera.name()
-                    && name.len() <= ctx.services()?.limits().max_string_bytes
-                {
-                    add_repeated_string_bytes(&mut ctx.services()?, &mut bytes, name.len(), limit)?;
-                }
-            }
-
-            let work_group = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-            for name in lights.names.as_slice() {
-                let name = ctx.child(&work_group, [1], |child| {
-                    child.run([1], || Ok::<_, ParseFailure>(name.as_ref()))
-                })?;
-                if let Some(name) = name {
-                    add_repeated_string_bytes(&mut ctx.services()?, &mut bytes, name.len(), limit)?;
-                }
-            }
-            Ok(bytes)
-        })();
-        ctx.poll_result(value)
+        value
     }
 }
 
@@ -470,120 +415,96 @@ impl ResolvedTextureUris<'_> {
 }
 
 fn preflight_texture_strings<'scope>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     gltf: &crate::document::Document<'_>,
     repeated_mesh_string_bytes: usize,
     closure: &ResourceClosure<'_>,
     materials: &MaterialContracts<'_>,
 ) -> Result<ResolvedTextureUris<'scope>> {
+    ctx.poll()?;
+    let value = {
+        let mut bytes = repeated_mesh_string_bytes;
+        let limit = ctx.limits().max_canonical_string_bytes;
+        let image_count = { gltf.images().len() };
+        let mut resolved_uris = ctx.ordered_map("gltf-resolved-texture-uris");
+
+        for (index, image) in gltf.images().enumerate() {
+            let selected = {
+                ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                closure.images.as_slice()[index]
+            };
+            if selected && let Some(name) = image.name() {
+                {
+                    let argument_0 = ctx.limits().max_string_bytes;
+                    enforce_usize_limit(ctx, "max_string_bytes", name.len(), argument_0)
+                }?;
+                add_repeated_string_bytes(ctx, &mut bytes, name.len(), limit)?;
+            }
+        }
+        for (index, sampler) in gltf.samplers().enumerate() {
+            let selected = {
+                ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                closure.samplers.as_slice()[index]
+            };
+            if selected && let Some(name) = sampler.name() {
+                {
+                    let argument_0 = ctx.limits().max_string_bytes;
+                    enforce_usize_limit(ctx, "max_string_bytes", name.len(), argument_0)
+                }?;
+                add_repeated_string_bytes(ctx, &mut bytes, name.len(), limit)?;
+            }
+        }
+
+        for (material_index, material) in gltf.materials().enumerate() {
+            poll_parser_loop(ctx, material_index)?;
+            if !closure
+                .materials
+                .as_slice()
+                .get(material_index)
+                .copied()
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            if let Some(name) = material.name() {
+                {
+                    let argument_0 = ctx.limits().max_string_bytes;
+                    enforce_usize_limit(ctx, "max_string_bytes", name.len(), argument_0)
+                }?;
+                add_repeated_string_bytes(ctx, &mut bytes, name.len(), limit)?;
+            }
+            for binding in materials.bindings(ctx, material_index)? {
+                let texture_index = {
+                    ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                    binding.source_texture
+                };
+                let texture = gltf.textures().nth(texture_index).ok_or_else(|| {
+                    gltf_parse_error("compiled material texture reference is missing")
+                })?;
+                preflight_texture_reference(
+                    ctx,
+                    &mut bytes,
+                    limit,
+                    texture,
+                    binding.source_key,
+                    &mut resolved_uris,
+                    image_count,
+                )?;
+            }
+        }
+
+        Ok(ResolvedTextureUris {
+            values: resolved_uris,
+        })
+    };
     {
         ctx.poll()?;
-        let value = (|| {
-            let mut bytes = repeated_mesh_string_bytes;
-            let limit = ctx.services()?.limits().max_canonical_string_bytes;
-            let image_count = {
-                ctx.poll()?;
-                let value = gltf.images().len();
-                ctx.poll()?;
-                Ok::<_, ContentError>(value)
-            }?;
-            let mut resolved_uris = ctx.services()?.metered_ordered_map(
-                ImportStorageClass::FormatNormalization,
-                "gltf-resolved-texture-uris",
-            );
-
-            let work_group = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-            for (index, image) in gltf.images().enumerate() {
-                let selected = ctx.child(&work_group, [1], |child| {
-                    child.run([1], || {
-                        Ok::<_, ParseFailure>(closure.images.as_slice()[index])
-                    })
-                })?;
-                if selected && let Some(name) = image.name() {
-                    {
-                        let argument_0 = ctx.services()?.limits().max_string_bytes;
-                        enforce_usize_limit(
-                            &mut ctx.services()?,
-                            "max_string_bytes",
-                            name.len(),
-                            argument_0,
-                        )
-                    }?;
-                    add_repeated_string_bytes(&mut ctx.services()?, &mut bytes, name.len(), limit)?;
-                }
-            }
-            for (index, sampler) in gltf.samplers().enumerate() {
-                let selected = ctx.child(&work_group, [1], |child| {
-                    child.run([1], || {
-                        Ok::<_, ParseFailure>(closure.samplers.as_slice()[index])
-                    })
-                })?;
-                if selected && let Some(name) = sampler.name() {
-                    {
-                        let argument_0 = ctx.services()?.limits().max_string_bytes;
-                        enforce_usize_limit(
-                            &mut ctx.services()?,
-                            "max_string_bytes",
-                            name.len(),
-                            argument_0,
-                        )
-                    }?;
-                    add_repeated_string_bytes(&mut ctx.services()?, &mut bytes, name.len(), limit)?;
-                }
-            }
-
-            for (material_index, material) in gltf.materials().enumerate() {
-                poll_parser_loop(&mut ctx.services()?, material_index)?;
-                if !closure
-                    .materials
-                    .as_slice()
-                    .get(material_index)
-                    .copied()
-                    .unwrap_or(false)
-                {
-                    continue;
-                }
-                if let Some(name) = material.name() {
-                    {
-                        let argument_0 = ctx.services()?.limits().max_string_bytes;
-                        enforce_usize_limit(
-                            &mut ctx.services()?,
-                            "max_string_bytes",
-                            name.len(),
-                            argument_0,
-                        )
-                    }?;
-                    add_repeated_string_bytes(&mut ctx.services()?, &mut bytes, name.len(), limit)?;
-                }
-                for binding in materials.bindings(&mut ctx.services()?, material_index)? {
-                    let texture_index = ctx.child(&work_group, [1], |child| {
-                        child.run([1], || Ok::<_, ParseFailure>(binding.source_texture))
-                    })?;
-                    let texture = gltf.textures().nth(texture_index).ok_or_else(|| {
-                        gltf_parse_error("compiled material texture reference is missing")
-                    })?;
-                    preflight_texture_reference(
-                        ctx,
-                        &mut bytes,
-                        limit,
-                        texture,
-                        binding.source_key,
-                        &mut resolved_uris,
-                        image_count,
-                    )?;
-                }
-            }
-
-            Ok(ResolvedTextureUris {
-                values: resolved_uris,
-            })
-        })();
-        ctx.poll_result(value)
+        value
     }
 }
 
 fn preflight_texture_reference<'scope>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     bytes: &mut usize,
     limit: usize,
     texture: crate::document::Texture<'_>,
@@ -595,24 +516,14 @@ fn preflight_texture_reference<'scope>(
     let image_name = image.name();
     if let Some(name) = image_name {
         {
-            let argument_0 = ctx.services()?.limits().max_string_bytes;
-            enforce_usize_limit(
-                &mut ctx.services()?,
-                "max_string_bytes",
-                name.len(),
-                argument_0,
-            )
+            let argument_0 = ctx.limits().max_string_bytes;
+            enforce_usize_limit(ctx, "max_string_bytes", name.len(), argument_0)
         }?;
     }
     if let ImageSource::Uri { uri, .. } = image.source() {
         {
-            let argument_0 = ctx.services()?.limits().max_string_bytes;
-            enforce_usize_limit(
-                &mut ctx.services()?,
-                "max_string_bytes",
-                uri.len(),
-                argument_0,
-            )
+            let argument_0 = ctx.limits().max_string_bytes;
+            enforce_usize_limit(ctx, "max_string_bytes", uri.len(), argument_0)
         }?;
     }
 
@@ -627,37 +538,22 @@ fn preflight_texture_reference<'scope>(
             if !resolved_uris.contains_key(&image_index) {
                 let reference = uri::relative_path(ctx, uri, uri::Resource::Image(image_index))?;
                 let reference = reference.as_str();
-                let resolution_bytes =
-                    texture_path_resolution_allowance(&mut ctx.services()?, reference)?;
-                let _resolution_allowance = ctx.services()?.metered_opaque_allowance(
-                    ImportStorageClass::FormatNormalization,
-                    resolution_bytes,
-                )?;
+                let resolution_bytes = texture_path_resolution_allowance(ctx, reference)?;
+                let _resolution_allowance = ctx.backend_allowance(resolution_bytes)?;
                 let source = ctx.source();
                 let amount = to_u64(source.as_str().len().saturating_add(reference.len()));
                 let resolved = {
-                    let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-                    ctx.child(&layout, [amount], |child| -> Result<_> {
-                        let resolved = child
-                            .run([amount], || {
-                                Ok::<_, ParseFailure>(source.resolve_from_file(reference))
-                            })?
-                            .map_err(|error| {
-                                GltfFailure::invalid_reference(
-                                    "texture-uri",
-                                    Some(image_index),
-                                    error,
-                                )
-                            })?;
-                        Ok(resolved)
-                    })
-                }?;
-                let mut resolved_uri = ctx.services()?.metered_string(
-                    ImportStorageClass::FormatNormalization,
-                    "gltf-resolved-texture-uri",
-                );
-                resolved_uri.try_push_str(&mut ctx.services()?, resolved.as_str())?;
-                resolved_uris.try_insert(&mut ctx.services()?, image_index, resolved_uri)?;
+                    {
+                        ctx.charge_batch([(ImportWorkClass::WorkUnits, amount)])?;
+                        source.resolve_from_file(reference)
+                    }
+                    .map_err(|error| {
+                        GltfFailure::invalid_reference("texture-uri", Some(image_index), error)
+                    })?
+                };
+                let mut resolved_uri = ctx.string("gltf-resolved-texture-uri");
+                ctx.append(&mut resolved_uri, resolved.as_str())?;
+                ctx.insert(&mut *resolved_uris, image_index, resolved_uri)?;
             }
             Some(
                 resolved_uris
@@ -676,27 +572,22 @@ fn preflight_texture_reference<'scope>(
     let texture_name = texture.name();
     if let Some(name) = texture_name {
         {
-            let argument_0 = ctx.services()?.limits().max_string_bytes;
-            enforce_usize_limit(
-                &mut ctx.services()?,
-                "max_string_bytes",
-                name.len(),
-                argument_0,
-            )
+            let argument_0 = ctx.limits().max_string_bytes;
+            enforce_usize_limit(ctx, "max_string_bytes", name.len(), argument_0)
         }?;
     }
     if let Some(name) = texture_name {
-        add_repeated_string_bytes(&mut ctx.services()?, bytes, name.len(), limit)?;
+        add_repeated_string_bytes(ctx, bytes, name.len(), limit)?;
     }
     if let Some(resolved_uri_len) = resolved_uri_len {
-        add_repeated_string_bytes(&mut ctx.services()?, bytes, resolved_uri_len, limit)?;
+        add_repeated_string_bytes(ctx, bytes, resolved_uri_len, limit)?;
     }
-    add_repeated_string_bytes(&mut ctx.services()?, bytes, source_key.len(), limit)?;
+    add_repeated_string_bytes(ctx, bytes, source_key.len(), limit)?;
     Ok(())
 }
 
 fn texture_path_resolution_allowance(
-    ctx: &mut ParseServices<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     reference: &str,
 ) -> Result<u64> {
     let source_bytes = ctx
@@ -724,7 +615,7 @@ fn texture_path_resolution_allowance(
 }
 
 fn add_repeated_string_bytes(
-    ctx: &mut ParseServices<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     bytes: &mut usize,
     amount: usize,
     limit: usize,
@@ -734,7 +625,7 @@ fn add_repeated_string_bytes(
 }
 
 fn primitive_name_len(
-    ctx: &mut ParseServices<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     mesh_name: &str,
     primitive_index: usize,
 ) -> Result<usize> {
@@ -761,7 +652,7 @@ fn decimal_digits(mut value: usize) -> usize {
 }
 
 fn accessor_provenance(
-    _ctx: &mut ParseServices<'_, '_, '_>,
+    _ctx: &mut ParseContext<'_, '_>,
     buffers: &[Option<BufferData<'_>>],
     accessor: crate::document::Accessor<'_>,
 ) -> Result<AccessorSources> {
@@ -795,60 +686,57 @@ fn accessor_provenance(
 /// Appends one owner's sorted unique sources, preserving every earlier owner's range.
 /// Pending storage is reused; every compare/copy records only its completed leaf.
 fn try_extend_provenance_unique<'session>(
-    ctx: &mut ParseChildren<'_, '_, 'session>,
+    ctx: &mut ParseContext<'session, '_>,
     values: &mut MeteredVec<'session, u32>,
     pending: &mut MeteredVec<'session, u32>,
 ) -> Result<()> {
-    {
-        let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-        ctx.child(&layout, [0], |child| -> Result<()> {
-            let mut actions = 0usize;
-            pending.try_sort_unstable_by(|left, right| -> Result<_> {
-                poll_parser_loop(&mut child.services()?, actions)?;
-                child.replenish(1)?;
-                let ordering = child.run([1], || Ok::<_, ContentError>(left.cmp(right)))?;
-                actions += 1;
-                Ok(ordering)
-            })?;
-            let retained = pending.try_partition_dedup_by(|left, right| -> Result<_> {
-                poll_parser_loop(&mut child.services()?, actions)?;
-                child.replenish(1)?;
-                let equal = child.run([1], || Ok::<_, ContentError>(left == right))?;
-                actions += 1;
-                Ok(equal)
-            })?;
-            pending.truncate(retained);
-            for &source in pending.as_slice() {
-                poll_parser_loop(&mut child.services()?, actions)?;
-                child.replenish(1)?;
-                child.run([1], || values.try_push_reserved(source))?;
-                actions += 1;
-            }
-            pending.truncate(0);
-            Ok(())
-        })
+    let mut actions = 0usize;
+    pending.try_sort_unstable_by(|left, right| -> Result<_> {
+        poll_parser_loop(ctx, actions)?;
+
+        let ordering = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            left.cmp(right)
+        };
+        actions += 1;
+        Ok(ordering)
+    })?;
+    let retained = pending.try_partition_dedup_by(|left, right| -> Result<_> {
+        poll_parser_loop(ctx, actions)?;
+
+        let equal = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            left == right
+        };
+        actions += 1;
+        Ok(equal)
+    })?;
+    pending.truncate(retained);
+    for &source in pending.as_slice() {
+        poll_parser_loop(ctx, actions)?;
+
+        {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            values.try_push_reserved(source)
+        }?;
+        actions += 1;
     }
+    pending.truncate(0);
+    Ok(())
 }
 
 fn load_buffers<'scope>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     gltf: &crate::document::Document<'_>,
     glb_bin_bytes: Option<&[u8]>,
     closure: &ResourceClosure<'_>,
 ) -> Result<BufferSet<'scope>> {
-    let buffer_count = {
-        ctx.poll()?;
-        let value = gltf.buffers().count();
-        ctx.poll()?;
-        Ok::<_, ContentError>(value)
-    }?;
-    let mut buffers = ctx
-        .services()?
-        .metered_vec(ImportStorageClass::BackendDecode, "gltf-buffer-list");
-    buffers.try_reserve(&mut ctx.services()?, buffer_count)?;
+    let buffer_count = { gltf.buffers().count() };
+    let mut buffers = ctx.vec("gltf-buffer-list");
+    ctx.reserve(&mut buffers, buffer_count)?;
     let mut external_resource_count = 0usize;
     for (ordinal, buffer) in gltf.buffers().enumerate() {
-        poll_parser_loop(&mut ctx.services()?, ordinal)?;
+        poll_parser_loop(ctx, ordinal)?;
         if !closure
             .buffers
             .as_slice()
@@ -883,11 +771,8 @@ fn load_buffers<'scope>(
                 let resource_index = external_resource_count
                     .checked_add(1)
                     .ok_or_else(|| ctx.allocation_failure("gltf-external-buffer-resource"))?;
-                let provenance = authoring_u32(
-                    &mut ctx.services()?,
-                    resource_index,
-                    "gltf-external-buffer-provenance",
-                )?;
+                let provenance =
+                    authoring_u32(ctx, resource_index, "gltf-external-buffer-provenance")?;
                 let loaded =
                     load_external_buffer(ctx, uri, buffer.index(), buffer.length(), provenance)?;
                 external_resource_count = external_resource_count
@@ -915,7 +800,7 @@ fn load_buffers<'scope>(
 }
 
 fn load_data_uri_buffer<'scope>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     uri: &str,
     buffer_index: usize,
     declared_length: usize,
@@ -937,7 +822,7 @@ struct DecodedDataUri<'scope, 'uri> {
 }
 
 fn decode_data_uri_payload<'scope, 'uri>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     uri: &'uri str,
     resource: uri::Resource,
     reference: &'static str,
@@ -947,13 +832,8 @@ fn decode_data_uri_payload<'scope, 'uri>(
     let subject = resource.name();
     let subject_index = resource.index();
     {
-        let argument_0 = ctx.services()?.limits().max_string_bytes;
-        enforce_usize_limit(
-            &mut ctx.services()?,
-            "max_string_bytes",
-            uri.len(),
-            argument_0,
-        )
+        let argument_0 = ctx.limits().max_string_bytes;
+        enforce_usize_limit(ctx, "max_string_bytes", uri.len(), argument_0)
     }?;
     let Some(payload) = uri.get(5..).filter(|_| is_data_uri(uri)) else {
         return Err(gltf_parse_error(format_args!(
@@ -966,84 +846,79 @@ fn decode_data_uri_payload<'scope, 'uri>(
         )));
     };
     if metadata.contains('%') {
-        return Err(resource.unsupported(
-            &mut ctx.services()?,
-            "percent-encoded data URLs are unsupported",
-        ));
+        return Err(resource.unsupported(ctx, "percent-encoded data URLs are unsupported"));
     }
     if !metadata
         .rsplit_once(';')
         .is_some_and(|(_, encoding)| encoding.eq_ignore_ascii_case("base64"))
     {
-        return Err(
-            resource.unsupported(&mut ctx.services()?, "non-base64 data URI is unsupported")
-        );
+        return Err(resource.unsupported(ctx, "non-base64 data URI is unsupported"));
     }
 
-    let decoded_len = base64_decoded_len(&mut ctx.services()?, encoded, resource)?;
+    let decoded_len = base64_decoded_len(ctx, encoded, resource)?;
     let decoded_len = usize::try_from(decoded_len)
         .map_err(|_| ctx.allocation_failure("gltf-data-uri-decoded-length"))?;
     let retained_length = retained_length.unwrap_or(decoded_len);
     let stored_length = retained_length.min(decoded_len);
-    let decoded = {
-        let layout =
-            ctx.bind_group([ImportWorkClass::DataUriBytes, ImportWorkClass::DecodeWork])?;
-        ctx.child(&layout, [to_u64(stored_length), u64::try_from(encoded.len()).unwrap_or(u64::MAX)], |child| -> Result<_> {
-            let mut decoded = child.services()?.metered_vec(ImportStorageClass::BackendDecode, allocation);
-            decoded.try_reserve(&mut child.services()?, stored_length)?;
-            let mut decoded_length = 0usize;
-            let errors = child.error_view();
-            let mut chunk_output = [0_u8; BYTE_POLL_INTERVAL];
-            for (chunk_index, chunk) in encoded.as_bytes().chunks(BYTE_POLL_INTERVAL).enumerate()
-            {
-                child.poll()?;
-                child.run_returned(|| -> Result<_> {
-                let chunk_start = chunk_index * BYTE_POLL_INTERVAL;
-                let chunk_capacity = base64::decoded_len_estimate(chunk.len());
-                let output = chunk_output.get_mut(..chunk_capacity).ok_or_else(|| {
-                    ContentError::from(GltfFailure::internal(
-                        "base64 chunk capacity exceeds the bounded decode buffer",
-                    ))
+    let mut decoded = ctx.vec(allocation);
+    ctx.enforce_resource_limit(
+        "max_data_uri_bytes",
+        to_u64(stored_length),
+        ctx.limits().max_data_uri_bytes,
+    )?;
+    let mut decoded_length = 0usize;
+    let mut chunk_output = [0_u8; BYTE_POLL_INTERVAL];
+    for (chunk_index, chunk) in encoded.as_bytes().chunks(BYTE_POLL_INTERVAL).enumerate() {
+        let expected_chunk = (decoded_len - decoded_length).min(chunk.len() / 4 * 3);
+        let retained_chunk = stored_length
+            .saturating_sub(decoded_length)
+            .min(expected_chunk);
+        ctx.charge_batch([
+            (ImportWorkClass::DataUriBytes, to_u64(retained_chunk)),
+            (ImportWorkClass::DecodeWork, to_u64(chunk.len())),
+        ])?;
+        if chunk_index == 0 {
+            ctx.reserve(&mut decoded, stored_length)?;
+        }
+        let chunk_start = chunk_index * BYTE_POLL_INTERVAL;
+        let chunk_capacity = base64::decoded_len_estimate(chunk.len());
+        let output = chunk_output.get_mut(..chunk_capacity).ok_or_else(|| {
+            GltfFailure::internal("base64 chunk capacity exceeds the bounded decode buffer")
+        })?;
+        let chunk_written =
+            BASE64_STANDARD
+                .decode_slice(chunk, output)
+                .map_err(|error| match error {
+                    DecodeSliceError::DecodeError(error) => {
+                        let error = offset_base64_decode_error(error, chunk_start);
+                        GltfFailure::invalid_reference(
+                            reference,
+                            Some(subject_index),
+                            format_args!("invalid base64: {error}"),
+                        )
+                    }
+                    DecodeSliceError::OutputSliceTooSmall => {
+                        GltfFailure::internal("base64 decoder exceeded its preflight capacity")
+                    }
                 })?;
-                let chunk_written = BASE64_STANDARD.decode_slice(chunk, output)
-                    .map_err(|error| match error {
-                        DecodeSliceError::DecodeError(error) => {
-                            let error = offset_base64_decode_error(error, chunk_start);
-                            GltfFailure::invalid_reference(
-                                reference,
-                                Some(subject_index),
-                                format_args!("invalid base64: {error}"),
-                            )
-                        }
-                        DecodeSliceError::OutputSliceTooSmall => {
-                            GltfFailure::internal("base64 decoder exceeded its preflight capacity")
-                        }
-                    })?;
-                let retained_chunk = stored_length
-                    .saturating_sub(decoded_length)
-                    .min(chunk_written);
-                decoded.try_extend_from_slice_reserved(&output[..retained_chunk])?;
-                decoded_length = decoded_length
-                    .checked_add(chunk_written)
-                    .ok_or_else(|| errors.allocation_failure("gltf-data-uri-buffer"))?;
-                Ok(((), [to_u64(retained_chunk), to_u64(chunk.len())]))
-                })?;
-            }
-            if decoded_length != decoded_len || decoded.len() != stored_length {
-                return Err(ContentError::from(GltfFailure::internal(
-                    "base64 decode length changed after preflight",
-                )));
-            }
-            if decoded_len < retained_length {
-                return Err(gltf_parse_error(
-                    format_args!(
-                        "glTF {subject} {subject_index} declares {retained_length} bytes but only {decoded_len} bytes are available"
-                    ),
-                ));
-            }
-            Ok(decoded)
-        })
-    }?;
+        if chunk_written != expected_chunk {
+            return Err(
+                GltfFailure::internal("base64 chunk length changed after preflight").into(),
+            );
+        }
+        decoded.try_extend_from_slice_reserved(&output[..retained_chunk])?;
+        decoded_length = decoded_length
+            .checked_add(chunk_written)
+            .ok_or_else(|| ctx.allocation_failure("gltf-data-uri-buffer"))?;
+    }
+    if decoded_length != decoded_len || decoded.len() != stored_length {
+        return Err(GltfFailure::internal("base64 decode length changed after preflight").into());
+    }
+    if decoded_len < retained_length {
+        return Err(gltf_parse_error(format_args!(
+            "glTF {subject} {subject_index} declares {retained_length} bytes but only {decoded_len} bytes are available"
+        )));
+    }
     let media_type = metadata
         .split(';')
         .next()
@@ -1055,7 +930,7 @@ fn decode_data_uri_payload<'scope, 'uri>(
 }
 
 fn base64_decoded_len(
-    ctx: &mut ParseServices<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     encoded: &str,
     resource: uri::Resource,
 ) -> Result<u64> {
@@ -1121,23 +996,18 @@ fn offset_base64_decode_error(error: DecodeError, chunk_start: usize) -> DecodeE
 }
 
 fn load_external_buffer<'scope>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     uri: &str,
     buffer_index: usize,
     declared_length: usize,
     provenance: u32,
 ) -> Result<BufferData<'scope>> {
     {
-        let argument_0 = ctx.services()?.limits().max_string_bytes;
-        enforce_usize_limit(
-            &mut ctx.services()?,
-            "max_string_bytes",
-            uri.len(),
-            argument_0,
-        )
+        let argument_0 = ctx.limits().max_string_bytes;
+        enforce_usize_limit(ctx, "max_string_bytes", uri.len(), argument_0)
     }?;
     let reference = uri::relative_path(ctx, uri, uri::Resource::Buffer(buffer_index))?;
-    let origin = ctx.services()?.root_origin();
+    let origin = ctx.root_origin();
     let outcome = ctx.dependency(&origin, &external_buffer_role(), reference.as_str())?;
     let snapshot = ctx.into_available_dependency(outcome)?;
     if snapshot.bytes().len() < declared_length {
@@ -1160,7 +1030,7 @@ fn load_external_buffer<'scope>(
 }
 
 fn copy_buffer<'scope>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     source: &[u8],
     allocation: &'static str,
 ) -> Result<BufferData<'scope>> {
@@ -1170,7 +1040,7 @@ fn copy_buffer<'scope>(
 }
 
 fn copy_buffer_prefix<'scope>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     source: &[u8],
     declared_length: usize,
     allocation: &'static str,
@@ -1190,26 +1060,22 @@ fn copy_buffer_prefix<'scope>(
 }
 
 fn copy_buffer_bytes<'scope>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     source: &[u8],
     allocation: &'static str,
 ) -> Result<MeteredVec<'scope, u8>> {
     let copied = {
-        let layout = ctx.bind_group([ImportWorkClass::DecodeWork])?;
-        ctx.child(&layout, [to_u64(source.len())], |child| -> Result<_> {
-            let mut copied = child
-                .services()?
-                .metered_vec(ImportStorageClass::BackendDecode, allocation);
-            copied.try_reserve(&mut child.services()?, source.len())?;
-            for chunk in source.chunks(BYTE_POLL_INTERVAL) {
-                child.poll()?;
-                child.run([to_u64(chunk.len())], || {
-                    copied.try_extend_from_slice_reserved(chunk)
-                })?;
-            }
-            Ok(copied)
-        })
-    }?;
+        let mut copied = ctx.vec(allocation);
+        ctx.reserve(&mut copied, source.len())?;
+        for chunk in source.chunks(BYTE_POLL_INTERVAL) {
+            ctx.poll()?;
+            {
+                ctx.charge_batch([(ImportWorkClass::DecodeWork, to_u64(chunk.len()))])?;
+                copied.try_extend_from_slice_reserved(chunk)
+            }?;
+        }
+        copied
+    };
     Ok(copied)
 }
 
@@ -1218,7 +1084,7 @@ fn gltf_parse_error(message: impl fmt::Display) -> ContentError {
 }
 
 fn normalize_document<'scope>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     gltf: &crate::document::Document<'_>,
     buffers: BufferSet<'scope>,
     prepared: &PreparedDocument<'_, '_>,
@@ -1230,11 +1096,7 @@ fn normalize_document<'scope>(
             .external_resource_count()
             .checked_add(1)
             .ok_or_else(|| ctx.allocation_failure("gltf-external-image-resource-offset"))?;
-        authoring_u32(
-            &mut ctx.services()?,
-            argument_0,
-            "gltf-external-image-resource-offset",
-        )
+        authoring_u32(ctx, argument_0, "gltf-external-image-resource-offset")
     }?;
     let external_images = load_external_image_resources(
         ctx,
@@ -1288,20 +1150,16 @@ fn normalize_document<'scope>(
         node_storage.mesh_instances.as_slice(),
         skin_storage.skin_ids.as_slice(),
     )?;
-    let mut resources = ctx.services()?.metered_vec(
-        ImportStorageClass::FormatNormalization,
-        "gltf-normalized-buffer-resources",
-    );
-    resources.try_reserve(&mut ctx.services()?, buffers.external_resource_count())?;
+    let mut resources = ctx.vec("gltf-normalized-buffer-resources");
+    ctx.reserve(&mut resources, buffers.external_resource_count())?;
     let mut buffers = buffers;
-    let work_group = ctx.bind_group([ImportWorkClass::WorkUnits])?;
+
     while let Some(buffer) = buffers.values.pop() {
         let source_index = buffers.values.len();
-        let external = ctx.child(&work_group, [1], |child| {
-            child.run([1], || {
-                Ok::<_, ParseFailure>(matches!(&buffer, Some(BufferData::External { .. })))
-            })
-        })?;
+        let external = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            matches!(&buffer, Some(BufferData::External { .. }))
+        };
         if external && let Some(BufferData::External { identity, .. }) = buffer {
             resources.try_push_reserved(BufferResource {
                 source_index,
@@ -1338,19 +1196,16 @@ fn normalize_document<'scope>(
 }
 
 fn load_external_image_resources<'scope>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     gltf: &crate::document::Document<'_>,
     resolved_texture_uris: &ResolvedTextureUris<'_>,
     closure: &ResourceClosure<'_>,
     resource_offset: u32,
 ) -> Result<ExternalImageResources<'scope>> {
-    let mut values = ctx.services()?.metered_vec(
-        ImportStorageClass::FormatNormalization,
-        "gltf-external-image-resources",
-    );
-    values.try_reserve(&mut ctx.services()?, resolved_texture_uris.values.len())?;
+    let mut values = ctx.vec("gltf-external-image-resources");
+    ctx.reserve(&mut values, resolved_texture_uris.values.len())?;
     for (ordinal, image) in gltf.images().enumerate() {
-        poll_parser_loop(&mut ctx.services()?, ordinal)?;
+        poll_parser_loop(ctx, ordinal)?;
         if !closure
             .images
             .as_slice()
@@ -1367,7 +1222,7 @@ fn load_external_image_resources<'scope>(
             continue;
         }
         let reference = uri::relative_path(ctx, uri, uri::Resource::Image(image.index()))?;
-        let origin = ctx.services()?.root_origin();
+        let origin = ctx.root_origin();
         let outcome = ctx.dependency(&origin, &external_image_role(), reference.as_str())?;
         let snapshot = ctx.into_available_dependency(outcome)?;
         let identity = uri::profile_identity(ctx, snapshot.identity().path().as_str())?;
@@ -1384,7 +1239,7 @@ fn load_external_image_resources<'scope>(
 }
 
 fn build_appearance_storage<'scope>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     gltf: &crate::document::Document<'_>,
     buffers: &[Option<BufferData<'_>>],
     external_images: &ExternalImageResources<'scope>,
@@ -1393,87 +1248,25 @@ fn build_appearance_storage<'scope>(
     let resolved_texture_uris = &prepared.resolved_texture_uris;
     let material_contracts = &prepared.material_contracts;
     let closure = &prepared.resource_closure;
-    let material_count = {
-        ctx.poll()?;
-        let value = gltf.materials().count();
-        ctx.poll()?;
-        Ok::<_, ContentError>(value)
-    }?;
+    let material_count = { gltf.materials().count() };
     let mut storage = AppearanceStorage {
-        images: ctx.services()?.metered_vec(
-            ImportStorageClass::SceneConstruction,
-            "gltf-authoring-images",
-        ),
-        image_names: ctx.services()?.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "gltf-normalized-image-names",
-        ),
-        encoded_image_payloads: ctx.services()?.metered_vec(
-            ImportStorageClass::SceneConstruction,
-            "gltf-authoring-encoded-image-payloads",
-        ),
-        samplers: ctx.services()?.metered_vec(
-            ImportStorageClass::SceneConstruction,
-            "gltf-authoring-samplers",
-        ),
-        sampler_names: ctx.services()?.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "gltf-normalized-sampler-names",
-        ),
-        sampler_provenance: ctx.services()?.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "gltf-sampler-provenance",
-        ),
-        textures: ctx.services()?.metered_vec(
-            ImportStorageClass::SceneConstruction,
-            "gltf-authoring-textures",
-        ),
-        texture_provenance: ctx.services()?.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "gltf-texture-provenance",
-        ),
-        texture_names: ctx.services()?.metered_vec(
-            ImportStorageClass::SceneConstruction,
-            "gltf-authoring-texture-names",
-        ),
-        bindings: ctx.services()?.metered_vec(
-            ImportStorageClass::SceneConstruction,
-            "gltf-authoring-material-bindings",
-        ),
-        materials: ctx.services()?.metered_vec(
-            ImportStorageClass::SceneConstruction,
-            "gltf-authoring-materials",
-        ),
-        image_ids: try_vec_filled(
-            &mut ctx.services()?,
-            ImportStorageClass::FormatNormalization,
-            gltf.images().count(),
-            None,
-            "gltf-image-id-map",
-        )?,
-        sampler_ids: try_vec_filled(
-            &mut ctx.services()?,
-            ImportStorageClass::FormatNormalization,
-            gltf.samplers().count(),
-            None,
-            "gltf-sampler-id-map",
-        )?,
-        texture_ids: try_vec_filled(
-            &mut ctx.services()?,
-            ImportStorageClass::FormatNormalization,
-            gltf.textures().count(),
-            None,
-            "gltf-texture-id-map",
-        )?,
+        images: ctx.vec("gltf-authoring-images"),
+        image_names: ctx.vec("gltf-normalized-image-names"),
+        encoded_image_payloads: ctx.vec("gltf-authoring-encoded-image-payloads"),
+        samplers: ctx.vec("gltf-authoring-samplers"),
+        sampler_names: ctx.vec("gltf-normalized-sampler-names"),
+        sampler_provenance: ctx.vec("gltf-sampler-provenance"),
+        textures: ctx.vec("gltf-authoring-textures"),
+        texture_provenance: ctx.vec("gltf-texture-provenance"),
+        texture_names: ctx.vec("gltf-authoring-texture-names"),
+        bindings: ctx.vec("gltf-authoring-material-bindings"),
+        materials: ctx.vec("gltf-authoring-materials"),
+        image_ids: try_vec_filled(ctx, gltf.images().count(), None, "gltf-image-id-map")?,
+        sampler_ids: try_vec_filled(ctx, gltf.samplers().count(), None, "gltf-sampler-id-map")?,
+        texture_ids: try_vec_filled(ctx, gltf.textures().count(), None, "gltf-texture-id-map")?,
         default_sampler: None,
         default_material: None,
-        material_ids: try_vec_filled(
-            &mut ctx.services()?,
-            ImportStorageClass::FormatNormalization,
-            material_count,
-            None,
-            "gltf-material-id-map",
-        )?,
+        material_ids: try_vec_filled(ctx, material_count, None, "gltf-material-id-map")?,
     };
     build_shared_appearance_resources(
         ctx,
@@ -1490,16 +1283,10 @@ fn build_appearance_storage<'scope>(
             prepared.geometry_contracts.needs_default_material,
         ))
         .ok_or_else(|| ctx.allocation_failure("gltf-authoring-material-count"))?;
-    authoring_u32(
-        &mut ctx.services()?,
-        material_count,
-        "gltf-authoring-material-count",
-    )?;
-    storage
-        .materials
-        .try_reserve(&mut ctx.services()?, material_count)?;
+    authoring_u32(ctx, material_count, "gltf-authoring-material-count")?;
+    ctx.reserve(&mut storage.materials, material_count)?;
     for (material_index, material) in gltf.materials().enumerate() {
-        poll_parser_loop(&mut ctx.services()?, material_index)?;
+        poll_parser_loop(ctx, material_index)?;
         if !closure
             .materials
             .as_slice()
@@ -1510,7 +1297,7 @@ fn build_appearance_storage<'scope>(
             continue;
         }
         let local_id = MaterialLocalId::new(authoring_u32(
-            &mut ctx.services()?,
+            ctx,
             storage.materials.len(),
             "gltf-authoring-material-id",
         )?);
@@ -1535,7 +1322,7 @@ fn build_appearance_storage<'scope>(
 }
 
 fn build_shared_appearance_resources<'scope>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     gltf: &crate::document::Document<'_>,
     buffers: &[Option<BufferData<'_>>],
     resolved_texture_uris: &ResolvedTextureUris<'_>,
@@ -1544,17 +1331,11 @@ fn build_shared_appearance_resources<'scope>(
     storage: &mut AppearanceStorage<'scope>,
 ) -> Result<()> {
     let selected_image_count = selected_count(ctx, closure.images.as_slice())?;
-    storage
-        .images
-        .try_reserve(&mut ctx.services()?, selected_image_count)?;
-    storage
-        .image_names
-        .try_reserve(&mut ctx.services()?, selected_image_count)?;
-    storage
-        .encoded_image_payloads
-        .try_reserve(&mut ctx.services()?, selected_image_count)?;
+    ctx.reserve(&mut storage.images, selected_image_count)?;
+    ctx.reserve(&mut storage.image_names, selected_image_count)?;
+    ctx.reserve(&mut storage.encoded_image_payloads, selected_image_count)?;
     for (image_index, image) in gltf.images().enumerate() {
-        poll_parser_loop(&mut ctx.services()?, image_index)?;
+        poll_parser_loop(ctx, image_index)?;
         if !closure
             .images
             .as_slice()
@@ -1574,11 +1355,8 @@ fn build_shared_appearance_resources<'scope>(
                     "gltf-data-uri-image",
                     None,
                 )?;
-                let media_type = image_media_type(
-                    &mut ctx.services()?,
-                    image_index,
-                    mime_type.or(decoded.media_type),
-                )?;
+                let media_type =
+                    image_media_type(ctx, image_index, mime_type.or(decoded.media_type))?;
                 (
                     store_encoded_image_payload(storage, decoded.bytes)?,
                     0,
@@ -1611,14 +1389,15 @@ fn build_shared_appearance_resources<'scope>(
                         resource_index,
                     ))
                 } else {
-                    let layout = ctx.bind_group([ImportWorkClass::CanonicalStringBytes])?;
-                    ctx.child(&layout, [to_u64(resolved.len())], |child| {
-                        child.run([to_u64(resolved.len())], || {
-                            Ok::<_, ContentError>(ImagePayloadStorage::SessionResource(
-                                ResourceIdentityLocalId::new(resource_index),
-                            ))
-                        })
-                    })?
+                    ctx.charge_batch([(
+                        ImportWorkClass::CanonicalStringBytes,
+                        to_u64(resolved.len()),
+                    )])?;
+                    {
+                        ImagePayloadStorage::SessionResource(ResourceIdentityLocalId::new(
+                            resource_index,
+                        ))
+                    }
                 };
                 (payload, resource_index, media_type)
             }
@@ -1627,17 +1406,17 @@ fn build_shared_appearance_resources<'scope>(
                 (
                     store_encoded_image_payload(storage, bytes)?,
                     provenance,
-                    image_media_type(&mut ctx.services()?, image_index, Some(mime_type))?,
+                    image_media_type(ctx, image_index, Some(mime_type))?,
                 )
             }
         };
         let local_id = ImageLocalId::new(authoring_u32(
-            &mut ctx.services()?,
+            ctx,
             storage.images.len(),
             "gltf-authoring-image-id",
         )?);
-        storage.images.try_push(
-            &mut ctx.services()?,
+        ctx.push(
+            &mut storage.images,
             ImageStorage {
                 payload,
                 provenance,
@@ -1648,10 +1427,8 @@ fn build_shared_appearance_resources<'scope>(
         let name = if name_bytes == 0 {
             image.name()
         } else {
-            let layout = ctx.bind_group([ImportWorkClass::CanonicalStringBytes])?;
-            ctx.child(&layout, [to_u64(name_bytes)], |child| {
-                child.run([to_u64(name_bytes)], || Ok::<_, ContentError>(image.name()))
-            })?
+            ctx.charge_batch([(ImportWorkClass::CanonicalStringBytes, to_u64(name_bytes))])?;
+            image.name()
         };
         storage.image_names.try_push_reserved(owned_name(
             ctx,
@@ -1665,19 +1442,17 @@ fn build_shared_appearance_resources<'scope>(
     }
 
     let selected_sampler_count = selected_count(ctx, closure.samplers.as_slice())?;
-    storage
-        .samplers
-        .try_reserve(&mut ctx.services()?, selected_sampler_count)?;
-    storage.sampler_names.try_reserve(
-        &mut ctx.services()?,
+    ctx.reserve(&mut storage.samplers, selected_sampler_count)?;
+    ctx.reserve(
+        &mut storage.sampler_names,
         selected_sampler_count.saturating_add(1),
     )?;
-    storage.sampler_provenance.try_reserve(
-        &mut ctx.services()?,
+    ctx.reserve(
+        &mut storage.sampler_provenance,
         selected_sampler_count.saturating_add(1),
     )?;
     for (sampler_index, sampler) in gltf.samplers().enumerate() {
-        poll_parser_loop(&mut ctx.services()?, sampler_index)?;
+        poll_parser_loop(ctx, sampler_index)?;
         if !closure
             .samplers
             .as_slice()
@@ -1688,33 +1463,27 @@ fn build_shared_appearance_resources<'scope>(
             continue;
         }
         let local_id = SamplerLocalId::new(authoring_u32(
-            &mut ctx.services()?,
+            ctx,
             storage.samplers.len(),
             "gltf-authoring-sampler-id",
         )?);
-        storage.samplers.try_push(
-            &mut ctx.services()?,
+        ctx.push(
+            &mut storage.samplers,
             SamplerAuthoring::new(map_sampler(sampler)),
         )?;
         let name_bytes = sampler.name().map_or(0, str::len);
         let name = if name_bytes == 0 {
             sampler.name()
         } else {
-            let layout = ctx.bind_group([ImportWorkClass::CanonicalStringBytes])?;
-            ctx.child(&layout, [to_u64(name_bytes)], |child| {
-                child.run([to_u64(name_bytes)], || {
-                    Ok::<_, ContentError>(sampler.name())
-                })
-            })?
+            ctx.charge_batch([(ImportWorkClass::CanonicalStringBytes, to_u64(name_bytes))])?;
+            sampler.name()
         };
         storage.sampler_names.try_push_reserved(owned_name(
             ctx,
             name,
             "gltf-normalized-sampler-name",
         )?)?;
-        storage
-            .sampler_provenance
-            .try_push(&mut ctx.services()?, 0)?;
+        ctx.push(&mut storage.sampler_provenance, 0)?;
         let Some(slot) = storage.sampler_ids.as_mut_slice().get_mut(sampler_index) else {
             return Err(gltf_parse_error("glTF sampler id map is incomplete"));
         };
@@ -1722,17 +1491,11 @@ fn build_shared_appearance_resources<'scope>(
     }
 
     let selected_texture_count = selected_count(ctx, closure.textures.as_slice())?;
-    storage
-        .textures
-        .try_reserve(&mut ctx.services()?, selected_texture_count)?;
-    storage
-        .texture_provenance
-        .try_reserve(&mut ctx.services()?, selected_texture_count)?;
-    storage
-        .texture_names
-        .try_reserve(&mut ctx.services()?, selected_texture_count)?;
+    ctx.reserve(&mut storage.textures, selected_texture_count)?;
+    ctx.reserve(&mut storage.texture_provenance, selected_texture_count)?;
+    ctx.reserve(&mut storage.texture_names, selected_texture_count)?;
     for (texture_index, texture) in gltf.textures().enumerate() {
-        poll_parser_loop(&mut ctx.services()?, texture_index)?;
+        poll_parser_loop(ctx, texture_index)?;
         if !closure
             .textures
             .as_slice()
@@ -1770,35 +1533,31 @@ fn build_shared_appearance_resources<'scope>(
                     default_sampler
                 } else {
                     let default_sampler = SamplerLocalId::new(authoring_u32(
-                        &mut ctx.services()?,
+                        ctx,
                         storage.samplers.len(),
                         "gltf-authoring-default-sampler-id",
                     )?);
-                    storage.samplers.try_push(
-                        &mut ctx.services()?,
+                    ctx.push(
+                        &mut storage.samplers,
                         SamplerAuthoring::new(map_sampler(texture.sampler())),
                     )?;
                     storage.sampler_names.try_push_reserved(None)?;
-                    storage
-                        .sampler_provenance
-                        .try_push(&mut ctx.services()?, 0)?;
+                    ctx.push(&mut storage.sampler_provenance, 0)?;
                     storage.default_sampler = Some(default_sampler);
                     default_sampler
                 }
             }
         };
         let local_id = TextureLocalId::new(authoring_u32(
-            &mut ctx.services()?,
+            ctx,
             storage.textures.len(),
             "gltf-authoring-texture-id",
         )?);
-        storage.textures.try_push(
-            &mut ctx.services()?,
+        ctx.push(
+            &mut storage.textures,
             TextureAuthoring::new(image_id, sampler_id),
         )?;
-        storage
-            .texture_provenance
-            .try_push(&mut ctx.services()?, 0)?;
+        ctx.push(&mut storage.texture_provenance, 0)?;
         storage.texture_names.try_push_reserved(owned_name(
             ctx,
             texture.name(),
@@ -1822,7 +1581,7 @@ fn store_encoded_image_payload<'scope>(
 }
 
 fn image_media_type(
-    _ctx: &mut ParseServices<'_, '_, '_>,
+    _ctx: &mut ParseContext<'_, '_>,
     image_index: usize,
     media_type: Option<&str>,
 ) -> Result<Option<ExtensionMediaType>> {
@@ -1837,7 +1596,7 @@ fn image_media_type(
 }
 
 fn copy_buffer_view_image<'scope>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     buffers: &[Option<BufferData<'_>>],
     view: crate::document::View<'_>,
     image_index: usize,
@@ -1888,33 +1647,20 @@ struct GeometryContracts<'scope> {
 }
 
 fn preflight_geometry_contracts<'scope>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     gltf: &crate::document::Document<'_>,
     material_count: usize,
     closure: &ResourceClosure<'_>,
     materials: &MaterialContracts<'_>,
 ) -> Result<GeometryContracts<'scope>> {
-    let mesh_count = {
-        ctx.poll()?;
-        let value = gltf.meshes().count();
-        ctx.poll()?;
-        Ok::<_, ContentError>(value)
-    }?;
+    let mesh_count = { gltf.meshes().count() };
     let selected_mesh_count = selected_count(ctx, closure.meshes.as_slice())?;
     {
-        let argument_0 = ctx.services()?.limits().max_meshes;
-        enforce_usize_limit(
-            &mut ctx.services()?,
-            "max_meshes",
-            selected_mesh_count,
-            argument_0,
-        )
+        let argument_0 = ctx.limits().max_meshes;
+        enforce_usize_limit(ctx, "max_meshes", selected_mesh_count, argument_0)
     }?;
-    let mut meshes = ctx.services()?.metered_vec(
-        ImportStorageClass::FormatNormalization,
-        "gltf-geometry-contract-meshes",
-    );
-    meshes.try_reserve(&mut ctx.services()?, mesh_count)?;
+    let mut meshes = ctx.vec("gltf-geometry-contract-meshes");
+    ctx.reserve(&mut meshes, mesh_count)?;
 
     let mut total_primitives = 0usize;
     let mut total_vertices = 0usize;
@@ -1926,7 +1672,7 @@ fn preflight_geometry_contracts<'scope>(
     let mut total_influence_offsets = 0usize;
     let mut needs_default_material = false;
     for (mesh_ordinal, mesh) in gltf.meshes().enumerate() {
-        poll_parser_loop(&mut ctx.services()?, mesh_ordinal)?;
+        poll_parser_loop(ctx, mesh_ordinal)?;
         if !closure
             .meshes
             .as_slice()
@@ -1937,29 +1683,21 @@ fn preflight_geometry_contracts<'scope>(
             meshes.try_push_reserved(None)?;
             continue;
         }
-        let primitive_count = {
-            ctx.poll()?;
-            let value = mesh.primitives().len();
-            ctx.poll()?;
-            Ok::<_, ContentError>(value)
-        }?;
+        let primitive_count = { mesh.primitives().len() };
         total_primitives = {
-            let argument_0 = ctx.services()?.limits().max_primitives;
+            let argument_0 = ctx.limits().max_primitives;
             checked_add_with_limit(
-                &mut ctx.services()?,
+                ctx,
                 "max_primitives",
                 total_primitives,
                 primitive_count,
                 argument_0,
             )
         }?;
-        let mut primitives = ctx.services()?.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "gltf-geometry-contract-primitives",
-        );
-        primitives.try_reserve(&mut ctx.services()?, primitive_count)?;
+        let mut primitives = ctx.vec("gltf-geometry-contract-primitives");
+        ctx.reserve(&mut primitives, primitive_count)?;
         for (primitive_ordinal, primitive) in mesh.primitives().enumerate() {
-            poll_parser_loop(&mut ctx.services()?, primitive_ordinal)?;
+            poll_parser_loop(ctx, primitive_ordinal)?;
             let contract = validate_primitive_contract(
                 ctx,
                 gltf,
@@ -1968,7 +1706,7 @@ fn preflight_geometry_contracts<'scope>(
                 material_count,
             )?;
             if let Some(material) = contract.material_index {
-                let material = materials.material(&mut ctx.services()?, material)?;
+                let material = materials.material(ctx, material)?;
                 if material.requires_tangent_space {
                     let has_normal = primitive.get(&Semantic::Normals).is_some();
                     let has_tangent = primitive.get(&Semantic::Tangents).is_some();
@@ -1981,9 +1719,9 @@ fn preflight_geometry_contracts<'scope>(
             }
             needs_default_material |= contract.material_index.is_none();
             total_vertices = {
-                let argument_0 = ctx.services()?.limits().max_vertices;
+                let argument_0 = ctx.limits().max_vertices;
                 checked_add_with_limit(
-                    &mut ctx.services()?,
+                    ctx,
                     "max_vertices",
                     total_vertices,
                     contract.position_count,
@@ -1991,9 +1729,9 @@ fn preflight_geometry_contracts<'scope>(
                 )
             }?;
             total_faces = {
-                let argument_0 = ctx.services()?.limits().max_faces;
+                let argument_0 = ctx.limits().max_faces;
                 checked_add_with_limit(
-                    &mut ctx.services()?,
+                    ctx,
                     "max_faces",
                     total_faces,
                     contract.face_count,
@@ -2001,9 +1739,9 @@ fn preflight_geometry_contracts<'scope>(
                 )
             }?;
             total_topology_cells = {
-                let argument_0 = ctx.services()?.limits().max_total_topology_cells;
+                let argument_0 = ctx.limits().max_total_topology_cells;
                 checked_add_with_limit(
-                    &mut ctx.services()?,
+                    ctx,
                     "max_total_topology_cells",
                     total_topology_cells,
                     contract.index_count,
@@ -2011,9 +1749,9 @@ fn preflight_geometry_contracts<'scope>(
                 )
             }?;
             total_attribute_streams = {
-                let argument_0 = ctx.services()?.limits().max_total_vertex_attribute_streams;
+                let argument_0 = ctx.limits().max_total_vertex_attribute_streams;
                 checked_add_with_limit(
-                    &mut ctx.services()?,
+                    ctx,
                     "max_total_vertex_attribute_streams",
                     total_attribute_streams,
                     contract.attribute_stream_count,
@@ -2025,9 +1763,9 @@ fn preflight_geometry_contracts<'scope>(
                 .checked_mul(contract.attribute_stream_count)
                 .ok_or_else(|| ctx.allocation_failure("gltf-attribute-cell-counter"))?;
             total_attribute_cells = {
-                let argument_0 = ctx.services()?.limits().max_total_vertex_attribute_cells;
+                let argument_0 = ctx.limits().max_total_vertex_attribute_cells;
                 checked_add_with_limit(
-                    &mut ctx.services()?,
+                    ctx,
                     "max_total_vertex_attribute_cells",
                     total_attribute_cells,
                     attribute_cells,
@@ -2035,28 +1773,20 @@ fn preflight_geometry_contracts<'scope>(
                 )
             }?;
             total_influence_cells = {
-                let argument_0 = ctx.services()?.limits().max_influence_cells;
+                let argument_0 = ctx.limits().max_influence_cells;
                 checked_add_with_limit(
-                    &mut ctx.services()?,
+                    ctx,
                     "max_influence_cells",
                     total_influence_cells,
                     contract.influences.cell_count,
                     argument_0,
                 )
             }?;
-            authoring_u32(
-                &mut ctx.services()?,
-                total_influence_cells,
-                "gltf-total-influence-cells",
-            )?;
+            authoring_u32(ctx, total_influence_cells, "gltf-total-influence-cells")?;
             total_influence_offsets = total_influence_offsets
                 .checked_add(contract.influences.offset_count)
                 .ok_or_else(|| ctx.allocation_failure("gltf-total-influence-offsets"))?;
-            authoring_u32(
-                &mut ctx.services()?,
-                total_influence_offsets,
-                "gltf-total-influence-offsets",
-            )?;
+            authoring_u32(ctx, total_influence_offsets, "gltf-total-influence-offsets")?;
             primitives.try_push_reserved(contract)?;
         }
         meshes.try_push_reserved(Some(MeshContracts { primitives }))?;
@@ -2105,21 +1835,18 @@ impl fmt::Display for AccessorOwner {
 }
 
 fn validate_primitive_contract(
-    ctx: &mut ParseRoot<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     gltf: &crate::document::Document<'_>,
     mesh_index: usize,
     primitive_index: usize,
     material_count: usize,
 ) -> Result<PrimitiveContract> {
-    let primitive = json_primitive(&mut ctx.services()?, gltf, mesh_index, primitive_index)?;
+    let primitive = json_primitive(ctx, gltf, mesh_index, primitive_index)?;
     let attribute_stream_count = primitive.attributes.len();
     {
-        let argument_0 = ctx
-            .services()?
-            .limits()
-            .max_vertex_attribute_streams_per_mesh;
+        let argument_0 = ctx.limits().max_vertex_attribute_streams_per_mesh;
         enforce_usize_limit(
-            &mut ctx.services()?,
+            ctx,
             "max_vertex_attribute_streams_per_mesh",
             attribute_stream_count,
             argument_0,
@@ -2161,20 +1888,14 @@ fn validate_primitive_contract(
             json::mesh::Semantic::Colors(_) => "COLOR",
             json::mesh::Semantic::Joints(_) => "JOINTS",
             json::mesh::Semantic::Weights(_) => "WEIGHTS",
-            json::mesh::Semantic::Extras(_) => {
-                return Err(GltfFailure::unsupported(
-                    "custom-attribute",
-                    "custom glTF vertex attributes are outside the admitted profile",
-                )
-                .into());
-            }
+            json::mesh::Semantic::Custom(_) => "custom",
         };
         let info = accessor::validate_mesh_attribute(
             ctx,
             gltf,
             accessor.value(),
             owner,
-            MeshAttributeUse::Base(*semantic),
+            MeshAttributeUse::Base(semantic.clone()),
         )?;
         if info.count != position_count {
             return Err(ContentError::parse(
@@ -2192,7 +1913,7 @@ fn validate_primitive_contract(
     let index_count = if let Some(index_accessor) = primitive.indices {
         Some(
             validate_accessor(
-                &mut ctx.services()?,
+                ctx,
                 gltf,
                 index_accessor.value(),
                 owner,
@@ -2212,7 +1933,7 @@ fn validate_primitive_contract(
         None
     };
     let corner_count = index_count.unwrap_or(position_count);
-    let face_count = primitive_face_count(&mut ctx.services()?, owner, mode, corner_count)?;
+    let face_count = primitive_face_count(ctx, owner, mode, corner_count)?;
     let index_count = index_count.unwrap_or_default();
 
     let material_index = primitive.material.map(|material| material.value());
@@ -2242,7 +1963,7 @@ fn validate_primitive_contract(
 /// glTF requires a complete nonempty primitive; core topology also admits empty authoring input.
 /// Count canonical topology elements (including points/segments) before dependency I/O.
 fn primitive_face_count(
-    _ctx: &mut ParseServices<'_, '_, '_>,
+    _ctx: &mut ParseContext<'_, '_>,
     owner: AccessorOwner,
     mode: Mode,
     corners: usize,
@@ -2264,7 +1985,7 @@ fn primitive_face_count(
 }
 
 fn json_primitive<'a>(
-    ctx: &mut ParseServices<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     gltf: &'a crate::document::Document<'_>,
     mesh_index: usize,
     primitive_index: usize,
@@ -2282,7 +2003,7 @@ fn json_primitive<'a>(
         })
 }
 
-fn poll_parser_loop(ctx: &mut ParseServices<'_, '_, '_>, completed: usize) -> Result<()> {
+fn poll_parser_loop(ctx: &mut ParseContext<'_, '_>, completed: usize) -> Result<()> {
     if completed.is_multiple_of(GEOMETRY_POLL_INTERVAL) {
         ctx.poll()?;
     }
@@ -2290,14 +2011,14 @@ fn poll_parser_loop(ctx: &mut ParseServices<'_, '_, '_>, completed: usize) -> Re
 }
 
 fn collect_exact<'scope, T>(
-    ctx: &mut ParseServices<'_, '_, 'scope>,
-    class: ImportStorageClass,
+    ctx: &mut ParseContext<'scope, '_>,
+
     expected: usize,
     allocation: &'static str,
     values: impl Iterator<Item = T>,
 ) -> Result<MeteredVec<'scope, T>> {
-    let mut collected = ctx.metered_vec(class, allocation);
-    collected.try_reserve(ctx, expected)?;
+    let mut collected = ctx.vec(allocation);
+    ctx.reserve(&mut collected, expected)?;
     for value in values {
         poll_parser_loop(ctx, collected.len())?;
         if collected.len() == expected {
@@ -2316,61 +2037,50 @@ fn collect_exact<'scope, T>(
     Ok(collected)
 }
 
-fn collect_exact_with_work<'scope, T, const N: usize>(
-    ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, N, true>,
+fn collect_scene_roots<'session>(
+    ctx: &mut ParseContext<'session, '_>,
     expected: usize,
-    allocation: &'static str,
-    _operation: &'static str,
-    mut values: impl Iterator<Item = T>,
-    per_item: [u64; N],
-) -> Result<MeteredVec<'scope, T>> {
-    let mut collected = ctx
-        .services()?
-        .metered_vec(ImportStorageClass::FormatNormalization, allocation);
-    collected.try_reserve(&mut ctx.services()?, expected)?;
-    loop {
-        if collected.len().is_multiple_of(GEOMETRY_POLL_INTERVAL) {
-            ctx.poll()?;
+    mut values: impl Iterator<Item = usize>,
+) -> Result<MeteredVec<'session, usize>> {
+    let mut roots = ctx.vec("gltf-scene-roots");
+    ctx.reserve(&mut roots, expected)?;
+    for start in (0..expected).step_by(GEOMETRY_POLL_INTERVAL) {
+        let count = (expected - start).min(GEOMETRY_POLL_INTERVAL);
+        ctx.charge(ImportWorkClass::GraphWork, to_u64(count))?;
+        for _ in 0..count {
+            let value = values
+                .next()
+                .ok_or_else(|| gltf_parse_error("glTF scene roots ended early"))?;
+            roots.try_push_reserved(value)?;
         }
-        let next = values.next();
-        let Some(value) = next else {
-            break;
-        };
-        if collected.len() == expected {
-            return Err(gltf_parse_error(format_args!(
-                "{allocation} produced more than {expected} values"
-            )));
-        }
-        ctx.run(per_item, || collected.try_push_reserved(value))?;
     }
-    if collected.len() != expected {
-        return Err(gltf_parse_error(format_args!(
-            "{allocation} produced {} values, expected {expected}",
-            collected.len()
-        )));
+    if values.next().is_some() {
+        return Err(gltf_parse_error(
+            "glTF scene roots exceed their admitted count",
+        ));
     }
-    Ok(collected)
+    Ok(roots)
 }
 
 fn try_vec_capacity<'scope, T>(
-    ctx: &mut ParseServices<'_, '_, 'scope>,
-    class: ImportStorageClass,
+    ctx: &mut ParseContext<'scope, '_>,
+
     capacity: usize,
     allocation: &'static str,
 ) -> Result<MeteredVec<'scope, T>> {
-    let mut values = ctx.metered_vec(class, allocation);
-    values.try_reserve(ctx, capacity)?;
+    let mut values = ctx.vec(allocation);
+    ctx.reserve(&mut values, capacity)?;
     Ok(values)
 }
 
 fn try_vec_filled<'scope, T: Copy>(
-    ctx: &mut ParseServices<'_, '_, 'scope>,
-    class: ImportStorageClass,
+    ctx: &mut ParseContext<'scope, '_>,
+
     length: usize,
     value: T,
     allocation: &'static str,
 ) -> Result<MeteredVec<'scope, T>> {
-    let mut values = try_vec_capacity(ctx, class, length, allocation)?;
+    let mut values = try_vec_capacity(ctx, length, allocation)?;
     for index in 0..length {
         poll_parser_loop(ctx, index)?;
         values.try_push_reserved(value)?;
@@ -2378,61 +2088,46 @@ fn try_vec_filled<'scope, T: Copy>(
     Ok(values)
 }
 
-fn build_geometry_storage<'region, 'scope>(
-    ctx: &mut ParseRoot<'_, 'region, 'scope>,
+fn build_geometry_storage<'scope>(
+    ctx: &mut ParseContext<'scope, '_>,
     gltf: &crate::document::Document<'_>,
     buffers: &[Option<BufferData<'_>>],
     contracts: &GeometryContracts<'_>,
     appearance: &AppearanceStorage<'_>,
 ) -> Result<GeometryStorage<'scope>> {
-    let mesh_count = {
-        ctx.poll()?;
-        let value = gltf.meshes().count();
-        ctx.poll()?;
-        Ok::<_, ContentError>(value)
-    }?;
+    let mesh_count = { gltf.meshes().count() };
     if contracts.meshes.len() != mesh_count {
         return Err(gltf_parse_error(
             "glTF geometry contract mesh count changed before materialization",
         ));
     }
-    let mut logical_meshes = ctx.services()?.metered_vec(
-        ImportStorageClass::SceneConstruction,
-        "gltf-authoring-logical-meshes",
-    );
+    let mut logical_meshes = ctx.vec("gltf-authoring-logical-meshes");
     let mut selected_mesh_count = 0;
     for (index, mesh) in contracts.meshes.as_slice().iter().enumerate() {
-        poll_parser_loop(&mut ctx.services()?, index)?;
+        poll_parser_loop(ctx, index)?;
         selected_mesh_count += usize::from(mesh.is_some());
     }
-    logical_meshes.try_reserve(&mut ctx.services()?, selected_mesh_count)?;
-    let mut logical_mesh_ids = try_vec_filled(
-        &mut ctx.services()?,
-        ImportStorageClass::FormatNormalization,
-        mesh_count,
-        None,
-        "gltf-logical-mesh-id-map",
-    )?;
+    ctx.reserve(&mut logical_meshes, selected_mesh_count)?;
+    let mut logical_mesh_ids = try_vec_filled(ctx, mesh_count, None, "gltf-logical-mesh-id-map")?;
     let available_provenance_count = {
-        let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-        ctx.child(&layout, [to_u64(buffers.len())], |child| -> Result<_> {
-            let mut count = 0usize;
-            for (index, buffer) in buffers.iter().enumerate() {
-                poll_parser_loop(&mut child.services()?, index)?;
-                child.run([1], || {
+        let mut count = 0usize;
+        for (index, buffer) in buffers.iter().enumerate() {
+            poll_parser_loop(ctx, index)?;
+            {
+                ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                {
                     count += usize::from(buffer.is_some());
-                    Ok::<_, ContentError>(())
-                })?;
-            }
-            Ok(count.max(1))
-        })
-    }?;
+                }
+            };
+        }
+        count.max(1)
+    };
     let mut primitive_provenance_capacity = 0usize;
     for (mesh_index, mesh) in contracts.meshes.as_slice().iter().enumerate() {
-        poll_parser_loop(&mut ctx.services()?, mesh_index)?;
+        poll_parser_loop(ctx, mesh_index)?;
         let Some(mesh) = mesh else { continue };
         for (index, primitive) in mesh.primitives.as_slice().iter().enumerate() {
-            poll_parser_loop(&mut ctx.services()?, index)?;
+            poll_parser_loop(ctx, index)?;
             let reference_count = primitive
                 .attribute_stream_count
                 .checked_add(1)
@@ -2444,22 +2139,14 @@ fn build_geometry_storage<'region, 'scope>(
         }
     }
     let mut primitive_provenance = try_vec_capacity(
-        &mut ctx.services()?,
-        ImportStorageClass::FormatNormalization,
+        ctx,
         primitive_provenance_capacity,
         "gltf-primitive-buffer-provenance",
     )?;
-    let mut pending_provenance = ctx.services()?.metered_vec(
-        ImportStorageClass::FormatNormalization,
-        "gltf-primitive-pending-provenance",
-    );
-    let primitive_work = ctx.bind_group([ImportWorkClass::Primitives, ImportWorkClass::Faces])?;
-    let mesh_work = ctx.bind_group([
-        ImportWorkClass::Meshes,
-        ImportWorkClass::CanonicalStringBytes,
-    ])?;
+    let mut pending_provenance = ctx.vec("gltf-primitive-pending-provenance");
+
     for (mesh_ordinal, mesh) in gltf.meshes().enumerate() {
-        poll_parser_loop(&mut ctx.services()?, mesh_ordinal)?;
+        poll_parser_loop(ctx, mesh_ordinal)?;
         let mesh_contracts = contracts
             .meshes
             .as_slice()
@@ -2469,7 +2156,7 @@ fn build_geometry_storage<'region, 'scope>(
             continue;
         };
         let logical_mesh_id = LogicalMeshLocalId::new(authoring_u32(
-            &mut ctx.services()?,
+            ctx,
             logical_meshes.len(),
             "gltf-authoring-logical-mesh-id",
         )?);
@@ -2478,29 +2165,23 @@ fn build_geometry_storage<'region, 'scope>(
         };
         *slot = Some(logical_mesh_id);
         let name_bytes = mesh.name().map_or(0, str::len);
-        let name = ctx.child(&mesh_work, [1, to_u64(name_bytes)], |child| {
-            child.run([1, to_u64(name_bytes)], || {
-                Ok::<_, ContentError>(mesh.name())
-            })
-        })?;
-        let primitive_count = {
-            ctx.poll()?;
-            let value = mesh.primitives().len();
-            ctx.poll()?;
-            Ok::<_, ContentError>(value)
-        }?;
+        let name = {
+            ctx.charge_batch([
+                (ImportWorkClass::Meshes, 1),
+                (ImportWorkClass::CanonicalStringBytes, to_u64(name_bytes)),
+            ])?;
+            mesh.name()
+        };
+        let primitive_count = { mesh.primitives().len() };
         if mesh_contracts.primitives.len() != primitive_count {
             return Err(gltf_parse_error(
                 "glTF geometry contract primitive count changed before materialization",
             ));
         }
-        let mut primitives = ctx.services()?.metered_vec(
-            ImportStorageClass::SceneConstruction,
-            "gltf-authoring-primitives-per-logical-mesh",
-        );
-        primitives.try_reserve(&mut ctx.services()?, primitive_count)?;
+        let mut primitives = ctx.vec("gltf-authoring-primitives-per-logical-mesh");
+        ctx.reserve(&mut primitives, primitive_count)?;
         for (primitive_ordinal, primitive) in mesh.primitives().enumerate() {
-            poll_parser_loop(&mut ctx.services()?, primitive_ordinal)?;
+            poll_parser_loop(ctx, primitive_ordinal)?;
             let contract = *mesh_contracts
                 .primitives
                 .as_slice()
@@ -2510,7 +2191,6 @@ fn build_geometry_storage<'region, 'scope>(
                 })?;
             primitives.try_push_reserved(build_primitive_authoring(
                 ctx,
-                &primitive_work,
                 buffers,
                 &mesh,
                 primitive,
@@ -2536,9 +2216,8 @@ fn build_geometry_storage<'region, 'scope>(
     clippy::too_many_arguments,
     reason = "the existing authoring inputs borrow separate admitted provenance output and reusable scratch"
 )]
-fn build_primitive_authoring<'region, 'scope>(
-    ctx: &mut ParseRoot<'_, 'region, 'scope>,
-    primitive_work: &ParseWorkLayout<'region, 2>,
+fn build_primitive_authoring<'scope>(
+    ctx: &mut ParseContext<'scope, '_>,
     buffers: &[Option<BufferData<'_>>],
     mesh: &crate::document::Mesh<'_>,
     primitive: crate::document::Primitive<'_>,
@@ -2558,171 +2237,243 @@ fn build_primitive_authoring<'region, 'scope>(
     let collection_work = to_u64(accessor_count)
         .checked_mul(2 * AccessorSources::COLLECTION_WORK_BOUND)
         .ok_or_else(|| ctx.allocation_failure("gltf-primitive-provenance-work"))?;
-    let collection_layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-    let source_attributes = ctx.child(&collection_layout, [collection_work], |child| {
-        child.run([collection_work], || {
-            Ok::<_, ContentError>(primitive.attributes())
-        })
-    })?;
-    pending_provenance.try_reserve(&mut ctx.services()?, provenance_references)?;
-    let (output, non_unit_rows) = ctx.parent(primitive_work, [1, to_u64(contract.face_count)], |parent| -> Result<_> {
-            let mut children_loan = parent.children()?;
-            let children = &mut children_loan;
+
+    let source_attributes = {
+        ctx.charge_batch([(ImportWorkClass::WorkUnits, collection_work)])?;
+        primitive.attributes()
+    };
+    ctx.reserve(&mut *pending_provenance, provenance_references)?;
+    let (output, non_unit_rows) = {
+        ctx.charge_batch([
+            (ImportWorkClass::Primitives, 1),
+            (ImportWorkClass::Faces, to_u64(contract.face_count)),
+        ])?;
+        {
             let provenance_offset = provenance.len();
             for (ordinal, (_, accessor)) in source_attributes.enumerate() {
-                poll_parser_loop(&mut children.services()?, ordinal)?;
+                poll_parser_loop(ctx, ordinal)?;
                 pending_provenance.try_extend_from_slice_reserved(
-                    accessor_provenance(&mut children.services()?, buffers, accessor)?.as_slice(),
+                    accessor_provenance(ctx, buffers, accessor)?.as_slice(),
                 )?;
             }
             if let Some(accessor) = primitive.indices() {
                 pending_provenance.try_extend_from_slice_reserved(
-                    accessor_provenance(&mut children.services()?, buffers, accessor)?.as_slice(),
+                    accessor_provenance(ctx, buffers, accessor)?.as_slice(),
                 )?;
             }
-            try_extend_provenance_unique(children, provenance, pending_provenance)?;
-            let position_source = primitive.get(&Semantic::Positions)
-                .ok_or_else(|| gltf_parse_error("glTF POSITION accessor disappeared after preflight"))?;
+            try_extend_provenance_unique(ctx, provenance, pending_provenance)?;
+            let position_source = primitive.get(&Semantic::Positions).ok_or_else(|| {
+                gltf_parse_error("glTF POSITION accessor disappeared after preflight")
+            })?;
             let positions = accessor::collect_mesh_attribute::<3>(
-                children, position_source, buffers, Semantic::Positions,
-                contract.position_count, "gltf-position-values",
+                ctx,
+                position_source,
+                buffers,
+                Semantic::Positions,
+                contract.position_count,
+                "gltf-position-values",
             )?;
-            let normals = primitive.get(&Semantic::Normals).map(|source| {
-                accessor::collect_mesh_attribute::<3>(
-                    children, source, buffers, Semantic::Normals,
-                    contract.position_count, "gltf-normal-values",
-                )
-            })
-            .transpose()?;
+            let normals = primitive
+                .get(&Semantic::Normals)
+                .map(|source| {
+                    accessor::collect_mesh_attribute::<3>(
+                        ctx,
+                        source,
+                        buffers,
+                        Semantic::Normals,
+                        contract.position_count,
+                        "gltf-normal-values",
+                    )
+                })
+                .transpose()?;
             let normals = match normals {
                 Some(normals) => normals,
-                None => children.services()?.metered_vec(ImportStorageClass::SceneConstruction, "gltf-normal-values"),
+                None => ctx.vec("gltf-normal-values"),
             };
-            let tangents = primitive.get(&Semantic::Tangents).map(|source| {
-                accessor::collect_mesh_attribute::<4>(
-                    children, source, buffers, Semantic::Tangents,
-                    contract.position_count, "gltf-tangent-values",
-                )
-            })
-            .transpose()?;
+            let tangents = primitive
+                .get(&Semantic::Tangents)
+                .map(|source| {
+                    accessor::collect_mesh_attribute::<4>(
+                        ctx,
+                        source,
+                        buffers,
+                        Semantic::Tangents,
+                        contract.position_count,
+                        "gltf-tangent-values",
+                    )
+                })
+                .transpose()?;
             let tangents = match tangents {
                 Some(tangents) => tangents,
-                None => children.services()?.metered_vec(ImportStorageClass::SceneConstruction, "gltf-tangent-values"),
+                None => ctx.vec("gltf-tangent-values"),
             };
-            let indices = { children.services()?.poll()?; let value = primitive.indices().map(|source| -> Result<_> {
-                    let indices = accessor::bind(&mut children.services()?, source, buffers)?.indices().ok_or_else(|| {
-                        GltfFailure::invalid_accessor(Some(source.index()), "invalid index accessor encoding")
-                    })?;
-                    collect_indices(children, contract, indices)
-                }).transpose(); children.poll_result(value) }?;
+            let indices = {
+                ctx.poll()?;
+                let value = primitive
+                    .indices()
+                    .map(|source| -> Result<_> {
+                        let indices =
+                            accessor::bind(ctx, source, buffers)?
+                                .indices()
+                                .ok_or_else(|| {
+                                    GltfFailure::invalid_accessor(
+                                        Some(source.index()),
+                                        "invalid index accessor encoding",
+                                    )
+                                })?;
+                        collect_indices(ctx, contract, indices)
+                    })
+                    .transpose();
+                {
+                    ctx.poll()?;
+                    value
+                }
+            }?;
             let indices = match indices {
                 Some(indices) => indices,
-                None if contract.index_count == 0 => {
-                    children.services()?.metered_vec(ImportStorageClass::SceneConstruction, "gltf-index-values")
-                }
+                None if contract.index_count == 0 => ctx.vec("gltf-index-values"),
                 None => return Err(gltf_parse_error("glTF indices accessor could not be read")),
             };
 
-            let mut attributes = children.services()?.metered_vec(
-                ImportStorageClass::SceneConstruction,
-                "gltf-authoring-primitive-attributes",
-            );
-            { let value = AttributeStorage {
-                semantic: AttributeSemantic::Position,
-                lanes: 3,
-                values: positions,
-                provenance: accessor_provenance(&mut children.services()?,
-                    buffers,
-                    primitive.get(&Semantic::Positions).ok_or_else(|| {
-                        gltf_parse_error("glTF POSITION accessor disappeared after preflight")
-                    })?,
-                )?,
-            }; attributes.try_push(&mut children.services()?, value) }?;
-            if !normals.is_empty() {
-                { let value = AttributeStorage {
-                    semantic: AttributeSemantic::Normal,
+            let mut attributes = ctx.vec("gltf-authoring-primitive-attributes");
+            {
+                let value = AttributeStorage {
+                    semantic: AttributeSemantic::Position,
                     lanes: 3,
-                    values: normals,
-                    provenance: accessor_provenance(&mut children.services()?,
+                    values: AttributeValues::F32(positions),
+                    provenance: accessor_provenance(
+                        ctx,
                         buffers,
-                        primitive.get(&Semantic::Normals).ok_or_else(|| {
-                            gltf_parse_error("glTF NORMAL accessor disappeared after preflight")
+                        primitive.get(&Semantic::Positions).ok_or_else(|| {
+                            gltf_parse_error("glTF POSITION accessor disappeared after preflight")
                         })?,
                     )?,
-                }; attributes.try_push(&mut children.services()?, value) }?;
+                };
+                ctx.push(&mut attributes, value)
+            }?;
+            if !normals.is_empty() {
+                {
+                    let value = AttributeStorage {
+                        semantic: AttributeSemantic::Normal,
+                        lanes: 3,
+                        values: AttributeValues::F32(normals),
+                        provenance: accessor_provenance(
+                            ctx,
+                            buffers,
+                            primitive.get(&Semantic::Normals).ok_or_else(|| {
+                                gltf_parse_error("glTF NORMAL accessor disappeared after preflight")
+                            })?,
+                        )?,
+                    };
+                    ctx.push(&mut attributes, value)
+                }?;
             }
             if !tangents.is_empty() {
-                { let value = AttributeStorage {
-                    semantic: AttributeSemantic::Tangent,
-                    lanes: 4,
-                    values: tangents,
-                    provenance: accessor_provenance(&mut children.services()?,
-                        buffers,
-                        primitive.get(&Semantic::Tangents).ok_or_else(|| {
-                            gltf_parse_error("glTF TANGENT accessor disappeared after preflight")
-                        })?,
-                    )?,
-                }; attributes.try_push(&mut children.services()?, value) }?;
+                {
+                    let value = AttributeStorage {
+                        semantic: AttributeSemantic::Tangent,
+                        lanes: 4,
+                        values: AttributeValues::F32(tangents),
+                        provenance: accessor_provenance(
+                            ctx,
+                            buffers,
+                            primitive.get(&Semantic::Tangents).ok_or_else(|| {
+                                gltf_parse_error(
+                                    "glTF TANGENT accessor disappeared after preflight",
+                                )
+                            })?,
+                        )?,
+                    };
+                    ctx.push(&mut attributes, value)
+                }?;
             }
-            for set in 0..8 {
-                let Some(values) = primitive.get(&Semantic::TexCoords(set)).map(|source| {
-                    accessor::collect_mesh_attribute::<2>(
-                        children, source, buffers, Semantic::TexCoords(set),
-                        contract.position_count, "gltf-texcoord-values",
-                    )
-                })
-                .transpose()?
-                else {
-                    break;
-                };
-                { let value = AttributeStorage {
-                    semantic: AttributeSemantic::Texcoord(set),
-                    lanes: 2,
-                    values,
-                    provenance: accessor_provenance(&mut children.services()?,
-                        buffers,
-                        primitive.get(&Semantic::TexCoords(set)).ok_or_else(|| {
-                            gltf_parse_error(
-                                format_args!("glTF TEXCOORD_{set} accessor disappeared after preflight"),
+            let supplementary = primitive
+                .attributes()
+                .filter(|(semantic, _)| matches!(semantic, Semantic::TexCoords(_)))
+                .chain(
+                    primitive
+                        .attributes()
+                        .filter(|(semantic, _)| matches!(semantic, Semantic::Colors(_))),
+                )
+                .chain(
+                    primitive
+                        .attributes()
+                        .filter(|(semantic, _)| matches!(semantic, Semantic::Custom(_))),
+                );
+            for (ordinal, (semantic, source)) in supplementary.enumerate() {
+                poll_parser_loop(ctx, ordinal)?;
+                let (semantic, lanes, values) = match semantic {
+                    Semantic::TexCoords(set) => (
+                        AttributeSemantic::Texcoord(set),
+                        2,
+                        AttributeValues::F32(accessor::collect_mesh_attribute::<2>(
+                            ctx,
+                            source,
+                            buffers,
+                            Semantic::TexCoords(set),
+                            contract.position_count,
+                            "gltf-texcoord-values",
+                        )?),
+                    ),
+                    Semantic::Colors(set) => {
+                        let values = match source.row().type_ {
+                            json::accessor::Type::Vec3 => accessor::collect_mesh_attribute::<3>(
+                                ctx,
+                                source,
+                                buffers,
+                                Semantic::Colors(set),
+                                contract.position_count,
+                                "gltf-color-values",
+                            ),
+                            json::accessor::Type::Vec4 => accessor::collect_mesh_attribute::<4>(
+                                ctx,
+                                source,
+                                buffers,
+                                Semantic::Colors(set),
+                                contract.position_count,
+                                "gltf-color-values",
+                            ),
+                            _ => Err(GltfFailure::invalid_accessor(
+                                Some(source.index()),
+                                "invalid color accessor shape",
                             )
-                        })?,
-                    )?,
-                }; attributes.try_push(&mut children.services()?, value) }?;
-            }
-            for set in 0..8 {
-                let Some(values) = primitive.get(&Semantic::Colors(set)).map(|source| -> Result<_> {
-                    match source.row().type_ {
-                        json::accessor::Type::Vec3 => accessor::collect_mesh_attribute::<3>(
-                            children, source, buffers, Semantic::Colors(set),
-                            contract.position_count, "gltf-color-values",
-                        ),
-                        json::accessor::Type::Vec4 => accessor::collect_mesh_attribute::<4>(
-                            children, source, buffers, Semantic::Colors(set),
-                            contract.position_count, "gltf-color-values",
-                        ),
-                        _ => Err(GltfFailure::invalid_accessor(Some(source.index()), "invalid color accessor shape").into()),
+                            .into()),
+                        }?;
+                        (
+                            AttributeSemantic::Color(set),
+                            4,
+                            AttributeValues::F32(values),
+                        )
                     }
-                })
-                .transpose()?
-                else {
-                    break;
+                    Semantic::Custom(name) => {
+                        let (lanes, values) = accessor::collect_custom_attribute(
+                            ctx,
+                            source,
+                            buffers,
+                            Semantic::Custom(name.clone()),
+                            contract.position_count,
+                        )?;
+                        (AttributeSemantic::Custom(name), lanes, values)
+                    }
+                    _ => unreachable!("filtered supplementary attribute"),
                 };
-                { let value = AttributeStorage {
-                    semantic: AttributeSemantic::Color(set),
-                    lanes: 4,
+                let value = AttributeStorage {
+                    semantic,
+                    lanes,
                     values,
-                    provenance: accessor_provenance(&mut children.services()?,
-                        buffers,
-                        primitive.get(&Semantic::Colors(set)).ok_or_else(|| {
-                            gltf_parse_error(
-                                format_args!("glTF COLOR_{set} accessor disappeared after preflight"),
-                            )
-                        })?,
-                    )?,
-                }; attributes.try_push(&mut children.services()?, value) }?;
+                    provenance: accessor_provenance(ctx, buffers, source)?,
+                };
+                ctx.push(&mut attributes, value)?;
             }
-            let influences = { children.services()?.poll()?; let value = influences::build_rows(children, buffers, &primitive, contract.influences); children.poll_result(value) }?;
-            Ok((PrimitiveStorage {
+            let influences = {
+                ctx.poll()?;
+                let value = influences::build_rows(ctx, buffers, &primitive, contract.influences);
+                {
+                    ctx.poll()?;
+                    value
+                }
+            }?;
+            (PrimitiveStorage {
                 topology: contract.topology,
                 has_indices: primitive.indices().is_some(),
                 indices,
@@ -2752,11 +2503,12 @@ fn build_primitive_authoring<'region, 'scope>(
                 influences: influences.values,
                 provenance_offset,
                 provenance_count: provenance.len() - provenance_offset,
-            }, influences.non_unit_rows))
-        })?;
+            }, influences.non_unit_rows)
+        }
+    };
     if non_unit_rows != 0 {
         push_warning(
-            &mut ctx.services()?,
+            ctx,
             "gltf.influence_weight_sum",
             format_args!(
                 "glTF mesh {} primitive {} has {non_unit_rows} vertices with non-unit influence weights; values are preserved",
@@ -2768,54 +2520,40 @@ fn build_primitive_authoring<'region, 'scope>(
     Ok(output)
 }
 
-fn collect_indices<'scope>(
-    ctx: &mut ParseChildren<'_, '_, 'scope>,
+fn collect_indices<'session>(
+    ctx: &mut ParseContext<'session, '_>,
     contract: PrimitiveContract,
-    indices: crate::document::read::Indices<'_>,
-) -> Result<MeteredVec<'scope, u32>> {
-    {
-        let layout = ctx.bind_group([ImportWorkClass::TopologyCells])?;
-        ctx.child(
-            &layout,
-            [to_u64(contract.index_count)],
-            |child| -> Result<_> {
-                let restart = indices.restart;
-                let mut collected = child
-                    .services()?
-                    .metered_vec(ImportStorageClass::SceneConstruction, "gltf-index-values");
-                collected.try_reserve(&mut child.services()?, contract.index_count)?;
-                for (ordinal, index) in indices.enumerate() {
-                    poll_parser_loop(&mut child.services()?, ordinal)?;
-                    child.run([1], || -> Result<()> {
-                        if collected.len() == contract.index_count {
-                            return Err(gltf_parse_error(
-                                "glTF index stream exceeds its admitted count",
-                            ));
-                        }
-                        // Reject restart before the source component type is lost.
-                        if index == restart || index as usize >= contract.position_count {
-                            return Err(gltf_parse_error(format_args!(
-                                "glTF index {} contains invalid vertex index {index}",
-                                collected.len()
-                            )));
-                        }
-                        collected.try_push_reserved(index)?;
-                        Ok(())
-                    })?;
-                }
-                if collected.len() != contract.index_count {
-                    return Err(gltf_parse_error(
-                        "glTF index stream differs from its admitted count",
-                    ));
-                }
-                Ok(collected)
-            },
-        )
+    mut indices: crate::document::read::Indices<'_>,
+) -> Result<MeteredVec<'session, u32>> {
+    let restart = indices.restart;
+    let mut collected = ctx.vec("gltf-index-values");
+    ctx.reserve(&mut collected, contract.index_count)?;
+    for start in (0..contract.index_count).step_by(GEOMETRY_POLL_INTERVAL) {
+        let count = (contract.index_count - start).min(GEOMETRY_POLL_INTERVAL);
+        ctx.charge(ImportWorkClass::TopologyCells, to_u64(count))?;
+        for _ in 0..count {
+            let index = indices.next().ok_or_else(|| {
+                gltf_parse_error("glTF index stream differs from its admitted count")
+            })?;
+            if index == restart || index as usize >= contract.position_count {
+                return Err(gltf_parse_error(format_args!(
+                    "glTF index {} contains invalid vertex index {index}",
+                    collected.len(),
+                )));
+            }
+            collected.try_push_reserved(index)?;
+        }
     }
+    if indices.next().is_some() {
+        return Err(gltf_parse_error(
+            "glTF index stream exceeds its admitted count",
+        ));
+    }
+    Ok(collected)
 }
 
 fn build_scene_nodes<'scope, 'document>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     graph: &NodeGraph<'document, '_>,
     logical_mesh_ids: &MeteredVec<'_, Option<LogicalMeshLocalId>>,
     cameras: &CameraStorage<'_>,
@@ -2824,52 +2562,30 @@ fn build_scene_nodes<'scope, 'document>(
 ) -> Result<NodeStorage<'scope>> {
     let selected_node_count = selected_count(ctx, graph.selected.as_slice())?;
     let mut storage = NodeStorage {
-        roots: try_vec_capacity(
-            &mut ctx.services()?,
-            ImportStorageClass::SceneConstruction,
-            graph.roots.len(),
-            "gltf-authoring-roots",
-        )?,
-        nodes: try_vec_capacity(
-            &mut ctx.services()?,
-            ImportStorageClass::SceneConstruction,
-            selected_node_count,
-            "gltf-authoring-nodes",
-        )?,
-        names: try_vec_capacity(
-            &mut ctx.services()?,
-            ImportStorageClass::FormatNormalization,
-            selected_node_count,
-            "gltf-normalized-node-names",
-        )?,
+        roots: try_vec_capacity(ctx, graph.roots.len(), "gltf-authoring-roots")?,
+        nodes: try_vec_capacity(ctx, selected_node_count, "gltf-authoring-nodes")?,
+        names: try_vec_capacity(ctx, selected_node_count, "gltf-normalized-node-names")?,
         node_ids: try_vec_filled(
-            &mut ctx.services()?,
-            ImportStorageClass::FormatNormalization,
+            ctx,
             graph.document.tables().nodes.len(),
             None,
             "gltf-node-id-map",
         )?,
         mesh_instances: try_vec_capacity(
-            &mut ctx.services()?,
-            ImportStorageClass::SceneConstruction,
+            ctx,
             selected_node_count,
             "gltf-authoring-mesh-instances",
         )?,
     };
-    let mut pending = try_vec_capacity(
-        &mut ctx.services()?,
-        ImportStorageClass::FormatNormalization,
-        selected_node_count,
-        "gltf-node-build-stack",
-    )?;
+    let mut pending = try_vec_capacity(ctx, selected_node_count, "gltf-node-build-stack")?;
     for (root_ordinal, node_index) in graph.roots.as_slice().iter().rev().copied().enumerate() {
-        poll_parser_loop(&mut ctx.services()?, root_ordinal)?;
+        poll_parser_loop(ctx, root_ordinal)?;
         pending.try_push_reserved((node_index, Presence::Absent))?;
     }
 
     let mut constructed = 0usize;
     while let Some((node_index, parent)) = pending.pop() {
-        poll_parser_loop(&mut ctx.services()?, constructed)?;
+        poll_parser_loop(ctx, constructed)?;
         constructed += 1;
         let node = graph.document.node(node_index).ok_or_else(|| {
             gltf_parse_error(format_args!(
@@ -2889,7 +2605,7 @@ fn build_scene_nodes<'scope, 'document>(
             )));
         }
         let node_id = NodeLocalId::new(authoring_u32(
-            &mut ctx.services()?,
+            ctx,
             storage.nodes.len(),
             "gltf-authoring-node-id",
         )?);
@@ -2898,12 +2614,8 @@ fn build_scene_nodes<'scope, 'document>(
             storage.roots.try_push_reserved(node_id)?;
         }
 
-        let transform = match {
-            ctx.poll()?;
-            let value = node.transform();
-            ctx.poll()?;
-            Ok::<_, ContentError>(value)
-        }? {
+        let res = { node.transform() };
+        let transform = match res {
             crate::document::NodeTransform::Matrix { matrix } => {
                 AuthoredTransform::try_matrix(Mat4 { cols: matrix })
             }
@@ -2920,12 +2632,8 @@ fn build_scene_nodes<'scope, 'document>(
         .map_err(|_| {
             gltf_parse_error(format_args!("glTF node {node_index} transform is invalid"))
         })?;
-        let camera = match {
-            ctx.poll()?;
-            let value = node.camera();
-            ctx.poll()?;
-            Ok::<_, ContentError>(value)
-        }? {
+        let res = { node.camera() };
+        let camera = match res {
             Some(camera) => cameras
                 .camera_ids
                 .as_slice()
@@ -2962,18 +2670,11 @@ fn build_scene_nodes<'scope, 'document>(
             camera.map_or(Presence::Absent, Presence::Present),
             light.map_or(Presence::Absent, Presence::Present),
         );
-        let name = {
-            ctx.poll()?;
-            let value = node.name();
-            ctx.poll()?;
-            Ok::<_, ContentError>(value)
-        }?;
+        let name = { node.name() };
         let name = match name {
             Some(name) if !name.is_empty() => {
-                let layout = ctx.bind_group([ImportWorkClass::CanonicalStringBytes])?;
-                ctx.child(&layout, [to_u64(name.len())], |child| {
-                    child.run([to_u64(name.len())], || Ok::<_, ContentError>(node.name()))
-                })?
+                ctx.charge_batch([(ImportWorkClass::CanonicalStringBytes, to_u64(name.len()))])?;
+                node.name()
             }
             name => name,
         };
@@ -2982,19 +2683,8 @@ fn build_scene_nodes<'scope, 'document>(
             .try_push_reserved(owned_name(ctx, name, "gltf-normalized-node-name")?)?;
         storage.nodes.try_push_reserved(authored)?;
 
-        let skin_index = {
-            ctx.poll()?;
-            let value = node.skin();
-            ctx.poll()?;
-            Ok::<_, ContentError>(value)
-        }?
-        .map(|skin| skin.index());
-        if let Some(mesh) = {
-            ctx.poll()?;
-            let value = node.mesh();
-            ctx.poll()?;
-            Ok::<_, ContentError>(value)
-        }? {
+        let skin_index = { node.skin() }.map(|skin| skin.index());
+        if let Some(mesh) = { node.mesh() } {
             let logical_mesh = logical_mesh_ids
                 .as_slice()
                 .get(mesh.index())
@@ -3023,16 +2713,12 @@ fn build_scene_nodes<'scope, 'document>(
             .rev()
             .enumerate()
         {
-            poll_parser_loop(&mut ctx.services()?, completed)?;
+            poll_parser_loop(ctx, completed)?;
             pending.try_push_reserved((
                 child_index,
                 Presence::Present(NodeParent::new(
                     node_id,
-                    authoring_u32(
-                        &mut ctx.services()?,
-                        child_ordinal,
-                        "gltf-authoring-child-ordinal",
-                    )?,
+                    authoring_u32(ctx, child_ordinal, "gltf-authoring-child-ordinal")?,
                 )),
             ))?;
         }
@@ -3087,25 +2773,24 @@ struct ResourceClosure<'scope> {
 }
 
 fn build_resource_closure<'scope, 'document>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     gltf: &'document crate::document::Document<'_>,
     graph: &NodeGraph<'document, '_>,
     animation_contracts: &animation::AnimationContracts<'_, '_>,
 ) -> Result<ResourceClosure<'scope>> {
     let root = gltf.tables();
     let mut animation_sampler_ranges = try_vec_capacity(
-        &mut ctx.services()?,
-        ImportStorageClass::FormatNormalization,
+        ctx,
         root.animations.len(),
         "gltf-closure-animation-sampler-ranges",
     )?;
     let mut animation_sampler_count = 0usize;
     for (animation_index, animation) in root.animations.iter().enumerate() {
-        let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-        let sampler_count = ctx.child(&layout, [1], |child| {
-            child.run([1], || Ok::<_, ContentError>(animation.samplers.len()))
-        })?;
-        poll_parser_loop(&mut ctx.services()?, animation_index)?;
+        let sampler_count = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            animation.samplers.len()
+        };
+        poll_parser_loop(ctx, animation_index)?;
         let end = animation_sampler_count
             .checked_add(sampler_count)
             .ok_or_else(|| ctx.allocation_failure("gltf-closure-animation-sampler-count"))?;
@@ -3113,94 +2798,66 @@ fn build_resource_closure<'scope, 'document>(
         animation_sampler_count = end;
     }
     let mut closure = ResourceClosure {
-        meshes: try_vec_filled(
-            &mut ctx.services()?,
-            ImportStorageClass::FormatNormalization,
-            root.meshes.len(),
-            false,
-            "gltf-closure-mesh-selection",
-        )?,
+        meshes: try_vec_filled(ctx, root.meshes.len(), false, "gltf-closure-mesh-selection")?,
         materials: try_vec_filled(
-            &mut ctx.services()?,
-            ImportStorageClass::FormatNormalization,
+            ctx,
             root.materials.len(),
             false,
             "gltf-closure-material-selection",
         )?,
         textures: try_vec_filled(
-            &mut ctx.services()?,
-            ImportStorageClass::FormatNormalization,
+            ctx,
             root.textures.len(),
             false,
             "gltf-closure-texture-selection",
         )?,
         images: try_vec_filled(
-            &mut ctx.services()?,
-            ImportStorageClass::FormatNormalization,
+            ctx,
             root.images.len(),
             false,
             "gltf-closure-image-selection",
         )?,
         samplers: try_vec_filled(
-            &mut ctx.services()?,
-            ImportStorageClass::FormatNormalization,
+            ctx,
             root.samplers.len(),
             false,
             "gltf-closure-sampler-selection",
         )?,
-        skins: try_vec_filled(
-            &mut ctx.services()?,
-            ImportStorageClass::FormatNormalization,
-            root.skins.len(),
-            false,
-            "gltf-closure-skin-selection",
-        )?,
+        skins: try_vec_filled(ctx, root.skins.len(), false, "gltf-closure-skin-selection")?,
         cameras: try_vec_filled(
-            &mut ctx.services()?,
-            ImportStorageClass::FormatNormalization,
+            ctx,
             root.cameras.len(),
             false,
             "gltf-closure-camera-selection",
         )?,
         lights: try_vec_filled(
-            &mut ctx.services()?,
-            ImportStorageClass::FormatNormalization,
+            ctx,
             root.lights.len(),
             false,
             "gltf-closure-light-selection",
         )?,
-        node_lights: try_vec_filled(
-            &mut ctx.services()?,
-            ImportStorageClass::FormatNormalization,
-            root.nodes.len(),
-            None,
-            "gltf-closure-node-lights",
-        )?,
+        node_lights: try_vec_filled(ctx, root.nodes.len(), None, "gltf-closure-node-lights")?,
         animation_sampler_ranges,
         animation_samplers: try_vec_filled(
-            &mut ctx.services()?,
-            ImportStorageClass::FormatNormalization,
+            ctx,
             animation_sampler_count,
             false,
             "gltf-closure-animation-sampler-selection",
         )?,
         buffers: try_vec_filled(
-            &mut ctx.services()?,
-            ImportStorageClass::FormatNormalization,
+            ctx,
             root.buffers.len(),
             false,
             "gltf-closure-buffer-selection",
         )?,
         buffer_views: try_vec_filled(
-            &mut ctx.services()?,
-            ImportStorageClass::FormatNormalization,
+            ctx,
             root.buffer_views.len(),
             false,
             "gltf-closure-buffer-view-selection",
         )?,
         accessors: try_vec_filled(
-            &mut ctx.services()?,
-            ImportStorageClass::FormatNormalization,
+            ctx,
             root.accessors.len(),
             false,
             "gltf-closure-accessor-selection",
@@ -3208,13 +2865,11 @@ fn build_resource_closure<'scope, 'document>(
     };
 
     for node_index in 0..graph.selected.len() {
-        let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-        let selected = ctx.child(&layout, [1], |child| {
-            child.run([1], || {
-                Ok::<_, ContentError>(graph.selected.as_slice()[node_index])
-            })
-        })?;
-        poll_parser_loop(&mut ctx.services()?, node_index)?;
+        let selected = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            graph.selected.as_slice()[node_index]
+        };
+        poll_parser_loop(ctx, node_index)?;
         if !selected {
             continue;
         }
@@ -3254,38 +2909,34 @@ fn build_resource_closure<'scope, 'document>(
 
     let mut source_channel_index = 0usize;
     for (animation_index, animation) in root.animations.iter().enumerate() {
-        let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-        let animation_selected = ctx.child(&layout, [1], |child| {
-            child.run([1], || {
-                Ok::<_, ContentError>(
-                    animation_contracts
-                        .selected_animations
-                        .as_slice()
-                        .get(animation_index)
-                        .copied(),
-                )
-            })
-        })?;
-        poll_parser_loop(&mut ctx.services()?, animation_index)?;
+        let animation_selected = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            {
+                animation_contracts
+                    .selected_animations
+                    .as_slice()
+                    .get(animation_index)
+                    .copied()
+            }
+        };
+        poll_parser_loop(ctx, animation_index)?;
         let animation_selected = animation_selected.ok_or_else(|| {
             ContentError::from(GltfFailure::internal(
                 "animation closure selection is incomplete",
             ))
         })?;
         for (channel_index, channel) in animation.channels.iter().enumerate() {
-            let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-            let disposition = ctx.child(&layout, [1], |child| {
-                child.run([1], || {
-                    Ok::<_, ContentError>(
-                        animation_contracts
-                            .source_channels
-                            .as_slice()
-                            .get(source_channel_index)
-                            .copied(),
-                    )
-                })
-            })?;
-            poll_parser_loop(&mut ctx.services()?, channel_index)?;
+            let disposition = {
+                ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                {
+                    animation_contracts
+                        .source_channels
+                        .as_slice()
+                        .get(source_channel_index)
+                        .copied()
+                }
+            };
+            poll_parser_loop(ctx, channel_index)?;
             let disposition = disposition.ok_or_else(|| {
                 ContentError::from(GltfFailure::internal(
                     "animation closure channel selection is incomplete",
@@ -3344,92 +2995,42 @@ fn build_resource_closure<'scope, 'document>(
 }
 
 fn validate_selected_primitive_semantics(
-    ctx: &mut ParseRoot<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     mesh_index: usize,
     primitive_index: usize,
     primitive: &json::mesh::Primitive<'_>,
 ) -> Result<()> {
-    let mut texcoord_sets = [false; 8];
-    let mut color_sets = [false; 8];
-    for semantic in primitive.attributes.keys() {
-        let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-        ctx.child(&layout, [1], |child| child.run([1], || Ok::<_, ParseFailure>((|| -> Result<()> {
-        match semantic {
-            json::mesh::Semantic::TexCoords(set) => {
-                let Some(selected) = texcoord_sets.get_mut(*set as usize) else {
-                    return Err(ContentError::from(GltfFailure::unsupported(
-                        "feature",
-                        format_args!(
-                            "mesh {mesh_index} primitive {primitive_index} TEXCOORD_{set} is not implemented yet"
-                        ),
-                    )));
-                };
-                *selected = true;
+    let mut next_texcoord = 0_u64;
+    let mut next_color = 0_u64;
+    for batch in primitive.attributes.0.chunks(GEOMETRY_POLL_INTERVAL) {
+        ctx.charge(ImportWorkClass::WorkUnits, to_u64(batch.len()))?;
+        for (semantic, _) in batch {
+            let (set, next, label) = match semantic {
+                Semantic::TexCoords(set) => (*set, &mut next_texcoord, "TEXCOORD"),
+                Semantic::Colors(set) => (*set, &mut next_color, "COLOR"),
+                _ => continue,
+            };
+            if u64::from(set) != *next {
+                return Err(gltf_parse_error(format_args!(
+                    "glTF mesh {mesh_index} primitive {primitive_index} has non-contiguous {label} sets"
+                )));
             }
-            json::mesh::Semantic::Colors(set) => {
-                let Some(selected) = color_sets.get_mut(*set as usize) else {
-                    return Err(ContentError::from(GltfFailure::unsupported(
-                        "feature",
-                        format_args!(
-                            "mesh {mesh_index} primitive {primitive_index} COLOR_{set} is not implemented yet"
-                        ),
-                    )));
-                };
-                *selected = true;
-            }
-
-            _ => {}
+            *next += 1;
         }
-        Ok(())
-        })())))??;
     }
-    ensure_contiguous_attribute_sets(
-        &mut ctx.services()?,
-        mesh_index,
-        primitive_index,
-        "TEXCOORD",
-        &texcoord_sets,
-    )?;
-    ensure_contiguous_attribute_sets(
-        &mut ctx.services()?,
-        mesh_index,
-        primitive_index,
-        "COLOR",
-        &color_sets,
-    )?;
     Ok(())
 }
 
-fn ensure_contiguous_attribute_sets(
-    _ctx: &mut ParseServices<'_, '_, '_>,
-    mesh_index: usize,
-    primitive_index: usize,
-    semantic: &'static str,
-    sets: &[bool],
-) -> Result<()> {
-    let Some(last) = sets.iter().rposition(|selected| *selected) else {
-        return Ok(());
-    };
-    if sets[..=last].iter().all(|selected| *selected) {
-        return Ok(());
-    }
-    Err(gltf_parse_error(format_args!(
-        "glTF mesh {mesh_index} primitive {primitive_index} has non-contiguous {semantic} sets"
-    )))
-}
-
 fn mark_bool(
-    ctx: &mut ParseRoot<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     values: &mut MeteredVec<'_, bool>,
     index: usize,
     kind: &'static str,
 ) -> Result<()> {
-    let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-    let selected = ctx.child(&layout, [1], |child| {
-        child.run([1], || {
-            Ok::<_, ParseFailure>(values.as_mut_slice().get_mut(index))
-        })
-    })?;
+    let selected = {
+        ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+        values.as_mut_slice().get_mut(index)
+    };
     let Some(selected) = selected else {
         return Err(gltf_parse_error(format_args!(
             "glTF closure references missing {kind} {index}"
@@ -3440,7 +3041,7 @@ fn mark_bool(
 }
 
 fn mark_skin(
-    ctx: &mut ParseRoot<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     root: &json::Tables<'_>,
     closure: &mut ResourceClosure<'_>,
     selected_nodes: &[bool],
@@ -3457,14 +3058,11 @@ fn mark_skin(
             ))
         })?;
     if was_selected {
-        let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-        return ctx
-            .child(&layout, [1], |child| {
-                child.run([1], || {
-                    Ok::<_, ContentError>(closure.skins.as_slice().get(skin_index).map(|_| ()))
-                })
-            })?
-            .ok_or_else(|| gltf_parse_error("selected skin disappeared"));
+        return {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            closure.skins.as_slice().get(skin_index).map(|_| ())
+        }
+        .ok_or_else(|| gltf_parse_error("selected skin disappeared"));
     }
     mark_bool(ctx, &mut closure.skins, skin_index, "skin")?;
     let skin = root.skins.get(skin_index).ok_or_else(|| {
@@ -3473,11 +3071,11 @@ fn mark_skin(
         ))
     })?;
     for (joint_ordinal, joint) in skin.joints.iter().enumerate() {
-        let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-        let joint_index = ctx.child(&layout, [1], |child| {
-            child.run([1], || Ok::<_, ContentError>(joint.value()))
-        })?;
-        poll_parser_loop(&mut ctx.services()?, joint_ordinal)?;
+        let joint_index = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            joint.value()
+        };
+        poll_parser_loop(ctx, joint_ordinal)?;
         if !selected_nodes.get(joint_index).copied().unwrap_or(false) {
             return Err(gltf_parse_error(format_args!(
                 "glTF skin {skin_index} references joint node {joint_index} outside the imported scene"
@@ -3485,10 +3083,10 @@ fn mark_skin(
         }
     }
     if let Some(skeleton) = skin.skeleton {
-        let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-        let skeleton_index = ctx.child(&layout, [1], |child| {
-            child.run([1], || Ok::<_, ContentError>(skeleton.value()))
-        })?;
+        let skeleton_index = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            skeleton.value()
+        };
         if !selected_nodes.get(skeleton_index).copied().unwrap_or(false) {
             return Err(gltf_parse_error(format_args!(
                 "glTF skin {skin_index} references skeleton root node {skeleton_index} outside the imported scene"
@@ -3502,7 +3100,7 @@ fn mark_skin(
 }
 
 fn mark_mesh(
-    ctx: &mut ParseRoot<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     root: &json::Tables<'_>,
     closure: &mut ResourceClosure<'_>,
     mesh_index: usize,
@@ -3518,14 +3116,11 @@ fn mark_mesh(
             ))
         })?;
     if was_selected {
-        let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-        return ctx
-            .child(&layout, [1], |child| {
-                child.run([1], || {
-                    Ok::<_, ContentError>(closure.meshes.as_slice().get(mesh_index).map(|_| ()))
-                })
-            })?
-            .ok_or_else(|| gltf_parse_error("selected mesh disappeared"));
+        return {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            closure.meshes.as_slice().get(mesh_index).map(|_| ())
+        }
+        .ok_or_else(|| gltf_parse_error("selected mesh disappeared"));
     }
     mark_bool(ctx, &mut closure.meshes, mesh_index, "mesh")?;
     let mesh = root.meshes.get(mesh_index).ok_or_else(|| {
@@ -3534,11 +3129,11 @@ fn mark_mesh(
         ))
     })?;
     for (primitive_index, primitive) in mesh.primitives.iter().enumerate() {
-        let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-        let attributes = ctx.child(&layout, [1], |child| {
-            child.run([1], || Ok::<_, ContentError>(primitive.attributes.values()))
-        })?;
-        poll_parser_loop(&mut ctx.services()?, primitive_index)?;
+        let attributes = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            primitive.attributes.values()
+        };
+        poll_parser_loop(ctx, primitive_index)?;
         validate_selected_primitive_semantics(ctx, mesh_index, primitive_index, primitive)?;
         for accessor in attributes {
             mark_accessor(ctx, root, closure, accessor.value())?;
@@ -3547,12 +3142,10 @@ fn mark_mesh(
             mark_accessor(ctx, root, closure, indices.value())?;
         }
         for target in primitive.targets.iter().flatten() {
-            let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-            let accessors = ctx.child(&layout, [1], |child| {
-                child.run([1], || {
-                    Ok::<_, ContentError>([target.positions, target.normals, target.tangents])
-                })
-            })?;
+            let accessors = {
+                ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                [target.positions, target.normals, target.tangents]
+            };
             for accessor in accessors.into_iter().flatten() {
                 mark_accessor(ctx, root, closure, accessor.value())?;
             }
@@ -3565,7 +3158,7 @@ fn mark_mesh(
 }
 
 fn mark_texture(
-    ctx: &mut ParseRoot<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     root: &json::Tables<'_>,
     closure: &mut ResourceClosure<'_>,
     texture_index: usize,
@@ -3581,16 +3174,11 @@ fn mark_texture(
             ))
         })?;
     if was_selected {
-        let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-        return ctx
-            .child(&layout, [1], |child| {
-                child.run([1], || {
-                    Ok::<_, ContentError>(
-                        closure.textures.as_slice().get(texture_index).map(|_| ()),
-                    )
-                })
-            })?
-            .ok_or_else(|| gltf_parse_error("selected texture disappeared"));
+        return {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            closure.textures.as_slice().get(texture_index).map(|_| ())
+        }
+        .ok_or_else(|| gltf_parse_error("selected texture disappeared"));
     }
     mark_bool(ctx, &mut closure.textures, texture_index, "texture")?;
     let texture = root.textures.get(texture_index).ok_or_else(|| {
@@ -3615,7 +3203,7 @@ fn mark_texture(
 }
 
 fn mark_accessor(
-    ctx: &mut ParseRoot<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     root: &json::Tables<'_>,
     closure: &mut ResourceClosure<'_>,
     accessor_index: usize,
@@ -3631,16 +3219,11 @@ fn mark_accessor(
             ))
         })?;
     if was_selected {
-        let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-        return ctx
-            .child(&layout, [1], |child| {
-                child.run([1], || {
-                    Ok::<_, ContentError>(
-                        closure.accessors.as_slice().get(accessor_index).map(|_| ()),
-                    )
-                })
-            })?
-            .ok_or_else(|| gltf_parse_error("selected accessor disappeared"));
+        return {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            closure.accessors.as_slice().get(accessor_index).map(|_| ())
+        }
+        .ok_or_else(|| gltf_parse_error("selected accessor disappeared"));
     }
     mark_bool(ctx, &mut closure.accessors, accessor_index, "accessor")?;
     let accessor = root.accessors.get(accessor_index).ok_or_else(|| {
@@ -3659,7 +3242,7 @@ fn mark_accessor(
 }
 
 fn mark_buffer_view(
-    ctx: &mut ParseRoot<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     root: &json::Tables<'_>,
     closure: &mut ResourceClosure<'_>,
     view_index: usize,
@@ -3675,16 +3258,11 @@ fn mark_buffer_view(
             ))
         })?;
     if was_selected {
-        let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-        return ctx
-            .child(&layout, [1], |child| {
-                child.run([1], || {
-                    Ok::<_, ContentError>(
-                        closure.buffer_views.as_slice().get(view_index).map(|_| ()),
-                    )
-                })
-            })?
-            .ok_or_else(|| gltf_parse_error("selected bufferView disappeared"));
+        return {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            closure.buffer_views.as_slice().get(view_index).map(|_| ())
+        }
+        .ok_or_else(|| gltf_parse_error("selected bufferView disappeared"));
     }
     mark_bool(ctx, &mut closure.buffer_views, view_index, "bufferView")?;
     let view = root.buffer_views.get(view_index).ok_or_else(|| {
@@ -3697,7 +3275,7 @@ fn mark_buffer_view(
 }
 
 fn record_source_scope(
-    ctx: &mut ParseServices<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     gltf: &crate::document::Document<'_>,
     graph: &NodeGraph<'_, '_>,
     animation_contracts: &animation::AnimationContracts<'_, '_>,
@@ -3722,11 +3300,8 @@ fn record_source_scope(
         }
     };
     let mut builder = ctx.source_scope_builder(graph.selection_request, selection_outcome)?;
-    let mut identity = ctx.metered_string(
-        ImportStorageClass::FormatNormalization,
-        "gltf-source-scope-identity",
-    );
-    identity.try_reserve(ctx, 32)?;
+    let mut identity = ctx.string("gltf-source-scope-identity");
+    ctx.reserve_string(&mut identity, 32)?;
 
     for scene_index in 0..document.scenes.len() {
         observe_source_index(
@@ -3959,7 +3534,7 @@ fn record_source_scope(
 }
 
 fn observe_source_index<'session>(
-    ctx: &mut ParseServices<'_, '_, 'session>,
+    ctx: &mut ParseContext<'session, '_>,
     builder: &mut SourceScopeRecordBuilder<'session>,
     identity: &mut MeteredString<'session>,
     kind: SourceScopeEntityKind,
@@ -3968,7 +3543,7 @@ fn observe_source_index<'session>(
     index: usize,
 ) -> Result<()> {
     identity.truncate(0);
-    identity.try_write_fmt(ctx, format_args!("{prefix}{index}"))?;
+    ctx.write_fmt(&mut *identity, format_args!("{prefix}{index}"))?;
     builder.observe(
         ctx,
         kind,
@@ -3983,7 +3558,7 @@ fn observe_source_index<'session>(
 }
 
 fn observe_source_identity<'session>(
-    ctx: &mut ParseServices<'_, '_, 'session>,
+    ctx: &mut ParseContext<'session, '_>,
     builder: &mut SourceScopeRecordBuilder<'session>,
     identity: &mut MeteredString<'session>,
     kind: SourceScopeEntityKind,
@@ -3991,7 +3566,7 @@ fn observe_source_identity<'session>(
     value: fmt::Arguments<'_>,
 ) -> Result<()> {
     identity.truncate(0);
-    identity.try_write_fmt(ctx, value)?;
+    ctx.write_fmt(&mut *identity, value)?;
     builder.observe(
         ctx,
         kind,
@@ -4006,7 +3581,7 @@ fn observe_source_identity<'session>(
 }
 
 fn observe_source_channel<'session>(
-    ctx: &mut ParseServices<'_, '_, 'session>,
+    ctx: &mut ParseContext<'session, '_>,
     builder: &mut SourceScopeRecordBuilder<'session>,
     identity: &mut MeteredString<'session>,
     selected: bool,
@@ -4014,7 +3589,10 @@ fn observe_source_channel<'session>(
     channel_index: usize,
 ) -> Result<()> {
     identity.truncate(0);
-    identity.try_write_fmt(ctx, format_args!("a{animation_index}c{channel_index}"))?;
+    ctx.write_fmt(
+        &mut *identity,
+        format_args!("a{animation_index}c{channel_index}"),
+    )?;
     builder.observe(
         ctx,
         SourceScopeEntityKind::AnimationChannel,
@@ -4029,7 +3607,7 @@ fn observe_source_channel<'session>(
 }
 
 fn preflight_node_graph<'document, 'scope>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     gltf: &'document crate::document::Document<'_>,
     options: &GltfImportOptions,
 ) -> Result<NodeGraph<'document, 'scope>> {
@@ -4040,127 +3618,100 @@ fn preflight_node_graph<'document, 'scope>(
             scene_index: u64::from(scene_index),
         },
     };
-    let node_count = {
-        ctx.poll()?;
-        let value = gltf.nodes().len();
-        ctx.poll()?;
-        Ok::<_, ContentError>(value)
-    }?;
+    let node_count = { gltf.nodes().len() };
     {
-        let layout = ctx.bind_group([ImportWorkClass::GraphNodes, ImportWorkClass::GraphWork])?;
-        ctx.child(
-            &layout,
-            [to_u64(node_count), to_u64(node_count)],
-            |child| -> Result<()> {
-                // Borrowing rows removes the handle table, not the observable visit prefixes.
-                child.poll()?;
-                let mut nodes = gltf.nodes();
-                for ordinal in 0..node_count {
-                    if ordinal.is_multiple_of(GEOMETRY_POLL_INTERVAL) {
-                        child.poll()?;
-                    }
-                    child.run([1, 1], || Ok::<_, ContentError>(nodes.next()))?;
-                }
-                if node_count.is_multiple_of(GEOMETRY_POLL_INTERVAL) {
-                    child.poll()?;
-                }
-                Ok(())
-            },
-        )
-    }?;
-    let mut children = try_vec_capacity(
-        &mut ctx.services()?,
-        ImportStorageClass::FormatNormalization,
-        node_count,
-        "gltf-node-children",
-    )?;
-    let mut parents = try_vec_filled(
-        &mut ctx.services()?,
-        ImportStorageClass::FormatNormalization,
-        node_count,
-        None,
-        "gltf-node-parents",
-    )?;
-    let edge_work = ctx.bind_group([ImportWorkClass::GraphEdges, ImportWorkClass::GraphWork])?;
+        // Borrowing rows removes the handle table, not the observable visit prefixes.
+        ctx.poll()?;
+        let mut nodes = gltf.nodes();
+        for ordinal in 0..node_count {
+            if ordinal.is_multiple_of(GEOMETRY_POLL_INTERVAL) {
+                ctx.poll()?;
+            }
+            {
+                ctx.charge_batch([
+                    (ImportWorkClass::GraphNodes, 1),
+                    (ImportWorkClass::GraphWork, 1),
+                ])?;
+                nodes.next()
+            };
+        }
+        if node_count.is_multiple_of(GEOMETRY_POLL_INTERVAL) {
+            ctx.poll()?;
+        }
+    };
+    let mut children = try_vec_capacity(ctx, node_count, "gltf-node-children")?;
+    let mut parents = try_vec_filled(ctx, node_count, None, "gltf-node-parents")?;
+
     for (parent_index, node) in gltf.nodes().enumerate() {
-        poll_parser_loop(&mut ctx.services()?, parent_index)?;
-        let child_count = {
+        poll_parser_loop(ctx, parent_index)?;
+        let child_count = { node.children().len() };
+        let child_indices = {
+            let mut child_indices = ctx.vec("gltf-node-ctx-list");
+            ctx.reserve(&mut child_indices, child_count)?;
             ctx.poll()?;
-            let value = node.children().len();
-            ctx.poll()?;
-            Ok::<_, ContentError>(value)
-        }?;
-        let child_indices = ctx.child(&edge_work, [to_u64(child_count), to_u64(child_count)], |child| -> Result<_> {
-                let mut child_indices = child.services()?.metered_vec(
-                    ImportStorageClass::FormatNormalization,
-                    "gltf-node-child-list",
-                );
-                child_indices.try_reserve(&mut child.services()?, child_count)?;
-                child.poll()?;
-                let mut node_children = node.children();
-                loop {
-                    if child_indices.len().is_multiple_of(GEOMETRY_POLL_INTERVAL) {
-                        child.poll()?;
-                    }
-                    let next = node_children.next();
-                    let Some(node_child) = next else {
-                        break;
-                    };
-                    child.run([1, 1], || -> Result<()> {
-                    if child_indices.len() == child_count {
-                        return Err(gltf_parse_error(
-                            format_args!(
-                                "gltf-node-child-list produced more than {child_count} values"
-                            ),
-                        ));
-                    }
-                    let child_index = node_child.index();
-                    if child_index >= node_count {
-                        return Err(gltf_parse_error(
-                            format_args!(
-                                "glTF node {parent_index} references missing child {child_index}"
-                            ),
-                        ));
-                    }
-                    if child_index == parent_index {
-                        return Err(gltf_parse_error(
-                            format_args!("glTF node graph contains a cycle at node {parent_index}"),
-                        ));
-                    }
-                    if let Some(existing_parent) = parents.as_slice()[child_index] {
-                        return Err(gltf_parse_error(
-                            format_args!(
+            let mut node_children = node.children();
+            loop {
+                if child_indices.len().is_multiple_of(GEOMETRY_POLL_INTERVAL) {
+                    ctx.poll()?;
+                }
+                let next = node_children.next();
+                let Some(node_child) = next else {
+                    break;
+                };
+                {
+                    ctx.charge_batch([
+                        (ImportWorkClass::GraphEdges, 1),
+                        (ImportWorkClass::GraphWork, 1),
+                    ])?;
+                    {
+                        if child_indices.len() == child_count {
+                            return Err(gltf_parse_error(format_args!(
+                                "gltf-node-ctx-list produced more than {child_count} values"
+                            )));
+                        }
+                        let child_index = node_child.index();
+                        if child_index >= node_count {
+                            return Err(gltf_parse_error(format_args!(
+                                "glTF node {parent_index} references missing ctx {child_index}"
+                            )));
+                        }
+                        if child_index == parent_index {
+                            return Err(gltf_parse_error(format_args!(
+                                "glTF node graph contains a cycle at node {parent_index}"
+                            )));
+                        }
+                        if let Some(existing_parent) = parents.as_slice()[child_index] {
+                            return Err(gltf_parse_error(format_args!(
                                 "glTF node {child_index} has multiple parents ({existing_parent} and {parent_index})"
-                            ),
-                        ));
+                            )));
+                        }
+                        child_indices.try_push_reserved(child_index)?;
+                        parents.as_mut_slice()[child_index] = Some(parent_index);
                     }
-                    child_indices.try_push_reserved(child_index)?;
-                    parents.as_mut_slice()[child_index] = Some(parent_index);
-                    Ok(())
-                    })?;
-                }
-                if child_indices.len() != child_count {
-                    return Err(gltf_parse_error(
-                        format_args!(
-                            "gltf-node-child-list produced {} values, expected {child_count}",
-                            child_indices.len()
-                        ),
-                    ));
-                }
-                Ok(child_indices)
-            })?;
+                };
+            }
+            if child_indices.len() != child_count {
+                return Err(gltf_parse_error(format_args!(
+                    "gltf-node-ctx-list produced {} values, expected {child_count}",
+                    child_indices.len()
+                )));
+            }
+            child_indices
+        };
         children.try_push_reserved(child_indices)?;
     }
 
     validate_graph_depth_and_cycles(ctx, children.as_slice(), parents.as_slice())?;
     let (roots, selection_outcome) =
         select_and_validate_scene_roots(ctx, gltf, parents.as_slice(), selection)?;
-    let graph_shape = ctx.bind_group([ImportWorkClass::GraphNodes, ImportWorkClass::GraphEdges])?;
-    let selected_roots = ctx.child(&graph_shape, [1, to_u64(roots.len())], |child| {
-        child.run([1, to_u64(roots.len())], || {
-            Ok::<_, ContentError>(roots.as_slice())
-        })
-    })?;
+
+    let selected_roots = {
+        ctx.charge_batch([
+            (ImportWorkClass::GraphNodes, 1),
+            (ImportWorkClass::GraphEdges, to_u64(roots.len())),
+        ])?;
+        roots.as_slice()
+    };
     let selected = validate_canonical_graph_limits(ctx, children.as_slice(), selected_roots)?;
 
     Ok(NodeGraph {
@@ -4174,34 +3725,23 @@ fn preflight_node_graph<'document, 'scope>(
 }
 
 fn validate_canonical_graph_limits<'scope>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     children: &[MeteredVec<'_, usize>],
     roots: &[usize],
 ) -> Result<MeteredVec<'scope, bool>> {
     let mut max_depth = 0usize;
     observe_graph_depth(ctx, &mut max_depth, 1)?;
-    let mut selected = try_vec_filled(
-        &mut ctx.services()?,
-        ImportStorageClass::FormatNormalization,
-        children.len(),
-        false,
-        "gltf-selected-node-membership",
-    )?;
+    let mut selected = try_vec_filled(ctx, children.len(), false, "gltf-selected-node-membership")?;
 
-    let mut pending = try_vec_capacity(
-        &mut ctx.services()?,
-        ImportStorageClass::FormatNormalization,
-        roots.len(),
-        "gltf-canonical-graph-stack",
-    )?;
+    let mut pending = try_vec_capacity(ctx, roots.len(), "gltf-canonical-graph-stack")?;
     for (root_ordinal, root) in roots.iter().rev().copied().enumerate() {
-        poll_parser_loop(&mut ctx.services()?, root_ordinal)?;
+        poll_parser_loop(ctx, root_ordinal)?;
         pending.try_push_reserved((root, 2usize))?;
     }
 
     let mut visited = 0usize;
     while let Some((node_index, depth)) = pending.pop() {
-        poll_parser_loop(&mut ctx.services()?, visited)?;
+        poll_parser_loop(ctx, visited)?;
         visited = visited.saturating_add(1);
         observe_graph_depth(ctx, &mut max_depth, depth)?;
 
@@ -4219,9 +3759,9 @@ fn validate_canonical_graph_limits<'scope>(
         let child_depth = depth
             .checked_add(1)
             .ok_or_else(|| ctx.allocation_failure("gltf-graph-depth-counter"))?;
-        pending.try_reserve(&mut ctx.services()?, node_children.len())?;
+        ctx.reserve(&mut pending, node_children.len())?;
         for (child_ordinal, child) in node_children.as_slice().iter().rev().copied().enumerate() {
-            poll_parser_loop(&mut ctx.services()?, child_ordinal)?;
+            poll_parser_loop(ctx, child_ordinal)?;
             pending.try_push_reserved((child, child_depth))?;
         }
     }
@@ -4230,7 +3770,7 @@ fn validate_canonical_graph_limits<'scope>(
 }
 
 fn observe_graph_depth(
-    ctx: &mut ParseRoot<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     maximum: &mut usize,
     depth: usize,
 ) -> Result<()> {
@@ -4239,37 +3779,23 @@ fn observe_graph_depth(
         return Ok(());
     }
     {
-        let layout = ctx.bind_group([ImportWorkClass::GraphDepth])?;
-        ctx.child(&layout, [to_u64(additional)], |child| {
-            child.run([to_u64(additional)], || {
-                *maximum = depth;
-                Ok::<_, ContentError>(())
-            })
-        })
-    }?;
+        ctx.charge_batch([(ImportWorkClass::GraphDepth, to_u64(additional))])?;
+        {
+            *maximum = depth;
+        }
+    };
     Ok(())
 }
 
 fn validate_graph_depth_and_cycles(
-    ctx: &mut ParseRoot<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     children: &[MeteredVec<'_, usize>],
     parents: &[Option<usize>],
 ) -> Result<()> {
-    let mut depths = try_vec_filled(
-        &mut ctx.services()?,
-        ImportStorageClass::FormatNormalization,
-        parents.len(),
-        0usize,
-        "gltf-node-depths",
-    )?;
-    let mut queue = try_vec_capacity(
-        &mut ctx.services()?,
-        ImportStorageClass::FormatNormalization,
-        parents.len(),
-        "gltf-node-depth-queue",
-    )?;
+    let mut depths = try_vec_filled(ctx, parents.len(), 0usize, "gltf-node-depths")?;
+    let mut queue = try_vec_capacity(ctx, parents.len(), "gltf-node-depth-queue")?;
     for (node_index, parent) in parents.iter().enumerate() {
-        poll_parser_loop(&mut ctx.services()?, node_index)?;
+        poll_parser_loop(ctx, node_index)?;
         if parent.is_none() {
             depths.as_mut_slice()[node_index] = 1;
             queue.try_push_reserved(node_index)?;
@@ -4278,12 +3804,12 @@ fn validate_graph_depth_and_cycles(
 
     let mut cursor = 0usize;
     while cursor < queue.len() {
-        poll_parser_loop(&mut ctx.services()?, cursor)?;
+        poll_parser_loop(ctx, cursor)?;
         let node_index = queue.as_slice()[cursor];
         cursor += 1;
         let depth = depths.as_slice()[node_index];
         for (child_ordinal, &child_index) in children[node_index].as_slice().iter().enumerate() {
-            poll_parser_loop(&mut ctx.services()?, child_ordinal)?;
+            poll_parser_loop(ctx, child_ordinal)?;
             let child_depth = depth
                 .checked_add(1)
                 .ok_or_else(|| ctx.allocation_failure("gltf-graph-depth-counter"))?;
@@ -4299,54 +3825,36 @@ fn validate_graph_depth_and_cycles(
 }
 
 fn select_and_validate_scene_roots<'scope>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     gltf: &crate::document::Document<'_>,
     parents: &[Option<usize>],
     selection: GltfSceneSelection,
 ) -> Result<(MeteredVec<'scope, usize>, NodeSelectionOutcome)> {
-    let scene_count = {
-        ctx.poll()?;
-        let value = gltf.scenes().len();
-        ctx.poll()?;
-        Ok::<_, ContentError>(value)
-    }?;
-    let mut scene_roots = ctx.services()?.metered_vec(
-        ImportStorageClass::FormatNormalization,
-        "gltf-scene-root-lists",
-    );
+    let scene_count = { gltf.scenes().len() };
+    let mut scene_roots = ctx.vec("gltf-scene-root-lists");
 
-    let root_work = ctx.bind_group([ImportWorkClass::GraphWork])?;
     for (scene_index, scene) in gltf.scenes().enumerate() {
-        poll_parser_loop(&mut ctx.services()?, scene_index)?;
-        let roots = ctx.child(&root_work, [1], |child| -> Result<_> {
-            scene_roots.try_reserve(&mut child.services()?, 1)?;
-            child.poll()?;
-            let root_count = child.run([1], || Ok::<_, ContentError>(scene.nodes().len()))?;
-            child.replenish(to_u64(root_count))?;
-            child.poll()?;
+        poll_parser_loop(ctx, scene_index)?;
+        let roots = {
+            ctx.reserve(&mut scene_roots, 1)?;
+            ctx.poll()?;
+            let root_count = {
+                ctx.charge_batch([(ImportWorkClass::GraphWork, 1)])?;
+                scene.nodes().len()
+            };
+
+            ctx.poll()?;
             let roots = scene.nodes();
-            collect_exact_with_work(
-                child,
-                root_count,
-                "gltf-scene-roots",
-                "glTF scene root iteration",
-                roots.map(|node| node.index()),
-                [1],
-            )
-        })?;
+            collect_scene_roots(ctx, root_count, roots.map(|node| node.index()))
+        }?;
         scene_roots.try_push_reserved(roots)?;
     }
 
-    let mut seen_in_scene = try_vec_filled(
-        &mut ctx.services()?,
-        ImportStorageClass::FormatNormalization,
-        parents.len(),
-        usize::MAX,
-        "gltf-scene-root-membership",
-    )?;
+    let mut seen_in_scene =
+        try_vec_filled(ctx, parents.len(), usize::MAX, "gltf-scene-root-membership")?;
     for (scene_index, roots) in scene_roots.as_slice().iter().enumerate() {
         for (root_ordinal, &root_index) in roots.as_slice().iter().enumerate() {
-            poll_parser_loop(&mut ctx.services()?, root_ordinal)?;
+            poll_parser_loop(ctx, root_ordinal)?;
             let Some(parent) = parents.get(root_index) else {
                 return Err(gltf_parse_error(format_args!(
                     "glTF scene {scene_index} references missing root node {root_index}"
@@ -4386,12 +3894,7 @@ fn select_and_validate_scene_roots<'scope>(
             NodeSelectionOutcome::DeclaredScene(scene_index)
         }
         GltfSceneSelection::DocumentDefault => {
-            let default_scene_index = {
-                ctx.poll()?;
-                let value = gltf.default_scene().map(|scene| scene.index());
-                ctx.poll()?;
-                Ok::<_, ContentError>(value)
-            }?;
+            let default_scene_index = { gltf.default_scene().map(|scene| scene.index()) };
             match (default_scene_index, scene_count) {
                 (Some(scene_index), _) => NodeSelectionOutcome::DeclaredScene(scene_index),
                 (None, 0) => NodeSelectionOutcome::ParentlessNodeProjection,
@@ -4407,92 +3910,63 @@ fn select_and_validate_scene_roots<'scope>(
                     "glTF selected scene index {scene_index} is out of range"
                 ))
             })?;
-            let mut roots = try_vec_capacity(
-                &mut ctx.services()?,
-                ImportStorageClass::FormatNormalization,
-                selected.len(),
-                "gltf-selected-scene-roots",
-            )?;
+            let mut roots = try_vec_capacity(ctx, selected.len(), "gltf-selected-scene-roots")?;
             for (root_ordinal, root) in selected.as_slice().iter().copied().enumerate() {
-                poll_parser_loop(&mut ctx.services()?, root_ordinal)?;
+                poll_parser_loop(ctx, root_ordinal)?;
                 roots.try_push_reserved(root)?;
             }
             Ok((roots, NodeSelectionOutcome::DeclaredScene(scene_index)))
         }
         NodeSelectionOutcome::ParentlessNodeProjection => {
-            let layout = ctx.bind_group([ImportWorkClass::GraphWork])?;
-            ctx.child(&layout, [1], |child| -> Result<_> {
-                let mut roots = child.run_returned_with_storage(|mut storage| -> std::result::Result<_, baozi_import::ParsePieceError<GltfFailure>> {
-                    Ok((storage.metered_vec(
-                        ImportStorageClass::FormatNormalization,
-                        "gltf-derived-scene-roots",
-                    ), [1]))
-                })?;
-                for (chunk_index, chunk) in parents.chunks(GEOMETRY_POLL_INTERVAL).enumerate() {
-                    child.poll()?;
-                    let root_count = chunk.iter().filter(|parent| parent.is_none()).count();
-                    if root_count == 0 {
+            let mut roots = ctx.vec("gltf-derived-scene-roots");
+            for (chunk_index, chunk) in parents.chunks(GEOMETRY_POLL_INTERVAL).enumerate() {
+                ctx.poll()?;
+                let root_count = chunk.iter().filter(|parent| parent.is_none()).count();
+                if root_count == 0 {
+                    continue;
+                }
+
+                ctx.reserve(&mut roots, root_count)?;
+                let base = chunk_index
+                    .checked_mul(GEOMETRY_POLL_INTERVAL)
+                    .ok_or_else(|| ctx.allocation_failure("gltf-derived-root-index"))?;
+                for (offset, parent) in chunk.iter().enumerate() {
+                    if parent.is_some() {
                         continue;
                     }
-                    child.replenish(to_u64(root_count))?;
-                    roots.try_reserve(&mut child.services()?, root_count)?;
-                    let base = chunk_index
-                        .checked_mul(GEOMETRY_POLL_INTERVAL)
-                        .ok_or_else(|| child.error_view().allocation_failure("gltf-derived-root-index"))?;
-                    for (offset, parent) in chunk.iter().enumerate() {
-                        if parent.is_some() {
-                            continue;
+                    {
+                        ctx.charge_batch([(ImportWorkClass::GraphWork, 1)])?;
+                        {
+                            let node_index = base
+                                .checked_add(offset)
+                                .ok_or_else(|| ctx.allocation_failure("gltf-derived-root-index"))?;
+                            roots.try_push_reserved(node_index)?;
                         }
-                        let errors = child.error_view();
-                        child.run([1], || -> Result<()> {
-                        let node_index = base
-                            .checked_add(offset)
-                            .ok_or_else(|| errors.allocation_failure("gltf-derived-root-index"))?;
-                        roots.try_push_reserved(node_index)?;
-                        Ok(())
-                        })?;
-                    }
+                    };
                 }
-                Ok((roots, NodeSelectionOutcome::ParentlessNodeProjection))
-            })
+            }
+            Ok((roots, NodeSelectionOutcome::ParentlessNodeProjection))
         }
     }
 }
 
-fn build_skins<'region, 'scope>(
-    ctx: &mut ParseRoot<'_, 'region, 'scope>,
+fn build_skins<'scope>(
+    ctx: &mut ParseContext<'scope, '_>,
     gltf: &crate::document::Document<'_>,
     buffers: &[Option<BufferData<'_>>],
     node_ids: &[Option<NodeLocalId>],
     closure: &ResourceClosure<'_>,
 ) -> Result<SkinStorage<'scope>> {
-    let skin_count = {
-        ctx.poll()?;
-        let value = gltf.skins().len();
-        ctx.poll()?;
-        Ok::<_, ContentError>(value)
-    }?;
+    let skin_count = { gltf.skins().len() };
     let selected_skin_count = selected_count(ctx, closure.skins.as_slice())?;
 
     let mut storage = SkinStorage {
-        skins: try_vec_capacity(
-            &mut ctx.services()?,
-            ImportStorageClass::SceneConstruction,
-            selected_skin_count,
-            "gltf-authoring-skins",
-        )?,
-        skin_ids: try_vec_filled(
-            &mut ctx.services()?,
-            ImportStorageClass::FormatNormalization,
-            skin_count,
-            None,
-            "gltf-skin-id-map",
-        )?,
+        skins: try_vec_capacity(ctx, selected_skin_count, "gltf-authoring-skins")?,
+        skin_ids: try_vec_filled(ctx, skin_count, None, "gltf-skin-id-map")?,
     };
-    let work_group = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-    let matrix_work = ctx.bind_group([ImportWorkClass::WorkUnits])?;
+
     for (ordinal, skin) in gltf.skins().enumerate() {
-        poll_parser_loop(&mut ctx.services()?, ordinal)?;
+        poll_parser_loop(ctx, ordinal)?;
         let skin_index = skin.index();
         let Some(is_selected) = closure.skins.as_slice().get(skin_index).copied() else {
             return Err(gltf_parse_error(format_args!(
@@ -4503,33 +3977,18 @@ fn build_skins<'region, 'scope>(
             continue;
         }
 
-        let joint_count = {
-            ctx.poll()?;
-            let value = skin.joints().len();
-            ctx.poll()?;
-            Ok::<_, ContentError>(value)
-        }?;
+        let joint_count = { skin.joints().len() };
         let joints = {
             ctx.poll()?;
-            let value = (|| {
-                collect_exact(
-                    &mut ctx.services()?,
-                    ImportStorageClass::FormatNormalization,
-                    joint_count,
-                    "gltf-skin-joints",
-                    skin.joints(),
-                )
-            })();
-            ctx.poll_result(value)
+            let value = { collect_exact(ctx, joint_count, "gltf-skin-joints", skin.joints()) };
+            {
+                ctx.poll()?;
+                value
+            }
         }?;
-        let mut mapped_joints = try_vec_capacity(
-            &mut ctx.services()?,
-            ImportStorageClass::SceneConstruction,
-            joints.len(),
-            "gltf-mapped-skin-joints",
-        )?;
+        let mut mapped_joints = try_vec_capacity(ctx, joints.len(), "gltf-mapped-skin-joints")?;
         for (joint_ordinal, joint) in joints.as_slice().iter().enumerate() {
-            poll_parser_loop(&mut ctx.services()?, joint_ordinal)?;
+            poll_parser_loop(ctx, joint_ordinal)?;
             let Some(Some(node_id)) = node_ids.get(joint.index()) else {
                 return Err(ContentError::parse(
                     ctx.source(),
@@ -4544,12 +4003,8 @@ fn build_skins<'region, 'scope>(
             mapped_joints.try_push_reserved(*node_id)?;
         }
 
-        let skeleton_root = match {
-            ctx.poll()?;
-            let value = skin.skeleton();
-            ctx.poll()?;
-            Ok::<_, ContentError>(value)
-        }? {
+        let res = { skin.skeleton() };
+        let skeleton_root = match res {
             Some(root) => match node_ids.get(root.index()).copied().flatten() {
                 Some(node_id) => Some(node_id),
                 None => {
@@ -4567,34 +4022,30 @@ fn build_skins<'region, 'scope>(
             None => None,
         };
 
-        let inverse_bind_source = ctx.child(
-            &work_group,
-            [AccessorSources::COLLECTION_WORK_BOUND],
-            |child| {
-                child.run([AccessorSources::COLLECTION_WORK_BOUND], || {
-                    Ok::<_, ParseFailure>(skin.inverse_bind_matrices())
-                })
-            },
-        )?;
+        let inverse_bind_source = {
+            ctx.charge_batch([(
+                ImportWorkClass::WorkUnits,
+                AccessorSources::COLLECTION_WORK_BOUND,
+            )])?;
+            skin.inverse_bind_matrices()
+        };
         let provenance = inverse_bind_source
-            .map(|accessor| accessor_provenance(&mut ctx.services()?, buffers, accessor))
+            .map(|accessor| accessor_provenance(ctx, buffers, accessor))
             .transpose()?
             .unwrap_or(AccessorSources::ROOT);
         let inverse_bind_matrices =
-            collect_inverse_bind_matrices(ctx, &matrix_work, buffers, &skin, mapped_joints.len())?;
+            collect_inverse_bind_matrices(ctx, buffers, &skin, mapped_joints.len())?;
 
         let name_bytes = skin.name().map_or(0, str::len);
         let source_name = if name_bytes == 0 {
             skin.name()
         } else {
-            let layout = ctx.bind_group([ImportWorkClass::CanonicalStringBytes])?;
-            ctx.child(&layout, [to_u64(name_bytes)], |child| {
-                child.run([to_u64(name_bytes)], || Ok::<_, ContentError>(skin.name()))
-            })?
+            ctx.charge_batch([(ImportWorkClass::CanonicalStringBytes, to_u64(name_bytes))])?;
+            skin.name()
         };
         let name = owned_name(ctx, source_name, "gltf-normalized-skin-name")?;
         let local_id = SkinLocalId::new(authoring_u32(
-            &mut ctx.services()?,
+            ctx,
             storage.skins.len(),
             "gltf-authoring-skin-id",
         )?);
@@ -4615,94 +4066,75 @@ fn build_skins<'region, 'scope>(
     Ok(storage)
 }
 
-fn collect_inverse_bind_matrices<'region, 'scope>(
-    ctx: &mut ParseRoot<'_, 'region, 'scope>,
-    matrix_work: &ParseWorkLayout<'region, 1>,
+fn collect_inverse_bind_matrices<'session>(
+    ctx: &mut ParseContext<'session, '_>,
     buffers: &[Option<BufferData<'_>>],
     skin: &crate::document::Skin<'_>,
     joint_count: usize,
-) -> Result<MeteredVec<'scope, Mat4>> {
-    let scalar_count = to_u64(joint_count)
-        .checked_mul(16)
-        .ok_or_else(|| ctx.allocation_failure("gltf-inverse-bind-work"))?;
-    ctx.child(matrix_work, [scalar_count], |child| -> Result<_> {
-        let mut collected = try_vec_capacity(
-            &mut child.services()?,
-            ImportStorageClass::SceneConstruction,
-            joint_count,
-            "gltf-inverse-bind-matrices",
-        )?;
-        if skin.inverse_bind_matrices().is_some() {
-            let source = skin
-                .inverse_bind_matrices()
-                .ok_or_else(|| GltfFailure::internal("inverse bind accessor disappeared"))?;
-            let matrices = accessor::bind(&mut child.services()?, source, buffers)?
+) -> Result<MeteredVec<'session, Mat4>> {
+    let mut collected = try_vec_capacity(ctx, joint_count, "gltf-inverse-bind-matrices")?;
+    let mut matrices = skin
+        .inverse_bind_matrices()
+        .map(|source| -> Result<_> {
+            accessor::bind(ctx, source, buffers)?
                 .matrices()
                 .ok_or_else(|| {
                     GltfFailure::invalid_accessor(
                         Some(source.index()),
                         "invalid inverse bind matrix shape",
                     )
-                })?;
-            {
-                child.poll()?;
-                let value = (|| -> Result<()> {
-                    for (row, cols) in matrices.enumerate() {
-                        poll_parser_loop(&mut child.services()?, row)?;
-                        child.run([16], || -> Result<()> {
-                            if collected.len() == joint_count {
-                                return Err(gltf_parse_error(
-                                    "glTF inverse bind matrix reader exceeded the joint count",
-                                ));
-                            }
-                            let matrix = Mat4 { cols };
-                            if !matrix.is_finite() || !matrix.is_affine() {
-                                return Err(gltf_parse_error(format_args!(
-                                    "glTF skin {} inverse bind matrix {} must be finite and affine",
-                                    skin.index(),
-                                    collected.len(),
-                                )));
-                            }
-                            collected.try_push_reserved(matrix)?;
-                            Ok(())
-                        })?;
-                    }
-                    Ok(())
-                })();
-                child.poll_result(value)
-            }?;
-        } else {
-            for joint in 0..joint_count {
-                if joint.is_multiple_of(GEOMETRY_POLL_INTERVAL) {
-                    child.poll()?;
+                    .into()
+                })
+        })
+        .transpose()?;
+    for start in (0..joint_count).step_by(GEOMETRY_POLL_INTERVAL) {
+        let count = (joint_count - start).min(GEOMETRY_POLL_INTERVAL);
+        ctx.charge(ImportWorkClass::WorkUnits, to_u64(count) * 16)?;
+        for _ in 0..count {
+            let matrix = if let Some(matrices) = &mut matrices {
+                Mat4 {
+                    cols: matrices.next().ok_or_else(|| {
+                        gltf_parse_error("glTF inverse bind matrix reader ended early")
+                    })?,
                 }
-                child.run([16], || collected.try_push_reserved(Mat4::IDENTITY))?;
+            } else {
+                Mat4::IDENTITY
+            };
+            if !matrix.is_finite() || !matrix.is_affine() {
+                return Err(gltf_parse_error(format_args!(
+                    "glTF skin {} inverse bind matrix {} must be finite and affine",
+                    skin.index(),
+                    collected.len(),
+                )));
             }
+            collected.try_push_reserved(matrix)?;
         }
-        if collected.len() != joint_count {
-            return Err(gltf_parse_error(
-                "glTF inverse bind matrix count does not match joint count",
-            ));
-        }
-        Ok(collected)
-    })
+    }
+    if matrices
+        .as_mut()
+        .is_some_and(|matrices| matrices.next().is_some())
+    {
+        return Err(gltf_parse_error(
+            "glTF inverse bind matrix reader exceeded the joint count",
+        ));
+    }
+    Ok(collected)
 }
 
 fn build_mesh_instance_deformations<'scope>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     gltf: &crate::document::Document<'_>,
     mesh_instances: &[MeshInstanceStorage],
     skin_ids: &[Option<SkinLocalId>],
 ) -> Result<MeteredVec<'scope, InstanceDeformationStorage<'scope>>> {
     let mut deformations = try_vec_capacity(
-        &mut ctx.services()?,
-        ImportStorageClass::FormatNormalization,
+        ctx,
         mesh_instances.len(),
         "gltf-normalized-instance-deformations",
     )?;
-    let weight_work = ctx.bind_group([ImportWorkClass::WorkUnits, ImportWorkClass::MorphCells])?;
+
     for (ordinal, instance) in mesh_instances.iter().enumerate() {
-        poll_parser_loop(&mut ctx.services()?, ordinal)?;
+        poll_parser_loop(ctx, ordinal)?;
         let skin = match instance.skin_index {
             Some(index) => skin_ids
                 .get(index)
@@ -4723,23 +4155,19 @@ fn build_mesh_instance_deformations<'scope>(
             .as_deref();
         let weights = weights
             .map(|weights| -> Result<_> {
-                ctx.child(
-                    &weight_work,
-                    [to_u64(weights.len()), to_u64(weights.len())],
-                    |child| -> Result<_> {
-                        let mut owned = try_vec_capacity(
-                            &mut child.services()?,
-                            ImportStorageClass::FormatNormalization,
-                            weights.len(),
-                            "gltf-normalized-instance-weights",
-                        )?;
-                        for (index, &weight) in weights.iter().enumerate() {
-                            poll_parser_loop(&mut child.services()?, index)?;
-                            child.run([1, 1], || owned.try_push_reserved(weight))?;
-                        }
-                        Ok(owned)
-                    },
-                )
+                let mut owned =
+                    try_vec_capacity(ctx, weights.len(), "gltf-normalized-instance-weights")?;
+                for (index, &weight) in weights.iter().enumerate() {
+                    poll_parser_loop(ctx, index)?;
+                    {
+                        ctx.charge_batch([
+                            (ImportWorkClass::WorkUnits, 1),
+                            (ImportWorkClass::MorphCells, 1),
+                        ])?;
+                        owned.try_push_reserved(weight)
+                    }?;
+                }
+                Ok(owned)
             })
             .transpose()?;
         deformations.try_push_reserved(InstanceDeformationStorage { skin, weights })?;
@@ -4748,7 +4176,7 @@ fn build_mesh_instance_deformations<'scope>(
 }
 
 fn validate_skin_inverse_bind_accessor(
-    ctx: &mut ParseServices<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     gltf: &crate::document::Document<'_>,
     skin_index: usize,
     joint_count: usize,
@@ -4789,65 +4217,37 @@ fn validate_skin_inverse_bind_accessor(
 }
 
 fn preflight_skin_accessors(
-    ctx: &mut ParseRoot<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     gltf: &crate::document::Document<'_>,
     closure: &ResourceClosure<'_>,
 ) -> Result<()> {
-    let work_group = ctx.bind_group([ImportWorkClass::WorkUnits])?;
     for (skin_index, skin) in gltf.tables().skins.iter().enumerate() {
-        let selected = ctx.child(&work_group, [1], |child| {
-            child.run([1], || {
-                Ok::<_, ParseFailure>(closure.skins.as_slice()[skin_index])
-            })
-        })?;
-        poll_parser_loop(&mut ctx.services()?, skin_index)?;
+        let selected = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            closure.skins.as_slice()[skin_index]
+        };
+        poll_parser_loop(ctx, skin_index)?;
         if selected {
-            validate_skin_inverse_bind_accessor(
-                &mut ctx.services()?,
-                gltf,
-                skin_index,
-                skin.joints.len(),
-            )?;
+            validate_skin_inverse_bind_accessor(ctx, gltf, skin_index, skin.joints.len())?;
         }
     }
     Ok(())
 }
 
 fn build_cameras<'scope>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     gltf: &crate::document::Document<'_>,
     closure: &ResourceClosure<'_>,
 ) -> Result<CameraStorage<'scope>> {
-    let camera_count = {
-        ctx.poll()?;
-        let value = gltf.cameras().count();
-        ctx.poll()?;
-        Ok::<_, ContentError>(value)
-    }?;
+    let camera_count = { gltf.cameras().count() };
     let selected_camera_count = selected_count(ctx, closure.cameras.as_slice())?;
     let mut storage = CameraStorage {
-        authored: try_vec_capacity(
-            &mut ctx.services()?,
-            ImportStorageClass::SceneConstruction,
-            selected_camera_count,
-            "gltf-authoring-cameras",
-        )?,
-        names: try_vec_capacity(
-            &mut ctx.services()?,
-            ImportStorageClass::SceneConstruction,
-            selected_camera_count,
-            "gltf-authoring-camera-names",
-        )?,
-        camera_ids: try_vec_filled(
-            &mut ctx.services()?,
-            ImportStorageClass::FormatNormalization,
-            camera_count,
-            None,
-            "gltf-camera-id-map",
-        )?,
+        authored: try_vec_capacity(ctx, selected_camera_count, "gltf-authoring-cameras")?,
+        names: try_vec_capacity(ctx, selected_camera_count, "gltf-authoring-camera-names")?,
+        camera_ids: try_vec_filled(ctx, camera_count, None, "gltf-camera-id-map")?,
     };
     for (ordinal, camera) in gltf.cameras().enumerate() {
-        poll_parser_loop(&mut ctx.services()?, ordinal)?;
+        poll_parser_loop(ctx, ordinal)?;
         if !closure
             .cameras
             .as_slice()
@@ -4886,15 +4286,15 @@ fn build_cameras<'scope>(
                 ),
             };
             ctx.poll()?;
-            Ok::<_, ContentError>(value)
-        }?
+            value
+        }
         .map_err(|_| {
             gltf_parse_error(format_args!("glTF camera {ordinal} projection is invalid"))
         })?;
         let name = match camera.name() {
-            Some(name) if name.len() > ctx.services()?.limits().max_string_bytes => {
+            Some(name) if name.len() > ctx.limits().max_string_bytes => {
                 push_warning(
-                    &mut ctx.services()?,
+                    ctx,
                     "gltf.camera_name_limit",
                     "camera name exceeded max_string_bytes and was ignored",
                 )?;
@@ -4904,17 +4304,13 @@ fn build_cameras<'scope>(
         };
         let name = match name {
             Some(name) if !name.is_empty() => {
-                let layout = ctx.bind_group([ImportWorkClass::CanonicalStringBytes])?;
-                ctx.child(&layout, [to_u64(name.len())], |child| {
-                    child.run([to_u64(name.len())], || {
-                        Ok::<_, ContentError>(camera.name())
-                    })
-                })?
+                ctx.charge_batch([(ImportWorkClass::CanonicalStringBytes, to_u64(name.len()))])?;
+                camera.name()
             }
             name => name,
         };
         let local_id = CameraLocalId::new(authoring_u32(
-            &mut ctx.services()?,
+            ctx,
             storage.authored.len(),
             "gltf-authoring-camera-id",
         )?);
@@ -4993,7 +4389,7 @@ fn is_data_uri(uri: &str) -> bool {
 }
 
 fn push_warning(
-    ctx: &mut ParseServices<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     code: &'static str,
     message: impl fmt::Display,
 ) -> Result<()> {
@@ -5020,7 +4416,7 @@ mod provenance_work_tests {
     };
 
     type TestResult<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-    type Inspect = fn(&mut ParseRoot<'_, '_, '_>, usize, bool) -> Result<()>;
+    type Inspect = fn(&mut ParseContext<'_, '_>, usize, bool) -> Result<()>;
 
     struct InspectWork {
         inspect: Inspect,
@@ -5060,16 +4456,14 @@ mod provenance_work_tests {
             _: &Self::Options,
             context: &mut baozi_import::ParseContext<'_, '_>,
         ) -> ParseResult<()> {
-            context.with_execution(|scope| {
-                (self.inspect)(scope, self.count, self.exercise).map_err(|error| match error {
-                    ContentError::Scope(failure) => failure,
-                    error => scope.format_failure(error.into_format_failure()),
-                })?;
-                self.completed.store(true, Ordering::SeqCst);
-                Err(scope.format_failure(GltfFailure::internal(
-                    "provenance work inspection completed",
-                )))
-            })
+            (self.inspect)(context, self.count, self.exercise).map_err(|error| match error {
+                ContentError::Scope(failure) => failure,
+                error => context.format_failure(error.into_format_failure()),
+            })?;
+            self.completed.store(true, Ordering::SeqCst);
+            Err(context.format_failure(GltfFailure::internal(
+                "provenance work inspection completed",
+            )))
         }
     }
 
@@ -5122,24 +4516,21 @@ mod provenance_work_tests {
         Ok((failure, completed.load(Ordering::SeqCst)))
     }
 
-    fn consumed_work(failure: &ImportFailure) -> u64 {
+    fn admitted_work(failure: &ImportFailure) -> u64 {
         failure
             .ledger()
             .dimension(ImportDimension::WorkUnits)
-            .map_or(0, |entry| entry.consumed())
+            .map_or(0, |entry| entry.attempted())
     }
 
     fn inspect_images(
-        scope: &mut ParseRoot<'_, '_, '_>,
+        scope: &mut ParseContext<'_, '_>,
         count: usize,
         exercise: bool,
     ) -> Result<()> {
-        let mut values = scope.services()?.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "image-lookup-fixture",
-        );
-        values.try_reserve(&mut scope.services()?, count)?;
-        let origin = scope.services()?.root_origin();
+        let mut values = scope.vec("image-lookup-fixture");
+        scope.reserve(&mut values, count)?;
+        let origin = scope.root_origin();
         for index in 0..count {
             let outcome = scope.dependency(&origin, &external_image_role(), "image.png")?;
             let snapshot = scope.into_available_dependency(outcome)?;
@@ -5170,20 +4561,14 @@ mod provenance_work_tests {
     }
 
     fn inspect_unique_sources(
-        scope: &mut ParseRoot<'_, '_, '_>,
+        scope: &mut ParseContext<'_, '_>,
         count: usize,
         exercise: bool,
     ) -> Result<()> {
-        let mut pending = scope.services()?.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "pending-provenance-fixture",
-        );
-        let mut values = scope.services()?.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "retained-provenance-fixture",
-        );
-        pending.try_reserve(&mut scope.services()?, 2 * count)?;
-        values.try_reserve(&mut scope.services()?, count + 2)?;
+        let mut pending = scope.vec("pending-provenance-fixture");
+        let mut values = scope.vec("retained-provenance-fixture");
+        scope.reserve(&mut pending, 2 * count)?;
+        scope.reserve(&mut values, count + 2)?;
         values.try_push_reserved(91)?;
         values.try_push_reserved(72)?;
         for source in (0..count).rev() {
@@ -5192,9 +4577,7 @@ mod provenance_work_tests {
         }
         let capacity = pending.capacity();
         if exercise {
-            if let Err(failure) =
-                try_extend_provenance_unique(&mut scope.children()?, &mut values, &mut pending)
-            {
+            if let Err(failure) = try_extend_provenance_unique(scope, &mut values, &mut pending) {
                 assert_eq!(values.as_slice(), &[91, 72]);
                 return Err(failure);
             }
@@ -5206,9 +4589,9 @@ mod provenance_work_tests {
             assert!(pending.is_empty());
             assert_eq!(pending.capacity(), capacity);
             // Reusing the scratch must append another owner without merging with the prefix.
-            values.try_reserve(&mut scope.services()?, 2)?;
-            pending.try_extend_from_slice(&mut scope.services()?, &[7, 2, 7])?;
-            try_extend_provenance_unique(&mut scope.children()?, &mut values, &mut pending)?;
+            scope.reserve(&mut values, 2)?;
+            scope.extend(&mut pending, &[7, 2, 7])?;
+            try_extend_provenance_unique(scope, &mut values, &mut pending)?;
             assert_eq!(&values.as_slice()[count + 2..], &[2, 7]);
         }
         Ok(())
@@ -5222,7 +4605,7 @@ mod provenance_work_tests {
             assert!(completed);
             let (queried, completed) = inspect_work(inspect_images, count, true, None)?;
             assert!(completed);
-            let delta = consumed_work(&queried) - consumed_work(&baseline);
+            let delta = admitted_work(&queried) - admitted_work(&baseline);
             let comparisons = u64::from(usize::BITS - count.leading_zeros()) + 1;
             assert_eq!(delta, to_u64(count + 3) * comparisons);
             work.push(delta);
@@ -5240,7 +4623,7 @@ mod provenance_work_tests {
         for count in [64, 128] {
             let (failure, completed) = inspect_work(inspect_unique_sources, count, true, None)?;
             assert!(completed);
-            let consumed = consumed_work(&failure);
+            let consumed = admitted_work(&failure);
             assert!(consumed >= to_u64(2 * count));
             assert!(consumed < to_u64(2 * count) * 32);
             work.push(consumed);
@@ -5254,7 +4637,7 @@ mod provenance_work_tests {
     fn provenance_work_limit_preserves_the_unmodified_owner_prefix() -> TestResult<()> {
         let (baseline, completed) = inspect_work(inspect_unique_sources, 64, false, None)?;
         assert!(completed);
-        let baseline_work = consumed_work(&baseline);
+        let baseline_work = admitted_work(&baseline);
         let (failure, completed) =
             inspect_work(inspect_unique_sources, 64, true, Some(baseline_work + 1))?;
         assert!(!completed);
@@ -5267,7 +4650,7 @@ mod provenance_work_tests {
                     }
                 ))
         ));
-        assert_eq!(consumed_work(&failure), baseline_work + 1);
+        assert_eq!(admitted_work(&failure), baseline_work + 2);
         Ok(())
     }
 }

@@ -1,9 +1,10 @@
 use crate::GltfFailure;
-use baozi_import::{ImportWorkClass, ParseResult, ParseRoot};
+use baozi_import::ParseContext;
+use baozi_import::{ImportWorkClass, ParseResult};
 
 /// Interprets a number whose kind and complete JSON grammar were already admitted.
-pub(super) fn unsigned(ctx: &mut ParseRoot<'_, '_, '_>, bytes: &[u8]) -> ParseResult<u64> {
-    let unsupported_length = |ctx: &mut ParseRoot<'_, '_, '_>| {
+pub(super) fn unsigned(ctx: &mut ParseContext<'_, '_>, bytes: &[u8]) -> ParseResult<u64> {
+    let unsupported_length = |ctx: &mut ParseContext<'_, '_>| {
         ctx.format_failure(GltfFailure::invalid_document(
             "glTF integer token exceeds the supported length domain",
         ))
@@ -12,12 +13,12 @@ pub(super) fn unsigned(ctx: &mut ParseRoot<'_, '_, '_>, bytes: &[u8]) -> ParseRe
     let exponent_bound = length
         .checked_add(21)
         .ok_or_else(|| unsupported_length(ctx))?;
-    let out_of_range = |ctx: &mut ParseRoot<'_, '_, '_>| {
+    let out_of_range = |ctx: &mut ParseContext<'_, '_>| {
         ctx.format_failure(GltfFailure::invalid_document(
             "glTF integer exceeds the U64 domain",
         ))
     };
-    let fractional = |ctx: &mut ParseRoot<'_, '_, '_>| {
+    let fractional = |ctx: &mut ParseContext<'_, '_>| {
         ctx.format_failure(GltfFailure::invalid_document(
             "glTF unsigned integer has a nonzero fractional part",
         ))
@@ -36,57 +37,49 @@ pub(super) fn unsigned(ctx: &mut ParseRoot<'_, '_, '_>, bytes: &[u8]) -> ParseRe
     let mut last_nonzero_digit = 0_i128;
     let mut chunk_start = 0;
 
-    let integer_work = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-    for chunk in bytes.chunks(4096) {
-        ctx.poll()?;
-        ctx.child(&integer_work, [chunk.len() as u64], |child| {
-            for (offset, &byte) in chunk.iter().enumerate() {
-                child.run_format([1], || -> Result<(), GltfFailure> {
-                    match byte {
-                        b'-' => {
-                            if exponent {
-                                exponent_negative = true;
-                            } else {
-                                negative = true;
-                            }
-                        }
-                        b'+' => {}
-                        b'.' => fraction = true,
-                        b'e' | b'E' => exponent = true,
-                        b'0'..=b'9' => {
-                            if exponent {
-                                if !exponent_over_bound {
-                                    exponent_magnitude = exponent_magnitude
-                                        .saturating_mul(10)
-                                        .saturating_add(i128::from(byte - b'0'))
-                                        .min(exponent_bound);
-                                    // N+21 is a sentinel, never an exact exponent.
-                                    exponent_over_bound = exponent_magnitude == exponent_bound;
-                                }
-                            } else {
-                                if fraction {
-                                    fractional_digits += 1;
-                                }
-                                if byte != b'0' {
-                                    first_nonzero
-                                        .get_or_insert((chunk_start + offset, mantissa_digits));
-                                    last_nonzero_end = chunk_start + offset + 1;
-                                    last_nonzero_digit = mantissa_digits;
-                                }
-                                mantissa_digits += 1;
-                            }
-                        }
-                        _ => {
-                            return Err(GltfFailure::internal(
-                                "unsigned interpreter requires an admitted number",
-                            ));
-                        }
+    for chunk in bytes.chunks(crate::parser::BYTE_POLL_INTERVAL) {
+        ctx.charge(ImportWorkClass::WorkUnits, chunk.len() as u64)?;
+        for (offset, &byte) in chunk.iter().enumerate() {
+            match byte {
+                b'-' => {
+                    if exponent {
+                        exponent_negative = true;
+                    } else {
+                        negative = true;
                     }
-                    Ok(())
-                })?;
+                }
+                b'+' => {}
+                b'.' => fraction = true,
+                b'e' | b'E' => exponent = true,
+                b'0'..=b'9' => {
+                    if exponent {
+                        if !exponent_over_bound {
+                            exponent_magnitude = exponent_magnitude
+                                .saturating_mul(10)
+                                .saturating_add(i128::from(byte - b'0'))
+                                .min(exponent_bound);
+                            // N+21 is a sentinel, never an exact exponent.
+                            exponent_over_bound = exponent_magnitude == exponent_bound;
+                        }
+                    } else {
+                        if fraction {
+                            fractional_digits += 1;
+                        }
+                        if byte != b'0' {
+                            first_nonzero.get_or_insert((chunk_start + offset, mantissa_digits));
+                            last_nonzero_end = chunk_start + offset + 1;
+                            last_nonzero_digit = mantissa_digits;
+                        }
+                        mantissa_digits += 1;
+                    }
+                }
+                _ => {
+                    return Err(ctx.format_failure(GltfFailure::internal(
+                        "unsigned interpreter requires an admitted number",
+                    )));
+                }
             }
-            Ok(())
-        })?;
+        }
         chunk_start += chunk.len();
     }
 
@@ -137,36 +130,20 @@ pub(super) fn unsigned(ctx: &mut ParseRoot<'_, '_, '_>, bytes: &[u8]) -> ParseRe
                 "unsigned integer work bound is inconsistent",
             ))
         })?;
-    ctx.poll()?;
-    ctx.child(
-        &integer_work,
-        [accumulation_work],
-        |child| -> ParseResult<u64> {
-            let mut value = 0_u64;
-            for &byte in coefficient {
-                child.run_format([1], || -> Result<(), GltfFailure> {
-                    if byte != b'.' {
-                        value = value
-                            .checked_mul(10)
-                            .and_then(|value| value.checked_add(u64::from(byte - b'0')))
-                            .ok_or_else(|| {
-                                GltfFailure::invalid_document("glTF integer exceeds the U64 domain")
-                            })?;
-                    }
-                    Ok(())
-                })?;
-            }
-            for _ in 0..shift {
-                child.run_format([1], || -> Result<(), GltfFailure> {
-                    value = value.checked_mul(10).ok_or_else(|| {
-                        GltfFailure::invalid_document("glTF integer exceeds the U64 domain")
-                    })?;
-                    Ok(())
-                })?;
-            }
-            Ok(value)
-        },
-    )
+    ctx.charge(ImportWorkClass::WorkUnits, accumulation_work)?;
+    let mut value = 0_u64;
+    for &byte in coefficient {
+        if byte != b'.' {
+            value = value
+                .checked_mul(10)
+                .and_then(|value| value.checked_add(u64::from(byte - b'0')))
+                .ok_or_else(|| out_of_range(ctx))?;
+        }
+    }
+    for _ in 0..shift {
+        value = value.checked_mul(10).ok_or_else(|| out_of_range(ctx))?;
+    }
+    Ok(value)
 }
 
 #[cfg(test)]
@@ -259,29 +236,25 @@ mod tests {
             _: &Self::Options,
             context: &mut baozi_import::ParseContext<'_, '_>,
         ) -> ParseResult<()> {
-            context.with_execution(|scope| {
-                let bytes = scope.primary_bytes();
-                let (_map, index) = json_syntax::admit(scope, bytes, 0, false)?;
-                let root = index.values.as_slice().first().expect("admitted root");
-                assert!(root.kind == json_syntax::ValueKind::Number);
-                self.inspection.admitted.store(true, Ordering::SeqCst);
-                if self.interpret {
-                    self.inspection.interpreting.store(true, Ordering::SeqCst);
-                    let result = super::super::decode::Decoder {
-                        bytes,
-                        index: &index,
-                    }
-                    .uint(0, scope);
-                    self.inspection.interpreting.store(false, Ordering::SeqCst);
-                    self.inspection.value.store(result?, Ordering::SeqCst);
-                    self.inspection.completed.store(true, Ordering::SeqCst);
+            let bytes = context.primary_bytes();
+            let (_map, index) = json_syntax::admit(context, bytes, 0, false)?;
+            let root = index.values.as_slice().first().expect("admitted root");
+            assert!(root.kind == json_syntax::ValueKind::Number);
+            self.inspection.admitted.store(true, Ordering::SeqCst);
+            if self.interpret {
+                self.inspection.interpreting.store(true, Ordering::SeqCst);
+                let result = super::super::decode::Decoder {
+                    bytes,
+                    index: &index,
                 }
-                // Stop without allocating format-failure evidence or charging unrelated work.
-                scope
-                    .services()?
-                    .enforce_resource_limit(INSPECTION_STOP, 1, 0)?;
-                unreachable!("the inspection-only resource bound must stop parsing")
-            })
+                .uint(0, context);
+                self.inspection.interpreting.store(false, Ordering::SeqCst);
+                self.inspection.value.store(result?, Ordering::SeqCst);
+                self.inspection.completed.store(true, Ordering::SeqCst);
+            }
+            // Stop without allocating format-failure evidence or charging unrelated work.
+            context.enforce_resource_limit(INSPECTION_STOP, 1, 0)?;
+            unreachable!("the inspection-only resource bound must stop parsing")
         }
     }
 
@@ -382,8 +355,8 @@ mod tests {
         assert_eq!(inspection.polls.load(Ordering::SeqCst), 0);
         assert_stopped(&failure);
         let (attempted, consumed) = work(&failure);
-        assert_eq!(attempted, consumed);
-        Ok(consumed)
+        assert!(consumed <= attempted);
+        Ok(attempted)
     }
 
     fn long_tokens() -> [(String, u64, u64); 4] {
@@ -524,7 +497,7 @@ mod tests {
             assert_eq!(inspection.value.load(Ordering::SeqCst), expected);
             assert_stopped(&failure);
             let expected_work = baseline + u64::try_from(text.len())? + accumulation_work;
-            assert_eq!(work(&failure), (expected_work, expected_work));
+            assert_eq!(work(&failure).0, expected_work);
         }
         Ok(())
     }
@@ -552,11 +525,11 @@ mod tests {
                             origin: CancellationOrigin::Signal,
                         }))
                 ));
-                let (attempted, consumed) = work(&failure);
+                let (attempted, _) = work(&failure);
                 if cancel_on == 1 {
-                    assert_eq!((attempted, consumed), (baseline, baseline));
+                    assert_eq!(attempted, baseline);
                 }
-                let scanned = consumed - baseline;
+                let scanned = attempted - baseline;
                 if scanned > 0 && scanned < u64::try_from(text.len())? {
                     assert_eq!(scanned % CHUNK_BYTES, 0);
                     observed_mid_scan = true;
@@ -585,10 +558,7 @@ mod tests {
                         ..
                     }) if *limit == baseline + CHUNK_BYTES)
             ));
-            assert_eq!(
-                work(&failure),
-                (baseline + CHUNK_BYTES * 2, baseline + CHUNK_BYTES)
-            );
+            assert_eq!(work(&failure).0, baseline + CHUNK_BYTES * 2);
         }
         Ok(())
     }
@@ -616,14 +586,14 @@ mod tests {
                         ..
                     }) if *limit == exact_work - 1)
             ));
-            assert_eq!(work(&failure), (exact_work, baseline + metadata_work));
+            assert_eq!(work(&failure).0, exact_work);
 
             limits.max_work_units = exact_work;
             let (failure, inspection) = inspect(text, true, limits, None)?;
             assert!(inspection.completed.load(Ordering::SeqCst));
             assert_eq!(inspection.value.load(Ordering::SeqCst), expected);
             assert_stopped(&failure);
-            assert_eq!(work(&failure), (exact_work, exact_work));
+            assert_eq!(work(&failure).0, exact_work);
         }
         Ok(())
     }

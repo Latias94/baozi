@@ -27,15 +27,15 @@ fn imports_one_triangle_ascii_stl_through_session() -> TestResult {
     assert_eq!(snapshot.primitive_count(), 1);
     assert_eq!(snapshot.attribute_count(), 2);
     assert_eq!(snapshot.mesh_instance_count(), 1);
-    assert_eq!(snapshot.primitive_index_count(), 3);
-    assert_eq!(snapshot.f32_scalar_count(), 18);
+    assert_eq!(snapshot.primitive_index_count(), 0);
+    assert_eq!(snapshot.f32_scalar_count(), 12);
     assert!(snapshot_line(&snapshot, "node[0]").contains(" name=triangle "));
     assert!(snapshot_line(&snapshot, "logical_mesh[0]").contains(" name=triangle "));
     assert!(snapshot_line(&snapshot, "attribute[0]").contains(concat!(
         "semantic=position semantic_set=0 domain=vertex scalar=f32 lanes=3 ",
         "normalization=none payload=dense elements=3"
     )));
-    assert!(snapshot_line(&snapshot, "primitive[0]").contains("indices(present,total=3)=[0,1,2]"));
+    assert!(snapshot_line(&snapshot, "primitive[0]").contains("indices(absent,total=0)=[]"));
     assert!(!snapshot.preview_bytes_truncated());
     assert!(!snapshot.preview_items_truncated());
     assert!(report.diagnostics().is_empty());
@@ -61,10 +61,10 @@ fn imports_one_triangle_ascii_stl_through_session() -> TestResult {
             .ledger()
             .dimension(ImportDimension::DecodeWork)
             .expect("STL decode work")
-            .consumed()
+            .attempted()
             >= bytes.len() as u64
     );
-    for (dimension, consumed) in [
+    for (dimension, attempted) in [
         (ImportDimension::Solids, 1),
         (ImportDimension::Primitives, 1),
         (ImportDimension::AttributeStreams, 2),
@@ -76,8 +76,8 @@ fn imports_one_triangle_ascii_stl_through_session() -> TestResult {
                 .ledger()
                 .dimension(dimension)
                 .expect("STL work dimension")
-                .consumed(),
-            consumed
+                .attempted(),
+            attempted
         );
     }
     Ok(())
@@ -436,19 +436,18 @@ fn face_limit_is_charged_before_geometry_growth() {
 }
 
 #[test]
-fn topology_cells_are_charged_before_index_allocation() -> TestResult {
+fn implicit_triangle_topology_needs_no_authored_index_budget() -> TestResult {
     let bytes = ascii_triangle("triangle");
-    let mut exact = ResourceLimits::default();
-    exact.max_total_topology_cells = 3;
-    let report = import_bytes_with_limits("topology-exact.stl", bytes.as_bytes(), exact)
-        .expect("the exact topology limit must succeed");
-    assert_eq!(scene_snapshot(&report)?.primitive_index_count(), 3);
-
-    let mut excess = ResourceLimits::default();
-    excess.max_total_topology_cells = 2;
-    let failure = import_bytes_with_limits("topology-excess.stl", bytes.as_bytes(), excess)
-        .expect_err("topology limit must fail");
-    assert!(matches!(failure.cause(), ImportCause::Scope(_)));
+    let mut limits = ResourceLimits::default();
+    limits.max_total_topology_cells = 0;
+    let report = import_bytes_with_limits("implicit-topology.stl", bytes.as_bytes(), limits)
+        .expect("implicit sequential topology must not allocate an index array");
+    assert_eq!(scene_snapshot(&report)?.primitive_index_count(), 0);
+    let topology = report
+        .ledger()
+        .dimension(ImportDimension::TopologyCells)
+        .unwrap();
+    assert_eq!((topology.attempted(), topology.consumed()), (0, 0));
     Ok(())
 }
 

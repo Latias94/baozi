@@ -76,21 +76,19 @@ impl Format for NestedRequiredImporter {
         _options: &Self::Options,
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
-        context.with_execution(|exec| -> ParseResult<()> {
-            let origin = exec.services()?.root_origin();
-            let sidecar =
-                exec.dependency(&origin, &role("sidecar.required"), "materials/library.side")?;
-            let sidecar = exec.into_available_dependency(sidecar)?;
-            let payload =
-                exec.dependency(&sidecar.origin(), &role("payload.required"), self.reference);
-            if self.catch_failure {
-                // A plugin cannot erase the latched required failure by returning its own error.
-                drop(payload);
-            } else {
-                let _ = payload?;
-            }
-            Err(exec.format_failure(UnexpectedAvailability))
-        })
+        let origin = context.root_origin();
+        let sidecar =
+            context.dependency(&origin, &role("sidecar.required"), "materials/library.side")?;
+        let sidecar = context.into_available_dependency(sidecar)?;
+        let payload =
+            context.dependency(&sidecar.origin(), &role("payload.required"), self.reference);
+        if self.catch_failure {
+            // A plugin cannot erase the latched required failure by returning its own error.
+            drop(payload);
+        } else {
+            let _ = payload?;
+        }
+        Err(context.format_failure(UnexpectedAvailability))
     }
 }
 

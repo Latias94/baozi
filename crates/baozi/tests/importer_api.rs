@@ -92,18 +92,16 @@ impl Format for TestImporter {
     }
 
     fn parse(&self, _options: &Self::Options, scope: &mut ParseContext<'_, '_>) -> ParseResult<()> {
-        scope.with_execution(|exec| {
-            if self.fail {
-                return Err(
-                    exec.format_failure(TestFormatFailure::new(Arc::clone(&self.failure_drops)))
-                );
-            }
-            exec.services()?.emit_diagnostic(
-                DiagnosticSeverity::Warning,
-                DiagnosticCode::new("test.imported").expect("valid diagnostic code"),
-                format_args!("test importer completed"),
-            )
-        })?;
+        if self.fail {
+            return Err(
+                scope.format_failure(TestFormatFailure::new(Arc::clone(&self.failure_drops)))
+            );
+        }
+        scope.emit_diagnostic(
+            DiagnosticSeverity::Warning,
+            DiagnosticCode::new("test.imported").expect("valid diagnostic code"),
+            format_args!("test importer completed"),
+        )?;
         support::submit_minimal_scene(scope)
     }
 }

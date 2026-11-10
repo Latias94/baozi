@@ -4,9 +4,8 @@ use super::*;
 mod exclusive;
 use crate::retained::{ExecutionError, ExecutionOrdinaryStorage};
 pub use exclusive::{
-    StoreActionExecution, StoreChildAdmission, StoreExtensionResult, StoreFailureStorage,
-    StoreImporterBoundary, StoreInvocation, StoreInvocationError, StoreInvocationLayout,
-    StoreInvocationParser, StoreInvocationServices, StoreParserReadRow, StoreScanReturn,
+    StoreActionExecution, StoreExtensionResult, StoreFailureStorage, StoreImporterBoundary,
+    StoreInvocation, StoreInvocationLayout, StoreInvocationServices,
 };
 pub(super) use exclusive::{execute_store_action_parts, execute_store_parts};
 
@@ -16,43 +15,8 @@ pub struct StoreOrdinaryStorage<'b, 'op: 'b, O, PP, U> {
     domain: &'op StoreKeyDomain,
 }
 
-/// Parser admission projects per-item limits outside the numeric owner's short borrow.
-#[derive(Debug)]
-pub enum StoreParserWorkError {
-    /// Binding, control, or aggregate accounting rejected the channel.
-    Runtime(StoreRuntimeError),
-    /// The caller-ordered item was attempted but exceeds its local limit.
-    ItemLimit {
-        index: usize,
-        value: u64,
-        limit: u64,
-    },
-}
-
-impl fmt::Display for StoreParserWorkError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Runtime(cause) => cause.fmt(formatter),
-            Self::ItemLimit {
-                index,
-                value,
-                limit,
-            } => write!(
-                formatter,
-                "parser item at lane {index} attempted {value}, above limit {limit}"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for StoreParserWorkError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Runtime(cause) => Some(cause),
-            Self::ItemLimit { .. } => None,
-        }
-    }
-}
+/// Runtime failures used by host service and action boundaries.
+pub type StoreInvocationError = StoreRuntimeError;
 
 pub(super) fn map_execution_error(cause: ExecutionError<StoreDimensionKey>) -> StoreRuntimeError {
     match cause {

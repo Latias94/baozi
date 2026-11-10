@@ -303,10 +303,26 @@ impl fmt::Debug for StorePhaseKey {
 }
 
 /// Fixed, inert accounting-dimension identity used by the concrete retained store.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct StoreDimensionKey {
     brand: NonZeroU64,
     semantic: StoreDimensionSemanticId,
+}
+
+impl Ord for StoreDimensionKey {
+    #[inline]
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.brand
+            .cmp(&other.brand)
+            .then_with(|| self.semantic.local().cmp(&other.semantic.local()))
+            .then_with(|| self.semantic.catalog().cmp(&other.semantic.catalog()))
+    }
+}
+
+impl PartialOrd for StoreDimensionKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 impl crate::retained::TerminalEvidenceKeySeal for StoreDimensionKey {}

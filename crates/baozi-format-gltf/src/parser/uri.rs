@@ -1,8 +1,8 @@
 use super::{ContentError, Result, enforce_usize_limit, to_u64};
 use crate::GltfFailure;
+use baozi_import::ParseContext;
 use baozi_import::{
-    FormatFailureDetailSink, FormatFailureEvidenceProducer, ImportStorageClass, ImportWorkClass,
-    MeteredVec, ParsePieceError, ParseRoot, ParseServices,
+    FormatFailureDetailSink, FormatFailureEvidenceProducer, ImportWorkClass, MeteredVec,
 };
 use std::fmt;
 
@@ -21,60 +21,48 @@ impl ProfileIdentity<'_> {
 /// Resource identities are logical labels, not URIs. Escape literal delimiters reversibly so
 /// a decoded filename containing '#' or '?' does not acquire URI fragment/query semantics.
 pub(super) fn profile_identity<'scope>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     path: &str,
 ) -> Result<ProfileIdentity<'scope>> {
     use baozi_import::CapacityPlan;
     use baozi_import::authoring::ResourceIdentity;
 
-    let mut label = ctx.services()?.metered_string(
-        ImportStorageClass::FormatNormalization,
-        "gltf-profile-identity-label",
-    );
-    {
-        let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-        ctx.child(&layout, [to_u64(path.len())], |child| -> Result<()> {
-            let mut start = 0;
-            let mut next_poll = 0;
-            for (offset, character) in path.char_indices() {
-                if offset >= next_poll {
-                    child.poll()?;
-                    next_poll = offset.saturating_add(super::BYTE_POLL_INTERVAL);
+    let mut label = ctx.string("gltf-profile-identity-label");
+    let mut remaining = path;
+    let mut buffer = [0_u8; super::BYTE_POLL_INTERVAL * 3];
+    while !remaining.is_empty() {
+        let mut end = remaining.len().min(super::BYTE_POLL_INTERVAL);
+        while !remaining.is_char_boundary(end) {
+            end -= 1;
+        }
+        let (chunk, rest) = remaining.split_at(end);
+        ctx.charge(ImportWorkClass::WorkUnits, to_u64(chunk.len()))?;
+        let mut length = 0;
+        for &byte in chunk.as_bytes() {
+            let escaped: &[u8] = match byte {
+                b'%' => b"%25",
+                b'#' => b"%23",
+                b'?' => b"%3F",
+                _ => {
+                    buffer[length] = byte;
+                    length += 1;
+                    continue;
                 }
-                let next_start = child.run_returned_with_storage(
-                    |mut storage| -> std::result::Result<_, ParsePieceError<GltfFailure>> {
-                        let escape = match character {
-                            '%' => "%25",
-                            '#' => "%23",
-                            '?' => "%3F",
-                            _ => {
-                                return Ok((None, [character.len_utf8() as u64]));
-                            }
-                        };
-                        storage.append_string(&mut label, &path[start..offset])?;
-                        storage.append_string(&mut label, escape)?;
-                        Ok((
-                            Some(offset + character.len_utf8()),
-                            [character.len_utf8() as u64],
-                        ))
-                    },
-                )?;
-                if let Some(next_start) = next_start {
-                    start = next_start;
-                }
-            }
-            label.try_push_str(&mut child.services()?, &path[start..])?;
-            Ok(())
-        })
-    }?;
+            };
+            buffer[length..length + escaped.len()].copy_from_slice(escaped);
+            length += escaped.len();
+        }
+        let text = std::str::from_utf8(&buffer[..length])
+            .map_err(|_| GltfFailure::internal("escaped resource identity is not UTF-8"))?;
+        ctx.append(&mut label, text)?;
+        remaining = rest;
+    }
     let plan = CapacityPlan::for_type::<u8>(0, 0, label.len())
         .map_err(|_| ctx.allocation_failure("gltf-profile-identity"))?;
     let envelope = plan
         .envelope_delta_bytes()
         .map_err(|_| ctx.allocation_failure("gltf-profile-identity"))?;
-    let storage = ctx
-        .services()?
-        .metered_opaque_allowance(ImportStorageClass::FormatNormalization, envelope)?;
+    let storage = ctx.backend_allowance(envelope)?;
     let value = ResourceIdentity::new(label.as_str()).map_err(|cause| match cause {
         baozi_import::authoring::ResourceIdentityError::AllocationFailed => {
             ContentError::from(ctx.allocation_failure("gltf-profile-identity"))
@@ -127,7 +115,7 @@ impl Resource {
 
     pub(super) fn unsupported(
         self,
-        ctx: &mut ParseServices<'_, '_, '_>,
+        ctx: &mut ParseContext<'_, '_>,
         reason: &'static str,
     ) -> ContentError {
         let failure = GltfFailure::unsupported(self.subject(), format_args!("{self}: {reason}"));
@@ -187,154 +175,126 @@ impl RelativePath<'_, '_> {
 /// Encoded separators and encoded dot segments are outside this bounded profile;
 /// they must never acquire path structure as a side effect of decoding.
 pub(super) fn relative_path<'scope, 'uri>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     value: &'uri str,
     resource: Resource,
 ) -> Result<RelativePath<'scope, 'uri>> {
     {
-        let argument_0 = ctx.services()?.limits().max_string_bytes;
-        enforce_usize_limit(
-            &mut ctx.services()?,
-            "max_string_bytes",
-            value.len(),
-            argument_0,
-        )
+        let argument_0 = ctx.limits().max_string_bytes;
+        enforce_usize_limit(ctx, "max_string_bytes", value.len(), argument_0)
     }?;
     {
-        let argument_0 = ctx.services()?.limits().max_path_length;
-        enforce_usize_limit(
-            &mut ctx.services()?,
-            "max_path_length",
-            value.len(),
-            argument_0,
-        )
+        let argument_0 = ctx.limits().max_path_length;
+        enforce_usize_limit(ctx, "max_path_length", value.len(), argument_0)
     }?;
-    {
-        let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-        ctx.child(&layout, [to_u64(value.len())], |child| -> Result<_> {
-            if value.is_empty() {
-                return Err(resource.invalid("external URI path is empty"));
+    if value.is_empty() {
+        return Err(resource.invalid("external URI path is empty"));
+    }
+    if value.starts_with('/') {
+        return Err(resource.unsupported(ctx, "absolute paths and authorities are unsupported"));
+    }
+    let encoded = value.as_bytes();
+    let mut has_escape = false;
+    let mut first_component = true;
+    for chunk in encoded.chunks(super::BYTE_POLL_INTERVAL) {
+        ctx.charge(ImportWorkClass::WorkUnits, to_u64(chunk.len()))?;
+        for &byte in chunk {
+            if first_component {
+                if byte == b':' {
+                    return Err(resource.unsupported(ctx, "URI schemes are unsupported"));
+                }
+                first_component = byte != b'/';
             }
-            if value.starts_with('/') {
-                return Err(resource.unsupported(
-                    &mut child.services()?,
-                    "absolute paths and authorities are unsupported",
-                ));
+            has_escape |= byte == b'%';
+        }
+    }
+    let mut decoded = ctx.vec("gltf-uri-path");
+    if has_escape {
+        ctx.reserve(&mut decoded, encoded.len())?;
+    }
+    let mut cursor = 0;
+    let mut admitted = 0;
+    let mut component_start = 0;
+    let mut component_escaped = false;
+    while cursor < encoded.len() {
+        if cursor.saturating_add(3).min(encoded.len()) > admitted {
+            let length = (encoded.len() - admitted).min(super::BYTE_POLL_INTERVAL);
+            ctx.charge(ImportWorkClass::WorkUnits, to_u64(length))?;
+            admitted += length;
+        }
+        let byte = encoded[cursor];
+        if matches!(byte, b'?' | b'#' | b'\\') {
+            return Err(resource.unsupported(ctx, "query, fragment or backslash is unsupported"));
+        }
+        if byte.is_ascii_control() || byte == b' ' {
+            return Err(resource.invalid("URI contains unescaped whitespace or controls"));
+        }
+        if byte == b'%' {
+            let escaped = encoded
+                .get(cursor + 1..cursor + 3)
+                .and_then(|digits| Some(hex(digits[0])? * 16 + hex(digits[1])?))
+                .ok_or_else(|| resource.invalid("URI contains an invalid percent escape"))?;
+            if matches!(escaped, b'/' | b'\\') {
+                return Err(resource.unsupported(ctx, "percent-encoded separators are unsupported"));
             }
-            if value
-                .split('/')
-                .next()
-                .is_some_and(|segment| segment.contains(':'))
+            if escaped == b':' {
+                return Err(resource.unsupported(ctx, "percent-encoded colons are unsupported"));
+            }
+            if escaped.is_ascii_control() {
+                return Err(resource.invalid("URI decodes to a control character"));
+            }
+            decoded.try_push_reserved(escaped)?;
+            component_escaped = true;
+            cursor += 3;
+        } else {
+            if byte == b'/'
+                && component_escaped
+                && is_dot_segment(&decoded.as_slice()[component_start..])
             {
                 return Err(
-                    resource.unsupported(&mut child.services()?, "URI schemes are unsupported")
+                    resource.unsupported(ctx, "percent-encoded dot segments are unsupported")
                 );
             }
-
-            let mut decoded = child
-                .services()?
-                .metered_vec(ImportStorageClass::FormatNormalization, "gltf-uri-path");
-            let encoded = value.as_bytes();
-            let has_escape = encoded.contains(&b'%');
-            if has_escape {
-                decoded.try_reserve(&mut child.services()?, encoded.len())?;
-            }
-            let mut cursor = 0;
-            let mut next_poll = 0;
-            let mut component_start = 0;
-            let mut component_escaped = false;
-            while cursor < encoded.len() {
-                let before = cursor;
-                if cursor >= next_poll {
-                    child.poll()?;
-                    next_poll = cursor.saturating_add(super::BYTE_POLL_INTERVAL);
-                }
-                let byte = encoded[cursor];
-                if matches!(byte, b'?' | b'#' | b'\\') {
-                    return Err(resource.unsupported(
-                        &mut child.services()?,
-                        "query, fragment or backslash is unsupported",
-                    ));
-                }
-                if byte.is_ascii_control() || byte == b' ' {
-                    return Err(resource.invalid("URI contains unescaped whitespace or controls"));
-                }
-                if byte == b'%' {
-                    let escaped = encoded
-                        .get(cursor + 1..cursor + 3)
-                        .and_then(|digits| Some(hex(digits[0])? * 16 + hex(digits[1])?))
-                        .ok_or_else(|| {
-                            resource.invalid("URI contains an invalid percent escape")
-                        })?;
-                    if matches!(escaped, b'/' | b'\\') {
-                        return Err(resource.unsupported(
-                            &mut child.services()?,
-                            "percent-encoded separators are unsupported",
-                        ));
-                    }
-                    if escaped == b':' {
-                        return Err(resource.unsupported(
-                            &mut child.services()?,
-                            "percent-encoded colons are unsupported",
-                        ));
-                    }
-                    if escaped.is_ascii_control() {
-                        return Err(resource.invalid("URI decodes to a control character"));
-                    }
-                    child.run_returned(|| -> baozi_import::ParseResult<_> {
-                        decoded.try_push_reserved(escaped)?;
-                        component_escaped = true;
-                        cursor += 3;
-                        Ok(((), [(cursor - before) as u64]))
-                    })?;
-                } else {
-                    if byte == b'/'
-                        && component_escaped
-                        && is_dot_segment(&decoded.as_slice()[component_start..])
-                    {
-                        return Err(resource.unsupported(
-                            &mut child.services()?,
-                            "percent-encoded dot segments are unsupported",
-                        ));
-                    }
-                    child.run_returned(|| -> baozi_import::ParseResult<_> {
-                        if byte == b'/' {
-                            component_start = decoded.len() + 1;
-                            component_escaped = false;
-                        }
-                        if has_escape {
-                            decoded.try_push_reserved(byte)?;
-                        }
-                        cursor += 1;
-                        Ok(((), [(cursor - before) as u64]))
-                    })?;
-                }
-            }
-            if component_escaped && is_dot_segment(&decoded.as_slice()[component_start..]) {
-                return Err(resource.unsupported(
-                    &mut child.services()?,
-                    "percent-encoded dot segments are unsupported",
-                ));
+            if byte == b'/' {
+                component_start = decoded.len() + 1;
+                component_escaped = false;
             }
             if has_escape {
-                let path = std::str::from_utf8(decoded.as_slice())
-                    .map_err(|_| resource.invalid("URI percent escapes are not valid UTF-8"))?;
-                reject_controls(path, resource)?;
-            } else {
-                reject_controls(value, resource)?;
+                decoded.try_push_reserved(byte)?;
             }
-            if has_escape {
-                Ok(RelativePath::Decoded(decoded))
-            } else {
-                Ok(RelativePath::Literal(value))
-            }
-        })
+            cursor += 1;
+        }
+    }
+    if component_escaped && is_dot_segment(&decoded.as_slice()[component_start..]) {
+        return Err(resource.unsupported(ctx, "percent-encoded dot segments are unsupported"));
+    }
+    let path = if has_escape {
+        std::str::from_utf8(decoded.as_slice())
+            .map_err(|_| resource.invalid("URI percent escapes are not valid UTF-8"))?
+    } else {
+        value
+    };
+    reject_controls(ctx, path, resource)?;
+    if has_escape {
+        Ok(RelativePath::Decoded(decoded))
+    } else {
+        Ok(RelativePath::Literal(value))
     }
 }
 
-fn reject_controls(value: &str, resource: Resource) -> Result<()> {
-    if value.chars().any(char::is_control) {
-        return Err(resource.invalid("URI contains or decodes to a control character"));
+fn reject_controls(ctx: &mut ParseContext<'_, '_>, value: &str, resource: Resource) -> Result<()> {
+    let mut remaining = value;
+    while !remaining.is_empty() {
+        let mut end = remaining.len().min(super::BYTE_POLL_INTERVAL);
+        while !remaining.is_char_boundary(end) {
+            end -= 1;
+        }
+        let (chunk, rest) = remaining.split_at(end);
+        ctx.charge(ImportWorkClass::WorkUnits, to_u64(chunk.len()))?;
+        if chunk.chars().any(char::is_control) {
+            return Err(resource.invalid("URI contains or decodes to a control character"));
+        }
+        remaining = rest;
     }
     Ok(())
 }

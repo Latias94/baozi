@@ -14,13 +14,13 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering as AtomicOrdering},
 };
 
-type ComparisonAction = for<'region, 'op, 'session> fn(
-    &mut ParseChildren<'region, 'op, 'session>,
+type ComparisonAction = for<'session, 'inv> fn(
+    &mut ParseContext<'session, 'inv>,
     &AtomicUsize,
     &CancellationToken,
 ) -> ParseResult<()>;
 
-// Obtain real parser channels and terminal ledger evidence through the public import API.
+// Exercise real parser admissions and terminal ledger evidence through the public import API.
 struct ComparisonProbe {
     action: ComparisonAction,
     physical: Arc<AtomicUsize>,
@@ -55,11 +55,9 @@ impl Format for ComparisonProbe {
         _options: &Self::Options,
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
-        context.with_execution(|root| {
-            (self.action)(&mut root.children()?, &self.physical, &self.token)?;
-            // Stop before scene submission so the ledger isolates the comparison work.
-            Err(root.format_failure(crate::ObjFailure::internal("comparison-test-stop")))
-        })
+        (self.action)(context, &self.physical, &self.token)?;
+        // Stop before scene submission so the ledger isolates the comparison work.
+        Err(context.format_failure(crate::ObjFailure::internal("comparison-test-stop")))
     }
 }
 
@@ -120,7 +118,7 @@ fn non_format_baseline() -> u64 {
     let (failure, _) = run(
         |exec, _, token| {
             token.cancel();
-            exec.services()?.poll()
+            exec.poll()
         },
         None,
     );
@@ -136,17 +134,14 @@ fn non_format_baseline() -> u64 {
 }
 
 #[test]
-fn small_numeric_sort_and_search_consume_only_physical_comparisons() {
+fn small_numeric_sort_and_search_admit_only_physical_comparisons() {
     let before = baseline();
     let (failure, physical) = run(
         |exec, physical, _| {
-            let mut values = exec.services()?.metered_vec(
-                ImportStorageClass::FormatNormalization,
-                "comparison-test-numbers",
-            );
-            values.try_extend_from_slice(&mut exec.services()?, &[3, 1, 2])?;
+            let mut values = exec.vec("comparison-test-numbers");
+            exec.extend(&mut values, &[3, 1, 2])?;
             interruptible_sort_by(exec, &mut values, |work, left, right| {
-                work.run_leaf(|| {
+                compare(work, || {
                     let ordering = left.cmp(right);
                     physical.fetch_add(1, AtomicOrdering::Relaxed);
                     ordering
@@ -154,7 +149,7 @@ fn small_numeric_sort_and_search_consume_only_physical_comparisons() {
             })?;
             assert_eq!(values.as_slice(), &[1, 2, 3]);
             let found = interruptible_binary_search_by(exec, &[2], |work, value| {
-                work.run_leaf(|| {
+                compare(work, || {
                     let ordering = value.cmp(&2);
                     physical.fetch_add(1, AtomicOrdering::Relaxed);
                     ordering
@@ -168,7 +163,7 @@ fn small_numeric_sort_and_search_consume_only_physical_comparisons() {
     assert!(matches!(failure.cause(), ImportCause::Format(_)));
     assert!(physical > 1);
     let expected = before + physical as u64;
-    assert_eq!(counts(&failure), (expected, expected));
+    assert_eq!(counts(&failure), (expected, before));
 }
 
 #[test]
@@ -184,7 +179,7 @@ fn short_string_searches_count_bytes_and_length_without_outer_charges() {
                 ("\u{e9}", "\u{e9}", Ordering::Equal),
             ] {
                 let found = interruptible_binary_search_by(exec, &[left], |work, value| {
-                    let actual = work.compare_str(value, right)?;
+                    let actual = compare_str(work, value, right)?;
                     assert_eq!(actual, ordering);
                     Ok(actual)
                 })?;
@@ -197,7 +192,7 @@ fn short_string_searches_count_bytes_and_length_without_outer_charges() {
     assert!(matches!(failure.cause(), ImportCause::Format(_)));
     // Empty length, mismatch, equal bytes + length, prefix + length, UTF-8 bytes + length.
     let expected = before + 1 + 1 + 4 + 4 + 3;
-    assert_eq!(counts(&failure), (expected, expected));
+    assert_eq!(counts(&failure), (expected, before));
 }
 
 #[test]
@@ -205,19 +200,16 @@ fn tie_break_and_dedup_charge_each_actual_leaf_and_duplicate_drop() {
     let before = baseline();
     let (failure, _) = run(
         |exec, _, _| {
-            let mut values = exec.services()?.metered_vec(
-                ImportStorageClass::FormatNormalization,
-                "comparison-test-ties",
-            );
-            values.try_extend_from_slice(&mut exec.services()?, &[("cat", 2), ("cat", 1)])?;
+            let mut values = exec.vec("comparison-test-ties");
+            exec.extend(&mut values, &[("cat", 2), ("cat", 1)])?;
             interruptible_sort_by(exec, &mut values, |work, left, right| {
-                match work.compare_str(left.0, right.0)? {
-                    Ordering::Equal => work.run_leaf(|| left.1.cmp(&right.1)),
+                match compare_str(work, left.0, right.0)? {
+                    Ordering::Equal => compare(work, || left.1.cmp(&right.1)),
                     ordering => Ok(ordering),
                 }
             })?;
             interruptible_dedup_by(exec, &mut values, |work, previous, current| {
-                Ok(work.compare_str(previous.0, current.0)? == Ordering::Equal)
+                Ok(compare_str(work, previous.0, current.0)? == Ordering::Equal)
             })?;
             assert_eq!(values.as_slice(), &[("cat", 1)]);
             Ok(())
@@ -226,7 +218,7 @@ fn tie_break_and_dedup_charge_each_actual_leaf_and_duplicate_drop() {
     );
     assert!(matches!(failure.cause(), ImportCause::Format(_)));
     let expected = before + 4 + 1 + 4 + 1;
-    assert_eq!(counts(&failure), (expected, expected));
+    assert_eq!(counts(&failure), (expected, before));
 }
 
 #[test]
@@ -235,80 +227,72 @@ fn comparator_failure_keeps_the_already_completed_string_prefix() {
     let (failure, _) = run(
         |exec, _, _| {
             interruptible_binary_search_by(exec, &["cat"], |work, value| {
-                assert_eq!(work.compare_str(value, "cat")?, Ordering::Equal);
-                assert_eq!(work.work.remaining(), [0]);
-                Err(work
-                    .work
-                    .services()?
-                    .format_failure(crate::ObjFailure::internal("comparison-test-failure")))
+                assert_eq!(compare_str(work, value, "cat")?, Ordering::Equal);
+                Err(work.format_failure(crate::ObjFailure::internal("comparison-test-failure")))
             })?;
             unreachable!("the comparator must fail")
         },
         None,
     );
     assert!(matches!(failure.cause(), ImportCause::Format(_)));
-    assert_eq!(counts(&failure), (before + 4, before + 4));
+    assert_eq!(counts(&failure), (before + 4, before));
 }
 
 fn numeric_leaves(
-    exec: &mut ParseChildren<'_, '_, '_>,
+    context: &mut ParseContext<'_, '_>,
     physical: &AtomicUsize,
     token: &CancellationToken,
 ) -> ParseResult<()> {
-    let group = exec.bind_group([ImportWorkClass::WorkUnits])?;
-    exec.child(&group, [0], |ledger_work| {
-        let mut work = ComparisonWork::new(ledger_work);
-        for value in 0..130 {
-            work.run_leaf(|| {
-                let ordering = value.cmp(&7);
-                let completed = physical.fetch_add(1, AtomicOrdering::Relaxed) + 1;
-                if completed == 7 {
-                    token.cancel();
-                }
-                ordering
-            })?;
-        }
-        Ok(())
-    })
+    for value in 0..130 {
+        compare(context, || {
+            let ordering = value.cmp(&7);
+            let completed = physical.fetch_add(1, AtomicOrdering::Relaxed) + 1;
+            if completed == 7 {
+                token.cancel();
+            }
+            ordering
+        })?;
+    }
+    Ok(())
 }
 
 #[test]
-fn denied_admission_never_executes_or_consumes_the_next_numeric_or_byte_leaf() {
+fn denied_admission_never_executes_the_next_numeric_or_string_batch() {
     let before = non_format_baseline();
-    let string_leaves: ComparisonAction = |exec, _, _| {
+    let string_batch: ComparisonAction = |exec, _, _| {
         interruptible_binary_search_by(exec, &["abcdefgh"], |work, value| {
-            work.compare_str(value, "abcdefgh")
+            compare_str(work, value, "abcdefgh")
         })?;
         Ok(())
     };
     let length_leaf: ComparisonAction = |exec, _, _| {
         interruptible_binary_search_by(exec, &["cat"], |work, value| {
-            work.compare_str(value, "cat")
+            compare_str(work, value, "cat")
         })?;
         Ok(())
     };
-    for (action, expected_physical) in [
-        (numeric_leaves as ComparisonAction, 3),
-        (string_leaves, 0),
-        (length_leaf, 0),
+    for (action, expected_physical, attempted, consumed) in [
+        (numeric_leaves as ComparisonAction, 3, before + 4, before),
+        (string_batch, 0, before + 8, before),
+        (length_leaf, 0, before + 4, before),
     ] {
         let (failure, physical) = run(action, Some(before + 3));
         match failure.cause() {
             ImportCause::Scope(abort) => {
-                assert!(matches!(abort.cause(), ScopeAbortCause::Ledger(_)));
+                assert!(matches!(abort.cause(), ScopeAbortCause::Ledger(_)))
             }
             ImportCause::OperationTerminal(terminal) => {
-                assert_eq!(terminal.class(), ImportTerminalFailureClass::Ledger);
+                assert_eq!(terminal.class(), ImportTerminalFailureClass::Ledger)
             }
             cause => panic!("expected comparison admission failure, got {cause:?}"),
         }
         assert_eq!(physical, expected_physical);
-        assert_eq!(counts(&failure), (before + 4, before + 3));
+        assert_eq!(counts(&failure), (attempted, consumed));
     }
 }
 
 #[test]
-fn numeric_cancellation_consumes_only_the_physical_prefix_before_the_poll() {
+fn numeric_cancellation_stops_before_the_next_comparison() {
     let before = non_format_baseline();
     let (failure, physical) = run(numeric_leaves, None);
     assert!(matches!(
@@ -316,81 +300,53 @@ fn numeric_cancellation_consumes_only_the_physical_prefix_before_the_poll() {
         ImportCause::Scope(abort)
             if matches!(abort.cause(), ScopeAbortCause::Control(ControlCause::Cancelled { .. }))
     ));
-    assert_eq!(physical, 64);
-    assert_eq!(counts(&failure), (before + 64, before + 64));
+    assert_eq!(physical, 7);
+    assert_eq!(counts(&failure), (before + 7, before));
 }
 
 #[test]
-fn nested_string_cancellation_completes_bytes_without_an_unfinished_outer_leaf() {
+fn cancellation_before_a_string_batch_performs_no_more_comparisons() {
     let before = non_format_baseline();
     let (failure, physical) = run(
         |exec, physical, token| {
-            let group = exec.bind_group([ImportWorkClass::WorkUnits])?;
-            exec.child(&group, [0], |ledger_work| {
-                let mut work = ComparisonWork::new(ledger_work);
-                work.run_leaf(|| {
-                    let ordering = 1.cmp(&1);
-                    physical.fetch_add(1, AtomicOrdering::Relaxed);
-                    token.cancel();
-                    ordering
-                })?;
-                assert_eq!(work.work.remaining(), [0]);
-                let bytes = [b'x'; 128];
-                let text = std::str::from_utf8(&bytes).unwrap();
-                work.compare_str(text, text)?;
+            compare(exec, || {
+                physical.fetch_add(1, AtomicOrdering::Relaxed);
+                token.cancel();
+            })?;
+            let text = "x".repeat(128);
+            compare_str(exec, &text, &text)?;
+            Ok(())
+        },
+        None,
+    );
+    assert!(matches!(failure.cause(), ImportCause::Scope(abort)
+        if matches!(abort.cause(), ScopeAbortCause::Control(ControlCause::Cancelled { .. }))));
+    assert_eq!(physical, 1);
+    assert_eq!(counts(&failure), (before + 1, before));
+}
+
+#[test]
+fn chunk_cancellation_stops_before_the_next_admitted_range() {
+    let before = non_format_baseline();
+    let (failure, physical) = run(
+        |exec, physical, token| {
+            let mut rows = exec.vec("comparison-test-source-rows");
+            exec.reserve(&mut rows, 64)?;
+            for_work_chunks(exec, 130, "comparison-test-source-row-work", |_, range| {
+                for row in range {
+                    rows.try_push_reserved(row)?;
+                    let completed = physical.fetch_add(1, AtomicOrdering::Relaxed) + 1;
+                    if completed == 3 {
+                        token.cancel();
+                    }
+                }
                 Ok(())
             })
         },
         None,
     );
-    assert!(matches!(
-        failure.cause(),
-        ImportCause::Scope(abort)
-            if matches!(abort.cause(), ScopeAbortCause::Control(ControlCause::Cancelled { .. }))
-    ));
-    assert_eq!(physical, 1);
-    // One completed scalar comparison and 63 bytes precede the first comparison poll.
-    assert_eq!(counts(&failure), (before + 64, before + 64));
-}
-
-#[test]
-fn chunk_cancellation_preserves_completed_items_before_a_later_push_fails() {
-    let before = non_format_baseline();
-    let (failure, physical) = run(
-        |exec, physical, token| {
-            let mut rows = exec.services()?.metered_vec(
-                ImportStorageClass::FormatNormalization,
-                "comparison-test-source-rows",
-            );
-            rows.try_reserve(&mut exec.services()?, 64)?;
-            for_work_chunks(
-                exec,
-                130,
-                "comparison-test-source-row-work",
-                |work, range| {
-                    for row in range {
-                        let completed = work.run_returned_with_storage::<_, crate::ObjFailure>(
-                            |mut storage| {
-                                storage.push_vec(&mut rows, row)?;
-                                let completed = physical.fetch_add(1, AtomicOrdering::Relaxed) + 1;
-                                Ok((completed, [1]))
-                            },
-                        )?;
-                        if completed == 3 {
-                            token.cancel();
-                        }
-                    }
-                    Ok(())
-                },
-            )
-        },
-        None,
-    );
-    assert!(matches!(
-        failure.cause(),
-        ImportCause::Scope(abort)
-            if matches!(abort.cause(), ScopeAbortCause::Control(ControlCause::Cancelled { .. }))
-    ));
-    assert_eq!(physical, 3);
-    assert_eq!(counts(&failure), (before + 64, before + 3));
+    assert!(matches!(failure.cause(), ImportCause::Scope(abort)
+        if matches!(abort.cause(), ScopeAbortCause::Control(ControlCause::Cancelled { .. }))));
+    assert_eq!(physical, 64);
+    assert_eq!(counts(&failure), (before + 64, before));
 }

@@ -16,13 +16,13 @@ const PARTIAL_TEXCOORD_OBJ: &[u8] =
     b"v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nvn 0 0 1\nf 1/1/1 2//1 3/3/1\n";
 const PARTIAL_NORMAL_OBJ: &[u8] =
     b"v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nvn 0 0 1\nf 1/1/1 2/2 3/3/1\n";
-const PARTIAL_BOTH_OBJ: &[u8] = b"g mixed\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nvn 0 0 1\nf 1/1/1 2/2/1 3/3/1\nf 1 2 3\n";
+const PARTIAL_BOTH_OBJ: &[u8] = b"g mixed\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nvn 0 0 1\nf 1/1/1 2 3/3/1\nf 1/1/1 2 3/3/1\n";
 
 // Original fixture: every source table has a different length at each face record.
 const NEGATIVE_CORNER_OBJ: &str = "v 10 0 0\nv 0 20 0\nv 0 0 30\n\
     vt 0.125 0.25\nvt 0.5 0.75\nvt 0.875 1\nvt -1 2\n\
-    vn 2 0 0\nvn 0 -3 0\ng first\nf -3/-4/-2 -1/-1/-1 2/2/1\n\
-    v 99 98 97\nvt 9 8\nvn 0 0 7\ng second\nf -1/-1/-1 1/1/1 2/2/2\n";
+    vn 2 0 0\nvn 0 -3 0\no first\nf -3/-4/-2 -1/-1/-1 2/2/1\n\
+    v 99 98 97\nvt 9 8\nvn 0 0 7\no second\nf -1/-1/-1 1/1/1 2/2/2\n";
 
 fn assert_triangle_positions(snapshot: &SceneSnapshot) {
     assert!(
@@ -95,7 +95,7 @@ fn imports_quad_as_polygon_with_face_counts() -> TestResult<()> {
     assert!(report.diagnostics().is_empty());
     assert_eq!(snapshot.primitive_index_count(), 4);
     assert_eq!(snapshot.polygon_boundary_count(), 1);
-    assert!(snapshot_line(&snapshot, "logical_mesh[0]").contains(" name=quad "));
+    assert!(snapshot_line(&snapshot, "logical_mesh[0]").contains(" name=absent "));
     assert!(snapshot_line(&snapshot, "primitive[0]").contains(concat!(
         "topology=polygons vertices=4 corners=4 faces=1 ",
         "polygon_boundaries(present,total=1)=[4] ",
@@ -153,7 +153,7 @@ fn preserves_corner_uv_and_normal_domains_without_duplicating_positions() -> Tes
 
 #[test]
 fn isolates_corner_source_projection_between_segments() -> TestResult<()> {
-    let bytes = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 1 0\nvt 2 0\nvt 3 0\nvt 4 0\nvn 1 0 0\nvn 2 0 0\nvn 3 0 0\nvn 4 0 0\ng first\nf 1/1/1 2/2/2 3/3/3\ng second\nf 1/3/3 3/4/4 2/1/1\n";
+    let bytes = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 1 0\nvt 2 0\nvt 3 0\nvt 4 0\nvn 1 0 0\nvn 2 0 0\nvn 3 0 0\nvn 4 0 0\no first\nf 1/1/1 2/2/2 3/3/3\no second\nf 1/3/3 3/4/4 2/1/1\n";
 
     let report = import_bytes("segment-remap.obj", bytes)?;
     let snapshot = scene_snapshot(&report)?;
@@ -559,7 +559,7 @@ fn partial_channel_loss_is_scoped_to_its_segment() -> TestResult<()> {
     )?);
     let snapshot = scene_snapshot(&report)?;
 
-    assert_eq!(snapshot.logical_mesh_count(), 2);
+    assert_eq!(snapshot.logical_mesh_count(), 1);
     assert_eq!(snapshot.attribute_count(), 5);
     assert!(snapshot_line(&snapshot, "attribute[2]").contains("semantic=texcoord"));
     assert!(snapshot_line(&snapshot, "attribute[3]").contains("semantic=position"));
@@ -599,8 +599,8 @@ fn state_changes_split_meshes_and_preserve_material_bindings() -> TestResult<()>
     assert_eq!(snapshot.mesh_instance_count(), 2);
     assert_eq!(snapshot.material_count(), 2);
     assert_eq!(report.diagnostics().len(), 2);
-    assert!(snapshot_line(&snapshot, "logical_mesh[0]").contains(" name=first-group "));
-    assert!(snapshot_line(&snapshot, "logical_mesh[1]").contains(" name=second-group "));
+    assert!(snapshot_line(&snapshot, "logical_mesh[0]").contains(" name=first-object "));
+    assert!(snapshot_line(&snapshot, "logical_mesh[1]").contains(" name=second-object "));
     assert!(snapshot_line(&snapshot, "primitive[0]").contains(" material=0 "));
     assert!(snapshot_line(&snapshot, "primitive[1]").contains(" material=1 "));
     assert!(snapshot_line(&snapshot, "material[0]").contains(" name=red"));
@@ -623,19 +623,22 @@ fn state_changes_split_meshes_and_preserve_material_bindings() -> TestResult<()>
 }
 
 #[test]
-fn repeating_the_current_state_does_not_split_the_mesh() -> TestResult<()> {
+fn repeating_an_object_name_starts_a_new_source_object() -> TestResult<()> {
     let bytes = b"o same\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\no same\nf 1 2 3\n";
 
     let report = import_bytes("same-state.obj", bytes)?;
     let snapshot = scene_snapshot(&report)?;
 
     assert!(report.diagnostics().is_empty());
-    assert_eq!(snapshot.logical_mesh_count(), 1);
-    assert_eq!(snapshot.primitive_count(), 1);
+    assert_eq!(snapshot.logical_mesh_count(), 2);
+    assert_eq!(snapshot.primitive_count(), 2);
     assert_eq!(snapshot.primitive_index_count(), 6);
-    assert!(
-        snapshot_line(&snapshot, "primitive[0]").contains("indices(present,total=6)=[0,1,2,0,1,2]")
-    );
+    for index in 0..2 {
+        assert!(
+            snapshot_line(&snapshot, &format!("primitive[{index}]"))
+                .contains("indices(present,total=3)=[0,1,2]")
+        );
+    }
     Ok(())
 }
 

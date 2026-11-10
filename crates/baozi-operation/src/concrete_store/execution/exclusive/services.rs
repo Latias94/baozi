@@ -7,11 +7,6 @@ pub struct StoreInvocationServices<'loan, 'op, O, PP, U> {
     context: &'loan mut StoreInvocation<'op, O, PP, U>,
 }
 
-/// Sequential child admission lent by a root or parent, without parent admission/completion.
-pub struct StoreChildAdmission<'loan, 'op, O, PP, U> {
-    context: &'loan mut StoreInvocation<'op, O, PP, U>,
-}
-
 impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation<'op, O, PP, U> {
     pub(in crate::concrete_store) fn observation_live_bytes(
         &self,
@@ -31,7 +26,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         if !self.domain.owns_dimension(dimension) {
             return Err(self.reject(StoreRuntimeError::ForeignDimensionDomain { dimension }));
         }
-        ledger(
+        runtime_ledger(
             self.parts.ordinary.failure,
             self.parts.ordinary.storage.storage_observation(dimension),
         )
@@ -42,10 +37,6 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         StoreInvocationServices { context: self }
     }
 
-    pub fn child_admission(&mut self) -> StoreChildAdmission<'_, 'op, O, PP, U> {
-        StoreChildAdmission { context: self }
-    }
-
     /// Reuses an invocation-bound layout without searching or borrowing a second numeric owner.
     pub fn charge_attempted_bound<const N: usize>(
         &mut self,
@@ -53,7 +44,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         amounts: [u64; N],
     ) -> Result<(), StoreInvocationError> {
         self.running()?;
-        ledger(
+        runtime_ledger(
             self.parts.ordinary.failure,
             self.parts.work.charge_attempted(layout.raw, amounts),
         )
@@ -65,7 +56,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         layout: StoreInvocationLayout<'op, N>,
         amounts: [u64; N],
     ) -> Result<(), StoreInvocationError> {
-        ledger(
+        runtime_ledger(
             self.parts.ordinary.failure,
             self.parts.work.complete_observed(layout.raw, amounts),
         )
@@ -76,7 +67,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         layout: StoreInvocationLayout<'op, N>,
         amounts: [u64; N],
     ) -> Result<(), StoreInvocationError> {
-        ledger(
+        runtime_ledger(
             self.parts.ordinary.failure,
             self.parts.work.complete_direct(layout.raw, amounts),
         )
@@ -87,7 +78,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         layout: StoreInvocationLayout<'op, N>,
         amounts: [u64; N],
     ) -> Result<(), StoreInvocationError> {
-        ledger(
+        runtime_ledger(
             self.parts.ordinary.failure,
             self.parts.work.charge_observed(layout.raw, amounts),
         )
@@ -100,7 +91,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         if !self.domain.owns_dimension(dimension) {
             return Err(self.reject(StoreRuntimeError::ForeignDimensionDomain { dimension }));
         }
-        let snapshot = ledger(
+        let snapshot = runtime_ledger(
             self.parts.ordinary.failure,
             self.parts
                 .work
@@ -111,75 +102,6 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
             consumed: snapshot.consumed(),
             live_bytes: snapshot.current_live_bytes(),
         })
-    }
-}
-
-impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, const N: usize, const CHILD: bool>
-    StoreInvocationParser<'_, '_, 'op, O, PP, U, N, CHILD>
-{
-    pub fn services(&mut self) -> StoreInvocationServices<'_, 'op, O, PP, U> {
-        self.host.context.services()
-    }
-}
-
-impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, const N: usize>
-    StoreInvocationParser<'_, '_, 'op, O, PP, U, N, false>
-{
-    /// Child admission is available only while borrowing a parent or root.
-    ///
-    /// ```compile_fail,E0599
-    /// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
-    /// use baozi_operation::__retained_store_integration::activation::StoreInvocationParser;
-    /// fn nested<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-    ///     child: &mut StoreInvocationParser<'_, '_, '_, O, P, U, 1, true>,
-    /// ) {
-    ///     let _ = child.child_admission();
-    /// }
-    /// ```
-    pub fn child_admission(&mut self) -> StoreChildAdmission<'_, 'op, O, PP, U> {
-        self.host.context.child_admission()
-    }
-}
-
-impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
-    StoreChildAdmission<'_, 'op, O, PP, U>
-{
-    pub fn services(&mut self) -> StoreInvocationServices<'_, 'op, O, PP, U> {
-        self.context.services()
-    }
-
-    pub fn bind_group<const N: usize>(
-        &mut self,
-        dimensions: [StoreDimensionKey; N],
-    ) -> Result<StoreInvocationLayout<'op, N>, StoreInvocationError> {
-        self.context.bind_group(dimensions)
-    }
-
-    pub fn prescribed_exit_checkpoint(&mut self) -> Result<(), StoreInvocationError> {
-        self.context.prescribed_exit_checkpoint()
-    }
-
-    pub fn child<T, E: From<StoreInvocationError>, const N: usize>(
-        &mut self,
-        layout: StoreInvocationLayout<'op, N>,
-        amounts: [u64; N],
-        limits: [Option<u64>; N],
-        body: impl FnOnce(&mut StoreInvocationParser<'_, '_, 'op, O, PP, U, N, true>) -> Result<T, E>,
-    ) -> Result<T, E> {
-        self.context.parser_child(layout, amounts, limits, body)
-    }
-
-    pub fn scan_child<T, E: From<StoreInvocationError>, const N: usize>(
-        &mut self,
-        layout: StoreInvocationLayout<'op, N>,
-        amounts: [u64; N],
-        limits: [Option<u64>; N],
-        body: impl FnOnce(
-            &mut StoreInvocationParser<'_, '_, 'op, O, PP, U, N, true>,
-        ) -> Result<StoreScanReturn<T>, E>,
-    ) -> Result<T, E> {
-        self.context
-            .parser_scan_child(layout, amounts, limits, body)
     }
 }
 
@@ -208,7 +130,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
         self.context.failure_storage()
     }
 
-    /// Normal retained evidence requires a running invocation, including under a live parser.
+    /// Normal retained evidence requires a running invocation.
     pub fn reserve_retained(
         &mut self,
         phase: StorePhaseKey,
@@ -244,16 +166,13 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
             reservation,
             bytes,
         )
-        .map_err(Into::into)
     }
 
     pub fn validate_live_owner(
         &self,
         reservation: &RetainedStoreReservation<O>,
     ) -> Result<(), StoreInvocationError> {
-        self.context
-            .validate_live_owner(reservation)
-            .map_err(Into::into)
+        self.context.validate_live_owner(reservation)
     }
 
     /// Reclassifies the same live reservation through the existing atomic storage algorithm.
@@ -283,7 +202,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
                 .context
                 .reject(StoreRuntimeError::ConstructionInvariantUnverified));
         }
-        ledger(
+        runtime_ledger(
             self.context.parts.ordinary.failure,
             self.context.parts.ordinary.storage.transition(
                 &mut reservation.raw,
@@ -293,9 +212,9 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
             ),
         )?;
         if let Some(physical) = &mut reservation.physical {
-            physical.shrink_to(bytes).map_err(|cause| {
-                StoreInvocationError::from(map_writer_error(&RetainedWriterError::Physical(cause)))
-            })?;
+            physical
+                .shrink_to(bytes)
+                .map_err(|cause| map_writer_error(&RetainedWriterError::Physical(cause)))?;
         }
         Ok(())
     }
@@ -305,8 +224,21 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
         dimensions: [StoreDimensionKey; N],
         amounts: [u64; N],
     ) -> Result<(), StoreInvocationError> {
-        let layout = self.context.bind_work(dimensions)?;
-        self.context.charge_attempted_bound(layout, amounts)
+        self.context.running()?;
+        for dimension in dimensions {
+            if !self.context.domain.owns_dimension(dimension) {
+                return Err(self
+                    .context
+                    .reject(StoreRuntimeError::ForeignDimensionDomain { dimension }));
+            }
+        }
+        runtime_ledger(
+            self.context.parts.ordinary.failure,
+            self.context
+                .parts
+                .work
+                .charge_attempted_dimensions(dimensions, amounts),
+        )
     }
 
     pub fn complete_observed<const N: usize>(

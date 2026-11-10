@@ -107,14 +107,6 @@ fn assert_ledger_limit(failure: &ImportFailure, dimension: ImportDimension, limi
     assert_eq!(*actual_limit, limit);
 }
 
-fn consumed(failure: &ImportFailure, dimension: ImportDimension) -> u64 {
-    failure
-        .ledger()
-        .dimension(dimension)
-        .expect("tested STL dimension is configured")
-        .consumed()
-}
-
 fn attempted(failure: &ImportFailure, dimension: ImportDimension) -> u64 {
     failure
         .ledger()
@@ -137,26 +129,26 @@ fn cancelled_failure(source: &str, bytes: &[u8], cancel_on: usize) -> ImportFail
     failure
 }
 
-fn first_cancelled_prefix_at_least(
+fn first_cancelled_admission_at_least(
     source: &str,
     bytes: &[u8],
     total_polls: usize,
     dimension: ImportDimension,
-    target_consumed: u64,
+    target_attempted: u64,
 ) -> (usize, ImportFailure) {
     let mut low = 1usize;
     let mut high = total_polls;
     while low < high {
         let middle = low + (high - low) / 2;
         let failure = cancelled_failure(source, bytes, middle);
-        if consumed(&failure, dimension) >= target_consumed {
+        if attempted(&failure, dimension) >= target_attempted {
             high = middle;
         } else {
             low = middle + 1;
         }
     }
     let failure = cancelled_failure(source, bytes, low);
-    assert!(consumed(&failure, dimension) >= target_consumed);
+    assert!(attempted(&failure, dimension) >= target_attempted);
     (low, failure)
 }
 
@@ -202,10 +194,8 @@ fn ascii_text_input_decode_work_budget_is_exact_before_line_work() {
         attempted(&exact_failure, ImportDimension::DecodeWork) > required,
         "the first line-work admission must occur after both text-input passes"
     );
-    assert_eq!(
-        consumed(&exact_failure, ImportDimension::DecodeWork),
-        required
-    );
+    assert_eq!(attempted(&exact_failure, ImportDimension::Records), 1);
+    assert_eq!(attempted(&exact_failure, ImportDimension::Faces), 0);
     assert_eq!(exact_failure.ledger().current_live_bytes(), 0);
 
     let mut below = ResourceLimits::default();
@@ -215,7 +205,8 @@ fn ascii_text_input_decode_work_budget_is_exact_before_line_work() {
             .expect_err("one work unit below two complete text-input passes must fail");
     assert_ledger_limit(&failure, ImportDimension::DecodeWork, required - 1);
     assert_eq!(attempted(&failure, ImportDimension::DecodeWork), required);
-    assert_eq!(consumed(&failure, ImportDimension::DecodeWork), input_bytes);
+    assert_eq!(attempted(&failure, ImportDimension::Records), 0);
+    assert_eq!(attempted(&failure, ImportDimension::Faces), 0);
     assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
@@ -309,7 +300,7 @@ fn multiword_solid_names_keep_full_string_and_per_word_token_limits() {
             .ledger()
             .dimension(ImportDimension::Tokens)
             .expect("token dimension is configured")
-            .consumed(),
+            .attempted(),
         limits.max_tokens
     );
     assert_eq!(report.ledger().current_live_bytes(), 0);
@@ -320,7 +311,10 @@ fn multiword_solid_names_keep_full_string_and_per_word_token_limits() {
         import_bytes_forced_with_limits("name-string-limit.stl", document.as_bytes(), below_string)
             .expect_err("the full multiword name must fit the string budget before copying");
     assert_resource_limit(&failure, "string-bytes", name.len() as u64 - 1);
-    assert_eq!(consumed(&failure, ImportDimension::CanonicalStringBytes), 0);
+    assert_eq!(
+        attempted(&failure, ImportDimension::CanonicalStringBytes),
+        0
+    );
     assert_eq!(failure.ledger().current_live_bytes(), 0);
 
     let mut below_tokens = limits.clone();
@@ -330,11 +324,11 @@ fn multiword_solid_names_keep_full_string_and_per_word_token_limits() {
         document.as_bytes(),
         below_tokens,
     )
-    .expect_err("every word of the closing solid name must still consume a token");
+    .expect_err("every word of the closing solid name must still admit a token");
     assert_ledger_limit(&failure, ImportDimension::Tokens, limits.max_tokens - 1);
     assert_eq!(
-        consumed(&failure, ImportDimension::Tokens),
-        limits.max_tokens - 1
+        attempted(&failure, ImportDimension::Tokens),
+        limits.max_tokens
     );
     assert_eq!(failure.ledger().current_live_bytes(), 0);
 
@@ -407,7 +401,7 @@ fn ascii_profile_cancellation_is_bounded_by_scan_chunks() {
     let total_polls = calibration_polls.load(Ordering::SeqCst);
     assert!(total_polls > 0);
 
-    let (cancel_on, failure) = first_cancelled_prefix_at_least(
+    let (cancel_on, failure) = first_cancelled_admission_at_least(
         "profile-cancel.stl",
         &document,
         total_polls,
@@ -416,14 +410,11 @@ fn ascii_profile_cancellation_is_bounded_by_scan_chunks() {
     );
     assert_eq!(
         attempted(&failure, ImportDimension::DecodeWork),
-        document.len() as u64
-    );
-    assert_eq!(
-        consumed(&failure, ImportDimension::DecodeWork),
         SCAN_CHUNK_BYTES as u64
     );
+    assert_eq!(attempted(&failure, ImportDimension::Records), 0);
 
-    let (_, build_failure) = first_cancelled_prefix_at_least(
+    let (_, build_failure) = first_cancelled_admission_at_least(
         "profile-build-cancel.stl",
         &document,
         total_polls,
@@ -432,12 +423,9 @@ fn ascii_profile_cancellation_is_bounded_by_scan_chunks() {
     );
     assert_eq!(
         attempted(&build_failure, ImportDimension::DecodeWork),
-        2 * document.len() as u64
-    );
-    assert_eq!(
-        consumed(&build_failure, ImportDimension::DecodeWork),
         document.len() as u64 + SCAN_CHUNK_BYTES as u64
     );
+    assert_eq!(attempted(&build_failure, ImportDimension::Records), 0);
     assert_eq!(build_failure.ledger().current_live_bytes(), 0);
 
     let mut malformed = document;
@@ -448,12 +436,9 @@ fn ascii_profile_cancellation_is_bounded_by_scan_chunks() {
         cancelled_failure("profile-malformed-cancel.stl", &malformed, cancel_on);
     assert_eq!(
         attempted(&malformed_failure, ImportDimension::DecodeWork),
-        malformed.len() as u64
-    );
-    assert_eq!(
-        consumed(&malformed_failure, ImportDimension::DecodeWork),
         SCAN_CHUNK_BYTES as u64
     );
+    assert_eq!(attempted(&malformed_failure, ImportDimension::Records), 0);
 }
 
 #[test]
@@ -471,59 +456,56 @@ fn ascii_solid_name_copy_and_comparison_cancellation_are_bounded_by_scan_chunks(
     )
     .expect_err("the deliberately overlong canonical name must be rejected after parsing");
     assert!(
-        consumed(&calibration_failure, ImportDimension::CanonicalStringBytes) >= name.len() as u64
+        attempted(&calibration_failure, ImportDimension::CanonicalStringBytes) >= name.len() as u64
     );
     let total_polls = calibration_polls.load(Ordering::SeqCst);
     assert!(total_polls > 0);
 
-    let (copy_complete_poll, copy_complete_failure) = first_cancelled_prefix_at_least(
-        "name-cancel.stl",
+    let (copy_admitted_poll, _) = first_cancelled_admission_at_least(
+        "name-copy-admitted.stl",
         document.as_bytes(),
         total_polls,
         ImportDimension::CanonicalStringBytes,
         name.len() as u64,
     );
-    assert_eq!(
-        consumed(
-            &copy_complete_failure,
-            ImportDimension::CanonicalStringBytes
-        ),
-        name.len() as u64
-    );
-    assert!(copy_complete_poll > 1);
-
-    let failure = cancelled_failure(
-        "name-last-copy-chunk-cancel.stl",
-        document.as_bytes(),
-        copy_complete_poll - 1,
-    );
-    assert_eq!(
-        attempted(&failure, ImportDimension::CanonicalStringBytes),
-        name.len() as u64
-    );
-    assert_eq!(consumed(&failure, ImportDimension::CanonicalStringBytes), 0);
+    for checkpoint in 0..NAME_CHUNKS {
+        let failure = cancelled_failure(
+            "name-copy-cancel.stl",
+            document.as_bytes(),
+            copy_admitted_poll + checkpoint,
+        );
+        assert_eq!(
+            attempted(&failure, ImportDimension::CanonicalStringBytes),
+            name.len() as u64
+        );
+        assert_eq!(attempted(&failure, ImportDimension::Faces), 0);
+        assert_eq!(attempted(&failure, ImportDimension::Meshes), 0);
+        assert_eq!(failure.ledger().current_live_bytes(), 0);
+    }
 
     let total_tokens = document.split_ascii_whitespace().count() as u64;
-    let (closing_tokens_poll, _) = first_cancelled_prefix_at_least(
+    let (closing_tokens_poll, _) = first_cancelled_admission_at_least(
         "end-name-tokens-cancel.stl",
         document.as_bytes(),
         total_polls,
         ImportDimension::Tokens,
         total_tokens,
     );
-    let failure = cancelled_failure(
-        "end-name-comparison-cancel.stl",
-        document.as_bytes(),
-        closing_tokens_poll + NAME_CHUNKS - 1,
-    );
-    assert_eq!(consumed(&failure, ImportDimension::Tokens), total_tokens);
-    assert_eq!(consumed(&failure, ImportDimension::Faces), 1);
-    assert_eq!(attempted(&failure, ImportDimension::Meshes), 0);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
+    for checkpoint in 0..NAME_CHUNKS {
+        let failure = cancelled_failure(
+            "end-name-comparison-cancel.stl",
+            document.as_bytes(),
+            closing_tokens_poll + checkpoint,
+        );
+        assert_eq!(attempted(&failure, ImportDimension::Tokens), total_tokens);
+        assert_eq!(attempted(&failure, ImportDimension::Faces), 1);
+        assert_eq!(attempted(&failure, ImportDimension::Meshes), 0);
+        assert_eq!(failure.ledger().current_live_bytes(), 0);
+    }
 }
 
 #[test]
-fn binary_facet_cancellation_is_bounded_to_one_record() {
+fn binary_facet_cancellation_is_bounded_to_one_admitted_batch() {
     const FACET_COUNT: usize = 2 * SCAN_CHUNK_BYTES + 1;
 
     let facets = vec![BinaryFacet::unit_triangle(); FACET_COUNT];
@@ -540,7 +522,7 @@ fn binary_facet_cancellation_is_bounded_to_one_record() {
     let total_polls = calibration_polls.load(Ordering::SeqCst);
     assert!(total_polls > 0);
 
-    let (_, failure) = first_cancelled_prefix_at_least(
+    let (_, failure) = first_cancelled_admission_at_least(
         "facet-cancel.stl",
         &bytes,
         total_polls,
@@ -549,15 +531,16 @@ fn binary_facet_cancellation_is_bounded_to_one_record() {
     );
     assert_eq!(
         attempted(&failure, ImportDimension::Records),
-        FACET_COUNT as u64
+        MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS as u64
     );
-    assert_eq!(consumed(&failure, ImportDimension::Records), 1);
+    assert_eq!(attempted(&failure, ImportDimension::Meshes), 0);
+    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 #[test]
-fn binary_color_expansion_cancellation_is_bounded_by_geometry_actions() {
+fn binary_face_color_composition_cancellation_is_bounded_by_geometry_actions() {
     const FACET_COUNT: usize = 8193;
-    const SOURCE: &str = "color-expansion.stl";
+    const SOURCE: &str = "face-color-composition.stl";
 
     let mut colored = BinaryFacet::unit_triangle();
     colored.attribute = 0x8000;
@@ -575,70 +558,50 @@ fn binary_color_expansion_cancellation_is_bounded_by_geometry_actions() {
     let total_polls = calibration_polls.load(Ordering::SeqCst);
     assert!(total_polls > 0);
 
-    // Completing every facet record precedes color expansion. Measure the acquisition/hash
-    // prefix here instead of treating the operation's WorkUnits counter as color-only work.
-    let (decoded_poll, decoded) = first_cancelled_prefix_at_least(
+    // Decode admission precedes face color composition. Measure the acquisition/hash prefix here
+    // instead of treating attempted WorkUnits as color-only admission.
+    let (decoded_poll, decoded) = first_cancelled_admission_at_least(
         SOURCE,
         &bytes,
         total_polls,
         ImportDimension::Records,
         FACET_COUNT as u64,
     );
-    let decoded_cells = 6 * FACET_COUNT as u64;
+    let decoded_cells = 4 * FACET_COUNT as u64;
     assert_eq!(
-        consumed(&decoded, ImportDimension::Records),
+        attempted(&decoded, ImportDimension::Records),
         FACET_COUNT as u64
     );
     assert_eq!(
-        consumed(&decoded, ImportDimension::AttributeCells),
+        attempted(&decoded, ImportDimension::AttributeCells),
         decoded_cells
     );
-    let work_before_expansion = consumed(&decoded, ImportDimension::WorkUnits);
-    assert_eq!(
-        attempted(&decoded, ImportDimension::WorkUnits),
-        work_before_expansion
-    );
+    let work_before_composition = attempted(&decoded, ImportDimension::WorkUnits);
 
-    let (expansion_poll, failure) = first_cancelled_prefix_at_least(
-        SOURCE,
-        &bytes,
-        total_polls,
-        ImportDimension::AttributeCells,
-        decoded_cells + 3,
-    );
-    assert!(expansion_poll > decoded_poll);
-    assert_eq!(
-        attempted(&failure, ImportDimension::WorkUnits) - work_before_expansion,
-        FACET_COUNT as u64
-    );
-    assert_eq!(
-        consumed(&failure, ImportDimension::WorkUnits) - work_before_expansion,
-        MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS as u64
-    );
-    assert_eq!(
-        consumed(&failure, ImportDimension::AttributeCells) - decoded_cells,
-        3 * MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS as u64
-    );
-    assert_eq!(
-        consumed(&failure, ImportDimension::Records),
-        FACET_COUNT as u64
-    );
-    assert_eq!(attempted(&failure, ImportDimension::Meshes), 0);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-
-    let next = cancelled_failure(SOURCE, &bytes, expansion_poll + 1);
-    assert_eq!(
-        attempted(&next, ImportDimension::WorkUnits) - work_before_expansion,
-        FACET_COUNT as u64
-    );
-    assert_eq!(
-        consumed(&next, ImportDimension::WorkUnits) - work_before_expansion,
-        2 * MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS as u64
-    );
-    assert_eq!(
-        consumed(&next, ImportDimension::AttributeCells) - decoded_cells,
-        6 * MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS as u64
-    );
-    assert_eq!(attempted(&next, ImportDimension::Meshes), 0);
-    assert_eq!(next.ledger().current_live_bytes(), 0);
+    for admitted_batches in 1..=2 {
+        let rows = admitted_batches * MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS as u64;
+        let previous_rows = rows - MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS as u64;
+        let (composition_poll, failure) = first_cancelled_admission_at_least(
+            SOURCE,
+            &bytes,
+            total_polls,
+            ImportDimension::AttributeCells,
+            decoded_cells + previous_rows + 1,
+        );
+        assert!(composition_poll > decoded_poll);
+        assert_eq!(
+            attempted(&failure, ImportDimension::WorkUnits) - work_before_composition,
+            rows
+        );
+        assert_eq!(
+            attempted(&failure, ImportDimension::AttributeCells) - decoded_cells,
+            rows
+        );
+        assert_eq!(
+            attempted(&failure, ImportDimension::Records),
+            FACET_COUNT as u64
+        );
+        assert_eq!(attempted(&failure, ImportDimension::Meshes), 0);
+        assert_eq!(failure.ledger().current_live_bytes(), 0);
+    }
 }

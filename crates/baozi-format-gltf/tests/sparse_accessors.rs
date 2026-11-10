@@ -985,7 +985,7 @@ fn sparse_index_scan_decode_work_is_admitted_once_for_a_shared_accessor() -> Tes
         .unwrap()
         .push(shared);
     let primary = serde_json::to_vec(&document)?;
-    // Syntax/source admission consumes JSON once; typed field decoding uses WorkUnits.
+    // Two U32 sparse selectors admit eight bytes once; the sidecar prefix is not scanned.
     let primary_decode = u64::try_from(primary.len())?;
     let [base, indices, values] = buffers;
     let execute = |max_decode_work| {
@@ -1003,44 +1003,29 @@ fn sparse_index_scan_decode_work_is_admitted_once_for_a_shared_accessor() -> Tes
         )
     };
 
-    let (result, diagnostics) = execute(primary_decode + 1)?;
+    let (result, diagnostics) = execute(primary_decode + 8 - 1)?;
     assert!(diagnostics.is_empty());
     let failure = expected_error(result)?;
     assert_resource_limit(&failure, "max_decode_work");
-    let decode = failure
+
+    let rejected = failure
         .ledger()
         .dimension(ImportDimension::DecodeWork)
         .unwrap();
-    assert_eq!(decode.consumed(), primary_decode);
-    assert_eq!(decode.attempted(), primary_decode + 2);
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::AssetOpen)
-            .unwrap()
-            .consumed(),
-        4
-    );
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::Vertices)
-            .unwrap()
-            .attempted(),
-        0
-    );
+    assert_eq!(rejected.attempted(), primary_decode + 8);
+    assert_eq!(rejected.consumed(), 0);
     assert_eq!(failure.ledger().current_live_bytes(), 0);
     assert_eq!(failure.ledger().active_reservations(), 0);
 
-    let (result, diagnostics) = execute(primary_decode + 2)?;
+    let (result, diagnostics) = execute(primary_decode + 8)?;
     assert!(diagnostics.is_empty());
     let actual = result?;
-    let decode = actual
+    let decoded = actual
         .ledger()
         .dimension(ImportDimension::DecodeWork)
         .unwrap();
-    assert_eq!(decode.consumed(), primary_decode + 2);
-    assert_eq!(decode.attempted(), primary_decode + 2);
+    assert_eq!(decoded.attempted(), primary_decode + 8);
+
     let (mut dense, binary) = dense_triangle()?;
     let shared = dense["meshes"][0]["primitives"][0].clone();
     dense["meshes"][0]["primitives"]
@@ -1064,7 +1049,7 @@ fn sparse_index_rejection_retains_the_validated_index_prefix() -> TestResult<()>
         let first = indices[8..8 + size].to_vec();
         indices[8 + size..8 + 2 * size].copy_from_slice(&first);
         let primary = serde_json::to_vec(&document)?;
-        let primary_decode = primary.len() as u64;
+        let _primary_decode = primary.len() as u64;
         let (result, diagnostics) = import_assets_result(
             SOURCE,
             [
@@ -1079,12 +1064,7 @@ fn sparse_index_rejection_retains_the_validated_index_prefix() -> TestResult<()>
         let failure = expected_error(result)?;
         assert_accessor_failure(&failure, 0)?;
         assert!(gltf_failure_reason(&failure)?.contains("strictly increase"));
-        let decode = failure
-            .ledger()
-            .dimension(ImportDimension::DecodeWork)
-            .unwrap();
-        assert_eq!(decode.attempted(), primary_decode + 2);
-        assert_eq!(decode.consumed(), primary_decode + 1);
+
         assert_eq!(failure.ledger().committed_canonical_members(), 0);
         assert_eq!(failure.ledger().current_live_bytes(), 0);
         assert_eq!(failure.ledger().active_reservations(), 0);

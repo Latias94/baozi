@@ -38,8 +38,6 @@ fn header() -> WorkHeader {
         mode: WorkMode::Ordinary,
         open_envelopes: 0,
         producer_open: false,
-        parser_parent_open: false,
-        parser_child_open: false,
         protected_open: false,
         protected_dimension: None,
         integrity_fault: false,
@@ -552,47 +550,6 @@ fn borrowed_duplicate_layout_retains_the_physical_prefix_and_registered_error_ke
 }
 
 #[test]
-fn borrowed_parser_layout_keeps_only_the_verified_prefix_and_registered_error_key() {
-    let (catalog, mut state) = diagnostic_work();
-    let layout = {
-        let supplied = [DiagnosticKey {
-            id: 90,
-            label: "caller",
-        }];
-        state
-            .as_read(&catalog)
-            .bind_layout(supplied, WorkGrant::Ordinary)
-            .unwrap()
-    };
-    let mut view = state.view(&catalog);
-    let mut frame = layout
-        .begin_parser(&mut view, [2], [None], ParserChannel::Child)
-        .unwrap();
-    frame.complete(&layout, &mut view, [1]).unwrap();
-    view.rows[2].policy.consumed_limit = 1;
-    let Err(LedgerCause::LimitExceeded {
-        class: CounterClass::Consumed,
-        dimension,
-        value: 2,
-        limit: 1,
-    }) = frame.complete(&layout, &mut view, [1])
-    else {
-        panic!("expected the uncompleted parser piece with its registered diagnostic");
-    };
-    assert_eq!(dimension.id, 90);
-    assert_eq!(dimension.label, "registered");
-    assert_eq!(frame.remaining, [1]);
-    frame.resolve(&mut view).unwrap();
-    let state = view.rows[2].state;
-    assert_eq!(
-        (state.attempted, state.consumed, state.pending_consumed),
-        (2, 1, 0)
-    );
-    assert!(!view.header.parser_child_open);
-    kernel::check_quiescent(view.rows, view.header).unwrap();
-}
-
-#[test]
 fn registered_diagnostic_error_outlives_the_borrowed_catalog_owner() {
     let failure = {
         let (catalog, mut state) = diagnostic_work();
@@ -786,42 +743,6 @@ fn internal_root_reborrows_active_internal_and_producer_frames_without_external_
         }
         let (work, _storage) = owner.view().into_exclusive().unwrap();
         assert_eq!(counters(&work.work), [(5, 3, 0), (0, 0, 0)]);
-    }
-}
-
-#[test]
-fn internal_root_reborrows_active_parser_channels_without_external_entry() {
-    for channel in [ParserChannel::Parent, ParserChannel::Child] {
-        let mut owner = ledger();
-        let (layout, mut parser) = {
-            let (mut work, _storage) = owner.view().into_exclusive().unwrap();
-            let layout = work.bind([1]).unwrap();
-            let parser = layout
-                .begin_parser(&mut work.work, [2], [None], channel)
-                .unwrap();
-            (layout, parser)
-        };
-        assert!(matches!(
-            owner.view().into_exclusive(),
-            Err(LedgerCause::OutstandingLinearWorkPermits { count: 1 })
-        ));
-        {
-            let (mut internal, _storage) = owner.split_internal();
-            let share_layout = internal.bind_share([1]).unwrap();
-            let mut work = internal.reborrow().unwrap();
-            let mut share = share_layout
-                .admit_observed(&mut work.work, [1], WorkLane::Internal)
-                .unwrap();
-            assert!(matches!(
-                share.complete_batch_with_outcome(&share_layout, &mut work.work, [1]),
-                LinearWorkCompletion::Completed
-            ));
-            share.resolve(&share_layout, &mut work.work, false).unwrap();
-            parser.complete(&layout, &mut work.work, [1]).unwrap();
-            parser.resolve(&mut work.work).unwrap();
-        }
-        let (work, _storage) = owner.view().into_exclusive().unwrap();
-        assert_eq!(counters(&work.work), [(3, 2, 0), (0, 0, 0)]);
     }
 }
 

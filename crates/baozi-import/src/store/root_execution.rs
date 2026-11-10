@@ -1,7 +1,7 @@
 //! Root-only IO/cache/graph work over a short loan of the actual numeric invocation.
 use super::*;
 use baozi_operation::__retained_store_integration::activation::{
-    StoreInvocation, StoreInvocationLayout, StoreParserWorkError,
+    StoreInvocation, StoreInvocationError, StoreInvocationLayout,
 };
 
 type Numeric<'op> =
@@ -30,15 +30,8 @@ impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
         ImportRootExecution::new(self.raw, self.vocabulary)
     }
 
-    fn project(&self, cause: StoreParserWorkError) -> ImportStoreHostError {
-        match cause {
-            StoreParserWorkError::Runtime(cause) => {
-                project_store_runtime_error(self.vocabulary, cause)
-            }
-            StoreParserWorkError::ItemLimit { .. } => ImportStoreHostError::Contract {
-                code: "parse-work-item-limit-lane-invalid",
-            },
-        }
+    fn project(&self, cause: StoreInvocationError) -> ImportStoreHostError {
+        project_store_runtime_error(self.vocabulary, cause)
     }
 
     pub(crate) fn poll(&mut self) -> Result<(), ImportStoreHostError> {

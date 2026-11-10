@@ -601,8 +601,7 @@ where
         let parts = self
             .raw
             .exclusive_parts()
-            .map_err(execution::map_execution_error)
-            .map_err(StoreInvocationError::from)?;
+            .map_err(execution::map_execution_error)?;
         execution::execute_store_parts(
             parts,
             self.domain.as_ref().expect("bound original domain"),

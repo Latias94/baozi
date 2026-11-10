@@ -223,7 +223,6 @@ fn finite_unattached_extraction_keeps_original_domain_in_the_physical_remainder(
                                 context
                                     .ordinary_storage()
                                     .reserve(phases[0], dimensions[0], 7)
-                                    .map_err(StoreInvocationError::from)
                             })
                             .unwrap(),
                     );

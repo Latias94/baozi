@@ -1,9 +1,8 @@
 use crate::{ObjFailure, mtl, parser};
 use baozi_import::authoring::Vec3;
 use baozi_import::{
-    ConformedTextInput, ImportStorageClass, ImportWorkClass, MeteredString, MeteredVec,
-    ParseChildren, ParseErrorView, ParseFailure, ParsePieceError, ParseResult, ParseServices,
-    ParseWorkLayout, TextInputLine, TextInputRecoveryTracker,
+    ConformedTextInput, ImportWorkClass, MeteredString, MeteredVec, ParseContext, ParseResult,
+    TextInputLine, TextInputRecoveryTracker,
 };
 use std::num::NonZeroU32;
 
@@ -12,13 +11,15 @@ use parser::usize_amount;
 mod record;
 
 const MAX_NUMERIC_LITERAL_BYTES: usize = 128;
-const MAX_FACE_REFERENCE_BYTES: usize = MAX_NUMERIC_LITERAL_BYTES * 3 + 2;
+const MAX_VERTEX_REFERENCE_BYTES: usize = MAX_NUMERIC_LITERAL_BYTES * 3 + 2;
 
 pub(crate) struct ParsedObj<'session> {
     pub positions: MeteredVec<'session, Vec3>,
+    pub colors: Option<MeteredVec<'session, ParsedVertexColor>>,
     pub texcoords: MeteredVec<'session, ParsedTexcoord>,
     pub normals: MeteredVec<'session, [f32; 3]>,
-    pub faces: MeteredVec<'session, Face<'session>>,
+    pub primitives: MeteredVec<'session, PrimitiveRecord<'session>>,
+    pub objects: MeteredVec<'session, SourceObject>,
     pub mtllibs: MeteredVec<'session, MeteredString<'session>>,
     state_names: MeteredVec<'session, MeteredString<'session>>,
 }
@@ -32,19 +33,64 @@ pub(crate) struct ParsedTexcoord {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct StateNameId(usize);
 
-#[cfg(test)]
-impl StateNameId {
-    pub(crate) const fn from_index(index: usize) -> Self {
-        Self(index)
-    }
+#[derive(Clone, Copy)]
+pub(crate) struct ParsedVertexColor {
+    pub values: [f32; 4],
+    pub components: u32,
 }
 
-pub(crate) struct Face<'session> {
-    pub vertices: MeteredVec<'session, FaceVertex>,
-    pub object: Option<StateNameId>,
+impl ParsedVertexColor {
+    pub const MISSING: Self = Self {
+        values: [1.0; 4],
+        components: 0,
+    };
+}
+
+pub(crate) struct SourceObject {
+    pub name: Option<StateNameId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PrimitiveKind {
+    Points,
+    Lines,
+    Triangles,
+    Polygons,
+}
+
+pub(crate) struct PrimitiveRecord<'session> {
+    pub kind: PrimitiveKind,
+    pub vertices: MeteredVec<'session, VertexReference>,
+    pub object: usize,
     pub group: Option<StateNameId>,
     pub material: Option<StateNameId>,
     pub smoothing: ObjSmoothing,
+    pub channels: RecordChannels,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct RecordChannels {
+    pub texcoord: u8,
+    pub normal: u8,
+    pub texcoord_lanes: u8,
+}
+
+impl RecordChannels {
+    const EMPTY: Self = Self {
+        texcoord: 0,
+        normal: 0,
+        texcoord_lanes: 2,
+    };
+
+    fn observe(&mut self, vertex: VertexReference, parsed: &ParsedObj<'_>) {
+        self.texcoord |= if vertex.texcoord.is_some() { 1 } else { 2 };
+        self.normal |= if vertex.normal.is_some() { 1 } else { 2 };
+        if let Some(index) = vertex.texcoord {
+            self.texcoord_lanes = self
+                .texcoord_lanes
+                .max(parsed.texcoords.as_slice()[index].lanes);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,7 +111,7 @@ impl ObjSmoothing {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct FaceVertex {
+pub(crate) struct VertexReference {
     pub position: usize,
     pub texcoord: Option<usize>,
     pub normal: Option<usize>,
@@ -80,78 +126,52 @@ impl ParsedObj<'_> {
     }
 }
 
-pub(crate) fn parse<'region, 'op, 'session>(
-    children: &mut ParseChildren<'region, 'op, 'session>,
+pub(crate) fn parse<'session>(
+    context: &mut ParseContext<'session, '_>,
     text: &ConformedTextInput<'_>,
     recoveries: &mut TextInputRecoveryTracker<'_, 'session>,
 ) -> ParseResult<ParsedObj<'session>> {
-    let face_work =
-        children.bind_group([ImportWorkClass::Faces, ImportWorkClass::TopologyCells])?;
-    let vertex_work = children.bind_group([ImportWorkClass::Vertices])?;
-    let attribute_work = children.bind_group([ImportWorkClass::AttributeCells])?;
-    let exec = &mut children.services()?;
     let mut parser = ObjParser {
-        face_work,
-        vertex_work,
-        attribute_work,
         parsed: ParsedObj {
-            positions: exec.metered_vec(ImportStorageClass::FormatNormalization, "obj-positions"),
-            texcoords: exec.metered_vec(ImportStorageClass::FormatNormalization, "obj-texcoords"),
-            normals: exec.metered_vec(ImportStorageClass::FormatNormalization, "obj-normals"),
-            faces: exec.metered_vec(ImportStorageClass::FormatNormalization, "obj-faces"),
-            mtllibs: exec.metered_vec(
-                ImportStorageClass::FormatNormalization,
-                "obj-material-library-references",
-            ),
-            state_names: exec
-                .metered_vec(ImportStorageClass::FormatNormalization, "obj-state-names"),
+            positions: context.vec("obj-positions"),
+            colors: None,
+            texcoords: context.vec("obj-texcoords"),
+            normals: context.vec("obj-normals"),
+            primitives: context.vec("obj-primitives"),
+            objects: context.vec("obj-source-objects"),
+            mtllibs: context.vec("obj-material-library-references"),
+            state_names: context.vec("obj-state-names"),
         },
         object: None,
         group: None,
         material: None,
         smoothing: ObjSmoothing::Unspecified,
+        #[cfg(test)]
+        face_count: 0,
     };
     let mut tokens = TokenBuffer {
-        values: exec.metered_vec(ImportStorageClass::FormatNormalization, "obj-tokens"),
+        values: context.vec("obj-tokens"),
         comment_start: None,
-        scan_scratch: parser::TokenScanScratch::new(),
     };
-
-    let record_work = children.bind_group([ImportWorkClass::Records])?;
-    let token_work = parser::TokenWorkLayouts::bind(children)?;
     for line in text.lines() {
-        let line_number = u32::try_from(line.number()).map_err(|_| {
-            children
-                .error_view()
-                .resource_limit_exceeded("line-count", u64::from(u32::MAX))
-        })?;
-        let line = children.child(&record_work, [1], |work| {
-            work.run([1], || Ok::<_, ParseFailure>(line))
-        })?;
-        parser.parse_line(
-            children,
-            &token_work,
-            recoveries,
-            &line,
-            line_number,
-            &mut tokens,
-        )?;
+        context.charge(ImportWorkClass::Records, 1)?;
+        let line_number = u32::try_from(line.number())
+            .map_err(|_| context.resource_limit_exceeded("line-count", u64::from(u32::MAX)))?;
+        parser.parse_line(context, recoveries, &line, line_number, &mut tokens)?;
         #[cfg(test)]
-        crate::control_tests::face_completed(parser.parsed.faces.len());
+        crate::control_tests::face_completed(parser.face_count);
     }
-
     Ok(parser.parsed)
 }
 
-struct ObjParser<'op, 'session> {
-    face_work: ParseWorkLayout<'op, 2>,
-    vertex_work: ParseWorkLayout<'op, 1>,
-    attribute_work: ParseWorkLayout<'op, 1>,
+struct ObjParser<'session> {
     parsed: ParsedObj<'session>,
-    object: Option<StateNameId>,
+    object: Option<usize>,
     group: Option<StateNameId>,
     material: Option<StateNameId>,
     smoothing: ObjSmoothing,
+    #[cfg(test)]
+    face_count: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -165,28 +185,26 @@ struct Token<'input> {
 struct TokenBuffer<'session, 'input> {
     values: MeteredVec<'session, Token<'input>>,
     comment_start: Option<usize>,
-    scan_scratch: parser::TokenScanScratch,
 }
 
-impl<'op, 'session> ObjParser<'op, 'session> {
+impl<'session> ObjParser<'session> {
     fn parse_line<'input>(
         &mut self,
-        children: &mut ParseChildren<'_, 'op, 'session>,
-        token_work: &parser::TokenWorkLayouts<'op>,
+        context: &mut ParseContext<'session, '_>,
         recoveries: &mut TextInputRecoveryTracker<'_, 'session>,
         decoded_line: &TextInputLine<'input, '_>,
         line_number: u32,
         tokens: &mut TokenBuffer<'session, 'input>,
     ) -> ParseResult<()> {
         let raw_line = decoded_line.text();
-        tokenize(children, token_work, decoded_line, line_number, tokens)?;
+        tokenize(context, decoded_line, line_number, tokens)?;
         let token_values = tokens.values.as_slice();
         let allowed_value = token_values.first().and_then(|first| match first.text {
             "o" | "g" | "usemtl" | "mtllib" => trailing_token_range(token_values),
             _ => None,
         });
         parser::authorize_line_recoveries(
-            &mut children.services()?,
+            context,
             recoveries,
             decoded_line,
             allowed_value,
@@ -195,27 +213,30 @@ impl<'op, 'session> ObjParser<'op, 'session> {
         let Some(first) = token_values.first() else {
             return Ok(());
         };
-
         match first.text {
-            "v" => self.parse_position(children, token_values, line_number),
-            "vt" => self.parse_texcoord(children, token_values, line_number),
-            "vn" => self.parse_normal(children, token_values, line_number),
-            "f" => self.parse_face(children, token_values, line_number),
-            "p" | "l" => {
-                self.parse_omitted_geometry(&mut children.services()?, token_values, line_number)
-            }
+            "v" => self.parse_position(context, token_values, line_number),
+            "vt" => self.parse_texcoord(context, token_values, line_number),
+            "vn" => self.parse_normal(context, token_values, line_number),
+            "f" => self.parse_face(context, token_values, line_number),
+            "p" | "l" => self.parse_point_or_line(context, token_values, line_number),
             "o" => {
-                self.object = parse_state_name(
-                    children,
+                let current_name = self
+                    .object
+                    .and_then(|index| self.parsed.objects.as_slice()[index].name);
+                let name = parse_state_name(
+                    context,
                     &mut self.parsed.state_names,
-                    self.object,
+                    current_name,
                     trailing_text_after_first_token(raw_line, token_values),
                 )?;
+                let ordinal = self.parsed.objects.len();
+                context.push(&mut self.parsed.objects, SourceObject { name })?;
+                self.object = Some(ordinal);
                 Ok(())
             }
             "g" => {
                 self.group = parse_state_name(
-                    children,
+                    context,
                     &mut self.parsed.state_names,
                     self.group,
                     trailing_text_after_first_token(raw_line, token_values),
@@ -224,7 +245,7 @@ impl<'op, 'session> ObjParser<'op, 'session> {
             }
             "usemtl" => {
                 self.material = parse_state_name(
-                    children,
+                    context,
                     &mut self.parsed.state_names,
                     self.material,
                     trailing_text_after_first_token(raw_line, token_values),
@@ -232,19 +253,18 @@ impl<'op, 'session> ObjParser<'op, 'session> {
                 Ok(())
             }
             "s" => {
-                self.smoothing =
-                    parse_smoothing_group(&mut children.services()?, token_values, line_number)?;
+                self.smoothing = parse_smoothing_group(context, token_values, line_number)?;
                 Ok(())
             }
-            "mtllib" => self.parse_material_library_references(children, &token_values[1..]),
+            "mtllib" => self.parse_material_library_references(context, &token_values[1..]),
             keyword if is_unsupported_statement(keyword) => mtl::push_warning(
-                &mut children.services()?,
+                context,
                 Some((line_number, first.column)),
                 "obj.unsupported_statement",
                 format_args!("OBJ statement '{keyword}' is not supported yet"),
             ),
             keyword => mtl::push_warning(
-                &mut children.services()?,
+                context,
                 Some((line_number, first.column)),
                 "obj.unknown_statement",
                 format_args!("OBJ statement '{keyword}' is not recognized"),
@@ -254,73 +274,101 @@ impl<'op, 'session> ObjParser<'op, 'session> {
 
     fn parse_face(
         &mut self,
-        children: &mut ParseChildren<'_, 'op, 'session>,
+        context: &mut ParseContext<'session, '_>,
         tokens: &[Token<'_>],
         line_number: u32,
     ) -> ParseResult<()> {
         if tokens.len() < 4 {
             let column = tokens.first().map_or(1, |token| token.column);
-            return Err(children.services()?.format_failure(ObjFailure::face(
+            return Err(context.format_failure(ObjFailure::face(
                 "too-few-vertices",
                 line_number,
                 column,
             )));
         }
-
-        let face_vertex_count = tokens.len() - 1;
-        let amount = usize_amount(
-            &children.services()?,
-            face_vertex_count,
-            "obj-face-topology-cells",
-        )?;
-        children.child(&self.face_work, [1, amount], |work| -> ParseResult<()> {
-            let exec = &mut work.services()?;
-            let mut vertices =
-                exec.metered_vec(ImportStorageClass::FormatNormalization, "obj-face-vertices");
-            vertices.try_reserve(exec, face_vertex_count)?;
-            for chunk in tokens[1..].chunks(64) {
-                work.poll()?;
-                for token in chunk {
-                    let vertex = parse_face_vertex(
-                        &mut work.services()?,
-                        *token,
-                        &self.parsed,
-                        line_number,
-                    )?;
-                    work.run([0, 1], || vertices.try_push_reserved(vertex))?;
-                }
+        let count = tokens.len() - 1;
+        context.charge_batch([
+            (ImportWorkClass::Faces, 1),
+            (
+                ImportWorkClass::TopologyCells,
+                usize_amount(context, count, "obj-face-topology-cells")?,
+            ),
+        ])?;
+        let mut vertices = context.vec("obj-face-vertices");
+        let mut channels = RecordChannels::EMPTY;
+        context.reserve(&mut vertices, count)?;
+        for chunk in tokens[1..].chunks(64) {
+            context.poll()?;
+            for token in chunk {
+                let vertex = parse_face_vertex(context, *token, &self.parsed, line_number)?;
+                channels.observe(vertex, &self.parsed);
+                vertices.try_push_reserved(vertex)?;
             }
-            work.push_growing(
-                [1, 0],
-                &mut self.parsed.faces,
-                Face {
-                    vertices,
-                    object: self.object,
-                    group: self.group,
-                    material: self.material,
-                    smoothing: self.smoothing,
-                },
-            )
-        })
+        }
+        #[cfg(test)]
+        {
+            self.face_count += 1;
+        }
+        self.push_primitive(
+            context,
+            if count == 3 {
+                PrimitiveKind::Triangles
+            } else {
+                PrimitiveKind::Polygons
+            },
+            vertices,
+            channels,
+        )
+    }
+
+    fn push_primitive(
+        &mut self,
+        context: &mut ParseContext<'session, '_>,
+        kind: PrimitiveKind,
+        vertices: MeteredVec<'session, VertexReference>,
+        channels: RecordChannels,
+    ) -> ParseResult<()> {
+        let object = if let Some(ordinal) = self.object {
+            ordinal
+        } else {
+            let ordinal = self.parsed.objects.len();
+            context.push(&mut self.parsed.objects, SourceObject { name: None })?;
+            self.object = Some(ordinal);
+            ordinal
+        };
+        context.push(
+            &mut self.parsed.primitives,
+            PrimitiveRecord {
+                kind,
+                vertices,
+                object,
+                group: self.group,
+                material: self.material,
+                smoothing: self.smoothing,
+                channels,
+            },
+        )
     }
 
     fn parse_material_library_references(
         &mut self,
-        children: &mut ParseChildren<'_, 'op, 'session>,
+        context: &mut ParseContext<'session, '_>,
         tokens: &[Token<'_>],
     ) -> ParseResult<()> {
-        for token in tokens {
-            let mtllib = checked_string(children, token.text)?;
-            self.parsed
-                .mtllibs
-                .try_push(&mut children.services()?, mtllib)?;
+        for chunk in tokens.chunks(64) {
+            context.poll()?;
+            for token in chunk {
+                let mtllib =
+                    parser::owned_string(context, token.text, "obj-material-library-reference")?;
+                context.push(&mut self.parsed.mtllibs, mtllib)?;
+            }
         }
         Ok(())
     }
 }
 
 fn parse_state_name<'session>(
-    children: &mut ParseChildren<'_, '_, 'session>,
+    context: &mut ParseContext<'session, '_>,
     state_names: &mut MeteredVec<'session, MeteredString<'session>>,
     current: Option<StateNameId>,
     text: Option<&str>,
@@ -328,44 +376,31 @@ fn parse_state_name<'session>(
     let Some(text) = text.map(str::trim) else {
         return Ok(None);
     };
-    let string_work = children.bind_group([ImportWorkClass::StringBytes])?;
-    let exec = &mut children.services()?;
-    parser::enforce_text_value_limit(exec, text.len(), "obj-state-name-bytes")?;
-    let string_bytes = usize_amount(exec, text.len(), "obj-state-name-bytes")?;
+    parser::enforce_text_value_limit(context, text.len(), "obj-state-name-bytes")?;
     if let Some(current) = current {
         let current_name = state_names.as_slice().get(current.0).ok_or_else(|| {
-            exec.format_failure(ObjFailure::internal("state-name-id-out-of-range"))
+            context.format_failure(ObjFailure::internal("state-name-id-out-of-range"))
         })?;
-        let matches_current = mtl::interruptible_str_eq(
-            children,
+        if mtl::interruptible_str_eq(
+            context,
             current_name.as_str(),
             text,
             "obj-state-name-comparison",
-        )?;
-        if matches_current {
-            return children.child(&string_work, [string_bytes], |work| {
-                work.run([string_bytes], || Ok::<_, ParseFailure>(Some(current)))
-            });
+        )? {
+            for chunk in text.as_bytes().chunks(parser::SCAN_CHUNK_BYTES) {
+                context.charge(ImportWorkClass::StringBytes, chunk.len() as u64)?;
+            }
+            return Ok(Some(current));
         }
     }
-
-    let mut name = children
-        .services()?
-        .metered_string(ImportStorageClass::FormatNormalization, "obj-state-name");
-    children.child(&string_work, [string_bytes], |work| -> ParseResult<_> {
-        name.try_reserve(&mut work.services()?, text.len())?;
-        for_string_chunks(text, |chunk| {
-            let amount = usize_amount(&work.services()?, chunk.len(), "obj-state-name-bytes")?;
-            work.run([amount], || name.try_push_str_reserved(chunk))
-        })?;
-        let id = StateNameId(state_names.len());
-        state_names.try_push(&mut work.services()?, name)?;
-        Ok(Some(id))
-    })
+    let name = parser::owned_string(context, text, "obj-state-name")?;
+    let id = StateNameId(state_names.len());
+    context.push(state_names, name)?;
+    Ok(Some(id))
 }
 
 fn parse_smoothing_group(
-    exec: &mut ParseServices<'_, '_, '_>,
+    exec: &mut ParseContext<'_, '_>,
     tokens: &[Token<'_>],
     line_number: u32,
 ) -> ParseResult<ObjSmoothing> {
@@ -421,36 +456,22 @@ fn parse_smoothing_group(
     Ok(NonZeroU32::new(group).map_or(ObjSmoothing::Off, ObjSmoothing::Group))
 }
 
-fn tokenize<'op, 'session, 'input>(
-    children: &mut ParseChildren<'_, 'op, 'session>,
-    token_work: &parser::TokenWorkLayouts<'op>,
+fn tokenize<'session, 'input>(
+    context: &mut ParseContext<'session, '_>,
     decoded_line: &TextInputLine<'input, '_>,
     line_number: u32,
     tokens: &mut TokenBuffer<'session, 'input>,
 ) -> ParseResult<()> {
-    let TokenBuffer {
-        values,
-        comment_start,
-        scan_scratch,
-    } = tokens;
-    values.truncate(0);
-    *comment_start = None;
+    tokens.values.truncate(0);
     let line = decoded_line.text();
-
-    let errors = children.error_view();
-    *comment_start = parser::scan_token_ranges(
-        children,
-        &token_work.scan,
-        scan_scratch,
+    tokens.comment_start = parser::scan_token_ranges(
+        context,
         line,
         "obj-token-scan-work",
-        |index, character| {
+        |context, index, character| {
             if character == '\0' {
-                let column = index
-                    .checked_add(1)
-                    .and_then(|column| u32::try_from(column).ok())
-                    .ok_or_else(|| errors.resource_limit_exceeded("line-columns", u64::MAX))?;
-                return Err(ParsePieceError::Format(ObjFailure::statement(
+                let column = token_column(context, index)?;
+                return Err(context.format_failure(ObjFailure::statement(
                     "token",
                     "contains-nul",
                     line_number,
@@ -459,65 +480,44 @@ fn tokenize<'op, 'session, 'input>(
             }
             Ok(())
         },
-        |exec, token_start, token_end| {
-            push_token(
-                exec,
-                &token_work.tokens,
-                values,
-                line,
-                token_start,
-                token_end,
-            )
-        },
-    )?;
-    Ok(())
-}
-
-fn push_token<'op, 'session, 'input>(
-    children: &mut ParseChildren<'_, 'op, 'session>,
-    token_work: &ParseWorkLayout<'op, 2>,
-    tokens: &mut MeteredVec<'session, Token<'input>>,
-    line: &'input str,
-    start: usize,
-    end: usize,
-) -> ParseResult<()> {
-    let text = &line[start..end];
-    let amounts = [
-        1,
-        usize_amount(&children.services()?, text.len(), "obj-token-bytes")?,
-    ];
-    let errors = children.error_view();
-    children.child(token_work, amounts, |work| {
-        work.run_returned_with_storage::<_, ObjFailure>(|mut storage| {
-            let column = start
-                .checked_add(1)
-                .and_then(|column| u32::try_from(column).ok())
-                .ok_or_else(|| errors.resource_limit_exceeded("line-columns", u64::MAX))?;
-            storage.push_vec(
-                tokens,
+        |context, start, end| {
+            let text = &line[start..end];
+            context.charge_batch([
+                (ImportWorkClass::Tokens, 1),
+                (
+                    ImportWorkClass::TokenBytes,
+                    usize_amount(context, text.len(), "obj-token-bytes")?,
+                ),
+            ])?;
+            let column = token_column(context, start)?;
+            context.push(
+                &mut tokens.values,
                 Token {
                     text,
                     column,
                     start,
                     end,
                 },
-            )?;
-            Ok(((), amounts))
-        })
-    })
+            )
+        },
+    )?;
+    Ok(())
+}
+
+fn token_column(context: &ParseContext<'_, '_>, start: usize) -> ParseResult<u32> {
+    start
+        .checked_add(1)
+        .and_then(|column| u32::try_from(column).ok())
+        .ok_or_else(|| context.resource_limit_exceeded("line-columns", u64::MAX))
 }
 
 fn parse_face_vertex(
-    exec: &mut ParseServices<'_, '_, '_>,
+    exec: &mut ParseContext<'_, '_>,
     token: Token<'_>,
     parsed: &ParsedObj<'_>,
     line_number: u32,
-) -> ParseResult<FaceVertex> {
-    exec.enforce_resource_limit(
-        "obj-face-reference-bytes",
-        usize_amount(exec, token.text.len(), "obj-face-reference-bytes")?,
-        MAX_FACE_REFERENCE_BYTES as u64,
-    )?;
+) -> ParseResult<VertexReference> {
+    enforce_vertex_reference(exec, token.text)?;
     let mut parts = token.text.split('/');
     let position = parts.next().unwrap_or_default();
     let texcoord = parts.next();
@@ -530,7 +530,7 @@ fn parse_face_vertex(
         )));
     }
 
-    Ok(FaceVertex {
+    Ok(VertexReference {
         position: resolve_index(
             exec,
             position,
@@ -564,8 +564,16 @@ fn parse_face_vertex(
     })
 }
 
+fn enforce_vertex_reference(context: &ParseContext<'_, '_>, text: &str) -> ParseResult<()> {
+    context.enforce_resource_limit(
+        "obj-face-reference-bytes",
+        usize_amount(context, text.len(), "obj-face-reference-bytes")?,
+        MAX_VERTEX_REFERENCE_BYTES as u64,
+    )
+}
+
 fn resolve_index(
-    exec: &mut ParseServices<'_, '_, '_>,
+    exec: &mut ParseContext<'_, '_>,
     text: &str,
     len: usize,
     kind: &'static str,
@@ -607,25 +615,21 @@ fn resolve_index(
 }
 
 fn parse_f32(
-    errors: ParseErrorView<'_>,
+    context: &mut ParseContext<'_, '_>,
     subject: &'static str,
     token: Token<'_>,
     line_number: u32,
-) -> Result<f32, ParsePieceError<ObjFailure>> {
-    if token.text.len() > MAX_NUMERIC_LITERAL_BYTES {
-        return Err(errors
-            .resource_limit_exceeded("obj-number-bytes", MAX_NUMERIC_LITERAL_BYTES as u64)
-            .into());
-    }
+) -> ParseResult<f32> {
+    enforce_numeric_literal(context, token.text)?;
     let value = token.text.parse::<f32>().map_err(|_| {
-        ParsePieceError::Format(ObjFailure::invalid_float(
+        context.format_failure(ObjFailure::invalid_float(
             subject,
             line_number,
             token.column,
         ))
     })?;
     if !value.is_finite() {
-        return Err(ParsePieceError::Format(ObjFailure::non_finite(
+        return Err(context.format_failure(ObjFailure::non_finite(
             subject,
             line_number,
             token.column,
@@ -634,47 +638,7 @@ fn parse_f32(
     Ok(value)
 }
 
-fn checked_string<'session>(
-    children: &mut ParseChildren<'_, '_, 'session>,
-    text: &str,
-) -> ParseResult<MeteredString<'session>> {
-    let exec = &mut children.services()?;
-    parser::enforce_text_value_limit(exec, text.len(), "obj-material-library-reference")?;
-    let mut owned = exec.metered_string(
-        ImportStorageClass::FormatNormalization,
-        "obj-material-library-reference",
-    );
-    let amount = usize_amount(exec, text.len(), "obj-string-bytes")?;
-    let string_work = children.bind_group([ImportWorkClass::StringBytes])?;
-    children.child(&string_work, [amount], |work| -> ParseResult<_> {
-        owned.try_reserve(&mut work.services()?, text.len())?;
-        for_string_chunks(text, |chunk| {
-            let amount = usize_amount(&work.services()?, chunk.len(), "obj-string-bytes")?;
-            work.run([amount], || owned.try_push_str_reserved(chunk))
-        })?;
-        Ok(owned)
-    })
-}
-
-fn for_string_chunks(
-    value: &str,
-    mut visit: impl FnMut(&str) -> ParseResult<()>,
-) -> ParseResult<()> {
-    let mut start = 0usize;
-    while start < value.len() {
-        let mut end = start
-            .checked_add(parser::SCAN_CHUNK_BYTES)
-            .map_or(value.len(), |end| end.min(value.len()));
-        while !value.is_char_boundary(end) {
-            end -= 1;
-        }
-        visit(&value[start..end])?;
-        start = end;
-    }
-    Ok(())
-}
-
-fn enforce_numeric_literal(exec: &mut ParseServices<'_, '_, '_>, text: &str) -> ParseResult<()> {
+fn enforce_numeric_literal(exec: &mut ParseContext<'_, '_>, text: &str) -> ParseResult<()> {
     exec.enforce_resource_limit(
         "obj-number-bytes",
         usize_amount(exec, text.len(), "obj-number-bytes")?,
@@ -724,7 +688,7 @@ mod tests {
     fn plain_obj_records_are_send_and_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
 
-        assert_send_sync::<FaceVertex>();
+        assert_send_sync::<VertexReference>();
         assert_send_sync::<StateNameId>();
     }
 }

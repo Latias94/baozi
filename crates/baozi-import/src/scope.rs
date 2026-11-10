@@ -41,9 +41,6 @@ use crate::source_scope::{
     SourceScopeRecordBuilder, SourceScopeSelectionOutcome, SourceScopeSelectionRequest,
 };
 use crate::store::{ImportStoreReservation, ImportStoreSessionOwner, scene_validation_limits};
-use crate::text_input::{
-    ConformedTextInput, TextConformanceResult, TextInputOptions, TextInputRecoveryTracker,
-};
 use baozi_core::__scene_integration::integration::SceneConstruction;
 use baozi_core::{OrderedMap, OrderedMapError};
 use baozi_io::{
@@ -63,14 +60,13 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod direct;
 mod parser_execution;
+mod resources;
 mod storage;
-pub(crate) use parser_execution::ParseReadRow;
-pub use parser_execution::{
-    ParseChildren, ParseErrorView, ParseParser, ParsePieceError, ParseRoot, ParseScanReturn,
-    ParseWorkLayout,
-};
-pub use storage::ParseStorage;
+use parser_execution::ParseOperation;
+pub(crate) use resources::AuthoringResource;
+use storage::ParseStorage;
 
 pub type ParseResult<T> = Result<T, ParseFailure>;
 type AssetSnapshotResult = Result<AccountedVec<u8>, ScopeAbortCause>;
@@ -272,6 +268,8 @@ pub struct ParseContext<'session, 'inv: 'session> {
     format_failure_storage: &'session RefCell<FailureEvidenceStorage>,
     dependency_failure: RefCell<Option<DependencyResolutionContext>>,
     dependency_failure_context: RefCell<Option<DependencyFailureContext>>,
+    authoring_resources:
+        Option<crate::MeteredVec<'session, resources::AuthoringResource<'session>>>,
     callback_active: Cell<bool>,
     terminal: &'session RefCell<Option<ScopeAbortCause>>,
     store_owner: &'session mut ImportStoreSessionOwner<'inv>,
@@ -280,7 +278,7 @@ pub struct ParseContext<'session, 'inv: 'session> {
 
 /// Common policy, evidence and storage services borrowed from one numeric invocation.
 /// Retained evidence uses that invocation's real work owner; ordinary storage remains separate.
-pub struct ParseServices<'borrow, 'op, 'session> {
+pub(crate) struct ParseServices<'borrow, 'op, 'session> {
     store: crate::store::ImportStoreServices<'borrow, 'op>,
     views: &'borrow parser_execution::ParseViews<'borrow, 'session>,
 }
@@ -395,6 +393,7 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
             format_failure_storage: parts.format_failure_storage,
             dependency_failure: RefCell::new(None),
             dependency_failure_context: RefCell::new(None),
+            authoring_resources: None,
             callback_active: Cell::new(false),
             terminal: parts.terminal,
             not_send_or_sync: PhantomData,
@@ -456,19 +455,11 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
             .map_err(|cause| latch_abort(self.terminal, cause.into_scope_abort_cause()))
     }
 
-    /// The result cannot borrow the execution region, while session-owned storage may leave it.
-    pub fn with_execution<R, E: From<ParseFailure>>(
-        &mut self,
-        action: impl for<'op> FnOnce(&mut ParseRoot<'_, 'op, 'session>) -> Result<R, E>,
-    ) -> Result<R, E> {
-        self.with_parser_execution(|root| {
-            // Preserve the original ordinary entry's checkpoint after owner entry.
-            root.poll().map_err(E::from)?;
-            action(root)
-        })
+    pub fn submit(&mut self, input: crate::authoring::StaticSceneBuilder<'_>) -> ParseResult<()> {
+        self.submit_complete(input.into_batch())
     }
 
-    pub fn submit(&mut self, input: crate::authoring::StaticSceneBuilder<'_>) -> ParseResult<()> {
+    pub fn submit_complete(&mut self, input: SceneAuthoringBatch<'_>) -> ParseResult<()> {
         preflight_terminal(self.terminal)?;
         self.check_execution_running()?;
         let content_digest = self
@@ -485,13 +476,13 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
             .primary_content_digest()
             .map_err(|cause| latch_abort(self.terminal, cause.into_scope_cause()))?;
         let format = self.entry.descriptor().id().clone();
-        crate::authoring::static_scene::submit(self, input, &format, content_digest)
+        self.complete_authoring(input, &format, content_digest)
     }
 
-    pub fn submit_complete(&mut self, input: SceneAuthoringBatch<'_>) -> ParseResult<()> {
+    pub(crate) fn publish_scene(&mut self, input: SceneAuthoringBatch<'_>) -> ParseResult<()> {
         preflight_terminal(self.terminal)?;
         self.check_execution_running()?;
-        self.with_execution(|exec| {
+        self.with_operation(|exec| {
             exec.resource_graph
                 .try_borrow_mut()
                 .map_err(|_| exec.reentrant_capability_failure())?
@@ -555,16 +546,8 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
         self.views.source
     }
 
-    pub const fn conformance_policy(&self) -> ConformancePolicy {
-        self.views.conformance_policy
-    }
-
     pub const fn loss_policy(&self) -> LossPolicy {
         self.views.loss_policy
-    }
-
-    pub fn primary_bytes(&self) -> &'session [u8] {
-        self.views.bytes
     }
 
     pub fn diagnostic_source(&self) -> DiagnosticSource<'session> {
@@ -579,22 +562,21 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
         self.views.limits
     }
 
+    #[cfg(test)]
     pub fn root_origin(&self) -> DependencyOrigin<'session> {
         DependencyOrigin::primary(self.views.issuer, self.views.primary_io)
     }
 }
 
-impl<'op, 'session> ParseRoot<'_, 'op, 'session> {
+impl ParseOperation<'_, '_, '_> {
     fn poll_active(&mut self) -> ParseResult<()> {
         self.poll()
     }
-
     fn reentrant_capability_failure(&self) -> ParseFailure {
         self.abort(ScopeAbortCause::DescriptorContract {
             code: "parse-capability-reentered",
         })
     }
-
     fn capacity_plan_error(
         &mut self,
         resource: &'static str,
@@ -605,72 +587,10 @@ impl<'op, 'session> ParseRoot<'_, 'op, 'session> {
             Err(cause) => cause,
         }
     }
-
-    pub fn with_conformed_text_input<'source, T>(
-        &mut self,
-        source: DiagnosticSource<'source>,
-        options: TextInputOptions,
-        action: impl for<'input> FnOnce(
-            &mut ParseChildren<'_, 'op, 'session>,
-            &'input ConformedTextInput<'session>,
-            &mut TextInputRecoveryTracker<'input, 'session>,
-        ) -> ParseResult<T>,
-    ) -> ParseResult<TextConformanceResult<T>> {
-        self.children()?
-            .with_conformed_text_input(source, options, action)
-    }
-
-    pub fn text_input_record_cursor<'source>(
-        &mut self,
-        source: DiagnosticSource<'source>,
-        options: TextInputOptions,
-    ) -> ParseResult<
-        TextConformanceResult<crate::text_input::TextInputRecordCursor<'session, 'source>>,
-    > {
-        self.children()?.text_input_record_cursor(source, options)
-    }
-}
-
-impl<'borrow, 'op, 'session> ParseChildren<'borrow, 'op, 'session> {
-    pub fn with_conformed_text_input<'source, T>(
-        &mut self,
-        source: DiagnosticSource<'source>,
-        options: TextInputOptions,
-        action: impl for<'input> FnOnce(
-            &mut ParseChildren<'borrow, 'op, 'session>,
-            &'input ConformedTextInput<'session>,
-            &mut TextInputRecoveryTracker<'input, 'session>,
-        ) -> ParseResult<T>,
-    ) -> ParseResult<TextConformanceResult<T>> {
-        let entry = self.views.entry;
-        crate::text_input::with_conformed_text_input(
-            self,
-            entry.descriptor().text_profile(),
-            source,
-            options,
-            action,
-        )
-    }
-
-    pub fn text_input_record_cursor<'source>(
-        &mut self,
-        source: DiagnosticSource<'source>,
-        options: TextInputOptions,
-    ) -> ParseResult<
-        TextConformanceResult<crate::text_input::TextInputRecordCursor<'session, 'source>>,
-    > {
-        let entry = self.views.entry;
-        crate::text_input::TextInputRecordCursor::new(
-            self,
-            entry.descriptor().text_profile(),
-            source,
-            options,
-        )
-    }
 }
 
 impl<'op, 'session> ParseServices<'_, 'op, 'session> {
-    pub fn storage(&mut self) -> ParseResult<ParseStorage<'_, 'op, 'session>> {
+    fn storage(&mut self) -> ParseResult<ParseStorage<'_, 'op, 'session>> {
         self.preflight_active()?;
         let identity = self.storage_identity();
         let raw = self.store.ordinary();
@@ -718,6 +638,7 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
     }
 
     /// Creates vector storage whose backing allocation cannot outlive this parse capability.
+    #[cfg(test)]
     pub fn metered_vec<T>(
         &mut self,
         class: ImportStorageClass,
@@ -733,6 +654,7 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
     }
 
     /// Creates string storage whose backing allocation cannot outlive this parse capability.
+    #[cfg(test)]
     pub fn metered_string(
         &mut self,
         class: ImportStorageClass,
@@ -740,21 +662,6 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
     ) -> MeteredString<'session> {
         MeteredString {
             value: String::new(),
-            capacity: None,
-            identity: self.storage_identity(),
-            class,
-            resource,
-        }
-    }
-
-    /// Creates ordered-map storage whose backing allocation cannot outlive this parse capability.
-    pub fn metered_ordered_map<K, V>(
-        &mut self,
-        class: ImportStorageClass,
-        resource: &'static str,
-    ) -> MeteredOrderedMap<'session, K, V> {
-        MeteredOrderedMap {
-            value: OrderedMap::new(),
             capacity: None,
             identity: self.storage_identity(),
             class,
@@ -1761,7 +1668,7 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
     }
 }
 
-impl<'op, 'session> ParseRoot<'_, 'op, 'session> {
+impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
     /// Acquires one dependency relative to the resource that authored its hostile reference.
     ///
     /// Requiredness is derived exclusively from the selected format's frozen role declaration.
@@ -1890,23 +1797,6 @@ impl<'op, 'session> ParseRoot<'_, 'op, 'session> {
                 })
             })
     }
-
-    /// Extracts an admitted dependency, failing closed when the caller expected availability but
-    /// the frozen descriptor allowed an unavailable outcome.
-    pub fn into_available_dependency(
-        &mut self,
-        outcome: DependencyOutcome<'session>,
-    ) -> ParseResult<DependencySnapshot<'session>> {
-        match outcome.into_result() {
-            Ok(snapshot) => Ok(snapshot),
-            Err(evidence) => {
-                drop(evidence);
-                Err(self.abort(ScopeAbortCause::DescriptorContract {
-                    code: "required-dependency-became-unavailable",
-                }))
-            }
-        }
-    }
 }
 
 impl ParseServices<'_, '_, '_> {
@@ -1927,7 +1817,7 @@ impl ParseServices<'_, '_, '_> {
     }
 }
 
-impl<'op, 'session> ParseRoot<'_, 'op, 'session> {
+impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
     fn dependency_failure(
         &self,
         relation: Option<PendingResourceRelation>,
@@ -3223,6 +3113,7 @@ pub enum ImportStorageClass {
     DecodedText,
     LineIndex,
     FormatNormalization,
+    #[cfg(test)]
     SceneConstruction,
 }
 
@@ -3245,6 +3136,7 @@ impl ImportStorageClass {
                 ImportLedgerPhase::FormatNormalization,
                 ImportDimension::ScratchBytes,
             ),
+            #[cfg(test)]
             Self::SceneConstruction => (
                 ImportLedgerPhase::SceneConstruction,
                 ImportDimension::CanonicalOutputBytes,
@@ -3291,14 +3183,6 @@ fn metered_copy_chunk_len<T>() -> usize {
         .checked_div(size_of::<T>())
         .unwrap_or(METERED_COPY_POLL_INTERVAL)
         .max(1)
-}
-
-fn append_metered_string(
-    exec: &mut ParseServices<'_, '_, '_>,
-    output: &mut String,
-    value: &str,
-) -> ParseResult<()> {
-    storage::append_metered_string(&mut exec.storage()?, output, value)
 }
 
 impl StorageIdentity<'_> {
@@ -3373,7 +3257,7 @@ impl StorageIdentity<'_> {
 }
 
 impl<'session, T> MeteredVec<'session, T> {
-    pub fn try_reserve(
+    pub(crate) fn try_reserve(
         &mut self,
         exec: &mut ParseServices<'_, '_, 'session>,
         additional: usize,
@@ -3381,7 +3265,7 @@ impl<'session, T> MeteredVec<'session, T> {
         exec.storage()?.reserve_vec(self, additional)
     }
 
-    pub fn try_push(
+    pub(crate) fn try_push(
         &mut self,
         exec: &mut ParseServices<'_, '_, 'session>,
         value: T,
@@ -3398,23 +3282,6 @@ impl<'session, T> MeteredVec<'session, T> {
             }));
         }
         self.values.push(value);
-        Ok(())
-    }
-
-    pub fn try_extend_from_slice(
-        &mut self,
-        exec: &mut ParseServices<'_, '_, 'session>,
-        values: &[T],
-    ) -> ParseResult<()>
-    where
-        T: Copy,
-    {
-        self.try_reserve(exec, values.len())?;
-        for chunk in values.chunks(metered_copy_chunk_len::<T>()) {
-            self.identity.check(exec)?;
-            exec.poll()?;
-            self.values.extend_from_slice(chunk);
-        }
         Ok(())
     }
 
@@ -3446,7 +3313,7 @@ impl<'session, T> MeteredVec<'session, T> {
         Ok(())
     }
 
-    pub fn try_resize(
+    pub(crate) fn try_resize(
         &mut self,
         exec: &mut ParseServices<'_, '_, 'session>,
         len: usize,
@@ -3542,7 +3409,7 @@ fn sift_down_fallible<T, E>(
 }
 
 impl<'session, K: Ord, V> MeteredOrderedMap<'session, K, V> {
-    pub fn try_reserve(
+    pub(crate) fn try_reserve(
         &mut self,
         exec: &mut ParseServices<'_, '_, 'session>,
         additional: usize,
@@ -3585,7 +3452,7 @@ impl<'session, K: Ord, V> MeteredOrderedMap<'session, K, V> {
         Ok(())
     }
 
-    pub fn try_insert(
+    pub(crate) fn try_insert(
         &mut self,
         exec: &mut ParseServices<'_, '_, 'session>,
         key: K,
@@ -3621,7 +3488,7 @@ fn metered_map_error(
 }
 
 impl<'session> MeteredString<'session> {
-    pub fn try_reserve(
+    pub(crate) fn try_reserve(
         &mut self,
         exec: &mut ParseServices<'_, '_, 'session>,
         additional: usize,
@@ -3629,7 +3496,7 @@ impl<'session> MeteredString<'session> {
         exec.storage()?.reserve_string(self, additional)
     }
 
-    pub fn try_push_str(
+    pub(crate) fn try_push_str(
         &mut self,
         exec: &mut ParseServices<'_, '_, 'session>,
         value: &str,
@@ -3668,7 +3535,7 @@ impl<'session> MeteredString<'session> {
         self.try_push_str_reserved(value.encode_utf8(&mut encoded))
     }
 
-    pub fn try_push_char(
+    pub(crate) fn try_push_char(
         &mut self,
         exec: &mut ParseServices<'_, '_, 'session>,
         value: char,
@@ -3678,15 +3545,7 @@ impl<'session> MeteredString<'session> {
         self.try_push_str(exec, encoded)
     }
 
-    pub fn try_push_usize(
-        &mut self,
-        exec: &mut ParseServices<'_, '_, 'session>,
-        value: usize,
-    ) -> ParseResult<()> {
-        self.try_write_fmt(exec, format_args!("{value}"))
-    }
-
-    pub fn try_write_fmt(
+    pub(crate) fn try_write_fmt(
         &mut self,
         exec: &mut ParseServices<'_, '_, 'session>,
         arguments: fmt::Arguments<'_>,
@@ -3696,16 +3555,6 @@ impl<'session> MeteredString<'session> {
 }
 
 impl<'session> MeteredDecodedText<'session> {
-    pub fn try_push_str(
-        &mut self,
-        exec: &mut ParseServices<'_, '_, 'session>,
-        value: &str,
-    ) -> ParseResult<()> {
-        self.identity.check(exec)?;
-        self.validate_append(value.len())?;
-        append_metered_string(exec, &mut self.value, value)
-    }
-
     /// Appends decoded bytes under a caller-owned bounded work chunk without polling again.
     pub fn try_push_str_reserved(&mut self, value: &str) -> ParseResult<()> {
         self.identity.preflight_active()?;
@@ -3733,7 +3582,10 @@ impl<'session> MeteredDecodedText<'session> {
         Ok(())
     }
 
-    pub fn finish_exact(self, exec: &mut ParseServices<'_, '_, 'session>) -> ParseResult<Self> {
+    pub(crate) fn finish_exact(
+        self,
+        exec: &mut ParseServices<'_, '_, 'session>,
+    ) -> ParseResult<Self> {
         self.identity.check(exec)?;
         exec.poll()?;
         if self.value.len() != self.decoded_len {
@@ -4490,76 +4342,31 @@ mod tests {
     }
 
     #[test]
-    fn session_storage_crosses_regions_with_real_parent_and_child_channels() {
+    fn direct_storage_keeps_values_across_bounded_batches_and_latches_failed_growth() {
         with_store_body(
             ResourceLimits::default(),
             ImportOperationControl::default(),
             |store| {
                 testing::with_context(&mut store.owner, |context| {
-                    let mut values = context
-                        .with_execution(|exec| -> ParseResult<_> {
-                            let parent = exec.bind_group([ImportWorkClass::Records])?;
-                            let child = exec.bind_group([
-                                ImportWorkClass::Tokens,
-                                ImportWorkClass::DecodeWork,
-                            ])?;
-                            let mut values = exec.services()?.metered_vec(
-                                ImportStorageClass::FormatNormalization,
-                                "region-owned-values",
-                            );
-                            exec.parent(&parent, [2], |parent| -> ParseResult<()> {
-                                assert_eq!(parent.remaining(), [2]);
-                                for value in [3_u32, 5] {
-                                    parent.child(&child, [1, 1], |child| -> ParseResult<()> {
-                                        child.push_growing([1, 1], &mut values, value)
-                                    })?;
-                                }
-                                Ok(())
-                            })?;
-                            Ok(values)
-                        })
-                        .unwrap();
-                    context
-                        .with_execution(|exec| -> ParseResult<()> {
-                            values.try_extend_from_slice(&mut exec.services()?, &[7, 11, 13])?;
-                            assert_eq!(values.as_slice(), &[3, 5, 7, 11, 13]);
-                            for (dimension, amount) in [
-                                (ImportDimension::Records, 2),
-                                (ImportDimension::Tokens, 2),
-                                (ImportDimension::DecodeWork, 2),
-                            ] {
-                                let state = exec.store.dimension_state(dimension).unwrap();
-                                assert_eq!((state.attempted(), state.consumed()), (amount, amount));
-                            }
-                            Ok(())
-                        })
-                        .unwrap();
-                });
-            },
-        );
-    }
-
-    #[test]
-    fn incomplete_callback_keeps_the_exact_completed_prefix_and_latches_failure() {
-        with_store_body(
-            ResourceLimits::default(),
-            ImportOperationControl::default(),
-            |store| {
-                testing::with_context(&mut store.owner, |context| {
-                    let result = context.with_execution(|exec| -> ParseResult<()> {
-                        let group = exec.bind_group([ImportWorkClass::Tokens])?;
-                        let result = exec.child(&group, [3], |child| child.run([1], || Ok(())));
-                        let state = exec.store.dimension_state(ImportDimension::Tokens).unwrap();
-                        assert_eq!((state.attempted(), state.consumed()), (3, 1));
-                        result
-                    });
-                    assert!(result.is_err());
+                    let mut values = context.vec("direct-values");
+                    context.charge(ImportWorkClass::Records, 2).unwrap();
+                    context.push(&mut values, 3_u32).unwrap();
+                    context.push(&mut values, 5).unwrap();
+                    let capacity = values.capacity();
+                    let reservation_bytes = values.capacity.as_ref().unwrap().bytes();
+                    inject_next_metered_allocation_failure();
+                    assert!(context.reserve(&mut values, capacity + 1).is_err());
+                    assert_eq!(values.as_slice(), &[3, 5]);
+                    assert_eq!(values.capacity(), capacity);
+                    assert_eq!(values.capacity.as_ref().unwrap().bytes(), reservation_bytes);
                     assert!(matches!(
-                        context.take_terminal_abort().unwrap().cause(),
-                        ScopeAbortCause::DescriptorContract {
-                            code: "parse-work-callback-incomplete"
-                        },
+                        context.terminal.borrow().as_ref(),
+                        Some(ScopeAbortCause::Allocation {
+                            resource: "direct-values"
+                        })
                     ));
+                    assert!(context.push(&mut values, 7).is_err());
+                    assert_eq!(values.as_slice(), &[3, 5]);
                 });
             },
         );
@@ -4752,7 +4559,7 @@ mod tests {
                         format_failure_storage: &format_failure_storage,
                         terminal: &terminal,
                     });
-                    let _ = context.with_execution(|scope| -> ParseResult<()> {
+                    let _ = context.with_operation(|scope| -> ParseResult<()> {
                         let origin = scope.services()?.root_origin();
                         let role = DependencyRoleId::new(match requirement {
                             DependencyRequirement::Required => "required",
@@ -5404,7 +5211,7 @@ mod tests {
                 testing::with_context(&mut store.owner, |context| {
                     let observations = RefCell::new(Vec::new());
                     context
-                        .with_execution(|exec| -> ParseResult<_> {
+                        .with_operation(|exec| -> ParseResult<_> {
                             let baseline = exec
                                 .store
                                 .dimension_state(ImportDimension::CanonicalOutputBytes)
@@ -5485,7 +5292,7 @@ mod tests {
                 testing::with_context(&mut store.owner, |context| {
                     let observations = RefCell::new(Vec::new());
                     context
-                        .with_execution(|exec| -> ParseResult<_> {
+                        .with_operation(|exec| -> ParseResult<_> {
                             let baseline = exec
                                 .store
                                 .dimension_state(ImportDimension::CanonicalOutputBytes)
@@ -5567,7 +5374,7 @@ mod tests {
                 testing::with_context(&mut store.owner, |context| {
                     let source = vec![0_u8; METERED_COPY_POLL_INTERVAL + 1];
                     let mut values = context
-                        .with_execution(|exec| -> ParseResult<_> {
+                        .with_operation(|exec| -> ParseResult<_> {
                             let mut values = exec.services()?.metered_vec(
                                 ImportStorageClass::FormatNormalization,
                                 "reserved-vector-copy-bound",
@@ -5598,7 +5405,7 @@ mod tests {
                 testing::with_context(&mut store.owner, |context| {
                     let source = "x".repeat(METERED_COPY_POLL_INTERVAL + 1);
                     let mut value = context
-                        .with_execution(|exec| -> ParseResult<_> {
+                        .with_operation(|exec| -> ParseResult<_> {
                             let mut value = exec.services()?.metered_string(
                                 ImportStorageClass::FormatNormalization,
                                 "reserved-string-copy-bound",
@@ -5638,7 +5445,7 @@ mod tests {
                 testing::with_context(&mut store.owner, |context| {
                     let drops = Cell::new(0);
                     let mut values = context
-                        .with_execution(|exec| -> ParseResult<_> {
+                        .with_operation(|exec| -> ParseResult<_> {
                             let mut values = exec.services()?.metered_vec(
                                 ImportStorageClass::FormatNormalization,
                                 "dedup-drop-order",
@@ -5669,62 +5476,6 @@ mod tests {
         );
     }
     #[test]
-    fn exclusive_storage_crosses_regions_and_legacy_growth_uses_the_same_owner() {
-        with_store_body(
-            ResourceLimits::default(),
-            ImportOperationControl::default(),
-            |store| {
-                testing::with_context(&mut store.owner, |context| {
-                    let (mut values, mut text) = context
-                        .with_parser_execution(|root| -> ParseResult<_> {
-                            let group = root.bind_group([
-                                ImportWorkClass::Tokens,
-                                ImportWorkClass::StringBytes,
-                            ])?;
-                            root.child(&group, [2, 3], |child| -> ParseResult<_> {
-                                let mut values = child.storage()?.metered_vec(
-                                    ImportStorageClass::FormatNormalization,
-                                    "exclusive-values",
-                                );
-                                child.push_growing([1, 0], &mut values, 3_u32)?;
-                                child.push_growing([1, 0], &mut values, 5_u32)?;
-                                let mut text = child.storage()?.metered_string(
-                                    ImportStorageClass::FormatNormalization,
-                                    "exclusive-text",
-                                );
-                                child.append_string([0, 3], &mut text, "aé")?;
-                                assert_eq!(
-                                    child.work_counters(ImportWorkClass::Tokens)?,
-                                    (2, 2, 0)
-                                );
-                                assert_eq!(
-                                    child.work_counters(ImportWorkClass::StringBytes)?,
-                                    (3, 3, 0)
-                                );
-                                Ok((values, text))
-                            })
-                        })
-                        .unwrap();
-                    context
-                        .with_execution(|exec| -> ParseResult<()> {
-                            let additional = values.capacity() + 1;
-                            values.try_reserve(&mut exec.services()?, additional)?;
-                            values.try_extend_from_slice(&mut exec.services()?, &[7, 11, 13])?;
-                            text.try_push_str(&mut exec.services()?, "-legacy")?;
-                            assert_eq!(values.as_slice(), &[3, 5, 7, 11, 13]);
-                            assert_eq!(text.as_str(), "aé-legacy");
-                            let tokens =
-                                exec.store.dimension_state(ImportDimension::Tokens).unwrap();
-                            assert_eq!((tokens.attempted(), tokens.consumed()), (2, 2));
-                            Ok(())
-                        })
-                        .unwrap();
-                });
-            },
-        );
-    }
-
-    #[test]
     fn prepared_vector_capacity_preserves_empty_and_nonclone_sources() {
         struct DropElement<'a>(&'a Cell<usize>);
         impl Drop for DropElement<'_> {
@@ -5736,7 +5487,7 @@ mod tests {
             testing::with_context(&mut store.owner, |context| {
                 let drops = Cell::new(0);
                 context
-                    .with_execution(|exec| -> ParseResult<()> {
+                    .with_operation(|exec| -> ParseResult<()> {
                         let observed =
                             testing::storage_observation(exec, ImportDimension::ScratchBytes);
                         let baseline = testing::observation_live_bytes(exec, &observed);
@@ -5826,7 +5577,7 @@ mod tests {
         with_store_body(ResourceLimits::default(), Default::default(), |store| {
             testing::with_context(&mut store.owner, |context| {
                 context
-                    .with_execution(|exec| -> ParseResult<()> {
+                    .with_operation(|exec| -> ParseResult<()> {
                         let observed =
                             testing::storage_observation(exec, ImportDimension::ScratchBytes);
                         let baseline = testing::observation_live_bytes(exec, &observed);
@@ -5907,7 +5658,7 @@ mod tests {
                     let terminal = context.terminal;
                     assert!(
                         context
-                            .with_execution(|exec| -> ParseResult<()> {
+                            .with_operation(|exec| -> ParseResult<()> {
                                 let observed = testing::storage_observation(
                                     exec,
                                     ImportDimension::ScratchBytes,
@@ -6006,7 +5757,7 @@ mod tests {
                 with_store_body(ResourceLimits::default(), Default::default(), |store| {
                     testing::with_context(&mut store.owner, |context| {
                         let terminal = context.terminal;
-                        let result = context.with_execution(|exec| -> ParseResult<()> {
+                        let result = context.with_operation(|exec| -> ParseResult<()> {
                             let observed = testing::storage_observation(exec, ImportDimension::ScratchBytes);
                             let baseline = testing::observation_live_bytes(exec, &observed);
                             let mut values = exec.storage()?.metered_vec::<u32>(
@@ -6080,7 +5831,7 @@ mod tests {
                 let terminal = context.terminal;
                 assert!(
                     context
-                        .with_execution(|exec| -> ParseResult<()> {
+                        .with_operation(|exec| -> ParseResult<()> {
                             let observed =
                                 testing::storage_observation(exec, ImportDimension::ScratchBytes);
                             let baseline = testing::observation_live_bytes(exec, &observed);
@@ -6125,80 +5876,6 @@ mod tests {
     }
 
     #[test]
-    fn exclusive_replacement_faults_preserve_old_payload_token_and_verified_prefix() {
-        for qualification in [false, true] {
-            with_store_body(
-                ResourceLimits::default(),
-                ImportOperationControl::default(),
-                |store| {
-                    testing::with_context(&mut store.owner, |context| {
-                        let mut values = context
-                            .with_execution(|exec| -> ParseResult<_> {
-                                let mut values = exec.services()?.metered_vec::<u32>(
-                                    ImportStorageClass::FormatNormalization,
-                                    "exclusive-replacement",
-                                );
-                                values.try_reserve(&mut exec.services()?, 4)?;
-                                while values.len() < values.capacity() {
-                                    values.try_push_reserved(17)?;
-                                }
-                                Ok(values)
-                            })
-                            .unwrap();
-                        let old = values.as_slice().to_vec();
-                        let old_capacity = values.capacity();
-                        let old_bytes = values.capacity.as_ref().unwrap().bytes();
-                        let terminal = context.terminal;
-                        let physical = Cell::new(0_u8);
-                        let result = context.with_parser_execution(|root| -> ParseResult<()> {
-                            let group = root.bind_group([ImportWorkClass::Tokens])?;
-                            root.child(&group, [2], |child| -> ParseResult<()> {
-                                child.run([1], || {
-                                    physical.set(31);
-                                    Ok(())
-                                })?;
-                                if qualification {
-                                    FAIL_NEXT_METERED_QUALIFICATION.with(|fault| fault.set(true));
-                                } else {
-                                    inject_next_metered_allocation_failure();
-                                }
-                                let result = child.storage()?.reserve_vec(&mut values, 1);
-                                assert!(result.is_err());
-                                assert_eq!(
-                                    child.work_counters(ImportWorkClass::Tokens)?,
-                                    (2, 1, 0)
-                                );
-                                result
-                            })
-                        });
-                        assert!(result.is_err());
-                        assert_eq!(physical.get(), 31);
-                        assert_eq!(values.as_slice(), old);
-                        assert_eq!(values.capacity(), old_capacity);
-                        assert_eq!(values.capacity.as_ref().unwrap().bytes(), old_bytes);
-                        if qualification {
-                            assert!(matches!(
-                                terminal.borrow().as_ref(),
-                                Some(ScopeAbortCause::CapacityEnvelope {
-                                    resource: "exclusive-replacement",
-                                    ..
-                                })
-                            ));
-                        } else {
-                            assert!(matches!(
-                                terminal.borrow().as_ref(),
-                                Some(ScopeAbortCause::Allocation {
-                                    resource: "exclusive-replacement"
-                                })
-                            ));
-                        }
-                    });
-                },
-            );
-        }
-    }
-
-    #[test]
     fn exclusive_replacement_budget_keeps_old_and_new_capacity_live_together() {
         with_store_body(
             ResourceLimits::default(),
@@ -6206,7 +5883,7 @@ mod tests {
             |store| {
                 testing::with_context(&mut store.owner, |context| {
                     let (mut values, expected_value, limit) = context
-                        .with_execution(|exec| -> ParseResult<_> {
+                        .with_operation(|exec| -> ParseResult<_> {
                             let mut values = exec.services()?.metered_vec::<u32>(
                                 ImportStorageClass::FormatNormalization,
                                 "exclusive-overlap",
@@ -6248,9 +5925,7 @@ mod tests {
                     let terminal = context.terminal;
                     assert!(
                         context
-                            .with_parser_execution(|root| root
-                                .storage()?
-                                .reserve_vec(&mut values, 1))
+                            .with_operation(|root| root.storage()?.reserve_vec(&mut values, 1))
                             .is_err()
                     );
                     assert_eq!(values.as_slice(), old);
@@ -6260,259 +5935,6 @@ mod tests {
                 class: CounterClass::Live, dimension: ImportDimension::ScratchBytes, value, limit: actual_limit
             })) if *value == expected_value && *actual_limit == limit)
                     );
-                });
-            },
-        );
-    }
-
-    #[test]
-    fn exclusive_append_cancellation_retains_real_copied_prefix_without_completing_piece() {
-        use std::sync::atomic::{AtomicBool, AtomicUsize};
-        struct ArmedCancellation {
-            armed: Arc<AtomicBool>,
-            polls: Arc<AtomicUsize>,
-        }
-        impl baozi_operation::CancellationSignal for ArmedCancellation {
-            fn is_cancelled(&self) -> bool {
-                self.armed.load(Ordering::SeqCst) && self.polls.fetch_add(1, Ordering::SeqCst) >= 2
-            }
-        }
-        let armed = Arc::new(AtomicBool::new(false));
-        let polls = Arc::new(AtomicUsize::new(0));
-        let control = ImportOperationControl::default().with_cancellation(ArmedCancellation {
-            armed: Arc::clone(&armed),
-            polls: Arc::clone(&polls),
-        });
-        with_store_body(ResourceLimits::default(), control, |store| {
-            testing::with_context(&mut store.owner, |context| {
-                let source = "é".repeat(4097);
-                let mut text = context
-                    .with_execution(|exec| -> ParseResult<_> {
-                        let mut text = exec.services()?.metered_string(
-                            ImportStorageClass::FormatNormalization,
-                            "exclusive-chunk-copy",
-                        );
-                        text.try_reserve(&mut exec.services()?, source.len())?;
-                        Ok(text)
-                    })
-                    .unwrap();
-                let terminal = context.terminal;
-                let result = context.with_parser_execution(|root| -> ParseResult<()> {
-                    let group = root.bind_group([ImportWorkClass::StringBytes])?;
-                    root.child(&group, [8194], |child| -> ParseResult<()> {
-                        armed.store(true, Ordering::SeqCst);
-                        let result = child.append_string([8194], &mut text, &source);
-                        assert!(result.is_err());
-                        assert_eq!(
-                            child.work_counters(ImportWorkClass::StringBytes)?,
-                            (8194, 0, 0)
-                        );
-                        result
-                    })
-                });
-                assert!(result.is_err());
-                assert_eq!(text.as_str(), &source[..4096]);
-                assert_eq!(polls.load(Ordering::SeqCst), 3);
-                assert!(matches!(
-                    terminal.borrow().as_ref(),
-                    Some(ScopeAbortCause::Control(_))
-                ));
-            });
-        });
-    }
-
-    #[test]
-    fn exclusive_growth_failure_latches_allocation_before_unused_value_drop_panics() {
-        struct UnusedValue<'a> {
-            terminal: &'a RefCell<Option<ScopeAbortCause>>,
-            drops: &'a Cell<usize>,
-        }
-        impl Drop for UnusedValue<'_> {
-            fn drop(&mut self) {
-                assert!(matches!(
-                    self.terminal.borrow().as_ref(),
-                    Some(ScopeAbortCause::Allocation {
-                        resource: "exclusive-unused-value"
-                    })
-                ));
-                self.drops.set(self.drops.get() + 1);
-                panic!("actual unused growing-push value destructor");
-            }
-        }
-        with_store_body(
-            ResourceLimits::default(),
-            ImportOperationControl::default(),
-            |store| {
-                testing::with_context(&mut store.owner, |context| {
-                    let terminal = context.terminal;
-                    let drops = Cell::new(0);
-                    let next = Cell::new(false);
-                    let physical = Cell::new(0_u8);
-                    let result = context.with_parser_execution(|root| -> ParseResult<()> {
-                        let group = root.bind_group([ImportWorkClass::Tokens])?;
-                        root.child(&group, [2], |child| -> ParseResult<()> {
-                            child.run([1], || {
-                                physical.set(43);
-                                Ok(())
-                            })?;
-                            let mut values = child.storage()?.metered_vec(
-                                ImportStorageClass::FormatNormalization,
-                                "exclusive-unused-value",
-                            );
-                            inject_next_metered_allocation_failure();
-                            let result = catch_unwind(AssertUnwindSafe(|| {
-                                child.push_growing(
-                                    [1],
-                                    &mut values,
-                                    UnusedValue {
-                                        terminal,
-                                        drops: &drops,
-                                    },
-                                )
-                            }));
-                            assert!(result.is_err());
-                            assert!(values.is_empty());
-                            assert_eq!(values.capacity(), 0);
-                            assert!(values.capacity.is_none());
-                            assert_eq!(drops.get(), 1);
-                            assert_eq!(child.work_counters(ImportWorkClass::Tokens)?, (2, 1, 0));
-                            assert!(
-                                child
-                                    .run([1], || {
-                                        next.set(true);
-                                        Ok::<_, ParseFailure>(())
-                                    })
-                                    .is_err()
-                            );
-                            Err(ParseFailure::scope())
-                        })
-                    });
-                    assert!(result.is_err());
-                    assert_eq!(physical.get(), 43);
-                    assert!(!next.get());
-                    assert_eq!(drops.get(), 1);
-                    assert!(matches!(
-                        terminal.borrow().as_ref(),
-                        Some(ScopeAbortCause::Allocation {
-                            resource: "exclusive-unused-value"
-                        })
-                    ));
-                });
-            },
-        );
-    }
-    #[test]
-    fn exclusive_completion_projects_real_cause_before_returned_value_drop_panics() {
-        struct ReturnedValue<'a> {
-            terminal: &'a RefCell<Option<ScopeAbortCause>>,
-            observed: &'a Cell<bool>,
-            drops: &'a Cell<usize>,
-        }
-        impl Drop for ReturnedValue<'_> {
-            fn drop(&mut self) {
-                let observed = matches!(
-                    self.terminal.borrow().as_ref(),
-                    Some(ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
-                        class: CounterClass::Consumed,
-                        dimension: ImportDimension::Tokens,
-                        value: 2,
-                        limit: 1,
-                    }))
-                );
-                self.observed.set(observed);
-                assert!(
-                    observed,
-                    "actual import terminal must precede returned payload disposal"
-                );
-                self.drops.set(self.drops.get() + 1);
-                panic!("actual returned payload destructor after denied completion");
-            }
-        }
-        with_store_body(
-            ResourceLimits::default(),
-            ImportOperationControl::default(),
-            |store| {
-                testing::with_context(&mut store.owner, |context| {
-                    context
-                        .with_execution(|exec| -> ParseResult<()> {
-                            exec.store
-                                .tighten_dimension_policy(
-                                    ImportDimension::Tokens,
-                                    DimensionPolicy::counter(8, 1, 0),
-                                )
-                                .unwrap();
-                            Ok(())
-                        })
-                        .unwrap();
-                    let terminal = context.terminal;
-                    let observed = Cell::new(false);
-                    let drops = Cell::new(0);
-                    let physical = Cell::new(0_u8);
-                    let next = Cell::new(false);
-                    let result = context.with_parser_execution(|root| -> ParseResult<()> {
-                        let layout = root.bind_group([ImportWorkClass::Tokens])?;
-                        root.child(&layout, [2], |child| -> ParseResult<()> {
-                            child.run([1], || {
-                                physical.set(1);
-                                Ok::<_, ParseFailure>(())
-                            })?;
-                            let caught = catch_unwind(AssertUnwindSafe(|| {
-                                let _returned = child.run([1], || {
-                                    physical.set(2);
-                                    Ok::<_, ParseFailure>(ReturnedValue {
-                                        terminal,
-                                        observed: &observed,
-                                        drops: &drops,
-                                    })
-                                })?;
-                                next.set(true);
-                                Ok::<_, ParseFailure>(())
-                            }));
-                            let Err(payload) = caught else {
-                                panic!("returned payload Drop must panic");
-                            };
-                            assert_eq!(
-                                payload.downcast_ref::<&'static str>().copied(),
-                                Some("actual returned payload destructor after denied completion")
-                            );
-                            assert!(observed.get());
-                            assert_eq!(drops.get(), 1);
-                            assert_eq!(physical.get(), 2);
-                            assert_eq!(child.work_counters(ImportWorkClass::Tokens)?, (2, 1, 0));
-                            assert!(
-                                child
-                                    .run([1], || {
-                                        next.set(true);
-                                        Ok::<_, ParseFailure>(())
-                                    })
-                                    .is_err()
-                            );
-                            Err(ParseFailure::scope())
-                        })
-                    });
-                    assert!(result.is_err());
-                    assert!(observed.get());
-                    assert_eq!(drops.get(), 1);
-                    assert_eq!(physical.get(), 2);
-                    assert!(!next.get());
-                    assert!(
-                        context
-                            .with_execution(|_| {
-                                next.set(true);
-                                Ok::<_, ParseFailure>(())
-                            })
-                            .is_err()
-                    );
-                    assert!(!next.get());
-                    assert!(matches!(
-                        terminal.borrow().as_ref(),
-                        Some(ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
-                            class: CounterClass::Consumed,
-                            dimension: ImportDimension::Tokens,
-                            value: 2,
-                            limit: 1,
-                        }))
-                    ));
                 });
             },
         );
@@ -6540,7 +5962,7 @@ mod tests {
             testing::with_context(&mut store.owner, |context| {
                 let old = "\u{e9}".repeat(4097);
                 let mut text = context
-                    .with_execution(|exec| -> ParseResult<_> {
+                    .with_operation(|exec| -> ParseResult<_> {
                         let mut text = exec.services()?.metered_string(
                             ImportStorageClass::FormatNormalization,
                             "exclusive-old-copy",
@@ -6554,7 +5976,7 @@ mod tests {
                 let old_capacity = text.capacity();
                 let old_token_bytes = text.capacity.as_ref().unwrap().bytes();
                 let terminal = context.terminal;
-                let result = context.with_parser_execution(|root| -> ParseResult<()> {
+                let result = context.with_operation(|root| -> ParseResult<()> {
                     armed.store(true, Ordering::SeqCst);
                     root.storage()?.reserve_string(&mut text, old_capacity + 1)
                 });
@@ -6576,7 +5998,7 @@ mod tests {
                 let next = Cell::new(false);
                 assert!(
                     context
-                        .with_execution(|_| {
+                        .with_operation(|_| {
                             next.set(true);
                             Ok::<_, ParseFailure>(())
                         })

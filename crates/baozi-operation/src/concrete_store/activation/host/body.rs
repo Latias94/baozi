@@ -217,11 +217,7 @@ where
     ) -> Result<R, E> {
         self.entry
             .as_mut()
-            .ok_or_else(|| {
-                E::from(crate::concrete_store::StoreInvocationError::from(
-                    StoreRuntimeError::FallbackOnly,
-                ))
-            })?
+            .ok_or_else(|| E::from(crate::concrete_store::StoreRuntimeError::FallbackOnly))?
             .with_exclusive_execution(body)
     }
 

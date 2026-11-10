@@ -6,8 +6,8 @@
 )]
 
 use baozi_operation::__retained_store_integration::activation::{
-    StoreFailureStorage, StoreInvocation, StoreInvocationServices, StoreOrdinaryStorage,
-    StoreParserWorkError,
+    StoreFailureStorage, StoreInvocation, StoreInvocationError, StoreInvocationServices,
+    StoreOrdinaryStorage,
 };
 
 use super::*;
@@ -37,15 +37,8 @@ impl<'loan, 'op> ImportStoreServices<'loan, 'op> {
         Self { raw, vocabulary }
     }
 
-    fn runtime_error(&self, cause: StoreParserWorkError) -> ImportStoreHostError {
-        match cause {
-            StoreParserWorkError::Runtime(cause) => {
-                project_store_runtime_error(self.vocabulary, cause)
-            }
-            StoreParserWorkError::ItemLimit { .. } => ImportStoreHostError::Contract {
-                code: "parse-work-item-limit-lane-invalid",
-            },
-        }
+    fn runtime_error(&self, cause: StoreInvocationError) -> ImportStoreHostError {
+        project_store_runtime_error(self.vocabulary, cause)
     }
 
     pub(crate) fn ordinary(&mut self) -> ImportOrdinaryStorage<'_, 'op> {
@@ -240,11 +233,11 @@ impl<'b, 'op: 'b> ImportOrdinaryStorage<'b, 'op> {
 }
 
 pub(crate) enum ImportExecutionFailure<E> {
-    Runtime(StoreParserWorkError),
+    Runtime(StoreInvocationError),
     Owned(E),
 }
-impl<E> From<StoreParserWorkError> for ImportExecutionFailure<E> {
-    fn from(cause: StoreParserWorkError) -> Self {
+impl<E> From<StoreInvocationError> for ImportExecutionFailure<E> {
+    fn from(cause: StoreInvocationError) -> Self {
         Self::Runtime(cause)
     }
 }
@@ -262,7 +255,7 @@ impl ImportStoreReservation {
         dimension: StoreDimensionKey,
         bytes: u64,
         allocations: u64,
-    ) -> Result<Self, StoreParserWorkError> {
+    ) -> Result<Self, StoreInvocationError> {
         let raw = storage.reserve(phase, dimension, bytes, allocations)?;
         Ok(Self {
             raw: Some(raw),
@@ -280,7 +273,7 @@ impl ImportStoreReservation {
             ImportProgressUnit,
         >,
         bytes: u64,
-    ) -> Result<(), StoreParserWorkError> {
+    ) -> Result<(), StoreInvocationError> {
         storage.resize(
             self.raw
                 .as_mut()
@@ -293,6 +286,24 @@ impl ImportStoreReservation {
 }
 
 impl ImportStoreSessionOwner<'_> {
+    pub(crate) fn admit_service_work<const N: usize>(
+        &mut self,
+        charges: [(ImportDimension, u64); N],
+    ) -> Result<(), ImportStoreHostError> {
+        let ImportStoreSessionData {
+            state, vocabulary, ..
+        } = &mut self.storage[0];
+        let ImportStoreSessionState::Dormant(owner) = state else {
+            return Err(inactive_store_state_error(state));
+        };
+        owner
+            .admit_service_work(
+                charges.map(|(dimension, _)| vocabulary.dimension(dimension)),
+                charges.map(|(_, amount)| amount),
+            )
+            .map_err(|cause| project_store_runtime_error(vocabulary, cause))
+    }
+
     pub(crate) fn with_root_execution<R, E: From<ImportStoreHostError>>(
         &mut self,
         action: impl for<'op> FnOnce(&mut super::ImportRootExecution<'_, 'op>) -> Result<R, E>,
@@ -314,36 +325,23 @@ impl ImportStoreSessionOwner<'_> {
             })
             .map_err(|cause| match cause {
                 ImportExecutionFailure::Owned(cause) => cause,
-                ImportExecutionFailure::Runtime(StoreParserWorkError::Runtime(cause)) => {
+                ImportExecutionFailure::Runtime(cause) => {
                     project_store_runtime_error(vocabulary, cause).into()
-                }
-                ImportExecutionFailure::Runtime(StoreParserWorkError::ItemLimit { .. }) => {
-                    ImportStoreHostError::Contract {
-                        code: "parse-work-item-limit-lane-invalid",
-                    }
-                    .into()
                 }
             })
     }
 
     pub(crate) fn parser_runtime_failure(
         &self,
-        cause: StoreParserWorkError,
+        cause: StoreInvocationError,
         terminal: &std::cell::RefCell<Option<ScopeAbortCause>>,
     ) -> crate::ParseFailure {
-        let cause = match cause {
-            StoreParserWorkError::Runtime(cause) => {
-                project_store_runtime_error(&self.storage[0].vocabulary, cause)
-                    .into_scope_abort_cause()
-            }
-            StoreParserWorkError::ItemLimit { .. } => ScopeAbortCause::DescriptorContract {
-                code: "parse-work-item-limit-lane-invalid",
-            },
-        };
+        let cause = project_store_runtime_error(&self.storage[0].vocabulary, cause)
+            .into_scope_abort_cause();
         crate::scope::latch_abort(terminal, cause)
     }
 
-    pub(crate) fn with_parser_execution<R, E>(
+    pub(crate) fn with_service_execution<R, E>(
         &mut self,
         action: impl for<'op> FnOnce(
             &mut StoreInvocation<'op, ImportOperationOwner, ImportProgressPhase, ImportProgressUnit>,
@@ -359,9 +357,9 @@ impl ImportStoreSessionOwner<'_> {
         } = data;
         let ImportStoreSessionState::Dormant(owner) = state else {
             return Err(ImportExecutionFailure::Runtime(
-                StoreParserWorkError::Runtime(baozi_operation::StoreRuntimeError::FallbackOnly),
+                baozi_operation::StoreRuntimeError::FallbackOnly,
             ));
         };
-        owner.with_parser_execution(importer_boundary, |numeric| action(numeric, vocabulary))
+        owner.with_service_execution(importer_boundary, |numeric| action(numeric, vocabulary))
     }
 }

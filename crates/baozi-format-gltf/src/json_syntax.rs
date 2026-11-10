@@ -3,10 +3,8 @@ use crate::source_map::{
     GltfSourceMap, SourceEntityId, SourceEntityKind, SourceExtensionKind, SourcePayload,
     SourcePayloadKind, SourcePayloadSite, SourceRange,
 };
-use baozi_import::{
-    ImportStorageClass, ImportWorkClass, MeteredVec, ParseChildren, ParseFailure, ParseParser,
-    ParseResult, ParseRoot, ParseScanReturn, ParseServices, ParseWorkLayout,
-};
+use baozi_import::ParseContext;
+use baozi_import::{ImportWorkClass, MeteredVec, ParseFailure, ParseResult};
 use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
 
@@ -19,52 +17,23 @@ const SCAN_CHUNK_BYTES: usize = 4 * 1024;
 const DUPLICATE_POLL_COMPARISONS: u64 = baozi_import::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS as u64;
 const MAX_JSON_NESTING_DEPTH: usize = 256;
 
-type ScanResult<T> = Result<T, ScanAbort>;
-
-// A predicted syntax limit is a scan boundary. Its handback leaves DecodeWork before
-// the actual Tokens or Records admission publishes the ledger failure.
-enum ScanAbort {
-    Failure(ParseFailure),
-    LedgerLimit {
-        class: ImportWorkClass,
-        attempted: u64,
-    },
-}
-
-impl From<ParseFailure> for ScanAbort {
-    fn from(failure: ParseFailure) -> Self {
-        Self::Failure(failure)
-    }
-}
+type ScanResult<T> = ParseResult<T>;
 
 pub(crate) fn admit<'scope>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     bytes: &[u8],
     raw_base: u64,
     is_glb: bool,
 ) -> ParseResult<(GltfSourceMap<'scope>, JsonIndex<'scope>)> {
-    let limits = ctx.services()?.limits();
-    ctx.services()?.enforce_resource_limit(
+    let limits = ctx.limits();
+    ctx.enforce_resource_limit(
         "gltf-decoded-utf8-bytes",
         to_u64(bytes.len()),
         limits.max_decoded_utf8_bytes,
     )?;
 
-    let mut scanner = JsonScanner::new(&mut ctx.services()?, bytes, raw_base, is_glb);
-    let decode = ctx.bind_group([ImportWorkClass::DecodeWork])?;
-    let scan_result = ctx.scan(&decode, [to_u64(bytes.len())], |child| {
-        match scanner.scan(child) {
-            Ok(()) => Ok(ParseScanReturn::Exhausted(None)),
-            Err(ScanAbort::LedgerLimit { class, attempted }) => {
-                Ok(ParseScanReturn::Boundary(Some((class, attempted))))
-            }
-            Err(ScanAbort::Failure(failure)) => Err(failure),
-        }
-    })?;
-    if let Some((class, attempted)) = scan_result {
-        drop(scanner);
-        return publish_ledger_limit(ctx, class, attempted);
-    }
+    let mut scanner = JsonScanner::new(ctx, bytes, raw_base, is_glb);
+    scanner.scan(ctx)?;
 
     let JsonScanner {
         frames,
@@ -79,13 +48,16 @@ pub(crate) fn admit<'scope>(
     debug_assert!(stats.numbers <= stats.tokens);
     drop(frames);
 
-    let syntax = ctx.bind_group([ImportWorkClass::Tokens, ImportWorkClass::Records])?;
-    ctx.parent(&syntax, [stats.tokens, stats.containers], |parent| {
-        validate_duplicate_keys(&mut parent.children()?, bytes, raw_base, &mut keys)
-    })?;
+    {
+        ctx.charge_batch([
+            (ImportWorkClass::Tokens, stats.tokens),
+            (ImportWorkClass::Records, stats.containers),
+        ])?;
+        validate_duplicate_keys(ctx, bytes, raw_base, &mut keys)
+    }?;
     debug_assert_eq!(stats.containers, stats.objects + stats.arrays);
     drop(keys);
-    source_map.finish(&mut ctx.children()?)?;
+    source_map.finish(ctx)?;
     Ok((source_map, index))
 }
 
@@ -120,16 +92,14 @@ pub(crate) struct JsonIndex<'scope> {
 }
 
 fn publish_ledger_limit<T>(
-    ctx: &mut ParseRoot<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     class: ImportWorkClass,
     attempted: u64,
 ) -> ParseResult<T> {
-    let layout = ctx.bind_group([class])?;
-    ctx.child(&layout, [attempted], |child| {
-        Err(child.services()?.format_failure(GltfFailure::internal(
-            "JSON scanner predicted a ledger limit that the session accepted",
-        )))
-    })
+    ctx.charge(class, attempted)?;
+    Err(ctx.format_failure(GltfFailure::internal(
+        "JSON scanner predicted a limit that the session accepted",
+    )))
 }
 
 #[derive(Clone, Copy)]
@@ -293,6 +263,7 @@ struct JsonScanner<'scope, 'bytes> {
     is_glb: bool,
     cursor: usize,
     polled_cursor: usize,
+    admitted_cursor: usize,
     root_started: bool,
     root_end: Option<usize>,
     frames: MeteredVec<'scope, JsonFrame>,
@@ -304,7 +275,7 @@ struct JsonScanner<'scope, 'bytes> {
 
 impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
     fn new(
-        ctx: &mut ParseServices<'_, '_, 'scope>,
+        ctx: &mut ParseContext<'scope, '_>,
         bytes: &'bytes [u8],
         raw_base: u64,
         is_glb: bool,
@@ -315,35 +286,24 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
             is_glb,
             cursor: 0,
             polled_cursor: 0,
+            admitted_cursor: 0,
             root_started: false,
             root_end: None,
-            frames: ctx.metered_vec(
-                ImportStorageClass::FormatNormalization,
-                "gltf-json-frame-stack",
-            ),
-            keys: ctx.metered_vec(
-                ImportStorageClass::FormatNormalization,
-                "gltf-json-object-keys",
-            ),
+            frames: ctx.vec("gltf-json-frame-stack"),
+            keys: ctx.vec("gltf-json-object-keys"),
             source_map: GltfSourceMap::new(ctx),
             index: JsonIndex {
-                values: ctx.metered_vec(
-                    ImportStorageClass::FormatNormalization,
-                    "gltf-json-structural-index",
-                ),
+                values: ctx.vec("gltf-json-structural-index"),
             },
             stats: JsonStats::new(),
         }
     }
 
-    fn scan(&mut self, ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>) -> ScanResult<()> {
+    fn scan(&mut self, ctx: &mut ParseContext<'scope, '_>) -> ScanResult<()> {
         if self.bytes.starts_with(UTF8_BOM) {
             self.consume(UTF8_BOM.len(), ctx)?;
             self.flush(ctx)?;
-            return Err(ctx
-                .services()?
-                .format_failure(GltfFailure::forbidden_bom(self.raw_base))
-                .into());
+            return Err(ctx.format_failure(GltfFailure::forbidden_bom(self.raw_base)));
         }
 
         while self.root_end.is_none() {
@@ -367,15 +327,12 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                 }
             } else {
                 let byte_offset = self.absolute_offset(self.cursor, ctx)?;
-                return Err(ctx
-                    .services()?
-                    .format_failure(GltfFailure::invalid_json(
-                        "json-syntax-map",
-                        byte_offset,
-                        0,
-                        "glTF JSON root completion state is inconsistent",
-                    ))
-                    .into());
+                return Err(ctx.format_failure(GltfFailure::invalid_json(
+                    "json-syntax-map",
+                    byte_offset,
+                    0,
+                    "glTF JSON root completion state is inconsistent",
+                )));
             }
         }
 
@@ -386,7 +343,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
     fn scan_frame(
         &mut self,
         frame: JsonFrame,
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
+        ctx: &mut ParseContext<'scope, '_>,
     ) -> ScanResult<()> {
         match frame.state {
             FrameState::ArrayValueOrEnd if self.peek() == Some(b']') => {
@@ -403,10 +360,10 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                     );
                 }
                 self.set_frame_state(FrameState::ArrayCommaOrEnd, ctx)?;
-                let next_ordinal = frame.next_ordinal.checked_add(1).ok_or_else(|| {
-                    ctx.error_view()
-                        .allocation_failure("gltf-json-array-ordinal")
-                })?;
+                let next_ordinal = frame
+                    .next_ordinal
+                    .checked_add(1)
+                    .ok_or_else(|| ctx.allocation_failure("gltf-json-array-ordinal"))?;
                 self.active_frame_mut(ctx)?.next_ordinal = next_ordinal;
                 self.scan_value(Some(frame), ctx)
             }
@@ -448,8 +405,8 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                 let key = self.scan_string(true, ctx)?;
                 let member = source_member(self.bytes, key.content_start, key.content_end);
                 ctx.poll()?;
-                self.keys.try_push(
-                    &mut ctx.services()?,
+                ctx.push(
+                    &mut self.keys,
                     JsonKey {
                         object_id: frame.object_id,
                         raw_start: key.raw_start,
@@ -526,7 +483,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
     fn scan_value(
         &mut self,
         parent: Option<JsonFrame>,
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
+        ctx: &mut ParseContext<'scope, '_>,
     ) -> ScanResult<()> {
         let raw_start = self.cursor;
         let source = self.value_source(parent, ctx)?;
@@ -539,8 +496,8 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
             _ => ValueKind::Number,
         };
         let value_id = self.index.values.len();
-        self.index.values.try_push(
-            &mut ctx.services()?,
+        ctx.push(
+            &mut self.index.values,
             IndexedValue {
                 kind,
                 start: raw_start,
@@ -607,7 +564,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
     fn value_source(
         &mut self,
         parent: Option<JsonFrame>,
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
+        ctx: &mut ParseContext<'scope, '_>,
     ) -> ScanResult<SourceContext> {
         let first = self.peek();
         match parent {
@@ -776,24 +733,20 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
     fn begin_source_entity(
         &mut self,
         id: SourceEntityId,
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
+        ctx: &mut ParseContext<'scope, '_>,
     ) -> ScanResult<SourceContext> {
         let start = self.source_range(self.cursor, ctx)?;
-        let map_index = self
-            .source_map
-            .begin_entity(&mut ctx.services()?, id, start)?;
+        let map_index = self.source_map.begin_entity(ctx, id, start)?;
         Ok(SourceContext::Entity { id, map_index })
     }
 
     fn source_range(
         &self,
         raw_start: usize,
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
+        ctx: &mut ParseContext<'scope, '_>,
     ) -> ParseResult<SourceRange> {
-        SourceRange::from_json_offsets(self.raw_base, raw_start, self.cursor).ok_or_else(|| {
-            ctx.error_view()
-                .allocation_failure("gltf-source-byte-range")
-        })
+        SourceRange::from_json_offsets(self.raw_base, raw_start, self.cursor)
+            .ok_or_else(|| ctx.allocation_failure("gltf-source-byte-range"))
     }
 
     fn begin_source_payload(
@@ -801,7 +754,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
         owner: SourceEntityId,
         site: SourcePayloadSite,
         frame: JsonFrame,
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
+        ctx: &mut ParseContext<'scope, '_>,
     ) -> ScanResult<SourceContext> {
         let kind = if matches!(frame.source, SourceContext::Extensions { .. }) {
             let extension = match frame.member {
@@ -828,7 +781,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
             frame.member_key_start,
             frame.member_key_end,
         )
-        .ok_or_else(|| ctx.error_view().allocation_failure("gltf-source-key-range"))?;
+        .ok_or_else(|| ctx.allocation_failure("gltf-source-key-range"))?;
         let payload_index = {
             let argument_0 = SourcePayload {
                 owner,
@@ -838,8 +791,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                 member_range: self.source_range(frame.member_key_start, ctx)?,
                 value_range: self.source_range(self.cursor, ctx)?,
             };
-            self.source_map
-                .begin_payload(&mut ctx.services()?, argument_0)
+            self.source_map.begin_payload(ctx, argument_0)
         }?;
         if self.peek() != Some(b'{') {
             return Ok(SourceContext::Payload { payload_index });
@@ -945,12 +897,12 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
         &mut self,
         source: SourceContext,
         raw_start: usize,
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
+        ctx: &mut ParseContext<'scope, '_>,
     ) -> ScanResult<()> {
         match source {
             SourceContext::Entity { map_index, .. } => {
                 let range = self.source_range(raw_start, ctx)?;
-                let mut services = ctx.services()?;
+                let services = ctx;
                 let entity = self.source_map.entity_mut(map_index).ok_or_else(|| {
                     services.format_failure(GltfFailure::internal(
                         "JSON source range refers to a missing glTF entity",
@@ -963,7 +915,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
             | SourceContext::ExtensionProperty { payload_index, .. } => {
                 let range = self.source_range(raw_start, ctx)?;
                 let raw_end = self.absolute_offset(self.cursor, ctx)?;
-                let mut services = ctx.services()?;
+                let services = ctx;
                 let payload = self.source_map.payload_mut(payload_index).ok_or_else(|| {
                     services.format_failure(GltfFailure::internal(
                         "JSON source range refers to a missing glTF payload",
@@ -986,12 +938,13 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
         state: FrameState,
         source: SourceContext,
         value_id: ValueId,
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
+        ctx: &mut ParseContext<'scope, '_>,
     ) -> ScanResult<()> {
-        let depth = self.frames.len().checked_add(1).ok_or_else(|| {
-            ctx.error_view()
-                .allocation_failure("gltf-json-nesting-depth")
-        })?;
+        let depth = self
+            .frames
+            .len()
+            .checked_add(1)
+            .ok_or_else(|| ctx.allocation_failure("gltf-json-nesting-depth"))?;
         self.enforce_usize_limit(
             "gltf-json-nesting-depth",
             depth,
@@ -1011,19 +964,16 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
         };
         let containers =
             self.increment_counter(self.stats.containers, "gltf-json-containers", ctx)?;
-        let record_limit = to_u64(ctx.services()?.limits().max_records);
+        let record_limit = to_u64(ctx.limits().max_records);
         if containers > record_limit {
             self.flush(ctx)?;
-            return Err(ScanAbort::LedgerLimit {
-                class: ImportWorkClass::Records,
-                attempted: containers,
-            });
+            return publish_ledger_limit(ctx, ImportWorkClass::Records, containers);
         }
         self.stats.containers = containers;
 
         ctx.poll()?;
-        self.frames.try_push(
-            &mut ctx.services()?,
+        ctx.push(
+            &mut self.frames,
             JsonFrame {
                 value_id,
                 state,
@@ -1042,33 +992,27 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
     fn close_container(
         &mut self,
         expected: u8,
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
+        ctx: &mut ParseContext<'scope, '_>,
     ) -> ScanResult<()> {
         if self.peek() != Some(expected) {
             let byte_offset = self.absolute_offset(self.cursor, ctx)?;
-            return Err(ctx
-                .services()?
-                .format_failure(GltfFailure::invalid_json(
-                    "json-syntax-map",
-                    byte_offset,
-                    0,
-                    "glTF JSON container close state is inconsistent",
-                ))
-                .into());
+            return Err(ctx.format_failure(GltfFailure::invalid_json(
+                "json-syntax-map",
+                byte_offset,
+                0,
+                "glTF JSON container close state is inconsistent",
+            )));
         }
         self.count_token(ctx)?;
         self.consume(1, ctx)?;
         let Some(closed) = self.frames.pop() else {
             let byte_offset = self.absolute_offset(self.cursor, ctx)?;
-            return Err(ctx
-                .services()?
-                .format_failure(GltfFailure::invalid_json(
-                    "json-syntax-map",
-                    byte_offset,
-                    0,
-                    "glTF JSON container stack underflowed",
-                ))
-                .into());
+            return Err(ctx.format_failure(GltfFailure::invalid_json(
+                "json-syntax-map",
+                byte_offset,
+                0,
+                "glTF JSON container stack underflowed",
+            )));
         };
         self.finish_source_range(closed.source, closed.raw_start, ctx)?;
         self.index.values.as_mut_slice()[closed.value_id].end = self.cursor;
@@ -1081,7 +1025,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
     fn scan_string(
         &mut self,
         hash_key: bool,
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
+        ctx: &mut ParseContext<'scope, '_>,
     ) -> ScanResult<ScannedString> {
         self.count_token(ctx)?;
         self.stats.strings =
@@ -1230,7 +1174,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
         &mut self,
         content_start: usize,
         escape_start: usize,
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
+        ctx: &mut ParseContext<'scope, '_>,
     ) -> ScanResult<u16> {
         let mut value = 0_u16;
         for _ in 0..4 {
@@ -1257,10 +1201,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
         Ok(value)
     }
 
-    fn scan_number(
-        &mut self,
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
-    ) -> ScanResult<()> {
+    fn scan_number(&mut self, ctx: &mut ParseContext<'scope, '_>) -> ScanResult<()> {
         self.count_token(ctx)?;
         self.stats.numbers =
             self.increment_counter(self.stats.numbers, "gltf-json-numbers", ctx)?;
@@ -1355,7 +1296,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
     fn scan_literal(
         &mut self,
         literal: &[u8],
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
+        ctx: &mut ParseContext<'scope, '_>,
     ) -> ScanResult<()> {
         self.count_token(ctx)?;
         let start = self.cursor;
@@ -1364,14 +1305,11 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                 .cursor
                 .checked_add(1)
                 .and_then(|end| end.checked_sub(start))
-                .ok_or_else(|| {
-                    ctx.error_view()
-                        .allocation_failure("gltf-json-literal-bytes")
-                })?;
+                .ok_or_else(|| ctx.allocation_failure("gltf-json-literal-bytes"))?;
             self.enforce_usize_limit(
                 "gltf-json-literal-bytes",
                 attempted,
-                ctx.services()?.limits().max_token_bytes,
+                ctx.limits().max_token_bytes,
                 ctx,
             )?;
             match self.peek() {
@@ -1406,10 +1344,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
         Ok(())
     }
 
-    fn scan_trailing(
-        &mut self,
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
-    ) -> ScanResult<()> {
+    fn scan_trailing(&mut self, ctx: &mut ParseContext<'scope, '_>) -> ScanResult<()> {
         self.skip_whitespace(ctx)?;
         if self.cursor == self.bytes.len() {
             return Ok(());
@@ -1429,31 +1364,22 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
         self.syntax_error(subject, self.cursor, length, reason, ctx)
     }
 
-    fn skip_whitespace(
-        &mut self,
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
-    ) -> ScanResult<()> {
+    fn skip_whitespace(&mut self, ctx: &mut ParseContext<'scope, '_>) -> ScanResult<()> {
         while self.peek().is_some_and(is_json_whitespace) {
             self.consume(1, ctx)?;
         }
         Ok(())
     }
 
-    fn count_token(
-        &mut self,
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
-    ) -> ScanResult<()> {
+    fn count_token(&mut self, ctx: &mut ParseContext<'scope, '_>) -> ScanResult<()> {
         let attempted = self
             .stats
             .tokens
             .checked_add(1)
-            .ok_or_else(|| ctx.error_view().allocation_failure("gltf-json-token-count"))?;
-        if attempted > ctx.services()?.limits().max_tokens {
+            .ok_or_else(|| ctx.allocation_failure("gltf-json-token-count"))?;
+        if attempted > ctx.limits().max_tokens {
             self.flush(ctx)?;
-            return Err(ScanAbort::LedgerLimit {
-                class: ImportWorkClass::Tokens,
-                attempted,
-            });
+            return publish_ledger_limit(ctx, ImportWorkClass::Tokens, attempted);
         }
         self.stats.tokens = attempted;
         Ok(())
@@ -1463,11 +1389,11 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
         &self,
         current: u64,
         resource: &'static str,
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
+        ctx: &mut ParseContext<'scope, '_>,
     ) -> ScanResult<u64> {
         let attempted = current
             .checked_add(1)
-            .ok_or_else(|| ctx.error_view().allocation_failure(resource))?;
+            .ok_or_else(|| ctx.allocation_failure(resource))?;
         Ok(attempted)
     }
 
@@ -1475,7 +1401,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
         &mut self,
         content_start: usize,
         amount: usize,
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
+        ctx: &mut ParseContext<'scope, '_>,
     ) -> ScanResult<()> {
         self.enforce_string_bytes(content_start, amount, ctx)?;
         self.consume(amount, ctx)
@@ -1485,20 +1411,19 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
         &mut self,
         content_start: usize,
         amount: usize,
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
+        ctx: &mut ParseContext<'scope, '_>,
     ) -> ScanResult<()> {
-        let end = self.cursor.checked_add(amount).ok_or_else(|| {
-            ctx.error_view()
-                .allocation_failure("gltf-json-string-bytes")
-        })?;
-        let attempted = end.checked_sub(content_start).ok_or_else(|| {
-            ctx.error_view()
-                .allocation_failure("gltf-json-string-bytes")
-        })?;
+        let end = self
+            .cursor
+            .checked_add(amount)
+            .ok_or_else(|| ctx.allocation_failure("gltf-json-string-bytes"))?;
+        let attempted = end
+            .checked_sub(content_start)
+            .ok_or_else(|| ctx.allocation_failure("gltf-json-string-bytes"))?;
         self.enforce_usize_limit(
             "gltf-json-string-bytes",
             attempted,
-            ctx.services()?.limits().max_token_bytes,
+            ctx.limits().max_token_bytes,
             ctx,
         )
     }
@@ -1506,20 +1431,17 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
     fn consume_number_byte(
         &mut self,
         start: usize,
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
+        ctx: &mut ParseContext<'scope, '_>,
     ) -> ScanResult<()> {
         let attempted = self
             .cursor
             .checked_add(1)
             .and_then(|end| end.checked_sub(start))
-            .ok_or_else(|| {
-                ctx.error_view()
-                    .allocation_failure("gltf-json-number-bytes")
-            })?;
+            .ok_or_else(|| ctx.allocation_failure("gltf-json-number-bytes"))?;
         self.enforce_usize_limit(
             "gltf-json-number-bytes",
             attempted,
-            ctx.services()?.limits().max_token_bytes,
+            ctx.limits().max_token_bytes,
             ctx,
         )?;
         self.consume(1, ctx)
@@ -1530,14 +1452,11 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
         resource: &'static str,
         attempted: usize,
         limit: usize,
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
+        ctx: &mut ParseContext<'scope, '_>,
     ) -> ScanResult<()> {
         if attempted > limit {
             self.flush(ctx)?;
-            return Err(ctx
-                .error_view()
-                .resource_limit_exceeded(resource, to_u64(limit))
-                .into());
+            return Err(ctx.resource_limit_exceeded(resource, to_u64(limit)));
         }
         Ok(())
     }
@@ -1545,7 +1464,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
     fn set_frame_state(
         &mut self,
         state: FrameState,
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
+        ctx: &mut ParseContext<'scope, '_>,
     ) -> ScanResult<()> {
         self.active_frame_mut(ctx)?.state = state;
         Ok(())
@@ -1553,27 +1472,21 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
 
     fn active_frame_mut(
         &mut self,
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
+        ctx: &mut ParseContext<'scope, '_>,
     ) -> ScanResult<&mut JsonFrame> {
         let byte_offset = self.absolute_offset(self.cursor, ctx)?;
         let Some(frame) = self.frames.as_mut_slice().last_mut() else {
-            return Err(ctx
-                .services()?
-                .format_failure(GltfFailure::invalid_json(
-                    "json-syntax-map",
-                    byte_offset,
-                    0,
-                    "glTF JSON frame state update has no active frame",
-                ))
-                .into());
+            return Err(ctx.format_failure(GltfFailure::invalid_json(
+                "json-syntax-map",
+                byte_offset,
+                0,
+                "glTF JSON frame state update has no active frame",
+            )));
         };
         Ok(frame)
     }
 
-    fn current_scalar_length(
-        &mut self,
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
-    ) -> ScanResult<usize> {
+    fn current_scalar_length(&mut self, ctx: &mut ParseContext<'scope, '_>) -> ScanResult<usize> {
         match self.peek() {
             Some(byte) if byte >= 0x80 => self.valid_utf8_scalar_width(ctx),
             Some(_) => Ok(1),
@@ -1581,10 +1494,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
         }
     }
 
-    fn valid_utf8_scalar_width(
-        &mut self,
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
-    ) -> ScanResult<usize> {
+    fn valid_utf8_scalar_width(&mut self, ctx: &mut ParseContext<'scope, '_>) -> ScanResult<usize> {
         let lead = self.bytes[self.cursor];
         let width = match lead {
             0xc2..=0xdf => 2,
@@ -1602,28 +1512,22 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
             Ok(value) if value.chars().count() == 1 => Ok(width),
             Ok(_) => {
                 let byte_offset = self.absolute_offset(self.cursor, ctx)?;
-                Err(ctx
-                    .services()?
-                    .format_failure(GltfFailure::invalid_json(
-                        "json-syntax-map",
-                        byte_offset,
-                        to_u64(encoded.len()),
-                        "glTF JSON UTF-8 scalar probe was ambiguous",
-                    ))
-                    .into())
+                Err(ctx.format_failure(GltfFailure::invalid_json(
+                    "json-syntax-map",
+                    byte_offset,
+                    to_u64(encoded.len()),
+                    "glTF JSON UTF-8 scalar probe was ambiguous",
+                )))
             }
             Err(source) => {
                 let byte_length = source.error_len().unwrap_or(encoded.len()).max(1);
                 self.flush(ctx)?;
                 let byte_offset = self.absolute_offset(self.cursor, ctx)?;
-                Err(ctx
-                    .services()?
-                    .format_failure(GltfFailure::invalid_utf8(
-                        source,
-                        byte_offset,
-                        to_u64(byte_length),
-                    ))
-                    .into())
+                Err(ctx.format_failure(GltfFailure::invalid_utf8(
+                    source,
+                    byte_offset,
+                    to_u64(byte_length),
+                )))
             }
         }
     }
@@ -1634,21 +1538,18 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
         offset: usize,
         length: usize,
         reason: &'static str,
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
+        ctx: &mut ParseContext<'scope, '_>,
     ) -> ScanResult<T> {
         // UTF-8 conformance owns precedence over grammar errors anywhere in the admitted surface.
         self.scan_remaining_utf8(ctx)?;
         self.flush(ctx)?;
         let byte_offset = self.absolute_offset(offset, ctx)?;
-        Err(ctx
-            .services()?
-            .format_failure(GltfFailure::invalid_json(
-                subject,
-                byte_offset,
-                to_u64(length),
-                reason,
-            ))
-            .into())
+        Err(ctx.format_failure(GltfFailure::invalid_json(
+            subject,
+            byte_offset,
+            to_u64(length),
+            reason,
+        )))
     }
 
     fn syntax_error_current<T>(
@@ -1656,16 +1557,13 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
         subject: &'static str,
         offset: usize,
         reason: &'static str,
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
+        ctx: &mut ParseContext<'scope, '_>,
     ) -> ScanResult<T> {
         let length = self.current_scalar_length(ctx)?;
         self.syntax_error(subject, offset, length, reason, ctx)
     }
 
-    fn scan_remaining_utf8(
-        &mut self,
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
-    ) -> ScanResult<()> {
+    fn scan_remaining_utf8(&mut self, ctx: &mut ParseContext<'scope, '_>) -> ScanResult<()> {
         while self.cursor < self.bytes.len() {
             let start = self.cursor;
             let lead = self.bytes[start];
@@ -1682,59 +1580,48 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                 Ok(value) if value.chars().count() == 1 => self.consume(width, ctx)?,
                 Ok(_) => {
                     let byte_offset = self.absolute_offset(start, ctx)?;
-                    return Err(ctx
-                        .services()?
-                        .format_failure(GltfFailure::invalid_json(
-                            "json-syntax-map",
-                            byte_offset,
-                            to_u64(encoded.len()),
-                            "glTF JSON UTF-8 scalar probe was ambiguous",
-                        ))
-                        .into());
+                    return Err(ctx.format_failure(GltfFailure::invalid_json(
+                        "json-syntax-map",
+                        byte_offset,
+                        to_u64(encoded.len()),
+                        "glTF JSON UTF-8 scalar probe was ambiguous",
+                    )));
                 }
                 Err(source) => {
                     let byte_length = source.error_len().unwrap_or(encoded.len()).max(1);
                     self.cursor = start;
                     self.flush(ctx)?;
                     let byte_offset = self.absolute_offset(start, ctx)?;
-                    return Err(ctx
-                        .services()?
-                        .format_failure(GltfFailure::invalid_utf8(
-                            source,
-                            byte_offset,
-                            to_u64(byte_length),
-                        ))
-                        .into());
+                    return Err(ctx.format_failure(GltfFailure::invalid_utf8(
+                        source,
+                        byte_offset,
+                        to_u64(byte_length),
+                    )));
                 }
             }
         }
         Ok(())
     }
 
-    fn consume(
-        &mut self,
-        amount: usize,
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
-    ) -> ScanResult<()> {
-        if self.cursor - self.polled_cursor + amount > SCAN_CHUNK_BYTES {
-            self.flush(ctx)?;
+    fn consume(&mut self, amount: usize, ctx: &mut ParseContext<'scope, '_>) -> ScanResult<()> {
+        let end = self
+            .cursor
+            .checked_add(amount)
+            .filter(|end| *end <= self.bytes.len())
+            .ok_or_else(|| ctx.allocation_failure("gltf-json-scan-offset"))?;
+        while end > self.admitted_cursor {
+            let len = (self.bytes.len() - self.admitted_cursor).min(SCAN_CHUNK_BYTES);
+            ctx.charge(ImportWorkClass::DecodeWork, to_u64(len))?;
+            self.admitted_cursor += len;
         }
-        let errors = ctx.error_view();
-        ctx.run([to_u64(amount)], || {
-            self.cursor = self
-                .cursor
-                .checked_add(amount)
-                .filter(|end| *end <= self.bytes.len())
-                .ok_or_else(|| errors.allocation_failure("gltf-json-scan-offset"))?;
-            Ok::<_, ParseFailure>(())
-        })?;
+        self.cursor = end;
         if self.cursor - self.polled_cursor >= SCAN_CHUNK_BYTES {
             self.flush(ctx)?;
         }
         Ok(())
     }
 
-    fn flush(&mut self, ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>) -> ScanResult<()> {
+    fn flush(&mut self, ctx: &mut ParseContext<'scope, '_>) -> ScanResult<()> {
         ctx.poll()?;
         self.polled_cursor = self.cursor;
         Ok(())
@@ -1743,14 +1630,14 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
     fn absolute_offset(
         &self,
         relative: usize,
-        ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 1, true>,
+        ctx: &mut ParseContext<'scope, '_>,
     ) -> ParseResult<u64> {
         self.raw_base
             .checked_add(
                 u64::try_from(relative)
-                    .map_err(|_| ctx.error_view().allocation_failure("gltf-json-byte-offset"))?,
+                    .map_err(|_| ctx.allocation_failure("gltf-json-byte-offset"))?,
             )
-            .ok_or_else(|| ctx.error_view().allocation_failure("gltf-json-byte-offset"))
+            .ok_or_else(|| ctx.allocation_failure("gltf-json-byte-offset"))
     }
 
     fn peek(&self) -> Option<u8> {
@@ -1953,80 +1840,75 @@ fn source_entity_array(
 }
 
 fn validate_duplicate_keys(
-    ctx: &mut ParseChildren<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     bytes: &[u8],
     raw_base: u64,
     keys: &mut MeteredVec<'_, JsonKey>,
 ) -> ParseResult<()> {
     if keys.len() > 1 {
-        let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-        ctx.child(&layout, [0], |child| -> ParseResult<()> {
+        {
             let mut comparisons = 0_u64;
             keys.try_sort_unstable_by(|left, right| -> Result<Ordering, ParseFailure> {
                 if comparisons.is_multiple_of(DUPLICATE_POLL_COMPARISONS) {
-                    child.poll()?;
+                    ctx.poll()?;
                 }
-                child.replenish(1)?;
-                let ordering = child.run([1], || {
-                    Ok::<_, ParseFailure>(
+
+                let ordering = {
+                    ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                    {
                         left.object_id
                             .cmp(&right.object_id)
                             .then_with(|| left.digest.cmp(&right.digest))
-                            .then_with(|| left.raw_start.cmp(&right.raw_start)),
-                    )
-                })?;
+                            .then_with(|| left.raw_start.cmp(&right.raw_start))
+                    }
+                };
                 comparisons += 1;
                 Ok(ordering)
             })?;
-            Ok(())
-        })?;
+        };
     }
 
-    let comparison_work = ctx.bind_group([ImportWorkClass::WorkUnits])?;
     let keys = keys.as_slice();
     let mut group_start = 0usize;
     while group_start < keys.len() {
-        ctx.services()?.poll()?;
-        let group_end = ctx.child(&comparison_work, [0], |child| -> ParseResult<_> {
+        ctx.poll()?;
+        let group_end = {
             let mut end = group_start + 1;
             while end < keys.len() {
                 if (end - group_start - 1)
                     .is_multiple_of(baozi_import::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS)
                 {
-                    child.poll()?;
+                    ctx.poll()?;
                 }
-                child.replenish(1)?;
-                let same = child.run([1], || {
-                    Ok::<_, ParseFailure>(
+
+                let same = {
+                    ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                    {
                         keys[end].object_id == keys[group_start].object_id
-                            && keys[end].digest == keys[group_start].digest,
-                    )
-                })?;
+                            && keys[end].digest == keys[group_start].digest
+                    }
+                };
                 if !same {
                     break;
                 }
                 end += 1;
             }
-            Ok(end)
-        })?;
+            end
+        };
 
         for left in group_start..group_end {
             for right in left + 1..group_end {
-                if decoded_keys_equal(ctx, &comparison_work, bytes, &keys[left], &keys[right])? {
+                if decoded_keys_equal(ctx, bytes, &keys[left], &keys[right])? {
                     let duplicate = keys[right];
                     let byte_offset = raw_base
                         .checked_add(to_u64(duplicate.raw_start))
-                        .ok_or_else(|| {
-                            ctx.error_view().allocation_failure("gltf-json-byte-offset")
-                        })?;
+                        .ok_or_else(|| ctx.allocation_failure("gltf-json-byte-offset"))?;
                     let byte_length = duplicate
                         .raw_end
                         .checked_sub(duplicate.raw_start)
                         .map(to_u64)
-                        .ok_or_else(|| {
-                            ctx.error_view().allocation_failure("gltf-json-key-range")
-                        })?;
-                    return Err(ctx.services()?.format_failure(GltfFailure::invalid_json(
+                        .ok_or_else(|| ctx.allocation_failure("gltf-json-key-range"))?;
+                    return Err(ctx.format_failure(GltfFailure::invalid_json(
                         "json-object-key",
                         byte_offset,
                         byte_length,
@@ -2041,45 +1923,47 @@ fn validate_duplicate_keys(
     Ok(())
 }
 
-fn decoded_keys_equal<'op>(
-    ctx: &mut ParseChildren<'_, 'op, '_>,
-    comparison_work: &ParseWorkLayout<'op, 1>,
+fn decoded_keys_equal(
+    ctx: &mut ParseContext<'_, '_>,
     bytes: &[u8],
     left: &JsonKey,
     right: &JsonKey,
 ) -> ParseResult<bool> {
-    ctx.child(comparison_work, [0], |child| -> ParseResult<bool> {
-        let mut left = DecodedScalars::new(bytes, left.content_start, left.content_end);
-        let mut right = DecodedScalars::new(bytes, right.content_start, right.content_end);
-        let mut raw_since_poll = SCAN_CHUNK_BYTES;
-        let equal = loop {
-            // Two escaped surrogate pairs consume at most 24 raw bytes.
-            if raw_since_poll + 24 > SCAN_CHUNK_BYTES {
-                child.poll()?;
-                raw_since_poll = 0;
+    let mut left = DecodedScalars::new(bytes, left.content_start, left.content_end);
+    let mut right = DecodedScalars::new(bytes, right.content_start, right.content_end);
+    let mut left_admitted = left.cursor;
+    let mut right_admitted = right.cursor;
+    loop {
+        // Keep each escaped surrogate pair indivisible while charging bounded raw byte blocks.
+        if left.cursor.saturating_add(12).min(left.end) > left_admitted
+            || right.cursor.saturating_add(12).min(right.end) > right_admitted
+        {
+            let left_len = (left.end - left_admitted).min(SCAN_CHUNK_BYTES / 2);
+            let right_len = (right.end - right_admitted).min(SCAN_CHUNK_BYTES / 2);
+            ctx.charge(ImportWorkClass::WorkUnits, to_u64(left_len + right_len))?;
+            left_admitted += left_len;
+            right_admitted += right_len;
+        }
+        match (left.next_scalar(), right.next_scalar()) {
+            (Ok(Some(left)), Ok(Some(right))) if left == right => {}
+            (Ok(None), Ok(None)) => {
+                ctx.poll()?;
+                return Ok(true);
             }
-            child.replenish(1)?;
-            let before = (left.cursor, right.cursor);
-            let compared = child.run([1], || {
-                Ok::<_, ParseFailure>((left.next_scalar(), right.next_scalar()))
-            })?;
-            raw_since_poll += left.cursor - before.0 + right.cursor - before.1;
-            match compared {
-                (Ok(Some(left)), Ok(Some(right))) if left == right => {}
-                (Ok(None), Ok(None)) => break true,
-                (Ok(_), Ok(_)) => break false,
-                _ => {
-                    return Err(child.services()?.format_failure(GltfFailure::invalid_json(
-                        "json-syntax-map",
-                        0,
-                        0,
-                        "validated JSON key could not be decoded during comparison",
-                    )));
-                }
+            (Ok(_), Ok(_)) => {
+                ctx.poll()?;
+                return Ok(false);
             }
-        };
-        Ok(equal)
-    })
+            _ => {
+                return Err(ctx.format_failure(GltfFailure::invalid_json(
+                    "json-syntax-map",
+                    0,
+                    0,
+                    "validated JSON key could not be decoded during comparison",
+                )));
+            }
+        }
+    }
 }
 
 pub(crate) struct DecodedScalars<'bytes> {
@@ -2217,7 +2101,7 @@ mod tests {
     };
 
     type TestResult = Result<(), Box<dyn Error>>;
-    type Inspect = fn(&mut ParseRoot<'_, '_, '_>, &GltfSourceMap<'_>);
+    type Inspect = fn(&mut ParseContext<'_, '_>, &GltfSourceMap<'_>);
 
     struct InspectAdmission {
         inspect: Inspect,
@@ -2255,13 +2139,11 @@ mod tests {
             _: &Self::Options,
             context: &mut baozi_import::ParseContext<'_, '_>,
         ) -> ParseResult<()> {
-            context.with_execution(|scope| {
-                let map = GltfSourceMap::from_primary_for_test(scope)?;
-                (self.inspect)(scope, &map);
-                self.inspected.store(true, AtomicOrdering::SeqCst);
-                // The test stops at admission, before either backend decode or scene construction.
-                Err(scope.format_failure(GltfFailure::internal("source map inspection completed")))
-            })
+            let map = GltfSourceMap::from_primary_for_test(context)?;
+            (self.inspect)(context, &map);
+            self.inspected.store(true, AtomicOrdering::SeqCst);
+            // The test stops at admission, before either backend decode or scene construction.
+            Err(context.format_failure(GltfFailure::internal("source map inspection completed")))
         }
     }
 
@@ -2316,7 +2198,7 @@ mod tests {
         }
     }
 
-    fn assert_raw(scope: &mut ParseRoot<'_, '_, '_>, range: SourceRange, expected: &str) {
+    fn assert_raw(scope: &mut ParseContext<'_, '_>, range: SourceRange, expected: &str) {
         let raw = range.raw_range();
         let start = usize::try_from(raw.start).expect("fixture offset fits usize");
         let end = usize::try_from(raw.end).expect("fixture offset fits usize");
@@ -2342,7 +2224,7 @@ mod tests {
     #[test]
     fn raw_ranges_preserve_unicode_escaped_keys_and_glb_offsets() -> TestResult {
         let json = " \r\n{\"asset\":{\"version\":\"2.0\"},\"n\\u006fdes\":[{\"name\":\"包子🦀\",\"e\\u0078tras\": [\"原始\",{\"nodes\":[{}]}]}]}\n";
-        fn inspect(scope: &mut ParseRoot<'_, '_, '_>, map: &GltfSourceMap<'_>) {
+        fn inspect(scope: &mut ParseContext<'_, '_>, map: &GltfSourceMap<'_>) {
             let base = if scope.primary_bytes().starts_with(b"glTF") {
                 20
             } else {
@@ -2598,7 +2480,7 @@ mod tests {
                 {"extensions":{"KHR_materials_unlit" : [{"extras":false,"extensions":{"KHR_materials_unlit":{}}}]}}
             ]
         }"#;
-        fn inspect(scope: &mut ParseRoot<'_, '_, '_>, map: &GltfSourceMap<'_>) {
+        fn inspect(scope: &mut ParseContext<'_, '_>, map: &GltfSourceMap<'_>) {
             let expected = [
                 ("{}", None, None),
                 (r#"{"extras":null}"#, Some("null"), None),
@@ -2785,7 +2667,7 @@ mod tests {
                 }
             }]
         }"#;
-        fn inspect(scope: &mut ParseRoot<'_, '_, '_>, map: &GltfSourceMap<'_>) {
+        fn inspect(scope: &mut ParseContext<'_, '_>, map: &GltfSourceMap<'_>) {
             assert_eq!(map.entities().len(), 2);
             let payloads = map.payloads_for(id(SourceEntityKind::Material, None, 0));
             assert_eq!(payloads.len(), 5);
@@ -3031,7 +2913,7 @@ mod tests {
                 }
             }]
         }"#;
-        fn inspect(scope: &mut ParseRoot<'_, '_, '_>, map: &GltfSourceMap<'_>) {
+        fn inspect(scope: &mut ParseContext<'_, '_>, map: &GltfSourceMap<'_>) {
             use SourcePayloadSite as Site;
             assert_eq!(map.entities().len(), 2);
             assert!(map.get(id(SourceEntityKind::Material, None, 0)).is_none());
@@ -3158,7 +3040,7 @@ mod tests {
                 }
             }}
         ]}"#;
-        fn inspect(scope: &mut ParseRoot<'_, '_, '_>, map: &GltfSourceMap<'_>) {
+        fn inspect(scope: &mut ParseContext<'_, '_>, map: &GltfSourceMap<'_>) {
             assert_eq!(map.entities().len(), 14);
             assert_eq!(map.payloads().len(), 37);
             for (start, kind, name, array) in [
@@ -3252,7 +3134,7 @@ mod tests {
                 "sheenRoughnessTexture":{"index":4,"unexpected" : 8,"extensions":{"KHR_texture_transform":{"unexpected" : true}}}
             }
         }}]}"#;
-        fn inspect(scope: &mut ParseRoot<'_, '_, '_>, map: &GltfSourceMap<'_>) {
+        fn inspect(scope: &mut ParseContext<'_, '_>, map: &GltfSourceMap<'_>) {
             use SourcePayloadSite as Site;
             assert_eq!(map.entities().len(), 2);
             let payloads = map.payloads_for(id(SourceEntityKind::Material, None, 0));
@@ -3340,7 +3222,7 @@ mod tests {
                 }
             }]
         }"#;
-        fn inspect(scope: &mut ParseRoot<'_, '_, '_>, map: &GltfSourceMap<'_>) {
+        fn inspect(scope: &mut ParseContext<'_, '_>, map: &GltfSourceMap<'_>) {
             use SourceExtensionKind as Extension;
             use SourcePayloadSite as Site;
             let document = id(SourceEntityKind::Document, None, 0);
@@ -3552,7 +3434,7 @@ mod tests {
             "materials":[{"extensions":{"KHR_lights_punctual":{"lights":[{}]}}}],
             "extras":{"extensions":{"KHR_lights_punctual":{"lights":[{}]}}}
         }"#;
-        fn inspect(scope: &mut ParseRoot<'_, '_, '_>, map: &GltfSourceMap<'_>) {
+        fn inspect(scope: &mut ParseContext<'_, '_>, map: &GltfSourceMap<'_>) {
             let lights = map
                 .entities()
                 .iter()

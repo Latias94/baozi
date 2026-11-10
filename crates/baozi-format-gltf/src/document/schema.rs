@@ -196,9 +196,11 @@ pub(crate) mod accessor {
 }
 pub(crate) mod mesh {
     use super::*;
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    use baozi_import::authoring::CustomAttributeSemantic;
+
+    #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
     pub(crate) enum Semantic {
-        Extras(u32),
+        Custom(CustomAttributeSemantic),
         Positions,
         Normals,
         Tangents,
@@ -221,7 +223,7 @@ pub(crate) mod mesh {
     impl Attributes<'_> {
         pub(crate) fn get(&self, key: &Semantic) -> Option<&Index> {
             self.0
-                .binary_search_by_key(key, |entry| entry.0)
+                .binary_search_by(|entry| entry.0.cmp(key))
                 .ok()
                 .map(|index| &self.0[index].1)
         }

@@ -48,6 +48,14 @@ pub(crate) fn check_execution_state<D>(
     recorded: impl FnOnce() -> Option<ControlCause>,
 ) -> Result<(), ExecutionError<D>> {
     StoreExecutionState::settle_caught_unwind(state, failure);
+    check_service_state(failure, state, recorded)
+}
+
+pub(crate) fn check_service_state<D>(
+    failure: &Cell<Option<PreparationFailureCode>>,
+    state: &Cell<StoreExecutionState>,
+    recorded: impl FnOnce() -> Option<ControlCause>,
+) -> Result<(), ExecutionError<D>> {
     if failure.get().is_some() || state.get() != StoreExecutionState::Running {
         return Err(recorded().map_or(ExecutionError::Stopped, ExecutionError::Control));
     }

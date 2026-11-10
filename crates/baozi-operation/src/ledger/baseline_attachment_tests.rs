@@ -131,8 +131,6 @@ fn attachment_preserves_pending_linear_work_until_explicit_resolution() {
         let work = &ledger.work;
         assert_eq!(work.rows[1].state.pending_consumed, 3);
         assert_eq!(work.header.open_envelopes, 1);
-        assert!(!work.header.parser_parent_open);
-        assert!(!work.header.parser_child_open);
         assert_eq!(work.header.protected_dimension, None);
     }
     for rejected in [
@@ -166,7 +164,7 @@ fn attachment_preserves_pending_linear_work_until_explicit_resolution() {
 }
 
 #[test]
-fn attachment_preserves_forgotten_kernel_channels_and_pending_internal_work() {
+fn attachment_preserves_forgotten_pending_internal_work() {
     let mut ledger = ledger();
     let mut baseline = baseline(&mut ledger);
     {
@@ -175,17 +173,9 @@ fn attachment_preserves_forgotten_kernel_channels_and_pending_internal_work() {
         let linear = layout
             .admit_observed(&mut work.work, [3], WorkLane::Internal)
             .unwrap();
-        let parent = layout
-            .begin_parser(&mut work.work, [2], [None], ParserChannel::Parent)
-            .unwrap();
-        let child = layout
-            .begin_parser(&mut work.work, [1], [None], ParserChannel::Child)
-            .unwrap();
         assert_eq!(linear.remaining, [3]);
-        assert_eq!(parent.remaining, [2]);
-        assert_eq!(child.remaining, [1]);
-        assert_eq!(work.counters(Dimension::Work).unwrap(), (6, 0, 3));
-        let _unresolved_frames = std::mem::ManuallyDrop::new((linear, parent, child));
+        assert_eq!(work.counters(Dimension::Work).unwrap(), (3, 0, 3));
+        let _unresolved_frame = std::mem::ManuallyDrop::new(linear);
     }
     let before = ledger.try_snapshot().unwrap();
 
@@ -196,8 +186,6 @@ fn attachment_preserves_forgotten_kernel_channels_and_pending_internal_work() {
         let work = &ledger.work;
         assert_eq!(work.rows[1].state.pending_consumed, 3);
         assert_eq!(work.header.open_envelopes, 1);
-        assert!(work.header.parser_parent_open);
-        assert!(work.header.parser_child_open);
         assert_eq!(work.header.protected_dimension, None);
     }
     for rejected in [

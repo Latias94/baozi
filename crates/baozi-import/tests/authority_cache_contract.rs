@@ -398,39 +398,33 @@ impl Format for DependencySequenceImporter {
         _options: &Self::Options,
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
-        context.with_execution(|exec| -> ParseResult<()> {
-            for step in &self.steps {
-                let observation = match step.requirement {
-                    DependencyRequirement::Required => {
-                        let snapshot = support::required_root_dependency(
-                            exec,
-                            &step.role,
-                            step.raw_reference,
-                        )?;
-                        SnapshotObservation {
-                            bytes: snapshot.bytes().to_vec(),
-                            cache_disposition: snapshot.cache_disposition(),
-                        }
+        for step in &self.steps {
+            let observation = match step.requirement {
+                DependencyRequirement::Required => {
+                    let snapshot =
+                        support::required_root_dependency(context, &step.role, step.raw_reference)?;
+                    SnapshotObservation {
+                        bytes: snapshot.bytes().to_vec(),
+                        cache_disposition: snapshot.cache_disposition(),
                     }
-                    DependencyRequirement::Optional => {
-                        let outcome =
-                            support::root_dependency(exec, &step.role, step.raw_reference)?;
-                        let Some(snapshot) = outcome.snapshot() else {
-                            continue;
-                        };
-                        SnapshotObservation {
-                            bytes: snapshot.bytes().to_vec(),
-                            cache_disposition: snapshot.cache_disposition(),
-                        }
+                }
+                DependencyRequirement::Optional => {
+                    let outcome =
+                        support::root_dependency(context, &step.role, step.raw_reference)?;
+                    let Some(snapshot) = outcome.snapshot() else {
+                        continue;
+                    };
+                    SnapshotObservation {
+                        bytes: snapshot.bytes().to_vec(),
+                        cache_disposition: snapshot.cache_disposition(),
                     }
-                };
-                self.observations
-                    .lock()
-                    .expect("observation mutex must remain usable")
-                    .push(observation);
-            }
-            Ok(())
-        })?;
+                }
+            };
+            self.observations
+                .lock()
+                .expect("observation mutex must remain usable")
+                .push(observation);
+        }
         support::submit_minimal_scene(context)
     }
 }

@@ -1,28 +1,26 @@
 //! Global schema/reference hooks. Selected interpretation remains in parser contracts.
 
+use baozi_import::ParseContext;
+
 use super::mesh_encoding::{
     MeshAttributeUse, MeshEncodingClass, mesh_attribute_encoding, optional_morph_semantic,
 };
 use super::schema::{self as s};
 use crate::GltfFailure;
-use baozi_import::{
-    ImportStorageClass, ImportWorkClass, MeteredVec, ParseParser, ParseResult, ParseRoot,
-};
+use baozi_import::{ImportWorkClass, MeteredVec, ParseResult};
 use std::cmp::Ordering;
 
-pub(super) fn validate(ctx: &mut ParseRoot<'_, '_, '_>, root: &s::Tables<'_>) -> ParseResult<bool> {
+pub(super) fn validate(ctx: &mut ParseContext<'_, '_>, root: &s::Tables<'_>) -> ParseResult<bool> {
     let has_quantization = extensions(ctx, root)?;
-    let fail = |reason, ctx: &mut ParseRoot<'_, '_, '_>| {
+    let fail = |reason, ctx: &mut ParseContext<'_, '_>| {
         ctx.format_failure(GltfFailure::invalid_document(reason))
     };
     let reference =
-        |id: s::Index, count: usize, ctx: &mut ParseRoot<'_, '_, '_>| -> ParseResult<()> {
-            let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-            let valid = ctx.child(&layout, [1], |child| {
-                child.run([1], || {
-                    Ok::<_, baozi_import::ParseFailure>(id.value() < count)
-                })
-            })?;
+        |id: s::Index, count: usize, ctx: &mut ParseContext<'_, '_>| -> ParseResult<()> {
+            let valid = {
+                ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                id.value() < count
+            };
             if valid {
                 Ok(())
             } else {
@@ -37,13 +35,12 @@ pub(super) fn validate(ctx: &mut ParseRoot<'_, '_, '_>, root: &s::Tables<'_>) ->
             reference(id, root.nodes.len(), ctx)?;
         }
     }
-    let work_group = ctx.bind_group([ImportWorkClass::WorkUnits])?;
+
     for node_index in 0..root.nodes.len() {
-        let node = ctx.child(&work_group, [1], |child| {
-            child.run([1], || {
-                Ok::<_, baozi_import::ParseFailure>(&root.nodes[node_index])
-            })
-        })?;
+        let node = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            &root.nodes[node_index]
+        };
         for &id in &node.children {
             reference(id, root.nodes.len(), ctx)?;
         }
@@ -61,11 +58,10 @@ pub(super) fn validate(ctx: &mut ParseRoot<'_, '_, '_>, root: &s::Tables<'_>) ->
         reference(view.buffer, root.buffers.len(), ctx)?;
     }
     for index in 0..root.accessors.len() {
-        let accessor = ctx.child(&work_group, [1], |child| {
-            child.run([1], || {
-                Ok::<_, baozi_import::ParseFailure>(&root.accessors[index])
-            })
-        })?;
+        let accessor = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            &root.accessors[index]
+        };
         if accessor.count == 0 {
             return Err(ctx.format_failure(GltfFailure::invalid_accessor(
                 Some(index),
@@ -88,18 +84,17 @@ pub(super) fn validate(ctx: &mut ParseRoot<'_, '_, '_>, root: &s::Tables<'_>) ->
     }
     for mesh in &root.meshes {
         for primitive_index in 0..mesh.primitives.len() {
-            let primitive = ctx.child(&work_group, [1], |child| {
-                child.run([1], || {
-                    Ok::<_, baozi_import::ParseFailure>(&mesh.primitives[primitive_index])
-                })
-            })?;
-            for (&semantic, &id) in &primitive.attributes {
+            let primitive = {
+                ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                &mesh.primitives[primitive_index]
+            };
+            for (semantic, &id) in &primitive.attributes {
                 reference(id, root.accessors.len(), ctx)?;
                 require_quantization(
                     ctx,
                     root,
                     id,
-                    MeshAttributeUse::Base(semantic),
+                    MeshAttributeUse::Base(semantic.clone()),
                     has_quantization,
                 )?;
             }
@@ -124,11 +119,10 @@ pub(super) fn validate(ctx: &mut ParseRoot<'_, '_, '_>, root: &s::Tables<'_>) ->
             }
             if let Some(targets) = &primitive.targets {
                 for target_index in 0..targets.len() {
-                    let target = ctx.child(&work_group, [1], |child| {
-                        child.run([1], || {
-                            Ok::<_, baozi_import::ParseFailure>(&targets[target_index])
-                        })
-                    })?;
+                    let target = {
+                        ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                        &targets[target_index]
+                    };
                     for (semantic, id) in [
                         (s::mesh::Semantic::Positions, target.positions),
                         (s::mesh::Semantic::Normals, target.normals),
@@ -146,13 +140,10 @@ pub(super) fn validate(ctx: &mut ParseRoot<'_, '_, '_>, root: &s::Tables<'_>) ->
                     }
                     for (name, id) in &target.other_attributes.0 {
                         reference(*id, root.accessors.len(), ctx)?;
-                        let semantic = ctx.child(&work_group, [name.len() as u64], |child| {
-                            child.run([name.len() as u64], || {
-                                Ok::<_, baozi_import::ParseFailure>(optional_morph_semantic(
-                                    name.as_str(),
-                                ))
-                            })
-                        })?;
+                        let semantic = {
+                            ctx.charge_batch([(ImportWorkClass::WorkUnits, name.len() as u64)])?;
+                            optional_morph_semantic(name.as_str())
+                        };
                         if let Some(semantic) = semantic {
                             require_quantization(
                                 ctx,
@@ -168,11 +159,10 @@ pub(super) fn validate(ctx: &mut ParseRoot<'_, '_, '_>, root: &s::Tables<'_>) ->
         }
     }
     for skin_index in 0..root.skins.len() {
-        let skin = ctx.child(&work_group, [1], |child| {
-            child.run([1], || {
-                Ok::<_, baozi_import::ParseFailure>(&root.skins[skin_index])
-            })
-        })?;
+        let skin = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            &root.skins[skin_index]
+        };
         for &id in &skin.joints {
             reference(id, root.nodes.len(), ctx)?;
         }
@@ -184,11 +174,10 @@ pub(super) fn validate(ctx: &mut ParseRoot<'_, '_, '_>, root: &s::Tables<'_>) ->
         }
     }
     for material_index in 0..root.materials.len() {
-        let material = ctx.child(&work_group, [1], |child| {
-            child.run([1], || {
-                Ok::<_, baozi_import::ParseFailure>(&root.materials[material_index])
-            })
-        })?;
+        let material = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            &root.materials[material_index]
+        };
         for info in [
             &material.pbr_metallic_roughness.base_color_texture,
             &material.pbr_metallic_roughness.metallic_roughness_texture,
@@ -209,21 +198,19 @@ pub(super) fn validate(ctx: &mut ParseRoot<'_, '_, '_>, root: &s::Tables<'_>) ->
         }
     }
     for image_index in 0..root.images.len() {
-        let image = ctx.child(&work_group, [1], |child| {
-            child.run([1], || {
-                Ok::<_, baozi_import::ParseFailure>(&root.images[image_index])
-            })
-        })?;
+        let image = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            &root.images[image_index]
+        };
         if let Some(id) = image.buffer_view {
             reference(id, root.buffer_views.len(), ctx)?;
         }
     }
     for animation_index in 0..root.animations.len() {
-        let animation = ctx.child(&work_group, [1], |child| {
-            child.run([1], || {
-                Ok::<_, baozi_import::ParseFailure>(&root.animations[animation_index])
-            })
-        })?;
+        let animation = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            &root.animations[animation_index]
+        };
         for sampler in &animation.samplers {
             reference(sampler.input, root.accessors.len(), ctx)?;
             reference(sampler.output, root.accessors.len(), ctx)?;
@@ -249,14 +236,14 @@ pub(super) fn validate(ctx: &mut ParseRoot<'_, '_, '_>, root: &s::Tables<'_>) ->
 }
 
 fn require_quantization(
-    ctx: &mut ParseRoot<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     root: &s::Tables<'_>,
     id: s::Index,
     usage: MeshAttributeUse,
     has_quantization: bool,
 ) -> ParseResult<()> {
     let accessor = &root.accessors[id.value()];
-    if mesh_attribute_encoding(usage, accessor.component_type, accessor.normalized).is_some_and(
+    if mesh_attribute_encoding(&usage, accessor.component_type, accessor.normalized).is_some_and(
         |encoding| {
             encoding.class == MeshEncodingClass::Quantization
                 && encoding.dimensions.contains(&accessor.type_)
@@ -271,7 +258,7 @@ fn require_quantization(
     Ok(())
 }
 
-fn extensions(ctx: &mut ParseRoot<'_, '_, '_>, root: &s::Tables<'_>) -> ParseResult<bool> {
+fn extensions(ctx: &mut ParseContext<'_, '_>, root: &s::Tables<'_>) -> ParseResult<bool> {
     let used = sorted_names(ctx, &root.extensions_used, "extensionsUsed")?;
     let required = sorted_names(ctx, &root.extensions_required, "extensionsRequired")?;
     for &name in required.as_slice() {
@@ -290,9 +277,10 @@ fn extensions(ctx: &mut ParseRoot<'_, '_, '_>, root: &s::Tables<'_>) -> ParseRes
         }
     }
     let amount = u64::from(usize::BITS) * 2;
-    let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-    let (has_quantization, required_quantization) = ctx.child(&layout, [amount], |child| {
-        child.run([amount], || {
+
+    let (has_quantization, required_quantization) = {
+        ctx.charge_batch([(ImportWorkClass::WorkUnits, amount)])?;
+        {
             let has_quantization = used
                 .as_slice()
                 .binary_search(&super::KHR_MESH_QUANTIZATION)
@@ -302,9 +290,9 @@ fn extensions(ctx: &mut ParseRoot<'_, '_, '_>, root: &s::Tables<'_>) -> ParseRes
                     .as_slice()
                     .binary_search(&super::KHR_MESH_QUANTIZATION)
                     .is_ok();
-            Ok::<_, baozi_import::ParseFailure>((has_quantization, required_quantization))
-        })
-    })?;
+            (has_quantization, required_quantization)
+        }
+    };
     if !required_quantization {
         return Err(ctx.format_failure(GltfFailure::invalid_document(
             "KHR_mesh_quantization in extensionsUsed must also be in extensionsRequired",
@@ -313,38 +301,35 @@ fn extensions(ctx: &mut ParseRoot<'_, '_, '_>, root: &s::Tables<'_>) -> ParseRes
     Ok(has_quantization)
 }
 
-fn contains_name(ctx: &mut ParseRoot<'_, '_, '_>, names: &[&str], name: &str) -> ParseResult<bool> {
-    let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-    ctx.child(&layout, [0], |child| {
+fn contains_name(ctx: &mut ParseContext<'_, '_>, names: &[&str], name: &str) -> ParseResult<bool> {
+    (|| {
         let mut left = 0;
         let mut right = names.len();
         while left < right {
             let middle = left + (right - left) / 2;
-            match compare_names(child, names[middle], name)? {
+            match compare_names(ctx, names[middle], name)? {
                 Ordering::Less => left = middle + 1,
                 Ordering::Greater => right = middle,
                 Ordering::Equal => return Ok(true),
             }
         }
         Ok(false)
-    })
+    })()
 }
 
 fn sorted_names<'scope, 'document>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     names: &'document [s::Text<'_>],
     field: &'static str,
 ) -> ParseResult<MeteredVec<'scope, &'document str>> {
-    let mut sorted = ctx.services()?.metered_vec(
-        ImportStorageClass::BackendDecode,
-        "gltf-document-extension-names",
-    );
-    sorted.try_reserve(&mut ctx.services()?, names.len())?;
-    let work_group = ctx.bind_group([ImportWorkClass::WorkUnits])?;
+    let mut sorted = ctx.vec("gltf-document-extension-names");
+    ctx.reserve(&mut sorted, names.len())?;
+
     for (index, name) in names.iter().enumerate() {
-        let name = ctx.child(&work_group, [1], |child| {
-            child.run([1], || Ok::<_, baozi_import::ParseFailure>(name.as_str()))
-        })?;
+        let name = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            name.as_str()
+        };
         if name.is_empty() {
             return Err(
                 ctx.format_failure(GltfFailure::invalid_document(format_args!(
@@ -355,23 +340,20 @@ fn sorted_names<'scope, 'document>(
         sorted.try_push_reserved(name)?;
     }
     if sorted.len() > 1 {
-        ctx.child(&work_group, [0], |child| -> ParseResult<()> {
+        {
             let mut comparisons = 0usize;
             sorted.try_sort_unstable_by(|a, b| -> ParseResult<_> {
                 if comparisons.is_multiple_of(baozi_import::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS) {
-                    child.poll()?;
+                    ctx.poll()?;
                 }
-                let ordering = compare_names(child, a, b)?;
+                let ordering = compare_names(ctx, a, b)?;
                 comparisons += 1;
                 Ok(ordering)
             })?;
-            Ok(())
-        })?;
+        };
     }
     for pair in sorted.as_slice().windows(2) {
-        let ordering = ctx.child(&work_group, [0], |child| {
-            compare_names(child, pair[0], pair[1])
-        })?;
+        let ordering = { compare_names(ctx, pair[0], pair[1]) }?;
         if ordering == Ordering::Equal {
             return Err(
                 ctx.format_failure(GltfFailure::invalid_document(format_args!(
@@ -384,29 +366,21 @@ fn sorted_names<'scope, 'document>(
     Ok(sorted)
 }
 
-fn compare_names(
-    child: &mut ParseParser<'_, '_, '_, '_, '_, 1, true>,
-    left: &str,
-    right: &str,
-) -> ParseResult<Ordering> {
-    for (index, (left, right)) in left.bytes().zip(right.bytes()).enumerate() {
-        // Each comparison visits two raw bytes, independently of the sort's action cadence.
-        if index.is_multiple_of(crate::parser::BYTE_POLL_INTERVAL / 2) {
-            child.poll()?;
-        }
-        child.replenish(1)?;
-        let ordering = child.run([1], || {
-            Ok::<_, baozi_import::ParseFailure>(left.cmp(&right))
-        })?;
-        #[cfg(test)]
-        crate::control_tests::extension_pair_completed(index + 1);
-        if ordering != Ordering::Equal {
-            return Ok(ordering);
+fn compare_names(ctx: &mut ParseContext<'_, '_>, left: &str, right: &str) -> ParseResult<Ordering> {
+    const CHUNK: usize = crate::parser::BYTE_POLL_INTERVAL / 2;
+    let shared = left.len().min(right.len());
+    for start in (0..shared).step_by(CHUNK) {
+        let end = (start + CHUNK).min(shared);
+        ctx.charge(ImportWorkClass::WorkUnits, (end - start) as u64)?;
+        for index in start..end {
+            let ordering = left.as_bytes()[index].cmp(&right.as_bytes()[index]);
+            #[cfg(test)]
+            crate::control_tests::extension_pair_completed(index + 1);
+            if ordering != Ordering::Equal {
+                return Ok(ordering);
+            }
         }
     }
-    child.replenish(1)?;
-    let ordering = child.run([1], || {
-        Ok::<_, baozi_import::ParseFailure>(left.len().cmp(&right.len()))
-    })?;
-    Ok(ordering)
+    ctx.charge(ImportWorkClass::WorkUnits, 1)?;
+    Ok(left.len().cmp(&right.len()))
 }

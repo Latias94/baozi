@@ -73,7 +73,7 @@ impl CancellationSignal for CountedCancellation {
 }
 
 #[test]
-fn real_prework_and_live_scratch_survive_attachment_and_the_next_physical_child() {
+fn real_prework_and_live_scratch_survive_attachment_and_the_next_action() {
     let factory = factory(1);
     let account = account(&factory);
     let signal = CountedCancellation::default();
@@ -142,18 +142,10 @@ fn real_prework_and_live_scratch_survive_attachment_and_the_next_physical_child(
             assert_eq!(context.work_counters(keys.dimension)?, (10, 10, 0));
             assert_eq!(context.dimension_state(keys.dimension)?, attached);
             let layout = context.bind_group([keys.other_dimension])?;
-            context.parser_child::<_, StoreInvocationError, 1>(
-                layout,
-                [2],
-                [Some(2)],
-                |child| {
-                    child.run_prefix([2], 7, || {
-                        assert_eq!(scratch.as_ref().capacity() as u64, capacity);
-                        output[3] = 53;
-                        Ok(())
-                    })
-                },
-            )?;
+            context.run_action(layout, [2], 7, || {
+                assert_eq!(scratch.as_ref().capacity() as u64, capacity);
+                output[3] = 53;
+            })?;
             assert_eq!(context.work_counters(keys.other_dimension)?, (5, 5, 0));
             assert_eq!(context.work_counters(keys.dimension)?, (10, 10, 0));
             Ok(())
@@ -304,7 +296,7 @@ impl From<StoreInvocationError> for PreworkError {
 }
 
 #[test]
-fn ignored_prework_parser_error_preserves_its_identity_and_prevents_attachment() {
+fn ignored_prework_semantic_error_preserves_its_identity_and_prevents_attachment() {
     let factory = factory(1);
     let account = account(&factory);
     let mut invocation_root = TestInvocationRoot::new();
@@ -322,25 +314,16 @@ fn ignored_prework_parser_error_preserves_its_identity_and_prevents_attachment()
     let mut output = [0; 3];
     let result = bound.with_exclusive_execution::<_, PreworkError>(|context| {
         let layout = context.bind_group([keys.other_dimension])?;
-        let result = context.parser_child::<_, PreworkError, 1>(layout, [2], [None], |child| {
-            child.run_prefix([1], 7, || {
-                output[0] = 17;
-                Ok::<_, PreworkError>(())
-            })?;
-            child.run_prefix([1], 11, || -> Result<(), PreworkError> {
+        context.run_action(layout, [1], 7, || output[0] = 17)?;
+        let result =
+            context.run_fallible_action(layout, [1], 11, || -> Result<(), PreworkError> {
                 output[1] = 29;
                 Err(PreworkError::Semantic {
                     code: 41,
                     identity: Rc::clone(&identity),
                 })
-            })
-        });
+            })?;
         assert_eq!(context.work_counters(keys.other_dimension)?, (2, 1, 0));
-        assert!(
-            context
-                .run_action(layout, [1], 1, || output[2] = 1)
-                .is_err()
-        );
         result
     });
     match result {
@@ -359,9 +342,7 @@ fn ignored_prework_parser_error_preserves_its_identity_and_prevents_attachment()
             next_callback.set(true);
             Ok(())
         }),
-        Err(StoreInvocationError::Runtime(
-            StoreRuntimeError::FallbackOnly
-        ))
+        Err(StoreRuntimeError::FallbackOnly)
     ));
     assert!(matches!(
         bound.attach(),
@@ -412,9 +393,7 @@ fn caught_prework_unwind_keeps_the_completed_prefix_and_prevents_attachment() {
             written[2] = true;
             Ok(())
         }),
-        Err(StoreInvocationError::Runtime(
-            StoreRuntimeError::FallbackOnly
-        ))
+        Err(StoreRuntimeError::FallbackOnly)
     ));
     assert!(matches!(
         bound.attach(),
@@ -487,11 +466,9 @@ fn rejected_prework_result_drop_unwind_preserves_cancellation_and_releases_stora
             called.set(true);
             Ok(())
         }),
-        Err(StoreInvocationError::Runtime(StoreRuntimeError::Control(
-            ControlCause::Cancelled {
-                origin: CancellationOrigin::Signal
-            }
-        )))
+        Err(StoreRuntimeError::Control(ControlCause::Cancelled {
+            origin: CancellationOrigin::Signal
+        }))
     ));
     assert!(!called.get());
     assert!(matches!(
@@ -533,11 +510,9 @@ fn ignored_prework_cancellation_keeps_control_priority_and_denies_following_call
         })?;
         assert!(matches!(
             context.run_action(layout, [1], 1, || output[1] = 29),
-            Err(StoreInvocationError::Runtime(StoreRuntimeError::Control(
-                ControlCause::Cancelled {
-                    origin: CancellationOrigin::Signal
-                }
-            )))
+            Err(StoreRuntimeError::Control(ControlCause::Cancelled {
+                origin: CancellationOrigin::Signal
+            }))
         ));
         assert_eq!(context.work_counters(keys.other_dimension)?, (1, 1, 0));
         assert!(
@@ -549,11 +524,9 @@ fn ignored_prework_cancellation_keeps_control_priority_and_denies_following_call
     });
     assert!(matches!(
         result,
-        Err(StoreInvocationError::Runtime(StoreRuntimeError::Control(
-            ControlCause::Cancelled {
-                origin: CancellationOrigin::Signal
-            }
-        )))
+        Err(StoreRuntimeError::Control(ControlCause::Cancelled {
+            origin: CancellationOrigin::Signal
+        }))
     ));
     assert!(matches!(
         bound.attach(),
@@ -593,9 +566,9 @@ fn ordinary_prework_cannot_bind_or_spend_the_reserved_failure_pool() {
         );
         assert!(matches!(
             context.bind_group([keys.failure_terminal_dimension]),
-            Err(StoreInvocationError::Runtime(StoreRuntimeError::Ledger(
+            Err(StoreRuntimeError::Ledger(
                 LedgerCause::UnknownDimension { dimension }
-            ))) if dimension == keys.failure_terminal_dimension
+            )) if dimension == keys.failure_terminal_dimension
         ));
         assert!(
             context

@@ -370,7 +370,7 @@ fn wide_escaped_keys_have_independent_counts_and_cancel_inside_the_scan() -> Tes
             ledger
                 .dimension(ImportDimension::DecodeWork)
                 .unwrap()
-                .consumed(),
+                .attempted(),
             document.len() as u64
         );
         // Each sibling contributes a key, colon, number and comma; fixed syntax contributes 42.
@@ -378,20 +378,20 @@ fn wide_escaped_keys_have_independent_counts_and_cancel_inside_the_scan() -> Tes
             ledger
                 .dimension(ImportDimension::Tokens)
                 .unwrap()
-                .consumed(),
+                .attempted(),
             4 * width as u64 + 42
         );
         assert_eq!(
             ledger
                 .dimension(ImportDimension::Records)
                 .unwrap()
-                .consumed(),
+                .attempted(),
             8
         );
         let work = ledger
             .dimension(ImportDimension::WorkUnits)
             .unwrap()
-            .consumed();
+            .attempted();
         let storage = ledger
             .dimension(ImportDimension::ScratchBytes)
             .unwrap()
@@ -436,7 +436,7 @@ fn wide_escaped_keys_have_independent_counts_and_cancel_inside_the_scan() -> Tes
             .ledger()
             .dimension(ImportDimension::DecodeWork)
             .unwrap()
-            .consumed()
+            .attempted()
             >= 4096
         {
             high = middle;
@@ -449,7 +449,7 @@ fn wide_escaped_keys_have_independent_counts_and_cancel_inside_the_scan() -> Tes
         .ledger()
         .dimension(ImportDimension::DecodeWork)
         .unwrap()
-        .consumed();
+        .attempted();
     assert!(consumed >= 4096 && consumed < vendor_end as u64);
     assert_unpublished_failure(&failure);
     Ok(())

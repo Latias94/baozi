@@ -67,30 +67,31 @@ impl Format for RetainedOutputImporter {
         _options: &Self::Options,
         context: &mut ParseContext<'_, '_>,
     ) -> crate::ParseResult<()> {
-        context.with_execution(|exec| -> crate::ParseResult<()> {
-            exec.services()?.emit_diagnostic(
+        (|| -> crate::ParseResult<()> {
+            let exec = &mut *context;
+            exec.emit_diagnostic(
                 DiagnosticSeverity::Warning,
                 DiagnosticCode::new("test.retained_output").unwrap(),
                 format_args!("this retained diagnostic keeps its source and message"),
             )?;
             let source = exec.source().clone();
-            let mut closure = exec.services()?.source_scope_builder(
+            let mut closure = exec.source_scope_builder(
                 SourceScopeSelectionRequest::DocumentDefault,
                 SourceScopeSelectionOutcome::parentless_node_projection(source),
             )?;
             closure.observe(
-                &mut exec.services()?,
+                exec,
                 SourceScopeEntityKind::Node,
                 SourceScopeDisposition::Selected,
                 "nodes/zero",
             )?;
-            let finalized = closure.finish(&mut exec.services()?)?;
-            exec.services()?.record_source_scope(finalized)?;
+            let finalized = closure.finish(exec)?;
+            exec.record_source_scope(finalized)?;
             let reference = "textures/retained-and-unavailable-image.bin";
-            let origin = exec.services()?.root_origin();
+            let origin = exec.root_origin();
             let dependency = exec.dependency(&origin, &role(), reference)?;
             if dependency.unavailable_evidence().is_some() {
-                exec.services()?.record_source_semantic_loss(
+                exec.record_source_semantic_loss(
                     DiagnosticCode::new("test.omitted_image").unwrap(),
                     SourceScopeEntityKind::Image,
                     "/images/0",
@@ -99,7 +100,7 @@ impl Format for RetainedOutputImporter {
                 )?;
             }
             Ok(())
-        })?;
+        })()?;
         let roots = [NodeLocalId::new(0)];
         let nodes = [NodeAuthoringNode::new(
             Presence::Absent,
@@ -488,11 +489,9 @@ impl Format for EscapingFailureImporter {
         _options: &Self::Options,
         context: &mut ParseContext<'_, '_>,
     ) -> crate::ParseResult<()> {
-        context.with_execution(|exec| {
-            let failure = exec.format_failure(RetainedFormatFailure);
-            *self.escaped.lock().unwrap() = Some(failure);
-            Err(exec.allocation_failure("test-escaping-format-failure"))
-        })
+        let failure = context.format_failure(RetainedFormatFailure);
+        *self.escaped.lock().unwrap() = Some(failure);
+        Err(context.allocation_failure("test-escaping-format-failure"))
     }
 }
 
@@ -564,9 +563,7 @@ impl Format for ParserCompletion {
             return Ok(());
         }
         let failure = if matches!(self, Self::FailureAfterSubmission | Self::SwallowedFailure) {
-            Some(context.with_execution(|exec| -> crate::ParseResult<_> {
-                Ok(exec.format_failure(RetainedFormatFailure))
-            })?)
+            Some(context.format_failure(RetainedFormatFailure))
         } else {
             None
         };

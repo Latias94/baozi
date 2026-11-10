@@ -149,7 +149,7 @@ impl<'input> ObservedResourceAuthoring<'input> {
         }
     }
 
-    pub(in crate::canonical_scene::store) const fn identity(self) -> &'input ResourceIdentity {
+    pub const fn identity(self) -> &'input ResourceIdentity {
         self.identity
     }
 
@@ -209,15 +209,15 @@ impl<'input> SourceIdentityAuthoring<'input> {
         self
     }
 
-    pub(in crate::canonical_scene::store) const fn resource(self) -> ResourceIdentityLocalId {
+    pub const fn resource(self) -> ResourceIdentityLocalId {
         self.resource
     }
 
-    pub(in crate::canonical_scene::store) const fn format(self) -> &'input FormatId {
+    pub const fn format(self) -> &'input FormatId {
         self.format
     }
 
-    pub(in crate::canonical_scene::store) const fn locator(self) -> &'input SourceObjectLocator {
+    pub const fn locator(self) -> &'input SourceObjectLocator {
         self.locator
     }
 
@@ -342,11 +342,11 @@ impl<'input> OwnerProvenanceAuthoring<'input> {
         Self { owner, provenance }
     }
 
-    pub(in crate::canonical_scene::store) const fn owner(self) -> ProfileOwner {
+    pub const fn owner(self) -> ProfileOwner {
         self.owner
     }
 
-    pub(in crate::canonical_scene::store) const fn provenance(self) -> &'input [ProvenanceLocalId] {
+    pub const fn provenance(self) -> &'input [ProvenanceLocalId] {
         self.provenance
     }
 }
@@ -375,27 +375,19 @@ impl<'input> LineageAuthoringBatch<'input> {
         }
     }
 
-    pub(in crate::canonical_scene::store) const fn resources(
-        self,
-    ) -> &'input [ObservedResourceAuthoring<'input>] {
+    pub const fn resources(self) -> &'input [ObservedResourceAuthoring<'input>] {
         self.resources
     }
 
-    pub(in crate::canonical_scene::store) const fn source_identities(
-        self,
-    ) -> &'input [SourceIdentityAuthoring<'input>] {
+    pub const fn source_identities(self) -> &'input [SourceIdentityAuthoring<'input>] {
         self.source_identities
     }
 
-    pub(in crate::canonical_scene::store) const fn provenance_nodes(
-        self,
-    ) -> &'input [ProvenanceNodeAuthoring<'input>] {
+    pub const fn provenance_nodes(self) -> &'input [ProvenanceNodeAuthoring<'input>] {
         self.provenance_nodes
     }
 
-    pub(in crate::canonical_scene::store) const fn owner_provenance(
-        self,
-    ) -> &'input [OwnerProvenanceAuthoring<'input>] {
+    pub const fn owner_provenance(self) -> &'input [OwnerProvenanceAuthoring<'input>] {
         self.owner_provenance
     }
 }

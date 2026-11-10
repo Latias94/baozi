@@ -1,0 +1,457 @@
+//! Direct parser services. The host owns operation entry, accounting and publication.
+use super::*;
+
+impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
+    pub(crate) fn with_services<T>(
+        &mut self,
+        action: impl FnOnce(&mut ParseServices<'_, '_, 'session>) -> ParseResult<T>,
+    ) -> ParseResult<T> {
+        self.with_operation(|root| action(&mut root.services()?))
+    }
+
+    /// Checks cancellation and the terminal session state before another bounded batch.
+    pub fn poll(&mut self) -> ParseResult<()> {
+        self.charge_batch([])
+    }
+
+    /// Admits one bounded source or semantic batch before it is processed.
+    ///
+    /// Parser admissions increase attempted work. They do not claim that an unobserved parser
+    /// body completed; host IO, retained writes and canonical operations record their own work.
+    pub fn charge(&mut self, class: ImportWorkClass, amount: u64) -> ParseResult<()> {
+        self.charge_batch([(class, amount)])
+    }
+
+    /// Admits the dimensions of one semantic batch without parser roles or completion frames.
+    pub fn charge_batch<const N: usize>(
+        &mut self,
+        charges: [(ImportWorkClass, u64); N],
+    ) -> ParseResult<()> {
+        preflight_terminal(self.terminal)?;
+        if self.callback_active.get() {
+            return Err(self.descriptor_contract_failure("parse-capability-reentered"));
+        }
+        let exceeded = charges.iter().find_map(|(class, amount)| {
+            class
+                .accounting(self.limits)
+                .1
+                .filter(|(_, limit)| amount > limit)
+        });
+        if let Some((resource, limit)) = exceeded {
+            self.store_owner
+                .admit_service_work([])
+                .map_err(|cause| latch_abort(self.terminal, cause.into_scope_abort_cause()))?;
+            return Err(self.resource_limit_exceeded(resource, limit));
+        }
+        self.store_owner
+            .admit_service_work(
+                charges.map(|(class, amount)| (class.accounting(self.limits).0, amount)),
+            )
+            .map_err(|cause| latch_abort(self.terminal, cause.into_scope_abort_cause()))
+    }
+
+    pub fn allocation_failure(&self, resource: &'static str) -> ParseFailure {
+        latch_abort(self.terminal, ScopeAbortCause::Allocation { resource })
+    }
+
+    pub(crate) fn descriptor_contract_failure(&self, code: &'static str) -> ParseFailure {
+        latch_abort(self.terminal, ScopeAbortCause::DescriptorContract { code })
+    }
+
+    pub(crate) fn session_issuer(&self) -> &'session DependencyOriginIssuer {
+        self.dependency_origin_issuer
+    }
+
+    pub(crate) fn text_profile(&self) -> Option<&crate::TextProfile> {
+        self.entry.descriptor().text_profile()
+    }
+
+    pub(crate) fn diagnostic_source_is_primary(&self, source: &DiagnosticSource<'_>) -> bool {
+        source.authority() == self.primary_authority
+            && source.path() == self.primary_source
+            && std::ptr::eq(source.bytes(), self.primary_bytes)
+    }
+
+    pub(crate) fn check_session(&self, issuer: &DependencyOriginIssuer) -> ParseResult<()> {
+        preflight_terminal(self.terminal)?;
+        if std::ptr::eq(issuer, self.dependency_origin_issuer) {
+            Ok(())
+        } else {
+            Err(self.descriptor_contract_failure("parse-storage-foreign-session"))
+        }
+    }
+
+    pub fn resource_limit_exceeded(&self, resource: &'static str, limit: u64) -> ParseFailure {
+        latch_abort(
+            self.terminal,
+            ScopeAbortCause::ResourceLimit { resource, limit },
+        )
+    }
+
+    pub fn enforce_resource_limit(
+        &self,
+        resource: &'static str,
+        value: u64,
+        limit: u64,
+    ) -> ParseResult<()> {
+        preflight_terminal(self.terminal)?;
+        if value > limit {
+            Err(self.resource_limit_exceeded(resource, limit))
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn format_failure<P: FormatFailureEvidenceProducer>(
+        &mut self,
+        producer: P,
+    ) -> ParseFailure {
+        match self.with_services(|services| Ok(services.format_failure(producer))) {
+            Ok(failure) | Err(failure) => failure,
+        }
+    }
+
+    /// Creates fallible typed scratch storage owned by this session.
+    pub fn vec<T>(&self, resource: &'static str) -> MeteredVec<'session, T> {
+        MeteredVec {
+            values: Vec::new(),
+            capacity: None,
+            identity: self.storage_identity(),
+            class: ImportStorageClass::FormatNormalization,
+            resource,
+        }
+    }
+
+    pub fn string(&self, resource: &'static str) -> MeteredString<'session> {
+        MeteredString {
+            value: String::new(),
+            capacity: None,
+            identity: self.storage_identity(),
+            class: ImportStorageClass::FormatNormalization,
+            resource,
+        }
+    }
+
+    pub fn ordered_map<K, V>(&self, resource: &'static str) -> MeteredOrderedMap<'session, K, V> {
+        MeteredOrderedMap {
+            value: OrderedMap::new(),
+            capacity: None,
+            identity: self.storage_identity(),
+            class: ImportStorageClass::FormatNormalization,
+            resource,
+        }
+    }
+
+    fn storage_identity(&self) -> StorageIdentity<'session> {
+        StorageIdentity {
+            issuer: self.dependency_origin_issuer,
+            terminal: self.terminal,
+        }
+    }
+
+    pub fn reserve<T>(
+        &mut self,
+        values: &mut MeteredVec<'session, T>,
+        additional: usize,
+    ) -> ParseResult<()> {
+        self.with_services(|services| values.try_reserve(services, additional))
+    }
+
+    pub fn push<T>(&mut self, values: &mut MeteredVec<'session, T>, value: T) -> ParseResult<()> {
+        self.check_session(values.identity.issuer)?;
+        if values.len() < values.capacity() {
+            values.try_push_reserved(value)
+        } else {
+            self.with_services(|services| values.try_push(services, value))
+        }
+    }
+
+    pub fn extend<T: Copy>(
+        &mut self,
+        values: &mut MeteredVec<'session, T>,
+        source: &[T],
+    ) -> ParseResult<()> {
+        self.reserve(values, source.len())?;
+        for chunk in source.chunks(metered_copy_chunk_len::<T>()) {
+            self.poll()?;
+            values.try_extend_from_slice_reserved(chunk)?;
+        }
+        Ok(())
+    }
+
+    pub fn resize<T: Copy>(
+        &mut self,
+        values: &mut MeteredVec<'session, T>,
+        len: usize,
+        value: T,
+    ) -> ParseResult<()> {
+        self.with_services(|services| values.try_resize(services, len, value))
+    }
+
+    pub fn reserve_string(
+        &mut self,
+        value: &mut MeteredString<'session>,
+        additional: usize,
+    ) -> ParseResult<()> {
+        self.with_services(|services| value.try_reserve(services, additional))
+    }
+
+    pub fn append(&mut self, value: &mut MeteredString<'session>, text: &str) -> ParseResult<()> {
+        self.check_session(value.identity.issuer)?;
+        self.reserve_string(value, text.len())?;
+        let mut start = 0;
+        while start < text.len() {
+            let mut end = (start + METERED_COPY_POLL_INTERVAL).min(text.len());
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            self.poll()?;
+            value.try_push_str_reserved(&text[start..end])?;
+            start = end;
+        }
+        Ok(())
+    }
+
+    pub fn append_char(
+        &mut self,
+        value: &mut MeteredString<'session>,
+        character: char,
+    ) -> ParseResult<()> {
+        self.with_services(|services| value.try_push_char(services, character))
+    }
+
+    pub fn write_fmt(
+        &mut self,
+        value: &mut MeteredString<'session>,
+        arguments: fmt::Arguments<'_>,
+    ) -> ParseResult<()> {
+        self.with_services(|services| value.try_write_fmt(services, arguments))
+    }
+
+    pub fn reserve_map<K: Ord, V>(
+        &mut self,
+        values: &mut MeteredOrderedMap<'session, K, V>,
+        additional: usize,
+    ) -> ParseResult<()> {
+        self.with_services(|services| values.try_reserve(services, additional))
+    }
+
+    pub fn insert<K: Ord, V>(
+        &mut self,
+        values: &mut MeteredOrderedMap<'session, K, V>,
+        key: K,
+        value: V,
+    ) -> ParseResult<Option<V>> {
+        self.with_services(|services| values.try_insert(services, key, value))
+    }
+
+    pub fn backend_allowance(
+        &mut self,
+        bytes: u64,
+    ) -> ParseResult<MeteredOpaqueAllowance<'session>> {
+        self.with_services(|services| {
+            services.metered_opaque_allowance(ImportStorageClass::BackendDecode, bytes)
+        })
+    }
+
+    pub fn decoded_text(
+        &mut self,
+        len: usize,
+        resource: &'static str,
+    ) -> ParseResult<MeteredDecodedText<'session>> {
+        self.with_services(|services| services.metered_decoded_text(len, resource))
+    }
+
+    pub fn append_decoded(
+        &mut self,
+        value: &mut MeteredDecodedText<'session>,
+        text: &str,
+    ) -> ParseResult<()> {
+        self.check_session(value.identity.issuer)?;
+        let mut start = 0;
+        while start < text.len() {
+            let mut end = (start + METERED_COPY_POLL_INTERVAL).min(text.len());
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            self.poll()?;
+            value.try_push_str_reserved(&text[start..end])?;
+            start = end;
+        }
+        Ok(())
+    }
+
+    pub fn finish_decoded(
+        &mut self,
+        value: MeteredDecodedText<'session>,
+    ) -> ParseResult<MeteredDecodedText<'session>> {
+        self.with_services(|services| value.finish_exact(services))
+    }
+
+    pub fn dependency(
+        &mut self,
+        origin: &DependencyOrigin<'session>,
+        role: &DependencyRoleId,
+        reference: &str,
+    ) -> ParseResult<DependencyOutcome<'session>> {
+        self.with_operation(|root| root.dependency(origin, role, reference))
+    }
+
+    pub fn into_available_dependency(
+        &mut self,
+        outcome: DependencyOutcome<'session>,
+    ) -> ParseResult<DependencySnapshot<'session>> {
+        preflight_terminal(self.terminal)?;
+        outcome
+            .into_result()
+            .map_err(|_| self.descriptor_contract_failure("required-dependency-became-unavailable"))
+    }
+
+    pub fn report_progress(
+        &mut self,
+        phase: ImportProgressPhase,
+        unit: ImportProgressUnit,
+        completed: u64,
+        total: Option<u64>,
+    ) -> ParseResult<()> {
+        self.with_services(|services| services.report_progress(phase, unit, completed, total))
+    }
+
+    pub fn emit_diagnostic(
+        &mut self,
+        severity: DiagnosticSeverity,
+        code: DiagnosticCode,
+        message: fmt::Arguments<'_>,
+    ) -> ParseResult<()> {
+        self.with_services(|services| services.emit_diagnostic(severity, code, message))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn emit_diagnostic_with(
+        &mut self,
+        severity: DiagnosticSeverity,
+        code: DiagnosticCode,
+        phase: ImportProgressPhase,
+        source: DiagnosticSource<'_>,
+        range: Option<DiagnosticByteRange>,
+        object_path: Option<&str>,
+        details: impl FnOnce(&mut dyn DiagnosticDetailSink),
+        message: fmt::Arguments<'_>,
+    ) -> ParseResult<()> {
+        self.with_services(|services| {
+            services.emit_diagnostic_with(
+                severity,
+                code,
+                phase,
+                source,
+                range,
+                object_path,
+                details,
+                message,
+            )
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn emit_text_diagnostic_with(
+        &mut self,
+        severity: DiagnosticSeverity,
+        code: DiagnosticCode,
+        phase: ImportProgressPhase,
+        location: TextDiagnosticLocation<'_>,
+        object_path: Option<&str>,
+        details: impl FnOnce(&mut dyn DiagnosticDetailSink),
+        message: fmt::Arguments<'_>,
+    ) -> ParseResult<()> {
+        self.with_services(|services| {
+            services.emit_text_diagnostic_with(
+                severity,
+                code,
+                phase,
+                location,
+                object_path,
+                details,
+                message,
+            )
+        })
+    }
+
+    pub fn record_format_recovery(
+        &mut self,
+        code: DiagnosticCode,
+        source: DiagnosticSource<'_>,
+        range: DiagnosticByteRange,
+        message: fmt::Arguments<'_>,
+    ) -> ParseResult<()> {
+        self.with_services(|services| services.record_format_recovery(code, source, range, message))
+    }
+
+    pub fn record_source_semantic_loss(
+        &mut self,
+        code: DiagnosticCode,
+        subject: SourceScopeEntityKind,
+        object_path: &str,
+        details: impl FnOnce(&mut dyn DiagnosticDetailSink),
+        message: fmt::Arguments<'_>,
+    ) -> ParseResult<()> {
+        self.with_services(|services| {
+            services.record_source_semantic_loss(code, subject, object_path, details, message)
+        })
+    }
+
+    pub fn source_scope_builder(
+        &mut self,
+        request: SourceScopeSelectionRequest,
+        outcome: SourceScopeSelectionOutcome,
+    ) -> ParseResult<SourceScopeRecordBuilder<'session>> {
+        self.with_services(|services| services.source_scope_builder(request, outcome))
+    }
+
+    pub fn record_source_scope(
+        &mut self,
+        record: FinalizedSourceScopeRecord<'session>,
+    ) -> ParseResult<()> {
+        self.with_services(|services| services.record_source_scope(record))
+    }
+
+    pub(crate) fn record_format_recovery_with_location(
+        &mut self,
+        code: DiagnosticCode,
+        source: DiagnosticSource<'_>,
+        range: DiagnosticByteRange,
+        location: Option<DiagnosticLineColumn>,
+        message: fmt::Arguments<'_>,
+    ) -> ParseResult<()> {
+        self.with_services(|services| {
+            services.record_format_recovery_with_location(code, source, range, location, message)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn emit_diagnostic_with_location(
+        &mut self,
+        severity: DiagnosticSeverity,
+        code: DiagnosticCode,
+        phase: ImportProgressPhase,
+        source: DiagnosticSource<'_>,
+        range: Option<DiagnosticByteRange>,
+        location: Option<DiagnosticLineColumn>,
+        object_path: Option<&str>,
+        details: impl FnOnce(&mut dyn DiagnosticDetailSink),
+        message: fmt::Arguments<'_>,
+    ) -> ParseResult<()> {
+        self.with_services(|services| {
+            services.emit_diagnostic_with_location(
+                severity,
+                code,
+                phase,
+                source,
+                range,
+                location,
+                object_path,
+                details,
+                message,
+            )
+        })
+    }
+}

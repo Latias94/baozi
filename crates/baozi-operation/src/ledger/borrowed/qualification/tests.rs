@@ -99,7 +99,7 @@ struct Observation {
     completed: Option<CompletedPhase<u8>>,
     work_mode: WorkMode,
     open_envelopes: u64,
-    open_roles: [bool; 4],
+    open_roles: [bool; 2],
     protected_dimension: Option<usize>,
     integrity_fault: bool,
     dimension_staging: [(u8, DimensionSnapshot); 6],
@@ -137,8 +137,6 @@ fn observe(owner: &TestLedger, state: &StorageView<'_, u8, u8>) -> Observation {
         open_envelopes: owner.work_header.open_envelopes,
         open_roles: [
             owner.work_header.producer_open,
-            owner.work_header.parser_parent_open,
-            owner.work_header.parser_child_open,
             owner.work_header.protected_open,
         ],
         protected_dimension: owner.work_header.protected_dimension,

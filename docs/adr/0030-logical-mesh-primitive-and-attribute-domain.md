@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-10
-updated: 2026-11-02
+updated: 2026-11-10
 authors:
   - Codex
 decision_type: architecture
@@ -121,10 +121,10 @@ The current built-in schema is normative:
 | Semantic | Allowed domain | Allowed format |
 | --- | --- | --- |
 | `POSITION` | Vertex | `F32 x 3` or `F64 x 3`, no normalization |
-| `NORMAL` | Vertex or Corner | `F32 x 3` or `F64 x 3`, no normalization |
+| `NORMAL` | Vertex, Corner, or Face | `F32 x 3` or `F64 x 3`, no normalization |
 | `TANGENT` | Vertex or Corner | `F32 x 4` or `F64 x 4`, no normalization; lane 4 is handedness |
 | `TEXCOORD_n` | Vertex or Corner | evaluated `F32` or `F64`, with 1, 2, or 3 lanes; admitted normalized source encodings retain their adapter-defined evaluation |
-| `COLOR_n` | Vertex, Corner, Face, or Instance | `F32`, `UNorm U8`, or `UNorm U16`, with 3 or 4 lanes |
+| `COLOR_n` | Vertex, Corner, or Face | `F32` or `F64`, with 3 or 4 lanes; normalized source integers use their format's declared evaluation |
 | `SMOOTHING_GROUP` | Face | `U32 x 1`, no normalization; zero means off |
 
 Each `TANGENT` descriptor also owns typed construction and bitangent reconstruction declarations.

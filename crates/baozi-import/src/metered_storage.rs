@@ -890,7 +890,7 @@ mod tests {
             let account = &store.account;
             crate::scope::testing::with_context(&mut store.owner, |context| {
                 context
-                    .with_execution(|exec| -> crate::ParseResult<_> {
+                    .with_operation(|exec| -> crate::ParseResult<_> {
                         let storage = crate::scope::testing::storage_observation(
                             exec,
                             ImportDimension::CanonicalOutputBytes,

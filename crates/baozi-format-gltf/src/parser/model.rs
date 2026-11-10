@@ -1,4 +1,5 @@
 //! Owned glTF meaning and session snapshot references after backend teardown.
+
 //!
 //! Every collection uses the import session's admitted storage. No decoder handle or
 //! decoder-dependent borrow is retained by this model.
@@ -170,21 +171,18 @@ pub(super) struct ExternalImageResources<'scope> {
 impl ExternalImageResources<'_> {
     pub(super) fn get(
         &self,
-        ctx: &mut baozi_import::ParseRoot<'_, '_, '_>,
+        ctx: &mut baozi_import::ParseContext<'_, '_>,
         image_index: usize,
     ) -> super::Result<Option<(u32, &DependencySnapshot<'_>)>> {
         let values = self.values.as_slice();
         // Collection follows source image order, including gaps for unselected/embedded images.
         // Prepay the binary-search comparison bound; one search takes at most usize::BITS + 1.
         let comparisons = u64::from(usize::BITS - values.len().leading_zeros()) + 1;
-        let layout = ctx.bind_group([baozi_import::ImportWorkClass::WorkUnits])?;
-        let found = ctx.child(&layout, [comparisons], |child| {
-            child.run([comparisons], || {
-                Ok::<_, baozi_import::ParseFailure>(
-                    values.binary_search_by_key(&image_index, |resource| resource.image_index),
-                )
-            })
-        })?;
+
+        let found = {
+            ctx.charge_batch([(baozi_import::ImportWorkClass::WorkUnits, comparisons)])?;
+            values.binary_search_by_key(&image_index, |resource| resource.image_index)
+        };
         let Ok(index) = found else {
             return Ok(None);
         };
@@ -249,10 +247,15 @@ pub(super) struct AppearanceStorage<'scope> {
     pub(super) material_ids: MeteredVec<'scope, Option<MaterialLocalId>>,
 }
 
+pub(super) enum AttributeValues<'scope> {
+    F32(MeteredVec<'scope, f32>),
+    U32(MeteredVec<'scope, u32>),
+}
+
 pub(super) struct AttributeStorage<'scope> {
     pub(super) semantic: AttributeSemantic,
     pub(super) lanes: u8,
-    pub(super) values: MeteredVec<'scope, f32>,
+    pub(super) values: AttributeValues<'scope>,
     pub(super) provenance: AccessorSources,
 }
 

@@ -10,15 +10,14 @@ use baozi_import::{
     FormatSelection, ImportCause, ImportConfigOverlay, ImportDimension, ImportFailure,
     ImportLossKind, ImportOperationControl, ImportPhase, ImportPlan, ImportProgressPhase,
     ImportProgressUnit, ImportReport, ImportRequest, ImportRequestLayer, ImportResult,
-    ImportStorageClass, ImportTerminalCause, ImportTerminalFailureClass, ImportWorkClass,
-    InputReplayStatus, LossPolicy, ManifestObservedOnlyReason, ManifestReference,
-    ManifestRelationOutcome, ManifestResourceIdentityStability, ManifestSessionDependentReason,
-    ManifestUnavailableClass, ManifestUnavailableReplay, MeteredDecodedText, MeteredVec,
-    NoFormatOptions, OptionCompileError, OptionCompileLimits, ParseContext, ParseResult,
-    ReadConfidence, ReadHint, RegistryBuildLimits, RegistryBuildScope, RegistryBuilder,
-    ResourceLimits, ResourceLimitsOverlay, ScopeAbortCause, TextBomPolicy, TextControlPolicy,
-    TextDecodingMode, TextHardCaps, TextInputOptions, TextLexicalMode, TextNewline, TextProfile,
-    TextSourceEncoding, TrustedExtensionBoundary,
+    ImportTerminalCause, ImportTerminalFailureClass, ImportWorkClass, InputReplayStatus,
+    LossPolicy, ManifestObservedOnlyReason, ManifestReference, ManifestRelationOutcome,
+    ManifestResourceIdentityStability, ManifestSessionDependentReason, ManifestUnavailableClass,
+    ManifestUnavailableReplay, MeteredDecodedText, MeteredVec, NoFormatOptions, OptionCompileError,
+    OptionCompileLimits, ParseContext, ParseResult, ReadConfidence, ReadHint, RegistryBuildLimits,
+    RegistryBuildScope, RegistryBuilder, ResourceLimits, ResourceLimitsOverlay, ScopeAbortCause,
+    TextBomPolicy, TextControlPolicy, TextDecodingMode, TextHardCaps, TextInputOptions,
+    TextLexicalMode, TextNewline, TextProfile, TextSourceEncoding, TrustedExtensionBoundary,
 };
 use baozi_io::{
     AssetIo, AssetLength, AssetOpenError, AssetOpenErrorKind, AssetOpenStage, AssetOpenWorkError,
@@ -207,57 +206,54 @@ impl Format for RecordingImporter {
         _options: &Self::Options,
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
-        context.with_execution(|exec| -> ParseResult<()> {
-            self.primary_addresses
-                .lock()
-                .expect("recording mutex")
-                .push(exec.primary_bytes().as_ptr() as usize);
-            self.primary_views
-                .lock()
-                .expect("recording mutex")
-                .push(exec.primary_bytes().to_vec());
-            if let Some((role, _, behavior)) = &self.dependency {
-                match behavior {
-                    DependencyBehavior::RequiredCaught => {
-                        let _ignored = support::required_root_dependency(exec, role, "missing.bin");
-                    }
-                    DependencyBehavior::RequiredAvailableWithDiagnostic => {
-                        let diagnostic_source = exec.services()?.diagnostic_source();
-                        assert_eq!(diagnostic_source.path(), exec.source());
-                        assert_eq!(diagnostic_source.bytes(), exec.primary_bytes());
-                        let dependency =
-                            support::required_root_dependency(exec, role, "missing.bin")?;
-                        assert_eq!(dependency.bytes(), b"dependency");
-                    }
-                    DependencyBehavior::RequiredAvailableTwice => {
-                        let first = support::required_root_dependency(exec, role, "missing.bin")?;
-                        let second = support::required_root_dependency(exec, role, "missing.bin")?;
-                        self.dependency_views
-                            .lock()
-                            .expect("recording mutex")
-                            .extend([first.bytes().to_vec(), second.bytes().to_vec()]);
-                        self.dependency_dispositions
-                            .lock()
-                            .expect("recording mutex")
-                            .extend([first.cache_disposition(), second.cache_disposition()]);
-                    }
-                    DependencyBehavior::OptionalTwice => {
-                        let first = support::root_dependency(exec, role, "missing.bin")?;
-                        let second = support::root_dependency(exec, role, "missing.bin")?;
-                        assert!(first.unavailable_evidence().is_some());
-                        assert!(second.unavailable_evidence().is_some());
-                    }
-                    DependencyBehavior::OptionalThenFail => {
-                        let dependency = support::root_dependency(exec, role, "missing.bin")?;
-                        assert!(dependency.unavailable_evidence().is_some());
-                        return Err(exec.format_failure(TestFormatCause::new(Arc::new(
-                            FormatFailureProducerObservation::default(),
-                        ))));
-                    }
+        self.primary_addresses
+            .lock()
+            .expect("recording mutex")
+            .push(context.primary_bytes().as_ptr() as usize);
+        self.primary_views
+            .lock()
+            .expect("recording mutex")
+            .push(context.primary_bytes().to_vec());
+        if let Some((role, _, behavior)) = &self.dependency {
+            match behavior {
+                DependencyBehavior::RequiredCaught => {
+                    let _ignored = support::required_root_dependency(context, role, "missing.bin");
+                }
+                DependencyBehavior::RequiredAvailableWithDiagnostic => {
+                    let diagnostic_source = context.diagnostic_source();
+                    assert_eq!(diagnostic_source.path(), context.source());
+                    assert_eq!(diagnostic_source.bytes(), context.primary_bytes());
+                    let dependency =
+                        support::required_root_dependency(context, role, "missing.bin")?;
+                    assert_eq!(dependency.bytes(), b"dependency");
+                }
+                DependencyBehavior::RequiredAvailableTwice => {
+                    let first = support::required_root_dependency(context, role, "missing.bin")?;
+                    let second = support::required_root_dependency(context, role, "missing.bin")?;
+                    self.dependency_views
+                        .lock()
+                        .expect("recording mutex")
+                        .extend([first.bytes().to_vec(), second.bytes().to_vec()]);
+                    self.dependency_dispositions
+                        .lock()
+                        .expect("recording mutex")
+                        .extend([first.cache_disposition(), second.cache_disposition()]);
+                }
+                DependencyBehavior::OptionalTwice => {
+                    let first = support::root_dependency(context, role, "missing.bin")?;
+                    let second = support::root_dependency(context, role, "missing.bin")?;
+                    assert!(first.unavailable_evidence().is_some());
+                    assert!(second.unavailable_evidence().is_some());
+                }
+                DependencyBehavior::OptionalThenFail => {
+                    let dependency = support::root_dependency(context, role, "missing.bin")?;
+                    assert!(dependency.unavailable_evidence().is_some());
+                    return Err(context.format_failure(TestFormatCause::new(Arc::new(
+                        FormatFailureProducerObservation::default(),
+                    ))));
                 }
             }
-            Ok(())
-        })?;
+        }
         match self.scene_name {
             Some(name) => support::submit_named_scene(context, name),
             None => support::submit_minimal_scene(context),
@@ -538,9 +534,7 @@ impl Format for FormatFailingImporter {
         _options: &Self::Options,
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
-        context.with_execution(|exec| -> ParseResult<()> {
-            Err(exec.format_failure(TestFormatCause::new(Arc::clone(&self.observation))))
-        })
+        Err(context.format_failure(TestFormatCause::new(Arc::clone(&self.observation))))
     }
 }
 
@@ -580,11 +574,9 @@ impl Format for OversizedFormatFailingImporter {
         _options: &Self::Options,
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
-        context.with_execution(|exec| -> ParseResult<()> {
-            Err(exec.format_failure(OversizedFormatCause {
-                _payload: [0; 4 * 1024 + 1],
-            }))
-        })
+        Err(context.format_failure(OversizedFormatCause {
+            _payload: [0; 4 * 1024 + 1],
+        }))
     }
 }
 
@@ -803,27 +795,23 @@ impl Format for EvidenceStorageImporter {
         _options: &Self::Options,
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
-        context.with_execution(|exec| -> ParseResult<()> {
-            let mut storage = exec
-                .services()?
-                .metered_vec(ImportStorageClass::FormatNormalization, "evidence-storage");
-            if self.reserve_capacity {
-                storage.try_reserve(&mut exec.services()?, 1)?;
-            }
-            let decoded = if matches!(self.phase, EvidenceStoragePhase::DecodedStorage) {
-                Some(RefCell::new(exec.services()?.metered_decoded_text(
-                    usize::from(self.reserve_capacity),
-                    "evidence-decoded-text",
-                )?))
-            } else {
-                None
-            };
-            Err(exec.format_failure(EvidenceStorageProducer {
-                phase: self.phase,
-                storage: RefCell::new(storage),
-                decoded,
-            }))
-        })
+        let mut storage = context.vec("evidence-storage");
+        if self.reserve_capacity {
+            context.reserve(&mut storage, 1)?;
+        }
+        let decoded = if matches!(self.phase, EvidenceStoragePhase::DecodedStorage) {
+            Some(RefCell::new(context.decoded_text(
+                usize::from(self.reserve_capacity),
+                "evidence-decoded-text",
+            )?))
+        } else {
+            None
+        };
+        Err(context.format_failure(EvidenceStorageProducer {
+            phase: self.phase,
+            storage: RefCell::new(storage),
+            decoded,
+        }))
     }
 }
 
@@ -957,36 +945,33 @@ impl Format for DiagnosticPanickingImporter {
         _options: &Self::Options,
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
-        context.with_execution(|exec| -> ParseResult<()> {
-            let code = baozi_import::DiagnosticCode::new("test.diagnostic_panic").unwrap();
-            let mut services = exec.services()?;
-            match self.mode {
-                DiagnosticPanicMode::Details => services.emit_diagnostic_with(
+        let code = baozi_import::DiagnosticCode::new("test.diagnostic_panic").unwrap();
+        let services = &mut *context;
+        match self.mode {
+            DiagnosticPanicMode::Details => services.emit_diagnostic_with(
+                baozi_import::DiagnosticSeverity::Warning,
+                code,
+                ImportProgressPhase::Decode,
+                services.diagnostic_source(),
+                None,
+                None,
+                |_| panic!("diagnostic details panic"),
+                format_args!("diagnostic details panic"),
+            )?,
+            DiagnosticPanicMode::Message => {
+                let message = PanickingDiagnosticMessage;
+                services.emit_diagnostic_with(
                     baozi_import::DiagnosticSeverity::Warning,
                     code,
                     ImportProgressPhase::Decode,
                     services.diagnostic_source(),
                     None,
                     None,
-                    |_| panic!("diagnostic details panic"),
-                    format_args!("diagnostic details panic"),
-                )?,
-                DiagnosticPanicMode::Message => {
-                    let message = PanickingDiagnosticMessage;
-                    services.emit_diagnostic_with(
-                        baozi_import::DiagnosticSeverity::Warning,
-                        code,
-                        ImportProgressPhase::Decode,
-                        services.diagnostic_source(),
-                        None,
-                        None,
-                        |_| {},
-                        format_args!("{message}"),
-                    )?;
-                }
+                    |_| {},
+                    format_args!("{message}"),
+                )?;
             }
-            Ok(())
-        })?;
+        }
         support::submit_minimal_scene(context)
     }
 }
@@ -1028,11 +1013,8 @@ impl Format for NormalizationAdmissionImporter {
         _options: &Self::Options,
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
-        context.with_execution(|exec| -> ParseResult<()> {
-            let _dependency =
-                support::required_root_dependency(exec, &self.role, &self.raw_reference)?;
-            Ok(())
-        })?;
+        let _dependency =
+            support::required_root_dependency(context, &self.role, &self.raw_reference)?;
         support::submit_minimal_scene(context)
     }
 }
@@ -1077,18 +1059,14 @@ impl Format for TerminalLatchImporter {
         _options: &Self::Options,
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
-        let result = context.with_execution(|exec| -> ParseResult<()> {
-            let mut resize_storage = exec.services()?.metered_vec::<u8>(
-                ImportStorageClass::BackendDecode,
-                "terminal-latch-resize-storage",
-            );
-            resize_storage.try_push(&mut exec.services()?, 0)?;
+        let result = (|| -> ParseResult<()> {
+            let mut resize_storage = context.vec::<u8>("terminal-latch-resize-storage");
+            context.push(&mut resize_storage, 0)?;
             let resize_capacity = resize_storage.capacity();
-            let work = exec.bind_group([ImportWorkClass::WorkUnits])?;
             let first_failure = match self.trigger {
                 TerminalLatchTrigger::MissingRequiredDependency => {
                     match support::required_root_dependency(
-                        exec,
+                        context,
                         &self.required_role,
                         "missing.bin",
                     ) {
@@ -1096,13 +1074,13 @@ impl Format for TerminalLatchImporter {
                         Err(failure) => failure,
                     }
                 }
-                TerminalLatchTrigger::ResourceLimit => exec
-                    .services()?
+                TerminalLatchTrigger::ResourceLimit => context
                     .enforce_resource_limit("terminal-latch-trigger", 2, 1)
                     .expect_err("the injected resource limit must fail"),
                 TerminalLatchTrigger::Cancellation => {
                     self.cancellation.cancel();
-                    exec.poll()
+                    context
+                        .poll()
                         .expect_err("the injected cancellation must fail")
                 }
             };
@@ -1117,76 +1095,63 @@ impl Format for TerminalLatchImporter {
                 }
             };
             record_late_success(
-                support::root_dependency(exec, &self.optional_role, "late-optional.bin").is_ok(),
+                support::root_dependency(context, &self.optional_role, "late-optional.bin").is_ok(),
             );
             record_late_success(
-                support::required_root_dependency(exec, &self.required_role, "late-required.bin")
-                    .is_ok(),
-            );
-            record_late_success(
-                exec.child(&work, [1], |child| -> ParseResult<()> {
-                    child.run([1], || Ok(()))
-                })
+                support::required_root_dependency(
+                    context,
+                    &self.required_role,
+                    "late-required.bin",
+                )
                 .is_ok(),
             );
+            record_late_success(context.charge(ImportWorkClass::WorkUnits, 1).is_ok());
+            record_late_success(context.backend_allowance(1).is_ok());
             record_late_success(
-                exec.services()
-                    .and_then(|mut services| {
-                        services.metered_opaque_allowance(ImportStorageClass::BackendDecode, 1)
-                    })
+                context
+                    .reserve(&mut resize_storage, resize_capacity)
                     .is_ok(),
             );
             record_late_success(
-                exec.services()
-                    .and_then(|mut services| {
-                        resize_storage.try_reserve(&mut services, resize_capacity)
-                    })
+                context
+                    .report_progress(
+                        ImportProgressPhase::Decode,
+                        ImportProgressUnit::Records,
+                        0,
+                        None,
+                    )
                     .is_ok(),
             );
             record_late_success(
-                exec.services()
-                    .and_then(|mut services| {
-                        services.report_progress(
-                            ImportProgressPhase::Decode,
-                            ImportProgressUnit::Records,
-                            0,
-                            None,
-                        )
-                    })
-                    .is_ok(),
-            );
-            record_late_success(
-                exec.services()
-                    .and_then(|services| services.enforce_resource_limit("late-noop-limit", 0, 1))
+                context
+                    .enforce_resource_limit("late-noop-limit", 0, 1)
                     .is_ok(),
             );
 
             let diagnostic_callbacks = Arc::clone(&self.diagnostic_callbacks);
             record_late_success(
-                exec.services()
-                    .and_then(|mut services| {
-                        services.emit_diagnostic_with(
-                            baozi_import::DiagnosticSeverity::Warning,
-                            baozi_import::DiagnosticCode::new("test.late_diagnostic").unwrap(),
-                            ImportProgressPhase::Decode,
-                            services.diagnostic_source(),
-                            None,
-                            None,
-                            move |_| {
-                                diagnostic_callbacks.fetch_add(1, Ordering::AcqRel);
-                            },
-                            format_args!("late diagnostic"),
-                        )
-                    })
+                context
+                    .emit_diagnostic_with(
+                        baozi_import::DiagnosticSeverity::Warning,
+                        baozi_import::DiagnosticCode::new("test.late_diagnostic").unwrap(),
+                        ImportProgressPhase::Decode,
+                        context.diagnostic_source(),
+                        None,
+                        None,
+                        move |_| {
+                            diagnostic_callbacks.fetch_add(1, Ordering::AcqRel);
+                        },
+                        format_args!("late diagnostic"),
+                    )
                     .is_ok(),
             );
 
-            let terminal_failure = exec.format_failure(LifecycleFormatCause {
+            let terminal_failure = context.format_failure(LifecycleFormatCause {
                 mode: FailureEvidenceMode::Normal,
                 visits: Arc::clone(&self.format_detail_callbacks),
             });
             Err(terminal_failure)
-        });
+        })();
         if self.attempt_late_capabilities && support::submit_minimal_scene(context).is_ok() {
             self.late_successes.fetch_add(1, Ordering::AcqRel);
         }
@@ -1241,8 +1206,8 @@ impl Format for LifecycleFailureImporter {
         _options: &Self::Options,
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
-        context.with_execution(|exec| -> ParseResult<()> {
-            let failure = exec.format_failure(LifecycleFormatCause {
+        {
+            let failure = context.format_failure(LifecycleFormatCause {
                 mode: self.evidence,
                 visits: Arc::clone(&self.visits),
             });
@@ -1250,7 +1215,7 @@ impl Format for LifecycleFailureImporter {
                 FailureReturnMode::Return => Err(failure),
                 FailureReturnMode::Swallow => {
                     drop(failure);
-                    Ok(())
+                    Ok::<(), baozi_import::ParseFailure>(())
                 }
                 FailureReturnMode::CancelAfterCreate => {
                     self.cancellation
@@ -1260,7 +1225,7 @@ impl Format for LifecycleFailureImporter {
                     Err(failure)
                 }
             }
-        })?;
+        }?;
         support::submit_minimal_scene(context)
     }
 }
@@ -3543,11 +3508,15 @@ fn swallowed_format_failure_is_a_descriptor_contract_failure() {
     let ImportCause::Scope(abort) = failure.cause() else {
         panic!("expected a scope contract failure")
     };
-    assert!(matches!(
-        abort.cause(),
-        ScopeAbortCause::DescriptorContract { code }
-            if *code == "format-failure-was-swallowed"
-    ));
+    assert!(
+        matches!(
+            abort.cause(),
+            ScopeAbortCause::DescriptorContract { code }
+                if *code == "format-failure-was-swallowed"
+        ),
+        "unexpected swallowed failure: {:?}",
+        abort.cause()
+    );
     assert_eq!(visits.load(Ordering::Acquire), 1);
     assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
@@ -3709,9 +3678,9 @@ impl Format for StructuredDiagnosticImporter {
         _options: &Self::Options,
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
-        context.with_execution(|exec| -> ParseResult<()> {
-            let source = exec.services()?.diagnostic_source();
-            exec.with_conformed_text_input(
+        let source = context.diagnostic_source();
+        context
+            .with_conformed_text_input(
                 source,
                 TextInputOptions::new(TextDecodingMode::RejectInvalid, "structured-diagnostic")
                     .with_line_index_resource("structured-diagnostic-line-index"),
@@ -3724,7 +3693,7 @@ impl Format for StructuredDiagnosticImporter {
                         .diagnostic_location(baozi_import::DiagnosticByteRange::new(2, 4).unwrap())
                         .expect("fixture range must belong to the second line");
                     for record in 0..self.diagnostic_count {
-                        children.services()?.emit_text_diagnostic_with(
+                        children.emit_text_diagnostic_with(
                             baozi_import::DiagnosticSeverity::Warning,
                             baozi_import::DiagnosticCode::new("test.structured_warning").unwrap(),
                             ImportProgressPhase::Decode,
@@ -3744,8 +3713,6 @@ impl Format for StructuredDiagnosticImporter {
                 },
             )?
             .expect("structured diagnostic fixture must conform");
-            Ok(())
-        })?;
         support::submit_minimal_scene(context)
     }
 }

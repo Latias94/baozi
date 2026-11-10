@@ -1,18 +1,18 @@
 use crate::mtl::{
     self, MaterialLibrary, ParsedMaterial, ParsedMetadata, ParsedMetadataValue, ParsedTexture,
 };
-use crate::obj::{Face, FaceVertex, ParsedObj, StateNameId};
+use crate::obj::{ParsedObj, PrimitiveKind, PrimitiveRecord, StateNameId, VertexReference};
 use crate::parser::usize_amount;
 use crate::{FORMAT_ID, ObjFailure, diffuse_texture_role};
 use baozi_import::authoring::{
     AlphaMode, AnimationAuthoringBatch, AppearanceAuthoringBatch, AttributeDomain,
     AttributeSemantic, AuthoredTransform, AuthoringRange, Color, ColorInterpretation,
-    DeformationAuthoringBatch, ExtensionValueRef, FormatId, GeometryAttributeAuthoring,
-    GeometryAuthoringBatch, GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring,
-    GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, ImageAuthoring, ImageLocalId,
-    LegacyMaterialFactors, LineageAuthoringBatch, LogicalMeshLocalId, LogicalMorphAuthoring,
-    MAX_ENTITY_NAME_BYTES, MaterialAuthoring, MaterialBindingAuthoring, MaterialFactors,
-    MaterialLocalId, MeshInstanceDeformationAuthoring, MetadataAuthoringBatch,
+    CustomAttributeSemantic, DeformationAuthoringBatch, ExtensionValueRef, FormatId,
+    GeometryAttributeAuthoring, GeometryAuthoringBatch, GeometryLogicalMeshAuthoring,
+    GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
+    ImageAuthoring, ImageLocalId, LegacyMaterialFactors, LineageAuthoringBatch, LogicalMeshLocalId,
+    LogicalMorphAuthoring, MAX_ENTITY_NAME_BYTES, MaterialAuthoring, MaterialBindingAuthoring,
+    MaterialFactors, MaterialLocalId, MeshInstanceDeformationAuthoring, MetadataAuthoringBatch,
     MetadataAuthoringEntry, NamespacedName, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId,
     ObservedResourceAuthoring, OwnerProvenanceAuthoring, Presence, PrimitiveDeformationAuthoring,
     ProfileAuthoringBatch, ProfileOwner, ProvenanceLocalId, ProvenanceNodeAuthoring,
@@ -24,9 +24,8 @@ use baozi_import::authoring::{
     TextureStrength, TextureTransform, Vec3,
 };
 use baozi_import::{
-    DependencySnapshot, DiagnosticCode, ImportStorageClass, ImportWorkClass, MeteredVec,
-    ParseChildren, ParseContext, ParseFailure, ParsePieceError, ParseResult, ParseRoot,
-    ParseServices, ParseWorkLayout, SourceScopeEntityKind,
+    DependencySnapshot, DiagnosticCode, ImportWorkClass, MeteredVec, ParseContext, ParseResult,
+    SourceScopeEntityKind,
 };
 
 mod dense;
@@ -38,9 +37,12 @@ const FALLBACK_RESOURCE_IDENTITY: &str = "session/obj-primary";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SegmentKey {
-    object: Option<StateNameId>,
-    group: Option<StateNameId>,
+    object: usize,
+    kind: PrimitiveKind,
     material: Option<StateNameId>,
+    texcoord: CornerChannelState,
+    normal: CornerChannelState,
+    texcoord_lanes: u8,
 }
 
 fn bounded_entity_name(name: &str) -> Option<&str> {
@@ -48,16 +50,19 @@ fn bounded_entity_name(name: &str) -> Option<&str> {
 }
 
 impl SegmentKey {
-    fn from_face(face: &Face<'_>) -> Self {
+    fn from_record(record: &PrimitiveRecord<'_>) -> Self {
+        let channel = |state| CornerChannelState {
+            has_source: state & 1 != 0,
+            has_missing: state & 2 != 0,
+        };
         Self {
-            object: face.object,
-            group: face.group,
-            material: face.material,
+            object: record.object,
+            kind: record.kind,
+            material: record.material,
+            texcoord: channel(record.channels.texcoord),
+            normal: channel(record.channels.normal),
+            texcoord_lanes: record.channels.texcoord_lanes,
         }
-    }
-
-    fn display_name(self) -> Option<StateNameId> {
-        self.group.or(self.object).or(self.material)
     }
 }
 
@@ -67,18 +72,13 @@ struct IndexedPosition {
     occurrence: usize,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct CornerChannelState {
     has_source: bool,
     has_missing: bool,
 }
 
 impl CornerChannelState {
-    fn observe(&mut self, source_is_present: bool) {
-        self.has_source |= source_is_present;
-        self.has_missing |= !source_is_present;
-    }
-
     const fn is_partial(self) -> bool {
         self.has_source && self.has_missing
     }
@@ -99,9 +99,9 @@ impl CornerChannelSelection {
         usize::from(self.texcoords) + usize::from(self.normals)
     }
 
-    fn retained_amount(self, exec: &ParseServices<'_, '_, '_>) -> ParseResult<u64> {
+    fn retained_amount(self, context: &ParseContext<'_, '_>) -> ParseResult<u64> {
         usize_amount(
-            exec,
+            context,
             self.retained_count(),
             "obj-canonical-attribute-stream-count",
         )
@@ -128,30 +128,22 @@ struct BuiltCornerProjection<'session, T> {
 
 impl<'session, T> BuiltCornerProjection<'session, T> {
     fn new(
-        children: &mut ParseChildren<'_, '_, 'session>,
+        context: &mut ParseContext<'session, '_>,
         corner_count: usize,
         source_value_count: usize,
         values_resource: &'static str,
         indices_resource: &'static str,
         indices_work_resource: &'static str,
     ) -> ParseResult<Self> {
-        let exec = &mut children.services()?;
-        let mut source_values =
-            exec.metered_vec(ImportStorageClass::FormatNormalization, values_resource);
-        let mut source_indices =
-            exec.metered_vec(ImportStorageClass::FormatNormalization, indices_resource);
-        source_values.try_reserve(exec, source_value_count)?;
-        source_indices.try_reserve(exec, corner_count)?;
+        let mut source_values = context.vec(values_resource);
+        let mut source_indices = context.vec(indices_resource);
+        context.reserve(&mut source_values, source_value_count)?;
+        context.reserve(&mut source_indices, corner_count)?;
         mtl::for_work_chunks(
-            children,
+            context,
             corner_count,
             indices_work_resource,
-            |work, range| {
-                work.run_returned_with_storage::<_, ObjFailure>(|mut storage| {
-                    storage.resize_vec(&mut source_indices, range.end, 0)?;
-                    Ok(((), [range.len() as u64]))
-                })
-            },
+            |context, range| context.resize(&mut source_indices, range.end, 0),
         )?;
         Ok(Self {
             source_values,
@@ -162,55 +154,34 @@ impl<'session, T> BuiltCornerProjection<'session, T> {
 
 struct SegmentBuilder<'session> {
     key: SegmentKey,
-    corner_references: MeteredVec<'session, FaceVertex>,
+    corner_references: MeteredVec<'session, VertexReference>,
     face_vertex_counts: MeteredVec<'session, u32>,
     smoothing_groups: Option<MeteredVec<'session, u32>>,
     attribute_stream_count: usize,
-    texcoord_channel: CornerChannelState,
-    normal_channel: CornerChannelState,
-    has_polygon: bool,
+    groups: MeteredVec<'session, GroupRun>,
+    element_count: usize,
+    has_colors: bool,
 }
 
-struct MeshWorkGroups<'op> {
-    streams: ParseWorkLayout<'op, 1>,
-    face_cells: ParseWorkLayout<'op, 3>,
-    corner_attributes: ParseWorkLayout<'op, 2>,
-    materialization: ParseWorkLayout<'op, 2>,
-    meshes: ParseWorkLayout<'op, 1>,
-}
-
-impl<'op> MeshWorkGroups<'op> {
-    fn bind(children: &mut ParseChildren<'_, 'op, '_>) -> ParseResult<Self> {
-        Ok(Self {
-            streams: children.bind_group([ImportWorkClass::AttributeStreams])?,
-            face_cells: children.bind_group([
-                ImportWorkClass::AttributeStreams,
-                ImportWorkClass::AttributeCells,
-                ImportWorkClass::TopologyCells,
-            ])?,
-            corner_attributes: children.bind_group([
-                ImportWorkClass::AttributeStreams,
-                ImportWorkClass::AttributeCells,
-            ])?,
-            materialization: children
-                .bind_group([ImportWorkClass::WorkUnits, ImportWorkClass::Vertices])?,
-            meshes: children.bind_group([ImportWorkClass::Meshes])?,
-        })
-    }
+#[derive(Clone, Copy)]
+struct GroupRun {
+    name: Option<StateNameId>,
+    first_element: usize,
+    element_count: usize,
 }
 
 fn state_name<'parsed>(
-    exec: &mut ParseServices<'_, '_, '_>,
+    context: &mut ParseContext<'_, '_>,
     parsed: &'parsed ParsedObj<'_>,
     id: StateNameId,
 ) -> ParseResult<&'parsed str> {
     parsed.state_name(id).ok_or_else(|| {
-        exec.format_failure(ObjFailure::internal("segment-state-name-id-out-of-range"))
+        context.format_failure(ObjFailure::internal("segment-state-name-id-out-of-range"))
     })
 }
 
 fn record_partial_attribute_losses(
-    exec: &mut ParseServices<'_, '_, '_>,
+    context: &mut ParseContext<'_, '_>,
     segment_index: usize,
     partial_texcoords: bool,
     partial_normals: bool,
@@ -220,11 +191,8 @@ fn record_partial_attribute_losses(
     }
 
     // Sparse canonical attributes supply defaults; they do not encode absent corner values.
-    let segment_amount = usize_amount(exec, segment_index, "obj-partial-attribute-segment")?;
-    let mut object_path = exec.metered_string(
-        ImportStorageClass::FormatNormalization,
-        "obj-partial-attribute-object-path",
-    );
+    let segment_amount = usize_amount(context, segment_index, "obj-partial-attribute-segment")?;
+    let mut object_path = context.string("obj-partial-attribute-object-path");
     for (partial, channel, code) in [
         (
             partial_texcoords,
@@ -237,12 +205,12 @@ fn record_partial_attribute_losses(
             continue;
         }
         object_path.truncate(0);
-        object_path.try_write_fmt(
-            exec,
+        context.write_fmt(
+            &mut object_path,
             format_args!("/segments/{segment_index}/attributes/{channel}"),
         )?;
         let code = DiagnosticCode::new(code).expect("static OBJ diagnostic code must be valid");
-        exec.record_source_semantic_loss(
+        context.record_source_semantic_loss(
             code,
             SourceScopeEntityKind::Mesh,
             object_path.as_str(),
@@ -259,19 +227,19 @@ fn record_partial_attribute_losses(
 }
 
 fn checked_attribute_stream_count(
-    exec: &ParseServices<'_, '_, '_>,
+    context: &ParseContext<'_, '_>,
     current: usize,
     additional: usize,
 ) -> ParseResult<usize> {
     let count = current
         .checked_add(additional)
-        .ok_or_else(|| exec.allocation_failure("obj-attribute-stream-count"))?;
-    exec.enforce_resource_limit(
+        .ok_or_else(|| context.allocation_failure("obj-attribute-stream-count"))?;
+    context.enforce_resource_limit(
         "max_vertex_attribute_streams_per_mesh",
-        usize_amount(exec, count, "obj-attribute-stream-count")?,
+        usize_amount(context, count, "obj-attribute-stream-count")?,
         usize_amount(
-            exec,
-            exec.limits().max_vertex_attribute_streams_per_mesh,
+            context,
+            context.limits().max_vertex_attribute_streams_per_mesh,
             "obj-attribute-stream-limit",
         )?,
     )?;
@@ -279,219 +247,225 @@ fn checked_attribute_stream_count(
 }
 
 impl<'session> SegmentBuilder<'session> {
-    fn new<'op>(
-        children: &mut ParseChildren<'_, 'op, 'session>,
-        groups: &MeshWorkGroups<'op>,
-        key: SegmentKey,
-    ) -> ParseResult<Self> {
-        let attribute_stream_count = checked_attribute_stream_count(&children.services()?, 0, 1)?;
-        let attribute_stream_count = children.child(&groups.streams, [1], |work| {
-            work.run([1], || Ok::<_, ParseFailure>(attribute_stream_count))
-        })?;
-        let exec = &mut children.services()?;
+    fn new(context: &mut ParseContext<'session, '_>, key: SegmentKey) -> ParseResult<Self> {
+        let attribute_stream_count = checked_attribute_stream_count(context, 0, 1)?;
+        context.charge(ImportWorkClass::AttributeStreams, 1)?;
         Ok(Self {
             key,
-            corner_references: exec.metered_vec(
-                ImportStorageClass::FormatNormalization,
-                "obj-segment-corner-references",
-            ),
-            face_vertex_counts: exec.metered_vec(
-                ImportStorageClass::FormatNormalization,
-                "obj-face-vertex-counts",
-            ),
+            corner_references: context.vec("obj-segment-corner-references"),
+            face_vertex_counts: context.vec("obj-face-vertex-counts"),
             smoothing_groups: None,
             attribute_stream_count,
-            texcoord_channel: CornerChannelState::default(),
-            normal_channel: CornerChannelState::default(),
-            has_polygon: false,
+            groups: context.vec("obj-group-runs"),
+            element_count: 0,
+            has_colors: false,
         })
     }
 
-    fn push_face<'op>(
+    fn push_record(
         &mut self,
-        children: &mut ParseChildren<'_, 'op, 'session>,
-        groups: &MeshWorkGroups<'op>,
-        face: &Face<'_>,
+        context: &mut ParseContext<'session, '_>,
+        face: &PrimitiveRecord<'_>,
+        parsed: &ParsedObj<'_>,
     ) -> ParseResult<()> {
-        let exec = &mut children.services()?;
-        let face_vertex_count = face.vertices.len();
-        if face_vertex_count < 3 {
-            return Err(
-                exec.format_failure(ObjFailure::internal("normalized-face-has-too-few-vertices"))
-            );
-        }
-        let face_count_cells = if self.has_polygon {
-            1
-        } else if face_vertex_count > 3 {
-            self.face_vertex_counts
-                .len()
-                .checked_add(1)
-                .ok_or_else(|| exec.allocation_failure("obj-canonical-topology-counter"))?
+        let count = face.vertices.len();
+        let surface = matches!(
+            face.kind,
+            PrimitiveKind::Triangles | PrimitiveKind::Polygons
+        );
+        let prior_faces = self.element_count;
+        let count_cells = usize::from(face.kind == PrimitiveKind::Polygons);
+        let references = if face.kind == PrimitiveKind::Lines {
+            (count - 1)
+                .checked_mul(2)
+                .ok_or_else(|| context.allocation_failure("obj-line-topology-cells"))?
         } else {
-            0
+            count
         };
-        let canonical_topology_cells = face_vertex_count
-            .checked_add(face_count_cells)
-            .ok_or_else(|| exec.allocation_failure("obj-canonical-topology-counter"))?;
-        let canonical_topology_cells = usize_amount(
-            exec,
-            canonical_topology_cells,
-            "obj-canonical-topology-cells",
-        )?;
-        let face_count_cells =
-            usize_amount(exec, face_count_cells, "obj-canonical-face-count-cells")?;
-        let prior_face_count = self.face_vertex_counts.len();
-        let smoothing_value = face.smoothing.canonical_value();
-        let activates_smoothing = self.smoothing_groups.is_none() && smoothing_value.is_some();
-        let additional_attribute_streams = usize::from(activates_smoothing);
-        let attribute_stream_count = checked_attribute_stream_count(
-            exec,
+        let elements = match face.kind {
+            PrimitiveKind::Points => count,
+            PrimitiveKind::Lines => count - 1,
+            PrimitiveKind::Triangles | PrimitiveKind::Polygons => 1,
+        };
+        let topology_cells = references
+            .checked_add(count_cells)
+            .ok_or_else(|| context.allocation_failure("obj-canonical-topology-counter"))?;
+        let smoothing = if surface {
+            face.smoothing.canonical_value()
+        } else {
+            None
+        };
+        let activates_smoothing = self.smoothing_groups.is_none() && smoothing.is_some();
+        let additional_streams = usize::from(activates_smoothing);
+        let stream_count = checked_attribute_stream_count(
+            context,
             self.attribute_stream_count,
-            additional_attribute_streams,
-        )?;
-        let additional_attribute_streams = usize_amount(
-            exec,
-            additional_attribute_streams,
-            "obj-canonical-attribute-stream-count",
+            additional_streams,
         )?;
         let smoothing_cells = if self.smoothing_groups.is_some() {
             1
-        } else if smoothing_value.is_some() {
-            prior_face_count
+        } else if activates_smoothing {
+            prior_faces
                 .checked_add(1)
-                .ok_or_else(|| exec.allocation_failure("obj-smoothing-group-cell-count"))?
+                .ok_or_else(|| context.allocation_failure("obj-smoothing-group-cell-count"))?
         } else {
             0
         };
-        let smoothing_cells =
-            usize_amount(exec, smoothing_cells, "obj-canonical-smoothing-group-cells")?;
-
-        children.child(
-            &groups.face_cells,
-            [
-                additional_attribute_streams,
-                smoothing_cells,
-                canonical_topology_cells,
-            ],
-            |work| -> ParseResult<()> {
-                if face_vertex_count > 3 {
-                    self.has_polygon = true;
-                }
-                let exec = &mut work.services()?;
-                let face_vertex_count = u32::try_from(face_vertex_count)
-                    .map_err(|_| exec.allocation_failure("obj-face-vertex-count"))?;
-                work.push_growing(
-                    [0, 0, face_count_cells],
-                    &mut self.face_vertex_counts,
-                    face_vertex_count,
-                )?;
-
-                if let Some(smoothing_groups) = self.smoothing_groups.as_mut() {
-                    let value = smoothing_value.unwrap_or(0);
-                    work.push_growing([0, 1, 0], smoothing_groups, value)?;
-                } else if let Some(value) = smoothing_value {
-                    let exec = &mut work.services()?;
-                    let smoothing_count = prior_face_count
-                        .checked_add(1)
-                        .ok_or_else(|| exec.allocation_failure("obj-smoothing-group-cell-count"))?;
-                    let mut smoothing_groups = exec.metered_vec(
-                        ImportStorageClass::FormatNormalization,
-                        "obj-face-smoothing-groups",
-                    );
-                    smoothing_groups.try_reserve(exec, smoothing_count)?;
-                    let mut remaining = prior_face_count;
-                    while remaining != 0 {
-                        work.poll()?;
-                        let chunk_len = remaining.min(64);
-                        let chunk_amount = usize_amount(
-                            &work.services()?,
-                            chunk_len,
-                            "obj-smoothing-group-backfill-cells",
-                        )?;
-                        work.run([0, chunk_amount, 0], || {
-                            for _ in 0..chunk_len {
-                                smoothing_groups.try_push_reserved(0)?;
-                            }
-                            Ok::<_, ParseFailure>(())
-                        })?;
-                        remaining -= chunk_len;
+        context.charge_batch([
+            (ImportWorkClass::AttributeStreams, additional_streams as u64),
+            (
+                ImportWorkClass::AttributeCells,
+                usize_amount(
+                    context,
+                    smoothing_cells,
+                    "obj-canonical-smoothing-group-cells",
+                )?,
+            ),
+            (
+                ImportWorkClass::TopologyCells,
+                usize_amount(context, topology_cells, "obj-canonical-topology-cells")?,
+            ),
+        ])?;
+        let count_u32 = u32::try_from(count)
+            .map_err(|_| context.allocation_failure("obj-face-vertex-count"))?;
+        if face.kind == PrimitiveKind::Polygons {
+            context.push(&mut self.face_vertex_counts, count_u32)?;
+        }
+        if let Some(groups) = self.smoothing_groups.as_mut() {
+            context.push(groups, smoothing.unwrap_or(0))?;
+        } else if let Some(value) = smoothing {
+            let mut groups = context.vec("obj-face-smoothing-groups");
+            context.reserve(&mut groups, smoothing_cells)?;
+            mtl::for_work_chunks(
+                context,
+                prior_faces,
+                "obj-smoothing-group-backfill-work",
+                |_, range| {
+                    for _ in range {
+                        groups.try_push_reserved(0)?;
                     }
-                    work.run([1, 1, 0], || smoothing_groups.try_push_reserved(value))?;
-                    self.smoothing_groups = Some(smoothing_groups);
+                    Ok(())
+                },
+            )?;
+            context.charge(ImportWorkClass::WorkUnits, 1)?;
+            groups.try_push_reserved(value)?;
+            self.smoothing_groups = Some(groups);
+        }
+        if let Some(last) = self
+            .groups
+            .as_mut_slice()
+            .last_mut()
+            .filter(|run| run.name == face.group)
+        {
+            last.element_count += elements;
+        } else if face.group.is_some() || !self.groups.is_empty() {
+            context.push(
+                &mut self.groups,
+                GroupRun {
+                    name: face.group,
+                    first_element: self.element_count,
+                    element_count: elements,
+                },
+            )?;
+        }
+        self.element_count += elements;
+        context.reserve(&mut self.corner_references, references)?;
+        for start in (0..references).step_by(64) {
+            context.poll()?;
+            for index in start..(start + 64).min(references) {
+                // A line statement owns its edges; adjacent statements never share an endpoint.
+                let source = if face.kind == PrimitiveKind::Lines {
+                    index / 2 + index % 2
+                } else {
+                    index
+                };
+                let vertex = &face.vertices.as_slice()[source];
+                self.corner_references.try_push_reserved(*vertex)?;
+                if let Some(colors) = parsed.colors.as_ref() {
+                    self.has_colors |= colors.as_slice()[vertex.position].components != 0;
                 }
-                self.corner_references
-                    .try_reserve(&mut work.services()?, face.vertices.len())?;
-
-                for chunk in face.vertices.as_slice().chunks(64) {
-                    work.poll()?;
-                    for vertex in chunk {
-                        work.run([0, 0, 1], || {
-                            self.corner_references.try_push_reserved(*vertex)?;
-                            self.texcoord_channel.observe(vertex.texcoord.is_some());
-                            self.normal_channel.observe(vertex.normal.is_some());
-                            Ok::<_, ParseFailure>(())
-                        })?;
-                    }
-                }
-                Ok(())
-            },
-        )?;
-        self.attribute_stream_count = attribute_stream_count;
+            }
+        }
+        self.attribute_stream_count = stream_count;
         Ok(())
     }
 
-    fn materialize_geometry<'op>(
+    fn materialize_geometry(
         &self,
-        root: &mut ParseRoot<'_, 'op, 'session>,
-        groups: &MeshWorkGroups<'op>,
+        context: &mut ParseContext<'session, '_>,
         parsed: &ParsedObj<'_>,
     ) -> ParseResult<BuiltGeometryStreams<'session>> {
-        let exec = &mut root.services()?;
         if self.corner_references.is_empty() {
             return Err(
-                exec.format_failure(ObjFailure::internal("segment-has-no-vertex-references"))
+                context.format_failure(ObjFailure::internal("segment-has-no-vertex-references"))
             );
         }
-
         let channels = CornerChannelSelection {
-            texcoords: self.texcoord_channel.is_complete(),
-            normals: self.normal_channel.is_complete(),
+            texcoords: self.key.texcoord.is_complete(),
+            normals: self.key.normal.is_complete(),
         };
-        let retained_amount = channels.retained_amount(exec)?;
-        let total_attribute_stream_count = checked_attribute_stream_count(
-            exec,
+        let stream_count = checked_attribute_stream_count(
+            context,
             self.attribute_stream_count,
             channels.retained_count(),
         )?;
-        let corner_attribute_cell_count = self
+        let cells = self
             .corner_references
             .len()
             .checked_mul(channels.retained_count())
-            .ok_or_else(|| exec.allocation_failure("obj-canonical-attribute-cells"))?;
-        let corner_attribute_cell_amount = usize_amount(
-            exec,
-            corner_attribute_cell_count,
-            "obj-canonical-attribute-cells",
-        )?;
-        root.parent(
-            &groups.corner_attributes,
-            [retained_amount, corner_attribute_cell_amount],
-            |parent| {
-                self.materialize_admitted_geometry(
-                    &mut parent.children()?,
-                    groups,
-                    parsed,
-                    channels,
-                    total_attribute_stream_count,
-                )
-            },
-        )
+            .ok_or_else(|| context.allocation_failure("obj-canonical-attribute-cells"))?;
+        context.charge_batch([
+            (
+                ImportWorkClass::AttributeStreams,
+                channels.retained_amount(context)?,
+            ),
+            (
+                ImportWorkClass::AttributeCells,
+                usize_amount(context, cells, "obj-canonical-attribute-cells")?,
+            ),
+        ])?;
+        let mut streams =
+            self.materialize_admitted_geometry(context, parsed, channels, stream_count)?;
+        if self.has_colors
+            && let Some(source_colors) = parsed.colors.as_ref()
+        {
+            streams.attribute_stream_count =
+                checked_attribute_stream_count(context, streams.attribute_stream_count, 2)?;
+            let vertices = streams.positions.len() / 3;
+            context.charge_batch([
+                (ImportWorkClass::AttributeStreams, 2),
+                (
+                    ImportWorkClass::AttributeCells,
+                    usize_amount(context, vertices, "obj-color-cells")?
+                        .checked_mul(2)
+                        .ok_or_else(|| context.allocation_failure("obj-color-cells"))?,
+                ),
+            ])?;
+            let mut values = context.vec("obj-effective-vertex-colors");
+            let mut components = context.vec("obj-vertex-color-components");
+            context.resize(&mut values, vertices, [1.0; 4])?;
+            context.resize(&mut components, vertices, 0)?;
+            for start in (0..self.corner_references.len()).step_by(64) {
+                context.charge(
+                    ImportWorkClass::WorkUnits,
+                    (self.corner_references.len() - start).min(64) as u64,
+                )?;
+                for corner in start..(start + 64).min(self.corner_references.len()) {
+                    let source = source_colors.as_slice()
+                        [self.corner_references.as_slice()[corner].position];
+                    let vertex = streams.indices.as_slice()[corner] as usize;
+                    values.as_mut_slice()[vertex] = source.values;
+                    components.as_mut_slice()[vertex] = source.components;
+                }
+            }
+            streams.colors = Some(BuiltColors { values, components });
+        }
+        Ok(streams)
     }
 
-    fn materialize_admitted_geometry<'op>(
+    fn materialize_admitted_geometry(
         &self,
-        children: &mut ParseChildren<'_, 'op, 'session>,
-        groups: &MeshWorkGroups<'op>,
+        context: &mut ParseContext<'session, '_>,
         parsed: &ParsedObj<'_>,
         channels: CornerChannelSelection,
         total_attribute_stream_count: usize,
@@ -507,8 +481,7 @@ impl<'session> SegmentBuilder<'session> {
             channels,
         ) {
             return dense::materialize(
-                children,
-                groups,
+                context,
                 parsed,
                 self.corner_references.as_slice(),
                 channels,
@@ -521,7 +494,7 @@ impl<'session> SegmentBuilder<'session> {
         let mut texcoord_lanes = 2_u8;
         let mut normals = if channels.normals {
             Some(BuiltCornerProjection::new(
-                children,
+                context,
                 corner_count,
                 corner_count,
                 "obj-segment-normal-source-values",
@@ -531,80 +504,69 @@ impl<'session> SegmentBuilder<'session> {
         } else {
             None
         };
-        let exec = &mut children.services()?;
         let retained_channel_count = channels.retained_count();
-        let mut sorted_positions = exec.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "obj-sorted-position-references",
-        );
-        sorted_positions.try_reserve(exec, corner_count)?;
+        let mut sorted_positions = context.vec("obj-sorted-position-references");
+        context.reserve(&mut sorted_positions, corner_count)?;
         let channel_reference_count = corner_count
             .checked_mul(retained_channel_count)
-            .ok_or_else(|| exec.allocation_failure("obj-corner-channel-reference-count"))?;
-        let mut sorted_channels = exec.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "obj-sorted-corner-channel-references",
-        );
-        sorted_channels.try_reserve(exec, channel_reference_count)?;
+            .ok_or_else(|| context.allocation_failure("obj-corner-channel-reference-count"))?;
+        let mut sorted_channels = context.vec("obj-sorted-corner-channel-references");
+        context.reserve(&mut sorted_channels, channel_reference_count)?;
         mtl::for_work_chunks(
-            children,
+            context,
             corner_count,
             "obj-corner-reference-copy-work",
             |work, range| {
                 for occurrence in range {
-                    work.run_returned_with_storage::<_, ObjFailure>(|_storage| {
-                        let corner = self.corner_references.as_slice()[occurrence];
-                        sorted_positions.try_push_reserved(IndexedPosition {
-                            source_index: corner.position,
+                    let corner = self.corner_references.as_slice()[occurrence];
+                    sorted_positions.try_push_reserved(IndexedPosition {
+                        source_index: corner.position,
+                        occurrence,
+                    })?;
+                    if channels.texcoords {
+                        let source_index = corner.texcoord.ok_or_else(|| {
+                            work.format_failure(ObjFailure::internal(
+                                "complete-texcoord-channel-has-missing-index",
+                            ))
+                        })?;
+                        let source_value = parsed
+                            .texcoords
+                            .as_slice()
+                            .get(source_index)
+                            .ok_or_else(|| {
+                                work.format_failure(ObjFailure::internal(
+                                    "obj-texcoord-source-index-out-of-range",
+                                ))
+                            })?;
+                        texcoord_lanes = texcoord_lanes.max(source_value.lanes);
+                        sorted_channels.try_push_reserved(IndexedCornerChannel {
+                            channel: CornerChannel::Texcoord,
+                            source_index,
                             occurrence,
                         })?;
-                        if channels.texcoords {
-                            let source_index = corner.texcoord.ok_or_else(|| {
-                                ParsePieceError::Format(ObjFailure::internal(
-                                    "complete-texcoord-channel-has-missing-index",
-                                ))
-                            })?;
-                            let source_value = parsed
-                                .texcoords
-                                .as_slice()
-                                .get(source_index)
-                                .ok_or_else(|| {
-                                    ParsePieceError::Format(ObjFailure::internal(
-                                        "obj-texcoord-source-index-out-of-range",
-                                    ))
-                                })?;
-                            texcoord_lanes = texcoord_lanes.max(source_value.lanes);
-                            sorted_channels.try_push_reserved(IndexedCornerChannel {
-                                channel: CornerChannel::Texcoord,
-                                source_index,
-                                occurrence,
-                            })?;
-                        }
-                        if channels.normals {
-                            let source_index = corner.normal.ok_or_else(|| {
-                                ParsePieceError::Format(ObjFailure::internal(
-                                    "complete-normal-channel-has-missing-index",
-                                ))
-                            })?;
-                            sorted_channels.try_push_reserved(IndexedCornerChannel {
-                                channel: CornerChannel::Normal,
-                                source_index,
-                                occurrence,
-                            })?;
-                        }
-                        Ok(((), [1]))
-                    })?;
+                    }
+                    if channels.normals {
+                        let source_index = corner.normal.ok_or_else(|| {
+                            work.format_failure(ObjFailure::internal(
+                                "complete-normal-channel-has-missing-index",
+                            ))
+                        })?;
+                        sorted_channels.try_push_reserved(IndexedCornerChannel {
+                            channel: CornerChannel::Normal,
+                            source_index,
+                            occurrence,
+                        })?;
+                    }
                 }
                 Ok(())
             },
         )?;
         let mut texcoords = if channels.texcoords {
-            let exec = &mut children.services()?;
             let scalar_count = corner_count
                 .checked_mul(usize::from(texcoord_lanes))
-                .ok_or_else(|| exec.allocation_failure("obj-texcoord-source-scalar-count"))?;
+                .ok_or_else(|| context.allocation_failure("obj-texcoord-source-scalar-count"))?;
             Some(BuiltCornerProjection::new(
-                children,
+                context,
                 corner_count,
                 scalar_count,
                 "obj-segment-texcoord-source-values",
@@ -614,180 +576,146 @@ impl<'session> SegmentBuilder<'session> {
         } else {
             None
         };
-        mtl::interruptible_sort_by(children, &mut sorted_positions, |work, left, right| {
-            work.run_leaf(|| {
+        mtl::interruptible_sort_by(context, &mut sorted_positions, |work, left, right| {
+            mtl::compare(work, || {
                 (left.source_index, left.occurrence).cmp(&(right.source_index, right.occurrence))
             })
         })?;
-        mtl::interruptible_sort_by(children, &mut sorted_channels, |work, left, right| {
-            work.run_leaf(|| left.cmp(right))
+        mtl::interruptible_sort_by(context, &mut sorted_channels, |work, left, right| {
+            mtl::compare(work, || left.cmp(right))
         })?;
-
-        let exec = &mut children.services()?;
-        let mut first_position_occurrences = exec.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "obj-first-position-occurrences",
-        );
-        first_position_occurrences.try_reserve(exec, corner_count)?;
+        let mut first_position_occurrences = context.vec("obj-first-position-occurrences");
+        context.reserve(&mut first_position_occurrences, corner_count)?;
         mtl::for_work_chunks(
-            children,
+            context,
             corner_count,
             "obj-first-position-occurrence-init-work",
-            |work, range| {
-                work.run_returned_with_storage::<_, ObjFailure>(|mut storage| {
-                    storage.resize_vec(&mut first_position_occurrences, range.end, false)?;
-                    Ok(((), [range.len() as u64]))
-                })
-            },
+            |context, range| context.resize(&mut first_position_occurrences, range.end, false),
         )?;
 
         let mut unique_position_count = 0usize;
         let mut previous_position = None;
         mtl::for_work_chunks(
-            children,
+            context,
             sorted_positions.len(),
             "obj-position-grouping-work",
             |work, range| {
-                let errors = work.error_view();
                 for cursor in range {
-                    work.run([1], || {
-                        let indexed = sorted_positions.as_slice()[cursor];
-                        if previous_position != Some(indexed.source_index) {
-                            let next_count =
-                                unique_position_count.checked_add(1).ok_or_else(|| {
-                                    errors.allocation_failure("obj-unique-position-count")
-                                })?;
-                            previous_position = Some(indexed.source_index);
-                            first_position_occurrences.as_mut_slice()[indexed.occurrence] = true;
-                            unique_position_count = next_count;
-                        }
-                        Ok::<_, ParseFailure>(())
-                    })?;
+                    let indexed = sorted_positions.as_slice()[cursor];
+                    if previous_position != Some(indexed.source_index) {
+                        let next_count = unique_position_count
+                            .checked_add(1)
+                            .ok_or_else(|| work.allocation_failure("obj-unique-position-count"))?;
+                        previous_position = Some(indexed.source_index);
+                        first_position_occurrences.as_mut_slice()[indexed.occurrence] = true;
+                        unique_position_count = next_count;
+                    }
                 }
                 Ok(())
             },
         )?;
-
-        let exec = &mut children.services()?;
-        let mut positions = exec.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "obj-segment-position-scalars",
-        );
-        let mut indices = exec.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "obj-segment-indices",
-        );
+        let mut positions = context.vec("obj-segment-position-scalars");
+        let mut indices = context.vec("obj-segment-indices");
         let position_scalar_count = unique_position_count
             .checked_mul(3)
-            .ok_or_else(|| exec.allocation_failure("obj-position-scalar-count"))?;
-        positions.try_reserve(exec, position_scalar_count)?;
-        indices.try_reserve(exec, corner_count)?;
+            .ok_or_else(|| context.allocation_failure("obj-position-scalar-count"))?;
+        context.reserve(&mut positions, position_scalar_count)?;
+        context.reserve(&mut indices, corner_count)?;
         mtl::for_work_chunks(
-            children,
+            context,
             corner_count,
             "obj-position-index-init-work",
-            |work, range| {
-                work.run_returned_with_storage::<_, ObjFailure>(|mut storage| {
-                    storage.resize_vec(&mut indices, range.end, 0)?;
-                    Ok(((), [range.len() as u64]))
-                })
-            },
+            |context, range| context.resize(&mut indices, range.end, 0),
         )?;
 
         let mut previous_channel = None;
         let mut previous_source_index = None;
         let mut local_index = 0_u32;
         mtl::for_work_chunks(
-            children,
+            context,
             sorted_channels.len(),
             "obj-corner-source-projection-work",
             |work, range| {
-                let errors = work.error_view();
                 for cursor in range {
-                    work.run_returned_with_storage::<_, ObjFailure>(|_storage| {
-                        let reference = sorted_channels.as_slice()[cursor];
-                        let is_new_source = previous_channel != Some(reference.channel)
-                            || previous_source_index != Some(reference.source_index);
-                        match reference.channel {
-                            CornerChannel::Texcoord => {
-                                let projection = texcoords.as_mut().ok_or_else(|| {
-                                    ParsePieceError::Format(ObjFailure::internal(
-                                        "texcoord-channel-projection-not-retained",
-                                    ))
-                                })?;
-                                if is_new_source {
-                                    let source_value = parsed
-                                        .texcoords
-                                        .as_slice()
-                                        .get(reference.source_index)
-                                        .copied()
-                                        .ok_or_else(|| {
-                                            ParsePieceError::Format(ObjFailure::internal(
-                                                "obj-texcoord-source-index-out-of-range",
-                                            ))
-                                        })?;
-                                    local_index = u32::try_from(
-                                        projection.source_values.len()
-                                            / usize::from(texcoord_lanes),
-                                    )
-                                    .map_err(|_| {
-                                        errors.allocation_failure("obj-texcoord-source-index-space")
-                                    })?;
-                                    projection.source_values.try_extend_from_slice_reserved(
-                                        &source_value.values[..usize::from(texcoord_lanes)],
-                                    )?;
-                                }
-                                let destination = projection
-                                    .source_indices
-                                    .as_mut_slice()
-                                    .get_mut(reference.occurrence)
+                    let reference = sorted_channels.as_slice()[cursor];
+                    let is_new_source = previous_channel != Some(reference.channel)
+                        || previous_source_index != Some(reference.source_index);
+                    match reference.channel {
+                        CornerChannel::Texcoord => {
+                            let projection = texcoords.as_mut().ok_or_else(|| {
+                                work.format_failure(ObjFailure::internal(
+                                    "texcoord-channel-projection-not-retained",
+                                ))
+                            })?;
+                            if is_new_source {
+                                let source_value = parsed
+                                    .texcoords
+                                    .as_slice()
+                                    .get(reference.source_index)
+                                    .copied()
                                     .ok_or_else(|| {
-                                        ParsePieceError::Format(ObjFailure::internal(
-                                            "obj-texcoord-corner-index-out-of-range",
+                                        work.format_failure(ObjFailure::internal(
+                                            "obj-texcoord-source-index-out-of-range",
                                         ))
                                     })?;
-                                *destination = local_index;
+                                local_index = u32::try_from(
+                                    projection.source_values.len() / usize::from(texcoord_lanes),
+                                )
+                                .map_err(|_| {
+                                    work.allocation_failure("obj-texcoord-source-index-space")
+                                })?;
+                                projection.source_values.try_extend_from_slice_reserved(
+                                    &source_value.values[..usize::from(texcoord_lanes)],
+                                )?;
                             }
-                            CornerChannel::Normal => {
-                                let projection = normals.as_mut().ok_or_else(|| {
-                                    ParsePieceError::Format(ObjFailure::internal(
-                                        "normal-channel-projection-not-retained",
+                            let destination = projection
+                                .source_indices
+                                .as_mut_slice()
+                                .get_mut(reference.occurrence)
+                                .ok_or_else(|| {
+                                    work.format_failure(ObjFailure::internal(
+                                        "obj-texcoord-corner-index-out-of-range",
                                     ))
                                 })?;
-                                if is_new_source {
-                                    let source_value = parsed
-                                        .normals
-                                        .as_slice()
-                                        .get(reference.source_index)
-                                        .copied()
-                                        .ok_or_else(|| {
-                                            ParsePieceError::Format(ObjFailure::internal(
-                                                "obj-normal-source-index-out-of-range",
-                                            ))
-                                        })?;
-                                    local_index = u32::try_from(projection.source_values.len())
-                                        .map_err(|_| {
-                                            errors
-                                                .allocation_failure("obj-normal-source-index-space")
-                                        })?;
-                                    projection.source_values.try_push_reserved(source_value)?;
-                                }
-                                let destination = projection
-                                    .source_indices
-                                    .as_mut_slice()
-                                    .get_mut(reference.occurrence)
-                                    .ok_or_else(|| {
-                                        ParsePieceError::Format(ObjFailure::internal(
-                                            "obj-normal-corner-index-out-of-range",
-                                        ))
-                                    })?;
-                                *destination = local_index;
-                            }
+                            *destination = local_index;
                         }
-                        previous_channel = Some(reference.channel);
-                        previous_source_index = Some(reference.source_index);
-                        Ok(((), [1]))
-                    })?;
+                        CornerChannel::Normal => {
+                            let projection = normals.as_mut().ok_or_else(|| {
+                                work.format_failure(ObjFailure::internal(
+                                    "normal-channel-projection-not-retained",
+                                ))
+                            })?;
+                            if is_new_source {
+                                let source_value = parsed
+                                    .normals
+                                    .as_slice()
+                                    .get(reference.source_index)
+                                    .copied()
+                                    .ok_or_else(|| {
+                                        work.format_failure(ObjFailure::internal(
+                                            "obj-normal-source-index-out-of-range",
+                                        ))
+                                    })?;
+                                local_index = u32::try_from(projection.source_values.len())
+                                    .map_err(|_| {
+                                        work.allocation_failure("obj-normal-source-index-space")
+                                    })?;
+                                projection.source_values.try_push_reserved(source_value)?;
+                            }
+                            let destination = projection
+                                .source_indices
+                                .as_mut_slice()
+                                .get_mut(reference.occurrence)
+                                .ok_or_else(|| {
+                                    work.format_failure(ObjFailure::internal(
+                                        "obj-normal-corner-index-out-of-range",
+                                    ))
+                                })?;
+                            *destination = local_index;
+                        }
+                    }
+                    previous_channel = Some(reference.channel);
+                    previous_source_index = Some(reference.source_index);
                 }
                 Ok(())
             },
@@ -797,66 +725,53 @@ impl<'session> SegmentBuilder<'session> {
         for (chunk_index, first_flags) in
             first_position_occurrences.as_slice().chunks(64).enumerate()
         {
-            let exec = &mut children.services()?;
             let start = chunk_index
                 .checked_mul(64)
-                .ok_or_else(|| exec.allocation_failure("obj-geometry-materialization-offset"))?;
+                .ok_or_else(|| context.allocation_failure("obj-geometry-materialization-offset"))?;
             let end = start
                 .checked_add(first_flags.len())
-                .ok_or_else(|| exec.allocation_failure("obj-geometry-materialization-offset"))?;
+                .ok_or_else(|| context.allocation_failure("obj-geometry-materialization-offset"))?;
             let chunk_positions = first_flags.iter().filter(|is_first| **is_first).count();
             let amounts = [
-                usize_amount(exec, first_flags.len(), "obj-geometry-materialization-work")?,
-                usize_amount(exec, chunk_positions, "obj-canonical-vertices")?,
+                usize_amount(
+                    context,
+                    first_flags.len(),
+                    "obj-geometry-materialization-work",
+                )?,
+                usize_amount(context, chunk_positions, "obj-canonical-vertices")?,
             ];
-            children.child(
-                &groups.materialization,
-                amounts,
-                |work| -> ParseResult<()> {
-                    let errors = work.error_view();
-                    for occurrence in start..end {
-                        let corner = self.corner_references.as_slice()[occurrence];
-                        let is_first_position = first_position_occurrences.as_slice()[occurrence];
-                        let position =
-                            is_first_position.then(|| parsed.positions.as_slice()[corner.position]);
-                        let vertex_amount = u64::from(is_first_position);
-                        work.run([1, vertex_amount], || {
-                            if let Some(position) = position {
-                                let canonical_index =
-                                    u32::try_from(positions.len() / 3).map_err(|_| {
-                                        errors.allocation_failure("obj-vertex-index-space")
-                                    })?;
-                                indices.as_mut_slice()[occurrence] = canonical_index;
-                                positions.try_extend_from_slice_reserved(&[
-                                    position.x, position.y, position.z,
-                                ])?;
-                            }
-                            Ok::<_, ParseFailure>(())
-                        })?;
-                    }
-                    Ok(())
-                },
-            )?;
+            context.charge_batch([
+                (ImportWorkClass::WorkUnits, amounts[0]),
+                (ImportWorkClass::Vertices, amounts[1]),
+            ])?;
+            for occurrence in start..end {
+                let corner = self.corner_references.as_slice()[occurrence];
+                if first_position_occurrences.as_slice()[occurrence] {
+                    let position = parsed.positions.as_slice()[corner.position];
+                    let index =
+                        canonical_u32(context, positions.len() / 3, "obj-vertex-index-space")?;
+                    indices.as_mut_slice()[occurrence] = index;
+                    positions
+                        .try_extend_from_slice_reserved(&[position.x, position.y, position.z])?;
+                }
+            }
         }
 
         let mut current_position = None;
         let mut canonical_index = 0u32;
         mtl::for_work_chunks(
-            children,
+            context,
             sorted_positions.len(),
             "obj-position-remap-work",
-            |work, range| {
+            |_, range| {
                 for cursor in range {
-                    work.run([1], || {
-                        let indexed = sorted_positions.as_slice()[cursor];
-                        if current_position != Some(indexed.source_index) {
-                            current_position = Some(indexed.source_index);
-                            canonical_index = indices.as_slice()[indexed.occurrence];
-                        } else {
-                            indices.as_mut_slice()[indexed.occurrence] = canonical_index;
-                        }
-                        Ok::<_, ParseFailure>(())
-                    })?;
+                    let indexed = sorted_positions.as_slice()[cursor];
+                    if current_position != Some(indexed.source_index) {
+                        current_position = Some(indexed.source_index);
+                        canonical_index = indices.as_slice()[indexed.occurrence];
+                    } else {
+                        indices.as_mut_slice()[indexed.occurrence] = canonical_index;
+                    }
                 }
                 Ok(())
             },
@@ -871,26 +786,26 @@ impl<'session> SegmentBuilder<'session> {
             normals,
             indices,
             attribute_stream_count: total_attribute_stream_count,
+            colors: None,
         })
     }
 
-    fn finish<'op>(
+    fn finish(
         self,
-        root: &mut ParseRoot<'_, 'op, 'session>,
-        groups: &MeshWorkGroups<'op>,
+        context: &mut ParseContext<'session, '_>,
         parsed: &ParsedObj<'_>,
         material: Option<MaterialLocalId>,
     ) -> ParseResult<BuiltSegment<'session>> {
-        let streams = self.materialize_geometry(root, groups, parsed)?;
+        let streams = self.materialize_geometry(context, parsed)?;
         let SegmentBuilder {
             key,
             corner_references,
             face_vertex_counts,
             smoothing_groups,
             attribute_stream_count: _,
-            texcoord_channel: _,
-            normal_channel: _,
-            has_polygon,
+            groups,
+            element_count: _,
+            has_colors: _,
         } = self;
         drop(corner_references);
         let BuiltGeometryStreams {
@@ -900,16 +815,8 @@ impl<'session> SegmentBuilder<'session> {
             normals,
             indices,
             attribute_stream_count,
+            colors,
         } = streams;
-        let face_vertex_counts = if has_polygon {
-            face_vertex_counts
-        } else {
-            drop(face_vertex_counts);
-            root.services()?.metered_vec(
-                ImportStorageClass::FormatNormalization,
-                "obj-face-vertex-counts",
-            )
-        };
         Ok(BuiltSegment {
             key,
             positions,
@@ -920,8 +827,9 @@ impl<'session> SegmentBuilder<'session> {
             face_vertex_counts,
             smoothing_groups,
             attribute_stream_count,
-            has_polygon,
             material,
+            groups,
+            colors,
         })
     }
 }
@@ -933,6 +841,19 @@ struct BuiltGeometryStreams<'session> {
     normals: Option<BuiltCornerProjection<'session, [f32; 3]>>,
     indices: MeteredVec<'session, u32>,
     attribute_stream_count: usize,
+    colors: Option<BuiltColors<'session>>,
+}
+
+#[derive(Clone, Copy)]
+struct ObjectRange {
+    object: usize,
+    start: usize,
+    count: usize,
+}
+
+struct BuiltColors<'session> {
+    values: MeteredVec<'session, [f32; 4]>,
+    components: MeteredVec<'session, u32>,
 }
 
 struct BuiltSegment<'session> {
@@ -945,8 +866,9 @@ struct BuiltSegment<'session> {
     face_vertex_counts: MeteredVec<'session, u32>,
     smoothing_groups: Option<MeteredVec<'session, u32>>,
     attribute_stream_count: usize,
-    has_polygon: bool,
     material: Option<MaterialLocalId>,
+    groups: MeteredVec<'session, GroupRun>,
+    colors: Option<BuiltColors<'session>>,
 }
 
 pub(crate) fn scene_from_parsed<'session>(
@@ -954,94 +876,83 @@ pub(crate) fn scene_from_parsed<'session>(
     parsed: ParsedObj<'session>,
     library: &MaterialLibrary<'session>,
 ) -> ParseResult<()> {
-    let (materials, segments) = context.with_execution(|root| {
-        let exec = &mut root.services()?;
-        if parsed.faces.is_empty() {
-            return Err(exec.format_failure(ObjFailure::empty_geometry()));
-        }
-
-        let material_projection = prepare_material_bindings(root, library, &parsed)?;
-        let groups = MeshWorkGroups::bind(&mut root.children()?)?;
-        // The complete batch is borrowed authoring scratch. Core alone owns canonical-output
-        // reservations when activation materializes and jointly publishes the retained Scene.
-        let mut segments = root.services()?.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "obj-complete-batch-segments",
-        );
-        let mut current: Option<SegmentBuilder<'session>> = None;
-
-        for face in parsed.faces.as_slice() {
-            let key = SegmentKey::from_face(face);
-            let should_flush = current.as_ref().is_some_and(|segment| segment.key != key);
-            if should_flush && let Some(segment) = current.take() {
+    if parsed.primitives.is_empty() {
+        return Err(context.format_failure(ObjFailure::empty_geometry()));
+    }
+    let projection = prepare_material_bindings(context, library, &parsed)?;
+    let mut segments = context.vec("obj-complete-batch-segments");
+    let mut current: Option<SegmentBuilder<'session>> = None;
+    for faces in parsed.primitives.as_slice().chunks(64) {
+        context.poll()?;
+        for face in faces {
+            let key = SegmentKey::from_record(face);
+            if current.as_ref().is_some_and(|segment| segment.key != key)
+                && let Some(segment) = current.take()
+            {
                 flush_segment(
-                    root,
-                    &groups,
+                    context,
                     &mut segments,
-                    &material_projection.bindings,
+                    &projection.bindings,
                     &parsed,
                     segment,
                 )?;
             }
             if current.is_none() {
-                current = Some(SegmentBuilder::new(&mut root.children()?, &groups, key)?);
+                if segments
+                    .as_slice()
+                    .last()
+                    .is_none_or(|segment: &BuiltSegment<'_>| segment.key.object != key.object)
+                {
+                    context.charge(ImportWorkClass::Meshes, 1)?;
+                }
+                current = Some(SegmentBuilder::new(context, key)?);
             }
-            let Some(segment) = current.as_mut() else {
-                return Err(root.format_failure(ObjFailure::internal(
+            let segment = current.as_mut().ok_or_else(|| {
+                context.format_failure(ObjFailure::internal(
                     "mesh-segment-missing-after-initialization",
-                )));
-            };
-            segment.push_face(&mut root.children()?, &groups, face)?;
+                ))
+            })?;
+            segment.push_record(context, face, &parsed)?;
         }
-
-        if let Some(segment) = current {
-            flush_segment(
-                root,
-                &groups,
-                &mut segments,
-                &material_projection.bindings,
-                &parsed,
-                segment,
-            )?;
-        }
-
-        Ok::<_, baozi_import::ParseFailure>((material_projection.materials, segments))
-    })?;
-    submit_complete_batch(context, &parsed, &materials, &segments)
+    }
+    if let Some(segment) = current {
+        flush_segment(
+            context,
+            &mut segments,
+            &projection.bindings,
+            &parsed,
+            segment,
+        )?;
+    }
+    submit_complete_batch(context, &parsed, &projection.materials, &segments)
 }
 
-fn flush_segment<'op, 'session>(
-    root: &mut ParseRoot<'_, 'op, 'session>,
-    groups: &MeshWorkGroups<'op>,
+fn flush_segment<'session>(
+    context: &mut ParseContext<'session, '_>,
     segments: &mut MeteredVec<'session, BuiltSegment<'session>>,
     material_bindings: &MaterialBindings<'session, '_>,
     parsed: &ParsedObj<'_>,
     segment: SegmentBuilder<'session>,
 ) -> ParseResult<()> {
     record_partial_attribute_losses(
-        &mut root.services()?,
+        context,
         segments.len(),
-        segment.texcoord_channel.is_partial(),
-        segment.normal_channel.is_partial(),
+        segment.key.texcoord.is_partial(),
+        segment.key.normal.is_partial(),
     )?;
     let material = if let Some(id) = segment.key.material {
-        let name = state_name(&mut root.services()?, parsed, id)?;
-        Some(
-            material_bindings
-                .find(&mut root.children()?, name)?
-                .ok_or_else(|| {
-                    root.format_failure(ObjFailure::internal(
-                        "segment-material-missing-from-prepared-bindings",
-                    ))
-                })?,
-        )
+        let name = state_name(context, parsed, id)?;
+        Some(material_bindings.find(context, name)?.ok_or_else(|| {
+            context.format_failure(ObjFailure::internal(
+                "segment-material-missing-from-prepared-bindings",
+            ))
+        })?)
     } else {
         None
     };
-    let built = segment.finish(root, groups, parsed, material)?;
-    root.child(&groups.meshes, [1], |work| {
-        work.push_growing([1], segments, built)
-    })
+    context.charge(ImportWorkClass::Primitives, 1)?;
+    let built = segment.finish(context, parsed, material)?;
+    context.push(segments, built)
 }
 
 #[derive(Clone, Copy)]
@@ -1058,13 +969,13 @@ struct MaterialBindings<'session, 'parsed> {
 impl MaterialBindings<'_, '_> {
     fn find(
         &self,
-        children: &mut ParseChildren<'_, '_, '_>,
+        context: &mut ParseContext<'_, '_>,
         name: &str,
     ) -> ParseResult<Option<MaterialLocalId>> {
         let index = mtl::interruptible_binary_search_by(
-            children,
+            context,
             self.values.as_slice(),
-            |work, binding| work.compare_str(binding.name, name),
+            |work, binding| mtl::compare_str(work, binding.name, name),
         )?;
         Ok(index.and_then(|index| self.values.as_slice()[index].id))
     }
@@ -1092,107 +1003,73 @@ struct MaterialProjection<'session, 'input> {
 }
 
 fn prepare_material_bindings<'session, 'input>(
-    root: &mut ParseRoot<'_, '_, 'session>,
+    context: &mut ParseContext<'session, '_>,
     library: &'input MaterialLibrary<'session>,
     parsed: &'input ParsedObj<'session>,
 ) -> ParseResult<MaterialProjection<'session, 'input>> {
-    let faces = parsed.faces.as_slice();
-    let mut values = root.services()?.metered_vec(
-        ImportStorageClass::FormatNormalization,
-        "obj-material-bindings",
-    );
+    let faces = parsed.primitives.as_slice();
+    let mut values = context.vec("obj-material-bindings");
     mtl::for_work_chunks(
-        &mut root.children()?,
+        context,
         faces.len(),
         "obj-material-binding-scan-work",
         |work, range| {
             for first_use in range {
-                work.run_returned_with_storage::<_, ObjFailure>(|mut storage| {
-                    if let Some(id) = faces[first_use].material {
-                        let name = parsed.state_name(id).ok_or_else(|| {
-                            ParsePieceError::Format(ObjFailure::internal(
-                                "segment-state-name-id-out-of-range",
-                            ))
-                        })?;
-                        storage.push_vec(
-                            &mut values,
-                            MaterialBinding {
-                                name,
-                                first_use,
-                                id: None,
-                            },
-                        )?;
-                    }
-                    Ok(((), [1]))
-                })?;
+                if let Some(id) = faces[first_use].material {
+                    let name = parsed.state_name(id).ok_or_else(|| {
+                        work.format_failure(ObjFailure::internal(
+                            "segment-state-name-id-out-of-range",
+                        ))
+                    })?;
+                    work.push(
+                        &mut values,
+                        MaterialBinding {
+                            name,
+                            first_use,
+                            id: None,
+                        },
+                    )?;
+                }
             }
             Ok(())
         },
     )?;
 
     mtl::interruptible_sort_by(
-        &mut root.children()?,
+        context,
         &mut values,
-        |work, left, right| match work.compare_str(left.name, right.name)? {
-            std::cmp::Ordering::Equal => work.run_leaf(|| left.first_use.cmp(&right.first_use)),
+        |work, left, right| match mtl::compare_str(work, left.name, right.name)? {
+            std::cmp::Ordering::Equal => {
+                mtl::compare(work, || left.first_use.cmp(&right.first_use))
+            }
             ordering => Ok(ordering),
         },
     )?;
-    mtl::interruptible_dedup_by(
-        &mut root.children()?,
-        &mut values,
-        |work, previous, current| {
-            Ok(work.compare_str(previous.name, current.name)? == std::cmp::Ordering::Equal)
-        },
-    )?;
-    mtl::interruptible_sort_by(&mut root.children()?, &mut values, |work, left, right| {
-        work.run_leaf(|| left.first_use.cmp(&right.first_use))
+    mtl::interruptible_dedup_by(context, &mut values, |work, previous, current| {
+        Ok(mtl::compare_str(work, previous.name, current.name)? == std::cmp::Ordering::Equal)
     })?;
-
-    let exec = &mut root.services()?;
-    let mut materials = exec.metered_vec(
-        ImportStorageClass::FormatNormalization,
-        "obj-complete-batch-materials",
-    );
-    materials.try_reserve(exec, values.len())?;
-    let binding_work = root.bind_group([ImportWorkClass::WorkUnits])?;
-    let mut start = 0usize;
-    while start < values.len() {
-        let end = start.saturating_add(64).min(values.len());
-        let mut built_ids: [Option<MaterialLocalId>; 64] = std::array::from_fn(|_| None);
-        for (offset, index) in (start..end).enumerate() {
-            let name = values.as_slice()[index].name;
-            let material = build_material(root, library, name)?;
-            let id = canonical_u32(&root.services()?, materials.len(), "obj-material-local-id")?;
-            materials.try_push_reserved(material)?;
-            built_ids[offset] = Some(MaterialLocalId::new(id));
-        }
-        let amount = usize_amount(
-            &root.services()?,
-            end - start,
-            "obj-material-binding-build-work",
-        )?;
-        root.child(&binding_work, [amount], |work| -> ParseResult<()> {
-            for (offset, index) in (start..end).enumerate() {
-                let id = built_ids[offset]
-                    .take()
-                    .ok_or_else(|| match work.services() {
-                        Ok(mut exec) => exec.format_failure(ObjFailure::internal(
-                            "material-binding-build-result-missing",
-                        )),
-                        Err(cause) => cause,
-                    })?;
-                work.run([1], || {
-                    values.as_mut_slice()[index].id = Some(id);
-                    Ok::<_, ParseFailure>(())
-                })?;
+    mtl::interruptible_sort_by(context, &mut values, |work, left, right| {
+        mtl::compare(work, || left.first_use.cmp(&right.first_use))
+    })?;
+    let mut materials = context.vec("obj-complete-batch-materials");
+    context.reserve(&mut materials, values.len())?;
+    mtl::for_work_chunks(
+        context,
+        values.len(),
+        "obj-material-binding-build-work",
+        |context, range| {
+            for index in range {
+                let name = values.as_slice()[index].name;
+                let material = build_material(context, library, name)?;
+                let id = canonical_u32(context, materials.len(), "obj-material-local-id")?;
+                materials.try_push_reserved(material)?;
+                values.as_mut_slice()[index].id = Some(MaterialLocalId::new(id));
             }
             Ok(())
-        })?;
-        start = end;
-    }
-    mtl::interruptible_sort_by(&mut root.children()?, &mut values, |work, left, right| {
-        work.compare_str(left.name, right.name)
+        },
+    )?;
+    mtl::interruptible_sort_by(context, &mut values, |work, left, right| {
+        mtl::compare_str(work, left.name, right.name)
     })?;
     Ok(MaterialProjection {
         bindings: MaterialBindings { values },
@@ -1201,22 +1078,21 @@ fn prepare_material_bindings<'session, 'input>(
 }
 
 fn build_material<'input, 'session>(
-    root: &mut ParseRoot<'_, '_, 'session>,
+    context: &mut ParseContext<'session, '_>,
     library: &'input MaterialLibrary<'session>,
     name: &'input str,
 ) -> ParseResult<BuiltMaterial<'input, 'session>> {
-    if let Some(parsed) = library.find(&mut root.children()?, name)? {
-        material_from_parsed(root, library, parsed)
+    if let Some(parsed) = library.find(context, name)? {
+        material_from_parsed(context, library, parsed)
     } else {
-        let exec = &mut root.services()?;
         mtl::push_warning(
-            exec,
+            context,
             None,
             "obj.material_missing",
             format_args!("OBJ material '{name}' was referenced but not defined"),
         )?;
         material_from_factors(
-            exec,
+            context,
             name,
             CanonicalShadingModel::Phong,
             Vec3::ZERO,
@@ -1231,19 +1107,19 @@ fn build_material<'input, 'session>(
 }
 
 fn material_from_parsed<'input, 'session>(
-    root: &mut ParseRoot<'_, '_, 'session>,
+    context: &mut ParseContext<'session, '_>,
     library: &'input MaterialLibrary<'session>,
     parsed: &'input ParsedMaterial<'session>,
 ) -> ParseResult<BuiltMaterial<'input, 'session>> {
     let diffuse_texture = parsed
         .diffuse_texture
         .as_ref()
-        .map(|texture| load_diffuse_texture(root, library, texture))
+        .map(|texture| load_diffuse_texture(context, library, texture))
         .transpose()?
         .flatten();
 
     material_from_factors(
-        &mut root.services()?,
+        context,
         parsed.name.as_str(),
         CanonicalShadingModel::Phong,
         parsed.ambient,
@@ -1257,20 +1133,20 @@ fn material_from_parsed<'input, 'session>(
 }
 
 fn load_diffuse_texture<'session>(
-    root: &mut ParseRoot<'_, '_, 'session>,
+    context: &mut ParseContext<'session, '_>,
     library: &MaterialLibrary<'session>,
     texture: &ParsedTexture<'_>,
 ) -> ParseResult<Option<BuiltTexture<'session>>> {
     let origin = library
         .origin(texture.origin)
-        .ok_or_else(|| root.format_failure(ObjFailure::internal("texture-origin-missing")))?;
-    let outcome = root.dependency(origin, &diffuse_texture_role(), texture.reference.as_str())?;
-    let exec = &mut root.services()?;
+        .ok_or_else(|| context.format_failure(ObjFailure::internal("texture-origin-missing")))?;
+    let outcome =
+        context.dependency(origin, &diffuse_texture_role(), texture.reference.as_str())?;
     let snapshot = match outcome.into_result() {
         Ok(snapshot) => snapshot,
         Err(evidence) => {
             mtl::push_warning(
-                exec,
+                context,
                 None,
                 "obj.mtl_texture_unavailable",
                 format_args!(
@@ -1284,7 +1160,7 @@ fn load_diffuse_texture<'session>(
         }
     };
     let identity = ResourceIdentity::new(snapshot.identity().path().as_str())
-        .map_err(|_| exec.format_failure(ObjFailure::internal("texture-identity-invalid")))?;
+        .map_err(|_| context.format_failure(ObjFailure::internal("texture-identity-invalid")))?;
     Ok(Some(BuiltTexture {
         identity,
         snapshot,
@@ -1295,7 +1171,7 @@ fn load_diffuse_texture<'session>(
 
 #[allow(clippy::too_many_arguments)]
 fn material_from_factors<'input, 'session>(
-    exec: &mut ParseServices<'_, '_, '_>,
+    context: &mut ParseContext<'_, '_>,
     name: &'input str,
     shading_model: CanonicalShadingModel,
     ambient: Vec3,
@@ -1314,7 +1190,7 @@ fn material_from_factors<'input, 'session>(
         shininess,
         base_color.a,
     )
-    .map_err(|_| exec.format_failure(ObjFailure::internal("invalid-material-factors")))?;
+    .map_err(|_| context.format_failure(ObjFailure::internal("invalid-material-factors")))?;
     let alpha_mode = if legacy.opacity() < 1.0 {
         AlphaMode::Blend
     } else {
@@ -1324,7 +1200,7 @@ fn material_from_factors<'input, 'session>(
         Vec3::new(emissive.r, emissive.g, emissive.b),
         None,
     )
-    .map_err(|_| exec.format_failure(ObjFailure::internal("invalid-material-factors")))?;
+    .map_err(|_| context.format_failure(ObjFailure::internal("invalid-material-factors")))?;
     let factors = MaterialFactors::empty()
         .with_emission(emission)
         .with_legacy(Some(legacy));
@@ -1350,6 +1226,7 @@ fn parsed_shininess(metadata: &ParsedMetadata<'_>) -> f32 {
 
 #[derive(Clone, Copy)]
 enum BorrowedMetadataValue<'input> {
+    U64(u64),
     I64(i64),
     F64(f64),
     String(&'input str),
@@ -1358,6 +1235,7 @@ enum BorrowedMetadataValue<'input> {
 impl<'input> BorrowedMetadataValue<'input> {
     const fn as_extension(self) -> ExtensionValueRef<'input> {
         match self {
+            Self::U64(value) => ExtensionValueRef::U64(value),
             Self::I64(value) => ExtensionValueRef::I64(value),
             Self::F64(value) => ExtensionValueRef::F64(value),
             Self::String(value) => ExtensionValueRef::String(value),
@@ -1378,6 +1256,35 @@ fn submit_complete_batch<'session>(
     segments: &MeteredVec<'session, BuiltSegment<'session>>,
 ) -> ParseResult<()> {
     let segment_count = segments.len();
+    let mut object_ranges = context.vec("obj-source-object-ranges");
+    mtl::for_work_chunks(
+        context,
+        segment_count,
+        "obj-object-range-work",
+        |context, range| {
+            for index in range {
+                let object = segments.as_slice()[index].key.object;
+                if let Some(last) = object_ranges
+                    .as_mut_slice()
+                    .last_mut()
+                    .filter(|last: &&mut ObjectRange| last.object == object)
+                {
+                    last.count += 1;
+                } else {
+                    context.push(
+                        &mut object_ranges,
+                        ObjectRange {
+                            object,
+                            start: index,
+                            count: 1,
+                        },
+                    )?;
+                }
+            }
+            Ok(())
+        },
+    )?;
+    let mesh_count = object_ranges.len();
     let (
         roots,
         nodes,
@@ -1388,169 +1295,194 @@ fn submit_complete_batch<'session>(
         logical_morphs,
         primitive_deformations,
         mesh_instance_deformations,
-    ) = context.with_execution(|root| {
-        let exec = &mut root.services()?;
-        let mut roots = exec.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "obj-complete-batch-roots",
-        );
-        let mut nodes = exec.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "obj-complete-batch-nodes",
-        );
-        let mut logical_meshes = exec.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "obj-complete-batch-logical-meshes",
-        );
-        let mut primitives = exec.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "obj-complete-batch-primitives",
-        );
-        let mut attributes = exec.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "obj-complete-batch-attributes",
-        );
-        let mut mesh_instances = exec.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "obj-complete-batch-mesh-instances",
-        );
-        let mut logical_morphs = exec.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "obj-complete-batch-logical-morphs",
-        );
-        let mut primitive_deformations = exec.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "obj-complete-batch-primitive-deformations",
-        );
-        let mut mesh_instance_deformations = exec.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "obj-complete-batch-instance-deformations",
-        );
+    ) = {
+        let mut roots = context.vec("obj-complete-batch-roots");
+        let mut nodes = context.vec("obj-complete-batch-nodes");
+        let mut logical_meshes = context.vec("obj-complete-batch-logical-meshes");
+        let mut primitives = context.vec("obj-complete-batch-primitives");
+        let mut attributes = context.vec("obj-complete-batch-attributes");
+        let mut mesh_instances = context.vec("obj-complete-batch-mesh-instances");
+        let mut logical_morphs = context.vec("obj-complete-batch-logical-morphs");
+        let mut primitive_deformations = context.vec("obj-complete-batch-primitive-deformations");
+        let mut mesh_instance_deformations =
+            context.vec("obj-complete-batch-instance-deformations");
 
-        roots.try_reserve(exec, segment_count)?;
-        nodes.try_reserve(exec, segment_count)?;
-        logical_meshes.try_reserve(exec, segment_count)?;
-        primitives.try_reserve(exec, segment_count)?;
-        mesh_instances.try_reserve(exec, segment_count)?;
-        logical_morphs.try_reserve(exec, segment_count)?;
-        primitive_deformations.try_reserve(exec, segment_count)?;
-        mesh_instance_deformations.try_reserve(exec, segment_count)?;
-        let attribute_count = segments
-            .as_slice()
-            .iter()
-            .try_fold(0usize, |total, segment| {
-                total
-                    .checked_add(segment.attribute_stream_count)
-                    .ok_or_else(|| exec.allocation_failure("obj-attribute-count"))
-            })?;
-        attributes.try_reserve(exec, attribute_count)?;
+        context.reserve(&mut roots, mesh_count)?;
+        context.reserve(&mut nodes, mesh_count)?;
+        context.reserve(&mut logical_meshes, mesh_count)?;
+        context.reserve(&mut primitives, segment_count)?;
+        context.reserve(&mut mesh_instances, mesh_count)?;
+        context.reserve(&mut logical_morphs, mesh_count)?;
+        context.reserve(&mut primitive_deformations, segment_count)?;
+        context.reserve(&mut mesh_instance_deformations, mesh_count)?;
+        let mut attribute_count = 0usize;
+        mtl::for_work_chunks(
+            context,
+            segment_count,
+            "obj-authoring-attribute-count-work",
+            |context, range| {
+                for segment in &segments.as_slice()[range] {
+                    attribute_count = attribute_count
+                        .checked_add(segment.attribute_stream_count)
+                        .ok_or_else(|| context.allocation_failure("obj-attribute-count"))?;
+                }
+                Ok(())
+            },
+        )?;
+        context.reserve(&mut attributes, attribute_count)?;
 
-        for (index, segment) in segments.as_slice().iter().enumerate() {
-            let local = canonical_u32(exec, index, "obj-node-local-id")?;
-            let node_id = NodeLocalId::new(local);
-            roots.try_push_reserved(node_id)?;
-            let mut node = NodeAuthoringNode::new(
-                Presence::Absent,
-                AuthoredTransform::identity_trs(),
-                Presence::Absent,
-                Presence::Absent,
-            );
-            if let Some(name) = segment
-                .key
-                .display_name()
-                .map(|id| state_name(exec, parsed, id))
-                .transpose()?
-                .and_then(bounded_entity_name)
-            {
-                node = node.with_name(name);
-            }
-            nodes.try_push_reserved(node)?;
+        mtl::for_work_chunks(
+            context,
+            segment_count,
+            "obj-authoring-geometry-work",
+            |context, range| {
+                for index in range {
+                    let segment = &segments.as_slice()[index];
+                    let attribute_start = attributes.len();
+                    let attribute_offset =
+                        canonical_u32(context, attribute_start, "obj-attribute-offset")?;
+                    attributes.try_push_reserved(GeometryAttributeAuthoring::f32(
+                        AttributeSemantic::Position,
+                        AttributeDomain::Vertex,
+                        3,
+                        segment.positions.as_slice(),
+                        Presence::Absent,
+                    ))?;
+                    if let Some(projection) = segment.normals.as_ref() {
+                        attributes.try_push_reserved(GeometryAttributeAuthoring::f32(
+                            AttributeSemantic::Normal,
+                            AttributeDomain::Corner,
+                            3,
+                            projection.source_values.as_slice().as_flattened(),
+                            Presence::Present(projection.source_indices.as_slice()),
+                        ))?;
+                    }
+                    if let Some(projection) = segment.texcoords.as_ref() {
+                        attributes.try_push_reserved(GeometryAttributeAuthoring::f32(
+                            AttributeSemantic::Texcoord(0),
+                            AttributeDomain::Corner,
+                            segment.texcoord_lanes,
+                            projection.source_values.as_slice(),
+                            Presence::Present(projection.source_indices.as_slice()),
+                        ))?;
+                    }
+                    if let Some(colors) = segment.colors.as_ref() {
+                        attributes.try_push_reserved(GeometryAttributeAuthoring::f32(
+                            AttributeSemantic::Color(0),
+                            AttributeDomain::Vertex,
+                            4,
+                            colors.values.as_slice().as_flattened(),
+                            Presence::Absent,
+                        ))?;
+                        // Zero marks an effective white fallback; 3/4 mark authored RGB/RGBA.
+                        let semantic = CustomAttributeSemantic::new("obj:color_components")
+                            .map_err(|_| {
+                                context.format_failure(ObjFailure::internal(
+                                    "invalid-color-presence-semantic",
+                                ))
+                            })?;
+                        attributes.try_push_reserved(GeometryAttributeAuthoring::u32(
+                            AttributeSemantic::Custom(semantic),
+                            AttributeDomain::Vertex,
+                            1,
+                            colors.components.as_slice(),
+                        ))?;
+                    }
+                    if let Some(smoothing_groups) = segment.smoothing_groups.as_ref() {
+                        attributes.try_push_reserved(GeometryAttributeAuthoring::u32(
+                            AttributeSemantic::SmoothingGroup,
+                            AttributeDomain::Face,
+                            1,
+                            smoothing_groups.as_slice(),
+                        ))?;
+                    }
+                    let authored_attribute_count = attributes.len() - attribute_start;
+                    if authored_attribute_count != segment.attribute_stream_count {
+                        return Err(context.format_failure(ObjFailure::internal(
+                            "segment-attribute-stream-count-mismatch",
+                        )));
+                    }
+                    let attribute_range = AuthoringRange::new(
+                        attribute_offset,
+                        canonical_u32(
+                            context,
+                            authored_attribute_count,
+                            "obj-attribute-range-count",
+                        )?,
+                    );
+                    let topology = match segment.key.kind {
+                        PrimitiveKind::Points => GeometryTopologyAuthoring::Points,
+                        PrimitiveKind::Lines => GeometryTopologyAuthoring::LineList,
+                        PrimitiveKind::Triangles => GeometryTopologyAuthoring::TriangleList,
+                        PrimitiveKind::Polygons => GeometryTopologyAuthoring::Polygons(
+                            segment.face_vertex_counts.as_slice(),
+                        ),
+                    };
+                    primitives.try_push_reserved(GeometryPrimitiveAuthoring::new(
+                        topology,
+                        Presence::Present(segment.indices.as_slice()),
+                        segment.material.map_or(
+                            baozi_import::authoring::MaterialAssignment::Unspecified,
+                            baozi_import::authoring::MaterialAssignment::Authored,
+                        ),
+                        attribute_range,
+                    ))?;
+                    primitive_deformations.try_push_reserved(
+                        PrimitiveDeformationAuthoring::new(Presence::Absent, &[]),
+                    )?;
+                }
+                Ok(())
+            },
+        )?;
 
-            let attribute_start = attributes.len();
-            let attribute_offset = canonical_u32(exec, attribute_start, "obj-attribute-offset")?;
-            attributes.try_push_reserved(GeometryAttributeAuthoring::f32(
-                AttributeSemantic::Position,
-                AttributeDomain::Vertex,
-                3,
-                segment.positions.as_slice(),
-                Presence::Absent,
-            ))?;
-            if let Some(projection) = segment.normals.as_ref() {
-                attributes.try_push_reserved(GeometryAttributeAuthoring::f32(
-                    AttributeSemantic::Normal,
-                    AttributeDomain::Corner,
-                    3,
-                    projection.source_values.as_slice().as_flattened(),
-                    Presence::Present(projection.source_indices.as_slice()),
-                ))?;
-            }
-            if let Some(projection) = segment.texcoords.as_ref() {
-                attributes.try_push_reserved(GeometryAttributeAuthoring::f32(
-                    AttributeSemantic::Texcoord(0),
-                    AttributeDomain::Corner,
-                    segment.texcoord_lanes,
-                    projection.source_values.as_slice(),
-                    Presence::Present(projection.source_indices.as_slice()),
-                ))?;
-            }
-            if let Some(smoothing_groups) = segment.smoothing_groups.as_ref() {
-                attributes.try_push_reserved(GeometryAttributeAuthoring::u32(
-                    AttributeSemantic::SmoothingGroup,
-                    AttributeDomain::Face,
-                    1,
-                    smoothing_groups.as_slice(),
-                ))?;
-            }
-            let authored_attribute_count = attributes.len() - attribute_start;
-            if authored_attribute_count != segment.attribute_stream_count {
-                return Err(exec.format_failure(ObjFailure::internal(
-                    "segment-attribute-stream-count-mismatch",
-                )));
-            }
-            let attribute_range = AuthoringRange::new(
-                attribute_offset,
-                canonical_u32(exec, authored_attribute_count, "obj-attribute-range-count")?,
-            );
-            let topology = if segment.has_polygon {
-                GeometryTopologyAuthoring::Polygons(segment.face_vertex_counts.as_slice())
-            } else {
-                GeometryTopologyAuthoring::TriangleList
-            };
-            primitives.try_push_reserved(GeometryPrimitiveAuthoring::new(
-                topology,
-                Presence::Present(segment.indices.as_slice()),
-                segment.material.map_or(
-                    baozi_import::authoring::MaterialAssignment::Unspecified,
-                    baozi_import::authoring::MaterialAssignment::Authored,
-                ),
-                attribute_range,
-            ))?;
-            let mut logical_mesh = GeometryLogicalMeshAuthoring::new(AuthoringRange::new(local, 1));
-            if let Some(name) = segment
-                .key
-                .display_name()
-                .map(|id| state_name(exec, parsed, id))
-                .transpose()?
-                .and_then(bounded_entity_name)
-            {
-                logical_mesh = logical_mesh.with_name(name);
-            }
-            logical_meshes.try_push_reserved(logical_mesh)?;
-            mesh_instances.try_push_reserved(GeometryMeshInstanceAuthoring::new(
-                node_id,
-                LogicalMeshLocalId::new(local),
-            ))?;
-            logical_morphs
-                .try_push_reserved(LogicalMorphAuthoring::new(AuthoringRange::new(0, 0), &[]))?;
-            primitive_deformations
-                .try_push_reserved(PrimitiveDeformationAuthoring::new(Presence::Absent, &[]))?;
-            mesh_instance_deformations.try_push_reserved(MeshInstanceDeformationAuthoring::new(
-                Presence::Absent,
-                Presence::Absent,
-            ))?;
-        }
+        mtl::for_work_chunks(
+            context,
+            mesh_count,
+            "obj-authoring-source-objects-work",
+            |context, range| {
+                for index in range {
+                    let source = &object_ranges.as_slice()[index];
+                    let local = canonical_u32(context, index, "obj-node-local-id")?;
+                    let node_id = NodeLocalId::new(local);
+                    let name = parsed.objects.as_slice()[source.object]
+                        .name
+                        .map(|id| state_name(context, parsed, id))
+                        .transpose()?
+                        .and_then(bounded_entity_name);
+                    roots.try_push_reserved(node_id)?;
+                    let mut node = NodeAuthoringNode::new(
+                        Presence::Absent,
+                        AuthoredTransform::identity_trs(),
+                        Presence::Absent,
+                        Presence::Absent,
+                    );
+                    let mut mesh = GeometryLogicalMeshAuthoring::new(AuthoringRange::new(
+                        canonical_u32(context, source.start, "obj-object-primitive-start")?,
+                        canonical_u32(context, source.count, "obj-object-primitive-count")?,
+                    ));
+                    if let Some(name) = name {
+                        node = node.with_name(name);
+                        mesh = mesh.with_name(name);
+                    }
+                    nodes.try_push_reserved(node)?;
+                    logical_meshes.try_push_reserved(mesh)?;
+                    mesh_instances.try_push_reserved(GeometryMeshInstanceAuthoring::new(
+                        node_id,
+                        LogicalMeshLocalId::new(local),
+                    ))?;
+                    logical_morphs.try_push_reserved(LogicalMorphAuthoring::new(
+                        AuthoringRange::new(0, 0),
+                        &[],
+                    ))?;
+                    mesh_instance_deformations.try_push_reserved(
+                        MeshInstanceDeformationAuthoring::new(Presence::Absent, Presence::Absent),
+                    )?;
+                }
+                Ok(())
+            },
+        )?;
 
-        Ok::<_, baozi_import::ParseFailure>((
+        (
             roots,
             nodes,
             logical_meshes,
@@ -1560,179 +1492,239 @@ fn submit_complete_batch<'session>(
             logical_morphs,
             primitive_deformations,
             mesh_instance_deformations,
-        ))
-    })?;
+        )
+    };
 
-    let texture_count = materials
-        .as_slice()
-        .iter()
-        .filter(|material| material.diffuse_texture.is_some())
-        .count();
-    let source_key = context.with_execution(|root| {
-        let exec = &mut root.services()?;
-        TextureSourceKey::try_new("map_Kd")
-            .map_err(|_| exec.format_failure(ObjFailure::internal("invalid-texture-source-key")))
-    })?;
-    let (images, samplers, textures, material_bindings, material_authoring) = context
-        .with_execution(|root| {
-            let exec = &mut root.services()?;
-            let mut images = exec.metered_vec(
-                ImportStorageClass::FormatNormalization,
-                "obj-complete-batch-images",
-            );
-            let mut samplers = exec.metered_vec(
-                ImportStorageClass::FormatNormalization,
-                "obj-complete-batch-samplers",
-            );
-            let mut textures = exec.metered_vec(
-                ImportStorageClass::FormatNormalization,
-                "obj-complete-batch-textures",
-            );
-            let mut material_bindings = exec.metered_vec(
-                ImportStorageClass::FormatNormalization,
-                "obj-complete-batch-material-bindings",
-            );
-            let mut material_authoring = exec.metered_vec(
-                ImportStorageClass::FormatNormalization,
-                "obj-complete-batch-material-authoring",
-            );
-            images.try_reserve(exec, texture_count)?;
-            samplers.try_reserve(exec, texture_count)?;
-            textures.try_reserve(exec, texture_count)?;
-            material_bindings.try_reserve(exec, texture_count)?;
-            material_authoring.try_reserve(exec, materials.len())?;
+    let mut texture_count = 0usize;
+    mtl::for_work_chunks(
+        context,
+        materials.len(),
+        "obj-authoring-texture-count-work",
+        |_, range| {
+            texture_count += materials.as_slice()[range]
+                .iter()
+                .filter(|material| material.diffuse_texture.is_some())
+                .count();
+            Ok(())
+        },
+    )?;
+    let source_key = TextureSourceKey::try_new("map_Kd")
+        .map_err(|_| context.format_failure(ObjFailure::internal("invalid-texture-source-key")))?;
+    let (images, samplers, textures, material_bindings, material_authoring) = {
+        let mut images = context.vec("obj-complete-batch-images");
+        let mut samplers = context.vec("obj-complete-batch-samplers");
+        let mut textures = context.vec("obj-complete-batch-textures");
+        let mut material_bindings = context.vec("obj-complete-batch-material-bindings");
+        let mut material_authoring = context.vec("obj-complete-batch-material-authoring");
+        context.reserve(&mut images, texture_count)?;
+        context.reserve(&mut samplers, texture_count)?;
+        context.reserve(&mut textures, texture_count)?;
+        context.reserve(&mut material_bindings, texture_count)?;
+        context.reserve(&mut material_authoring, materials.len())?;
 
-            let texture_role = TextureRole::Diffuse;
-            let channel_mapping = TextureChannelSwizzle::RGBA;
-            let color_interpretation = ColorInterpretation::SrgbColor;
-            let blend = TextureBlendOperation::Replace;
+        let texture_role = TextureRole::Diffuse;
+        let channel_mapping = TextureChannelSwizzle::RGBA;
+        let color_interpretation = ColorInterpretation::SrgbColor;
+        let blend = TextureBlendOperation::Replace;
 
-            for material in materials.as_slice() {
-                let binding_offset =
-                    canonical_u32(exec, material_bindings.len(), "obj-material-binding-offset")?;
-                let binding_count = if let Some(texture) = &material.diffuse_texture {
-                    let image_index = canonical_u32(exec, images.len(), "obj-image-local-id")?;
-                    let sampler_index =
-                        canonical_u32(exec, samplers.len(), "obj-sampler-local-id")?;
-                    let texture_index =
-                        canonical_u32(exec, textures.len(), "obj-texture-local-id")?;
-                    let resource_index = image_index
-                        .checked_add(1)
-                        .ok_or_else(|| exec.allocation_failure("obj-texture-resource-local-id"))?;
-                    images.try_push_reserved(ImageAuthoring::session_resource(
-                        ResourceIdentityLocalId::new(resource_index),
-                        Presence::Absent,
-                    ))?;
-                    samplers.try_push_reserved(SamplerAuthoring::new(texture.sampler))?;
-                    textures.try_push_reserved(TextureAuthoring::new(
-                        ImageLocalId::new(image_index),
-                        SamplerLocalId::new(sampler_index),
-                    ))?;
-                    material_bindings.try_push_reserved(
-                        MaterialBindingAuthoring::try_from_parts(
-                            TextureLocalId::new(texture_index),
-                            texture_role,
-                            0,
-                            channel_mapping,
-                            color_interpretation,
-                            texture.transform,
-                            TextureStrength::ONE,
-                            blend,
-                            Some(&source_key),
-                        )
-                        .map_err(|_| {
-                            exec.format_failure(ObjFailure::internal("invalid-texture-binding"))
-                        })?,
+        mtl::for_work_chunks(
+            context,
+            materials.len(),
+            "obj-authoring-materials-work",
+            |context, range| {
+                for material in &materials.as_slice()[range] {
+                    let binding_offset = canonical_u32(
+                        context,
+                        material_bindings.len(),
+                        "obj-material-binding-offset",
                     )?;
-                    1
-                } else {
-                    0
-                };
-                let authored = MaterialAuthoring::try_from_parts(
-                    AuthoringRange::new(binding_offset, binding_count),
-                    material.shading_model,
-                    material.alpha_mode,
-                    false,
-                    material.factors,
-                )
-                .map_err(|_| {
-                    exec.format_failure(ObjFailure::internal("invalid-material-authoring"))
-                })?
-                .with_name(material.name);
-                material_authoring.try_push_reserved(authored)?;
-            }
+                    let binding_count = if let Some(texture) = &material.diffuse_texture {
+                        let image_index =
+                            canonical_u32(context, images.len(), "obj-image-local-id")?;
+                        let sampler_index =
+                            canonical_u32(context, samplers.len(), "obj-sampler-local-id")?;
+                        let texture_index =
+                            canonical_u32(context, textures.len(), "obj-texture-local-id")?;
+                        let resource_index = image_index.checked_add(1).ok_or_else(|| {
+                            context.allocation_failure("obj-texture-resource-local-id")
+                        })?;
+                        images.try_push_reserved(ImageAuthoring::session_resource(
+                            ResourceIdentityLocalId::new(resource_index),
+                            Presence::Absent,
+                        ))?;
+                        samplers.try_push_reserved(SamplerAuthoring::new(texture.sampler))?;
+                        textures.try_push_reserved(TextureAuthoring::new(
+                            ImageLocalId::new(image_index),
+                            SamplerLocalId::new(sampler_index),
+                        ))?;
+                        material_bindings.try_push_reserved(
+                            MaterialBindingAuthoring::try_from_parts(
+                                TextureLocalId::new(texture_index),
+                                texture_role,
+                                0,
+                                channel_mapping,
+                                color_interpretation,
+                                texture.transform,
+                                TextureStrength::ONE,
+                                blend,
+                                Some(&source_key),
+                            )
+                            .map_err(|_| {
+                                context
+                                    .format_failure(ObjFailure::internal("invalid-texture-binding"))
+                            })?,
+                        )?;
+                        1
+                    } else {
+                        0
+                    };
+                    let authored = MaterialAuthoring::try_from_parts(
+                        AuthoringRange::new(binding_offset, binding_count),
+                        material.shading_model,
+                        material.alpha_mode,
+                        false,
+                        material.factors,
+                    )
+                    .map_err(|_| {
+                        context.format_failure(ObjFailure::internal("invalid-material-authoring"))
+                    })?
+                    .with_name(material.name);
+                    material_authoring.try_push_reserved(authored)?;
+                }
+                Ok(())
+            },
+        )?;
 
-            Ok::<_, baozi_import::ParseFailure>((
-                images,
-                samplers,
-                textures,
-                material_bindings,
-                material_authoring,
-            ))
+        (
+            images,
+            samplers,
+            textures,
+            material_bindings,
+            material_authoring,
+        )
+    };
+
+    let pending_metadata = {
+        let mut pending_metadata = context.vec("obj-complete-batch-pending-metadata");
+        mtl::for_work_chunks(
+            context,
+            materials.len(),
+            "obj-authoring-material-metadata-work",
+            |context, range| {
+                for index in range {
+                    let material = &materials.as_slice()[index];
+                    if let Some(metadata) = material.metadata {
+                        append_material_metadata(context, &mut pending_metadata, index, metadata)?;
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        mtl::for_work_chunks(
+            context,
+            segment_count,
+            "obj-authoring-segment-metadata-work",
+            |context, range| {
+                for index in range {
+                    let segment = &segments.as_slice()[index];
+                    append_segment_metadata(
+                        context,
+                        &mut pending_metadata,
+                        parsed,
+                        index,
+                        segment,
+                    )?;
+                }
+                Ok(())
+            },
+        )?;
+        mtl::for_work_chunks(
+            context,
+            mesh_count,
+            "obj-authoring-object-metadata-work",
+            |context, range| {
+                for index in range {
+                    let source = object_ranges.as_slice()[index].object;
+                    let owner = ProfileOwner::LogicalMesh(canonical_u32(
+                        context,
+                        index,
+                        "obj-object-metadata-owner",
+                    )?);
+                    push_metadata(
+                        context,
+                        &mut pending_metadata,
+                        owner,
+                        "obj:ordinal",
+                        BorrowedMetadataValue::U64(source as u64),
+                    )?;
+                    if let Some(name) = parsed.objects.as_slice()[source].name {
+                        let name = state_name(context, parsed, name)?;
+                        push_metadata(
+                            context,
+                            &mut pending_metadata,
+                            owner,
+                            "obj:object",
+                            BorrowedMetadataValue::String(name),
+                        )?;
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        mtl::interruptible_sort_by(context, &mut pending_metadata, |context, left, right| {
+            match mtl::compare(context, || left.owner.cmp(&right.owner))? {
+                std::cmp::Ordering::Equal => {
+                    mtl::compare_str(context, left.key.as_str(), right.key.as_str())
+                }
+                ordering => Ok(ordering),
+            }
         })?;
+        pending_metadata
+    };
+    let metadata_entries = {
+        let mut metadata_entries = context.vec("obj-complete-batch-metadata-authoring");
+        context.reserve(&mut metadata_entries, pending_metadata.len())?;
+        mtl::for_work_chunks(
+            context,
+            pending_metadata.len(),
+            "obj-authoring-metadata-work",
+            |_, range| {
+                for metadata in &pending_metadata.as_slice()[range] {
+                    metadata_entries.try_push_reserved(MetadataAuthoringEntry::new(
+                        metadata.owner,
+                        &metadata.key,
+                        metadata.value.as_extension(),
+                    ))?;
+                }
+                Ok(())
+            },
+        )?;
 
-    let pending_metadata = context.with_execution(|root| {
-        let exec = &mut root.services()?;
-        let mut pending_metadata = exec.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "obj-complete-batch-pending-metadata",
-        );
-        for (index, material) in materials.as_slice().iter().enumerate() {
-            if let Some(metadata) = material.metadata {
-                append_material_metadata(exec, &mut pending_metadata, index, metadata)?;
-            }
-        }
-        for (index, segment) in segments.as_slice().iter().enumerate() {
-            append_segment_metadata(exec, &mut pending_metadata, parsed, index, segment.key)?;
-        }
-        Ok::<_, baozi_import::ParseFailure>(pending_metadata)
-    })?;
-    let metadata_entries = context.with_execution(|root| {
-        let exec = &mut root.services()?;
-        let mut metadata_entries = exec.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "obj-complete-batch-metadata-authoring",
-        );
-        metadata_entries.try_reserve(exec, pending_metadata.len())?;
-        for metadata in pending_metadata.as_slice() {
-            metadata_entries.try_push_reserved(MetadataAuthoringEntry::new(
-                metadata.owner,
-                &metadata.key,
-                metadata.value.as_extension(),
-            ))?;
-        }
-
-        Ok::<_, baozi_import::ParseFailure>(metadata_entries)
-    })?;
+        metadata_entries
+    };
 
     let source_provenance = [ProvenanceLocalId::new(0)];
-    let (resource_identity, resource_stability, format) = context.with_execution(|root| {
-        let exec = &mut root.services()?;
-        let (identity, stability) = profile_resource_identity(exec)?;
+    let (resource_identity, resource_stability, format) = {
+        let (identity, stability) = profile_resource_identity(context)?;
         let format = FormatId::new(FORMAT_ID)
-            .map_err(|_| exec.allocation_failure("obj-profile-format-id"))?;
-        Ok::<_, baozi_import::ParseFailure>((identity, stability, format))
-    })?;
-    let (resources, resource_snapshots, source_locators) = context.with_execution(|root| {
-        let exec = &mut root.services()?;
+            .map_err(|_| context.allocation_failure("obj-profile-format-id"))?;
+        (identity, stability, format)
+    };
+    let (resources, resource_snapshots, source_locators) = {
         let resource_count = texture_count
             .checked_add(1)
-            .ok_or_else(|| exec.allocation_failure("obj-profile-resource-count"))?;
-        let mut resources = exec.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "obj-complete-batch-resources",
-        );
-        let mut resource_snapshots = exec.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "obj-complete-batch-resource-snapshots",
-        );
-        let mut source_locators = exec.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "obj-complete-batch-source-locators",
-        );
-        resources.try_reserve(exec, resource_count)?;
-        resource_snapshots.try_reserve(exec, resource_count)?;
-        source_locators.try_reserve(exec, resource_count)?;
+            .ok_or_else(|| context.allocation_failure("obj-profile-resource-count"))?;
+        let mut resources = context.vec("obj-complete-batch-resources");
+        let mut resource_snapshots = context.vec("obj-complete-batch-resource-snapshots");
+        let mut source_locators = context.vec("obj-complete-batch-source-locators");
+        context.reserve(&mut resources, resource_count)?;
+        context.reserve(&mut resource_snapshots, resource_count)?;
+        context.reserve(
+            &mut source_locators,
+            resource_count
+                .checked_add(mesh_count)
+                .ok_or_else(|| context.allocation_failure("obj-source-identity-count"))?,
+        )?;
         resources.try_push_reserved(ObservedResourceAuthoring::session_opaque(
             &resource_identity,
             resource_stability,
@@ -1740,82 +1732,134 @@ fn submit_complete_batch<'session>(
         resource_snapshots.try_push_reserved(ResourceSnapshotAuthoring::absent())?;
         source_locators
             .try_push_reserved(SourceObjectLocator::indexed(SourceObjectKind::Document, 0))?;
-        for (image_index, texture) in materials
-            .as_slice()
-            .iter()
-            .filter_map(|material| material.diffuse_texture.as_ref())
-            .enumerate()
-        {
-            resources.try_push_reserved(ObservedResourceAuthoring::session_opaque(
-                &texture.identity,
-                SessionOpaqueReason::UnregisteredResolver,
-            ))?;
-            resource_snapshots.try_push_reserved(ResourceSnapshotAuthoring::snapshotted(
-                texture.snapshot.bytes(),
-            ))?;
-            source_locators.try_push_reserved(SourceObjectLocator::indexed(
-                SourceObjectKind::Image,
-                u64::try_from(image_index)
-                    .map_err(|_| exec.allocation_failure("obj-profile-image-locator"))?,
-            ))?;
-        }
+        mtl::for_work_chunks(
+            context,
+            materials.len(),
+            "obj-authoring-resources-work",
+            |context, range| {
+                for material in &materials.as_slice()[range] {
+                    let Some(texture) = material.diffuse_texture.as_ref() else {
+                        continue;
+                    };
+                    let image_index = resources.len() - 1;
+                    resources.try_push_reserved(ObservedResourceAuthoring::session_opaque(
+                        &texture.identity,
+                        SessionOpaqueReason::UnregisteredResolver,
+                    ))?;
+                    resource_snapshots.try_push_reserved(
+                        ResourceSnapshotAuthoring::snapshotted(texture.snapshot.bytes()),
+                    )?;
+                    source_locators.try_push_reserved(SourceObjectLocator::indexed(
+                        SourceObjectKind::Image,
+                        u64::try_from(image_index)
+                            .map_err(|_| context.allocation_failure("obj-profile-image-locator"))?,
+                    ))?;
+                }
+                Ok(())
+            },
+        )?;
 
-        Ok::<_, baozi_import::ParseFailure>((resources, resource_snapshots, source_locators))
-    })?;
+        mtl::for_work_chunks(
+            context,
+            mesh_count,
+            "obj-authoring-object-locators-work",
+            |_, range| {
+                for index in range {
+                    source_locators.try_push_reserved(SourceObjectLocator::indexed(
+                        SourceObjectKind::Mesh,
+                        object_ranges.as_slice()[index].object as u64,
+                    ))?;
+                }
+                Ok(())
+            },
+        )?;
 
-    let (source_identities, provenance_nodes) = context.with_execution(|root| {
-        let exec = &mut root.services()?;
+        (resources, resource_snapshots, source_locators)
+    };
+
+    let (source_identities, provenance_nodes) = {
         let resource_count = source_locators.len();
-        let mut source_identities = exec.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "obj-complete-batch-source-identities",
-        );
-        let mut provenance_nodes = exec.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "obj-complete-batch-provenance-nodes",
-        );
-        source_identities.try_reserve(exec, resource_count)?;
-        provenance_nodes.try_reserve(exec, resource_count)?;
-        for (index, locator) in source_locators.as_slice().iter().enumerate() {
-            let local = canonical_u32(exec, index, "obj-profile-source-identity")?;
-            source_identities.try_push_reserved(SourceIdentityAuthoring::new(
-                ResourceIdentityLocalId::new(local),
-                &format,
-                locator,
-            ))?;
-            provenance_nodes.try_push_reserved(ProvenanceNodeAuthoring::source(
-                SourceIdentityLocalId::new(local),
-            ))?;
-        }
+        let mut source_identities = context.vec("obj-complete-batch-source-identities");
+        let mut provenance_nodes = context.vec("obj-complete-batch-provenance-nodes");
+        context.reserve(&mut source_identities, resource_count)?;
+        context.reserve(&mut provenance_nodes, resource_count)?;
+        mtl::for_work_chunks(
+            context,
+            source_locators.len(),
+            "obj-authoring-source-identities-work",
+            |context, range| {
+                for index in range {
+                    let locator = &source_locators.as_slice()[index];
+                    let local = canonical_u32(context, index, "obj-profile-source-identity")?;
+                    source_identities.try_push_reserved(SourceIdentityAuthoring::new(
+                        ResourceIdentityLocalId::new(if index < resources.len() {
+                            local
+                        } else {
+                            0
+                        }),
+                        &format,
+                        locator,
+                    ))?;
+                    provenance_nodes.try_push_reserved(ProvenanceNodeAuthoring::source(
+                        SourceIdentityLocalId::new(local),
+                    ))?;
+                }
+                Ok(())
+            },
+        )?;
 
-        Ok::<_, baozi_import::ParseFailure>((source_identities, provenance_nodes))
-    })?;
+        (source_identities, provenance_nodes)
+    };
 
-    let appearance_provenance = context.with_execution(|root| {
-        let exec = &mut root.services()?;
-        let mut appearance_provenance = exec.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "obj-complete-batch-appearance-provenance",
-        );
-        appearance_provenance.try_reserve(exec, texture_count)?;
-        for index in 0..texture_count {
-            let resource = canonical_u32(
-                exec,
-                index
-                    .checked_add(1)
-                    .ok_or_else(|| exec.allocation_failure("obj-texture-provenance"))?,
-                "obj-texture-provenance",
-            )?;
-            appearance_provenance.try_push_reserved(ProvenanceLocalId::new(resource))?;
-        }
-        Ok::<_, baozi_import::ParseFailure>(appearance_provenance)
-    })?;
+    let object_provenance = {
+        let mut values = context.vec("obj-source-object-provenance");
+        context.reserve(&mut values, mesh_count)?;
+        mtl::for_work_chunks(
+            context,
+            mesh_count,
+            "obj-object-provenance-work",
+            |context, range| {
+                for index in range {
+                    values.try_push_reserved([ProvenanceLocalId::new(canonical_u32(
+                        context,
+                        resources.len() + index,
+                        "obj-object-provenance-id",
+                    )?)])?;
+                }
+                Ok(())
+            },
+        )?;
+        values
+    };
 
-    let owner_provenance = context.with_execution(|root| {
-        let exec = &mut root.services()?;
+    let appearance_provenance = {
+        let mut appearance_provenance = context.vec("obj-complete-batch-appearance-provenance");
+        context.reserve(&mut appearance_provenance, texture_count)?;
+        mtl::for_work_chunks(
+            context,
+            texture_count,
+            "obj-authoring-appearance-provenance-work",
+            |context, range| {
+                for index in range {
+                    let resource = canonical_u32(
+                        context,
+                        index
+                            .checked_add(1)
+                            .ok_or_else(|| context.allocation_failure("obj-texture-provenance"))?,
+                        "obj-texture-provenance",
+                    )?;
+                    appearance_provenance.try_push_reserved(ProvenanceLocalId::new(resource))?;
+                }
+                Ok(())
+            },
+        )?;
+        appearance_provenance
+    };
+
+    let owner_provenance = {
         let appearance_owner_count = texture_count
             .checked_mul(4)
-            .ok_or_else(|| exec.allocation_failure("obj-profile-appearance-owner-count"))?;
+            .ok_or_else(|| context.allocation_failure("obj-profile-appearance-owner-count"))?;
         let owner_count = 2usize
             .checked_add(nodes.len())
             .and_then(|count| count.checked_add(appearance_owner_count))
@@ -1824,12 +1868,9 @@ fn submit_complete_batch<'session>(
             .and_then(|count| count.checked_add(primitives.len()))
             .and_then(|count| count.checked_add(attributes.len()))
             .and_then(|count| count.checked_add(mesh_instances.len()))
-            .ok_or_else(|| exec.allocation_failure("obj-profile-owner-count"))?;
-        let mut owner_provenance = exec.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "obj-complete-batch-owner-provenance",
-        );
-        owner_provenance.try_reserve(exec, owner_count)?;
+            .ok_or_else(|| context.allocation_failure("obj-profile-owner-count"))?;
+        let mut owner_provenance = context.vec("obj-complete-batch-owner-provenance");
+        context.reserve(&mut owner_provenance, owner_count)?;
         owner_provenance.try_push_reserved(OwnerProvenanceAuthoring::new(
             ProfileOwner::Scene,
             &source_provenance,
@@ -1838,72 +1879,82 @@ fn submit_complete_batch<'session>(
             ProfileOwner::SyntheticRoot,
             &source_provenance,
         ))?;
-        for index in 0..nodes.len() {
-            owner_provenance.try_push_reserved(OwnerProvenanceAuthoring::new(
-                ProfileOwner::Node(NodeLocalId::new(canonical_u32(
-                    exec,
-                    index,
-                    "obj-profile-node-owner",
-                )?)),
-                &source_provenance,
-            ))?;
-        }
-        for index in 0..texture_count {
-            let local = canonical_u32(exec, index, "obj-profile-appearance-owner")?;
-            let provenance = &appearance_provenance.as_slice()[index..=index];
+        let mut attribute_index = 0;
+        for (index, source) in object_ranges.as_slice().iter().enumerate() {
+            context.poll()?;
+            let local = canonical_u32(context, index, "obj-profile-object-owner")?;
+            let provenance = &object_provenance.as_slice()[index];
             for owner in [
-                ProfileOwner::Image(local),
-                ProfileOwner::Sampler(local),
-                ProfileOwner::Texture(local),
-                ProfileOwner::TextureBinding(local),
+                ProfileOwner::Node(NodeLocalId::new(local)),
+                ProfileOwner::LogicalMesh(local),
+                ProfileOwner::MeshInstance(local),
             ] {
                 owner_provenance
                     .try_push_reserved(OwnerProvenanceAuthoring::new(owner, provenance))?;
             }
+            mtl::for_work_chunks(
+                context,
+                source.count,
+                "obj-primitive-provenance-work",
+                |context, range| {
+                    for relative in range {
+                        let index = source.start + relative;
+                        owner_provenance.try_push_reserved(OwnerProvenanceAuthoring::new(
+                            ProfileOwner::Primitive(canonical_u32(
+                                context,
+                                index,
+                                "obj-profile-primitive-owner",
+                            )?),
+                            provenance,
+                        ))?;
+                        for _ in 0..segments.as_slice()[index].attribute_stream_count {
+                            owner_provenance.try_push_reserved(OwnerProvenanceAuthoring::new(
+                                ProfileOwner::Attribute(canonical_u32(
+                                    context,
+                                    attribute_index,
+                                    "obj-profile-attribute-owner",
+                                )?),
+                                provenance,
+                            ))?;
+                            attribute_index += 1;
+                        }
+                    }
+                    Ok(())
+                },
+            )?;
         }
+        mtl::for_work_chunks(
+            context,
+            texture_count,
+            "obj-authoring-texture-provenance-work",
+            |context, range| {
+                for index in range {
+                    let local = canonical_u32(context, index, "obj-profile-appearance-owner")?;
+                    let provenance = &appearance_provenance.as_slice()[index..=index];
+                    for owner in [
+                        ProfileOwner::Image(local),
+                        ProfileOwner::Sampler(local),
+                        ProfileOwner::Texture(local),
+                        ProfileOwner::TextureBinding(local),
+                    ] {
+                        owner_provenance
+                            .try_push_reserved(OwnerProvenanceAuthoring::new(owner, provenance))?;
+                    }
+                }
+                Ok(())
+            },
+        )?;
         push_indexed_owners(
-            exec,
+            context,
             &mut owner_provenance,
             material_authoring.len(),
             "obj-profile-material-owner",
             ProfileOwner::Material,
             &source_provenance,
         )?;
-        push_indexed_owners(
-            exec,
-            &mut owner_provenance,
-            logical_meshes.len(),
-            "obj-profile-logical-mesh-owner",
-            ProfileOwner::LogicalMesh,
-            &source_provenance,
-        )?;
-        push_indexed_owners(
-            exec,
-            &mut owner_provenance,
-            primitives.len(),
-            "obj-profile-primitive-owner",
-            ProfileOwner::Primitive,
-            &source_provenance,
-        )?;
-        push_indexed_owners(
-            exec,
-            &mut owner_provenance,
-            attributes.len(),
-            "obj-profile-attribute-owner",
-            ProfileOwner::Attribute,
-            &source_provenance,
-        )?;
-        push_indexed_owners(
-            exec,
-            &mut owner_provenance,
-            mesh_instances.len(),
-            "obj-profile-mesh-instance-owner",
-            ProfileOwner::MeshInstance,
-            &source_provenance,
-        )?;
 
-        Ok::<_, baozi_import::ParseFailure>(owner_provenance)
-    })?;
+        owner_provenance
+    };
 
     let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
     let node_batch = NodeAuthoringBatch::new(Presence::Present(roots.as_slice()), nodes.as_slice());
@@ -1951,13 +2002,13 @@ fn submit_complete_batch<'session>(
 }
 
 fn append_material_metadata<'session, 'input>(
-    exec: &mut ParseServices<'_, '_, 'session>,
+    context: &mut ParseContext<'session, '_>,
     output: &mut MeteredVec<'session, PendingMetadata<'input>>,
     material: usize,
     metadata: &'input ParsedMetadata<'session>,
 ) -> ParseResult<()> {
     let owner = ProfileOwner::Material(canonical_u32(
-        exec,
+        context,
         material,
         "obj-metadata-material-owner",
     )?);
@@ -1967,111 +2018,107 @@ fn append_material_metadata<'session, 'input>(
             ParsedMetadataValue::F64(value) => BorrowedMetadataValue::F64(*value),
             ParsedMetadataValue::String(value) => BorrowedMetadataValue::String(value.as_str()),
         };
-        push_metadata(exec, output, owner, key, value)?;
+        push_metadata(context, output, owner, key, value)?;
     }
     Ok(())
 }
 
 fn append_segment_metadata<'session, 'input>(
-    exec: &mut ParseServices<'_, '_, 'session>,
+    context: &mut ParseContext<'session, '_>,
     output: &mut MeteredVec<'session, PendingMetadata<'input>>,
     parsed: &'input ParsedObj<'session>,
-    mesh: usize,
-    key: SegmentKey,
+    primitive: usize,
+    segment: &'input BuiltSegment<'session>,
 ) -> ParseResult<()> {
-    let owner = ProfileOwner::LogicalMesh(canonical_u32(
-        exec,
-        mesh,
-        "obj-metadata-logical-mesh-owner",
+    let owner = ProfileOwner::Primitive(canonical_u32(
+        context,
+        primitive,
+        "obj-metadata-primitive-owner",
     )?);
-    for (name, id) in [
-        ("obj:group", key.group),
-        ("obj:material", key.material),
-        ("obj:object", key.object),
-    ] {
-        if let Some(id) = id {
-            let state_value = state_name(exec, parsed, id)?;
-            push_metadata(
-                exec,
-                output,
-                owner,
-                name,
-                BorrowedMetadataValue::String(state_value),
-            )?;
+    if let Some(material) = segment.key.material {
+        let name = state_name(context, parsed, material)?;
+        push_metadata(
+            context,
+            output,
+            owner,
+            "obj:material",
+            BorrowedMetadataValue::String(name),
+        )?;
+    }
+    for (index, run) in segment.groups.as_slice().iter().enumerate() {
+        context.poll()?;
+        let names = run
+            .name
+            .map(|name| state_name(context, parsed, name))
+            .transpose()?
+            .unwrap_or("");
+        let mut key = context.string("obj-group-metadata-key");
+        for (field, value) in [
+            ("names", BorrowedMetadataValue::String(names)),
+            (
+                "start",
+                BorrowedMetadataValue::U64(run.first_element as u64),
+            ),
+            (
+                "count",
+                BorrowedMetadataValue::U64(run.element_count as u64),
+            ),
+        ] {
+            key.truncate(0);
+            context.write_fmt(&mut key, format_args!("obj:group{index}_{field}"))?;
+            push_metadata(context, output, owner, key.as_str(), value)?;
         }
     }
     Ok(())
 }
 
 fn push_metadata<'session, 'input>(
-    exec: &mut ParseServices<'_, '_, 'session>,
+    context: &mut ParseContext<'session, '_>,
     output: &mut MeteredVec<'session, PendingMetadata<'input>>,
     owner: ProfileOwner,
     key: &str,
     value: BorrowedMetadataValue<'input>,
 ) -> ParseResult<()> {
     let key = NamespacedName::new(key)
-        .map_err(|_| exec.format_failure(ObjFailure::internal("invalid-metadata-key")))?;
-    output.try_push(exec, PendingMetadata { owner, key, value })
+        .map_err(|_| context.format_failure(ObjFailure::internal("invalid-metadata-key")))?;
+    context.push(output, PendingMetadata { owner, key, value })
 }
 
 fn push_indexed_owners<'session, 'input>(
-    exec: &mut ParseServices<'_, '_, 'session>,
+    context: &mut ParseContext<'session, '_>,
     output: &mut MeteredVec<'session, OwnerProvenanceAuthoring<'input>>,
     count: usize,
     resource: &'static str,
     owner: impl Fn(u32) -> ProfileOwner,
     provenance: &'input [ProvenanceLocalId],
 ) -> ParseResult<()> {
-    for index in 0..count {
-        output.try_push_reserved(OwnerProvenanceAuthoring::new(
-            owner(canonical_u32(exec, index, resource)?),
-            provenance,
-        ))?;
-    }
+    mtl::for_work_chunks(context, count, resource, |context, range| {
+        for index in range {
+            output.try_push_reserved(OwnerProvenanceAuthoring::new(
+                owner(canonical_u32(context, index, resource)?),
+                provenance,
+            ))?;
+        }
+        Ok(())
+    })?;
     Ok(())
 }
 
 fn canonical_u32(
-    exec: &ParseServices<'_, '_, '_>,
+    context: &ParseContext<'_, '_>,
     value: usize,
     resource: &'static str,
 ) -> ParseResult<u32> {
-    u32::try_from(value).map_err(|_| exec.allocation_failure(resource))
+    u32::try_from(value).map_err(|_| context.allocation_failure(resource))
 }
 
 fn profile_resource_identity(
-    exec: &ParseServices<'_, '_, '_>,
+    context: &ParseContext<'_, '_>,
 ) -> ParseResult<(ResourceIdentity, SessionOpaqueReason)> {
-    match ResourceIdentity::new(exec.source().as_str()) {
+    match ResourceIdentity::new(context.source().as_str()) {
         Ok(identity) => Ok((identity, SessionOpaqueReason::CallerLabel)),
         Err(_) => ResourceIdentity::new(FALLBACK_RESOURCE_IDENTITY)
             .map(|identity| (identity, SessionOpaqueReason::SessionFallback))
-            .map_err(|_| exec.allocation_failure("obj-profile-resource-identity")),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn key_with_object(object: StateNameId) -> SegmentKey {
-        SegmentKey {
-            object: Some(object),
-            group: None,
-            material: None,
-        }
-    }
-
-    #[test]
-    fn segment_keys_compare_state_ids_in_constant_time() {
-        assert_eq!(
-            key_with_object(StateNameId::from_index(7)),
-            key_with_object(StateNameId::from_index(7))
-        );
-        assert_ne!(
-            key_with_object(StateNameId::from_index(7)),
-            key_with_object(StateNameId::from_index(8))
-        );
+            .map_err(|_| context.allocation_failure("obj-profile-resource-identity")),
     }
 }

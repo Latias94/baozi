@@ -75,6 +75,14 @@ impl<'a> ImageAuthoring<'a> {
         }
     }
 
+    /// Returns the referenced session resource, or `None` for directly encoded bytes.
+    pub const fn resource(self) -> Option<ResourceIdentityLocalId> {
+        match self.payload {
+            ImagePayloadAuthoring::SessionResource { resource, .. } => Some(resource),
+            ImagePayloadAuthoring::Encoded { .. } => None,
+        }
+    }
+
     pub(in crate::canonical_scene::store) const fn payload(self) -> ImagePayloadAuthoring<'a> {
         self.payload
     }
@@ -212,7 +220,7 @@ impl<'a> MaterialAuthoring<'a> {
         self
     }
 
-    pub(in crate::canonical_scene::store) const fn bindings(self) -> AuthoringRange {
+    pub const fn bindings(self) -> AuthoringRange {
         self.bindings
     }
 
@@ -256,25 +264,23 @@ impl<'a> AppearanceAuthoringBatch<'a> {
         }
     }
 
-    pub(in crate::canonical_scene::store) const fn images(self) -> &'a [ImageAuthoring<'a>] {
+    pub const fn images(self) -> &'a [ImageAuthoring<'a>] {
         self.images
     }
 
-    pub(in crate::canonical_scene::store) const fn samplers(self) -> &'a [SamplerAuthoring] {
+    pub const fn samplers(self) -> &'a [SamplerAuthoring] {
         self.samplers
     }
 
-    pub(in crate::canonical_scene::store) const fn textures(self) -> &'a [TextureAuthoring] {
+    pub const fn textures(self) -> &'a [TextureAuthoring] {
         self.textures
     }
 
-    pub(in crate::canonical_scene::store) const fn bindings(
-        self,
-    ) -> &'a [MaterialBindingAuthoring<'a>] {
+    pub const fn bindings(self) -> &'a [MaterialBindingAuthoring<'a>] {
         self.bindings
     }
 
-    pub(in crate::canonical_scene::store) const fn materials(self) -> &'a [MaterialAuthoring<'a>] {
+    pub const fn materials(self) -> &'a [MaterialAuthoring<'a>] {
         self.materials
     }
 }

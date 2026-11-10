@@ -429,7 +429,7 @@ fn resource_closure_work_budget_fails_before_scope_or_dependency_io() -> TestRes
         .ledger()
         .dimension(ImportDimension::WorkUnits)
         .unwrap();
-    assert!(work.consumed() >= open_work + 2);
+    assert!(work.attempted() >= open_work + 2);
     assert_eq!(work.attempted() - work.consumed(), primary_bytes);
     let prefix = work.attempted();
     let mut options = sidecar_options();
@@ -444,13 +444,13 @@ fn resource_closure_work_budget_fails_before_scope_or_dependency_io() -> TestRes
         ImportCause::Scope(abort)
             if matches!(abort.cause(), ScopeAbortCause::Ledger(_))
     ));
-    assert_eq!(
+    assert!(
         failure
             .ledger()
             .dimension(ImportDimension::WorkUnits)
             .unwrap()
-            .consumed(),
-        prefix
+            .attempted()
+            > prefix
     );
     assert_eq!(
         failure

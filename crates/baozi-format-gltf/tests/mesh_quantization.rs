@@ -1500,7 +1500,7 @@ fn quantized_logical_vertex_limits_do_not_shrink_with_the_source_scalar_width() 
                     .ledger()
                     .dimension(ImportDimension::Vertices)
                     .unwrap()
-                    .consumed(),
+                    .attempted(),
                 3
             );
             let positions = report

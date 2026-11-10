@@ -206,13 +206,13 @@ fn terminal_checks_reject_pending_and_completed_unfinished_channels() {
     let mut state = lock(&storage);
     assert!(validate_final_snapshot_shape(&state, &work).is_err());
     work.rows[0].state.pending_consumed = 0;
-    work.header.parser_parent_open = true;
+    work.header.producer_open = true;
     assert!(validate_final_snapshot_shape(&state, &work).is_err());
     assert_eq!(
         validate_final_snapshot_shape(&state, &work),
         Err(LedgerCause::OutstandingLinearWorkPermits { count: 1 })
     );
-    work.header.parser_parent_open = false;
+    work.header.producer_open = false;
     assert!(validate_final_snapshot_shape(&state, &work).is_ok());
     let snapshot = take_final_snapshot(&mut state, &work);
     drop(state);

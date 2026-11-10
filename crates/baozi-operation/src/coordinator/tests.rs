@@ -221,7 +221,7 @@ fn final_gate_remains_sealed_for_protected_recovery_and_internal_share_nesting()
 }
 
 #[test]
-fn exclusive_progress_retains_capacity_and_releases_it_after_the_actual_parser_closes() {
+fn exclusive_progress_retains_capacity_and_releases_it_after_the_actual_action_closes() {
     let limits = LedgerLimits::new(
         0,
         [(Dimension::Ordinary, DimensionPolicy::counter(2, 2, 0))],
@@ -239,15 +239,13 @@ fn exclusive_progress_retains_capacity_and_releases_it_after_the_actual_parser_c
         let (mut work, mut storage) = ledger.view().into_exclusive().unwrap();
         let layout = work.bind([Dimension::Ordinary]).unwrap();
         let mut frame = layout
-            .begin_parser(
-                &mut work.work,
-                [2],
-                [None],
-                crate::ledger::ParserChannel::Child,
-            )
+            .admit_observed(&mut work.work, [2], crate::ledger::WorkLane::Producer)
             .unwrap();
         physical[0] = 17;
-        frame.complete(&layout, &mut work.work, [1]).unwrap();
+        frame
+            .complete_batch_with_outcome(&layout, &mut work.work, [1])
+            .into_result()
+            .unwrap();
         progress
             .report_progress(
                 &mut poll,
@@ -258,7 +256,7 @@ fn exclusive_progress_retains_capacity_and_releases_it_after_the_actual_parser_c
                 Some(2),
             )
             .unwrap();
-        assert_eq!(work.counters(Dimension::Ordinary).unwrap(), (2, 1, 0));
+        assert_eq!(work.counters(Dimension::Ordinary).unwrap(), (2, 1, 1));
         assert_eq!(frame.remaining, [1]);
         assert_eq!(progress.progress.len(), 1);
         let ProgressRows::Dynamic {
@@ -275,8 +273,11 @@ fn exclusive_progress_retains_capacity_and_releases_it_after_the_actual_parser_c
         );
         assert!(**retained_bytes > 0);
         physical[1] = 29;
-        frame.complete(&layout, &mut work.work, [1]).unwrap();
-        frame.resolve(&mut work.work).unwrap();
+        frame
+            .complete_batch_with_outcome(&layout, &mut work.work, [1])
+            .into_result()
+            .unwrap();
+        frame.resolve(&layout, &mut work.work, false).unwrap();
         work.check_quiescent().unwrap();
     }
     assert_eq!(physical, [17, 29]);
@@ -1275,14 +1276,12 @@ fn coordinator_views_split_the_actual_progress_poll_work_and_storage_owners() {
         let (mut work, mut storage) = ledger.into_exclusive().unwrap();
         let layout = work.bind([1]).unwrap();
         let mut frame = layout
-            .begin_parser(
-                &mut work.work,
-                [2],
-                [None],
-                crate::ledger::ParserChannel::Child,
-            )
+            .admit_observed(&mut work.work, [2], crate::ledger::WorkLane::Producer)
             .unwrap();
-        frame.complete(&layout, &mut work.work, [1]).unwrap();
+        frame
+            .complete_batch_with_outcome(&layout, &mut work.work, [1])
+            .into_result()
+            .unwrap();
         let mut reservation = storage.reserve(1, 1, 7).unwrap();
         storage.resize(&mut reservation, 9).unwrap();
         poll.reborrow().poll().unwrap();
@@ -1296,12 +1295,15 @@ fn coordinator_views_split_the_actual_progress_poll_work_and_storage_owners() {
                 Some(2),
             )
             .unwrap();
-        assert_eq!(work.counters(1).unwrap(), (2, 1, 0));
+        assert_eq!(work.counters(1).unwrap(), (2, 1, 1));
         assert_eq!(frame.remaining, [1]);
         assert_eq!(progress.progress.len(), 1);
         assert_eq!(storage.planning_state().current_live_bytes(), 9);
-        frame.complete(&layout, &mut work.work, [1]).unwrap();
-        frame.resolve(&mut work.work).unwrap();
+        frame
+            .complete_batch_with_outcome(&layout, &mut work.work, [1])
+            .into_result()
+            .unwrap();
+        frame.resolve(&layout, &mut work.work, false).unwrap();
         work.check_quiescent().unwrap();
         assert_eq!(polls.load(Ordering::SeqCst), entry_polls + 4);
         reservation

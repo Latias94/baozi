@@ -613,6 +613,10 @@ impl<'scope> DependencySnapshot<'scope> {
         self.bytes.bytes()
     }
 
+    pub(crate) fn shared_snapshot(&self) -> &Arc<SharedDependencySnapshot> {
+        &self.bytes
+    }
+
     pub const fn cache_disposition(&self) -> DependencyCacheDisposition {
         self.cache_disposition
     }

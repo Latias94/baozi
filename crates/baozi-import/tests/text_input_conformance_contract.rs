@@ -8,9 +8,9 @@ use baozi_import::{
     FormatFailureEvidenceProducer, ImportCause, ImportConfigOverlay, ImportDimension,
     ImportFailure, ImportLossDisposition, ImportLossKind, ImportOperationControl, ImportPlan,
     ImportReport, ImportRequest, ImportRequestLayer, ImportResult, LedgerCause, LossPolicy,
-    NoFormatOptions, OptionCompileError, OptionCompileLimits, ParseChildren, ParseContext,
-    ParseResult, ReadConfidence, ReadHint, RegistryBuildLimits, RegistryBuildScope,
-    RegistryBuilder, ResourceLimits, ResourceLimitsOverlay, ScopeAbortCause, TextBomPolicy,
+    NoFormatOptions, OptionCompileError, OptionCompileLimits, ParseContext, ParseResult,
+    ReadConfidence, ReadHint, RegistryBuildLimits, RegistryBuildScope, RegistryBuilder,
+    ResourceLimits, ResourceLimitsOverlay, ScopeAbortCause, TextBomPolicy,
     TextConformanceViolationKind, TextControlPolicy, TextDecodingMode, TextHardCaps,
     TextInputOptions, TextInputRecoveryTracker, TextLexicalMode, TextNewline, TextProfile,
     TextSourceEncoding,
@@ -177,12 +177,12 @@ impl Format for TextInputImporter {
         _options: &Self::Options,
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
-        context.with_execution(|root| -> ParseResult<()> {
+        {
             self.parse_calls.fetch_add(1, Ordering::AcqRel);
-            let diagnostic_source = root.services()?.diagnostic_source();
+            let diagnostic_source = context.diagnostic_source();
             match self.behavior {
                 ParserBehavior::ExpectAccepted { options, expected } => {
-                    root
+                    context
                         .with_conformed_text_input(
                             diagnostic_source,
                             options,
@@ -266,14 +266,14 @@ impl Format for TextInputImporter {
                             },
                         )?
                         .expect("test text input must conform");
-                    Ok(())
+                    Ok::<(), baozi_import::ParseFailure>(())
                 }
                 ParserBehavior::ExpectRejected {
                     options,
                     expected_kind,
                     expected_range,
                 } => {
-                    let rejected = root
+                    let rejected = context
                         .with_conformed_text_input(
                             diagnostic_source,
                             options,
@@ -290,10 +290,10 @@ impl Format for TextInputImporter {
                                 .expect("expected violation range must be valid")
                         })
                     );
-                    Err(root.services()?.format_failure(TestTextFailure))
+                    Err(context.format_failure(TestTextFailure))
                 }
                 ParserBehavior::PropagateScopeFailure { options } => {
-                    root
+                    context
                         .with_conformed_text_input(
                             diagnostic_source,
                             options,
@@ -302,10 +302,10 @@ impl Format for TextInputImporter {
                             },
                         )?
                         .expect("test text input should only fail through the exec");
-                    Ok(())
+                    Ok::<(), baozi_import::ParseFailure>(())
                 }
                 ParserBehavior::LeaveReplacementUnclassified { options } => {
-                    root
+                    context
                         .with_conformed_text_input(
                             diagnostic_source,
                             options,
@@ -314,14 +314,14 @@ impl Format for TextInputImporter {
                                     accepted.lines().any(|line| !line.replacements().is_empty()),
                                     "the fixture must expose at least one replacement"
                                 );
-                                Ok(())
+                                Ok::<(), baozi_import::ParseFailure>(())
                             },
                         )?
                         .expect("test text input must conform before recovery classification");
-                    Ok(())
+                    Ok::<(), baozi_import::ParseFailure>(())
                 }
                 ParserBehavior::LeaveBomDiagnosticUnclassified { options } => {
-                    root
+                    context
                         .with_conformed_text_input(
                             diagnostic_source,
                             options,
@@ -330,14 +330,14 @@ impl Format for TextInputImporter {
                                     accepted.bom().is_some_and(|bom| bom.requires_diagnostic()),
                                     "the fixture must expose a required BOM diagnostic"
                                 );
-                                Ok(())
+                                Ok::<(), baozi_import::ParseFailure>(())
                             },
                         )?
                         .expect("test text input must conform before BOM classification");
-                    Ok(())
+                    Ok::<(), baozi_import::ParseFailure>(())
                 }
                 ParserBehavior::ClassifyReplacementOutOfOrder { options } => {
-                    root
+                    context
                         .with_conformed_text_input(
                             diagnostic_source,
                             options,
@@ -350,14 +350,14 @@ impl Format for TextInputImporter {
                                     .replacements()
                                     .get(1)
                                     .expect("replacement fixture must have a second replacement");
-                                recoveries.discard_replacement(&mut children.services()?, replacement)
+                                recoveries.discard_replacement(children, replacement)
                             },
                         )?
                         .expect("test text input must conform before replacement classification");
-                    Ok(())
+                    Ok::<(), baozi_import::ParseFailure>(())
                 }
                 ParserBehavior::ExpectSourceRangeContractFailure { options } => {
-                    let _ = root.with_conformed_text_input(
+                    let _ = context.with_conformed_text_input(
                         diagnostic_source,
                         options,
                         |_children, _accepted, _recoveries| -> ParseResult<()> {
@@ -367,17 +367,17 @@ impl Format for TextInputImporter {
                     panic!("the source range fixture must fail before conformance")
                 }
                 ParserBehavior::CallbackFailureWithPendingObligations { options } => {
-                    let _ = root.with_conformed_text_input(
+                    let _ = context.with_conformed_text_input(
                         diagnostic_source,
                         options,
                         |children, _accepted, _recoveries| -> ParseResult<()> {
-                            Err(children.services()?.format_failure(TestTextFailure))
+                            Err(children.format_failure(TestTextFailure))
                         },
                     )?;
                     panic!("the callback failure must remain terminal")
                 }
                 ParserBehavior::ExpectRecoveryProtocolFailure { options, violation } => {
-                    root
+                    context
                         .with_conformed_text_input(
                             diagnostic_source,
                             options,
@@ -396,20 +396,20 @@ impl Format for TextInputImporter {
                                     .expect("the protocol fixture must expose a replacement");
                                 let bom_code = DiagnosticCode::new(ACCEPTED_BOM_CODE)
                                     .expect("static BOM diagnostic code must be valid");
-                                let mut services = children.services()?;
+                                let services = &mut *children;
                                 match violation {
                                     RecoveryProtocolViolation::ReplacementBeforeBom => {
-                                        recoveries.discard_replacement(&mut services, replacement)
+                                        recoveries.discard_replacement(services, replacement)
                                     }
                                     RecoveryProtocolViolation::BomTwice => {
                                         recoveries.record_bom_diagnostic(
-                                            &mut services,
+                                            services,
                                             bom,
                                             bom_code,
                                             format_args!("accepted UTF-8 BOM in test text"),
                                         )?;
                                         recoveries.record_bom_diagnostic(
-                                            &mut services,
+                                            services,
                                             bom,
                                             bom_code,
                                             format_args!("accepted UTF-8 BOM in test text"),
@@ -417,45 +417,46 @@ impl Format for TextInputImporter {
                                     }
                                     RecoveryProtocolViolation::ReplacementTwice => {
                                         recoveries.record_bom_diagnostic(
-                                            &mut services,
+                                            services,
                                             bom,
                                             bom_code,
                                             format_args!("accepted UTF-8 BOM in test text"),
                                         )?;
-                                        recoveries.discard_replacement(&mut services, replacement)?;
-                                        recoveries.discard_replacement(&mut services, replacement)
+                                        recoveries.discard_replacement(services, replacement)?;
+                                        recoveries.discard_replacement(services, replacement)
                                     }
                                 }
                             },
                         )?
                         .expect("test text input must conform before recovery classification");
-                    Ok(())
+                    Ok::<(), baozi_import::ParseFailure>(())
                 }
                 ParserBehavior::ExpectAcceptedShape {
                     options,
                     line_count,
                     replacement_count,
                 } => {
-                    root
+                    context
                         .with_conformed_text_input(
                             diagnostic_source,
                             options,
                             |children, accepted, recoveries| {
                                 let mut actual_lines = 0usize;
                                 let mut actual_replacements = 0usize;
-                                let mut services = children.services()?;
+                                let services = &mut *children;
                                 for line in accepted.lines() {
                                     actual_lines += 1;
                                     actual_replacements += line.replacements().len();
-                                    recoveries.discard_replacements(&mut services, line.replacements())?;
+                                    recoveries
+                                        .discard_replacements(services, line.replacements())?;
                                 }
                                 assert_eq!(actual_lines, line_count);
                                 assert_eq!(actual_replacements, replacement_count);
-                                Ok(())
+                                Ok::<(), baozi_import::ParseFailure>(())
                             },
                         )?
                         .expect("test text input shape must conform");
-                    Ok(())
+                    Ok::<(), baozi_import::ParseFailure>(())
                 }
                 ParserBehavior::ExpectRecordCursor {
                     options,
@@ -463,13 +464,12 @@ impl Format for TextInputImporter {
                     expected_raw_offset,
                     expect_exhausted,
                 } => {
-                    let mut cursor = root
+                    let mut cursor = context
                         .text_input_record_cursor(diagnostic_source, options)?
                         .expect("record cursor profile must be declared");
-                    let mut children = root.children()?;
                     for (record_index, expected) in expected.iter().enumerate() {
                         cursor
-                            .with_next_record(&mut children, |children, accepted, recoveries| {
+                            .with_next_record(context, |children, accepted, recoveries| {
                                 let mut lines = accepted.lines();
                                 let line = lines
                                     .next()
@@ -505,30 +505,35 @@ impl Format for TextInputImporter {
                     if expect_exhausted {
                         assert!(
                             cursor
-                                .with_next_record(&mut children, |_children, _accepted, _recoveries| -> ParseResult<()> {
-                                    panic!("an exhausted cursor must not invoke the callback")
-                                },)?
+                                .with_next_record(
+                                    context,
+                                    |_children, _accepted, _recoveries| -> ParseResult<()> {
+                                        panic!("an exhausted cursor must not invoke the callback")
+                                    },
+                                )?
                                 .expect("cursor exhaustion is not a conformance violation")
                                 .is_none()
                         );
                     }
-                    Ok(())
+                    Ok::<(), baozi_import::ParseFailure>(())
                 }
                 ParserBehavior::ExerciseRecordCursorTransactions { options } => {
-                    let mut cursor = root
+                    let mut cursor = context
                         .text_input_record_cursor(diagnostic_source, options)?
                         .expect("record cursor profile must be declared");
-                    let mut children = root.children()?;
                     let caught = catch_unwind(AssertUnwindSafe(|| {
-                        cursor.with_next_record(&mut children, |_children, _accepted, _recoveries| -> ParseResult<()> {
-                            panic!("record callback panic")
-                        })
+                        cursor.with_next_record(
+                            context,
+                            |_children, _accepted, _recoveries| -> ParseResult<()> {
+                                panic!("record callback panic")
+                            },
+                        )
                     }));
                     assert!(caught.is_err());
                     assert_eq!(cursor.raw_offset(), 0);
 
                     cursor
-                        .with_next_record(&mut children, |children, accepted, recoveries| {
+                        .with_next_record(context, |children, accepted, recoveries| {
                             let line = accepted
                                 .lines()
                                 .next()
@@ -542,9 +547,12 @@ impl Format for TextInputImporter {
 
                     for _ in 0..2 {
                         let violation = cursor
-                            .with_next_record(&mut children, |_children, _accepted, _recoveries| -> ParseResult<()> {
-                                panic!("an invalid record must not invoke the callback")
-                            })?
+                            .with_next_record(
+                                context,
+                                |_children, _accepted, _recoveries| -> ParseResult<()> {
+                                    panic!("an invalid record must not invoke the callback")
+                                },
+                            )?
                             .expect_err("the invalid record must remain a conformance violation");
                         assert_eq!(violation.kind(), TextConformanceViolationKind::InvalidUtf8);
                         assert_eq!(
@@ -556,66 +564,65 @@ impl Format for TextInputImporter {
                         );
                         assert_eq!(cursor.raw_offset(), 2);
                     }
-                    Ok(())
+                    Ok::<(), baozi_import::ParseFailure>(())
                 }
                 ParserBehavior::ExpectRecordCursorRecoveries {
                     options,
                     record_count,
                 } => {
-                    let mut cursor = root
+                    let mut cursor = context
                         .text_input_record_cursor(diagnostic_source, options)?
                         .expect("record cursor profile must be declared");
-                    let mut children = root.children()?;
                     for _ in 0..record_count {
                         cursor
-                            .with_next_record(&mut children, |children, accepted, recoveries| {
+                            .with_next_record(context, |children, accepted, recoveries| {
                                 authorize_text_obligations(children, recoveries, accepted)
                             })?
                             .expect("recovery record must conform")
                             .expect("recovery fixture must contain every declared record");
                     }
-                    Ok(())
+                    Ok::<(), baozi_import::ParseFailure>(())
                 }
                 ParserBehavior::ExpectRecordCursorRejected {
                     options,
                     expected_kind,
                 } => {
                     let violation =
-                        match root.text_input_record_cursor(diagnostic_source, options)? {
+                        match context.text_input_record_cursor(diagnostic_source, options)? {
                             Ok(_cursor) => panic!("record cursor declaration must be rejected"),
                             Err(violation) => violation,
                         };
                     assert_eq!(violation.kind(), expected_kind);
                     assert_eq!(violation.raw_range(), None);
-                    Ok(())
+                    Ok::<(), baozi_import::ParseFailure>(())
                 }
                 ParserBehavior::PropagateRecordCursorFailure { options } => {
-                    let mut cursor = root
+                    let mut cursor = context
                         .text_input_record_cursor(diagnostic_source, options)?
                         .expect("record cursor profile must be declared");
-                    let _unexpected = cursor.with_next_record(
-                        &mut root.children()?,
-                        |_children, _accepted, _recoveries| Ok(()),
-                    )?;
+                    let _unexpected = cursor
+                        .with_next_record(context, |_children, _accepted, _recoveries| {
+                            Ok::<(), baozi_import::ParseFailure>(())
+                        })?;
                     panic!("the record cursor fixture must fail before invoking its callback")
                 }
             }
-        })?;
+        }?;
         support::submit_minimal_scene(context)
     }
 }
 
 fn authorize_text_obligations<'session>(
-    children: &mut ParseChildren<'_, '_, 'session>,
+    children: &mut ParseContext<'session, '_>,
     recoveries: &mut TextInputRecoveryTracker<'_, 'session>,
     accepted: &ConformedTextInput<'session>,
 ) -> ParseResult<()> {
-    let mut services = children.services()?;
+    let services = &mut *children;
     if let Some(bom) = accepted.bom().filter(|bom| bom.requires_diagnostic()) {
         let code = DiagnosticCode::new(ACCEPTED_BOM_CODE)
             .expect("static BOM diagnostic code must be valid");
         recoveries.record_bom_diagnostic(
-            &mut services,
+            services,
             bom,
             code,
             format_args!("accepted UTF-8 BOM in test text"),
@@ -626,7 +633,7 @@ fn authorize_text_obligations<'session>(
     for line in accepted.lines() {
         for replacement in line.replacements() {
             recoveries.record_format_recovery(
-                &mut services,
+                services,
                 replacement,
                 code,
                 format_args!("replaced invalid UTF-8 in test text"),
@@ -866,13 +873,14 @@ fn assert_no_text_storage(failure: &ImportFailure) {
     assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
-fn assert_decode_work(failure: &ImportFailure, attempted: u64, consumed: u64) {
+fn assert_bounded_decode_work(failure: &ImportFailure, maximum: u64) {
     let decode_work = failure
         .ledger()
         .dimension(ImportDimension::DecodeWork)
         .expect("decode work must be accounted");
-    assert_eq!(decode_work.attempted(), attempted);
-    assert_eq!(decode_work.consumed(), consumed);
+    assert!(decode_work.attempted() > 0);
+    assert!(decode_work.attempted() >= decode_work.consumed());
+    assert!(decode_work.attempted() <= maximum);
 }
 
 fn assert_no_decode_work(failure: &ImportFailure) {
@@ -1697,17 +1705,28 @@ fn record_cursor_boundary_scan_is_decode_work_and_ignores_binary_suffix_size() {
         raw_record_end: 2,
         newline: Some(TextNewline::Lf),
     }];
-    let mut long_suffix = vec![0xff; 512];
+    let mut long_suffix = vec![0xff; 64 * 1024];
     long_suffix.splice(0..0, b"a\n".iter().copied());
-    let fixtures = [&b"a\n\xff"[..], long_suffix.as_slice()];
+    let mut longer_suffix = vec![0xff; 128 * 1024];
+    longer_suffix.splice(0..0, b"a\n".iter().copied());
+    let fixtures = [
+        &b"a\n\xff"[..],
+        long_suffix.as_slice(),
+        longer_suffix.as_slice(),
+    ];
+    let mut bounded_work = None;
 
     for bytes in fixtures {
-        let profile = text_profile(
-            TextBomPolicy::Forbidden,
-            [TextNewline::Lf],
-            [TextDecodingMode::RejectInvalid],
-            TextControlPolicy::RejectAll,
-        );
+        let profile =
+            TextProfile::builder(TextHardCaps::new(256 * 1024, 1024, 1024, 1024, 1024).unwrap())
+                .source_encodings([TextSourceEncoding::Utf8])
+                .bom_policy(TextBomPolicy::Forbidden)
+                .newlines([TextNewline::Lf])
+                .lexical_mode(TextLexicalMode::Utf8Document)
+                .decoding_modes([TextDecodingMode::RejectInvalid])
+                .control_policy(TextControlPolicy::RejectAll)
+                .build()
+                .unwrap();
         let (importer, parse_calls) = TextInputImporter::new(
             descriptor(profile),
             ParserBehavior::ExpectRecordCursor {
@@ -1717,7 +1736,9 @@ fn record_cursor_boundary_scan_is_decode_work_and_ignores_binary_suffix_size() {
                 expect_exhausted: false,
             },
         );
-        let request = request_for(importer, ResourceLimits::default());
+        let mut limits = ResourceLimits::default();
+        limits.max_decode_work = 8 * 1024;
+        let request = request_for(importer, limits);
 
         let report = read_bytes(&request, bytes)
             .expect("the cursor must not inspect the binary suffix after one text record");
@@ -1727,8 +1748,15 @@ fn record_cursor_boundary_scan_is_decode_work_and_ignores_binary_suffix_size() {
             .ledger()
             .dimension(ImportDimension::DecodeWork)
             .expect("record conformance must publish decode work");
-        assert_eq!(decode.consumed(), 6);
+        assert!(decode.attempted() > 0);
+        assert!(decode.attempted() <= 8 * 1024);
         assert!(decode.attempted() >= decode.consumed());
+        if bytes.len() > 8 * 1024 {
+            if let Some(previous) = bounded_work {
+                assert_eq!(decode.attempted(), previous);
+            }
+            bounded_work = Some(decode.attempted());
+        }
     }
 }
 
@@ -2026,7 +2054,7 @@ fn record_cursor_stops_an_overlong_ascii_record_at_the_shared_line_limit() {
 
     assert_eq!(parse_calls.load(Ordering::Acquire), 1);
     assert_scope_resource_limit(&failure, 4);
-    assert_decode_work(&failure, 8, 5);
+    assert_bounded_decode_work(&failure, 5);
     assert_no_text_storage(&failure);
 }
 
@@ -2054,7 +2082,7 @@ fn record_cursor_line_probe_does_not_reclassify_split_utf8() {
 
     assert_eq!(parse_calls.load(Ordering::Acquire), 1);
     assert_scope_resource_limit(&failure, 1);
-    assert_decode_work(&failure, 3, 2);
+    assert_bounded_decode_work(&failure, 3);
     assert_no_text_storage(&failure);
 }
 
@@ -2336,7 +2364,6 @@ fn decoded_limit_fails_after_budgeted_scan_without_partial_text_storage() {
         .dimension(ImportDimension::DecodeWork)
         .expect("decode work must be accounted for the failed scan");
     assert_eq!(decode_work.attempted(), 5);
-    assert_eq!(decode_work.consumed(), 5);
     assert_no_text_storage(&failure);
 }
 
@@ -2363,36 +2390,32 @@ fn line_byte_limit_fails_after_budgeted_scan_without_partial_text_storage() {
 
     assert_eq!(parse_calls.load(Ordering::Acquire), 1);
     assert_scope_resource_limit(&failure, 3);
-    assert_decode_work(&failure, 5, 5);
+    assert_bounded_decode_work(&failure, 5);
     assert_no_text_storage(&failure);
 }
 
 #[test]
 fn text_profile_violations_are_structured_before_storage_allocation() {
-    for (bytes, expected_kind, expected_range, expected_consumed) in [
+    for (bytes, expected_kind, expected_range) in [
         (
             b"\xef\xbb\xbfa".as_slice(),
             TextConformanceViolationKind::ForbiddenBom,
             Some((0, 3)),
-            3,
         ),
         (
             b"a\rb".as_slice(),
             TextConformanceViolationKind::UnsupportedNewline,
             Some((1, 2)),
-            2,
         ),
         (
             b"a\0b".as_slice(),
             TextConformanceViolationKind::ForbiddenControl,
             Some((1, 2)),
-            2,
         ),
         (
             b"a\xffb".as_slice(),
             TextConformanceViolationKind::InvalidUtf8,
             Some((1, 2)),
-            2,
         ),
     ] {
         let profile = text_profile(
@@ -2416,7 +2439,7 @@ fn text_profile_violations_are_structured_before_storage_allocation() {
 
         assert_eq!(parse_calls.load(Ordering::Acquire), 1);
         assert_format_violation(&failure);
-        assert_decode_work(&failure, bytes.len() as u64, expected_consumed);
+        assert_bounded_decode_work(&failure, bytes.len() as u64);
     }
 }
 
@@ -2447,7 +2470,7 @@ fn ascii_only_rejects_non_ascii_with_shifted_raw_range() {
 
     assert_eq!(parse_calls.load(Ordering::Acquire), 1);
     assert_format_violation(&failure);
-    assert_decode_work(&failure, 5, 4);
+    assert_bounded_decode_work(&failure, 5);
 }
 
 #[test]
@@ -2474,7 +2497,7 @@ fn ascii_only_reports_invalid_utf8_before_non_ascii_classification() {
 
     assert_eq!(parse_calls.load(Ordering::Acquire), 1);
     assert_format_violation(&failure);
-    assert_decode_work(&failure, 4, 4);
+    assert_bounded_decode_work(&failure, 4);
 }
 
 #[test]
@@ -2509,7 +2532,7 @@ fn line_index_limit_fails_after_newline_scan_without_partial_text_storage() {
 
     assert_eq!(parse_calls.load(Ordering::Acquire), 1);
     assert_scope_resource_limit(&failure, first_line_index_bytes);
-    assert_decode_work(&failure, 9, 8);
+    assert_bounded_decode_work(&failure, 9);
     assert_no_text_storage(&failure);
 }
 

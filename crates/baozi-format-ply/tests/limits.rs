@@ -80,12 +80,12 @@ fn assert_cancelled(failure: &ImportFailure) {
     ));
 }
 
-fn dimension_consumed(failure: &ImportFailure, dimension: ImportDimension) -> u64 {
+fn dimension_attempted(failure: &ImportFailure, dimension: ImportDimension) -> u64 {
     failure
         .ledger()
         .dimension(dimension)
         .expect("tested PLY dimension is configured")
-        .consumed()
+        .attempted()
 }
 
 fn assert_ledger_limit(failure: &ImportFailure, dimension: ImportDimension, limit: u64) {
@@ -110,7 +110,7 @@ fn assert_ledger_limit(failure: &ImportFailure, dimension: ImportDimension, limi
 fn first_cancelled_dimension_prefix_at_least(
     total_polls: usize,
     dimension: ImportDimension,
-    target_consumed: u64,
+    target_attempted: u64,
     mut run_cancelled: impl FnMut(usize) -> TestResult<ImportFailure>,
 ) -> TestResult<(usize, ImportFailure)> {
     let mut low = 1;
@@ -118,14 +118,14 @@ fn first_cancelled_dimension_prefix_at_least(
     while low < high {
         let middle = low + (high - low) / 2;
         let failure = run_cancelled(middle)?;
-        if dimension_consumed(&failure, dimension) >= target_consumed {
+        if dimension_attempted(&failure, dimension) >= target_attempted {
             high = middle;
         } else {
             low = middle + 1;
         }
     }
     let failure = run_cancelled(low)?;
-    assert!(dimension_consumed(&failure, dimension) >= target_consumed);
+    assert!(dimension_attempted(&failure, dimension) >= target_attempted);
     Ok((low, failure))
 }
 
@@ -204,8 +204,8 @@ fn assert_metadata_work_growth(
             .ledger()
             .dimension(ImportDimension::WorkUnits)
             .expect("metadata work remains observable");
-        assert_eq!(dimension.attempted(), dimension.consumed());
-        work[sample] = dimension.consumed();
+        assert!(dimension.consumed() <= dimension.attempted());
+        work[sample] = dimension.attempted();
     }
 
     eprintln!(
@@ -333,7 +333,7 @@ fn pre_reserved_vertex_and_face_streams_do_not_add_per_item_polls() -> TestResul
     };
 
     let positions_delta = vertex_poll_delta(BinaryVertexProfile::PositionsOnly, "positions-only")?;
-    // Planning and decoding poll at bounded property frontiers, including row entry.
+    // Row admission and decoding poll at bounded property frontiers.
     // Extra pre-reserved attribute streams must not add per-scalar control calls.
     assert!(positions_delta > 0);
     assert!(positions_delta <= ADDITIONAL_ITEMS * 3);
@@ -400,7 +400,7 @@ fn ascii_comment_copy_cancellation_is_bounded_by_string_chunks() -> TestResult<(
         .ledger()
         .dimension(ImportDimension::CanonicalStringBytes)
         .expect("canonical string byte dimension is configured");
-    assert_eq!(calibration_strings.attempted(), COMMENT_BYTES as u64);
+    assert_eq!(calibration_strings.attempted(), 0);
     assert_eq!(calibration_strings.consumed(), 0);
     let post_failure_poll = calibration_polls.load(Ordering::SeqCst);
     assert!(post_failure_poll > 0);
@@ -424,7 +424,7 @@ fn ascii_comment_copy_cancellation_is_bounded_by_string_chunks() -> TestResult<(
         .expect("canonical string byte dimension is configured");
     assert_eq!(strings.attempted(), COMMENT_BYTES as u64);
     assert_eq!(strings.consumed(), 0);
-    assert_eq!(dimension_consumed(&failure, ImportDimension::Records), 0);
+    assert_eq!(dimension_attempted(&failure, ImportDimension::Records), 0);
     assert_eq!(failure.ledger().current_live_bytes(), 0);
     Ok(())
 }
@@ -446,7 +446,7 @@ fn interleaved_comments_and_obj_infos_retain_ordered_metadata_with_bounded_work_
 }
 
 #[test]
-fn metadata_obeys_the_exact_work_budget() -> TestResult<()> {
+fn metadata_obeys_the_attempted_work_budget() -> TestResult<()> {
     const SOURCE: &str = "metadata-work.ply";
     let document = short_metadata_document(1_000, 1_000);
     let baseline = expected_report(import_bytes_forced_result(
@@ -458,7 +458,7 @@ fn metadata_obeys_the_exact_work_budget() -> TestResult<()> {
         .ledger()
         .dimension(ImportDimension::WorkUnits)
         .expect("metadata work remains observable")
-        .consumed();
+        .attempted();
     assert!(required > 0);
 
     let mut exact = ResourceLimits::default();
@@ -473,7 +473,8 @@ fn metadata_obeys_the_exact_work_budget() -> TestResult<()> {
         .ledger()
         .dimension(ImportDimension::WorkUnits)
         .expect("metadata work remains observable");
-    assert_eq!((work.attempted(), work.consumed()), (required, required));
+    assert_eq!(work.attempted(), required);
+    assert!(work.consumed() <= work.attempted());
 
     let mut one_short = ResourceLimits::default();
     one_short.max_work_units = required - 1;
@@ -492,8 +493,8 @@ fn metadata_obeys_the_exact_work_budget() -> TestResult<()> {
         .ledger()
         .dimension(ImportDimension::WorkUnits)
         .expect("metadata work remains observable");
-    assert_eq!(work.attempted(), required);
-    assert!(work.consumed() < required);
+    assert!(work.attempted() >= required);
+    assert!(work.consumed() <= work.attempted());
     assert_eq!(failure.ledger().committed_canonical_members(), 0);
     assert_eq!(failure.ledger().current_live_bytes(), 0);
     assert_eq!(failure.ledger().active_reservations(), 0);
@@ -501,11 +502,11 @@ fn metadata_obeys_the_exact_work_budget() -> TestResult<()> {
 }
 
 #[test]
-fn metadata_ordering_cancellation_retains_completed_comparisons() -> TestResult<()> {
+fn metadata_ordering_cancellation_stops_between_admitted_comparison_batches() -> TestResult<()> {
     const SOURCE: &str = "metadata-sort.ply";
     let document = short_metadata_document(256, 256);
 
-    // Header strings fit; admitting the completed metadata strings exceeds this calibration cap.
+    // Header strings fit; admitting metadata copies exceeds this calibration cap.
     let mut string_limits = ResourceLimits::default();
     string_limits.max_canonical_string_bytes = 1_024;
     let calibration = expected_error(import_bytes_forced_result(
@@ -522,12 +523,13 @@ fn metadata_ordering_cancellation_retains_completed_comparisons() -> TestResult<
     assert!(prepared_strings > 1_024);
 
     let (control, polls) = controlled_import(None);
-    let _report = expected_report(import_bytes_forced_result_with_control(
+    let report = expected_report(import_bytes_forced_result_with_control(
         SOURCE,
         document.as_bytes(),
         ResourceLimits::default(),
         control,
     )?)?;
+    assert_metadata(&report, SOURCE, 256, 256);
     let total_polls = polls.load(Ordering::SeqCst);
     assert!(total_polls > 0);
     let mut run_cancelled = |cancel_on| -> TestResult<ImportFailure> {
@@ -546,7 +548,7 @@ fn metadata_ordering_cancellation_retains_completed_comparisons() -> TestResult<
         Ok(failure)
     };
 
-    // Locate normalization completion through the ledger instead of fixed global poll numbers.
+    // Locate metadata admission rather than pinning global poll numbers or claiming completion.
     let (prepared_poll, prepared) = first_cancelled_dimension_prefix_at_least(
         total_polls,
         ImportDimension::CanonicalStringBytes,
@@ -554,19 +556,15 @@ fn metadata_ordering_cancellation_retains_completed_comparisons() -> TestResult<
         &mut run_cancelled,
     )?;
     assert_eq!(
-        dimension_consumed(&prepared, ImportDimension::CanonicalStringBytes),
+        dimension_attempted(&prepared, ImportDimension::CanonicalStringBytes),
         prepared_strings
     );
-    let work_before_sort = dimension_consumed(&prepared, ImportDimension::WorkUnits);
-    assert_eq!(
-        prepared
-            .ledger()
-            .dimension(ImportDimension::WorkUnits)
-            .expect("metadata work remains observable")
-            .attempted(),
-        work_before_sort
-    );
-
+    let work_before_sort = dimension_attempted(&prepared, ImportDimension::WorkUnits);
+    let consumed_before_sort = prepared
+        .ledger()
+        .dimension(ImportDimension::WorkUnits)
+        .unwrap()
+        .consumed();
     let (comparison_poll, failure) = first_cancelled_dimension_prefix_at_least(
         total_polls,
         ImportDimension::WorkUnits,
@@ -574,26 +572,24 @@ fn metadata_ordering_cancellation_retains_completed_comparisons() -> TestResult<
         &mut run_cancelled,
     )?;
     assert!(comparison_poll > prepared_poll);
-    // Each comparison now completes immediately; 64-item envelopes no longer replay
-    // an unperformed suffix. Only control polling uses the shared geometry frontier.
-    for (failure, frontiers) in [(failure, 1), (run_cancelled(comparison_poll + 1)?, 2)] {
-        let work = failure
-            .ledger()
-            .dimension(ImportDimension::WorkUnits)
-            .expect("metadata work remains observable");
-        assert_eq!(
-            work.attempted() - work_before_sort,
-            frontiers * MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS as u64
-        );
-        assert_eq!(
-            work.consumed() - work_before_sort,
-            frontiers * MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS as u64
-        );
-        assert_eq!(
-            dimension_consumed(&failure, ImportDimension::CanonicalStringBytes),
-            prepared_strings,
-            "comparison cancellation must precede canonical metadata construction"
-        );
-    }
+    // Sorting admits a bounded batch before comparing; cancellation never publishes metadata.
+    let work = failure
+        .ledger()
+        .dimension(ImportDimension::WorkUnits)
+        .expect("metadata work remains observable");
+    assert!(
+        (1..=MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS as u64)
+            .contains(&(work.attempted() - work_before_sort))
+    );
+    assert_eq!(
+        work.consumed(),
+        consumed_before_sort,
+        "parser comparison admission cannot increase observed host work"
+    );
+    assert_eq!(
+        dimension_attempted(&failure, ImportDimension::CanonicalStringBytes),
+        prepared_strings,
+        "comparison cancellation must precede canonical metadata construction"
+    );
     Ok(())
 }

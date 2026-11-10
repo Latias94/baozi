@@ -3,10 +3,11 @@ use baozi_core::{
     AttributeData, AttributeDomain, AttributeSemanticRef, TopologyKind, ValidatedScene,
 };
 use baozi_import::{
-    CauseOwner, ImportCause, ImportDimension, ImportDimensionSnapshot, ImportFailure,
-    ImportOperationControl, ImportPhase, ImportPlan, ImportReport, ImportRequest,
-    ImportTerminalCause, ImportTerminalFailureClass, OptionCompileLimits, RegistryBuildLimits,
-    RegistryBuilder, ScopeAbortCause,
+    CauseOwner, ImportCause, ImportConfigOverlay, ImportDimension, ImportDimensionSnapshot,
+    ImportFailure, ImportOperationControl, ImportPhase, ImportPlan, ImportReport, ImportRequest,
+    ImportRequestLayer, ImportTerminalCause, ImportTerminalFailureClass,
+    MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS, OptionCompileLimits, RegistryBuildLimits, RegistryBuilder,
+    ResourceLimits, ResourceLimitsOverlay, ScopeAbortCause,
 };
 use baozi_io::AssetPath;
 use baozi_operation::{CancellationOrigin, CancellationToken, ControlCause};
@@ -17,50 +18,46 @@ const FACET_COUNT: usize = 1025;
 const COLORED_FACET_COUNT: usize = 8193;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum CompletionSite {
+pub(super) enum WriteSite {
     AsciiFacet,
     BinaryFacet,
     BinaryColorRow,
-    TopologyIndex,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-struct Completion {
+struct WrittenPrefix {
     rows: usize,
-    leaves: usize,
     positions: usize,
     normals: usize,
     colors: usize,
-    indices: usize,
     last_position: Option<[f32; 3]>,
     last_normal: Option<[f32; 3]>,
     last_color: Option<[f32; 4]>,
-    last_index: Option<u32>,
 }
 
 struct Probe {
-    site: CompletionSite,
+    site: WriteSite,
     target: usize,
     token: Option<CancellationToken>,
-    cancelled_at: Option<Completion>,
-    last: Option<Completion>,
+    cancelled_at: Option<WrittenPrefix>,
+    last: Option<WrittenPrefix>,
     observations: usize,
     cancel_requests: usize,
 }
 
 thread_local! {
-    static COMPLETION_PROBE: RefCell<Option<Probe>> = const { RefCell::new(None) };
+    static WRITE_PROBE: RefCell<Option<Probe>> = const { RefCell::new(None) };
 }
 
 struct ScopedProbe;
 
 impl ScopedProbe {
-    fn install(site: CompletionSite, target: usize, token: CancellationToken) -> Self {
-        COMPLETION_PROBE.with(|slot| {
+    fn install(site: WriteSite, target: usize, token: CancellationToken) -> Self {
+        WRITE_PROBE.with(|slot| {
             let mut slot = slot.borrow_mut();
             assert!(
                 slot.is_none(),
-                "a completion probe must not replace an active probe"
+                "a write probe must not replace an active probe"
             );
             *slot = Some(Probe {
                 site,
@@ -76,86 +73,65 @@ impl ScopedProbe {
     }
 
     fn finish(self) -> Probe {
-        COMPLETION_PROBE.with(|slot| slot.borrow_mut().take().expect("active completion probe"))
+        WRITE_PROBE.with(|slot| slot.borrow_mut().take().expect("active write probe"))
     }
 }
 
 impl Drop for ScopedProbe {
     fn drop(&mut self) {
-        let probe = COMPLETION_PROBE.with(|slot| slot.borrow_mut().take());
+        let probe = WRITE_PROBE.with(|slot| slot.borrow_mut().take());
         drop(probe);
     }
 }
 
-pub(super) fn facet_completed(
-    site: CompletionSite,
+pub(super) fn facet_written(
+    site: WriteSite,
     facets: usize,
     positions: &[[f32; 3]],
     normals: &[[f32; 3]],
 ) {
-    record_completion(
+    record_write(
         site,
-        Completion {
+        WrittenPrefix {
             rows: facets,
-            // ASCII has three separate work.run leaves; binary has one fixed 50-byte leaf.
-            leaves: if site == CompletionSite::AsciiFacet {
-                positions.len() / 3 + normals.len() / 3 + facets
-            } else {
-                facets
-            },
             positions: positions.len(),
             normals: normals.len(),
             last_position: positions.last().copied(),
             last_normal: normals.last().copied(),
-            ..Completion::default()
+            ..WrittenPrefix::default()
         },
     );
 }
 
-pub(super) fn color_row_completed(colors: &[[f32; 4]]) {
-    record_completion(
-        CompletionSite::BinaryColorRow,
-        Completion {
-            rows: colors.len() / 3,
-            leaves: colors.len() / 3,
+pub(super) fn color_row_written(colors: &[[f32; 4]]) {
+    record_write(
+        WriteSite::BinaryColorRow,
+        WrittenPrefix {
+            rows: colors.len(),
             colors: colors.len(),
             last_color: colors.last().copied(),
-            ..Completion::default()
+            ..WrittenPrefix::default()
         },
     );
 }
 
-pub(super) fn index_completed(indices: &[u32]) {
-    record_completion(
-        CompletionSite::TopologyIndex,
-        Completion {
-            rows: indices.len(),
-            leaves: indices.len(),
-            indices: indices.len(),
-            last_index: indices.last().copied(),
-            ..Completion::default()
-        },
-    );
-}
-
-fn record_completion(site: CompletionSite, completion: Completion) {
-    let token = COMPLETION_PROBE.with(|slot| {
+fn record_write(site: WriteSite, prefix: WrittenPrefix) {
+    let token = WRITE_PROBE.with(|slot| {
         let mut slot = slot.borrow_mut();
         let probe = slot.as_mut()?;
         if probe.site != site {
             return None;
         }
-        probe.last = Some(completion);
+        probe.last = Some(prefix);
         probe.observations += 1;
         let complete_row = match site {
-            CompletionSite::BinaryColorRow | CompletionSite::TopologyIndex => true,
-            CompletionSite::AsciiFacet | CompletionSite::BinaryFacet => {
-                completion.positions == 3 * completion.rows
-                    && completion.normals == 3 * completion.rows
+            WriteSite::BinaryColorRow => true,
+            WriteSite::AsciiFacet | WriteSite::BinaryFacet => {
+                prefix.positions == 3 * prefix.rows && prefix.normals == prefix.rows
             }
         };
-        if complete_row && completion.rows == probe.target && probe.cancelled_at.is_none() {
-            probe.cancelled_at = Some(completion);
+        if complete_row && prefix.rows == probe.target && probe.cancelled_at.is_none() {
+            probe.cancelled_at = Some(prefix);
             probe.cancel_requests += 1;
             probe.token.take()
         } else {
@@ -168,6 +144,10 @@ fn record_completion(site: CompletionSite, completion: Completion) {
 }
 
 fn import_plan() -> ImportPlan {
+    import_plan_with_limits(ResourceLimits::default())
+}
+
+fn import_plan_with_limits(limits: ResourceLimits) -> ImportPlan {
     let mut registry = RegistryBuilder::new();
     registry
         .register(StlImporter)
@@ -175,7 +155,16 @@ fn import_plan() -> ImportPlan {
     registry
         .freeze(RegistryBuildLimits::default())
         .expect("STL registry freezes")
-        .plan(&ImportRequest::default(), OptionCompileLimits::default())
+        .plan(
+            &ImportRequest::from_layers(
+                ImportRequestLayer::default(),
+                ImportRequestLayer::new(
+                    ImportConfigOverlay::default()
+                        .with_resource_limits(ResourceLimitsOverlay::from_limits(limits)),
+                ),
+            ),
+            OptionCompileLimits::default(),
+        )
         .expect("STL plan compiles")
 }
 
@@ -237,11 +226,7 @@ fn assert_scene(scene: &ValidatedScene, facets: usize, colored: bool) {
     assert_eq!(primitive.face_count() as usize, facets);
     assert_eq!(primitive.vertex_count() as usize, 3 * facets);
     assert_eq!(primitive.corner_count() as usize, 3 * facets);
-    let indices = primitive.indices().expect("authored triangle indices");
-    assert_eq!(indices.len(), 3 * facets);
-    for (index, value) in indices.iter().copied().enumerate() {
-        assert_eq!(value as usize, index);
-    }
+    assert!(primitive.indices().is_none());
     let positions = primitive.positions().expect("retained STL positions");
     assert_eq!(positions.len(), 3 * facets);
     let AttributeData::DenseF32 { lanes: 3, values } = positions.data() else {
@@ -253,26 +238,26 @@ fn assert_scene(scene: &ValidatedScene, facets: usize, colored: bool) {
         assert_eq!(actual, [x, 0.0, 0.0, x + 1.0, 0.0, 0.0, x, 1.0, 0.0]);
     }
     let normals = primitive
-        .normals(AttributeDomain::Vertex)
+        .normals(AttributeDomain::Face)
         .expect("retained STL normals");
-    assert_eq!(normals.len(), 3 * facets);
+    assert_eq!(normals.len(), facets);
     let AttributeData::DenseF32 { lanes: 3, values } = normals.data() else {
         panic!("STL normals must be dense XYZ");
     };
-    assert_eq!(values.len(), 9 * facets);
+    assert_eq!(values.len(), 3 * facets);
     for actual in values.chunks_exact(3) {
         assert_eq!(actual, [0.0, 0.0, 1.0]);
     }
-    let colors = primitive.attribute(AttributeSemanticRef::Color(0), AttributeDomain::Vertex);
+    let colors = primitive.attribute(AttributeSemanticRef::Color(0), AttributeDomain::Face);
     assert_eq!(colors.is_some(), colored);
     if let Some(colors) = colors {
-        assert_eq!(colors.len(), 3 * facets);
+        assert_eq!(colors.len(), facets);
         let AttributeData::DenseF32 { lanes: 4, values } = colors.data() else {
             panic!("STL colors must be dense RGBA");
         };
-        assert_eq!(values.len(), 12 * facets);
-        for (vertex, actual) in values.chunks_exact(4).enumerate() {
-            assert_eq!(actual, facet_color(vertex / 3));
+        assert_eq!(values.len(), 4 * facets);
+        for (face, actual) in values.chunks_exact(4).enumerate() {
+            assert_eq!(actual, facet_color(face));
         }
     }
 }
@@ -361,7 +346,7 @@ fn assert_before_mesh_construction(failure: &ImportFailure) {
     assert_eq!(row(failure, ImportDimension::TopologyCells).attempted(), 0);
 }
 
-fn assert_probe(probe: &Probe, token: &CancellationToken, total_rows: usize) -> Completion {
+fn assert_probe(probe: &Probe, token: &CancellationToken, total_rows: usize) -> WrittenPrefix {
     assert!(token.is_cancelled());
     assert_eq!(probe.cancel_requests, 1);
     assert!(probe.token.is_none());
@@ -369,34 +354,20 @@ fn assert_probe(probe: &Probe, token: &CancellationToken, total_rows: usize) -> 
         .cancelled_at
         .expect("the requested physical prefix must be reached");
     assert_eq!(raised.rows, probe.target);
-    assert_eq!(
-        raised.leaves,
-        if probe.site == CompletionSite::AsciiFacet {
-            3 * probe.target
-        } else {
-            probe.target
-        }
-    );
-    let last = probe.last.expect("actual completed geometry leaves");
+    let last = probe.last.expect("actual written geometry prefix");
     assert!(
-        last.rows >= raised.rows && last.rows < total_rows,
+        last.rows >= raised.rows && last.rows <= total_rows,
         "{last:?}"
     );
-    assert!(last.leaves >= raised.leaves);
-    assert_eq!(probe.observations, last.leaves);
-    if probe.site == CompletionSite::BinaryColorRow {
-        assert_eq!(raised.colors, 3 * probe.target);
-        assert_eq!(last.colors, 3 * last.rows);
+    assert_eq!(probe.observations, last.rows);
+    if probe.site == WriteSite::BinaryColorRow {
+        assert_eq!(raised.colors, probe.target);
+        assert_eq!(last.colors, last.rows);
         assert_eq!(raised.last_color, Some(facet_color(probe.target - 1)));
         assert_eq!(last.last_color, Some(facet_color(last.rows - 1)));
-    } else if probe.site == CompletionSite::TopologyIndex {
-        assert_eq!(raised.indices, probe.target);
-        assert_eq!(last.indices, last.rows);
-        assert_eq!(raised.last_index, Some((probe.target - 1) as u32));
-        assert_eq!(last.last_index, Some((last.rows - 1) as u32));
     } else {
         assert_eq!(raised.positions, 3 * probe.target);
-        assert_eq!(raised.normals, 3 * probe.target);
+        assert_eq!(raised.normals, probe.target);
         assert_eq!(
             raised.last_position,
             Some([(probe.target - 1) as f32, 1.0, 0.0])
@@ -413,10 +384,10 @@ fn assert_probe(probe: &Probe, token: &CancellationToken, total_rows: usize) -> 
 fn assert_geometry_bound(probe: &Probe) {
     let raised = probe.cancelled_at.unwrap();
     let last = probe.last.unwrap();
-    let subsequent = last.leaves - raised.leaves;
+    let subsequent = last.rows - raised.rows;
     assert!(
-        subsequent <= 256,
-        "{:?}: {subsequent} subsequent fixed geometry leaves after row {}, stopped at row {}; bound is 256",
+        subsequent < MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS,
+        "{:?}: {subsequent} subsequent geometry rows after row {}, stopped at row {}; bound is one admitted batch",
         probe.site,
         raised.rows,
         last.rows,
@@ -433,7 +404,7 @@ fn ascii_facet_257_cancellation_retains_prefix_and_scene() {
         .expect("valid ASCII baseline");
     let retained = retain_scene(baseline, FACET_COUNT, false);
     let token = CancellationToken::new();
-    let probe = ScopedProbe::install(CompletionSite::AsciiFacet, 257, token.clone());
+    let probe = ScopedProbe::install(WriteSite::AsciiFacet, 257, token.clone());
     let result = plan.read_bytes(
         source.clone(),
         &bytes,
@@ -447,7 +418,7 @@ fn ascii_facet_257_cancellation_retains_prefix_and_scene() {
     assert_signal_failure(&failure, &source);
     assert_before_mesh_construction(&failure);
     let last = assert_probe(&probe, &token, FACET_COUNT);
-    for (dimension, consumed) in [
+    for (dimension, attempted) in [
         (ImportDimension::Faces, last.rows),
         (ImportDimension::Vertices, last.positions),
         (
@@ -458,8 +429,8 @@ fn ascii_facet_257_cancellation_retains_prefix_and_scene() {
         (ImportDimension::Tokens, 2 + 21 * last.rows),
     ] {
         assert_eq!(
-            row(&failure, dimension).consumed(),
-            consumed as u64,
+            row(&failure, dimension).attempted(),
+            attempted as u64,
             "{dimension:?}"
         );
     }
@@ -490,7 +461,7 @@ fn binary_facet_257_cancellation_retains_prefix_and_scene() {
         .expect("valid binary baseline");
     let retained = retain_scene(baseline, FACET_COUNT, false);
     let token = CancellationToken::new();
-    let probe = ScopedProbe::install(CompletionSite::BinaryFacet, 257, token.clone());
+    let probe = ScopedProbe::install(WriteSite::BinaryFacet, 257, token.clone());
     let result = plan.read_bytes(
         source.clone(),
         &bytes,
@@ -505,30 +476,22 @@ fn binary_facet_257_cancellation_retains_prefix_and_scene() {
     assert_before_mesh_construction(&failure);
     let last = assert_probe(&probe, &token, FACET_COUNT);
     let p = last.rows as u64;
-    for (dimension, attempted, consumed) in [
-        (ImportDimension::DecodeWork, bytes.len() as u64, 84 + 50 * p),
-        (ImportDimension::Faces, FACET_COUNT as u64, p),
-        (ImportDimension::Vertices, 3 * FACET_COUNT as u64, 3 * p),
-        (
-            ImportDimension::AttributeCells,
-            6 * FACET_COUNT as u64,
-            6 * p,
-        ),
-        (ImportDimension::Records, FACET_COUNT as u64, p),
+    for (dimension, admitted) in [
+        (ImportDimension::DecodeWork, 84 + 50 * p),
+        (ImportDimension::Faces, p),
+        (ImportDimension::Vertices, 3 * p),
+        (ImportDimension::AttributeCells, 4 * p),
+        (ImportDimension::Records, p),
     ] {
+        let row = row(&failure, dimension);
         assert_eq!(
-            row(&failure, dimension).attempted(),
-            attempted,
-            "{dimension:?}"
-        );
-        assert_eq!(
-            row(&failure, dimension).consumed(),
-            consumed,
+            (row.attempted(), row.consumed()),
+            (admitted, 0),
             "{dimension:?}"
         );
     }
     assert_eq!(last.positions, 3 * last.rows);
-    assert_eq!(last.normals, 3 * last.rows);
+    assert_eq!(last.normals, last.rows);
     assert_scene(&retained, FACET_COUNT, false);
     let report = plan
         .clone()
@@ -547,75 +510,6 @@ fn binary_facet_257_cancellation_retains_prefix_and_scene() {
 }
 
 #[test]
-fn binary_index_1_cancellation_retains_prefix_and_scene() {
-    let plan = import_plan();
-    let source = AssetPath::new("p6-binary-index.stl").unwrap();
-    let bytes = binary_fixture(FACET_COUNT, false);
-    let baseline = plan
-        .read_bytes(source.clone(), &bytes, ImportOperationControl::default())
-        .expect("valid binary index baseline");
-    let retained = retain_scene(baseline, FACET_COUNT, false);
-    let token = CancellationToken::new();
-    let probe = ScopedProbe::install(CompletionSite::TopologyIndex, 1, token.clone());
-    let result = plan.read_bytes(
-        source.clone(),
-        &bytes,
-        ImportOperationControl::default().with_cancellation(token.clone()),
-    );
-    let probe = probe.finish();
-    let failure = result
-        .expect_err("binary index projection cancellation")
-        .into_operation_failure()
-        .expect("operation failure");
-    assert_signal_failure(&failure, &source);
-    let last = assert_probe(&probe, &token, 3 * FACET_COUNT);
-    let n = FACET_COUNT as u64;
-    for (dimension, attempted, consumed) in [
-        (
-            ImportDimension::DecodeWork,
-            bytes.len() as u64,
-            bytes.len() as u64,
-        ),
-        (ImportDimension::Faces, n, n),
-        (ImportDimension::Vertices, 3 * n, 3 * n),
-        (ImportDimension::AttributeCells, 6 * n, 6 * n),
-        (ImportDimension::Records, n, n),
-        (ImportDimension::Meshes, 1, 1),
-        (ImportDimension::TopologyCells, 3 * n, last.indices as u64),
-        (ImportDimension::Primitives, 1, 0),
-        (ImportDimension::AttributeStreams, 2, 0),
-        (ImportDimension::GraphNodes, 1, 0),
-        (ImportDimension::GraphEdges, 1, 0),
-    ] {
-        assert_eq!(
-            row(&failure, dimension).attempted(),
-            attempted,
-            "{dimension:?}"
-        );
-        assert_eq!(
-            row(&failure, dimension).consumed(),
-            consumed,
-            "{dimension:?}"
-        );
-    }
-    assert_scene(&retained, FACET_COUNT, false);
-    let report = plan
-        .clone()
-        .read_bytes(
-            source,
-            &bytes,
-            ImportOperationControl::default().with_cancellation(CancellationToken::new()),
-        )
-        .expect("fresh binary index control reuses the same plan");
-    let reused = retain_scene(report, FACET_COUNT, false);
-    drop(plan);
-    drop(bytes);
-    assert_scene(&retained, FACET_COUNT, false);
-    assert_scene(&reused, FACET_COUNT, false);
-    assert_geometry_bound(&probe);
-}
-
-#[test]
 fn binary_color_row_1_cancellation_respects_geometry_bound() {
     let plan = import_plan();
     let source = AssetPath::new("p6-binary-color.stl").unwrap();
@@ -625,7 +519,7 @@ fn binary_color_row_1_cancellation_respects_geometry_bound() {
         .expect("valid colored binary baseline");
     let retained = retain_scene(baseline, COLORED_FACET_COUNT, true);
     let token = CancellationToken::new();
-    let probe = ScopedProbe::install(CompletionSite::BinaryColorRow, 1, token.clone());
+    let probe = ScopedProbe::install(WriteSite::BinaryColorRow, 1, token.clone());
     let result = plan.read_bytes(
         source.clone(),
         &bytes,
@@ -633,38 +527,26 @@ fn binary_color_row_1_cancellation_respects_geometry_bound() {
     );
     let probe = probe.finish();
     let failure = result
-        .expect_err("binary color expansion cancellation")
+        .expect_err("binary face color composition cancellation")
         .into_operation_failure()
         .expect("operation failure");
     assert_signal_failure(&failure, &source);
     assert_before_mesh_construction(&failure);
     let last = assert_probe(&probe, &token, COLORED_FACET_COUNT);
     let n = COLORED_FACET_COUNT as u64;
-    for (dimension, attempted, consumed) in [
-        (
-            ImportDimension::DecodeWork,
-            bytes.len() as u64,
-            bytes.len() as u64,
-        ),
-        (ImportDimension::Faces, n, n),
-        (ImportDimension::Vertices, 3 * n, 3 * n),
-        (ImportDimension::Records, n, n),
-        (
-            ImportDimension::AttributeCells,
-            9 * n,
-            6 * n + last.colors as u64,
-        ),
+    for (dimension, attempted) in [
+        (ImportDimension::DecodeWork, bytes.len() as u64),
+        (ImportDimension::Faces, n),
+        (ImportDimension::Vertices, 3 * n),
+        (ImportDimension::Records, n),
+        (ImportDimension::AttributeCells, 4 * n + last.colors as u64),
     ] {
         assert_eq!(
             row(&failure, dimension).attempted(),
             attempted,
             "{dimension:?}"
         );
-        assert_eq!(
-            row(&failure, dimension).consumed(),
-            consumed,
-            "{dimension:?}"
-        );
+        assert_eq!(row(&failure, dimension).consumed(), 0, "{dimension:?}");
     }
     assert_scene(&retained, COLORED_FACET_COUNT, true);
     let report = plan
@@ -685,13 +567,13 @@ fn binary_color_row_1_cancellation_respects_geometry_bound() {
 }
 
 #[test]
-fn binary_two_facets_cancel_after_one_with_literal_work_prefix() {
+fn binary_two_facets_cancel_before_publication_of_the_admitted_batch() {
     let plan = import_plan();
     let source = AssetPath::new("binary-two-facet-prefix.stl").unwrap();
     let bytes = binary_fixture(2, false);
     assert_eq!(bytes.len(), 184);
     let token = CancellationToken::new();
-    let probe = ScopedProbe::install(CompletionSite::BinaryFacet, 1, token.clone());
+    let probe = ScopedProbe::install(WriteSite::BinaryFacet, 1, token.clone());
     let result = plan.read_bytes(
         source.clone(),
         &bytes,
@@ -699,26 +581,90 @@ fn binary_two_facets_cancel_after_one_with_literal_work_prefix() {
     );
     let probe = probe.finish();
     let failure = result
-        .expect_err("the second facet must not run")
+        .expect_err("cancellation must reject the admitted batch before publication")
         .into_operation_failure()
         .unwrap();
     assert_signal_failure(&failure, &source);
     assert_before_mesh_construction(&failure);
     let last = assert_probe(&probe, &token, 2);
-    assert_eq!((last.rows, last.positions, last.normals), (1, 3, 3));
-    for (dimension, attempted, consumed) in [
-        (ImportDimension::DecodeWork, 184, 134),
-        (ImportDimension::Faces, 2, 1),
-        (ImportDimension::Vertices, 6, 3),
-        (ImportDimension::AttributeCells, 12, 6),
-        (ImportDimension::Records, 2, 1),
+    assert_eq!((last.rows, last.positions, last.normals), (2, 6, 2));
+    for (dimension, attempted) in [
+        (ImportDimension::DecodeWork, 184),
+        (ImportDimension::Faces, 2),
+        (ImportDimension::Vertices, 6),
+        (ImportDimension::AttributeCells, 8),
+        (ImportDimension::Records, 2),
     ] {
         let row = row(&failure, dimension);
         assert_eq!(
             (row.attempted(), row.consumed()),
-            (attempted, consumed),
+            (attempted, 0),
             "{dimension:?}"
         );
     }
     assert_geometry_bound(&probe);
+}
+
+#[test]
+fn binary_geometry_budget_denial_precedes_the_next_facet_write() {
+    let batch = MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS;
+    let mut faces = ResourceLimits::default();
+    faces.max_faces = batch;
+    let mut vertices = ResourceLimits::default();
+    vertices.max_vertices = 3 * batch;
+    let mut attributes = ResourceLimits::default();
+    attributes.max_total_vertex_attribute_cells = 4 * batch;
+    let mut records = ResourceLimits::default();
+    records.max_records = batch;
+
+    for (dimension, limit, next_row, limits) in [
+        (ImportDimension::Faces, batch, 1, faces),
+        (ImportDimension::Vertices, 3 * batch, 3, vertices),
+        (ImportDimension::AttributeCells, 4 * batch, 4, attributes),
+        (ImportDimension::Records, batch, 1, records),
+    ] {
+        let plan = import_plan_with_limits(limits);
+        let source = AssetPath::new("binary-budget-prefix.stl").unwrap();
+        let bytes = binary_fixture(batch + 1, false);
+        let token = CancellationToken::new();
+        let probe = ScopedProbe::install(WriteSite::BinaryFacet, usize::MAX, token.clone());
+        let failure = plan
+            .read_bytes(source, &bytes, ImportOperationControl::default())
+            .expect_err("the next facet exceeds its configured dimension")
+            .into_operation_failure()
+            .unwrap();
+        let probe = probe.finish();
+
+        assert!(!token.is_cancelled());
+        assert_eq!(probe.observations, batch, "{dimension:?}");
+        let last = probe.last.expect("one fully admitted binary batch");
+        assert_eq!(
+            (last.rows, last.positions, last.normals),
+            (batch, 3 * batch, batch)
+        );
+        assert_eq!(last.last_position, Some([(batch - 1) as f32, 1.0, 0.0]));
+        assert!(
+            matches!(
+                failure.cause(),
+                ImportCause::Scope(abort) if matches!(
+                    abort.cause(),
+                    ScopeAbortCause::Ledger(baozi_import::LedgerCause::LimitExceeded {
+                        dimension: actual,
+                        limit: actual_limit,
+                        ..
+                    }) if *actual == dimension && *actual_limit == limit as u64
+                )
+            ),
+            "{failure:?}"
+        );
+        assert_eq!(
+            row(&failure, dimension).attempted(),
+            (limit + next_row) as u64
+        );
+        assert_eq!(row(&failure, dimension).consumed(), 0);
+        assert_before_mesh_construction(&failure);
+        assert_eq!(failure.ledger().current_live_bytes(), 0);
+        assert_eq!(failure.ledger().active_reservations(), 0);
+        assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    }
 }

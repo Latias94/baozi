@@ -1880,7 +1880,6 @@ mod tests {
     };
     use baozi_core::__scene_integration::integration::{SceneConstruction, SceneParseOutcome};
     use baozi_core::SceneValidationLimits;
-    use baozi_operation::__retained_store_integration::activation::StoreParserWorkError;
     use baozi_operation::{
         CancellationOrigin, CancellationSignal, PhysicalStorageAccountFactory,
         PhysicalStorageAccountFactoryLimits, PhysicalStorageAccountLimits, StoreTerminalCause,
@@ -3347,64 +3346,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(
-        clippy::result_large_err,
-        reason = "the test keeps the actual inline parser failure and physical accounting without allocating a boxed error"
-    )]
-    fn grouped_observed_work_uses_import_dimensions_on_the_same_operation() {
-        inspect_store_body(|owner, _account| {
-            let dimensions = [
-                ImportDimension::PrimaryBytes,
-                ImportDimension::TotalAssetBytes,
-            ];
-            let keys = dimensions.map(|dimension| owner.storage[0].vocabulary.dimension(dimension));
-            let phase = owner.storage[0]
-                .vocabulary
-                .phase(ImportLedgerPhase::PrimarySnapshot);
-            let scratch_dimension = owner.storage[0]
-                .vocabulary
-                .dimension(ImportDimension::ScratchBytes);
-            with_root(owner, |exec| {
-                exec.poll()?;
-                let layout = exec
-                    .raw
-                    .bind_group(keys)
-                    .expect("the actual import group must bind");
-                exec.raw
-                    .parser_child::<_, StoreParserWorkError, 2>(layout, [3, 3], [None; 2], |work| {
-                        assert_eq!(work.remaining(), [3, 3]);
-                        let scratch = ImportStoreReservation {
-                            raw: Some(
-                                work.ordinary_storage()
-                                    .reserve(phase, scratch_dimension, 8)
-                                    .expect("the observed-work callback must use disjoint storage admission"),
-                            ),
-                            bytes: 8,
-                        };
-                        work.run_prefix([1, 1], 1, || Ok::<_, StoreParserWorkError>(()))
-                            .expect("the first physical prefix must complete atomically");
-                        assert_eq!(work.remaining(), [2, 2]);
-                        work.run_prefix([2, 2], 1, || Ok::<_, StoreParserWorkError>(()))
-                            .expect("the admitted suffix must complete atomically");
-                        drop(scratch);
-                        Ok(())
-                    })
-                    .expect("the exact observed-work envelope must finish");
-
-                for dimension in dimensions {
-                    let state = exec.dimension_state(dimension).expect(
-                        "the import dimension must remain observable through the same execution",
-                    );
-                    assert_eq!(state.attempted(), 3);
-                    assert_eq!(state.consumed(), 3);
-                }
-                Ok(())
-            })
-            .expect("the dormant owner must lend execution");
-        });
-    }
-
-    #[test]
     fn split_parser_accounting_and_storage_share_disjoint_execution_capabilities() {
         inspect_store_body(|owner, _account| {
             with_root(owner, |exec| {
@@ -3446,57 +3387,6 @@ mod tests {
                         .live_bytes(),
                     baseline
                 );
-                Ok(())
-            })
-            .expect("the dormant owner must lend execution");
-        });
-    }
-
-    #[test]
-    #[allow(
-        clippy::result_large_err,
-        reason = "the test inspects original owned errors and exact inline admission failure evidence"
-    )]
-    fn action_failure_resolves_observed_work_with_the_exact_completed_prefix() {
-        inspect_store_body(|owner, _account| {
-            let dimensions = [
-                ImportDimension::PrimaryBytes,
-                ImportDimension::TotalAssetBytes,
-            ];
-            let keys = dimensions.map(|dimension| owner.storage[0].vocabulary.dimension(dimension));
-            with_root(owner, |exec| {
-                exec.poll()?;
-                let layout = exec
-                    .raw
-                    .bind_group(keys)
-                    .expect("the actual import group must bind");
-                let result = exec
-                    .raw
-                    .parser_child::<(), ImportExecutionFailure<&str>, 2>(
-                        layout,
-                        [3, 3],
-                        [None; 2],
-                        |work| {
-                            work.run_prefix([1, 1], 1, || Ok::<_, StoreParserWorkError>(()))
-                                .expect("the completed physical prefix must be recorded");
-                            Err(ImportExecutionFailure::Owned("short-read"))
-                        },
-                    );
-                assert!(matches!(
-                    result,
-                    Err(ImportExecutionFailure::Owned("short-read"))
-                ));
-
-                for dimension in [
-                    ImportDimension::PrimaryBytes,
-                    ImportDimension::TotalAssetBytes,
-                ] {
-                    let state = exec
-                        .dimension_state(dimension)
-                        .expect("partial work remains observable on the sole operation");
-                    assert_eq!(state.attempted(), 3);
-                    assert_eq!(state.consumed(), 1);
-                }
                 Ok(())
             })
             .expect("the dormant owner must lend execution");
@@ -3570,24 +3460,14 @@ mod tests {
 
                 let group = exec.raw.bind_group([key]).unwrap();
                 let mut completed = false;
-                let result = exec.raw.parser_child(
-                    group,
-                    [3],
-                    [None],
-                    |child| child.run_prefix([3], 1, || {
-                        completed = true;
-                        Ok::<_, baozi_operation::__retained_store_integration::activation::StoreParserWorkError>(())
-                    }),
-                );
+                let result = exec.raw.run_observed_action(group, [3], || {
+                    completed = true;
+                });
                 assert!(
-                    completed,
-                    "the physical action must complete before projection fails"
+                    !completed,
+                    "the tightened action budget rejects before execution"
                 );
-                assert!(matches!(result, Err(
-                    baozi_operation::__retained_store_integration::activation::StoreParserWorkError::Runtime(
-                        StoreRuntimeError::Ledger(_)
-                    )
-                )));
+                assert!(matches!(result, Err(StoreRuntimeError::Ledger(_))));
                 let state = exec
                     .dimension_state(ImportDimension::DetectionWork)
                     .expect("the tightened dimension must remain observable");

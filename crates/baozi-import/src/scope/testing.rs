@@ -1,11 +1,15 @@
 //! Actual session services shared by source-local execution tests.
 
 use super::*;
+use crate::descriptor::{
+    TextBomPolicy, TextControlPolicy, TextHardCaps, TextLexicalMode, TextNewline, TextProfile,
+    TextSourceEncoding,
+};
 
 struct FixtureFormat;
 
 pub(crate) fn observation_live_bytes<'op>(
-    exec: &ParseRoot<'_, 'op, '_>,
+    exec: &ParseOperation<'_, 'op, '_>,
     observation: &baozi_operation::__retained_store_integration::authority::StoreStorageObservation<
         'op,
     >,
@@ -14,7 +18,7 @@ pub(crate) fn observation_live_bytes<'op>(
 }
 
 pub(crate) fn storage_observation<'op>(
-    exec: &ParseRoot<'_, 'op, '_>,
+    exec: &ParseOperation<'_, 'op, '_>,
     dimension: ImportDimension,
 ) -> baozi_operation::__retained_store_integration::authority::StoreStorageObservation<'op> {
     exec.store.storage_observation(dimension)
@@ -29,6 +33,17 @@ impl crate::Format for FixtureFormat {
             "Execution storage fixture",
         )
         .encoding(crate::FormatEncoding::Binary)
+        .text_profile(
+            TextProfile::builder(TextHardCaps::new(1024, 1024, 1024, 1024, 1024).unwrap())
+                .source_encodings([TextSourceEncoding::Utf8])
+                .bom_policy(TextBomPolicy::Forbidden)
+                .newlines([TextNewline::Lf])
+                .lexical_mode(TextLexicalMode::Utf8Document)
+                .decoding_modes([TextDecodingMode::RejectInvalid])
+                .control_policy(TextControlPolicy::RejectAll)
+                .build()
+                .unwrap(),
+        )
         .build()
         .unwrap()
     }
@@ -45,49 +60,101 @@ impl crate::Format for FixtureFormat {
     }
 }
 
+struct SessionFixture {
+    entry: RegistryEntry,
+    io: baozi_io::MemoryAssetIo,
+    authority: AuthorityDomain,
+    source: AssetPath,
+    issuer: DependencyOriginIssuer,
+    limits: ResourceLimits,
+    diagnostics: RefCell<DiagnosticSink>,
+    graph: RefCell<ResourceGraph>,
+    optional_evidence: RefCell<AccountedVec<OptionalDependencyEvidence>>,
+    loss_evidence: RefCell<AccountedVec<ImportLossEvidence>>,
+    source_scope: RefCell<Option<LiveSourceScopeRecord>>,
+    failure_storage: RefCell<FailureEvidenceStorage>,
+    terminal: RefCell<Option<ScopeAbortCause>>,
+}
+
+impl SessionFixture {
+    fn new() -> Self {
+        let mut registry = crate::RegistryBuilder::new();
+        registry.register(FixtureFormat).unwrap();
+        let registry = registry
+            .freeze(crate::RegistryBuildLimits::default())
+            .unwrap();
+        let entry = registry.entries().next().unwrap();
+        let io = baozi_io::MemoryAssetIo::new();
+        let authority = io.authority_domain();
+        let limits = ResourceLimits::default();
+        let graph = RefCell::new(ResourceGraph::new(limits.clone()));
+        Self {
+            entry,
+            io,
+            authority,
+            source: AssetPath::new("fixture.bin").unwrap(),
+            issuer: DependencyOriginIssuer::new(),
+            limits,
+            diagnostics: RefCell::new(DiagnosticSink::new(16, 4096, 512, 8192)),
+            graph,
+            optional_evidence: RefCell::new(AccountedVec::new()),
+            loss_evidence: RefCell::new(AccountedVec::new()),
+            source_scope: RefCell::new(None),
+            failure_storage: RefCell::new(FailureEvidenceStorage::default()),
+            terminal: RefCell::new(None),
+        }
+    }
+
+    fn context<'session, 'inv: 'session>(
+        &'session self,
+        owner: &'session mut ImportStoreSessionOwner<'inv>,
+    ) -> ParseContext<'session, 'inv> {
+        ParseContext::new(ParseContextParts {
+            entry: self.entry.clone(),
+            primary_io: &self.io,
+            primary_authority: &self.authority,
+            primary_source: &self.source,
+            primary_bytes: b"fixture",
+            resolver: ResolverBinding::registered(
+                baozi_io::__semantic_identity::same_authority_resolver_v1(),
+            ),
+            dependency_origin_issuer: &self.issuer,
+            conformance_policy: ConformancePolicy::Strict,
+            loss_policy: LossPolicy::preserve_or_fail(),
+            limits: &self.limits,
+            store_owner: owner,
+            diagnostics: &self.diagnostics,
+            resource_graph: &self.graph,
+            optional_dependency_evidence: &self.optional_evidence,
+            loss_evidence: &self.loss_evidence,
+            source_scope_record: &self.source_scope,
+            format_failure_storage: &self.failure_storage,
+            terminal: &self.terminal,
+        })
+    }
+}
+
 pub(crate) fn with_context<R>(
     owner: &mut ImportStoreSessionOwner<'_>,
     action: impl FnOnce(&mut ParseContext<'_, '_>) -> R,
 ) -> R {
-    let mut registry = crate::RegistryBuilder::new();
-    registry.register(FixtureFormat).unwrap();
-    let registry = registry
-        .freeze(crate::RegistryBuildLimits::default())
-        .unwrap();
-    let entry = registry.entries().next().unwrap();
-    let io = baozi_io::MemoryAssetIo::new();
-    let authority = io.authority_domain();
-    let source = AssetPath::new("fixture.bin").unwrap();
-    let issuer = DependencyOriginIssuer::new();
-    let limits = ResourceLimits::default();
-    let diagnostics = RefCell::new(DiagnosticSink::new(16, 4096, 512, 8192));
-    let graph = RefCell::new(ResourceGraph::new(limits.clone()));
-    let optional_evidence = RefCell::new(AccountedVec::new());
-    let loss_evidence = RefCell::new(AccountedVec::new());
-    let source_scope = RefCell::new(None);
-    let failure_storage = RefCell::new(FailureEvidenceStorage::default());
-    let terminal = RefCell::new(None);
-    let mut context = ParseContext::new(ParseContextParts {
-        entry,
-        primary_io: &io,
-        primary_authority: &authority,
-        primary_source: &source,
-        primary_bytes: b"fixture",
-        resolver: ResolverBinding::registered(
-            baozi_io::__semantic_identity::same_authority_resolver_v1(),
-        ),
-        dependency_origin_issuer: &issuer,
-        conformance_policy: ConformancePolicy::Strict,
-        loss_policy: LossPolicy::preserve_or_fail(),
-        limits: &limits,
-        store_owner: owner,
-        diagnostics: &diagnostics,
-        resource_graph: &graph,
-        optional_dependency_evidence: &optional_evidence,
-        loss_evidence: &loss_evidence,
-        source_scope_record: &source_scope,
-        format_failure_storage: &failure_storage,
-        terminal: &terminal,
-    });
-    action(&mut context)
+    let fixture = SessionFixture::new();
+    action(&mut fixture.context(owner))
+}
+
+/// Shares only the lexical borrow lifetime; each fixture retains its own issuing session.
+pub(crate) fn with_context_pair<'first_inv, 'second_inv, R>(
+    first_owner: &mut ImportStoreSessionOwner<'first_inv>,
+    second_owner: &mut ImportStoreSessionOwner<'second_inv>,
+    action: impl for<'session> FnOnce(
+        &mut ParseContext<'session, 'first_inv>,
+        &mut ParseContext<'session, 'second_inv>,
+    ) -> R,
+) -> R {
+    let first = SessionFixture::new();
+    let second = SessionFixture::new();
+    action(
+        &mut first.context(first_owner),
+        &mut second.context(second_owner),
+    )
 }

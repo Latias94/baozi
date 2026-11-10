@@ -1,98 +1,55 @@
-use crate::{FORMAT_ID, PlyFailure, PlyFailureCode};
+use crate::{PlyFailure, PlyFailureCode};
 use baozi_import::authoring::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, AttributeDomain, AttributeSemantic,
     AuthoredTransform, AuthoringRange, CustomAttributeSemantic, DeformationAuthoringBatch,
-    ExtensionValueRef, FormatId, GeometryAttributeAuthoring, GeometryAuthoringBatch,
+    ExtensionValueRef, GeometryAttributeAuthoring, GeometryAuthoringBatch,
     GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring,
-    GeometryTopologyAuthoring, LineageAuthoringBatch, LogicalMeshLocalId, LogicalMorphAuthoring,
-    MeshInstanceDeformationAuthoring, MetadataAuthoringBatch, MetadataAuthoringEntry,
-    NamespacedName, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, ObservedResourceAuthoring,
-    OwnerProvenanceAuthoring, Presence, PrimitiveDeformationAuthoring, ProfileAuthoringBatch,
-    ProfileOwner, ProvenanceLocalId, ProvenanceNodeAuthoring, ResourceIdentity,
-    ResourceIdentityLocalId, SceneAuthoringBatch, SceneSpace, SessionOpaqueReason,
-    SourceIdentityAuthoring, SourceIdentityLocalId, SourceObjectKind, SourceObjectLocator,
-    SpatialAuthoringBatch,
+    GeometryTopologyAuthoring, LogicalMeshLocalId, MetadataAuthoringBatch, MetadataAuthoringEntry,
+    NamespacedName, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, Presence,
+    ProfileAuthoringBatch, ProfileOwner, SceneAuthoringBatch, SceneSpace, SpatialAuthoringBatch,
 };
 use baozi_import::{
-    DiagnosticByteRange, DiagnosticCode, DiagnosticSeverity, ImportProgressPhase,
-    ImportStorageClass, ImportWorkClass, MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS, MeteredString,
-    MeteredVec, ParseChildren, ParseContext, ParseErrorView, ParseFailure, ParseParser,
-    ParsePieceError, ParseResult, ParseRoot, ParseServices, ParseStorage, ParseWorkLayout,
-    SourceScopeEntityKind, TextConformanceViolation, TextConformanceViolationKind,
-    TextDecodingMode, TextDiagnosticLocation, TextInputOptions, TextInputRecordCursor,
+    DiagnosticByteRange, DiagnosticCode, ImportWorkClass, MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS,
+    MeteredString, MeteredVec, ParseContext, ParseFailure, ParseResult, SourceScopeEntityKind,
+    TextConformanceViolation, TextConformanceViolationKind, TextDecodingMode,
+    TextDiagnosticLocation, TextInputOptions, TextInputRecordCursor,
 };
 use std::cell::RefCell;
-use std::fmt;
 
 const TEXT_SCAN_QUANTUM: usize = 4 * 1024;
 const MAX_NUMERIC_LITERAL_BYTES: usize = TEXT_SCAN_QUANTUM;
-const BODY_WORK_ENTRIES: usize = 8;
-const BODY_RECORDS: usize = 0;
-const BODY_VERTICES: usize = 1;
-const BODY_FACES: usize = 2;
-const BODY_LIST_LIMIT_VERTICES: usize = 3;
-const BODY_TOKENS: usize = 4;
-const BODY_TOKEN_BYTES: usize = 5;
-const BODY_WORK_UNITS: usize = 6;
-const BODY_TOPOLOGY_CELLS: usize = 7;
-const BODY_WORK_CLASSES: [ImportWorkClass; BODY_WORK_ENTRIES] = [
-    ImportWorkClass::Records,
-    ImportWorkClass::Vertices,
-    ImportWorkClass::Faces,
-    ImportWorkClass::Vertices,
-    ImportWorkClass::Tokens,
-    ImportWorkClass::TokenBytes,
-    ImportWorkClass::WorkUnits,
-    ImportWorkClass::TopologyCells,
-];
 const MESH_NAME: &str = "PLY Mesh";
 const NODE_NAME: &str = "PLY";
-const FALLBACK_RESOURCE_IDENTITY: &str = "session/ply-primary";
-const SOURCE_PROVENANCE: [ProvenanceLocalId; 1] = [ProvenanceLocalId::new(0)];
-
-fn body_completion(index: usize, amount: u64) -> [u64; BODY_WORK_ENTRIES] {
-    let mut completed = [0; BODY_WORK_ENTRIES];
-    completed[index] = amount;
-    completed
-}
 
 pub(crate) fn read_ply(context: &mut ParseContext<'_, '_>) -> ParseResult<()> {
-    let (header, parsed) = context.with_execution(|root| -> ParseResult<_> {
-        let limits = root.services()?.limits();
-        let bytes = root.primary_bytes();
-        let source = root.services()?.diagnostic_source();
-        let options = TextInputOptions::new(TextDecodingMode::RejectInvalid, "ply-text-input")
-            .with_decoded_resource("ply-decoded-text-record")
-            .with_line_resource("max_line_bytes")
-            .with_line_index_resource("ply-line-index-bytes");
-        let mut text = match root.text_input_record_cursor(source, options)? {
-            Ok(text) => text,
-            Err(violation) => {
-                return Err(text_conformance_failure(
-                    &mut root.services()?,
-                    AsciiTextSurface::Header,
-                    violation,
-                ));
-            }
-        };
-        let header = parse_header(&mut root.children()?, bytes, &mut text)?;
-        let decoded_utf8_bytes = match header.format {
-            PlyFormat::Ascii => bytes.len(),
-            PlyFormat::BinaryLittleEndian | PlyFormat::BinaryBigEndian => header.data_start,
-        };
-        let decoded_utf8_bytes = usize_amount(
-            root.error_view(),
-            decoded_utf8_bytes,
-            "ply-decoded-utf8-bytes",
-        )?;
-        root.services()?.enforce_resource_limit(
-            "ply-decoded-utf8-bytes",
-            decoded_utf8_bytes,
-            limits.max_decoded_utf8_bytes,
-        )?;
-        let parsed = parse_body(root, bytes, &header, &mut text)?;
-        Ok((header, parsed))
-    })?;
+    let limits = context.limits();
+    let bytes = context.primary_bytes();
+    let source = context.diagnostic_source();
+    let options = TextInputOptions::new(TextDecodingMode::RejectInvalid, "ply-text-input")
+        .with_decoded_resource("ply-decoded-text-record")
+        .with_line_resource("max_line_bytes")
+        .with_line_index_resource("ply-line-index-bytes");
+    let mut text = match context.text_input_record_cursor(source, options)? {
+        Ok(text) => text,
+        Err(violation) => {
+            return Err(text_conformance_failure(
+                context,
+                AsciiTextSurface::Header,
+                violation,
+            ));
+        }
+    };
+    let header = parse_header(context, bytes, &mut text)?;
+    let decoded_utf8_bytes = match header.format {
+        PlyFormat::Ascii => bytes.len(),
+        PlyFormat::BinaryLittleEndian | PlyFormat::BinaryBigEndian => header.data_start,
+    };
+    context.enforce_resource_limit(
+        "ply-decoded-utf8-bytes",
+        usize_amount(context, decoded_utf8_bytes, "ply-decoded-utf8-bytes")?,
+        limits.max_decoded_utf8_bytes,
+    )?;
+    let parsed = parse_body(context, bytes, &header, &mut text)?;
     scene_from_parsed(context, header, parsed)
 }
 
@@ -147,19 +104,27 @@ struct Header<'session> {
 }
 
 struct ParsedPly<'session> {
-    channels: VertexChannels,
     positions: GeometryStream<'session, 3>,
     normals: GeometryStream<'session, 3>,
     texcoords: GeometryStream<'session, 2>,
-    colors: MeteredVec<'session, [f32; 4]>,
+    colors: GeometryStream<'session, 4>,
     indices: MeteredVec<'session, u32>,
     face_vertex_counts: MeteredVec<'session, u32>,
     has_polygon: bool,
     custom_attributes: MeteredVec<'session, CustomAttributeAccumulator<'session>>,
+    face: FaceAttributes<'session>,
 }
 
-#[derive(Debug, Clone, Copy)]
+struct FaceAttributes<'session> {
+    normals: GeometryStream<'session, 3>,
+    colors: GeometryStream<'session, 4>,
+    texcoords: GeometryStream<'session, 2>,
+    custom_attributes: MeteredVec<'session, CustomAttributeAccumulator<'session>>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
 enum GeometryScalarWidth {
+    #[default]
     F32,
     F64,
 }
@@ -184,20 +149,24 @@ enum GeometryStream<'session, const LANES: usize> {
 
 impl<'session, const LANES: usize> GeometryStream<'session, LANES> {
     fn new(
-        ctx: &mut ParseServices<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
         width: GeometryScalarWidth,
         capacity: usize,
         label: &'static str,
     ) -> ParseResult<Self> {
         match width {
             GeometryScalarWidth::F32 => {
-                let mut values = ctx.metered_vec(ImportStorageClass::FormatNormalization, label);
-                values.try_reserve(ctx, capacity)?;
+                let mut values = ctx.vec(label);
+                if capacity != 0 {
+                    ctx.reserve(&mut values, capacity)?;
+                }
                 Ok(Self::F32(values))
             }
             GeometryScalarWidth::F64 => {
-                let mut values = ctx.metered_vec(ImportStorageClass::FormatNormalization, label);
-                values.try_reserve(ctx, capacity)?;
+                let mut values = ctx.vec(label);
+                if capacity != 0 {
+                    ctx.reserve(&mut values, capacity)?;
+                }
                 Ok(Self::F64(values))
             }
         }
@@ -214,11 +183,30 @@ impl<'session, const LANES: usize> GeometryStream<'session, LANES> {
         self.len() == 0
     }
 
+    fn reserve(
+        &mut self,
+        ctx: &mut ParseContext<'session, '_>,
+        additional: usize,
+    ) -> ParseResult<()> {
+        match self {
+            Self::F32(values) => {
+                if values.capacity() - values.len() < additional {
+                    ctx.reserve(values, additional)?;
+                }
+            }
+            Self::F64(values) => {
+                if values.capacity() - values.len() < additional {
+                    ctx.reserve(values, additional)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn try_push_reserved(
         &mut self,
-        row: &mut ParseParser<'_, '_, '_, '_, 'session, BODY_WORK_ENTRIES, true>,
+        ctx: &mut ParseContext<'session, '_>,
         tuple: [f64; LANES],
-        completed: [u64; BODY_WORK_ENTRIES],
     ) -> ParseResult<()> {
         match self {
             Self::F32(values) => {
@@ -230,31 +218,35 @@ impl<'session, const LANES: usize> GeometryStream<'session, LANES> {
                     .any(|(source, output)| source.to_bits() != f64::from(output).to_bits())
                 {
                     return Err(format_failure(
-                        &mut row.services()?,
+                        ctx,
                         PlyFailureCode::InternalInvariant,
                         "PLY geometry component does not fit its declared storage width exactly",
                         None,
                         Some("geometry-scalar-width"),
                     ));
                 }
-                row.run(completed, || values.try_push_reserved(output))
+                values.try_push_reserved(output)
             }
-            Self::F64(values) => row.run(completed, || values.try_push_reserved(tuple)),
+            Self::F64(values) => values.try_push_reserved(tuple),
         }
     }
 
-    fn authoring(&self, semantic: AttributeSemantic) -> GeometryAttributeAuthoring<'_> {
+    fn authoring(
+        &self,
+        semantic: AttributeSemantic,
+        domain: AttributeDomain,
+    ) -> GeometryAttributeAuthoring<'_> {
         match self {
             Self::F32(values) => GeometryAttributeAuthoring::f32(
                 semantic,
-                AttributeDomain::Vertex,
+                domain,
                 LANES as u8,
                 values.as_slice().as_flattened(),
                 Presence::Absent,
             ),
             Self::F64(values) => GeometryAttributeAuthoring::f64(
                 semantic,
-                AttributeDomain::Vertex,
+                domain,
                 LANES as u8,
                 values.as_slice().as_flattened(),
             ),
@@ -262,62 +254,9 @@ impl<'session, const LANES: usize> GeometryStream<'session, LANES> {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct BodyWorkPlan {
-    amounts: [u64; BODY_WORK_ENTRIES],
-}
-
-impl BodyWorkPlan {
-    const fn record_only() -> Self {
-        let mut amounts = [0; BODY_WORK_ENTRIES];
-        amounts[BODY_RECORDS] = 1;
-        Self { amounts }
-    }
-
-    fn for_element(element: &Element<'_>) -> Self {
-        let mut amounts = Self::record_only().amounts;
-        match element.name.as_str() {
-            "vertex" => amounts[BODY_VERTICES] = 1,
-            "face" => amounts[BODY_FACES] = 1,
-            _ => {}
-        }
-        Self { amounts }
-    }
-
-    fn for_ascii_element(element: &Element<'_>) -> Self {
-        let mut plan = Self::for_element(element);
-        plan.amounts[BODY_RECORDS] = 0;
-        plan
-    }
-
-    fn add_token(&mut self, token: &str) -> bool {
-        let Some(token_bytes) = u64::try_from(token.len()).ok() else {
-            self.amounts[BODY_TOKEN_BYTES] = u64::MAX;
-            return false;
-        };
-        self.amounts[BODY_TOKENS] = self.amounts[BODY_TOKENS].saturating_add(1);
-        self.amounts[BODY_TOKEN_BYTES] = self.amounts[BODY_TOKEN_BYTES].saturating_add(token_bytes);
-        self.amounts[BODY_TOKEN_BYTES] != u64::MAX
-    }
-
-    fn add_work_units(&mut self, amount: usize, maximum: u64) -> bool {
-        let amount = u64::try_from(amount).unwrap_or(u64::MAX);
-        self.amounts[BODY_WORK_UNITS] = self.amounts[BODY_WORK_UNITS].saturating_add(amount);
-        self.amounts[BODY_WORK_UNITS] <= maximum
-    }
-
-    fn complete_row(self) -> [u64; BODY_WORK_ENTRIES] {
-        let mut completed = [0; BODY_WORK_ENTRIES];
-        completed[BODY_RECORDS] = self.amounts[BODY_RECORDS];
-        completed[BODY_VERTICES] = self.amounts[BODY_VERTICES];
-        completed[BODY_FACES] = self.amounts[BODY_FACES];
-        completed
-    }
-}
-
 struct CustomAttributeAccumulator<'session> {
-    name: MeteredString<'session>,
-    semantic: MeteredString<'session>,
+    semantic: CustomAttributeSemantic,
+    domain: AttributeDomain,
     data: RefCell<CustomAttributeData<'session>>,
 }
 
@@ -330,6 +269,7 @@ enum CustomAttributeData<'session> {
 
 struct CustomAttributeStorage<'session> {
     semantic: CustomAttributeSemantic,
+    domain: AttributeDomain,
     data: CustomAttributeData<'session>,
 }
 
@@ -338,33 +278,34 @@ struct PendingMetadata<'session> {
     value: MeteredString<'session>,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct VertexChannels {
+#[derive(Debug, Clone, Copy, Default)]
+struct ElementChannels {
     normals: bool,
     texcoords: bool,
     colors: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct VertexPropertyProfile {
-    channels: VertexChannels,
+#[derive(Debug, Clone, Copy, Default)]
+struct ElementPropertyProfile {
+    channels: ElementChannels,
     position_width: GeometryScalarWidth,
     normal_width: GeometryScalarWidth,
     texcoord_width: GeometryScalarWidth,
+    color_width: GeometryScalarWidth,
     custom_scalar_count: usize,
     stream_count: usize,
 }
 
-fn parse_header<'op, 'session, 'source>(
-    ctx: &mut ParseChildren<'_, 'op, 'session>,
+fn parse_header<'session, 'source>(
+    ctx: &mut ParseContext<'session, '_>,
     bytes: &[u8],
     text: &mut TextInputRecordCursor<'session, 'source>,
 ) -> ParseResult<Header<'session>> {
-    let limits = ctx.services()?.limits();
+    let limits = ctx.limits();
     let first = with_next_ascii_record(ctx, text, AsciiTextSurface::Header, |ctx, line, _, _| {
         if line != "ply" {
             return Err(ply_parse_error(
-                &mut ctx.services()?,
+                ctx,
                 PlyFailureCode::InvalidHeader,
                 Some(0),
                 "PLY header must start with 'ply'",
@@ -374,7 +315,7 @@ fn parse_header<'op, 'session, 'source>(
     })?;
     if first.is_none() {
         return Err(ply_parse_error(
-            &mut ctx.services()?,
+            ctx,
             PlyFailureCode::InvalidHeader,
             None,
             "PLY input is empty",
@@ -382,31 +323,19 @@ fn parse_header<'op, 'session, 'source>(
     }
 
     let mut format = None;
-    let mut elements = ctx.services()?.metered_vec(
-        ImportStorageClass::FormatNormalization,
-        "ply-header-elements",
-    );
+    let mut elements = ctx.vec("ply-header-elements");
     let mut current_element: Option<Element<'session>> = None;
-    let mut comments = ctx.services()?.metered_vec(
-        ImportStorageClass::FormatNormalization,
-        "ply-header-comments",
-    );
-    let mut obj_infos = ctx.services()?.metered_vec(
-        ImportStorageClass::FormatNormalization,
-        "ply-header-obj-infos",
-    );
+    let mut comments = ctx.vec("ply-header-comments");
+    let mut obj_infos = ctx.vec("ply-header-obj-infos");
     let mut saw_vertex_element = false;
     let mut saw_face_element = false;
-    let token_group = ctx.bind_group([ImportWorkClass::Tokens, ImportWorkClass::TokenBytes])?;
-    let string_group = ctx.bind_group([ImportWorkClass::StringBytes])?;
 
     let mut header_line_index = 0usize;
     loop {
-        poll_collection(&mut ctx.services()?, header_line_index)?;
-        header_line_index = header_line_index.checked_add(1).ok_or_else(|| {
-            ctx.error_view()
-                .resource_limit_exceeded("ply-header-lines", u64::MAX)
-        })?;
+        poll_collection(ctx, header_line_index)?;
+        header_line_index = header_line_index
+            .checked_add(1)
+            .ok_or_else(|| ctx.resource_limit_exceeded("ply-header-lines", u64::MAX))?;
         let ended = with_next_ascii_record(
             ctx,
             text,
@@ -417,26 +346,26 @@ fn parse_header<'op, 'session, 'source>(
                 }
                 if line == "end_header" {
                     if let Some(element) = current_element.take() {
-                        elements.try_push(&mut ctx.services()?, element)?;
+                        ctx.push(&mut elements, element)?;
                     }
                     return Ok(true);
                 }
                 if let Some(comment) = line.strip_prefix("comment ") {
-                    let comment = bounded_string(ctx, &string_group, comment, "comment")?;
-                    comments.try_push(&mut ctx.services()?, comment)?;
+                    let comment = bounded_string(ctx, comment, "comment")?;
+                    ctx.push(&mut comments, comment)?;
                     return Ok(false);
                 }
                 if let Some(info) = line.strip_prefix("obj_info ") {
-                    let info = bounded_string(ctx, &string_group, info, "obj_info")?;
-                    obj_infos.try_push(&mut ctx.services()?, info)?;
+                    let info = bounded_string(ctx, info, "obj_info")?;
+                    ctx.push(&mut obj_infos, info)?;
                     return Ok(false);
                 }
-                let tokens = checked_tokens(ctx, &token_group, line)?;
+                let tokens = checked_tokens(ctx, line)?;
                 match tokens.as_slice() {
                     ["format", value, version] => {
                         if format.is_some() {
                             return Err(ply_parse_error(
-                                &mut ctx.services()?,
+                                ctx,
                                 PlyFailureCode::InvalidHeader,
                                 Some(line_offset),
                                 "PLY header has multiple format lines",
@@ -444,7 +373,7 @@ fn parse_header<'op, 'session, 'source>(
                         }
                         if *version != "1.0" {
                             return Err(format_failure(
-                                &mut ctx.services()?,
+                                ctx,
                                 PlyFailureCode::UnsupportedEncoding,
                                 "unsupported PLY version",
                                 Some(line_offset),
@@ -458,7 +387,7 @@ fn parse_header<'op, 'session, 'source>(
                             other => {
                                 let _ = other;
                                 return Err(format_failure(
-                                    &mut ctx.services()?,
+                                    ctx,
                                     PlyFailureCode::UnsupportedEncoding,
                                     "unsupported PLY encoding",
                                     Some(line_offset),
@@ -469,14 +398,14 @@ fn parse_header<'op, 'session, 'source>(
                     }
                     ["element", name, count] => {
                         if let Some(element) = current_element.take() {
-                            elements.try_push(&mut ctx.services()?, element)?;
+                            ctx.push(&mut elements, element)?;
                         }
-                        let count = parse_count(&mut ctx.services()?, count, line_offset)?;
+                        let count = parse_count(ctx, count, line_offset)?;
                         match *name {
                             "vertex" => {
                                 if saw_vertex_element {
                                     return Err(ply_parse_error(
-                                        &mut ctx.services()?,
+                                        ctx,
                                         PlyFailureCode::InvalidSchema,
                                         Some(line_offset),
                                         "multiple PLY vertex elements are not supported",
@@ -493,7 +422,7 @@ fn parse_header<'op, 'session, 'source>(
                             "face" => {
                                 if saw_face_element {
                                     return Err(ply_parse_error(
-                                        &mut ctx.services()?,
+                                        ctx,
                                         PlyFailureCode::InvalidSchema,
                                         Some(line_offset),
                                         "multiple PLY face elements are not supported",
@@ -510,12 +439,9 @@ fn parse_header<'op, 'session, 'source>(
                             _ => {}
                         }
                         current_element = Some(Element {
-                            name: bounded_string(ctx, &string_group, name, "element name")?,
+                            name: bounded_string(ctx, name, "element name")?,
                             count,
-                            properties: ctx.services()?.metered_vec(
-                                ImportStorageClass::FormatNormalization,
-                                "ply-header-properties",
-                            ),
+                            properties: ctx.vec("ply-header-properties"),
                             next_custom_attribute: 0,
                             source_location: line_location,
                         });
@@ -523,42 +449,35 @@ fn parse_header<'op, 'session, 'source>(
                     ["property", "list", count_ty, item_ty, name] => {
                         let Some(element) = current_element.as_mut() else {
                             return Err(ply_parse_error(
-                                &mut ctx.services()?,
+                                ctx,
                                 PlyFailureCode::InvalidSchema,
                                 Some(line_offset),
                                 "PLY property appeared before an element",
                             ));
                         };
                         let property = Property::List {
-                            name: bounded_string(ctx, &string_group, name, "property name")?,
-                            count_ty: parse_scalar_type(
-                                &mut ctx.services()?,
-                                count_ty,
-                                line_offset,
-                            )?,
-                            item_ty: parse_scalar_type(&mut ctx.services()?, item_ty, line_offset)?,
+                            name: bounded_string(ctx, name, "property name")?,
+                            count_ty: parse_scalar_type(ctx, count_ty, line_offset)?,
+                            item_ty: parse_scalar_type(ctx, item_ty, line_offset)?,
                             source_location: line_location,
                         };
-                        element
-                            .properties
-                            .try_push(&mut ctx.services()?, property)?;
+                        ctx.push(&mut element.properties, property)?;
                     }
                     ["property", ty, name] => {
                         let Some(element) = current_element.as_mut() else {
                             return Err(ply_parse_error(
-                                &mut ctx.services()?,
+                                ctx,
                                 PlyFailureCode::InvalidSchema,
                                 Some(line_offset),
                                 "PLY property appeared before an element",
                             ));
                         };
-                        let name = bounded_string(ctx, &string_group, name, "property name")?;
-                        let custom_attribute = if element.name.as_str() == "vertex"
-                            && !is_builtin_vertex_property(name.as_str())
+                        let name = bounded_string(ctx, name, "property name")?;
+                        let custom_attribute = if matches!(element.name.as_str(), "vertex" | "face")
+                            && !is_builtin_property(element.name.as_str(), name.as_str())
                         {
                             let slot = element.next_custom_attribute;
                             element.next_custom_attribute = {
-                                let ctx = &mut ctx.services()?;
                                 slot.checked_add(1).ok_or_else(|| {
                                     resource_limit_failure(
                                         ctx,
@@ -573,17 +492,15 @@ fn parse_header<'op, 'session, 'source>(
                         };
                         let property = Property::Scalar {
                             name,
-                            ty: parse_scalar_type(&mut ctx.services()?, ty, line_offset)?,
+                            ty: parse_scalar_type(ctx, ty, line_offset)?,
                             custom_attribute,
                             source_location: line_location,
                         };
-                        element
-                            .properties
-                            .try_push(&mut ctx.services()?, property)?;
+                        ctx.push(&mut element.properties, property)?;
                     }
                     _ => {
                         return Err(format_failure(
-                            &mut ctx.services()?,
+                            ctx,
                             PlyFailureCode::InvalidHeader,
                             "unsupported PLY header line",
                             Some(line_offset),
@@ -596,7 +513,7 @@ fn parse_header<'op, 'session, 'source>(
         )?;
         let Some(ended) = ended else {
             return Err(ply_parse_error(
-                &mut ctx.services()?,
+                ctx,
                 PlyFailureCode::InvalidHeader,
                 None,
                 "PLY header has no end_header",
@@ -607,13 +524,7 @@ fn parse_header<'op, 'session, 'source>(
         }
     }
 
-    let offset = raw_offset_usize(
-        ctx.error_view(),
-        text.raw_offset(),
-        "ply-header-data-offset",
-    )?;
-
-    let ctx = &mut ctx.services()?;
+    let offset = raw_offset_usize(ctx, text.raw_offset(), "ply-header-data-offset")?;
 
     validate_face_topology_schemas(ctx, elements.as_slice())?;
 
@@ -643,7 +554,7 @@ fn parse_header<'op, 'session, 'source>(
 }
 
 fn validate_face_topology_schemas(
-    ctx: &mut ParseServices<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     elements: &[Element],
 ) -> ParseResult<()> {
     for (element_index, element) in elements.iter().enumerate() {
@@ -707,7 +618,7 @@ fn is_integer_scalar(ty: ScalarType) -> bool {
 }
 
 fn validate_binary_record_schema(
-    ctx: &mut ParseServices<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     elements: &[Element],
 ) -> ParseResult<()> {
     for (element_index, element) in elements.iter().enumerate() {
@@ -725,16 +636,13 @@ fn validate_binary_record_schema(
     Ok(())
 }
 
-fn validate_record_budget(
-    ctx: &mut ParseServices<'_, '_, '_>,
-    elements: &[Element],
-) -> ParseResult<()> {
+fn validate_record_budget(ctx: &mut ParseContext<'_, '_>, elements: &[Element]) -> ParseResult<()> {
     let limits = ctx.limits();
-    let limit = usize_amount(ctx.error_view(), limits.max_records, "ply-record-limit")?;
+    let limit = usize_amount(ctx, limits.max_records, "ply-record-limit")?;
     let mut declared_records = 0_u64;
     for (element_index, element) in elements.iter().enumerate() {
         poll_collection(ctx, element_index)?;
-        let count = usize_amount(ctx.error_view(), element.count, "ply-record-count")?;
+        let count = usize_amount(ctx, element.count, "ply-record-count")?;
         let Some(next) = declared_records.checked_add(count) else {
             return Err(ctx.resource_limit_exceeded("max_records", limit));
         };
@@ -744,7 +652,7 @@ fn validate_record_budget(
 }
 
 fn validate_binary_minimum_payload(
-    ctx: &mut ParseServices<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     bytes: &[u8],
     data_start: usize,
     elements: &[Element],
@@ -803,152 +711,177 @@ fn scalar_width(ty: ScalarType) -> usize {
 }
 
 fn parse_body<'session, 'source>(
-    root: &mut ParseRoot<'_, '_, 'session>,
+    ctx: &mut ParseContext<'session, '_>,
     bytes: &[u8],
     header: &Header<'session>,
     text: &mut TextInputRecordCursor<'session, 'source>,
 ) -> ParseResult<ParsedPly<'session>> {
-    let mut parsed = {
-        let mut children = root.children()?;
-        let ctx = &mut children.services()?;
-        let limits = ctx.limits();
-        let mut vertex_element = None;
-        let mut face_count = 0usize;
-        for (element_index, element) in header.elements.as_slice().iter().enumerate() {
-            poll_collection(ctx, element_index)?;
-            match element.name.as_str() {
-                "vertex" => vertex_element = Some(element),
-                "face" => face_count = element.count,
-                _ => {}
-            }
+    let limits = ctx.limits();
+    let mut vertex_element = None;
+    let mut face_element = None;
+    for (element_index, element) in header.elements.as_slice().iter().enumerate() {
+        poll_collection(ctx, element_index)?;
+        match element.name.as_str() {
+            "vertex" => vertex_element = Some(element),
+            "face" => face_element = Some(element),
+            _ => {}
         }
-        let Some(vertex_element) = vertex_element else {
-            return Err(ply_parse_error(
-                ctx,
-                PlyFailureCode::InvalidSchema,
-                None,
-                "PLY has no vertex element",
-            ));
-        };
-        if vertex_element.count == 0 {
-            return Err(ply_parse_error(
-                ctx,
-                PlyFailureCode::InvalidSchema,
-                None,
-                "PLY vertex element is empty",
-            ));
-        }
-        preflight_limit(&mut children, 1, limits.max_meshes, ImportWorkClass::Meshes)?;
-        preflight_limit(
-            &mut children,
-            1,
-            limits.max_primitives,
-            ImportWorkClass::Primitives,
-        )?;
-
-        let vertex_count = vertex_element.count;
-        let vertex_profile = vertex_property_profile(&mut children.services()?, vertex_element)?;
-        validate_vertex_attribute_budget(&mut children, vertex_count, vertex_profile.stream_count)?;
-        let ctx = &mut children.services()?;
-        let channels = vertex_profile.channels;
-        let positions = GeometryStream::new(
-            ctx,
-            vertex_profile.position_width,
-            vertex_count,
-            "ply-positions",
-        )?;
-        let normals = GeometryStream::new(
-            ctx,
-            vertex_profile.normal_width,
-            if channels.normals { vertex_count } else { 0 },
-            "ply-normals",
-        )?;
-        let texcoords = GeometryStream::new(
-            ctx,
-            vertex_profile.texcoord_width,
-            if channels.texcoords { vertex_count } else { 0 },
-            "ply-texcoords",
-        )?;
-        let mut colors = ctx.metered_vec(ImportStorageClass::FormatNormalization, "ply-colors");
-        if channels.colors {
-            colors.try_reserve(ctx, vertex_count)?;
-        }
-        let mut face_vertex_counts =
-            ctx.metered_vec(ImportStorageClass::FormatNormalization, "ply-face-counts");
-        face_vertex_counts.try_reserve(ctx, face_count)?;
-        let custom_attributes = custom_accumulators(
-            &mut children,
-            vertex_element,
-            vertex_profile.custom_scalar_count,
-        )?;
-        ParsedPly {
-            channels,
-            positions,
-            normals,
-            texcoords,
-            colors,
-            indices: children
-                .services()?
-                .metered_vec(ImportStorageClass::FormatNormalization, "ply-indices"),
-            face_vertex_counts,
-            has_polygon: false,
-            custom_attributes,
-        }
-    };
-
-    match header.format {
-        PlyFormat::Ascii => parse_ascii_body(root, header, &mut parsed, text)?,
-        PlyFormat::BinaryLittleEndian => {
-            parse_binary_body(root, bytes, header, false, &mut parsed)?
-        }
-        PlyFormat::BinaryBigEndian => parse_binary_body(root, bytes, header, true, &mut parsed)?,
     }
+    let Some(vertex_element) = vertex_element else {
+        return Err(ply_parse_error(
+            ctx,
+            PlyFailureCode::InvalidSchema,
+            None,
+            "PLY has no vertex element",
+        ));
+    };
+    if vertex_element.count == 0 {
+        return Err(ply_parse_error(
+            ctx,
+            PlyFailureCode::InvalidSchema,
+            None,
+            "PLY vertex element is empty",
+        ));
+    }
+    preflight_limit(ctx, 1, limits.max_meshes, ImportWorkClass::Meshes)?;
+    preflight_limit(ctx, 1, limits.max_primitives, ImportWorkClass::Primitives)?;
 
+    let vertex_count = vertex_element.count;
+    let vertex_profile = element_property_profile(ctx, vertex_element, AttributeDomain::Vertex)?;
+    let face_count = face_element.map_or(0, |element| element.count);
+    let face_profile = match face_element.filter(|element| element.count != 0) {
+        Some(element) => element_property_profile(ctx, element, AttributeDomain::Face)?,
+        None => ElementPropertyProfile::default(),
+    };
+    let fixed_face_streams =
+        face_profile.stream_count - usize::from(face_profile.channels.texcoords);
+    validate_attribute_budget(
+        ctx,
+        vertex_count,
+        vertex_profile.stream_count,
+        face_count,
+        fixed_face_streams,
+        usize::from(face_profile.channels.texcoords),
+    )?;
+    let channels = vertex_profile.channels;
+    let positions = GeometryStream::new(
+        ctx,
+        vertex_profile.position_width,
+        vertex_count,
+        "ply-positions",
+    )?;
+    let normals = GeometryStream::new(
+        ctx,
+        vertex_profile.normal_width,
+        if channels.normals { vertex_count } else { 0 },
+        "ply-normals",
+    )?;
+    let texcoords = GeometryStream::new(
+        ctx,
+        vertex_profile.texcoord_width,
+        if channels.texcoords { vertex_count } else { 0 },
+        "ply-texcoords",
+    )?;
+    let colors = GeometryStream::new(
+        ctx,
+        vertex_profile.color_width,
+        if channels.colors { vertex_count } else { 0 },
+        "ply-colors",
+    )?;
+    let mut face_vertex_counts = ctx.vec("ply-face-counts");
+    ctx.reserve(&mut face_vertex_counts, face_count)?;
+    let custom_attributes = custom_accumulators(
+        ctx,
+        vertex_element,
+        vertex_profile.custom_scalar_count,
+        AttributeDomain::Vertex,
+    )?;
+    let face_custom_attributes = match face_element.filter(|element| element.count != 0) {
+        Some(element) => custom_accumulators(
+            ctx,
+            element,
+            face_profile.custom_scalar_count,
+            AttributeDomain::Face,
+        )?,
+        None => ctx.vec("ply-face-custom-attributes"),
+    };
+    let face_normals = GeometryStream::new(
+        ctx,
+        face_profile.normal_width,
+        if face_profile.channels.normals {
+            face_count
+        } else {
+            0
+        },
+        "ply-face-normals",
+    )?;
+    let face_colors = GeometryStream::new(
+        ctx,
+        face_profile.color_width,
+        if face_profile.channels.colors {
+            face_count
+        } else {
+            0
+        },
+        "ply-face-colors",
+    )?;
+    let corner_texcoords =
+        GeometryStream::new(ctx, face_profile.texcoord_width, 0, "ply-corner-texcoords")?;
+    let mut parsed = ParsedPly {
+        positions,
+        normals,
+        texcoords,
+        colors,
+        indices: ctx.vec("ply-indices"),
+        face_vertex_counts,
+        has_polygon: false,
+        custom_attributes,
+        face: FaceAttributes {
+            normals: face_normals,
+            colors: face_colors,
+            texcoords: corner_texcoords,
+            custom_attributes: face_custom_attributes,
+        },
+    };
+    match header.format {
+        PlyFormat::Ascii => parse_ascii_body(ctx, header, &mut parsed, text)?,
+        PlyFormat::BinaryLittleEndian => parse_binary_body(ctx, bytes, header, false, &mut parsed)?,
+        PlyFormat::BinaryBigEndian => parse_binary_body(ctx, bytes, header, true, &mut parsed)?,
+    }
     Ok(parsed)
 }
 
 fn parse_ascii_body<'session, 'source>(
-    root: &mut ParseRoot<'_, '_, 'session>,
+    ctx: &mut ParseContext<'session, '_>,
     header: &Header<'_>,
     parsed: &mut ParsedPly<'session>,
     text: &mut TextInputRecordCursor<'session, 'source>,
 ) -> ParseResult<()> {
-    let record_group = root.bind_group([ImportWorkClass::Records])?;
-    let body_group = root.bind_group(BODY_WORK_CLASSES)?;
     for (element_index, element) in header.elements.as_slice().iter().enumerate() {
-        poll_collection(&mut root.services()?, element_index)?;
-        warn_for_element_schema(&mut root.services()?, element)?;
-        for record_index in 0..element.count {
-            poll_collection(&mut root.services()?, record_index)?;
-            let line_offset =
-                raw_offset_usize(root.error_view(), text.raw_offset(), "ply-text-byte-offset")?;
-            root.parent(&record_group, [1], |parent| -> ParseResult<()> {
-                let mut children = parent.children()?;
-                let record = with_next_ascii_record(
-                    &mut children,
-                    text,
-                    AsciiTextSurface::Body,
-                    |children, line, line_offset, _line_location| {
-                        let plan =
-                            plan_ascii_row(&mut children.services()?, line, element, parsed)?;
-                        children.child(&body_group, plan.amounts, |row| -> ParseResult<()> {
-                            let mut cursor = AsciiRow::new(line, line_offset);
-                            parse_row(row, element, &mut cursor, parsed, plan)?;
-                            cursor.finish(row, element.name.as_str())
-                        })
-                    },
-                )?;
-                match record {
-                    Some(()) => Ok(()),
-                    None => Err(format_failure(
-                        &mut children.services()?,
-                        PlyFailureCode::TruncatedPayload,
-                        "PLY ended inside an element",
-                        Some(line_offset),
-                        Some("ascii-element-row"),
-                    )),
-                }
-            })?;
+        poll_collection(ctx, element_index)?;
+        check_element_schema(ctx, element)?;
+        for _ in 0..element.count {
+            charge_rows(ctx, element, 1)?;
+            let line_offset = raw_offset_usize(ctx, text.raw_offset(), "ply-text-byte-offset")?;
+            let record = with_next_ascii_record(
+                ctx,
+                text,
+                AsciiTextSurface::Body,
+                |ctx, line, line_offset, _line_location| {
+                    let mut cursor = AsciiRow::new(line, line_offset);
+                    parse_row(ctx, element, &mut cursor, parsed)?;
+                    cursor.finish(ctx)
+                },
+            )?;
+            if record.is_none() {
+                return Err(format_failure(
+                    ctx,
+                    PlyFailureCode::TruncatedPayload,
+                    "PLY ended inside an element",
+                    Some(line_offset),
+                    Some("ascii-element-row"),
+                ));
+            }
             #[cfg(test)]
             if element.name.as_str() == "face" {
                 crate::control_tests::face_row_completed(parsed.face_vertex_counts.len());
@@ -959,23 +892,23 @@ fn parse_ascii_body<'session, 'source>(
 }
 
 fn parse_binary_body<'session>(
-    root: &mut ParseRoot<'_, '_, 'session>,
+    ctx: &mut ParseContext<'session, '_>,
     bytes: &[u8],
     header: &Header<'_>,
     big_endian: bool,
     parsed: &mut ParsedPly<'session>,
 ) -> ParseResult<()> {
     let mut cursor = BinaryCursor::new(bytes, header.data_start, big_endian);
-    let body_group = root.bind_group(BODY_WORK_CLASSES)?;
     for (element_index, element) in header.elements.as_slice().iter().enumerate() {
-        poll_collection(&mut root.services()?, element_index)?;
-        warn_for_element_schema(&mut root.services()?, element)?;
+        poll_collection(ctx, element_index)?;
+        check_element_schema(ctx, element)?;
+        let row_batch =
+            (MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS / element.properties.len().max(1)).max(1);
         for record_index in 0..element.count {
-            poll_collection(&mut root.services()?, record_index)?;
-            let plan = plan_binary_row(&mut root.services()?, &cursor, element, parsed)?;
-            root.child(&body_group, plan.amounts, |row| -> ParseResult<()> {
-                parse_row(row, element, &mut cursor, parsed, plan)
-            })?;
+            if record_index.is_multiple_of(row_batch) {
+                charge_rows(ctx, element, row_batch.min(element.count - record_index))?;
+            }
+            parse_row(ctx, element, &mut cursor, parsed)?;
             #[cfg(test)]
             if element.name.as_str() == "face" {
                 crate::control_tests::face_row_completed(parsed.face_vertex_counts.len());
@@ -985,500 +918,269 @@ fn parse_binary_body<'session>(
     Ok(())
 }
 
-fn plan_ascii_row(
-    ctx: &mut ParseServices<'_, '_, '_>,
-    line: &str,
+fn charge_rows(
+    ctx: &mut ParseContext<'_, '_>,
     element: &Element<'_>,
-    parsed: &ParsedPly<'_>,
-) -> ParseResult<BodyWorkPlan> {
-    let mut plan = BodyWorkPlan::for_ascii_element(element);
-    let mut byte_index = 0;
+    count: usize,
+) -> ParseResult<()> {
+    let count = usize_amount(ctx, count, "ply-record-batch")?;
+    ctx.charge_batch([
+        (ImportWorkClass::Records, count),
+        (
+            ImportWorkClass::Vertices,
+            if element.name.as_str() == "vertex" {
+                count
+            } else {
+                0
+            },
+        ),
+        (
+            ImportWorkClass::Faces,
+            if element.name.as_str() == "face" {
+                count
+            } else {
+                0
+            },
+        ),
+    ])
+}
+
+fn parse_row<'session>(
+    ctx: &mut ParseContext<'session, '_>,
+    element: &Element,
+    reader: &mut dyn RowReader,
+    parsed: &mut ParsedPly<'session>,
+) -> ParseResult<()> {
+    match element.name.as_str() {
+        "vertex" => parse_vertex_row(ctx, element, reader, parsed),
+        "face" => parse_face_row(ctx, element, reader, parsed),
+        _ => skip_unknown_row(ctx, element, reader),
+    }
+}
+
+fn check_element_schema(ctx: &mut ParseContext<'_, '_>, element: &Element) -> ParseResult<()> {
+    if element.count == 0 {
+        return Ok(());
+    }
+    let vertex = element.name.as_str() == "vertex";
+    if !vertex && element.name.as_str() != "face" {
+        return record_schema_loss(
+            ctx,
+            "ply.element_ignored",
+            element.name.as_str(),
+            None,
+            element.source_location,
+            "unsupported element",
+        );
+    }
+    let mut normals = [false; 3];
+    let mut texcoords = [false; 2];
+    let mut colors = [false; 4];
     for (property_index, property) in element.properties.as_slice().iter().enumerate() {
         poll_collection(ctx, property_index)?;
         match property {
-            Property::Scalar { .. } => {
-                let Some(token) = next_ascii_token(ctx, line, &mut byte_index)? else {
-                    return Ok(plan);
-                };
-                if !plan.add_token(token) {
-                    return Ok(plan);
-                }
-            }
-            Property::List { name, count_ty, .. } => {
-                let Some(count_token) = next_ascii_token(ctx, line, &mut byte_index)? else {
-                    return Ok(plan);
-                };
-                if !plan.add_token(count_token) {
-                    return Ok(plan);
-                }
-                let Some(count) = planned_ascii_list_count(count_token, *count_ty) else {
-                    return Ok(plan);
-                };
-                if !plan_list_work(ctx, &mut plan, element, name.as_str(), count, parsed) {
-                    return Ok(plan);
-                }
-                for index in 0..count {
-                    poll_collection(ctx, index)?;
-                    let Some(token) = next_ascii_token(ctx, line, &mut byte_index)? else {
-                        return Ok(plan);
-                    };
-                    if !plan.add_token(token) {
-                        return Ok(plan);
-                    }
-                }
-            }
+            Property::Scalar { name, .. } => match name.as_str() {
+                "nx" => normals[0] = true,
+                "ny" => normals[1] = true,
+                "nz" => normals[2] = true,
+                "s" | "u" | "texture_u" if vertex => texcoords[0] = true,
+                "t" | "v" | "texture_v" if vertex => texcoords[1] = true,
+                "red" | "r" => colors[0] = true,
+                "green" | "g" => colors[1] = true,
+                "blue" | "b" => colors[2] = true,
+                "alpha" | "a" => colors[3] = true,
+                _ => {}
+            },
+            Property::List { name, .. }
+                if !vertex
+                    && matches!(
+                        name.as_str(),
+                        "vertex_indices" | "vertex_index" | "texcoord"
+                    ) => {}
+            Property::List {
+                name,
+                source_location,
+                ..
+            } => record_schema_loss(
+                ctx,
+                if vertex {
+                    "ply.vertex_list_property_ignored"
+                } else {
+                    "ply.face_list_property_ignored"
+                },
+                element.name.as_str(),
+                Some(name.as_str()),
+                *source_location,
+                "unsupported list property",
+            )?,
         }
     }
-    if let Some(trailing) = next_ascii_token(ctx, line, &mut byte_index)? {
-        let _ = plan.add_token(trailing);
+    for (present, complete, code, channel) in [
+        (
+            normals.iter().any(|&present| present),
+            normals.into_iter().all(|present| present),
+            "ply.partial_normals_ignored",
+            "normal",
+        ),
+        (
+            texcoords.iter().any(|&present| present),
+            texcoords.into_iter().all(|present| present),
+            "ply.partial_texcoords_ignored",
+            "texcoord",
+        ),
+        (
+            colors.iter().any(|&present| present),
+            colors[..3].iter().all(|&present| present),
+            "ply.partial_colors_ignored",
+            "color",
+        ),
+    ] {
+        if present && !complete {
+            record_schema_loss(
+                ctx,
+                code,
+                element.name.as_str(),
+                Some(channel),
+                element.source_location,
+                "partial attribute channel",
+            )?;
+        }
     }
-    Ok(plan)
+    Ok(())
 }
 
-fn planned_ascii_list_count(token: &str, ty: ScalarType) -> Option<usize> {
-    if token.len() > MAX_NUMERIC_LITERAL_BYTES {
-        return None;
+fn record_schema_loss(
+    ctx: &mut ParseContext<'_, '_>,
+    code: &'static str,
+    element: &str,
+    property: Option<&str>,
+    location: TextDiagnosticLocation<'_>,
+    reason: &'static str,
+) -> ParseResult<()> {
+    let mut object_path = ctx.string("ply-schema-loss-object-path");
+    ctx.write_fmt(&mut object_path, format_args!("/elements/{element}"))?;
+    if let Some(property) = property {
+        ctx.write_fmt(&mut object_path, format_args!("/properties/{property}"))?;
     }
-    match ty {
-        ScalarType::I8 => usize::try_from(token.parse::<i8>().ok()?).ok(),
-        ScalarType::U8 => Some(token.parse::<u8>().ok()? as usize),
-        ScalarType::I16 => usize::try_from(token.parse::<i16>().ok()?).ok(),
-        ScalarType::U16 => Some(token.parse::<u16>().ok()? as usize),
-        ScalarType::I32 => usize::try_from(token.parse::<i32>().ok()?).ok(),
-        ScalarType::U32 => usize::try_from(token.parse::<u32>().ok()?).ok(),
-        ScalarType::F32 | ScalarType::F64 => None,
-    }
+    ctx.record_source_semantic_loss(
+        DiagnosticCode::new(code).expect("static PLY diagnostic code must be valid"),
+        SourceScopeEntityKind::Mesh,
+        object_path.as_str(),
+        |details| {
+            details.string("element", element);
+            if let Some(property) = property {
+                details.string("property", property);
+            }
+            details.unsigned("byte_offset", location.byte_range().start());
+            details.unsigned(
+                "byte_length",
+                location.byte_range().end() - location.byte_range().start(),
+            );
+            details.unsigned("line", location.line_column().line());
+            details.unsigned("column", location.line_column().column());
+        },
+        format_args!("PLY {reason}; omission requires explicit source semantic loss authority"),
+    )
 }
 
-fn plan_binary_row(
-    ctx: &mut ParseServices<'_, '_, '_>,
-    cursor: &BinaryCursor<'_>,
-    element: &Element<'_>,
-    parsed: &ParsedPly<'_>,
-) -> ParseResult<BodyWorkPlan> {
-    let mut plan = BodyWorkPlan::for_element(element);
-    let mut offset = cursor.offset;
+fn element_property_profile(
+    ctx: &mut ParseContext<'_, '_>,
+    element: &Element,
+    domain: AttributeDomain,
+) -> ParseResult<ElementPropertyProfile> {
+    let mut profile = ElementPropertyProfile::default();
+    let mut normal_components = [false; 3];
+    let mut texcoord_components = [false; 2];
+    let mut color_components = [false; 3];
+    let vertex = domain == AttributeDomain::Vertex;
     for (property_index, property) in element.properties.as_slice().iter().enumerate() {
         poll_collection(ctx, property_index)?;
         match property {
-            Property::Scalar { ty, .. } => {
-                let Some(end) = offset.checked_add(scalar_width(*ty)) else {
-                    return Ok(plan);
-                };
-                if end > cursor.bytes.len() {
-                    return Ok(plan);
+            Property::Scalar {
+                name,
+                ty,
+                custom_attribute,
+                ..
+            } => {
+                match name.as_str() {
+                    "x" | "y" | "z" if vertex => {
+                        profile.position_width = profile.position_width.with_component(*ty)
+                    }
+                    "nx" | "ny" | "nz" => {
+                        let component = match name.as_str() {
+                            "nx" => 0,
+                            "ny" => 1,
+                            _ => 2,
+                        };
+                        normal_components[component] = true;
+                        profile.normal_width = profile.normal_width.with_component(*ty);
+                    }
+                    "s" | "u" | "texture_u" if vertex => {
+                        texcoord_components[0] = true;
+                        profile.texcoord_width = profile.texcoord_width.with_component(*ty);
+                    }
+                    "t" | "v" | "texture_v" if vertex => {
+                        texcoord_components[1] = true;
+                        profile.texcoord_width = profile.texcoord_width.with_component(*ty);
+                    }
+                    "red" | "r" | "green" | "g" | "blue" | "b" | "alpha" | "a" => {
+                        match name.as_str() {
+                            "red" | "r" => color_components[0] = true,
+                            "green" | "g" => color_components[1] = true,
+                            "blue" | "b" => color_components[2] = true,
+                            _ => {}
+                        }
+                        if *ty == ScalarType::F64 {
+                            profile.color_width = GeometryScalarWidth::F64;
+                        }
+                    }
+                    _ => {}
                 }
-                offset = end;
+                profile.custom_scalar_count += usize::from(custom_attribute.is_some());
             }
             Property::List {
                 name,
                 count_ty,
                 item_ty,
                 ..
-            } => {
-                let Some((count, after_count)) =
-                    planned_binary_list_count(cursor.bytes, offset, *count_ty, cursor.big_endian)
-                else {
-                    return Ok(plan);
-                };
-                offset = after_count;
-                if !plan_list_work(ctx, &mut plan, element, name.as_str(), count, parsed) {
-                    return Ok(plan);
+            } if !vertex && name.as_str() == "texcoord" => {
+                if profile.channels.texcoords
+                    || !is_integer_scalar(*count_ty)
+                    || !matches!(item_ty, ScalarType::F32 | ScalarType::F64)
+                {
+                    return Err(format_failure(
+                        ctx,
+                        PlyFailureCode::InvalidSchema,
+                        "PLY face.texcoord must be one floating scalar list with an integer count",
+                        None,
+                        Some("face.texcoord"),
+                    ));
                 }
-                let Some(item_bytes) = scalar_width(*item_ty).checked_mul(count) else {
-                    return Ok(plan);
-                };
-                let Some(end) = offset.checked_add(item_bytes) else {
-                    return Ok(plan);
-                };
-                if end > cursor.bytes.len() {
-                    return Ok(plan);
-                }
-                offset = end;
+                profile.channels.texcoords = true;
+                profile.texcoord_width = profile.texcoord_width.with_component(*item_ty);
             }
+            Property::List { .. } => {}
         }
     }
-    Ok(plan)
-}
-
-fn planned_binary_list_count(
-    bytes: &[u8],
-    offset: usize,
-    ty: ScalarType,
-    big_endian: bool,
-) -> Option<(usize, usize)> {
-    let end = offset.checked_add(scalar_width(ty))?;
-    let bytes = bytes.get(offset..end)?;
-    let count = match ty {
-        ScalarType::I8 => usize::try_from(i8::from_ne_bytes([*bytes.first()?])).ok()?,
-        ScalarType::U8 => *bytes.first()? as usize,
-        ScalarType::I16 => {
-            let bytes = <[u8; 2]>::try_from(bytes).ok()?;
-            usize::try_from(if big_endian {
-                i16::from_be_bytes(bytes)
-            } else {
-                i16::from_le_bytes(bytes)
-            })
-            .ok()?
-        }
-        ScalarType::U16 => {
-            let bytes = <[u8; 2]>::try_from(bytes).ok()?;
-            (if big_endian {
-                u16::from_be_bytes(bytes)
-            } else {
-                u16::from_le_bytes(bytes)
-            }) as usize
-        }
-        ScalarType::I32 => {
-            let bytes = <[u8; 4]>::try_from(bytes).ok()?;
-            usize::try_from(if big_endian {
-                i32::from_be_bytes(bytes)
-            } else {
-                i32::from_le_bytes(bytes)
-            })
-            .ok()?
-        }
-        ScalarType::U32 => {
-            let bytes = <[u8; 4]>::try_from(bytes).ok()?;
-            usize::try_from(if big_endian {
-                u32::from_be_bytes(bytes)
-            } else {
-                u32::from_le_bytes(bytes)
-            })
-            .ok()?
-        }
-        ScalarType::F32 | ScalarType::F64 => return None,
-    };
-    Some((count, end))
-}
-
-fn plan_list_work(
-    ctx: &ParseServices<'_, '_, '_>,
-    plan: &mut BodyWorkPlan,
-    element: &Element<'_>,
-    property_name: &str,
-    count: usize,
-    parsed: &ParsedPly<'_>,
-) -> bool {
-    let limits = ctx.limits();
-    if count > limits.max_vertices {
-        plan.amounts[BODY_LIST_LIMIT_VERTICES] = u64::try_from(count).unwrap_or(u64::MAX);
-        return false;
+    profile.channels.normals = normal_components.into_iter().all(|present| present);
+    profile.channels.colors = color_components.into_iter().all(|present| present);
+    if vertex {
+        profile.channels.texcoords = texcoord_components.into_iter().all(|present| present);
     }
-    let topology = element.name.as_str() == "face"
-        && matches!(property_name, "vertex_indices" | "vertex_index");
-    if !topology {
-        return plan.add_work_units(count, limits.max_work_units);
-    }
-    if count < 3 {
-        return false;
-    }
-
-    let Some(next_indices) = parsed.indices.len().checked_add(count) else {
-        plan.amounts[BODY_TOPOLOGY_CELLS] = u64::MAX;
-        return false;
-    };
-    let Some(next_face_counts) = parsed.face_vertex_counts.len().checked_add(1) else {
-        plan.amounts[BODY_FACES] = u64::MAX;
-        return false;
-    };
-    let was_polygon = parsed.has_polygon;
-    let has_polygon = was_polygon || count != 3;
-    let canonical_cells = if has_polygon {
-        let Some(cells) = next_indices.checked_add(next_face_counts) else {
-            plan.amounts[BODY_TOPOLOGY_CELLS] = u64::MAX;
-            return false;
-        };
-        cells
-    } else {
-        next_indices
-    };
-    if canonical_cells > limits.max_total_topology_cells {
-        plan.amounts[BODY_TOPOLOGY_CELLS] = u64::try_from(canonical_cells).unwrap_or(u64::MAX);
-        return false;
-    }
-    let face_count_cells = if !was_polygon && count != 3 {
-        next_face_counts
-    } else if was_polygon {
-        1
-    } else {
-        0
-    };
-    let Some(charged_cells) = count.checked_add(face_count_cells) else {
-        plan.amounts[BODY_TOPOLOGY_CELLS] = u64::MAX;
-        return false;
-    };
-    plan.amounts[BODY_TOPOLOGY_CELLS] = u64::try_from(charged_cells).unwrap_or(u64::MAX);
-    true
-}
-
-fn parse_row<'session>(
-    row: &mut ParseParser<'_, '_, '_, '_, 'session, BODY_WORK_ENTRIES, true>,
-    element: &Element,
-    reader: &mut dyn RowReader,
-    parsed: &mut ParsedPly<'session>,
-    plan: BodyWorkPlan,
-) -> ParseResult<()> {
-    if element.name.as_str() == "vertex" {
-        parse_vertex_row(row, element, reader, parsed, plan.complete_row())
-    } else if element.name.as_str() == "face" {
-        parse_face_row(row, element, reader, parsed, plan.complete_row())
-    } else {
-        skip_unknown_row(row, element, reader, plan.complete_row())
-    }
-}
-
-fn warn_for_element_schema(
-    ctx: &mut ParseServices<'_, '_, '_>,
-    element: &Element,
-) -> ParseResult<()> {
-    if element.count == 0 {
-        return Ok(());
-    }
-
-    match element.name.as_str() {
-        "vertex" => warn_for_vertex_schema(ctx, element),
-        "face" => warn_for_face_schema(ctx, element),
-        _ => warn(
-            ctx,
-            "ply.element_ignored",
-            Some(element.source_location),
-            format_args!("PLY element '{}' was ignored", element.name.as_str()),
-        ),
-    }
-}
-
-fn warn_for_vertex_schema(
-    ctx: &mut ParseServices<'_, '_, '_>,
-    element: &Element,
-) -> ParseResult<()> {
-    let mut has_nx = false;
-    let mut has_ny = false;
-    let mut has_nz = false;
-    let mut has_s = false;
-    let mut has_t = false;
-    let mut has_red = false;
-    let mut has_green = false;
-    let mut has_blue = false;
-
-    for (property_index, property) in element.properties.as_slice().iter().enumerate() {
-        poll_collection(ctx, property_index)?;
-        match property {
-            Property::Scalar { name, .. } => match name.as_str() {
-                "nx" => has_nx = true,
-                "ny" => has_ny = true,
-                "nz" => has_nz = true,
-                "s" | "u" | "texture_u" => has_s = true,
-                "t" | "v" | "texture_v" => has_t = true,
-                "red" | "r" => has_red = true,
-                "green" | "g" => has_green = true,
-                "blue" | "b" => has_blue = true,
-                _ => {}
-            },
-            Property::List {
-                name,
-                source_location,
-                ..
-            } => warn(
-                ctx,
-                "ply.vertex_list_property_ignored",
-                Some(*source_location),
-                format_args!("PLY vertex list property '{}' was ignored", name.as_str()),
-            )?,
-        }
-    }
-
-    let normal_components = usize::from(has_nx) + usize::from(has_ny) + usize::from(has_nz);
-    if normal_components != 0 && normal_components != 3 {
-        record_partial_channel_loss(
-            ctx,
-            element.source_location,
-            "ply.partial_normals_ignored",
-            "normal",
-        )?;
-    }
-    if has_s != has_t {
-        record_partial_channel_loss(
-            ctx,
-            element.source_location,
-            "ply.partial_texcoords_ignored",
-            "texcoord",
-        )?;
-    }
-    let color_components = usize::from(has_red) + usize::from(has_green) + usize::from(has_blue);
-    if color_components != 0 && color_components != 3 {
-        record_partial_channel_loss(
-            ctx,
-            element.source_location,
-            "ply.partial_colors_ignored",
-            "color",
-        )?;
-    }
-    Ok(())
-}
-
-fn record_partial_channel_loss(
-    ctx: &mut ParseServices<'_, '_, '_>,
-    location: TextDiagnosticLocation<'_>,
-    code: &'static str,
-    channel: &'static str,
-) -> ParseResult<()> {
-    let mut object_path = ctx.metered_string(
-        ImportStorageClass::FormatNormalization,
-        "ply-partial-channel-object-path",
-    );
-    object_path.try_write_fmt(ctx, format_args!("/elements/vertex/properties/{channel}"))?;
-    ctx.record_source_semantic_loss(
-        DiagnosticCode::new(code).expect("static PLY diagnostic code must be valid"),
-        SourceScopeEntityKind::Mesh,
-        object_path.as_str(),
-        |details| {
-            details.string("channel", channel);
-            details.unsigned("byte_offset", location.byte_range().start());
-            details.unsigned("byte_length", location.byte_range().end() - location.byte_range().start());
-            details.unsigned("line", location.line_column().line());
-            details.unsigned("column", location.line_column().column());
-        },
-        format_args!(
-            "PLY vertex has partial {channel} properties; omitting the channel requires explicit source semantic loss authority"
-        ),
-    )
-}
-
-fn vertex_property_profile(
-    ctx: &mut ParseServices<'_, '_, '_>,
-    element: &Element,
-) -> ParseResult<VertexPropertyProfile> {
-    let limits = ctx.limits();
-    let mut has_nx = false;
-    let mut has_ny = false;
-    let mut has_nz = false;
-    let mut has_s = false;
-    let mut has_t = false;
-    let mut has_red = false;
-    let mut has_green = false;
-    let mut has_blue = false;
-    let mut position_width = GeometryScalarWidth::F32;
-    let mut normal_width = GeometryScalarWidth::F32;
-    let mut texcoord_width = GeometryScalarWidth::F32;
-    let mut custom_scalar_count = 0usize;
-
-    for (property_index, property) in element.properties.as_slice().iter().enumerate() {
-        poll_collection(ctx, property_index)?;
-        let Property::Scalar {
-            name,
-            ty,
-            custom_attribute,
-            ..
-        } = property
-        else {
-            continue;
-        };
-        match name.as_str() {
-            "x" | "y" | "z" => position_width = position_width.with_component(*ty),
-            "nx" | "ny" | "nz" => normal_width = normal_width.with_component(*ty),
-            "s" | "u" | "texture_u" | "t" | "v" | "texture_v" => {
-                texcoord_width = texcoord_width.with_component(*ty)
-            }
-            _ => {}
-        }
-        match name.as_str() {
-            "nx" => has_nx = true,
-            "ny" => has_ny = true,
-            "nz" => has_nz = true,
-            "s" | "u" | "texture_u" => has_s = true,
-            "t" | "v" | "texture_v" => has_t = true,
-            "red" | "r" => has_red = true,
-            "green" | "g" => has_green = true,
-            "blue" | "b" => has_blue = true,
-            _ => {}
-        }
-        if custom_attribute.is_some() {
-            custom_scalar_count = custom_scalar_count.checked_add(1).ok_or_else(|| {
-                resource_limit_failure(
-                    ctx,
-                    "max_vertex_attribute_streams_per_mesh",
-                    limits.max_vertex_attribute_streams_per_mesh,
-                )
-            })?;
-        }
-    }
-
-    let channels = VertexChannels {
-        normals: has_nx && has_ny && has_nz,
-        texcoords: has_s && has_t,
-        colors: has_red && has_green && has_blue,
-    };
-    let builtin_streams = 1usize
-        .checked_add(usize::from(channels.normals))
-        .and_then(|count| count.checked_add(usize::from(channels.texcoords)))
-        .and_then(|count| count.checked_add(usize::from(channels.colors)))
-        .ok_or_else(|| {
-            resource_limit_failure(
-                ctx,
-                "max_vertex_attribute_streams_per_mesh",
-                limits.max_vertex_attribute_streams_per_mesh,
-            )
-        })?;
-    let stream_count = builtin_streams
-        .checked_add(custom_scalar_count)
-        .ok_or_else(|| {
-            resource_limit_failure(
-                ctx,
-                "max_vertex_attribute_streams_per_mesh",
-                limits.max_vertex_attribute_streams_per_mesh,
-            )
-        })?;
-    Ok(VertexPropertyProfile {
-        channels,
-        position_width,
-        normal_width,
-        texcoord_width,
-        custom_scalar_count,
-        stream_count,
-    })
-}
-
-fn warn_for_face_schema(ctx: &mut ParseServices<'_, '_, '_>, element: &Element) -> ParseResult<()> {
-    for (property_index, property) in element.properties.as_slice().iter().enumerate() {
-        poll_collection(ctx, property_index)?;
-        match property {
-            Property::List { name, .. }
-                if name.as_str() == "vertex_indices" || name.as_str() == "vertex_index" => {}
-            Property::List {
-                name,
-                source_location,
-                ..
-            } => warn(
-                ctx,
-                "ply.face_list_property_ignored",
-                Some(*source_location),
-                format_args!("PLY face list property '{}' was ignored", name.as_str()),
-            )?,
-            Property::Scalar {
-                name,
-                source_location,
-                ..
-            } => warn(
-                ctx,
-                "ply.face_scalar_property_ignored",
-                Some(*source_location),
-                format_args!("PLY face scalar property '{}' was ignored", name.as_str()),
-            )?,
-        }
-    }
-    Ok(())
+    profile.stream_count = usize::from(vertex)
+        + usize::from(profile.channels.normals)
+        + usize::from(profile.channels.colors)
+        + usize::from(profile.channels.texcoords)
+        + profile.custom_scalar_count;
+    Ok(profile)
 }
 
 fn parse_vertex_row<'session>(
-    row: &mut ParseParser<'_, '_, '_, '_, 'session, BODY_WORK_ENTRIES, true>,
+    ctx: &mut ParseContext<'session, '_>,
     element: &Element,
     reader: &mut dyn RowReader,
     parsed: &mut ParsedPly<'session>,
-    completed: [u64; BODY_WORK_ENTRIES],
 ) -> ParseResult<()> {
-    let vertex_index = parsed.positions.len();
-    let retain_colors = parsed.channels.colors;
     let mut x = None;
     let mut y = None;
     let mut z = None;
@@ -1493,7 +1195,9 @@ fn parse_vertex_row<'session>(
     let mut alpha = None;
 
     for (property_index, property) in element.properties.as_slice().iter().enumerate() {
-        poll_collection(&mut row.services()?, property_index)?;
+        if property_index != 0 {
+            poll_collection(ctx, property_index)?;
+        }
         match property {
             Property::Scalar {
                 name,
@@ -1501,8 +1205,7 @@ fn parse_vertex_row<'session>(
                 custom_attribute,
                 ..
             } => {
-                let value = reader.read_scalar(row, *ty, [0; BODY_WORK_ENTRIES])?;
-                let ctx = &mut row.services()?;
+                let value = reader.read_scalar(ctx, *ty)?;
                 match name.as_str() {
                     "x" => x = Some(value.to_f64(ctx, "x")?),
                     "y" => y = Some(value.to_f64(ctx, "y")?),
@@ -1512,41 +1215,15 @@ fn parse_vertex_row<'session>(
                     "nz" => nz = Some(value.to_f64(ctx, "nz")?),
                     "s" | "u" | "texture_u" => s = Some(value.to_f64(ctx, name.as_str())?),
                     "t" | "v" | "texture_v" => t = Some(value.to_f64(ctx, name.as_str())?),
-                    "red" | "r" => {
-                        red = Some(value.to_color_component(
-                            ctx,
-                            *ty,
-                            name.as_str(),
-                            vertex_index,
-                            retain_colors,
-                        )?)
-                    }
+                    "red" | "r" => red = Some(value.to_color_component(ctx, *ty, name.as_str())?),
                     "green" | "g" => {
-                        green = Some(value.to_color_component(
-                            ctx,
-                            *ty,
-                            name.as_str(),
-                            vertex_index,
-                            retain_colors,
-                        )?)
+                        green = Some(value.to_color_component(ctx, *ty, name.as_str())?)
                     }
                     "blue" | "b" => {
-                        blue = Some(value.to_color_component(
-                            ctx,
-                            *ty,
-                            name.as_str(),
-                            vertex_index,
-                            retain_colors,
-                        )?)
+                        blue = Some(value.to_color_component(ctx, *ty, name.as_str())?)
                     }
                     "alpha" | "a" => {
-                        alpha = Some(value.to_color_component(
-                            ctx,
-                            *ty,
-                            name.as_str(),
-                            vertex_index,
-                            retain_colors,
-                        )?)
+                        alpha = Some(value.to_color_component(ctx, *ty, name.as_str())?)
                     }
                     _ => {
                         let Some(attribute_index) = *custom_attribute else {
@@ -1558,19 +1235,24 @@ fn parse_vertex_row<'session>(
                                 Some("custom-attribute-slot"),
                             ));
                         };
-                        push_custom_scalar(ctx, parsed, attribute_index, name.as_str(), value)?;
+                        push_custom_scalar(
+                            ctx,
+                            &parsed.custom_attributes,
+                            attribute_index,
+                            name.as_str(),
+                            value,
+                        )?;
                     }
                 }
             }
             Property::List {
                 count_ty, item_ty, ..
             } => {
-                skip_list(row, reader, *count_ty, *item_ty, [0; BODY_WORK_ENTRIES])?;
+                skip_list(ctx, reader, *count_ty, *item_ty)?;
             }
         }
     }
 
-    let ctx = &mut row.services()?;
     let position = [
         x.ok_or_else(|| parse_error(ctx, None, "PLY vertex is missing x"))?,
         y.ok_or_else(|| parse_error(ctx, None, "PLY vertex is missing y"))?,
@@ -1584,78 +1266,45 @@ fn parse_vertex_row<'session>(
             "PLY vertex position contains a non-finite value",
         ));
     }
-    let has_normals = nx.is_some() && ny.is_some() && nz.is_some();
-    let has_texcoords = s.is_some() && t.is_some();
-    let has_colors = red.is_some() && green.is_some() && blue.is_some();
-    parsed.positions.try_push_reserved(
-        row,
-        position,
-        if !has_normals && !has_texcoords && !has_colors {
-            completed
-        } else {
-            [0; BODY_WORK_ENTRIES]
-        },
-    )?;
-
-    match (nx, ny, nz) {
-        (Some(nx), Some(ny), Some(nz)) => parsed.normals.try_push_reserved(
-            row,
-            [nx, ny, nz],
-            if !has_texcoords && !has_colors {
-                completed
-            } else {
-                [0; BODY_WORK_ENTRIES]
-            },
-        )?,
-        (None, None, None) => {}
-        _ => {}
+    parsed.positions.try_push_reserved(ctx, position)?;
+    if let (Some(nx), Some(ny), Some(nz)) = (nx, ny, nz) {
+        parsed.normals.try_push_reserved(ctx, [nx, ny, nz])?;
     }
-    match (s, t) {
-        (Some(s), Some(t)) => parsed.texcoords.try_push_reserved(
-            row,
-            [s, t],
-            if !has_colors {
-                completed
-            } else {
-                [0; BODY_WORK_ENTRIES]
-            },
-        )?,
-        (None, None) => {}
-        _ => {}
+    if let (Some(s), Some(t)) = (s, t) {
+        parsed.texcoords.try_push_reserved(ctx, [s, t])?;
     }
-    match (red, green, blue) {
-        (Some(red), Some(green), Some(blue)) => row.run(completed, || {
-            parsed
-                .colors
-                .try_push_reserved([red, green, blue, alpha.unwrap_or(1.0)])
-        })?,
-        (None, None, None) => {}
-        _ => {}
+    if let (Some(red), Some(green), Some(blue)) = (red, green, blue) {
+        parsed
+            .colors
+            .try_push_reserved(ctx, [red, green, blue, alpha.unwrap_or(1.0)])?;
     }
     Ok(())
 }
 
 fn parse_face_row<'session>(
-    row: &mut ParseParser<'_, '_, '_, '_, 'session, BODY_WORK_ENTRIES, true>,
+    ctx: &mut ParseContext<'session, '_>,
     element: &Element,
     reader: &mut dyn RowReader,
     parsed: &mut ParsedPly<'session>,
-    completed: [u64; BODY_WORK_ENTRIES],
 ) -> ParseResult<()> {
-    let limits = row.services()?.limits();
-    let mut found_vertices = false;
+    let limits = ctx.limits();
+    let mut face_vertex_count = None;
+    let mut uv_scalar_count = None;
+    let mut normal = [None; 3];
+    let mut color = [None; 4];
     for (property_index, property) in element.properties.as_slice().iter().enumerate() {
-        poll_collection(&mut row.services()?, property_index)?;
+        if property_index != 0 {
+            poll_collection(ctx, property_index)?;
+        }
         match property {
             Property::List {
                 name,
                 count_ty,
                 item_ty,
                 ..
-            } if name.as_str() == "vertex_indices" || name.as_str() == "vertex_index" => {
-                found_vertices = true;
-                let count = read_list_count(row, reader, *count_ty, [0; BODY_WORK_ENTRIES])?;
-                let ctx = &mut row.services()?;
+            } if matches!(name.as_str(), "vertex_indices" | "vertex_index") => {
+                let count = read_list_count(ctx, reader, *count_ty)?;
+                face_vertex_count = Some(count);
                 if count < 3 {
                     return Err(ply_parse_error(
                         ctx,
@@ -1663,6 +1312,9 @@ fn parse_face_row<'session>(
                         None,
                         "PLY face has fewer than three vertices",
                     ));
+                }
+                if let Some(actual) = uv_scalar_count {
+                    validate_texcoord_cardinality(ctx, count, actual)?;
                 }
                 let next_indices = parsed.indices.len().checked_add(count).ok_or_else(|| {
                     resource_limit_failure(
@@ -1676,110 +1328,184 @@ fn parse_face_row<'session>(
                     .len()
                     .checked_add(1)
                     .ok_or_else(|| resource_limit_failure(ctx, "max_faces", limits.max_faces))?;
-                let was_polygon = parsed.has_polygon;
-                let has_polygon = was_polygon || count != 3;
-                let canonical_cells = if has_polygon {
-                    next_indices.checked_add(next_face_counts).ok_or_else(|| {
+                let has_polygon = parsed.has_polygon || count != 3;
+                let face_count_cells = if !parsed.has_polygon && count != 3 {
+                    next_face_counts
+                } else {
+                    usize::from(parsed.has_polygon)
+                };
+                let canonical_cells = next_indices
+                    .checked_add(if has_polygon { next_face_counts } else { 0 })
+                    .ok_or_else(|| {
                         resource_limit_failure(
                             ctx,
                             "max_total_topology_cells",
                             limits.max_total_topology_cells,
                         )
-                    })?
-                } else {
-                    next_indices
-                };
-                if canonical_cells > limits.max_total_topology_cells {
-                    return Err(resource_limit_failure(
-                        ctx,
-                        "max_total_topology_cells",
-                        limits.max_total_topology_cells,
-                    ));
-                }
-                parsed.indices.try_reserve(ctx, count)?;
-                let face_count_cells = if !was_polygon && count != 3 {
-                    next_face_counts
-                } else if was_polygon {
-                    1
-                } else {
-                    0
-                };
-                let _charged_cells = count.checked_add(face_count_cells).ok_or_else(|| {
+                    })?;
+                preflight_limit(
+                    ctx,
+                    canonical_cells,
+                    limits.max_total_topology_cells,
+                    ImportWorkClass::TopologyCells,
+                )?;
+                let charged_cells = count.checked_add(face_count_cells).ok_or_else(|| {
                     resource_limit_failure(
                         ctx,
                         "max_total_topology_cells",
                         limits.max_total_topology_cells,
                     )
                 })?;
+                ctx.charge(
+                    ImportWorkClass::TopologyCells,
+                    usize_amount(ctx, charged_cells, "ply-topology-cells")?,
+                )?;
+                if parsed.indices.capacity() - parsed.indices.len() < count {
+                    ctx.reserve(&mut parsed.indices, count)?;
+                }
                 parsed.face_vertex_counts.try_push_reserved(count as u32)?;
                 for position in 0..count {
-                    poll_collection(&mut row.services()?, position)?;
+                    poll_collection(ctx, position)?;
                     let index = reader
-                        .read_scalar(row, *item_ty, [0; BODY_WORK_ENTRIES])?
-                        .to_u32(&mut row.services()?, name.as_str())?;
-                    row.run(body_completion(BODY_TOPOLOGY_CELLS, 1), || {
-                        parsed.indices.try_push_reserved(index)
-                    })?;
+                        .read_scalar(ctx, *item_ty)?
+                        .to_u32(ctx, name.as_str())?;
+                    parsed.indices.try_push_reserved(index)?;
                     #[cfg(test)]
                     crate::control_tests::face_index_completed(parsed.indices.len(), index);
                 }
-                let errors = row.error_view();
-                row.run_returned(|| {
-                    parsed.has_polygon = has_polygon;
-                    let face_count_cells =
-                        usize_amount(errors, face_count_cells, "ply-face-count-cells")?;
-                    Ok(((), body_completion(BODY_TOPOLOGY_CELLS, face_count_cells)))
-                })?;
+                parsed.has_polygon = has_polygon;
+            }
+            Property::List {
+                name,
+                count_ty,
+                item_ty,
+                ..
+            } if name.as_str() == "texcoord" => {
+                let scalar_count = reader.read_list_count(ctx, *count_ty)?;
+                uv_scalar_count = Some(scalar_count);
+                if let Some(count) = face_vertex_count {
+                    validate_texcoord_cardinality(ctx, count, scalar_count)?;
+                } else if scalar_count % 2 != 0 {
+                    return Err(texcoord_cardinality_failure(ctx));
+                }
+                let count = scalar_count / 2;
+                preflight_limit(ctx, count, limits.max_vertices, ImportWorkClass::Vertices)?;
+                ctx.charge(
+                    ImportWorkClass::AttributeCells,
+                    usize_amount(ctx, count, "ply-corner-attribute-cells")?,
+                )?;
+                parsed.face.texcoords.reserve(ctx, count)?;
+                for corner in 0..count {
+                    poll_collection(ctx, corner)?;
+                    let u = reader
+                        .read_scalar(ctx, *item_ty)?
+                        .to_f64(ctx, "face.texcoord")?;
+                    let v = reader
+                        .read_scalar(ctx, *item_ty)?
+                        .to_f64(ctx, "face.texcoord")?;
+                    parsed.face.texcoords.try_push_reserved(ctx, [u, v])?;
+                }
             }
             Property::List {
                 count_ty, item_ty, ..
+            } => skip_list(ctx, reader, *count_ty, *item_ty)?,
+            Property::Scalar {
+                name,
+                ty,
+                custom_attribute,
+                ..
             } => {
-                skip_list(row, reader, *count_ty, *item_ty, [0; BODY_WORK_ENTRIES])?;
-            }
-            Property::Scalar { ty, .. } => {
-                let _ = reader.read_scalar(row, *ty, [0; BODY_WORK_ENTRIES])?;
+                let value = reader.read_scalar(ctx, *ty)?;
+                match name.as_str() {
+                    "nx" => normal[0] = Some(value.to_f64(ctx, "nx")?),
+                    "ny" => normal[1] = Some(value.to_f64(ctx, "ny")?),
+                    "nz" => normal[2] = Some(value.to_f64(ctx, "nz")?),
+                    "red" | "r" | "green" | "g" | "blue" | "b" | "alpha" | "a" => {
+                        let component = match name.as_str() {
+                            "red" | "r" => 0,
+                            "green" | "g" => 1,
+                            "blue" | "b" => 2,
+                            _ => 3,
+                        };
+                        color[component] =
+                            Some(value.to_color_component(ctx, *ty, name.as_str())?);
+                    }
+                    _ => {
+                        let attribute_index = custom_attribute.ok_or_else(|| {
+                            format_failure(
+                                ctx,
+                                PlyFailureCode::InternalInvariant,
+                                "PLY Face custom property has no bound attribute slot",
+                                None,
+                                Some("custom-attribute-slot"),
+                            )
+                        })?;
+                        push_custom_scalar(
+                            ctx,
+                            &parsed.face.custom_attributes,
+                            attribute_index,
+                            name.as_str(),
+                            value,
+                        )?;
+                    }
+                }
             }
         }
     }
-    row.run_format(completed, || {
-        if found_vertices {
-            Ok(())
-        } else {
-            Err(PlyFailure::new(
-                PlyFailureCode::InvalidSchema,
-                "PLY face element has no vertex_indices list property",
-            ))
-        }
-    })
+    if let [Some(nx), Some(ny), Some(nz)] = normal {
+        parsed.face.normals.try_push_reserved(ctx, [nx, ny, nz])?;
+    }
+    if let [Some(red), Some(green), Some(blue), alpha] = color {
+        parsed
+            .face
+            .colors
+            .try_push_reserved(ctx, [red, green, blue, alpha.unwrap_or(1.0)])?;
+    }
+    Ok(())
+}
+
+fn validate_texcoord_cardinality(
+    ctx: &mut ParseContext<'_, '_>,
+    vertices: usize,
+    scalars: usize,
+) -> ParseResult<()> {
+    if vertices.checked_mul(2) != Some(scalars) {
+        return Err(texcoord_cardinality_failure(ctx));
+    }
+    Ok(())
+}
+
+fn texcoord_cardinality_failure(ctx: &mut ParseContext<'_, '_>) -> ParseFailure {
+    format_failure(
+        ctx,
+        PlyFailureCode::InvalidTexcoordCardinality,
+        "PLY face.texcoord must contain exactly two scalars per face vertex",
+        None,
+        Some("face.texcoord"),
+    )
 }
 
 fn skip_unknown_row(
-    row: &mut ParseParser<'_, '_, '_, '_, '_, BODY_WORK_ENTRIES, true>,
+    ctx: &mut ParseContext<'_, '_>,
     element: &Element,
     reader: &mut dyn RowReader,
-    completed: [u64; BODY_WORK_ENTRIES],
 ) -> ParseResult<()> {
     for (property_index, property) in element.properties.as_slice().iter().enumerate() {
-        poll_collection(&mut row.services()?, property_index)?;
-        let completed = if property_index + 1 == element.properties.len() {
-            completed
-        } else {
-            [0; BODY_WORK_ENTRIES]
-        };
+        poll_collection(ctx, property_index)?;
         match property {
             Property::Scalar { ty, .. } => {
-                let _ = reader.read_scalar(row, *ty, completed)?;
+                let _ = reader.read_scalar(ctx, *ty)?;
             }
             Property::List {
                 count_ty, item_ty, ..
-            } => skip_list(row, reader, *count_ty, *item_ty, completed)?,
+            } => skip_list(ctx, reader, *count_ty, *item_ty)?,
         }
     }
     Ok(())
 }
 
 fn scene_from_parsed<'session>(
-    context: &mut ParseContext<'session, '_>,
+    ctx: &mut ParseContext<'session, '_>,
     header: Header<'session>,
     parsed: ParsedPly<'session>,
 ) -> ParseResult<()> {
@@ -1792,228 +1518,204 @@ fn scene_from_parsed<'session>(
         face_vertex_counts,
         has_polygon: keep_face_counts,
         custom_attributes,
-        ..
+        face,
     } = parsed;
-    // Batches borrow outer payloads only after all authoring storage has left its region.
-    let (pending_metadata, mesh_name, node_name, custom_attributes) =
-        context.with_execution(|root| -> ParseResult<_> {
-            let mut children = root.children()?;
-            let limits = children.services()?.limits();
-            preflight_limit(
-                &mut children,
-                2,
-                limits.max_graph_nodes,
-                ImportWorkClass::GraphNodes,
-            )?;
-            preflight_limit(
-                &mut children,
-                1,
-                limits.max_graph_edges,
-                ImportWorkClass::GraphEdges,
-            )?;
-            preflight_limit(
-                &mut children,
-                2,
-                limits.max_graph_depth,
-                ImportWorkClass::GraphDepth,
-            )?;
-            if positions.is_empty() {
+    let limits = ctx.limits();
+    preflight_limit(ctx, 2, limits.max_graph_nodes, ImportWorkClass::GraphNodes)?;
+    preflight_limit(ctx, 1, limits.max_graph_edges, ImportWorkClass::GraphEdges)?;
+    preflight_limit(ctx, 2, limits.max_graph_depth, ImportWorkClass::GraphDepth)?;
+    if positions.is_empty() {
+        return Err(ply_parse_error(
+            ctx,
+            PlyFailureCode::InvalidTopology,
+            None,
+            "PLY produced no vertices",
+        ));
+    }
+    preflight_limit(
+        ctx,
+        positions.len(),
+        limits.max_vertices,
+        ImportWorkClass::Vertices,
+    )?;
+    preflight_limit(
+        ctx,
+        face_vertex_counts.len(),
+        limits.max_faces,
+        ImportWorkClass::Faces,
+    )?;
+    for chunk in indices
+        .as_slice()
+        .chunks(MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS)
+    {
+        ctx.charge(
+            ImportWorkClass::WorkUnits,
+            usize_amount(ctx, chunk.len(), "ply-index-validation-work")?,
+        )?;
+        for index in chunk {
+            if *index as usize >= positions.len() {
                 return Err(ply_parse_error(
-                    &mut children.services()?,
+                    ctx,
                     PlyFailureCode::InvalidTopology,
                     None,
-                    "PLY produced no vertices",
+                    "PLY face index references a missing vertex",
                 ));
             }
-            preflight_limit(
-                &mut children,
-                positions.len(),
-                limits.max_vertices,
-                ImportWorkClass::Vertices,
-            )?;
-            let face_count = face_vertex_counts.len();
-            preflight_limit(
-                &mut children,
-                face_count,
-                limits.max_faces,
-                ImportWorkClass::Faces,
-            )?;
-            let index_group = children.bind_group([ImportWorkClass::WorkUnits])?;
-            let index_work = usize_amount(
-                children.error_view(),
-                indices.len(),
-                "ply-index-validation-work",
-            )?;
-            children.child(&index_group, [index_work], |parser| -> ParseResult<()> {
-                for (position, index) in indices.as_slice().iter().enumerate() {
-                    poll_collection(&mut parser.services()?, position)?;
-                    parser.run_format([1], || {
-                        if *index as usize >= positions.len() {
-                            Err(PlyFailure::new(
-                                PlyFailureCode::InvalidTopology,
-                                "PLY face index references a missing vertex",
-                            ))
-                        } else {
-                            Ok(())
-                        }
-                    })?;
-                }
-                Ok(())
-            })?;
-
-            let ctx = &mut children.services()?;
-            let topology_cells = indices
-                .len()
-                .checked_add(if keep_face_counts {
-                    face_vertex_counts.len()
-                } else {
-                    0
-                })
-                .ok_or_else(|| {
-                    resource_limit_failure(
-                        ctx,
-                        "max_total_topology_cells",
-                        limits.max_total_topology_cells,
-                    )
-                })?;
-            preflight_limit(
-                &mut children,
-                topology_cells,
+        }
+    }
+    let topology_cells = indices
+        .len()
+        .checked_add(if keep_face_counts {
+            face_vertex_counts.len()
+        } else {
+            0
+        })
+        .ok_or_else(|| {
+            resource_limit_failure(
+                ctx,
+                "max_total_topology_cells",
                 limits.max_total_topology_cells,
-                ImportWorkClass::TopologyCells,
-            )?;
-            let ctx = &mut children.services()?;
-            let canonical_string_bytes = canonical_string_bytes(ctx, &header)?;
-            let metadata_count = metadata_entry_count(ctx, &header)?;
-            let amounts = [
-                usize_amount(
-                    ctx.error_view(),
-                    canonical_string_bytes,
-                    "ply-canonical-string-bytes",
-                )?,
-                usize_amount(ctx.error_view(), metadata_count, "ply-metadata-append-work")?,
-            ];
-            let metadata_group = children.bind_group([
-                ImportWorkClass::CanonicalStringBytes,
-                ImportWorkClass::WorkUnits,
-            ])?;
-            let (mut pending_metadata, mesh_name, node_name) =
-                children.child(&metadata_group, amounts, |parser| -> ParseResult<_> {
-                    let ctx = &mut parser.services()?;
-                    let mut metadata = ctx.metered_vec(
-                        ImportStorageClass::FormatNormalization,
-                        "ply-complete-batch-pending-metadata",
-                    );
-                    metadata.try_reserve(ctx, metadata_count)?;
-                    // Fixed keys and disjoint indexed prefixes make every generated key unique.
-                    append_string_metadata(
-                        parser,
-                        &mut metadata,
-                        "ply:format",
-                        match header.format {
-                            PlyFormat::Ascii => "ascii",
-                            PlyFormat::BinaryLittleEndian => "binary_little_endian",
-                            PlyFormat::BinaryBigEndian => "binary_big_endian",
-                        },
-                    )?;
-                    let source = parser.services()?.source();
-                    append_string_metadata(parser, &mut metadata, "ply:source", source.as_str())?;
-                    for (index, comment) in header.comments.as_slice().iter().enumerate() {
-                        poll_collection(&mut parser.services()?, index)?;
-                        append_indexed_string_metadata(
-                            parser,
-                            &mut metadata,
-                            "ply:comment_",
-                            index,
-                            comment.as_str(),
-                        )?;
-                    }
-                    for (index, info) in header.obj_infos.as_slice().iter().enumerate() {
-                        poll_collection(&mut parser.services()?, index)?;
-                        append_indexed_string_metadata(
-                            parser,
-                            &mut metadata,
-                            "ply:obj_info_",
-                            index,
-                            info.as_str(),
-                        )?;
-                    }
-                    let ctx = &mut parser.services()?;
-                    let mut mesh_name = ctx
-                        .metered_string(ImportStorageClass::FormatNormalization, "ply-mesh-name");
-                    mesh_name.try_push_str(ctx, MESH_NAME)?;
-                    let mut node_name = ctx
-                        .metered_string(ImportStorageClass::FormatNormalization, "ply-node-name");
-                    parser.append_string([amounts[0], 0], &mut node_name, NODE_NAME)?;
-                    Ok((metadata, mesh_name, node_name))
-                })?;
-            drop(header);
-            order_metadata(&mut children, &mut pending_metadata)?;
-
-            let mut custom_attributes =
-                finish_custom_attributes(&mut children.services()?, custom_attributes)?;
-            order_custom_attributes(&mut children, &mut custom_attributes)?;
-
-            Ok((pending_metadata, mesh_name, node_name, custom_attributes))
+            )
         })?;
+    preflight_limit(
+        ctx,
+        topology_cells,
+        limits.max_total_topology_cells,
+        ImportWorkClass::TopologyCells,
+    )?;
 
-    let (attributes, attribute_count, metadata_keys) =
-        context.with_execution(|root| -> ParseResult<_> {
-            let ctx = &mut root.services()?;
-            let mut attributes = ctx.metered_vec(
-                ImportStorageClass::FormatNormalization,
-                "ply-complete-batch-attributes",
-            );
-            let builtin_attribute_count = 1usize
-                .checked_add(usize::from(!normals.is_empty()))
-                .and_then(|count| count.checked_add(usize::from(!texcoords.is_empty())))
-                .and_then(|count| count.checked_add(usize::from(!colors.is_empty())))
-                .ok_or_else(|| ctx.allocation_failure("ply-authoring-attribute-count"))?;
-            let attribute_count = builtin_attribute_count
-                .checked_add(custom_attributes.len())
-                .ok_or_else(|| ctx.allocation_failure("ply-authoring-attribute-count"))?;
-            attributes.try_reserve(ctx, attribute_count)?;
-            attributes.try_push(ctx, positions.authoring(AttributeSemantic::Position))?;
-            if !normals.is_empty() {
-                attributes.try_push(ctx, normals.authoring(AttributeSemantic::Normal))?;
-            }
-            if !texcoords.is_empty() {
-                attributes.try_push(ctx, texcoords.authoring(AttributeSemantic::Texcoord(0)))?;
-            }
-            if !colors.is_empty() {
-                attributes.try_push(
-                    ctx,
-                    GeometryAttributeAuthoring::f32(
-                        AttributeSemantic::Color(0),
-                        AttributeDomain::Vertex,
-                        4,
-                        colors.as_slice().as_flattened(),
-                        Presence::Absent,
-                    ),
-                )?;
-            }
-            for (index, custom) in custom_attributes.as_slice().iter().enumerate() {
-                poll_collection(ctx, index)?;
-                attributes.try_push_reserved(custom.authoring())?;
-            }
+    let canonical_string_bytes = canonical_string_bytes(ctx, &header)?;
+    let metadata_count = metadata_entry_count(ctx, &header)?;
+    ctx.charge_batch([
+        (
+            ImportWorkClass::CanonicalStringBytes,
+            usize_amount(ctx, canonical_string_bytes, "ply-canonical-string-bytes")?,
+        ),
+        (
+            ImportWorkClass::WorkUnits,
+            usize_amount(ctx, metadata_count, "ply-metadata-append-work")?,
+        ),
+    ])?;
+    let mut pending_metadata = ctx.vec("ply-complete-batch-pending-metadata");
+    ctx.reserve(&mut pending_metadata, metadata_count)?;
+    // Fixed keys and disjoint indexed prefixes make every generated key unique.
+    append_string_metadata(
+        ctx,
+        &mut pending_metadata,
+        "ply:format",
+        match header.format {
+            PlyFormat::Ascii => "ascii",
+            PlyFormat::BinaryLittleEndian => "binary_little_endian",
+            PlyFormat::BinaryBigEndian => "binary_big_endian",
+        },
+    )?;
+    append_string_metadata(
+        ctx,
+        &mut pending_metadata,
+        "ply:source",
+        ctx.source().as_str(),
+    )?;
+    for (index, comment) in header.comments.as_slice().iter().enumerate() {
+        poll_collection(ctx, index)?;
+        append_indexed_string_metadata(
+            ctx,
+            &mut pending_metadata,
+            "ply:comment_",
+            index,
+            comment.as_str(),
+        )?;
+    }
+    for (index, info) in header.obj_infos.as_slice().iter().enumerate() {
+        poll_collection(ctx, index)?;
+        append_indexed_string_metadata(
+            ctx,
+            &mut pending_metadata,
+            "ply:obj_info_",
+            index,
+            info.as_str(),
+        )?;
+    }
+    let mut mesh_name = ctx.string("ply-mesh-name");
+    ctx.append(&mut mesh_name, MESH_NAME)?;
+    let mut node_name = ctx.string("ply-node-name");
+    ctx.append(&mut node_name, NODE_NAME)?;
+    drop(header);
+    order_metadata(ctx, &mut pending_metadata)?;
+    let mut canonical_custom = ctx.vec("ply-complete-batch-custom-attributes");
+    let custom_count = custom_attributes
+        .len()
+        .checked_add(face.custom_attributes.len())
+        .ok_or_else(|| ctx.allocation_failure("ply-custom-attribute-count"))?;
+    if custom_count != 0 {
+        ctx.reserve(&mut canonical_custom, custom_count)?;
+    }
+    finish_custom_attributes(ctx, custom_attributes, &mut canonical_custom)?;
+    finish_custom_attributes(ctx, face.custom_attributes, &mut canonical_custom)?;
+    let mut custom_attributes = canonical_custom;
+    order_custom_attributes(ctx, &mut custom_attributes)?;
 
-            let attribute_count =
-                canonical_u32(ctx, attributes.len(), "ply-authoring-attribute-count")?;
-            let mut metadata_keys = ctx.metered_vec(
-                ImportStorageClass::FormatNormalization,
-                "ply-complete-batch-metadata-keys",
-            );
-            metadata_keys.try_reserve(ctx, pending_metadata.len())?;
-            for (index, metadata) in pending_metadata.as_slice().iter().enumerate() {
-                poll_collection(ctx, index)?;
-                let key = NamespacedName::new(metadata.key.as_str()).map_err(|_| {
-                    canonical_contract_failure(ctx, "ply-complete-batch-metadata-key")
-                })?;
-                metadata_keys.try_push_reserved(key)?;
-            }
-            Ok((attributes, attribute_count, metadata_keys))
-        })?;
-
+    let builtin_attribute_count = 1usize
+        .checked_add(usize::from(!normals.is_empty()))
+        .and_then(|count| count.checked_add(usize::from(!texcoords.is_empty())))
+        .and_then(|count| count.checked_add(usize::from(!colors.is_empty())))
+        .and_then(|count| count.checked_add(usize::from(!face.normals.is_empty())))
+        .and_then(|count| count.checked_add(usize::from(!face.texcoords.is_empty())))
+        .and_then(|count| count.checked_add(usize::from(!face.colors.is_empty())))
+        .ok_or_else(|| ctx.allocation_failure("ply-authoring-attribute-count"))?;
+    let attribute_count = builtin_attribute_count
+        .checked_add(custom_attributes.len())
+        .ok_or_else(|| ctx.allocation_failure("ply-authoring-attribute-count"))?;
+    let mut attributes = ctx.vec("ply-complete-batch-attributes");
+    ctx.reserve(&mut attributes, attribute_count)?;
+    attributes.try_push_reserved(
+        positions.authoring(AttributeSemantic::Position, AttributeDomain::Vertex),
+    )?;
+    if !normals.is_empty() {
+        attributes.try_push_reserved(
+            normals.authoring(AttributeSemantic::Normal, AttributeDomain::Vertex),
+        )?;
+    }
+    if !face.normals.is_empty() {
+        attributes.try_push_reserved(
+            face.normals
+                .authoring(AttributeSemantic::Normal, AttributeDomain::Face),
+        )?;
+    }
+    if !texcoords.is_empty() {
+        attributes.try_push_reserved(
+            texcoords.authoring(AttributeSemantic::Texcoord(0), AttributeDomain::Vertex),
+        )?;
+    }
+    if !face.texcoords.is_empty() {
+        attributes.try_push_reserved(
+            face.texcoords
+                .authoring(AttributeSemantic::Texcoord(0), AttributeDomain::Corner),
+        )?;
+    }
+    if !colors.is_empty() {
+        attributes.try_push_reserved(
+            colors.authoring(AttributeSemantic::Color(0), AttributeDomain::Vertex),
+        )?;
+    }
+    if !face.colors.is_empty() {
+        attributes.try_push_reserved(
+            face.colors
+                .authoring(AttributeSemantic::Color(0), AttributeDomain::Face),
+        )?;
+    }
+    for (index, custom) in custom_attributes.as_slice().iter().enumerate() {
+        poll_collection(ctx, index)?;
+        attributes.try_push_reserved(custom.authoring())?;
+    }
+    let attribute_count = canonical_u32(ctx, attributes.len(), "ply-authoring-attribute-count")?;
+    let mut metadata_keys = ctx.vec("ply-complete-batch-metadata-keys");
+    ctx.reserve(&mut metadata_keys, pending_metadata.len())?;
+    for (index, metadata) in pending_metadata.as_slice().iter().enumerate() {
+        poll_collection(ctx, index)?;
+        let key = NamespacedName::new(metadata.key.as_str())
+            .map_err(|_| canonical_contract_failure(ctx, "ply-complete-batch-metadata-key"))?;
+        metadata_keys.try_push_reserved(key)?;
+    }
     let topology = if indices.is_empty() {
         GeometryTopologyAuthoring::Points
     } else if keep_face_counts {
@@ -2026,20 +1728,19 @@ fn scene_from_parsed<'session>(
     } else {
         Presence::Present(indices.as_slice())
     };
-    let logical_mesh =
-        GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1)).with_name(mesh_name.as_str());
-    let primitive = GeometryPrimitiveAuthoring::new(
+    let logical_meshes =
+        [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))
+            .with_name(mesh_name.as_str())];
+    let primitives = [GeometryPrimitiveAuthoring::new(
         topology,
         index_presence,
         baozi_import::authoring::MaterialAssignment::Unspecified,
         AuthoringRange::new(0, attribute_count),
-    );
-    let mesh_instance =
-        GeometryMeshInstanceAuthoring::new(NodeLocalId::new(0), LogicalMeshLocalId::new(0));
-    let logical_meshes = [logical_mesh];
-    let primitives = [primitive];
-    let mesh_instances = [mesh_instance];
-
+    )];
+    let mesh_instances = [GeometryMeshInstanceAuthoring::new(
+        NodeLocalId::new(0),
+        LogicalMeshLocalId::new(0),
+    )];
     let roots = [NodeLocalId::new(0)];
     let nodes = [NodeAuthoringNode::new(
         Presence::Absent,
@@ -2048,205 +1749,77 @@ fn scene_from_parsed<'session>(
         Presence::Absent,
     )
     .with_name(node_name.as_str())];
-
-    let logical_morphs = [LogicalMorphAuthoring::new(AuthoringRange::new(0, 0), &[])];
-    let primitive_deformations = [PrimitiveDeformationAuthoring::new(Presence::Absent, &[])];
-    let mesh_instance_deformations = [MeshInstanceDeformationAuthoring::new(
-        Presence::Absent,
-        Presence::Absent,
-    )];
-
-    let (
-        metadata_entries,
-        resource_identity,
-        resource_stability,
-        format,
-        owner_provenance,
-        geometry,
-        node_batch,
-        deformation,
-    ) = context.with_execution(|root| -> ParseResult<_> {
-        let ctx = &mut root.services()?;
-        let mut metadata_entries = ctx.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "ply-complete-batch-metadata-authoring",
-        );
-        metadata_entries.try_reserve(ctx, pending_metadata.len())?;
-        for (index, (metadata, key)) in pending_metadata
-            .as_slice()
-            .iter()
-            .zip(metadata_keys.as_slice())
-            .enumerate()
-        {
-            poll_collection(ctx, index)?;
-            metadata_entries.try_push_reserved(MetadataAuthoringEntry::new(
-                ProfileOwner::LogicalMesh(0),
-                key,
-                ExtensionValueRef::String(metadata.value.as_str()),
-            ))?;
-        }
-
-        let (resource_identity, resource_stability) = profile_resource_identity(ctx)?;
-        let format = FormatId::new(FORMAT_ID)
-            .map_err(|_| ctx.allocation_failure("ply-profile-format-id"))?;
-        let owner_count = 2usize
-            .checked_add(nodes.len())
-            .and_then(|count| count.checked_add(logical_meshes.len()))
-            .and_then(|count| count.checked_add(primitives.len()))
-            .and_then(|count| count.checked_add(attributes.len()))
-            .and_then(|count| count.checked_add(mesh_instances.len()))
-            .ok_or_else(|| ctx.allocation_failure("ply-profile-owner-count"))?;
-        let mut owner_provenance = ctx.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "ply-complete-batch-owner-provenance",
-        );
-        owner_provenance.try_reserve(ctx, owner_count)?;
-        owner_provenance.try_push_reserved(OwnerProvenanceAuthoring::new(
-            ProfileOwner::Scene,
-            &SOURCE_PROVENANCE,
+    let mut metadata_entries = ctx.vec("ply-complete-batch-metadata-authoring");
+    ctx.reserve(&mut metadata_entries, pending_metadata.len())?;
+    for (index, (metadata, key)) in pending_metadata
+        .as_slice()
+        .iter()
+        .zip(metadata_keys.as_slice())
+        .enumerate()
+    {
+        poll_collection(ctx, index)?;
+        metadata_entries.try_push_reserved(MetadataAuthoringEntry::new(
+            ProfileOwner::LogicalMesh(0),
+            key,
+            ExtensionValueRef::String(metadata.value.as_str()),
         ))?;
-        owner_provenance.try_push_reserved(OwnerProvenanceAuthoring::new(
-            ProfileOwner::SyntheticRoot,
-            &SOURCE_PROVENANCE,
-        ))?;
-        for index in 0..nodes.len() {
-            owner_provenance.try_push_reserved(OwnerProvenanceAuthoring::new(
-                ProfileOwner::Node(NodeLocalId::new(canonical_u32(
-                    ctx,
-                    index,
-                    "ply-profile-node-owner",
-                )?)),
-                &SOURCE_PROVENANCE,
-            ))?;
-        }
-        for index in 0..logical_meshes.len() {
-            owner_provenance.try_push_reserved(OwnerProvenanceAuthoring::new(
-                ProfileOwner::LogicalMesh(canonical_u32(
-                    ctx,
-                    index,
-                    "ply-profile-logical-mesh-owner",
-                )?),
-                &SOURCE_PROVENANCE,
-            ))?;
-        }
-        for index in 0..primitives.len() {
-            owner_provenance.try_push_reserved(OwnerProvenanceAuthoring::new(
-                ProfileOwner::Primitive(canonical_u32(ctx, index, "ply-profile-primitive-owner")?),
-                &SOURCE_PROVENANCE,
-            ))?;
-        }
-        for index in 0..attributes.len() {
-            poll_collection(ctx, index)?;
-            owner_provenance.try_push_reserved(OwnerProvenanceAuthoring::new(
-                ProfileOwner::Attribute(canonical_u32(ctx, index, "ply-profile-attribute-owner")?),
-                &SOURCE_PROVENANCE,
-            ))?;
-        }
-        for index in 0..mesh_instances.len() {
-            owner_provenance.try_push_reserved(OwnerProvenanceAuthoring::new(
-                ProfileOwner::MeshInstance(canonical_u32(
-                    ctx,
-                    index,
-                    "ply-profile-mesh-instance-owner",
-                )?),
-                &SOURCE_PROVENANCE,
-            ))?;
-        }
-        let scene_group = root.bind_group([
-            ImportWorkClass::Meshes,
-            ImportWorkClass::Primitives,
-            ImportWorkClass::GraphNodes,
-            ImportWorkClass::GraphEdges,
-            ImportWorkClass::GraphDepth,
-        ])?;
-        let (geometry, node_batch, deformation) =
-            root.child(&scene_group, [1, 1, 2, 1, 2], |parser| -> ParseResult<_> {
-                parser.run([1, 1, 2, 1, 2], || {
-                    let geometry = GeometryAuthoringBatch::new(
-                        &logical_meshes,
-                        &primitives,
-                        attributes.as_slice(),
-                        &mesh_instances,
-                    );
-                    let node_batch = NodeAuthoringBatch::new(Presence::Present(&roots), &nodes);
-                    let deformation = DeformationAuthoringBatch::new(
-                        &[],
-                        &[],
-                        &logical_morphs,
-                        &primitive_deformations,
-                        &mesh_instance_deformations,
-                    );
-                    Ok::<_, ParseFailure>((geometry, node_batch, deformation))
-                })
-            })?;
-        Ok((
-            metadata_entries,
-            resource_identity,
-            resource_stability,
-            format,
-            owner_provenance,
-            geometry,
-            node_batch,
-            deformation,
-        ))
-    })?;
-
-    let locator = SourceObjectLocator::indexed(SourceObjectKind::Document, 0);
-    let resources = [ObservedResourceAuthoring::session_opaque(
-        &resource_identity,
-        resource_stability,
-    )];
-    let source_identities = [SourceIdentityAuthoring::new(
-        ResourceIdentityLocalId::new(0),
-        &format,
-        &locator,
-    )];
-    let provenance_nodes = [ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(
-        0,
-    ))];
-    let profile = ProfileAuthoringBatch::new(
-        LineageAuthoringBatch::new(
-            &resources,
-            &source_identities,
-            &provenance_nodes,
-            owner_provenance.as_slice(),
-        ),
-        MetadataAuthoringBatch::new(metadata_entries.as_slice()),
+    }
+    ctx.charge_batch([
+        (ImportWorkClass::Meshes, 1),
+        (ImportWorkClass::Primitives, 1),
+        (ImportWorkClass::GraphNodes, 2),
+        (ImportWorkClass::GraphEdges, 1),
+        (ImportWorkClass::GraphDepth, 2),
+    ])?;
+    let geometry = GeometryAuthoringBatch::new(
+        &logical_meshes,
+        &primitives,
+        attributes.as_slice(),
+        &mesh_instances,
     );
+    let node_batch = NodeAuthoringBatch::new(Presence::Present(&roots), &nodes);
+    let profile = ProfileAuthoringBatch::empty()
+        .with_metadata(MetadataAuthoringBatch::new(metadata_entries.as_slice()));
     let scene_space = SceneSpace::UNKNOWN;
-    let input = SceneAuthoringBatch::new(
+    ctx.submit_complete(SceneAuthoringBatch::new(
         SpatialAuthoringBatch::new(&scene_space, &[], &[]),
         node_batch,
         AppearanceAuthoringBatch::empty(),
         geometry,
-        deformation,
+        DeformationAuthoringBatch::empty(),
         AnimationAuthoringBatch::empty(),
         profile,
-    );
-
-    context.submit_complete(input)
+    ))
 }
 
 trait RowReader {
     fn read_scalar(
         &mut self,
-        row: &mut ParseParser<'_, '_, '_, '_, '_, BODY_WORK_ENTRIES, true>,
+        ctx: &mut ParseContext<'_, '_>,
         ty: ScalarType,
-        completed: [u64; BODY_WORK_ENTRIES],
     ) -> ParseResult<ScalarValue>;
 
     fn read_list_count(
         &mut self,
-        row: &mut ParseParser<'_, '_, '_, '_, '_, BODY_WORK_ENTRIES, true>,
+        ctx: &mut ParseContext<'_, '_>,
         ty: ScalarType,
-        empty_completion: [u64; BODY_WORK_ENTRIES],
-    ) -> ParseResult<usize>;
+    ) -> ParseResult<usize> {
+        self.read_scalar(ctx, ty)?
+            .unsigned_index()
+            .map(|count| count as usize)
+            .map_err(|failure| ctx.format_failure(failure))
+    }
 }
+
+const ASCII_TOKEN_BATCH: usize = 64;
 
 struct AsciiRow<'line> {
     line: &'line str,
     byte_index: usize,
     line_offset: usize,
+    tokens: [&'line str; ASCII_TOKEN_BATCH],
+    token_index: usize,
+    token_count: usize,
 }
 
 impl<'line> AsciiRow<'line> {
@@ -2255,18 +1828,16 @@ impl<'line> AsciiRow<'line> {
             line,
             byte_index: 0,
             line_offset,
+            tokens: [""; ASCII_TOKEN_BATCH],
+            token_index: 0,
+            token_count: 0,
         }
     }
 
-    fn finish(
-        &mut self,
-        row: &mut ParseParser<'_, '_, '_, '_, '_, BODY_WORK_ENTRIES, true>,
-        element_name: &str,
-    ) -> ParseResult<()> {
-        if next_body_token(row, self.line, &mut self.byte_index)?.is_some() {
-            let _ = element_name;
+    fn finish(&mut self, ctx: &mut ParseContext<'_, '_>) -> ParseResult<()> {
+        if self.next_token(ctx)?.is_some() {
             return Err(format_failure(
-                &mut row.services()?,
+                ctx,
                 PlyFailureCode::InvalidRecord,
                 "PLY row has trailing tokens",
                 Some(self.line_offset),
@@ -2276,58 +1847,60 @@ impl<'line> AsciiRow<'line> {
         Ok(())
     }
 
-    fn scalar_token(
-        &mut self,
-        row: &mut ParseParser<'_, '_, '_, '_, '_, BODY_WORK_ENTRIES, true>,
-    ) -> ParseResult<&'line str> {
-        let Some(token) = next_body_token(row, self.line, &mut self.byte_index)? else {
-            return Err(ply_parse_error(
-                &mut row.services()?,
-                PlyFailureCode::TruncatedPayload,
-                Some(self.line_offset),
-                "PLY ASCII row ended before all properties were read",
-            ));
-        };
-        if token.len() <= MAX_NUMERIC_LITERAL_BYTES {
-            row.poll()?;
+    fn next_token(&mut self, ctx: &mut ParseContext<'_, '_>) -> ParseResult<Option<&'line str>> {
+        if self.token_index == self.token_count {
+            self.token_index = 0;
+            self.token_count = 0;
+            let mut token_bytes = 0;
+            // Admit a fixed token block once before numeric decoding, with no per-scalar region.
+            while self.token_count < ASCII_TOKEN_BATCH {
+                let Some(range) = scan_ascii_token_range(ctx, self.line, &mut self.byte_index)?
+                else {
+                    break;
+                };
+                ctx.enforce_resource_limit(
+                    "token-bytes",
+                    usize_amount(ctx, range.len(), "ply-token-bytes")?,
+                    usize_amount(ctx, ctx.limits().max_token_bytes, "ply-token-byte-limit")?,
+                )?;
+                token_bytes += range.len();
+                self.tokens[self.token_count] =
+                    ascii_token(self.line, range).map_err(|failure| ctx.format_failure(failure))?;
+                self.token_count += 1;
+            }
+            if self.token_count == 0 {
+                return Ok(None);
+            }
+            ctx.charge_batch([
+                (ImportWorkClass::Tokens, self.token_count as u64),
+                (
+                    ImportWorkClass::DecodeWork,
+                    usize_amount(ctx, token_bytes, "ply-token-bytes")?,
+                ),
+            ])?;
         }
-        Ok(token)
+        let token = self.tokens[self.token_index];
+        self.token_index += 1;
+        Ok(Some(token))
     }
 }
 
 impl RowReader for AsciiRow<'_> {
     fn read_scalar(
         &mut self,
-        row: &mut ParseParser<'_, '_, '_, '_, '_, BODY_WORK_ENTRIES, true>,
+        ctx: &mut ParseContext<'_, '_>,
         ty: ScalarType,
-        completed: [u64; BODY_WORK_ENTRIES],
     ) -> ParseResult<ScalarValue> {
-        let token = self.scalar_token(row)?;
-        row.run_format(completed, || {
-            parse_ascii_scalar(token, ty, self.line_offset)
-        })
-    }
-
-    fn read_list_count(
-        &mut self,
-        row: &mut ParseParser<'_, '_, '_, '_, '_, BODY_WORK_ENTRIES, true>,
-        ty: ScalarType,
-        empty_completion: [u64; BODY_WORK_ENTRIES],
-    ) -> ParseResult<usize> {
-        let token = self.scalar_token(row)?;
-        row.run_returned_with_storage(|_storage| {
-            let value =
-                parse_ascii_scalar(token, ty, self.line_offset).map_err(ParsePieceError::Format)?;
-            let count = value.unsigned_index().map_err(ParsePieceError::Format)? as usize;
-            Ok((
-                count,
-                if count == 0 {
-                    empty_completion
-                } else {
-                    [0; BODY_WORK_ENTRIES]
-                },
-            ))
-        })
+        let token = self.next_token(ctx)?.ok_or_else(|| {
+            ply_parse_error(
+                ctx,
+                PlyFailureCode::TruncatedPayload,
+                Some(self.line_offset),
+                "PLY ASCII row ended before all properties were read",
+            )
+        })?;
+        parse_ascii_scalar(token, ty, self.line_offset)
+            .map_err(|failure| ctx.format_failure(failure))
     }
 }
 
@@ -2425,31 +1998,11 @@ impl<'a> BinaryCursor<'a> {
 impl RowReader for BinaryCursor<'_> {
     fn read_scalar(
         &mut self,
-        row: &mut ParseParser<'_, '_, '_, '_, '_, BODY_WORK_ENTRIES, true>,
+        ctx: &mut ParseContext<'_, '_>,
         ty: ScalarType,
-        completed: [u64; BODY_WORK_ENTRIES],
     ) -> ParseResult<ScalarValue> {
-        row.run_format(completed, || self.scalar(ty))
-    }
-
-    fn read_list_count(
-        &mut self,
-        row: &mut ParseParser<'_, '_, '_, '_, '_, BODY_WORK_ENTRIES, true>,
-        ty: ScalarType,
-        empty_completion: [u64; BODY_WORK_ENTRIES],
-    ) -> ParseResult<usize> {
-        row.run_returned_with_storage(|_storage| {
-            let value = self.scalar(ty).map_err(ParsePieceError::Format)?;
-            let count = value.unsigned_index().map_err(ParsePieceError::Format)? as usize;
-            Ok((
-                count,
-                if count == 0 {
-                    empty_completion
-                } else {
-                    [0; BODY_WORK_ENTRIES]
-                },
-            ))
-        })
+        self.scalar(ty)
+            .map_err(|failure| ctx.format_failure(failure))
     }
 }
 
@@ -2461,7 +2014,7 @@ enum ScalarValue {
 }
 
 impl ScalarValue {
-    fn to_f64(self, ctx: &mut ParseServices<'_, '_, '_>, name: &str) -> ParseResult<f64> {
+    fn to_f64(self, ctx: &mut ParseContext<'_, '_>, name: &str) -> ParseResult<f64> {
         let value = match self {
             Self::I32(value) => f64::from(value),
             Self::U32(value) => f64::from(value),
@@ -2481,7 +2034,7 @@ impl ScalarValue {
         }
     }
 
-    fn to_f32(self, ctx: &mut ParseServices<'_, '_, '_>, name: &str) -> ParseResult<f32> {
+    fn to_f32(self, ctx: &mut ParseContext<'_, '_>, name: &str) -> ParseResult<f32> {
         let value = match self {
             Self::I32(value) => value as f32,
             Self::U32(value) => value as f32,
@@ -2501,7 +2054,7 @@ impl ScalarValue {
         }
     }
 
-    fn to_u32(self, ctx: &mut ParseServices<'_, '_, '_>, name: &str) -> ParseResult<u32> {
+    fn to_u32(self, ctx: &mut ParseContext<'_, '_>, name: &str) -> ParseResult<u32> {
         let _ = name;
         self.unsigned_index()
             .map_err(|failure| ctx.format_failure(failure))
@@ -2521,18 +2074,18 @@ impl ScalarValue {
 
     fn to_color_component(
         self,
-        ctx: &mut ParseServices<'_, '_, '_>,
+        ctx: &mut ParseContext<'_, '_>,
         ty: ScalarType,
         name: &str,
-        vertex_index: usize,
-        retained: bool,
-    ) -> ParseResult<f32> {
+    ) -> ParseResult<f64> {
         let value = self.to_f64(ctx, name)?;
         let normalized = match ty {
             ScalarType::U8 => value / 255.0,
             ScalarType::U16 => value / 65535.0,
             ScalarType::U32 => value / f64::from(u32::MAX),
-            ScalarType::F32 | ScalarType::F64 if (0.0..=1.0).contains(&value) => value,
+            ScalarType::F32 | ScalarType::F64 if (0.0..=1.0).contains(&value) => {
+                return Ok(value);
+            }
             ScalarType::F32 | ScalarType::F64 => {
                 return Err(format_failure(
                     ctx,
@@ -2552,96 +2105,57 @@ impl ScalarValue {
                 ));
             }
         };
-        let output = normalized as f32;
-        if retained && ty == ScalarType::F64 && f64::from(output).to_bits() != value.to_bits() {
-            let mut object_path = ctx.metered_string(
-                ImportStorageClass::FormatNormalization,
-                "ply-color-precision-object-path",
-            );
-            object_path.try_write_fmt(
-                ctx,
-                format_args!("/elements/vertex/records/{vertex_index}/properties/{name}"),
-            )?;
-            ctx.record_source_semantic_loss(
-                DiagnosticCode::new("ply.color_precision_loss")
-                    .expect("static PLY diagnostic code must be valid"),
-                SourceScopeEntityKind::Mesh,
-                object_path.as_str(),
-                |details| {
-                    details.unsigned("vertex", vertex_index as u64);
-                    details.string("property", name);
-                    details.unsigned("source_f64_bits", value.to_bits());
-                    details.unsigned("output_f32_bits", u64::from(output.to_bits()));
-                },
-                format_args!(
-                    "PLY double color requires explicit source semantic loss authority to round to F32"
-                ),
-            )?;
-        }
-        Ok(output)
+        // Integer colors keep the normalized F32 profile, including in a mixed F64 stream.
+        Ok(f64::from(normalized as f32))
     }
 }
 
 fn read_list_count(
-    row: &mut ParseParser<'_, '_, '_, '_, '_, BODY_WORK_ENTRIES, true>,
+    ctx: &mut ParseContext<'_, '_>,
     reader: &mut dyn RowReader,
     count_ty: ScalarType,
-    empty_completion: [u64; BODY_WORK_ENTRIES],
 ) -> ParseResult<usize> {
-    let limits = row.services()?.limits();
-    let count = reader.read_list_count(row, count_ty, empty_completion)?;
-    if count > limits.max_vertices {
-        return Err(resource_limit_failure(
-            &row.services()?,
-            "max_vertices",
-            limits.max_vertices,
-        ));
-    }
+    let count = reader.read_list_count(ctx, count_ty)?;
+    let limits = ctx.limits();
+    preflight_limit(ctx, count, limits.max_vertices, ImportWorkClass::Vertices)?;
     Ok(count)
 }
 
 fn skip_list(
-    row: &mut ParseParser<'_, '_, '_, '_, '_, BODY_WORK_ENTRIES, true>,
+    ctx: &mut ParseContext<'_, '_>,
     reader: &mut dyn RowReader,
     count_ty: ScalarType,
     item_ty: ScalarType,
-    completed: [u64; BODY_WORK_ENTRIES],
 ) -> ParseResult<()> {
-    let count = read_list_count(row, reader, count_ty, completed)?;
+    let count = read_list_count(ctx, reader, count_ty)?;
+    ctx.charge(
+        ImportWorkClass::WorkUnits,
+        usize_amount(ctx, count, "ply-list-work")?,
+    )?;
     for index in 0..count {
-        poll_collection(&mut row.services()?, index)?;
-        let mut item_completion = if index + 1 == count {
-            completed
-        } else {
-            [0; BODY_WORK_ENTRIES]
-        };
-        item_completion[BODY_WORK_UNITS] = 1;
-        let _ = reader.read_scalar(row, item_ty, item_completion)?;
+        poll_collection(ctx, index)?;
+        let _ = reader.read_scalar(ctx, item_ty)?;
     }
     Ok(())
 }
 
 fn custom_accumulators<'session>(
-    children: &mut ParseChildren<'_, '_, 'session>,
+    ctx: &mut ParseContext<'session, '_>,
     element: &Element<'session>,
     custom_scalar_count: usize,
+    domain: AttributeDomain,
 ) -> ParseResult<MeteredVec<'session, CustomAttributeAccumulator<'session>>> {
-    let ctx = &mut children.services()?;
-    let limits = ctx.limits();
-    let mut attributes = ctx.metered_vec(
-        ImportStorageClass::FormatNormalization,
-        "ply-custom-attributes",
-    );
-    attributes.try_reserve(ctx, custom_scalar_count)?;
-    let name_group = children.bind_group([ImportWorkClass::CanonicalStringBytes])?;
+    let mut attributes = ctx.vec("ply-custom-attributes");
+    if custom_scalar_count != 0 {
+        ctx.reserve(&mut attributes, custom_scalar_count)?;
+    }
     for (property_index, property) in element.properties.as_slice().iter().enumerate() {
-        let ctx = &mut children.services()?;
         poll_collection(ctx, property_index)?;
         let Property::Scalar {
             name,
             ty,
             custom_attribute: Some(attribute_index),
-            ..
+            source_location,
         } = property
         else {
             continue;
@@ -2655,116 +2169,66 @@ fn custom_accumulators<'session>(
                 Some("custom-attribute-slot"),
             ));
         }
-        if is_builtin_vertex_property(name.as_str()) {
-            continue;
-        }
+        let mut semantic_name = ctx.string("ply-custom-attribute-semantic");
+        ctx.append(&mut semantic_name, "ply:")?;
+        ctx.append(&mut semantic_name, name.as_str())?;
+        let semantic = CustomAttributeSemantic::new(semantic_name.as_str()).map_err(|_| {
+            ctx.format_failure(PlyFailure::new(
+                PlyFailureCode::InvalidSchema,
+                "PLY custom property name exceeds the admitted custom attribute identity profile",
+            ).with_context("custom-attribute-name").at_byte(source_location.byte_range().start()))
+        })?;
+        ctx.charge(
+            ImportWorkClass::CanonicalStringBytes,
+            usize_amount(ctx, semantic.as_str().len(), "ply-custom-attribute-name")?,
+        )?;
         let data = match ty {
             ScalarType::F32 => {
-                let mut values = ctx.metered_vec(
-                    ImportStorageClass::FormatNormalization,
-                    "ply-custom-f32-values",
-                );
-                values.try_reserve(ctx, element.count)?;
+                let mut values = ctx.vec("ply-custom-f32-values");
+                ctx.reserve(&mut values, element.count)?;
                 CustomAttributeData::F32(values)
             }
             ScalarType::F64 => {
-                let mut values = ctx.metered_vec(
-                    ImportStorageClass::FormatNormalization,
-                    "ply-custom-f64-values",
-                );
-                values.try_reserve(ctx, element.count)?;
+                let mut values = ctx.vec("ply-custom-f64-values");
+                ctx.reserve(&mut values, element.count)?;
                 CustomAttributeData::F64(values)
             }
             ScalarType::U8 | ScalarType::U16 | ScalarType::U32 => {
-                let mut values = ctx.metered_vec(
-                    ImportStorageClass::FormatNormalization,
-                    "ply-custom-u32-values",
-                );
-                values.try_reserve(ctx, element.count)?;
+                let mut values = ctx.vec("ply-custom-u32-values");
+                ctx.reserve(&mut values, element.count)?;
                 CustomAttributeData::U32(values)
             }
             ScalarType::I8 | ScalarType::I16 | ScalarType::I32 => {
-                let mut values = ctx.metered_vec(
-                    ImportStorageClass::FormatNormalization,
-                    "ply-custom-i32-values",
-                );
-                values.try_reserve(ctx, element.count)?;
+                let mut values = ctx.vec("ply-custom-i32-values");
+                ctx.reserve(&mut values, element.count)?;
                 CustomAttributeData::I32(values)
             }
         };
-        let attr_name_bytes = "ply:".len().checked_add(name.len()).ok_or_else(|| {
-            resource_limit_failure(
-                ctx,
-                "max_canonical_string_bytes",
-                limits.max_canonical_string_bytes,
-            )
-        })?;
-        let canonical_bytes = attr_name_bytes.checked_mul(2).ok_or_else(|| {
-            resource_limit_failure(
-                ctx,
-                "max_canonical_string_bytes",
-                limits.max_canonical_string_bytes,
-            )
-        })?;
-        let amounts = [usize_amount(
-            ctx.error_view(),
-            canonical_bytes,
-            "ply-custom-attribute-name",
-        )?];
-        children.child(&name_group, amounts, |child| -> ParseResult<()> {
-            let ctx = &mut child.services()?;
-            let mut attr_name = ctx.metered_string(
-                ImportStorageClass::FormatNormalization,
-                "ply-custom-attribute-name",
-            );
-            attr_name.try_push_str(ctx, "ply:")?;
-            attr_name.try_push_str(ctx, name.as_str())?;
-            let mut semantic_name = ctx.metered_string(
-                ImportStorageClass::FormatNormalization,
-                "ply-custom-attribute-semantic",
-            );
-            semantic_name.try_push_str(ctx, "ply:")?;
-            semantic_name.try_push_str(ctx, name.as_str())?;
-            let attribute = CustomAttributeAccumulator {
-                name: attr_name,
-                semantic: semantic_name,
-                data: RefCell::new(data),
-            };
-            child.run(amounts, || attributes.try_push_reserved(attribute))
+        attributes.try_push_reserved(CustomAttributeAccumulator {
+            semantic,
+            domain,
+            data: RefCell::new(data),
         })?;
     }
     Ok(attributes)
 }
 
 fn finish_custom_attributes<'session>(
-    ctx: &mut ParseServices<'_, '_, 'session>,
+    ctx: &mut ParseContext<'session, '_>,
     attributes: MeteredVec<'session, CustomAttributeAccumulator<'session>>,
-) -> ParseResult<MeteredVec<'session, CustomAttributeStorage<'session>>> {
-    let mut canonical = ctx.metered_vec(
-        ImportStorageClass::FormatNormalization,
-        "ply-complete-batch-custom-attributes",
-    );
-    canonical.try_reserve(ctx, attributes.len())?;
+    canonical: &mut MeteredVec<'session, CustomAttributeStorage<'session>>,
+) -> ParseResult<()> {
     let mut attribute_index = 0;
     attributes.try_for_each_owned(|attribute| {
         poll_collection(ctx, attribute_index)?;
-        let semantic = CustomAttributeSemantic::new(attribute.semantic.as_str()).map_err(|_| {
-            canonical_contract_failure(ctx, "ply-complete-batch-custom-attribute-semantic")
-        })?;
-        if attribute.name.as_str() != semantic.as_str() {
-            return Err(canonical_contract_failure(
-                ctx,
-                "ply-complete-batch-custom-attribute-name",
-            ));
-        }
         canonical.try_push_reserved(CustomAttributeStorage {
-            semantic,
+            semantic: attribute.semantic,
+            domain: attribute.domain,
             data: attribute.data.into_inner(),
         })?;
         attribute_index += 1;
         Ok(())
-    })?;
-    Ok(canonical)
+    })
 }
 
 impl CustomAttributeStorage<'_> {
@@ -2773,86 +2237,86 @@ impl CustomAttributeStorage<'_> {
         match &self.data {
             CustomAttributeData::F32(values) => GeometryAttributeAuthoring::f32(
                 semantic,
-                AttributeDomain::Vertex,
+                self.domain,
                 1,
                 values.as_slice(),
                 Presence::Absent,
             ),
-            CustomAttributeData::F64(values) => GeometryAttributeAuthoring::f64(
-                semantic,
-                AttributeDomain::Vertex,
-                1,
-                values.as_slice(),
-            ),
-            CustomAttributeData::U32(values) => GeometryAttributeAuthoring::u32(
-                semantic,
-                AttributeDomain::Vertex,
-                1,
-                values.as_slice(),
-            ),
-            CustomAttributeData::I32(values) => GeometryAttributeAuthoring::i32(
-                semantic,
-                AttributeDomain::Vertex,
-                1,
-                values.as_slice(),
-            ),
+            CustomAttributeData::F64(values) => {
+                GeometryAttributeAuthoring::f64(semantic, self.domain, 1, values.as_slice())
+            }
+            CustomAttributeData::U32(values) => {
+                GeometryAttributeAuthoring::u32(semantic, self.domain, 1, values.as_slice())
+            }
+            CustomAttributeData::I32(values) => {
+                GeometryAttributeAuthoring::i32(semantic, self.domain, 1, values.as_slice())
+            }
         }
     }
 }
 
-fn validate_vertex_attribute_budget(
-    children: &mut ParseChildren<'_, '_, '_>,
+fn validate_attribute_budget(
+    ctx: &mut ParseContext<'_, '_>,
     vertex_count: usize,
-    stream_count: usize,
+    vertex_streams: usize,
+    face_count: usize,
+    face_streams: usize,
+    corner_streams: usize,
 ) -> ParseResult<()> {
-    let ctx = &mut children.services()?;
     let limits = ctx.limits();
+    let stream_count = vertex_streams
+        .checked_add(face_streams)
+        .and_then(|count| count.checked_add(corner_streams))
+        .ok_or_else(|| {
+            resource_limit_failure(
+                ctx,
+                "max_vertex_attribute_streams_per_mesh",
+                limits.max_vertex_attribute_streams_per_mesh,
+            )
+        })?;
     ctx.enforce_resource_limit(
         "max_vertex_attribute_streams_per_mesh",
-        usize_amount(ctx.error_view(), stream_count, "ply-attribute-stream-count")?,
+        usize_amount(ctx, stream_count, "ply-attribute-stream-count")?,
         usize_amount(
-            ctx.error_view(),
+            ctx,
             limits.max_vertex_attribute_streams_per_mesh,
             "ply-attribute-stream-limit",
         )?,
     )?;
-    let cells = stream_count.checked_mul(vertex_count).ok_or_else(|| {
-        resource_limit_failure(
-            ctx,
-            "max_total_vertex_attribute_cells",
-            limits.max_total_vertex_attribute_cells,
-        )
-    })?;
-    let amounts = [
-        usize_amount(ctx.error_view(), stream_count, "ply-attribute-stream-count")?,
-        usize_amount(ctx.error_view(), cells, "ply-attribute-cell-count")?,
-    ];
-    let errors = ctx.error_view();
-    let cell_limit = u64::try_from(limits.max_total_vertex_attribute_cells).unwrap_or(u64::MAX);
-    let group = children.bind_group([
-        ImportWorkClass::AttributeStreams,
-        ImportWorkClass::AttributeCells,
-    ])?;
-    children.child(&group, amounts, |child| {
-        child.run(amounts, || {
-            stream_count
-                .checked_mul(vertex_count)
-                .ok_or_else(|| {
-                    errors.resource_limit_exceeded("max_total_vertex_attribute_cells", cell_limit)
-                })
-                .map(|_| ())
+    let cells = vertex_streams
+        .checked_mul(vertex_count)
+        .and_then(|cells| {
+            face_streams
+                .checked_mul(face_count)
+                .and_then(|face_cells| cells.checked_add(face_cells))
         })
-    })
+        .ok_or_else(|| {
+            resource_limit_failure(
+                ctx,
+                "max_total_vertex_attribute_cells",
+                limits.max_total_vertex_attribute_cells,
+            )
+        })?;
+    ctx.charge_batch([
+        (
+            ImportWorkClass::AttributeStreams,
+            usize_amount(ctx, stream_count, "ply-attribute-stream-count")?,
+        ),
+        (
+            ImportWorkClass::AttributeCells,
+            usize_amount(ctx, cells, "ply-attribute-cell-count")?,
+        ),
+    ])
 }
 
 fn push_custom_scalar<'session>(
-    ctx: &mut ParseServices<'_, '_, 'session>,
-    parsed: &mut ParsedPly<'session>,
+    ctx: &mut ParseContext<'session, '_>,
+    attributes: &MeteredVec<'session, CustomAttributeAccumulator<'session>>,
     attribute_index: usize,
     name: &str,
     value: ScalarValue,
 ) -> ParseResult<()> {
-    let Some(attribute) = parsed.custom_attributes.as_slice().get(attribute_index) else {
+    let Some(attribute) = attributes.as_slice().get(attribute_index) else {
         let _ = name;
         return Err(format_failure(
             ctx,
@@ -2901,29 +2365,15 @@ fn push_custom_scalar<'session>(
     Ok(())
 }
 
-fn is_builtin_vertex_property(name: &str) -> bool {
+fn is_builtin_property(element: &str, name: &str) -> bool {
     matches!(
         name,
-        "x" | "y"
-            | "z"
-            | "nx"
-            | "ny"
-            | "nz"
-            | "s"
-            | "t"
-            | "u"
-            | "v"
-            | "texture_u"
-            | "texture_v"
-            | "red"
-            | "green"
-            | "blue"
-            | "alpha"
-            | "r"
-            | "g"
-            | "b"
-            | "a"
-    )
+        "nx" | "ny" | "nz" | "red" | "r" | "green" | "g" | "blue" | "b" | "alpha" | "a"
+    ) || (element == "vertex"
+        && matches!(
+            name,
+            "x" | "y" | "z" | "s" | "t" | "u" | "v" | "texture_u" | "texture_v"
+        ))
 }
 
 fn parse_ascii_scalar(
@@ -2977,7 +2427,7 @@ where
 }
 
 fn parse_scalar_type(
-    ctx: &mut ParseServices<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     token: &str,
     line_offset: usize,
 ) -> ParseResult<ScalarType> {
@@ -3004,7 +2454,7 @@ fn parse_scalar_type(
 }
 
 fn parse_count(
-    ctx: &mut ParseServices<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     token: &str,
     line_offset: usize,
 ) -> ParseResult<usize> {
@@ -3037,99 +2487,36 @@ impl<'line> CheckedTokens<'line, '_> {
     }
 }
 
-fn checked_tokens<'line, 'op, 'session>(
-    ctx: &mut ParseChildren<'_, 'op, 'session>,
-    group: &ParseWorkLayout<'op, 2>,
+fn checked_tokens<'line, 'session>(
+    ctx: &mut ParseContext<'session, '_>,
     line: &'line str,
 ) -> ParseResult<CheckedTokens<'line, 'session>> {
-    let mut values = ctx
-        .services()?
-        .metered_vec(ImportStorageClass::BackendDecode, "ply-tokens");
-    let mut byte_index = 0usize;
-    while let Some(token) = next_checked_token(ctx, group, line, &mut byte_index)? {
-        values.try_push(&mut ctx.services()?, token)?;
+    let mut values = ctx.vec("ply-tokens");
+    let mut row = AsciiRow::new(line, 0);
+    while let Some(token) = row.next_token(ctx)? {
+        ctx.push(&mut values, token)?;
     }
     Ok(CheckedTokens { values })
 }
 
-fn next_checked_token<'line, 'op, 'session>(
-    ctx: &mut ParseChildren<'_, 'op, 'session>,
-    group: &ParseWorkLayout<'op, 2>,
-    line: &'line str,
-    byte_index: &mut usize,
-) -> ParseResult<Option<&'line str>> {
-    let range = {
-        let mut services = ctx.services()?;
-        let mut storage = services.storage()?;
-        scan_ascii_token_range(&mut storage, line, byte_index)?
-    };
-    let Some(range) = range else {
-        return Ok(None);
-    };
-    let amounts = [
-        1,
-        usize_amount(ctx.error_view(), range.len(), "ply-token-bytes")?,
-    ];
-    ctx.child(group, amounts, |token| {
-        token.run_format(amounts, || ascii_token(line, range).map(Some))
-    })
-}
-
-fn next_body_token<'line>(
-    row: &mut ParseParser<'_, '_, '_, '_, '_, BODY_WORK_ENTRIES, true>,
-    line: &'line str,
-    byte_index: &mut usize,
-) -> ParseResult<Option<&'line str>> {
-    let errors = row.error_view();
-    row.run_returned_with_storage(|mut storage| {
-        let range = scan_ascii_token_range(&mut storage, line, byte_index)
-            .map_err(ParsePieceError::Parse)?;
-        let Some(range) = range else {
-            return Ok((None, [0; BODY_WORK_ENTRIES]));
-        };
-        let token = ascii_token(line, range).map_err(ParsePieceError::Format)?;
-        let mut completed = [0; BODY_WORK_ENTRIES];
-        completed[BODY_TOKENS] = 1;
-        completed[BODY_TOKEN_BYTES] =
-            usize_amount(errors, token.len(), "ply-token-bytes").map_err(ParsePieceError::Parse)?;
-        Ok((Some(token), completed))
-    })
-}
-
-fn next_ascii_token<'line>(
-    ctx: &mut ParseServices<'_, '_, '_>,
-    line: &'line str,
-    byte_index: &mut usize,
-) -> ParseResult<Option<&'line str>> {
-    let range = scan_ascii_token_range(&mut ctx.storage()?, line, byte_index)?;
-    range
-        .map(|range| ascii_token(line, range).map_err(|failure| ctx.format_failure(failure)))
-        .transpose()
-}
-
 fn scan_ascii_token_range(
-    storage: &mut ParseStorage<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     line: &str,
     byte_index: &mut usize,
 ) -> ParseResult<Option<std::ops::Range<usize>>> {
-    // Planning and body decoding poll at the same byte frontiers.
     let bytes = line.as_bytes();
-    if *byte_index == 0 {
-        storage.poll()?;
-    }
     while bytes
         .get(*byte_index)
         .is_some_and(|byte| byte.is_ascii_whitespace())
     {
         *byte_index += 1;
         if (*byte_index).is_multiple_of(TEXT_SCAN_QUANTUM) {
-            storage.poll()?;
+            ctx.poll()?;
         }
     }
     if *byte_index == bytes.len() {
         return Ok(None);
     }
-
     let token_start = *byte_index;
     while bytes
         .get(*byte_index)
@@ -3137,7 +2524,7 @@ fn scan_ascii_token_range(
     {
         *byte_index += 1;
         if (*byte_index).is_multiple_of(TEXT_SCAN_QUANTUM) {
-            storage.poll()?;
+            ctx.poll()?;
         }
     }
     Ok(Some(token_start..*byte_index))
@@ -3153,33 +2540,27 @@ fn ascii_token(line: &str, range: std::ops::Range<usize>) -> Result<&str, PlyFai
     })
 }
 
-fn bounded_string<'op, 'session>(
-    ctx: &mut ParseChildren<'_, 'op, 'session>,
-    group: &ParseWorkLayout<'op, 1>,
+fn bounded_string<'session>(
+    ctx: &mut ParseContext<'session, '_>,
     value: &str,
     label: &'static str,
 ) -> ParseResult<MeteredString<'session>> {
-    let amounts = [usize_amount(
-        ctx.error_view(),
-        value.len(),
-        "ply-string-bytes",
-    )?];
-    ctx.child(group, amounts, |child| -> ParseResult<_> {
-        if value.is_empty() {
-            return Err(format_failure(
-                &mut child.services()?,
-                PlyFailureCode::InvalidSchema,
-                "PLY named header value must not be empty",
-                None,
-                Some(label),
-            ));
-        }
-        let mut output = child
-            .services()?
-            .metered_string(ImportStorageClass::FormatNormalization, "ply-header-string");
-        child.append_string(amounts, &mut output, value)?;
-        Ok(output)
-    })
+    ctx.charge(
+        ImportWorkClass::StringBytes,
+        usize_amount(ctx, value.len(), "ply-string-bytes")?,
+    )?;
+    if value.is_empty() {
+        return Err(format_failure(
+            ctx,
+            PlyFailureCode::InvalidSchema,
+            "PLY named header value must not be empty",
+            None,
+            Some(label),
+        ));
+    }
+    let mut output = ctx.string("ply-header-string");
+    ctx.append(&mut output, value)?;
+    Ok(output)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -3218,12 +2599,12 @@ impl AsciiTextSurface {
     }
 }
 
-fn with_next_ascii_record<'region, 'op, 'session, 'source, T>(
-    ctx: &mut ParseChildren<'region, 'op, 'session>,
+fn with_next_ascii_record<'session, 'inv: 'session, 'source, T>(
+    ctx: &mut ParseContext<'session, 'inv>,
     text: &mut TextInputRecordCursor<'session, 'source>,
     surface: AsciiTextSurface,
     action: impl for<'line> FnOnce(
-        &mut ParseChildren<'region, 'op, 'session>,
+        &mut ParseContext<'session, 'inv>,
         &'line str,
         usize,
         TextDiagnosticLocation<'session>,
@@ -3232,19 +2613,19 @@ fn with_next_ascii_record<'region, 'op, 'session, 'source, T>(
     match text.with_next_record(ctx, |ctx, input, _recoveries| {
         let mut lines = input.lines();
         let Some(line) = lines.next() else {
-            return Err(ctx.services()?.format_failure(PlyFailure::new(
+            return Err(ctx.format_failure(PlyFailure::new(
                 PlyFailureCode::InternalInvariant,
                 "PLY text record produced no shared line view",
             )));
         };
         if lines.next().is_some() {
-            return Err(ctx.services()?.format_failure(PlyFailure::new(
+            return Err(ctx.format_failure(PlyFailure::new(
                 PlyFailureCode::InternalInvariant,
                 "PLY text record produced multiple shared line views",
             )));
         }
         let line_offset = raw_offset_usize(
-            ctx.error_view(),
+            ctx,
             line.raw_content_range().start(),
             "ply-text-byte-offset",
         )?;
@@ -3256,16 +2637,12 @@ fn with_next_ascii_record<'region, 'op, 'session, 'source, T>(
         )
     })? {
         Ok(value) => Ok(value),
-        Err(violation) => Err(text_conformance_failure(
-            &mut ctx.services()?,
-            surface,
-            violation,
-        )),
+        Err(violation) => Err(text_conformance_failure(ctx, surface, violation)),
     }
 }
 
 fn text_conformance_failure(
-    ctx: &mut ParseServices<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     surface: AsciiTextSurface,
     violation: TextConformanceViolation,
 ) -> ParseFailure {
@@ -3305,7 +2682,7 @@ fn text_conformance_failure(
 }
 
 fn byte_text_conformance_failure(
-    ctx: &mut ParseServices<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     surface: AsciiTextSurface,
     raw_offset: Option<u64>,
     context: &'static str,
@@ -3324,7 +2701,7 @@ fn byte_text_conformance_failure(
 }
 
 fn internal_text_conformance_failure(
-    ctx: &mut ParseServices<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     context: &'static str,
 ) -> ParseFailure {
     ctx.format_failure(
@@ -3336,43 +2713,8 @@ fn internal_text_conformance_failure(
     )
 }
 
-fn warn(
-    ctx: &mut ParseServices<'_, '_, '_>,
-    code: &'static str,
-    location: Option<TextDiagnosticLocation<'_>>,
-    message: fmt::Arguments<'_>,
-) -> ParseResult<()> {
-    let code = DiagnosticCode::new(code).map_err(|_| {
-        ctx.format_failure(PlyFailure::new(
-            PlyFailureCode::InternalInvariant,
-            "PLY diagnostic code is invalid",
-        ))
-    })?;
-    match location {
-        Some(location) => ctx.emit_text_diagnostic_with(
-            DiagnosticSeverity::Warning,
-            code,
-            ImportProgressPhase::Decode,
-            location,
-            None,
-            |details| details.string("format", "ply"),
-            message,
-        ),
-        None => ctx.emit_diagnostic_with(
-            DiagnosticSeverity::Warning,
-            code,
-            ImportProgressPhase::Decode,
-            ctx.diagnostic_source(),
-            None,
-            None,
-            |details| details.string("format", "ply"),
-            message,
-        ),
-    }
-}
-
 fn ply_parse_error(
-    ctx: &mut ParseServices<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     code: PlyFailureCode,
     byte_offset: Option<usize>,
     message: &'static str,
@@ -3385,7 +2727,7 @@ fn ply_parse_error(
 }
 
 fn format_failure(
-    ctx: &mut ParseServices<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     code: PlyFailureCode,
     message: &'static str,
     byte_offset: Option<usize>,
@@ -3402,7 +2744,7 @@ fn format_failure(
 }
 
 fn parse_error(
-    ctx: &mut ParseServices<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     byte_offset: Option<usize>,
     message: &'static str,
 ) -> ParseFailure {
@@ -3410,23 +2752,23 @@ fn parse_error(
 }
 
 fn usize_amount(
-    errors: ParseErrorView<'_>,
+    ctx: &ParseContext<'_, '_>,
     value: usize,
     resource: &'static str,
 ) -> ParseResult<u64> {
-    u64::try_from(value).map_err(|_| errors.resource_limit_exceeded(resource, u64::MAX))
+    u64::try_from(value).map_err(|_| ctx.resource_limit_exceeded(resource, u64::MAX))
 }
 
 fn raw_offset_usize(
-    errors: ParseErrorView<'_>,
+    ctx: &ParseContext<'_, '_>,
     value: u64,
     resource: &'static str,
 ) -> ParseResult<usize> {
-    usize::try_from(value).map_err(|_| errors.resource_limit_exceeded(resource, u64::MAX))
+    usize::try_from(value).map_err(|_| ctx.resource_limit_exceeded(resource, u64::MAX))
 }
 
 fn canonical_u32(
-    ctx: &ParseServices<'_, '_, '_>,
+    ctx: &ParseContext<'_, '_>,
     value: usize,
     resource: &'static str,
 ) -> ParseResult<u32> {
@@ -3434,7 +2776,7 @@ fn canonical_u32(
 }
 
 fn canonical_contract_failure(
-    ctx: &mut ParseServices<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     subject: &'static str,
 ) -> ParseFailure {
     format_failure(
@@ -3446,17 +2788,6 @@ fn canonical_contract_failure(
     )
 }
 
-fn profile_resource_identity(
-    ctx: &ParseServices<'_, '_, '_>,
-) -> ParseResult<(ResourceIdentity, SessionOpaqueReason)> {
-    match ResourceIdentity::new(ctx.source().as_str()) {
-        Ok(identity) => Ok((identity, SessionOpaqueReason::CallerLabel)),
-        Err(_) => ResourceIdentity::new(FALLBACK_RESOURCE_IDENTITY)
-            .map(|identity| (identity, SessionOpaqueReason::SessionFallback))
-            .map_err(|_| ctx.allocation_failure("ply-profile-resource-identity")),
-    }
-}
-
 fn decimal_digits(value: usize) -> usize {
     value
         .checked_ilog10()
@@ -3464,7 +2795,7 @@ fn decimal_digits(value: usize) -> usize {
 }
 
 fn resource_limit_failure(
-    ctx: &ParseServices<'_, '_, '_>,
+    ctx: &ParseContext<'_, '_>,
     resource: &'static str,
     limit: usize,
 ) -> ParseFailure {
@@ -3473,28 +2804,19 @@ fn resource_limit_failure(
 }
 
 fn preflight_limit(
-    children: &mut ParseChildren<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     amount: usize,
     maximum: usize,
     class: ImportWorkClass,
 ) -> ParseResult<()> {
     if amount > maximum {
-        let group = children.bind_group([class])?;
-        let amount = usize_amount(children.error_view(), amount, "ply-limit-amount")?;
-        let maximum = u64::try_from(maximum).unwrap_or(u64::MAX);
-        return children.child(&group, [amount], |child| -> ParseResult<()> {
-            Err(child
-                .error_view()
-                .resource_limit_exceeded("ply-limit-amount", maximum))
-        });
+        ctx.charge(class, usize_amount(ctx, amount, "ply-limit-amount")?)?;
+        return Err(resource_limit_failure(ctx, "ply-limit-amount", maximum));
     }
     Ok(())
 }
 
-fn metadata_entry_count(
-    ctx: &ParseServices<'_, '_, '_>,
-    header: &Header<'_>,
-) -> ParseResult<usize> {
+fn metadata_entry_count(ctx: &ParseContext<'_, '_>, header: &Header<'_>) -> ParseResult<usize> {
     let limits = ctx.limits();
     2usize
         .checked_add(header.comments.len())
@@ -3503,97 +2825,74 @@ fn metadata_entry_count(
 }
 
 fn append_string_metadata<'session>(
-    parser: &mut ParseParser<'_, '_, '_, '_, 'session, 2, true>,
+    ctx: &mut ParseContext<'session, '_>,
     metadata: &mut MeteredVec<'session, PendingMetadata<'session>>,
     key: &str,
     value: &str,
 ) -> ParseResult<()> {
-    let ctx = &mut parser.services()?;
-    let mut key_storage =
-        ctx.metered_string(ImportStorageClass::FormatNormalization, "ply-metadata-key");
-    key_storage.try_push_str(ctx, key)?;
-    let mut value_storage = ctx.metered_string(
-        ImportStorageClass::FormatNormalization,
-        "ply-metadata-value",
-    );
-    value_storage.try_push_str(ctx, value)?;
-    append_metadata_parts(parser, metadata, key_storage, value_storage)
+    let mut key_storage = ctx.string("ply-metadata-key");
+    ctx.append(&mut key_storage, key)?;
+    let mut value_storage = ctx.string("ply-metadata-value");
+    ctx.append(&mut value_storage, value)?;
+    metadata.try_push_reserved(PendingMetadata {
+        key: key_storage,
+        value: value_storage,
+    })
 }
 
 fn append_indexed_string_metadata<'session>(
-    parser: &mut ParseParser<'_, '_, '_, '_, 'session, 2, true>,
+    ctx: &mut ParseContext<'session, '_>,
     metadata: &mut MeteredVec<'session, PendingMetadata<'session>>,
     prefix: &str,
     index: usize,
     value: &str,
 ) -> ParseResult<()> {
-    let ctx = &mut parser.services()?;
-    // Canonical NamespacedName local names do not admit dots; preserve the indexed
-    // source value while normalizing only this structural separator.
-    let mut key = ctx.metered_string(ImportStorageClass::FormatNormalization, "ply-metadata-key");
-    key.try_push_str(ctx, prefix)?;
-    key.try_push_usize(ctx, index)?;
-    let mut value_storage = ctx.metered_string(
-        ImportStorageClass::FormatNormalization,
-        "ply-metadata-value",
-    );
-    value_storage.try_push_str(ctx, value)?;
-    append_metadata_parts(parser, metadata, key, value_storage)
-}
-
-fn append_metadata_parts<'session>(
-    parser: &mut ParseParser<'_, '_, '_, '_, 'session, 2, true>,
-    metadata: &mut MeteredVec<'session, PendingMetadata<'session>>,
-    key: MeteredString<'session>,
-    value: MeteredString<'session>,
-) -> ParseResult<()> {
-    parser.run([0, 1], || {
-        metadata.try_push_reserved(PendingMetadata { key, value })
+    let mut key = ctx.string("ply-metadata-key");
+    ctx.append(&mut key, prefix)?;
+    ctx.write_fmt(&mut key, format_args!("{index}"))?;
+    let mut value_storage = ctx.string("ply-metadata-value");
+    ctx.append(&mut value_storage, value)?;
+    metadata.try_push_reserved(PendingMetadata {
+        key,
+        value: value_storage,
     })
 }
 
 fn order_metadata(
-    children: &mut ParseChildren<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     metadata: &mut MeteredVec<'_, PendingMetadata<'_>>,
 ) -> ParseResult<()> {
-    let group = children.bind_group([ImportWorkClass::WorkUnits])?;
-    children.child(&group, [0], |parser| {
-        let mut comparison_index = 0;
-        metadata.try_sort_unstable_by(|left, right| -> ParseResult<_> {
-            poll_collection(&mut parser.services()?, comparison_index)?;
-            parser.replenish(1)?;
-            // Generated keys have fixed prefixes and at most usize::MAX's decimal digits.
-            let ordering = parser.run([1], || {
-                Ok::<_, ParseFailure>(left.key.as_str().cmp(right.key.as_str()))
-            })?;
-            comparison_index = (comparison_index + 1) % MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS;
-            Ok(ordering)
-        })
+    let batch_size = metadata.len().clamp(1, MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS);
+    let mut comparison_index = 0;
+    metadata.try_sort_unstable_by(|left, right| {
+        if comparison_index == 0 {
+            ctx.charge(ImportWorkClass::WorkUnits, batch_size as u64)?;
+        }
+        comparison_index = (comparison_index + 1) % batch_size;
+        // Generated keys have fixed prefixes and at most usize::MAX's decimal digits.
+        Ok(left.key.as_str().cmp(right.key.as_str()))
     })
 }
 
 fn order_custom_attributes(
-    children: &mut ParseChildren<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     attributes: &mut MeteredVec<'_, CustomAttributeStorage<'_>>,
 ) -> ParseResult<()> {
-    let group = children.bind_group([ImportWorkClass::WorkUnits])?;
-    children.child(&group, [0], |parser| {
-        let mut comparison_index = 0;
-        attributes.try_sort_unstable_by(|left, right| -> ParseResult<_> {
-            poll_collection(&mut parser.services()?, comparison_index)?;
-            parser.replenish(1)?;
-            // Validated custom semantics contain at most 64 ASCII bytes.
-            let ordering = parser.run([1], || {
-                Ok::<_, ParseFailure>(left.semantic.cmp(&right.semantic))
-            })?;
-            comparison_index = (comparison_index + 1) % MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS;
-            Ok(ordering)
-        })
+    let batch_size = attributes
+        .len()
+        .clamp(1, MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS);
+    let mut comparison_index = 0;
+    attributes.try_sort_unstable_by(|left, right| {
+        if comparison_index == 0 {
+            ctx.charge(ImportWorkClass::WorkUnits, batch_size as u64)?;
+        }
+        comparison_index = (comparison_index + 1) % batch_size;
+        Ok((&left.semantic, left.domain).cmp(&(&right.semantic, right.domain)))
     })
 }
 
 fn canonical_string_bytes(
-    ctx: &mut ParseServices<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     header: &Header<'_>,
 ) -> ParseResult<usize> {
     let limits = ctx.limits();
@@ -3665,7 +2964,7 @@ fn canonical_string_bytes(
     Ok(total)
 }
 
-fn poll_collection(ctx: &mut ParseServices<'_, '_, '_>, index: usize) -> ParseResult<()> {
+fn poll_collection(ctx: &mut ParseContext<'_, '_>, index: usize) -> ParseResult<()> {
     if index.is_multiple_of(MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS) {
         ctx.poll()?;
     }

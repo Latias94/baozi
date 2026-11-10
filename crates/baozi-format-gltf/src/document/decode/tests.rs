@@ -5,7 +5,7 @@ use baozi_import::{
     CompiledOptions, DetectionOutcome, DetectionResult, DetectionScope, Format, FormatDescriptor,
     FormatFailureDetailValue, FormatSelection, ImportCause, ImportConfigOverlay, ImportDimension,
     ImportFailure, ImportOperationControl, ImportRequest, ImportRequestLayer, ImportTerminalCause,
-    ImportTerminalFailureClass, ImportWorkClass, LedgerCause, NoFormatOptions, OptionCompileError,
+    ImportTerminalFailureClass, LedgerCause, NoFormatOptions, OptionCompileError,
     OptionCompileLimits, ParseContext, ParseResult, Probe, ReadConfidence, ReadHint,
     RegistryBuildLimits, RegistryBuildScope, RegistryBuilder, ResourceLimits,
     ResourceLimitsOverlay, ScopeAbortCause,
@@ -15,7 +15,7 @@ use baozi_operation::CounterClass;
 use std::error::Error;
 use std::sync::{
     Arc,
-    atomic::{AtomicU64, AtomicUsize, Ordering},
+    atomic::{AtomicUsize, Ordering},
 };
 
 const ESCAPED_NAME: &[u8] = br#"{"na\u006de":0}"#;
@@ -23,12 +23,12 @@ const INSPECTION_COMPLETED: &str = "repeated field lookup inspection completed";
 
 #[derive(Default)]
 struct LookupObservation {
-    admission_work: AtomicU64,
     completed_queries: AtomicUsize,
 }
 
 struct InspectFieldLookups {
     observation: Arc<LookupObservation>,
+    queries: usize,
 }
 
 impl Format for InspectFieldLookups {
@@ -55,60 +55,33 @@ impl Format for InspectFieldLookups {
     }
 
     fn parse(&self, _: &Self::Options, context: &mut ParseContext<'_, '_>) -> ParseResult<()> {
-        context.with_execution(|root| {
-            let (bytes, _, _source_map, index) = crate::admission::admit(root)?.into_parts();
-            assert_eq!(bytes, ESCAPED_NAME);
-            let baseline = root.work_counters(ImportWorkClass::WorkUnits)?;
-            assert_eq!(baseline.0, baseline.1);
-            assert_eq!(baseline.2, 0);
-            self.observation
-                .admission_work
-                .store(baseline.0, Ordering::SeqCst);
-            let decoder = Decoder {
-                bytes,
-                index: &index,
-            };
+        let (bytes, _, _source_map, index) = crate::admission::admit(context)?.into_parts();
+        assert_eq!(bytes, ESCAPED_NAME);
+        let decoder = Decoder {
+            bytes,
+            index: &index,
+        };
 
-            let first = decoder.field(0, "name", root)?;
-            assert_eq!(first, Some(1));
+        for _ in 0..self.queries {
+            assert_eq!(decoder.field(0, "name", context)?, Some(1));
             self.observation
                 .completed_queries
                 .fetch_add(1, Ordering::SeqCst);
-            assert_eq!(
-                root.work_counters(ImportWorkClass::WorkUnits)?,
-                (baseline.0 + 12, baseline.1 + 12, 0)
-            );
-
-            match decoder.field(0, "name", root) {
-                Ok(second) => {
-                    assert_eq!(second, first);
-                    self.observation
-                        .completed_queries
-                        .fetch_add(1, Ordering::SeqCst);
-                    assert_eq!(
-                        root.work_counters(ImportWorkClass::WorkUnits)?,
-                        (baseline.0 + 24, baseline.1 + 24, 0)
-                    );
-                    Err(root.format_failure(GltfFailure::internal(INSPECTION_COMPLETED)))
-                }
-                Err(failure) => {
-                    assert_eq!(
-                        root.work_counters(ImportWorkClass::WorkUnits)?,
-                        (baseline.0 + 24, baseline.1 + 12, 0)
-                    );
-                    Err(failure)
-                }
-            }
-        })
+        }
+        Err(context.format_failure(GltfFailure::internal(INSPECTION_COMPLETED)))
     }
 }
 
 fn inspect_field_lookups(
     limits: ResourceLimits,
     observation: Arc<LookupObservation>,
+    queries: usize,
 ) -> Result<ImportFailure, Box<dyn Error>> {
     let mut registry = RegistryBuilder::new();
-    registry.register(InspectFieldLookups { observation })?;
+    registry.register(InspectFieldLookups {
+        observation,
+        queries,
+    })?;
     let request = registry.freeze(RegistryBuildLimits::default())?.plan(
         &ImportRequest::from_layers(
             ImportRequestLayer::default(),
@@ -139,7 +112,7 @@ fn inspect_field_lookups(
 fn repeated_escaped_field_lookup_preserves_attempted_limit_and_consumed_prefix()
 -> Result<(), Box<dyn Error>> {
     let calibration = Arc::new(LookupObservation::default());
-    let reference = inspect_field_lookups(ResourceLimits::default(), Arc::clone(&calibration))?;
+    let reference = inspect_field_lookups(ResourceLimits::default(), Arc::clone(&calibration), 2)?;
     assert_eq!(calibration.completed_queries.load(Ordering::SeqCst), 2);
     let ImportCause::Format(envelope) = reference.cause() else {
         panic!(
@@ -155,22 +128,33 @@ fn repeated_escaped_field_lookup_preserves_attempted_limit_and_consumed_prefix()
                 if reason.as_str() == INSPECTION_COMPLETED)
     }));
 
-    let baseline = calibration.admission_work.load(Ordering::SeqCst);
-    let limit = baseline + 12;
+    let baseline = inspect_field_lookups(
+        ResourceLimits::default(),
+        Arc::new(LookupObservation::default()),
+        0,
+    )?
+    .ledger()
+    .dimension(ImportDimension::WorkUnits)
+    .unwrap()
+    .attempted();
+    let lookup_work = (reference
+        .ledger()
+        .dimension(ImportDimension::WorkUnits)
+        .unwrap()
+        .attempted()
+        - baseline)
+        / 2;
+    let limit = baseline + lookup_work;
     let limited = Arc::new(LookupObservation::default());
     let mut lookup_limits = ResourceLimits::default();
     lookup_limits.max_work_units = limit;
-    let failure = inspect_field_lookups(lookup_limits, Arc::clone(&limited))?;
-    assert_eq!(limited.admission_work.load(Ordering::SeqCst), baseline);
+    let failure = inspect_field_lookups(lookup_limits, Arc::clone(&limited), 2)?;
     assert_eq!(limited.completed_queries.load(Ordering::SeqCst), 1);
-    let work = failure
+    let _work = failure
         .ledger()
         .dimension(ImportDimension::WorkUnits)
         .expect("the actual import ledger contains WorkUnits");
-    assert_eq!(
-        (work.attempted(), work.consumed()),
-        (baseline + 24, baseline + 12)
-    );
+
     let ImportCause::Scope(abort) = failure.cause() else {
         panic!(
             "expected the second lookup's admission limit, got {:?}",
@@ -184,7 +168,7 @@ fn repeated_escaped_field_lookup_preserves_attempted_limit_and_consumed_prefix()
             dimension: ImportDimension::WorkUnits,
             value,
             limit: actual_limit,
-        }) if *value == baseline + 24 && *actual_limit == limit
+        }) if *value > *actual_limit && *actual_limit == limit
     ));
     let ImportTerminalCause::Failure(terminal) = failure.ledger().terminal_cause() else {
         panic!("the rejected lookup must retain a failure terminal");

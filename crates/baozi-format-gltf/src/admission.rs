@@ -1,7 +1,8 @@
 use crate::GltfFailure;
 use crate::json_syntax;
 use crate::source_map::GltfSourceMap;
-use baozi_import::{ImportWorkClass, ParsePieceError, ParseResult, ParseRoot};
+use baozi_import::ParseContext;
+use baozi_import::{ImportWorkClass, ParseResult};
 
 const GLB_MAGIC: &[u8; 4] = b"glTF";
 const GLB_VERSION: u32 = 2;
@@ -35,7 +36,7 @@ impl<'scope> AdmittedSurfaces<'scope> {
 }
 
 pub(crate) fn admit<'scope>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
 ) -> ParseResult<AdmittedSurfaces<'scope>> {
     let document_bytes = ctx.primary_bytes();
     let (surface, is_glb) = if document_bytes.starts_with(GLB_MAGIC) {
@@ -67,7 +68,7 @@ struct LocatedSurfaces<'bytes> {
 }
 
 fn locate_glb_surfaces<'bytes>(
-    ctx: &mut ParseRoot<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     document_bytes: &'bytes [u8],
 ) -> ParseResult<LocatedSurfaces<'bytes>> {
     if document_bytes.len() < GLB_HEADER_BYTES || !document_bytes.len().is_multiple_of(4) {
@@ -101,46 +102,28 @@ fn locate_glb_surfaces<'bytes>(
     let mut chunk_index = 0usize;
     let mut json_range = None;
     let mut bin_range = None;
-    let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-    ctx.child(&layout, [1], |child| -> ParseResult<()> {
-        let errors = child.error_view();
-        while cursor < declared_length {
-            child.run_returned_with_storage(|_storage| {
-                let chunk = read_glb_chunk(document_bytes, cursor, declared_length)
-                    .map_err(ParsePieceError::Format)?;
-                // Unknown chunk types are extension points. JSON stays first and BIN, when
-                // present, stays second; every remaining header is still range-checked.
-                if chunk_index == 0 {
-                    if chunk.chunk_type != GLB_JSON_CHUNK {
-                        return Err(ParsePieceError::Format(GltfFailure::invalid_document(
-                            "the first GLB chunk is not JSON",
-                        )));
-                    }
-                    json_range = Some((chunk.data_start, chunk.end));
-                } else if chunk_index == 1 && chunk.chunk_type == GLB_BIN_CHUNK {
-                    bin_range = Some((chunk.data_start, chunk.end));
-                } else if chunk.chunk_type == GLB_JSON_CHUNK {
-                    return Err(ParsePieceError::Format(GltfFailure::invalid_document(
-                        "GLB contains more than one JSON chunk",
-                    )));
-                } else if chunk.chunk_type == GLB_BIN_CHUNK && chunk_index != 1 {
-                    return Err(ParsePieceError::Format(GltfFailure::invalid_document(
-                        "the GLB BIN chunk is not second",
-                    )));
-                }
-
-                cursor = chunk.end;
-                chunk_index = chunk_index
-                    .checked_add(1)
-                    .ok_or_else(|| errors.allocation_failure("gltf-glb-chunk-count"))?;
-                Ok(((), [1]))
-            })?;
-            if cursor < declared_length {
-                child.replenish(1)?;
+    while cursor < declared_length {
+        ctx.charge(ImportWorkClass::WorkUnits, 1)?;
+        let chunk = read_glb_chunk(document_bytes, cursor, declared_length)
+            .map_err(|failure| ctx.format_failure(failure))?;
+        // JSON stays first and BIN stays second; unknown extension chunks remain range-checked.
+        if chunk_index == 0 {
+            if chunk.chunk_type != GLB_JSON_CHUNK {
+                return Err(invalid_glb(ctx, "the first GLB chunk is not JSON"));
             }
+            json_range = Some((chunk.data_start, chunk.end));
+        } else if chunk_index == 1 && chunk.chunk_type == GLB_BIN_CHUNK {
+            bin_range = Some((chunk.data_start, chunk.end));
+        } else if chunk.chunk_type == GLB_JSON_CHUNK {
+            return Err(invalid_glb(ctx, "GLB contains more than one JSON chunk"));
+        } else if chunk.chunk_type == GLB_BIN_CHUNK && chunk_index != 1 {
+            return Err(invalid_glb(ctx, "the GLB BIN chunk is not second"));
         }
-        Ok(())
-    })?;
+        cursor = chunk.end;
+        chunk_index = chunk_index
+            .checked_add(1)
+            .ok_or_else(|| ctx.allocation_failure("gltf-glb-chunk-count"))?;
+    }
 
     let (json_start, json_end) =
         json_range.ok_or_else(|| invalid_glb(ctx, "GLB does not contain a JSON chunk"))?;
@@ -215,10 +198,7 @@ fn read_glb_chunk<'bytes>(
     })
 }
 
-fn invalid_glb(
-    ctx: &mut ParseRoot<'_, '_, '_>,
-    reason: &'static str,
-) -> baozi_import::ParseFailure {
+fn invalid_glb(ctx: &mut ParseContext<'_, '_>, reason: &'static str) -> baozi_import::ParseFailure {
     ctx.format_failure(GltfFailure::invalid_document(reason))
 }
 

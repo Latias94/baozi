@@ -1,16 +1,13 @@
-//! Exclusive numeric execution and host-owned action/parser frames over one invocation.
+//! Exclusive numeric execution and host-owned service/action regions over one invocation.
 
 use super::super::ordinary::StoreOperationLoan;
 use super::*;
-use crate::ledger::{
-    ParserChannel, ParserFrame, ParserReadRow, WorkFrame, WorkLane, WorkLayout, WorkView,
-};
+use crate::ledger::{WorkFrame, WorkLane, WorkLayout, WorkView};
 use crate::retained::{
     AdmittedShareWork, ExclusiveOperationParts, PreparationFailureCode, StoreExecutionState,
     checked_action_debt, record_terminal_cause_with_precedence,
 };
 use std::cell::Cell;
-use std::num::NonZeroU64;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
@@ -19,7 +16,7 @@ pub use actions::StoreActionExecution;
 pub(in crate::concrete_store) use actions::execute_store_action_parts;
 mod copy_units;
 mod services;
-pub use services::{StoreChildAdmission, StoreInvocationServices};
+pub use services::StoreInvocationServices;
 
 const ABANDONED: u32 = StoreExecutionState::ABANDONED;
 const INVALID_COST: u32 = 0x4143_4f53;
@@ -81,56 +78,6 @@ pub enum StoreExtensionResult<T> {
     Panicked,
 }
 
-/// The trusted text scanner either exhausts its admitted chunk or finds a semantic boundary.
-///
-/// Boundary return releases only the unused suffix of the actual parser frame. It does not
-/// mark a parser error or count an exhausted channel. Ordinary parser callbacks remain exact.
-/// A parent can admit the next sequential scan after a short boundary:
-///
-/// ```
-/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
-/// use baozi_operation::__retained_store_integration::activation::{
-///     StoreInvocationError, StoreInvocationLayout, StoreInvocationParser, StoreScanReturn,
-/// };
-/// fn scan<'op, O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-///     parent: &mut StoreInvocationParser<'_, '_, 'op, O, P, U, 1, false>,
-///     layout: StoreInvocationLayout<'op, 1>,
-/// ) -> Result<bool, StoreInvocationError> {
-///     let input = b"\nx";
-///     parent.scan_child(layout, [2], [None], |scan| {
-///         let newline = scan.run_prefix([1], 1, || {
-///             Ok::<_, StoreInvocationError>(input[0] == b'\n')
-///         })?;
-///         Ok(StoreScanReturn::Boundary(newline))
-///     })
-/// }
-/// ```
-///
-/// A current child cannot admit a nested scan:
-///
-/// ```compile_fail,E0599
-/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
-/// use baozi_operation::__retained_store_integration::activation::{
-///     StoreInvocationError, StoreInvocationLayout, StoreInvocationParser, StoreScanReturn,
-/// };
-/// fn scan<'op, O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-///     child: &mut StoreInvocationParser<'_, '_, 'op, O, P, U, 1, true>,
-///     layout: StoreInvocationLayout<'op, 1>,
-/// ) -> Result<bool, StoreInvocationError> {
-///     let input = b"\nx";
-///     child.scan_child(layout, [2], [None], |scan| {
-///         let newline = scan.run_prefix([1], 1, || {
-///             Ok::<_, StoreInvocationError>(input[0] == b'\n')
-///         })?;
-///         Ok(StoreScanReturn::Boundary(newline))
-///     })
-/// }
-/// ```
-pub enum StoreScanReturn<T> {
-    Exhausted(T),
-    Boundary(T),
-}
-
 fn mark_unwind(
     state: &Cell<StoreExecutionState>,
     failure: &Cell<Option<PreparationFailureCode>>,
@@ -142,7 +89,7 @@ fn mark_unwind(
     }
 }
 
-/// Trusted error construction can reserve/reconcile storage, but cannot admit parser/body work.
+/// Trusted error construction can reserve/reconcile storage, but cannot admit body work.
 pub struct StoreFailureStorage<'borrow, 'op, O, PP, U> {
     context: &'borrow mut StoreInvocation<'op, O, PP, U>,
 }
@@ -163,15 +110,6 @@ impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreFailureStorage<
         bytes: u64,
     ) -> Result<(), StoreInvocationError> {
         self.context.resize_failure_storage(reservation, bytes)
-    }
-}
-
-/// The replacement runner retains the existing parser item's literal limit diagnostic.
-pub type StoreInvocationError = StoreParserWorkError;
-
-impl From<StoreRuntimeError> for StoreParserWorkError {
-    fn from(cause: StoreRuntimeError) -> Self {
-        Self::Runtime(cause)
     }
 }
 
@@ -340,7 +278,7 @@ pub struct StoreInvocationLayout<'op, const N: usize> {
 pub struct StoreInvocation<'op, O, PP, U> {
     parts: ExclusiveOperationParts<'op, O, StorePhaseKey, PP, U, StoreDimensionKey>,
     domain: &'op StoreKeyDomain,
-    share_layout: WorkLayout<2>,
+    share_layout: Option<WorkLayout<2>>,
     boundary: Option<&'op StoreImporterBoundary>,
     brand: PhantomData<fn(&'op ()) -> &'op ()>,
     local: PhantomData<Rc<()>>,
@@ -348,13 +286,6 @@ pub struct StoreInvocation<'op, O, PP, U> {
 
 fn record(slot: &Cell<Option<PreparationFailureCode>>, cause: PreparationFailureCode) {
     record_terminal_cause_with_precedence(slot, cause);
-}
-
-fn ledger<T>(
-    slot: &Cell<Option<PreparationFailureCode>>,
-    result: Result<T, LedgerCause<StoreDimensionKey>>,
-) -> Result<T, StoreInvocationError> {
-    runtime_ledger(slot, result).map_err(Into::into)
 }
 
 fn runtime_ledger<T>(
@@ -487,7 +418,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
             self.parts.ordinary.execution_state,
             || self.parts.ordinary.poll.recorded_control_cause(),
         )
-        .map_err(|cause| map_execution_error(cause).into())
+        .map_err(map_execution_error)
     }
 
     fn reject(&self, cause: StoreRuntimeError) -> StoreInvocationError {
@@ -495,7 +426,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
             self.parts.ordinary.failure,
             PreparationFailureCode::ledger(),
         );
-        cause.into()
+        cause
     }
 
     /// Binds membership, duplicate representatives and catalog completion order exactly once.
@@ -503,7 +434,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         &mut self,
         dimensions: [StoreDimensionKey; N],
     ) -> Result<StoreInvocationLayout<'op, N>, StoreInvocationError> {
-        self.bind_work(dimensions).map_err(Into::into)
+        self.bind_work(dimensions)
     }
 
     pub(in crate::concrete_store) fn bind_work<const N: usize>(
@@ -561,7 +492,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
                     self.parts.ordinary.failure,
                     PreparationFailureCode::from_control(&cause),
                 );
-                StoreRuntimeError::Control(cause).into()
+                StoreRuntimeError::Control(cause)
             })
     }
 
@@ -572,7 +503,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
             self.parts.ordinary.failure,
             self.parts.ordinary.debt,
         )
-        .map_err(|cause| map_execution_error(cause).into())
+        .map_err(map_execution_error)
     }
 
     /// Borrows ordinary storage and poll fields, excluding work and progress.
@@ -590,7 +521,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
                 self.parts.ordinary.failure,
                 PreparationFailureCode::product_graph(INVALID_COST),
             );
-            StoreInvocationError::from(StoreRuntimeError::FallbackOnly)
+            StoreRuntimeError::FallbackOnly
         })?;
         if next.is_none() {
             self.checkpoint()?;
@@ -609,7 +540,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
                     self.parts.ordinary.failure,
                     PreparationFailureCode::product_graph(INVALID_COST),
                 );
-                Err(StoreRuntimeError::FallbackOnly.into())
+                Err(StoreRuntimeError::FallbackOnly)
             }
         }
     }
@@ -639,7 +570,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
     }
 
     /// A root host has already performed its prescribed poll before observed admission.
-    /// This path does not add parser/action cadence debt to that existing checkpoint policy.
+    /// This path does not add action cadence debt to that existing checkpoint policy.
     pub fn run_observed_action<T, const N: usize>(
         &mut self,
         layout: StoreInvocationLayout<'op, N>,
@@ -679,11 +610,11 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
             let completion = host.complete(amounts);
             // Complete() resolves immediately on a ledger failure, before value/capture destruction.
             if let Err(cause) = completion {
-                return Err(StoreRuntimeError::Ledger(cause).into());
+                return Err(StoreRuntimeError::Ledger(cause));
             }
         }
         let finish = host.finish();
-        ledger(self.parts.ordinary.failure, finish)?;
+        runtime_ledger(self.parts.ordinary.failure, finish)?;
         if completed && let Some(cost) = captured_cost {
             self.completed(cost)?;
         }
@@ -722,7 +653,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         if !self.domain.owns_dimension(dimension) {
             return Err(self.reject(StoreRuntimeError::ForeignDimensionDomain { dimension }));
         }
-        ledger(
+        runtime_ledger(
             self.parts.ordinary.failure,
             self.parts
                 .work
@@ -738,7 +669,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         if !self.domain.owns_dimension(dimension) {
             return Err(self.reject(StoreRuntimeError::ForeignDimensionDomain { dimension }));
         }
-        ledger(
+        runtime_ledger(
             self.parts.ordinary.failure,
             self.parts.work.counters(dimension),
         )
@@ -776,7 +707,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
             Err(cause) => {
                 record(failure, PreparationFailureCode::domain(0x414c_4c4f));
                 reservation.release_storage(());
-                return Err(StoreRuntimeError::Build(cause).into());
+                return Err(StoreRuntimeError::Build(cause));
             }
         };
         let actual_bytes = capacity as u64;
@@ -797,7 +728,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         if let Err(cause) = resize {
             record(failure, PreparationFailureCode::ledger());
             reservation.release_storage(values);
-            return Err(cause.into());
+            return Err(cause);
         }
         // Allocation is an explicit control frontier on both sides. The actual payload is
         // still uniquely coupled to these admissions, so rejection has verified cleanup.
@@ -805,9 +736,8 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
             reservation.release_storage(values);
             return Err(cause);
         }
-        reservation.bind_storage(values).map_err(|cause| {
+        reservation.bind_storage(values).inspect_err(|_| {
             record(failure, PreparationFailureCode::product_graph(0x5354_4f52));
-            cause.into()
         })
     }
 
@@ -818,12 +748,25 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         bytes: u64,
         allocations: u64,
     ) -> Result<RetainedStoreReservation<O>, StoreRuntimeError> {
-        let charges = self.parts.share_work.charges().map(|(_, amount)| amount);
+        let share_charges = self.parts.share_work.charges();
+        let share_layout = match self.share_layout {
+            Some(layout) => layout,
+            None => {
+                let layout = runtime_ledger(
+                    self.parts.ordinary.failure,
+                    self.parts
+                        .work
+                        .bind(share_charges.map(|(dimension, _)| dimension)),
+                )?;
+                self.share_layout = Some(layout);
+                layout
+            }
+        };
+        let charges = share_charges.map(|(_, amount)| amount);
         let work = &mut self.parts.work.work;
         let failure = self.parts.ordinary.failure;
         let execution_state = self.parts.ordinary.execution_state;
         let boundary = self.boundary;
-        let share_layout = self.share_layout;
         let result = crate::retained::reserve_exclusive_backing(
             &mut self.parts.ordinary.storage,
             self.parts.account,
@@ -860,7 +803,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         })
     }
 
-    /// Only the trusted error materializer uses this while its failed parser frame is guarded.
+    /// Trusted error construction retains its original storage and control authority.
     /// This is the existing retained reserve sequence, not allocate_bytes' extra allocation polls.
     pub fn reserve_failure_storage(
         &mut self,
@@ -875,7 +818,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
                 StoreExecutionState::Running | StoreExecutionState::KnownError
             )
         {
-            return Err(StoreRuntimeError::FallbackOnly.into());
+            return Err(StoreRuntimeError::FallbackOnly);
         }
         if !self.domain.owns_phase(phase) {
             return Err(self.reject(StoreRuntimeError::ForeignPhaseDomain { phase }));
@@ -895,7 +838,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         allocations: u64,
     ) -> Result<RetainedStoreReservation<O>, StoreInvocationError> {
         let mut reservation = self.reserve_backing(phase, dimension, bytes, allocations)?;
-        if let Err(cause) = ledger(
+        if let Err(cause) = runtime_ledger(
             self.parts.ordinary.failure,
             reservation.raw.retain_for_output(),
         ) {
@@ -917,7 +860,6 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
             reservation,
             bytes,
         )
-        .map_err(Into::into)
     }
 
     pub fn failure_storage(&mut self) -> StoreFailureStorage<'_, 'op, O, PP, U> {
@@ -948,7 +890,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         action: impl FnOnce() -> T,
     ) -> Result<StoreExtensionResult<T>, StoreInvocationError> {
         self.before(control_cost)?;
-        let frame = ledger(
+        let frame = runtime_ledger(
             self.parts.ordinary.failure,
             layout
                 .raw
@@ -965,791 +907,19 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         };
         match catch_unwind(AssertUnwindSafe(action)) {
             Ok(value) => {
-                ledger(self.parts.ordinary.failure, host.complete(amounts))?;
-                ledger(self.parts.ordinary.failure, host.finish())?;
+                runtime_ledger(self.parts.ordinary.failure, host.complete(amounts))?;
+                runtime_ledger(self.parts.ordinary.failure, host.finish())?;
                 self.completed(control_cost)?;
                 Ok(StoreExtensionResult::Returned(value))
             }
             Err(payload) => {
                 // Deliberately resolve before panic-payload disposal and concrete projection.
-                ledger(self.parts.ordinary.failure, host.finish())?;
+                runtime_ledger(self.parts.ordinary.failure, host.finish())?;
                 self.stop_known_error();
                 crate::control::discard_untrusted_panic_payload(payload);
                 Ok(StoreExtensionResult::Panicked)
             }
         }
-    }
-
-    /// A host-owned attempted-only parent; children successively reborrow the same context.
-    pub fn parser_parent<T, E: From<StoreInvocationError>, const N: usize>(
-        &mut self,
-        layout: StoreInvocationLayout<'op, N>,
-        amounts: [u64; N],
-        limits: [Option<u64>; N],
-        body: impl FnOnce(&mut StoreInvocationParser<'_, '_, 'op, O, PP, U, N, false>) -> Result<T, E>,
-    ) -> Result<T, E> {
-        self.parser::<T, E, N, false>(layout, amounts, limits, |parser| {
-            body(parser).map(StoreScanReturn::Exhausted)
-        })
-    }
-
-    /// A direct attempted-only child without a semantic parent, on the same numeric kernel.
-    pub fn parser_child<T, E: From<StoreInvocationError>, const N: usize>(
-        &mut self,
-        layout: StoreInvocationLayout<'op, N>,
-        amounts: [u64; N],
-        limits: [Option<u64>; N],
-        body: impl FnOnce(&mut StoreInvocationParser<'_, '_, 'op, O, PP, U, N, true>) -> Result<T, E>,
-    ) -> Result<T, E> {
-        self.parser::<T, E, N, true>(layout, amounts, limits, |parser| {
-            body(parser).map(StoreScanReturn::Exhausted)
-        })
-    }
-
-    /// Runs a trusted text scan whose boundary can precede the end of its admitted chunk.
-    ///
-    /// The scan uses the same host, channel, prefix kernel and error handling as an ordinary
-    /// child. Only a normally returned `Boundary` permits an unused suffix, without stopping
-    /// subsequent children or adding successful-channel control debt. A returned `Exhausted`
-    /// remains exact, and an actual error or unwind cannot become a healthy boundary.
-    pub fn parser_scan_child<T, E: From<StoreInvocationError>, const N: usize>(
-        &mut self,
-        layout: StoreInvocationLayout<'op, N>,
-        amounts: [u64; N],
-        limits: [Option<u64>; N],
-        body: impl FnOnce(
-            &mut StoreInvocationParser<'_, '_, 'op, O, PP, U, N, true>,
-        ) -> Result<StoreScanReturn<T>, E>,
-    ) -> Result<T, E> {
-        self.parser::<T, E, N, true>(layout, amounts, limits, body)
-    }
-
-    fn parser<T, E: From<StoreInvocationError>, const N: usize, const CHILD: bool>(
-        &mut self,
-        layout: StoreInvocationLayout<'op, N>,
-        amounts: [u64; N],
-        limits: [Option<u64>; N],
-        body: impl FnOnce(
-            &mut StoreInvocationParser<'_, '_, 'op, O, PP, U, N, CHILD>,
-        ) -> Result<StoreScanReturn<T>, E>,
-    ) -> Result<T, E> {
-        self.running()?;
-        if self.boundary.is_some() {
-            self.before(1)?;
-        }
-        let channel = if CHILD {
-            ParserChannel::Child
-        } else {
-            ParserChannel::Parent
-        };
-        let frame = layout
-            .raw
-            .begin_parser(&mut self.parts.work.work, amounts, limits, channel)
-            .map_err(|cause| {
-                record(
-                    self.parts.ordinary.failure,
-                    PreparationFailureCode::ledger(),
-                );
-                match cause {
-                    crate::ledger::ParserWorkError::Ledger(cause) => {
-                        StoreInvocationError::from(StoreRuntimeError::Ledger(cause))
-                    }
-                    crate::ledger::ParserWorkError::ItemLimit {
-                        index,
-                        value,
-                        limit,
-                    } => StoreInvocationError::ItemLimit {
-                        index,
-                        value,
-                        limit,
-                    },
-                }
-            })?;
-        let mut host = ParserHost {
-            context: self,
-            layout: layout.raw,
-            frame,
-        };
-        let result = body(&mut StoreInvocationParser { host: &mut host });
-        StoreExecutionState::settle_caught_unwind(
-            host.context.parts.ordinary.execution_state,
-            host.context.parts.ordinary.failure,
-        );
-        if result.is_err() {
-            host.context.stop_known_error();
-        }
-        let (result, exact) = match result {
-            Ok(StoreScanReturn::Exhausted(value)) => (Ok(value), true),
-            Ok(StoreScanReturn::Boundary(value)) => (Ok(value), false),
-            Err(cause) => (Err(cause), false),
-        };
-        let close = host.close(exact);
-        match result {
-            Err(cause) => {
-                let _ = close;
-                Err(cause)
-            }
-            Ok(value) => {
-                close?;
-                host.context.running()?;
-                if exact && host.context.boundary.is_some() {
-                    host.context.completed(1)?;
-                }
-                Ok(value)
-            }
-        }
-    }
-}
-
-struct ParserHost<'ctx, 'op, O, PP, U, const N: usize> {
-    context: &'ctx mut StoreInvocation<'op, O, PP, U>,
-    layout: WorkLayout<N>,
-    frame: ParserFrame<N>,
-}
-
-impl<O, PP, U, const N: usize> ParserHost<'_, '_, O, PP, U, N> {
-    fn close(&mut self, exact: bool) -> Result<(), StoreInvocationError> {
-        if !self.frame.active {
-            return Ok(());
-        }
-        let incomplete = exact && self.frame.remaining.iter().any(|amount| *amount != 0);
-        if incomplete {
-            StoreExecutionState::stop(
-                self.context.parts.ordinary.execution_state,
-                StoreExecutionState::IncompleteSuccess,
-            );
-            if self.context.boundary.is_none() {
-                record(
-                    self.context.parts.ordinary.failure,
-                    PreparationFailureCode::product_graph(ABANDONED),
-                );
-            }
-        }
-        ledger(
-            self.context.parts.ordinary.failure,
-            self.frame.resolve(&mut self.context.parts.work.work),
-        )?;
-        if incomplete {
-            return Err(StoreRuntimeError::ObservedWorkIncomplete.into());
-        }
-        Ok(())
-    }
-}
-
-impl<O, PP, U, const N: usize> Drop for ParserHost<'_, '_, O, PP, U, N> {
-    fn drop(&mut self) {
-        if self.frame.active {
-            mark_unwind(
-                self.context.parts.ordinary.execution_state,
-                self.context.parts.ordinary.failure,
-                self.context.boundary,
-            );
-            let _ = self.close(false);
-        }
-    }
-}
-
-/// The host resolves every prefix immediately on unwind. Direct calls latch abandonment;
-/// an active registry boundary retains UnwindPending until normal reuse/return or its real catch.
-struct ParserActionHost<'a, 'op, const N: usize> {
-    work: &'a mut WorkView<'op, StoreDimensionKey>,
-    frame: &'a mut ParserFrame<N>,
-    layout: WorkLayout<N>,
-    failure: &'a Cell<Option<PreparationFailureCode>>,
-    execution_state: &'a Cell<StoreExecutionState>,
-    boundary: Option<&'a StoreImporterBoundary>,
-    armed: bool,
-}
-
-impl<const N: usize> ParserActionHost<'_, '_, N> {
-    fn complete(&mut self, amounts: [u64; N]) -> Result<(), LedgerCause<StoreDimensionKey>> {
-        let result = self.frame.complete(&self.layout, self.work, amounts);
-        if result.is_err() {
-            record(self.failure, PreparationFailureCode::ledger());
-            let _ = self.frame.resolve(self.work);
-        }
-        self.armed = false;
-        result
-    }
-}
-
-impl<const N: usize> Drop for ParserActionHost<'_, '_, N> {
-    fn drop(&mut self) {
-        if self.armed {
-            mark_unwind(self.execution_state, self.failure, self.boundary);
-            if self.frame.active && self.frame.resolve(self.work).is_err() {
-                record(self.failure, PreparationFailureCode::ledger());
-            }
-        }
-    }
-}
-
-/// A short loan of one actual parser row and remainder, with no storage or callback runner.
-/// The enclosing host retains the frame and its armed unwind guard.
-pub struct StoreParserReadRow<'read> {
-    row: ParserReadRow<'read, StoreDimensionKey>,
-    failure: &'read Cell<Option<PreparationFailureCode>>,
-    debt: Option<&'read Cell<u16>>,
-    stopped: bool,
-}
-
-impl StoreParserReadRow<'_> {
-    /// Bounds unit-width reads by the actual numerical row and current control headroom.
-    /// The result reserves no work; a returned physical prefix must still be completed.
-    #[inline]
-    pub fn read_span_bound(&self, maximum: u64) -> u64 {
-        if self.stopped {
-            return 0;
-        }
-        let cadence = crate::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS as u64;
-        let maximum = maximum.min(cadence);
-        let maximum = self.debt.map_or(maximum, |debt| {
-            maximum.min(cadence.saturating_sub(u64::from(debt.get())))
-        });
-        self.row.successful_prefix_bound(maximum)
-    }
-
-    /// Returns false before a direct-mode checkpoint is due. End this loan and checkpoint
-    /// through the parser host before reading another unit; loan entry never resets debt.
-    #[inline]
-    pub fn ready_for_read(&mut self) -> Result<bool, StoreInvocationError> {
-        if self.stopped {
-            return Err(StoreRuntimeError::FallbackOnly.into());
-        }
-        match self.debt.map(|debt| checked_action_debt(debt.get(), 1)) {
-            None => Ok(true),
-            Some(Ok(next)) => Ok(next.is_some()),
-            Some(Err(())) => Err(self.reject_cost()),
-        }
-    }
-
-    /// Commits one literal returned read before any later policy, write or control action.
-    /// Numeric failure leaves row/remainder unchanged and stops every later call in this loan.
-    #[inline]
-    pub fn complete_read(&mut self, amount: u64) -> Result<(), StoreInvocationError> {
-        self.complete_read_with_cost(amount, 1)
-    }
-
-    /// Immediately completes normally returned reads of one work unit each.
-    /// Their literal count is also their bounded action cost, including in a batch.
-    #[inline]
-    pub fn complete_read_units(&mut self, units: NonZeroU64) -> Result<(), StoreInvocationError> {
-        self.complete_read_with_cost(units.get(), units.get())
-    }
-
-    #[inline]
-    fn complete_read_with_cost(
-        &mut self,
-        amount: u64,
-        cost: u64,
-    ) -> Result<(), StoreInvocationError> {
-        if self.stopped {
-            return Err(StoreRuntimeError::FallbackOnly.into());
-        }
-        let Ok(cost) = u16::try_from(cost) else {
-            return Err(self.reject_cost());
-        };
-        let next_debt = match checked_action_debt(self.debt.map_or(0, Cell::get), cost) {
-            Ok(Some(next)) => next,
-            Ok(None) | Err(()) => return Err(self.reject_cost()),
-        };
-        if let Err(cause) = self.row.complete(amount) {
-            self.stopped = true;
-            record(self.failure, PreparationFailureCode::ledger());
-            return Err(StoreRuntimeError::Ledger(cause).into());
-        }
-        if let Some(debt) = self.debt {
-            debt.set(next_debt);
-        }
-        Ok(())
-    }
-
-    fn reject_cost(&mut self) -> StoreInvocationError {
-        self.stopped = true;
-        record(
-            self.failure,
-            PreparationFailureCode::product_graph(INVALID_COST),
-        );
-        StoreRuntimeError::FallbackOnly.into()
-    }
-}
-
-/// A borrowed parser view. The host keeps the actual frame even if this borrow is forgotten.
-/// Only a parent has `child`; a child can perform prefixes and storage, then returns its borrow.
-///
-/// A valid sequential child precedes the parent's semantic completion:
-///
-/// ```
-/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
-/// use baozi_operation::__retained_store_integration::activation::{StoreInvocation, StoreInvocationError, StoreInvocationLayout};
-/// fn nested<'op, O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-///     context: &mut StoreInvocation<'op, O, P, U>, layout: StoreInvocationLayout<'op, 1>,
-/// ) -> Result<(), StoreInvocationError> {
-///     context.parser_parent::<_, StoreInvocationError, 1>(layout, [1], [None], |parent| {
-///         parent.child::<_, StoreInvocationError, 1>(layout, [1], [None], |child| child.run_prefix([1], 2, || Ok(())))?;
-///         parent.run_prefix([1], 3, || Ok(()))
-///     })
-/// }
-/// ```
-///
-/// The live child callback cannot reenter its borrowed parent:
-///
-/// ```compile_fail,E0499
-/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
-/// use baozi_operation::__retained_store_integration::activation::{StoreInvocation, StoreInvocationError, StoreInvocationLayout};
-/// fn overlap<'op, O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-///     context: &mut StoreInvocation<'op, O, P, U>, layout: StoreInvocationLayout<'op, 1>,
-/// ) -> Result<(), StoreInvocationError> {
-///     context.parser_parent::<_, StoreInvocationError, 1>(layout, [1], [None], |parent| {
-///         let parent_alias = &mut *parent;
-///         parent.child::<_, StoreInvocationError, 1>(layout, [1], [None], |_child| parent_alias.run_prefix([1], 1, || Ok(())))
-///     })
-/// }
-/// ```
-///
-/// A child borrow cannot escape its host frame:
-///
-/// ```compile_fail
-/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
-/// use baozi_operation::__retained_store_integration::activation::{StoreInvocation, StoreInvocationError, StoreInvocationLayout};
-/// fn child_escape<'op, O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-///     context: &mut StoreInvocation<'op, O, P, U>, layout: StoreInvocationLayout<'op, 1>,
-/// ) -> Result<(), StoreInvocationError> {
-///     context.parser_parent::<_, StoreInvocationError, 1>(layout, [0], [None], |parent| {
-///         let _escaped = parent.child::<_, StoreInvocationError, 1>(layout, [0], [None], |child| Ok::<_, StoreInvocationError>(child))?;
-///         Ok(())
-///     })
-/// }
-/// ```
-///
-/// `child` intentionally exists only on the present parent role (`CHILD = false`), so a
-/// present child role cannot open another child. The sequential-child positive above uses
-/// the same method on the permitted role; this is a role gate, not a stale-symbol example.
-///
-/// ```compile_fail,E0599
-/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
-/// use baozi_operation::__retained_store_integration::activation::{StoreInvocationParser, StoreInvocationError, StoreInvocationLayout};
-/// fn nested_child<'op, O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-///     child: &mut StoreInvocationParser<'_, '_, 'op, O, P, U, 1, true>, layout: StoreInvocationLayout<'op, 1>,
-/// ) {
-///     let _ = child.child::<(), StoreInvocationError, 1>(layout, [0], [None], |_| Ok(()));
-/// }
-/// ```
-pub struct StoreInvocationParser<'frame, 'ctx, 'op, O, PP, U, const N: usize, const CHILD: bool> {
-    host: &'frame mut ParserHost<'ctx, 'op, O, PP, U, N>,
-}
-
-impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, const N: usize, const CHILD: bool>
-    StoreInvocationParser<'_, '_, 'op, O, PP, U, N, CHILD>
-{
-    /// Copies the unresolved suffix of this actual host-owned parser frame.
-    pub fn remaining(&self) -> [u64; N] {
-        self.host.frame.remaining
-    }
-
-    /// Reborrows the same progress owner while this parser's numeric frame remains active.
-    pub fn report_progress(
-        &mut self,
-        phase: PP,
-        unit: U,
-        completed: u64,
-        total: Option<u64>,
-    ) -> Result<(), StoreInvocationError> {
-        self.host
-            .context
-            .report_progress(phase, unit, completed, total)
-    }
-
-    /// Runs a fallible parser piece and records its prefix only after success. A normal Err
-    /// closes the channel with prior verified pieces intact and returns the original error.
-    pub fn run_prefix<T, E: From<StoreInvocationError>>(
-        &mut self,
-        amounts: [u64; N],
-        control_cost: u16,
-        action: impl FnOnce() -> Result<T, E>,
-    ) -> Result<T, E> {
-        self.run_prefix_with_failure(amounts, control_cost, action, |_, cause| cause)
-    }
-
-    /// Trusted compound failure service; the decoder itself receives no context.
-    pub fn run_prefix_with_failure<T, P, E: From<StoreInvocationError>>(
-        &mut self,
-        amounts: [u64; N],
-        control_cost: u16,
-        action: impl FnOnce() -> Result<T, P>,
-        materialize: impl FnOnce(&mut Self, P) -> E,
-    ) -> Result<T, E> {
-        let mut slot = Some(|_storage: StoreOrdinaryStorage<'_, 'op, O, PP, U>| action());
-        self.run_prefix_with_storage(amounts, control_cost, &mut slot, E::from, materialize)
-    }
-
-    /// One guarded prefix runner; runtime projection precedes disposal of uncalled captures.
-    pub fn run_prefix_with_storage<T, P, E, F>(
-        &mut self,
-        amounts: [u64; N],
-        control_cost: u16,
-        action: &mut Option<F>,
-        project: impl FnOnce(StoreInvocationError) -> E,
-        materialize: impl FnOnce(&mut Self, P) -> E,
-    ) -> Result<T, E>
-    where
-        F: for<'s> FnOnce(StoreOrdinaryStorage<'s, 'op, O, PP, U>) -> Result<T, P>,
-    {
-        self.run_guarded_prefix(
-            Some(amounts),
-            control_cost,
-            action,
-            project,
-            materialize,
-            |_| amounts,
-        )
-    }
-
-    /// Records the literal completed amounts returned by one physical scanner invocation.
-    /// The existing parser admission bounds the result; no preliminary scan is required.
-    pub fn run_returned_prefix_with_storage<T, P, E, F>(
-        &mut self,
-        control_cost: u16,
-        action: &mut Option<F>,
-        project: impl FnOnce(StoreInvocationError) -> E,
-        materialize: impl FnOnce(&mut Self, P) -> E,
-    ) -> Result<T, E>
-    where
-        F: for<'s> FnOnce(StoreOrdinaryStorage<'s, 'op, O, PP, U>) -> Result<(T, [u64; N]), P>,
-    {
-        self.run_guarded_prefix(
-            None,
-            control_cost,
-            action,
-            project,
-            materialize,
-            |(_, amounts)| *amounts,
-        )
-        .map(|(value, _)| value)
-    }
-
-    fn run_guarded_prefix<T, P, E, F>(
-        &mut self,
-        expected: Option<[u64; N]>,
-        control_cost: u16,
-        action: &mut Option<F>,
-        project: impl FnOnce(StoreInvocationError) -> E,
-        materialize: impl FnOnce(&mut Self, P) -> E,
-        completed: impl FnOnce(&T) -> [u64; N],
-    ) -> Result<T, E>
-    where
-        F: for<'s> FnOnce(StoreOrdinaryStorage<'s, 'op, O, PP, U>) -> Result<T, P>,
-    {
-        let captured_cost = control_cost;
-        let entry = if self.host.context.boundary.is_none() {
-            let checkpoint = if !CHILD {
-                self.host.context.checkpoint()
-            } else {
-                Ok(())
-            };
-            match checkpoint {
-                Ok(()) => self.host.context.before(captured_cost),
-                Err(cause) => Err(cause),
-            }
-        } else {
-            self.host.context.running()
-        };
-        if let Err(cause) = entry {
-            return Err(project(cause));
-        }
-        if expected.is_some_and(|amounts| {
-            amounts
-                .iter()
-                .zip(self.host.frame.remaining)
-                .any(|(amount, remaining)| *amount > remaining)
-        }) {
-            let cause = self
-                .host
-                .context
-                .reject(StoreRuntimeError::ObservedWorkExceedsAdmitted);
-            return Err(project(cause));
-        }
-        let failure = self.host.context.parts.ordinary.failure;
-        let mut prefix = ParserActionHost {
-            work: &mut self.host.context.parts.work.work,
-            frame: &mut self.host.frame,
-            layout: self.host.layout,
-            failure,
-            execution_state: self.host.context.parts.ordinary.execution_state,
-            boundary: self.host.context.boundary,
-            armed: true,
-        };
-        let storage = StoreOrdinaryStorage {
-            domain: self.host.context.domain,
-            raw: &mut self.host.context.parts.ordinary,
-        };
-        let action = action
-            .take()
-            .expect("a host-owned prefix callback runs once");
-        let value = match action(storage) {
-            Ok(value) => value,
-            Err(cause) => {
-                prefix.armed = false;
-                drop(prefix);
-                return Err(self.materialize_error(cause, materialize));
-            }
-        };
-        let result = prefix.complete(completed(&value));
-        drop(prefix);
-        if let Err(cause) = result {
-            return Err(project(StoreRuntimeError::Ledger(cause).into()));
-        }
-        if self.host.context.boundary.is_none()
-            && let Err(cause) = self.host.context.completed(captured_cost)
-        {
-            return Err(project(cause));
-        }
-        Ok(value)
-    }
-
-    fn materialize_error<P, E>(
-        &mut self,
-        cause: P,
-        materialize: impl FnOnce(&mut Self, P) -> E,
-    ) -> E {
-        self.host.context.stop_known_error();
-        let owned = materialize(self, cause);
-        if self.host.frame.active {
-            let _ = ledger(
-                self.host.context.parts.ordinary.failure,
-                self.host
-                    .frame
-                    .resolve(&mut self.host.context.parts.work.work),
-            );
-        }
-        owned
-    }
-
-    /// A live loan excludes reentry of this parser role.
-    pub fn ordinary_storage(&mut self) -> StoreOrdinaryStorage<'_, 'op, O, PP, U> {
-        self.host.context.ordinary_storage()
-    }
-
-    pub fn failure_storage(&mut self) -> StoreFailureStorage<'_, 'op, O, PP, U> {
-        StoreFailureStorage {
-            context: self.host.context,
-        }
-    }
-
-    pub fn work_counters(
-        &self,
-        dimension: StoreDimensionKey,
-    ) -> Result<(u64, u64, u64), StoreInvocationError> {
-        self.host.context.work_counters(dimension)
-    }
-
-    pub fn prescribed_exit_checkpoint(&mut self) -> Result<(), StoreInvocationError> {
-        self.host.context.prescribed_exit_checkpoint()
-    }
-    pub fn reserve_failure_storage(
-        &mut self,
-        phase: StorePhaseKey,
-        dimension: StoreDimensionKey,
-        bytes: u64,
-        allocations: u64,
-    ) -> Result<RetainedStoreReservation<O>, StoreInvocationError> {
-        self.host
-            .context
-            .reserve_failure_storage(phase, dimension, bytes, allocations)
-    }
-    pub fn resize_failure_storage(
-        &self,
-        reservation: &mut RetainedStoreReservation<O>,
-        bytes: u64,
-    ) -> Result<(), StoreInvocationError> {
-        self.host.context.resize_failure_storage(reservation, bytes)
-    }
-
-    /// Explicit parser error/IO/control frontier, using the invocation's sole control owner.
-    pub fn checkpoint(&mut self) -> Result<(), StoreInvocationError> {
-        self.host.context.checkpoint()
-    }
-
-    /// Binds another group in the same invariant catalog.
-    pub fn bind_group<const M: usize>(
-        &mut self,
-        dimensions: [StoreDimensionKey; M],
-    ) -> Result<StoreInvocationLayout<'op, M>, StoreInvocationError> {
-        self.host.context.bind_group(dimensions)
-    }
-
-    /// Actual disjoint storage/Internal work while this attempted-only channel remains open.
-    pub fn allocate_bytes(
-        &mut self,
-        phase: StorePhaseKey,
-        dimension: StoreDimensionKey,
-        count: usize,
-    ) -> Result<crate::retained::RetainedStorage<Vec<u8>>, StoreInvocationError> {
-        self.host.context.allocate_bytes(phase, dimension, count)
-    }
-}
-
-impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
-    StoreInvocationParser<'_, '_, 'op, O, PP, U, 1, true>
-{
-    /// Lends the actual singleton row to a closed first-party read loop. Each read completes
-    /// immediately; a healthy return keeps the admitted frame open for the next region.
-    /// The loop must return before a due checkpoint; the host owns control and settlement.
-    ///
-    /// An owned result can leave the region; the borrowed row cannot:
-    ///
-    /// ```
-    /// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
-    /// use baozi_operation::__retained_store_integration::activation::{
-    ///     StoreInvocationError, StoreInvocationParser,
-    /// };
-    /// fn ready<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-    ///     child: &mut StoreInvocationParser<'_, '_, '_, O, P, U, 1, true>,
-    /// ) -> Result<bool, StoreInvocationError> {
-    ///     child.with_read_row(&mut |row| row.ready_for_read(), |cause| cause, |_, cause| cause)
-    /// }
-    /// ```
-    ///
-    /// ```compile_fail
-    /// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
-    /// use baozi_operation::__retained_store_integration::activation::{
-    ///     StoreInvocationError, StoreInvocationParser,
-    /// };
-    /// fn escape<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-    ///     child: &mut StoreInvocationParser<'_, '_, '_, O, P, U, 1, true>,
-    /// ) {
-    ///     let _escaped = child.with_read_row(
-    ///         &mut |row| Ok::<_, StoreInvocationError>(row),
-    ///         |cause| cause, |_, cause| cause,
-    ///     );
-    /// }
-    /// ```
-    pub fn with_read_row<T, P, E>(
-        &mut self,
-        body: &mut impl FnMut(&mut StoreParserReadRow<'_>) -> Result<T, P>,
-        project: impl FnOnce(StoreInvocationError) -> E,
-        materialize: impl FnOnce(&mut Self, P) -> E,
-    ) -> Result<T, E> {
-        if let Err(cause) = self.host.context.running() {
-            return Err(project(cause));
-        }
-        let failure = self.host.context.parts.ordinary.failure;
-        let debt = self
-            .host
-            .context
-            .boundary
-            .is_none()
-            .then_some(self.host.context.parts.ordinary.debt);
-        let mut scope = ParserActionHost {
-            work: &mut self.host.context.parts.work.work,
-            frame: &mut self.host.frame,
-            layout: self.host.layout,
-            failure,
-            execution_state: self.host.context.parts.ordinary.execution_state,
-            boundary: self.host.context.boundary,
-            armed: true,
-        };
-        let (result, stopped) = {
-            let row = match scope.frame.borrow_read_row(&scope.layout, scope.work) {
-                Ok(row) => row,
-                Err(cause) => {
-                    record(failure, PreparationFailureCode::ledger());
-                    let _ = scope.frame.resolve(scope.work);
-                    scope.armed = false;
-                    return Err(project(StoreRuntimeError::Ledger(cause).into()));
-                }
-            };
-            let mut reads = StoreParserReadRow {
-                row,
-                failure,
-                debt,
-                stopped: false,
-            };
-            let result = body(&mut reads);
-            (result, reads.stopped)
-        };
-        scope.armed = false;
-        drop(scope);
-        if stopped && result.is_ok() {
-            let _ = ledger(
-                failure,
-                self.host
-                    .frame
-                    .resolve(&mut self.host.context.parts.work.work),
-            );
-            let cause = project(StoreRuntimeError::FallbackOnly.into());
-            drop(result);
-            return Err(cause);
-        }
-        match result {
-            Ok(value) => {
-                self.host.context.running().map_err(project)?;
-                Ok(value)
-            }
-            Err(cause) => Err(self.materialize_error(cause, materialize)),
-        }
-    }
-}
-
-impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, const CHILD: bool>
-    StoreInvocationParser<'_, '_, 'op, O, PP, U, 1, CHILD>
-{
-    /// Admits another chunk only after consuming the prior chunk, without a per-item limit.
-    pub fn replenish(&mut self, amount: u64) -> Result<(), StoreInvocationError> {
-        self.host.context.running()?;
-        ledger(
-            self.host.context.parts.ordinary.failure,
-            self.host.frame.replenish(
-                &self.host.layout,
-                &mut self.host.context.parts.work.work,
-                amount,
-            ),
-        )
-    }
-}
-
-impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, const N: usize>
-    StoreInvocationParser<'_, '_, 'op, O, PP, U, N, false>
-{
-    pub fn complete_parent(&mut self) -> Result<(), StoreInvocationError> {
-        self.host.context.running()?;
-        let remaining = self.host.frame.remaining;
-        ledger(
-            self.host.context.parts.ordinary.failure,
-            self.host.frame.complete(
-                &self.host.layout,
-                &mut self.host.context.parts.work.work,
-                remaining,
-            ),
-        )
-    }
-
-    /// Sequential child reborrow; safe Rust prevents using the parent while this callback runs.
-    pub fn child<T, E: From<StoreInvocationError>, const M: usize>(
-        &mut self,
-        layout: StoreInvocationLayout<'op, M>,
-        amounts: [u64; M],
-        limits: [Option<u64>; M],
-        body: impl FnOnce(&mut StoreInvocationParser<'_, '_, 'op, O, PP, U, M, true>) -> Result<T, E>,
-    ) -> Result<T, E> {
-        self.host
-            .context
-            .parser_child(layout, amounts, limits, body)
-    }
-
-    /// Reborrows the parent's invocation for one trusted sequential text scan.
-    pub fn scan_child<T, E: From<StoreInvocationError>, const M: usize>(
-        &mut self,
-        layout: StoreInvocationLayout<'op, M>,
-        amounts: [u64; M],
-        limits: [Option<u64>; M],
-        body: impl FnOnce(
-            &mut StoreInvocationParser<'_, '_, 'op, O, PP, U, M, true>,
-        ) -> Result<StoreScanReturn<T>, E>,
-    ) -> Result<T, E> {
-        self.host
-            .context
-            .parser_scan_child(layout, amounts, limits, body)
     }
 }
 
@@ -1767,7 +937,7 @@ struct InvocationRegionGuard<'op> {
 
 enum RegionPolicy {
     RootLoan,
-    Parser,
+    Service,
     Exclusive,
 }
 
@@ -1811,12 +981,33 @@ impl<'inv, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, L>
         self.execute_region(Some(boundary), RegionPolicy::RootLoan, body)
     }
 
-    pub(crate) fn with_parser_execution<R, E: From<StoreInvocationError>>(
+    /// Lends host services; each service owns its actual polling and admission boundary.
+    pub(crate) fn with_service_execution<R, E: From<StoreInvocationError>>(
         &mut self,
         boundary: &StoreImporterBoundary,
         body: impl for<'op> FnOnce(&mut StoreInvocation<'op, O, PP, U>) -> Result<R, E>,
     ) -> Result<R, E> {
-        self.execute_region(Some(boundary), RegionPolicy::Parser, body)
+        let parts = self
+            .raw
+            .loan_mut()
+            .service_parts()
+            .map_err(map_execution_error)?;
+        let context = bind_invocation_context(parts, &self.domain, Some(boundary))?;
+        execute_invocation_region(context, RegionPolicy::Service, body)
+    }
+
+    /// A host checkpoint or admission does not need an execution region or storage view.
+    pub(crate) fn admit_service_work<const N: usize>(
+        &mut self,
+        dimensions: [StoreDimensionKey; N],
+        amounts: [u64; N],
+    ) -> Result<(), StoreRuntimeError> {
+        let hints = dimensions
+            .map(|key| usize::try_from(key.semantic_id().local().get() - 1).unwrap_or(usize::MAX));
+        self.raw
+            .loan_mut()
+            .admit_service_work(dimensions, amounts, hints)
+            .map_err(map_execution_error)
     }
 
     fn execute_region<R, E: From<StoreInvocationError>>(
@@ -1825,9 +1016,7 @@ impl<'inv, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, L>
         policy: RegionPolicy,
         body: impl for<'op> FnOnce(&mut StoreInvocation<'op, O, PP, U>) -> Result<R, E>,
     ) -> Result<R, E> {
-        let context = self
-            .invocation_context(boundary)
-            .map_err(StoreInvocationError::from)?;
+        let context = self.invocation_context(boundary)?;
         execute_invocation_region(context, policy, body)
     }
 
@@ -1862,9 +1051,7 @@ impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, L>
         &mut self,
         body: impl for<'op> FnOnce(&mut StoreInvocation<'op, O, PP, U>) -> Result<R, E>,
     ) -> Result<R, E> {
-        let context = self
-            .invocation_context()
-            .map_err(StoreInvocationError::from)?;
+        let context = self.invocation_context()?;
         execute_invocation_region(context, RegionPolicy::Exclusive, body)
     }
 
@@ -1881,16 +1068,10 @@ fn bind_invocation_context<'op, O: OperationOwner, PP: ProgressPhase, U: Progres
     domain: &'op StoreKeyDomain,
     boundary: Option<&'op StoreImporterBoundary>,
 ) -> Result<StoreInvocation<'op, O, PP, U>, StoreRuntimeError> {
-    let share_layout = runtime_ledger(
-        parts.ordinary.failure,
-        parts
-            .work
-            .bind(parts.share_work.charges().map(|(dimension, _)| dimension)),
-    )?;
     Ok(StoreInvocation {
         parts,
         domain,
-        share_layout,
+        share_layout: None,
         boundary,
         brand: PhantomData,
         local: PhantomData,
@@ -1908,8 +1089,7 @@ where
     U: ProgressUnit,
     E: From<StoreInvocationError>,
 {
-    let context =
-        bind_invocation_context(parts, domain, None).map_err(StoreInvocationError::from)?;
+    let context = bind_invocation_context(parts, domain, None)?;
     execute_invocation_region(context, RegionPolicy::Exclusive, body)
 }
 
@@ -1929,6 +1109,24 @@ fn execute_invocation_region<
         guard: InvocationRegionGuard::new(&context),
         context,
     };
+    if matches!(policy, RegionPolicy::Service) {
+        let result = body(&mut host.context);
+        if result.is_err() {
+            host.context.stop_known_error();
+        }
+        let result = match result {
+            Err(cause) => Err(cause),
+            Ok(value) => crate::retained::check_service_state(
+                host.context.parts.ordinary.failure,
+                host.context.parts.ordinary.execution_state,
+                || host.context.parts.ordinary.poll.recorded_control_cause(),
+            )
+            .map_err(|cause| map_execution_error(cause).into())
+            .map(|()| value),
+        };
+        host.guard.resolved = true;
+        return result;
+    }
     host.context.checkpoint()?;
     let result = body(&mut host.context);
     StoreExecutionState::settle_caught_unwind(
@@ -1938,7 +1136,7 @@ fn execute_invocation_region<
     if result.is_err() {
         host.context.stop_known_error();
     }
-    let mut close = ledger(
+    let mut close = runtime_ledger(
         host.context.parts.ordinary.failure,
         host.context.parts.work.check_quiescent(),
     );

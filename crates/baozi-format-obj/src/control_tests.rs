@@ -146,7 +146,7 @@ fn cancellation_after_a_real_obj_face_preserves_the_exact_prefix() {
         (ImportDimension::Vertices, 3),
     ] {
         let row = failure.ledger().dimension(dimension).unwrap();
-        assert_eq!(row.consumed(), completed, "{dimension:?}");
+        assert_eq!(row.consumed(), 0, "{dimension:?}");
         assert_eq!(row.attempted(), completed, "{dimension:?}");
     }
     assert_eq!(failure.ledger().current_live_bytes(), 0);

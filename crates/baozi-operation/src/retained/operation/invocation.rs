@@ -489,8 +489,70 @@ where
         account: &'loan PhysicalStorageAccount,
         share_work: RetainedHandleSharePlan<D>,
     ) -> Result<ExclusiveOperationParts<'loan, O, P, PP, U, D>, ExecutionError<D>> {
+        self.into_execution_parts(account, share_work, false)
+    }
+
+    pub(crate) fn admit_service_work<const N: usize>(
+        &mut self,
+        dimensions: [D; N],
+        amounts: [u64; N],
+        hints: [usize; N],
+    ) -> Result<(), ExecutionError<D>> {
+        check_service_state(
+            &self.lifecycle.sticky_terminal_cause,
+            &self.lifecycle.execution_state,
+            || self.coordinator.recorded_control_cause(),
+        )?;
+        let result = (|| {
+            self.coordinator.poll().map_err(|cause| {
+                record_terminal_cause_with_precedence(
+                    &self.lifecycle.sticky_terminal_cause,
+                    PreparationFailureCode::from_control(&cause),
+                );
+                ExecutionError::Control(cause)
+            })?;
+            self.lifecycle.control_action_debt.set(0);
+            self.coordinator
+                .ledger_mut()
+                .charge_attempted_indexed(dimensions, amounts, hints)
+                .map_err(|cause| {
+                    record_terminal_cause_with_precedence(
+                        &self.lifecycle.sticky_terminal_cause,
+                        PreparationFailureCode::ledger(),
+                    );
+                    ExecutionError::Ledger(cause)
+                })
+        })();
+        if result.is_err() {
+            StoreExecutionState::stop(
+                &self.lifecycle.execution_state,
+                StoreExecutionState::KnownError,
+            );
+        }
+        result
+    }
+
+    pub(crate) fn into_service_parts(
+        self,
+        account: &'loan PhysicalStorageAccount,
+        share_work: RetainedHandleSharePlan<D>,
+    ) -> Result<ExclusiveOperationParts<'loan, O, P, PP, U, D>, ExecutionError<D>> {
+        self.into_execution_parts(account, share_work, true)
+    }
+
+    fn into_execution_parts(
+        self,
+        account: &'loan PhysicalStorageAccount,
+        share_work: RetainedHandleSharePlan<D>,
+        service: bool,
+    ) -> Result<ExclusiveOperationParts<'loan, O, P, PP, U, D>, ExecutionError<D>> {
         let (poll, progress, ledger) = self.coordinator.into_exclusive_progress_and_ledger();
-        let (work, storage) = ledger.into_exclusive().map_err(|cause| {
+        let parts = if service {
+            ledger.into_service()
+        } else {
+            ledger.into_exclusive()
+        };
+        let (work, storage) = parts.map_err(|cause| {
             record_terminal_cause_with_precedence(
                 &self.lifecycle.sticky_terminal_cause,
                 PreparationFailureCode::ledger(),

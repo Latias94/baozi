@@ -43,6 +43,14 @@ impl<'input> MetadataAuthoringEntry<'input> {
         }
     }
 
+    /// Returns the source-object owner, or `None` for metadata attached to an entity.
+    pub const fn source(self) -> Option<SourceIdentityLocalId> {
+        match self.owner {
+            MetadataAuthoringOwner::SourceObject(source) => Some(source),
+            MetadataAuthoringOwner::Entity(_) => None,
+        }
+    }
+
     pub(in crate::canonical_scene::store) const fn owner(self) -> MetadataAuthoringOwner {
         self.owner
     }
@@ -75,9 +83,8 @@ impl<'input> MetadataAuthoringBatch<'input> {
         Self { entries: &[] }
     }
 
-    pub(in crate::canonical_scene::store) const fn entries(
-        self,
-    ) -> &'input [MetadataAuthoringEntry<'input>] {
+    /// Returns the borrowed entries in producer order.
+    pub const fn entries(self) -> &'input [MetadataAuthoringEntry<'input>] {
         self.entries
     }
 }

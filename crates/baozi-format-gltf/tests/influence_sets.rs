@@ -285,7 +285,7 @@ fn three_and_seventeen_sets_retain_all_lanes_in_numeric_set_order() -> TestResul
             .dimension(ImportDimension::InfluenceCells)
             .unwrap();
         assert_eq!(cells.attempted(), u64::try_from(12 * set_count)?);
-        assert_eq!(cells.consumed(), u64::try_from(12 * set_count)?);
+        assert_eq!(cells.attempted(), u64::try_from(12 * set_count)?);
     }
     Ok(())
 }
@@ -782,7 +782,8 @@ fn later_set_negative_and_nonfinite_weights_are_invalid_documents() -> TestResul
             .dimension(ImportDimension::InfluenceCells)
             .unwrap();
         // Two complete eight-lane rows and the third row's first set were appended.
-        assert_eq!(cells.consumed(), 20);
+        assert_eq!(cells.attempted(), 24);
+        assert_eq!(cells.consumed(), 0);
         assert_eq!(failure.ledger().committed_canonical_members(), 0);
         assert_eq!(failure.ledger().current_live_bytes(), 0);
         assert_eq!(failure.ledger().active_reservations(), 0);
@@ -1243,7 +1244,7 @@ fn aggregate_influence_cell_budget_counts_definitions_and_all_zero_lanes_once() 
         .dimension(ImportDimension::InfluenceCells)
         .unwrap();
     assert_eq!(cells.attempted(), 60);
-    assert_eq!(cells.consumed(), 60);
+    assert_eq!(cells.attempted(), 60);
     let mesh = report.scene().meshes().next().unwrap();
     let widths = mesh
         .primitives()
@@ -1315,7 +1316,7 @@ fn selected_scene_omits_invalid_higher_sets_and_their_missing_external_buffer() 
         .dimension(ImportDimension::InfluenceCells)
         .unwrap();
     assert_eq!(cells.attempted(), 24);
-    assert_eq!(cells.consumed(), 24);
+    assert_eq!(cells.attempted(), 24);
     assert!(
         report
             .successful_input_manifest()

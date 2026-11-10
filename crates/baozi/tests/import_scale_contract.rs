@@ -6,13 +6,12 @@ use baozi::{ImportDimension, ImportLedgerSnapshot, ImportReport, Importer};
 use baozi_test_support::{ObjScale, ObjScaleFixture};
 use common::{scene_snapshot_with_limits, snapshot_line};
 
-fn assert_counter(report: &ImportReport, dimension: ImportDimension, expected: u64) {
+fn assert_admission(report: &ImportReport, dimension: ImportDimension, expected: u64) {
     let evidence = report
         .ledger()
         .dimension(dimension)
         .expect("scale contract dimension should exist");
     assert_eq!(evidence.attempted(), expected, "{dimension:?} attempted");
-    assert_eq!(evidence.consumed(), expected, "{dimension:?} consumed");
 }
 
 fn assert_clean_terminal_ledger(ledger: &ImportLedgerSnapshot) {
@@ -70,22 +69,31 @@ fn obj_scale_work_is_affine_and_declared_live_memory_stays_inside_reviewed_envel
             "normalization=none payload=dense elements=3"
         )));
 
-        assert_counter(
+        assert_admission(
             &report,
             ImportDimension::PrimaryBytes,
             fixture.bytes().len() as u64,
         );
-        assert_counter(
+        assert_eq!(
+            report
+                .ledger()
+                .dimension(ImportDimension::PrimaryBytes)
+                .unwrap()
+                .consumed(),
+            fixture.bytes().len() as u64,
+            "host input acquisition records actual consumed bytes",
+        );
+        assert_admission(
             &report,
             ImportDimension::Records,
             fixture.expected_record_count(),
         );
-        assert_counter(
+        assert_admission(
             &report,
             ImportDimension::Tokens,
             fixture.expected_token_count(),
         );
-        assert_counter(&report, ImportDimension::Faces, fixture.face_count() as u64);
+        assert_admission(&report, ImportDimension::Faces, fixture.face_count() as u64);
         assert_clean_terminal_ledger(report.ledger());
         assert!(report.ledger().peak_live_bytes() > 0);
         assert!(

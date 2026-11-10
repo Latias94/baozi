@@ -20,14 +20,17 @@ Use `positions()`, `normals(domain)`, `texcoords(set, domain)`, or
 domain; other lookups require the complete semantic/domain key because one primitive may retain
 distinct Vertex and Corner streams for the same semantic. Lookup is linear in that primitive's
 attribute count. Iteration retains borrowed namespaced custom semantics instead of allocating a
-name for each read.
+name for each read. A custom key exposes `namespace()`, `local_name()` and `as_str()`;
+its local name preserves the source spelling, so `_TEMPERATURE` and `_temperature` differ.
 
 `AttributeData` distinguishes dense and sparse F32/F64/U32/I32 payloads. Dense `values`
 are tightly packed scalars with an explicit lane count. Sparse payloads expose sorted logical element
 indices, one explicit element per index, and one default element. `AttributeRef::len()` includes
 implicit defaults. Applications must choose how to consume these representations; readers do not
-implicitly densify or reduce precision. Position, Normal, Tangent and Texcoord streams retain
+implicitly densify or reduce precision. Position, Normal, Tangent, Texcoord and Color streams retain
 their admitted F32 or F64 width independently; custom F64 PLY data also remains F64.
+Normals can occupy the Face domain, including source STL facets, without expanding one value
+per vertex. Explicit tuple readers and geometry edits follow that domain's face origins.
 
 `attribute.element(index: usize)` selects one logical element as
 `Option<AttributeElement<'scene>>`. `AttributeElement::F32`, `F64`, `U32`, and `I32` contain borrowed

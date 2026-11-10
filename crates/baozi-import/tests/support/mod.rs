@@ -12,20 +12,20 @@ use baozi_import::authoring::{
     SceneAuthoringBatch, SceneSpace, SpatialAuthoringBatch,
 };
 use baozi_import::{
-    DependencyOutcome, DependencyRoleId, DependencySnapshot, ParseContext, ParseResult, ParseRoot,
+    DependencyOutcome, DependencyRoleId, DependencySnapshot, ParseContext, ParseResult,
 };
 
-pub(crate) fn root_dependency<'op, 'session>(
-    scope: &mut ParseRoot<'_, 'op, 'session>,
+pub(crate) fn root_dependency<'session>(
+    scope: &mut ParseContext<'session, '_>,
     role: &DependencyRoleId,
     hostile_reference: &str,
 ) -> ParseResult<DependencyOutcome<'session>> {
-    let origin = scope.services()?.root_origin();
+    let origin = scope.root_origin();
     scope.dependency(&origin, role, hostile_reference)
 }
 
-pub(crate) fn required_root_dependency<'op, 'session>(
-    scope: &mut ParseRoot<'_, 'op, 'session>,
+pub(crate) fn required_root_dependency<'session>(
+    scope: &mut ParseContext<'session, '_>,
     role: &DependencyRoleId,
     hostile_reference: &str,
 ) -> ParseResult<DependencySnapshot<'session>> {

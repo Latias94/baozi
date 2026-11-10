@@ -5,166 +5,104 @@ use baozi_import::authoring::{
 };
 use baozi_import::{
     ConformedTextInput, DependencyOrigin, DependencySnapshot, DiagnosticCode, DiagnosticSeverity,
-    ImportProgressPhase, ImportStorageClass, ImportWorkClass, MeteredOrderedMap, MeteredString,
-    MeteredVec, ParseChildren, ParseFailure, ParseParser, ParseResult, ParseRoot, ParseServices,
-    SourceScopeEntityKind, TextInputLine,
+    ImportProgressPhase, ImportWorkClass, MeteredOrderedMap, MeteredString, MeteredVec,
+    ParseContext, ParseFailure, ParseResult, SourceScopeEntityKind, TextInputLine,
 };
 use std::cmp::Ordering;
 use std::fmt;
 
-use parser::usize_amount;
+use parser::{owned_string, usize_amount};
 
-const INTERRUPTIBLE_WORK_CHUNK: u64 = 64;
+const INTERRUPTIBLE_WORK_CHUNK: usize = 64;
 const MAX_NUMERIC_LITERAL_BYTES: usize = 128;
 
-pub(crate) struct ComparisonWork<'meter, 'parser, 'frame, 'ctx, 'op, 'session> {
-    work: &'meter mut ParseParser<'parser, 'frame, 'ctx, 'op, 'session, 1, true>,
-    leaves_until_poll: u64,
+pub(crate) fn compare<T>(
+    context: &mut ParseContext<'_, '_>,
+    action: impl FnOnce() -> T,
+) -> ParseResult<T> {
+    context.charge(ImportWorkClass::WorkUnits, 1)?;
+    Ok(action())
 }
 
-impl<'meter, 'parser, 'frame, 'ctx, 'op, 'session>
-    ComparisonWork<'meter, 'parser, 'frame, 'ctx, 'op, 'session>
-{
-    fn new(work: &'meter mut ParseParser<'parser, 'frame, 'ctx, 'op, 'session, 1, true>) -> Self {
-        Self {
-            work,
-            leaves_until_poll: INTERRUPTIBLE_WORK_CHUNK,
+pub(crate) fn compare_str(
+    context: &mut ParseContext<'_, '_>,
+    left: &str,
+    right: &str,
+) -> ParseResult<Ordering> {
+    let shared = left.len().min(right.len());
+    for start in (0..shared).step_by(INTERRUPTIBLE_WORK_CHUNK) {
+        let end = start.saturating_add(INTERRUPTIBLE_WORK_CHUNK).min(shared);
+        context.charge(ImportWorkClass::WorkUnits, (end - start) as u64)?;
+        match left.as_bytes()[start..end].cmp(&right.as_bytes()[start..end]) {
+            Ordering::Equal => {}
+            ordering => return Ok(ordering),
         }
     }
-
-    pub(crate) fn run_leaf<T>(&mut self, compare: impl FnOnce() -> T) -> ParseResult<T> {
-        // Admit only the next bounded comparison, then publish its actual completion.
-        // Polling is batched independently so a short tail never consumes unused work.
-        self.work.replenish(1)?;
-        let value = self.work.run([1], || Ok::<_, ParseFailure>(compare()))?;
-        self.leaves_until_poll -= 1;
-        if self.leaves_until_poll == 0 {
-            self.work.poll()?;
-            self.leaves_until_poll = INTERRUPTIBLE_WORK_CHUNK;
-        }
-        Ok(value)
-    }
-
-    pub(crate) fn compare_str(&mut self, left: &str, right: &str) -> ParseResult<Ordering> {
-        for (left, right) in left.as_bytes().iter().zip(right.as_bytes()) {
-            match self.run_leaf(|| left.cmp(right))? {
-                Ordering::Equal => {}
-                ordering => return Ok(ordering),
-            }
-        }
-        self.run_leaf(|| left.len().cmp(&right.len()))
-    }
+    compare(context, || left.len().cmp(&right.len()))
 }
 
-pub(crate) fn interruptible_sort_by<'op, 'session, T>(
-    children: &mut ParseChildren<'_, 'op, 'session>,
+pub(crate) fn interruptible_sort_by<'session, 'inv: 'session, T>(
+    context: &mut ParseContext<'session, 'inv>,
     values: &mut MeteredVec<'_, T>,
-    mut compare: impl FnMut(
-        &mut ComparisonWork<'_, '_, '_, '_, 'op, 'session>,
-        &T,
-        &T,
-    ) -> ParseResult<Ordering>,
+    mut compare: impl FnMut(&mut ParseContext<'session, 'inv>, &T, &T) -> ParseResult<Ordering>,
 ) -> ParseResult<()> {
-    if values.len() <= 1 {
-        return Ok(());
-    }
-    let comparison_work = children.bind_group([ImportWorkClass::WorkUnits])?;
-    children.child(&comparison_work, [0], |ledger_work| {
-        let mut work = ComparisonWork::new(ledger_work);
-        values.try_sort_unstable_by(|left, right| compare(&mut work, left, right))
-    })
+    values.try_sort_unstable_by(|left, right| compare(context, left, right))
 }
 
-pub(crate) fn interruptible_dedup_by<'op, 'session, T>(
-    children: &mut ParseChildren<'_, 'op, 'session>,
+pub(crate) fn interruptible_dedup_by<'session, 'inv: 'session, T>(
+    context: &mut ParseContext<'session, 'inv>,
     values: &mut MeteredVec<'_, T>,
-    mut equivalent: impl FnMut(
-        &mut ComparisonWork<'_, '_, '_, '_, 'op, 'session>,
-        &T,
-        &T,
-    ) -> ParseResult<bool>,
+    mut equivalent: impl FnMut(&mut ParseContext<'session, 'inv>, &T, &T) -> ParseResult<bool>,
 ) -> ParseResult<()> {
-    if values.len() <= 1 {
-        return Ok(());
-    }
     let previous_len = values.len();
-    let comparison_work = children.bind_group([ImportWorkClass::WorkUnits])?;
-    let retained_len = children.child(&comparison_work, [0], |ledger_work| {
-        let mut work = ComparisonWork::new(ledger_work);
-        let retained_len = values
-            .try_partition_dedup_by(|previous, current| equivalent(&mut work, previous, current))?;
-        Ok::<_, ParseFailure>(retained_len)
-    })?;
+    let retained_len = values
+        .try_partition_dedup_by(|previous, current| equivalent(context, previous, current))?;
     for_work_chunks(
-        children,
+        context,
         previous_len - retained_len,
         "obj-dedup-drop-work",
-        |work, range| {
-            work.run([range.len() as u64], || {
-                values.truncate(values.len() - range.len());
-                Ok::<_, ParseFailure>(())
-            })
+        |_, range| {
+            values.truncate(values.len() - range.len());
+            Ok(())
         },
     )
 }
 
-pub(crate) fn interruptible_binary_search_by<'op, 'session, T>(
-    children: &mut ParseChildren<'_, 'op, 'session>,
+pub(crate) fn interruptible_binary_search_by<'session, 'inv: 'session, T>(
+    context: &mut ParseContext<'session, 'inv>,
     values: &[T],
-    mut compare: impl FnMut(
-        &mut ComparisonWork<'_, '_, '_, '_, 'op, 'session>,
-        &T,
-    ) -> ParseResult<Ordering>,
+    mut compare: impl FnMut(&mut ParseContext<'session, 'inv>, &T) -> ParseResult<Ordering>,
 ) -> ParseResult<Option<usize>> {
-    if values.is_empty() {
-        return Ok(None);
-    }
-    let comparison_work = children.bind_group([ImportWorkClass::WorkUnits])?;
-    children.child(&comparison_work, [0], |ledger_work| {
-        let mut work = ComparisonWork::new(ledger_work);
-        let mut left = 0usize;
-        let mut right = values.len();
-        let mut found = None;
-        while left < right {
-            let middle = left + (right - left) / 2;
-            match compare(&mut work, &values[middle])? {
-                Ordering::Less => left = middle + 1,
-                Ordering::Greater => right = middle,
-                Ordering::Equal => {
-                    found = Some(middle);
-                    break;
-                }
-            }
+    let mut left = 0;
+    let mut right = values.len();
+    while left < right {
+        let middle = left + (right - left) / 2;
+        match compare(context, &values[middle])? {
+            Ordering::Less => left = middle + 1,
+            Ordering::Greater => right = middle,
+            Ordering::Equal => return Ok(Some(middle)),
         }
-        Ok(found)
-    })
+    }
+    Ok(None)
 }
 
-// Visitors publish completed items or atomic ranges before any later fallible work.
-pub(crate) fn for_work_chunks<'op, 'session>(
-    children: &mut ParseChildren<'_, 'op, 'session>,
+pub(crate) fn for_work_chunks<'session, 'inv: 'session>(
+    context: &mut ParseContext<'session, 'inv>,
     len: usize,
     resource: &'static str,
-    mut visit: impl FnMut(
-        &mut ParseParser<'_, '_, '_, 'op, 'session, 1, true>,
-        std::ops::Range<usize>,
-    ) -> ParseResult<()>,
+    mut visit: impl FnMut(&mut ParseContext<'session, 'inv>, std::ops::Range<usize>) -> ParseResult<()>,
 ) -> ParseResult<()> {
-    let work_group = children.bind_group([ImportWorkClass::WorkUnits])?;
-    let mut start = 0usize;
-    while start < len {
-        let end = start
-            .checked_add(INTERRUPTIBLE_WORK_CHUNK as usize)
-            .map_or(len, |end| end.min(len));
-        let amount = usize_amount(&children.services()?, end - start, resource)?;
-        children.child(&work_group, [amount], |work| visit(work, start..end))?;
-        start = end;
+    for start in (0..len).step_by(INTERRUPTIBLE_WORK_CHUNK) {
+        let end = start.saturating_add(INTERRUPTIBLE_WORK_CHUNK).min(len);
+        let amount = usize_amount(context, end - start, resource)?;
+        context.charge(ImportWorkClass::WorkUnits, amount)?;
+        visit(context, start..end)?;
     }
-    Ok(())
+    context.poll()
 }
 
 pub(crate) fn interruptible_str_eq(
-    children: &mut ParseChildren<'_, '_, '_>,
+    context: &mut ParseContext<'_, '_>,
     left: &str,
     right: &str,
     resource: &'static str,
@@ -174,16 +112,19 @@ pub(crate) fn interruptible_str_eq(
     }
     let left = left.as_bytes();
     let right = right.as_bytes();
-    let mut equal = true;
-    for_work_chunks(children, left.len(), resource, |work, range| {
-        work.run([range.len() as u64], || {
-            if left[range.clone()] != right[range] {
-                equal = false;
-            }
-            Ok::<_, ParseFailure>(())
-        })
-    })?;
-    Ok(equal)
+    for start in (0..left.len()).step_by(parser::SCAN_CHUNK_BYTES) {
+        let end = start
+            .saturating_add(parser::SCAN_CHUNK_BYTES)
+            .min(left.len());
+        context.charge(
+            ImportWorkClass::WorkUnits,
+            usize_amount(context, end - start, resource)?,
+        )?;
+        if left[start..end] != right[start..end] {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub(crate) struct MaterialLibrary<'session> {
@@ -248,7 +189,7 @@ impl Ord for ParsedString<'_> {
 
 impl<'session> ParsedMaterial<'session> {
     fn new(
-        exec: &mut ParseServices<'_, '_, 'session>,
+        context: &mut ParseContext<'session, '_>,
         name: MeteredString<'session>,
         order: usize,
     ) -> Self {
@@ -260,10 +201,7 @@ impl<'session> ParsedMaterial<'session> {
             specular: Vec3::ZERO,
             emissive: Color::linear_rgba(0.0, 0.0, 0.0, 1.0),
             metadata: ParsedMetadata {
-                entries: exec.metered_ordered_map(
-                    ImportStorageClass::FormatNormalization,
-                    "obj-mtl-metadata-entries",
-                ),
+                entries: context.ordered_map("obj-mtl-metadata-entries"),
             },
             diffuse_texture: None,
         }
@@ -279,53 +217,40 @@ impl ParsedMetadata<'_> {
 }
 
 pub(crate) fn load_libraries<'session>(
-    root: &mut ParseRoot<'_, '_, 'session>,
+    context: &mut ParseContext<'session, '_>,
     options: &ObjImportOptions,
     mtllibs: &[MeteredString<'session>],
 ) -> ParseResult<MaterialLibrary<'session>> {
     let role = material_library_role();
-    let exec = &mut root.services()?;
     let mut library = MaterialLibrary {
-        materials: exec.metered_vec(ImportStorageClass::FormatNormalization, "obj-mtl-materials"),
-        origins: exec.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "obj-mtl-resource-origins",
-        ),
+        materials: context.vec("obj-mtl-materials"),
+        origins: context.vec("obj-mtl-resource-origins"),
         next_order: 0,
     };
-    library.origins.try_reserve(exec, mtllibs.len())?;
-    let origin_root = exec.root_origin();
-    let token_work = parser::TokenWorkLayouts::bind(&mut root.children()?)?;
+    context.reserve(&mut library.origins, mtllibs.len())?;
+    let origin_root = context.root_origin();
     for mtllib in mtllibs {
-        let outcome = root.dependency(&origin_root, &role, mtllib.as_str())?;
+        let outcome = context.dependency(&origin_root, &role, mtllib.as_str())?;
         match outcome.into_result() {
             Ok(snapshot) => {
                 let origin = library.origins.len();
                 let dependency_origin = snapshot.origin();
-                let raw_limit = root.services()?.limits().max_dependency_asset_bytes;
+                let raw_limit = context.limits().max_dependency_asset_bytes;
                 parser::with_obj_dependency_text_limit(
-                    &mut root.children()?,
+                    context,
                     options,
                     snapshot.diagnostic_source(),
                     "obj-mtl-text",
                     raw_limit,
-                    |exec, text, recoveries| {
-                        parse_mtl(
-                            exec,
-                            &token_work,
-                            &snapshot,
-                            text,
-                            recoveries,
-                            origin,
-                            &mut library,
-                        )
+                    |context, text, recoveries| {
+                        parse_mtl(context, &snapshot, text, recoveries, origin, &mut library)
                     },
                 )?;
                 drop(snapshot);
                 library.origins.try_push_reserved(dependency_origin)?;
             }
             Err(evidence) => push_warning(
-                &mut root.services()?,
+                context,
                 None,
                 "obj.mtl_unavailable",
                 format_args!(
@@ -337,20 +262,20 @@ pub(crate) fn load_libraries<'session>(
             )?,
         }
     }
-    finalize_materials(&mut root.children()?, &mut library)?;
+    finalize_materials(context, &mut library)?;
     Ok(library)
 }
 
 impl<'session> MaterialLibrary<'session> {
     pub(crate) fn find<'library>(
         &'library self,
-        children: &mut ParseChildren<'_, '_, '_>,
+        context: &mut ParseContext<'_, '_>,
         name: &str,
     ) -> ParseResult<Option<&'library ParsedMaterial<'session>>> {
         let index = interruptible_binary_search_by(
-            children,
+            context,
             self.materials.as_slice(),
-            |work, material| work.compare_str(material.name.as_str(), name),
+            |work, material| compare_str(work, material.name.as_str(), name),
         )?;
         Ok(index.map(|index| &self.materials.as_slice()[index]))
     }
@@ -360,9 +285,8 @@ impl<'session> MaterialLibrary<'session> {
     }
 }
 
-fn parse_mtl<'op, 'session>(
-    children: &mut ParseChildren<'_, 'op, 'session>,
-    token_work: &parser::TokenWorkLayouts<'op>,
+fn parse_mtl<'session>(
+    context: &mut ParseContext<'session, '_>,
     snapshot: &DependencySnapshot<'_>,
     text: &ConformedTextInput<'_>,
     recoveries: &mut baozi_import::TextInputRecoveryTracker<'_, 'session>,
@@ -371,41 +295,23 @@ fn parse_mtl<'op, 'session>(
 ) -> ParseResult<()> {
     let mut current = None;
     let mut tokens = MtlTokenBuffer {
-        values: children
-            .services()?
-            .metered_vec(ImportStorageClass::FormatNormalization, "obj-mtl-tokens"),
+        values: context.vec("obj-mtl-tokens"),
         comment_start: None,
     };
-    let mut scan_scratch = parser::TokenScanScratch::new();
-
-    let record_work = children.bind_group([ImportWorkClass::Records])?;
     for decoded_line in text.lines() {
-        let line_number = u32::try_from(decoded_line.number()).map_err(|_| {
-            children
-                .error_view()
-                .resource_limit_exceeded("line-count", u64::from(u32::MAX))
-        })?;
-        // A decoded line becomes a consumed record as soon as this parser admits it for
-        // processing. Child token, string, and resolution work starts only after that admission.
-        let raw_line = children.child(&record_work, [1], |work| {
-            work.run([1], || Ok::<_, ParseFailure>(decoded_line.text()))
-        })?;
-        tokenize_mtl(
-            children,
-            token_work,
-            &mut scan_scratch,
-            &decoded_line,
-            &mut tokens,
-        )?;
-        let exec = &mut children.services()?;
+        let line_number = u32::try_from(decoded_line.number())
+            .map_err(|_| context.resource_limit_exceeded("line-count", u64::from(u32::MAX)))?;
+        context.charge(ImportWorkClass::Records, 1)?;
+        let raw_line = decoded_line.text();
+        tokenize_mtl(context, &decoded_line, &mut tokens)?;
         let keyword = tokens.first().map(|token| token.text);
         let allowed_value = match keyword {
             Some("newmtl") => trailing_mtl_token_range(&tokens),
-            Some("map_Kd") => recovery_map_path_range(exec, &tokens[1..])?,
+            Some("map_Kd") => recovery_map_path_range(context, &tokens[1..])?,
             _ => None,
         };
         parser::authorize_line_recoveries(
-            exec,
+            context,
             recoveries,
             &decoded_line,
             allowed_value,
@@ -417,19 +323,19 @@ fn parse_mtl<'op, 'session>(
 
         match keyword {
             "newmtl" => {
-                flush_material(exec, library, current.take())?;
+                flush_material(context, library, current.take())?;
                 let name = trailing_text_after_keyword(raw_line, &tokens).unwrap_or_default();
                 if name.is_empty() {
                     push_dependency_warning(
-                        exec,
+                        context,
                         snapshot,
                         Some((line_number, 1)),
                         "obj.mtl_empty_name",
                         format_args!("MTL newmtl has no material name"),
                     )?;
-                } else if name.len() > parser::max_text_value_bytes(exec) {
+                } else if name.len() > parser::max_text_value_bytes(context) {
                     push_dependency_warning(
-                        exec,
+                        context,
                         snapshot,
                         Some((line_number, 1)),
                         "obj.mtl_name_limit",
@@ -440,14 +346,14 @@ fn parse_mtl<'op, 'session>(
                     library.next_order = library
                         .next_order
                         .checked_add(1)
-                        .ok_or_else(|| exec.allocation_failure("obj-mtl-material-order"))?;
-                    let name = owned_string(children, name, "obj-mtl-material-name")?;
-                    current = Some(ParsedMaterial::new(&mut children.services()?, name, order));
+                        .ok_or_else(|| context.allocation_failure("obj-mtl-material-order"))?;
+                    let name = owned_string(context, name, "obj-mtl-material-name")?;
+                    current = Some(ParsedMaterial::new(context, name, order));
                 }
             }
             "Kd" => {
                 if let Some(material) = current.as_mut()
-                    && let Some(color) = parse_color(exec, snapshot, &tokens, line_number, "Kd")?
+                    && let Some(color) = parse_color(context, snapshot, &tokens, line_number, "Kd")?
                 {
                     material.base_color.r = color.r;
                     material.base_color.g = color.g;
@@ -456,7 +362,7 @@ fn parse_mtl<'op, 'session>(
             }
             "d" => {
                 if let Some(material) = current.as_mut()
-                    && let Some(alpha) = parse_scalar(exec, snapshot, &tokens, line_number, "d")?
+                    && let Some(alpha) = parse_scalar(context, snapshot, &tokens, line_number, "d")?
                 {
                     material.base_color.a = alpha;
                 }
@@ -464,14 +370,14 @@ fn parse_mtl<'op, 'session>(
             "Tr" => {
                 if let Some(material) = current.as_mut()
                     && let Some(transparency) =
-                        parse_scalar(exec, snapshot, &tokens, line_number, "Tr")?
+                        parse_scalar(context, snapshot, &tokens, line_number, "Tr")?
                 {
                     material.base_color.a = 1.0 - transparency;
                 }
             }
             "Ke" => {
                 if let Some(material) = current.as_mut()
-                    && let Some(color) = parse_color(exec, snapshot, &tokens, line_number, "Ke")?
+                    && let Some(color) = parse_color(context, snapshot, &tokens, line_number, "Ke")?
                 {
                     material.emissive = color;
                 }
@@ -479,11 +385,11 @@ fn parse_mtl<'op, 'session>(
             "Ns" | "Ni" => {
                 if let Some(material) = current.as_mut()
                     && let Some(value) =
-                        parse_scalar(exec, snapshot, &tokens, line_number, keyword)?
+                        parse_scalar(context, snapshot, &tokens, line_number, keyword)?
                 {
                     let metadata_key = if keyword == "Ns" { "obj:ns" } else { "obj:ni" };
                     insert_metadata(
-                        children,
+                        context,
                         material,
                         metadata_key,
                         ParsedMetadataValue::F64(value as f64),
@@ -492,10 +398,11 @@ fn parse_mtl<'op, 'session>(
             }
             "illum" => {
                 if let Some(material) = current.as_mut()
-                    && let Some(value) = parse_i64(exec, snapshot, &tokens, line_number, "illum")?
+                    && let Some(value) =
+                        parse_i64(context, snapshot, &tokens, line_number, "illum")?
                 {
                     insert_metadata(
-                        children,
+                        context,
                         material,
                         "obj:illum",
                         ParsedMetadataValue::I64(value),
@@ -504,15 +411,15 @@ fn parse_mtl<'op, 'session>(
             }
             "Ka" | "Ks" => {
                 if let Some(material) = current.as_mut() {
-                    let color = parse_legacy_color(exec, &tokens, line_number)?;
+                    let color = parse_legacy_color(context, &tokens, line_number)?;
                     let metadata_key = if keyword == "Ka" { "obj:ka" } else { "obj:ks" };
                     let value = owned_string(
-                        children,
+                        context,
                         trailing_text_after_keyword(raw_line, &tokens).unwrap_or_default(),
                         "obj-mtl-color-source",
                     )?;
                     insert_metadata(
-                        children,
+                        context,
                         material,
                         metadata_key,
                         ParsedMetadataValue::String(value),
@@ -520,7 +427,7 @@ fn parse_mtl<'op, 'session>(
                     let mut factor = Vec3::new(color.r, color.g, color.b);
                     if color.r < 0.0 || color.g < 0.0 || color.b < 0.0 {
                         record_material_loss(
-                            children,
+                            context,
                             snapshot,
                             line_number,
                             tokens[0],
@@ -542,25 +449,25 @@ fn parse_mtl<'op, 'session>(
             }
             "map_Kd" => {
                 // Validate the complete option prefix before consulting omission authority.
-                let arguments = parse_map_arguments(exec, &tokens[1..], line_number)?;
+                let arguments = parse_map_arguments(context, &tokens[1..], line_number)?;
                 if let Some(material) = current.as_mut() {
                     let (transform, sampler) = map_texture_options(
-                        children,
+                        context,
                         snapshot,
                         &tokens[1..],
                         &arguments,
                         line_number,
                     )?;
                     let path = &tokens[1 + arguments.path_index..];
-                    match texture_path_from_tokens(children, raw_line, path)? {
+                    match texture_path_from_tokens(context, raw_line, path)? {
                         TexturePathOutcome::Value(texture_path) => {
                             let source = owned_string(
-                                children,
+                                context,
                                 trailing_text_after_keyword(raw_line, &tokens).unwrap_or_default(),
                                 "obj-mtl-map-source",
                             )?;
                             insert_metadata(
-                                children,
+                                context,
                                 material,
                                 "obj:map_kd",
                                 ParsedMetadataValue::String(source),
@@ -573,7 +480,7 @@ fn parse_mtl<'op, 'session>(
                             });
                         }
                         TexturePathOutcome::TooLong => push_dependency_warning(
-                            &mut children.services()?,
+                            context,
                             snapshot,
                             Some((line_number, 1)),
                             "obj.mtl_texture_path_limit",
@@ -583,7 +490,7 @@ fn parse_mtl<'op, 'session>(
                 }
             }
             keyword => push_dependency_warning(
-                exec,
+                context,
                 snapshot,
                 Some((line_number, 1)),
                 "obj.mtl_unknown_statement",
@@ -593,22 +500,22 @@ fn parse_mtl<'op, 'session>(
     }
 
     drop(tokens);
-    flush_material(&mut children.services()?, library, current)
+    flush_material(context, library, current)
 }
 
 fn flush_material<'session>(
-    exec: &mut ParseServices<'_, '_, 'session>,
+    context: &mut ParseContext<'session, '_>,
     library: &mut MaterialLibrary<'session>,
     material: Option<ParsedMaterial<'session>>,
 ) -> ParseResult<()> {
     let Some(material) = material else {
         return Ok(());
     };
-    library.materials.try_push(exec, material)
+    context.push(&mut library.materials, material)
 }
 
 fn finalize_materials(
-    children: &mut ParseChildren<'_, '_, '_>,
+    context: &mut ParseContext<'_, '_>,
     library: &mut MaterialLibrary<'_>,
 ) -> ParseResult<()> {
     if library.materials.len() <= 1 {
@@ -616,22 +523,22 @@ fn finalize_materials(
     }
 
     interruptible_sort_by(
-        children,
+        context,
         &mut library.materials,
-        |work, left, right| match work.compare_str(left.name.as_str(), right.name.as_str())? {
-            Ordering::Equal => work.run_leaf(|| right.order.cmp(&left.order)),
+        |work, left, right| match compare_str(work, left.name.as_str(), right.name.as_str())? {
+            Ordering::Equal => compare(work, || right.order.cmp(&left.order)),
             ordering => Ok(ordering),
         },
     )?;
     interruptible_dedup_by(
-        children,
+        context,
         &mut library.materials,
         |work, previous, current| {
-            let duplicate =
-                work.compare_str(previous.name.as_str(), current.name.as_str())? == Ordering::Equal;
+            let duplicate = compare_str(work, previous.name.as_str(), current.name.as_str())?
+                == Ordering::Equal;
             if duplicate {
                 push_warning(
-                    &mut work.work.services()?,
+                    work,
                     None,
                     "obj.mtl_duplicate_material",
                     format_args!(
@@ -646,18 +553,13 @@ fn finalize_materials(
 }
 
 fn insert_metadata<'session>(
-    children: &mut ParseChildren<'_, '_, 'session>,
+    context: &mut ParseContext<'session, '_>,
     material: &mut ParsedMaterial<'session>,
     key: &'static str,
     value: ParsedMetadataValue<'session>,
 ) -> ParseResult<()> {
-    let key = ParsedString(owned_string(children, key, "obj-mtl-metadata-key")?);
-    drop(
-        material
-            .metadata
-            .entries
-            .try_insert(&mut children.services()?, key, value)?,
-    );
+    let key = ParsedString(owned_string(context, key, "obj-mtl-metadata-key")?);
+    drop(context.insert(&mut material.metadata.entries, key, value)?);
     Ok(())
 }
 
@@ -682,54 +584,46 @@ impl<'input> std::ops::Deref for MtlTokenBuffer<'_, 'input> {
     }
 }
 
-fn tokenize_mtl<'op, 'session, 'input>(
-    children: &mut ParseChildren<'_, 'op, 'session>,
-    token_work: &parser::TokenWorkLayouts<'op>,
-    scan_scratch: &mut parser::TokenScanScratch,
+fn tokenize_mtl<'session, 'input>(
+    context: &mut ParseContext<'session, '_>,
     decoded_line: &TextInputLine<'input, '_>,
     tokens: &mut MtlTokenBuffer<'session, 'input>,
 ) -> ParseResult<()> {
     tokens.values.truncate(0);
-    tokens.comment_start = None;
     let line = decoded_line.text();
     tokens.comment_start = parser::scan_token_ranges(
-        children,
-        &token_work.scan,
-        scan_scratch,
+        context,
         line,
         "obj-mtl-token-scan-work",
-        |_, _| Ok(()),
-        |children, start, end| {
-            let amounts = [
-                1,
-                usize_amount(&children.services()?, end - start, "obj-mtl-token-bytes")?,
-            ];
-            let errors = children.error_view();
-            children.child(&token_work.tokens, amounts, |work| {
-                work.run_returned_with_storage::<_, crate::ObjFailure>(|mut storage| {
-                    let column = start
-                        .checked_add(1)
-                        .and_then(|column| u32::try_from(column).ok())
-                        .ok_or_else(|| errors.resource_limit_exceeded("line-columns", u64::MAX))?;
-                    storage.push_vec(
-                        &mut tokens.values,
-                        MtlToken {
-                            text: &line[start..end],
-                            start,
-                            end,
-                            column,
-                        },
-                    )?;
-                    Ok(((), amounts))
-                })
-            })
+        |_, _, _| Ok(()),
+        |context, start, end| {
+            context.charge_batch([
+                (ImportWorkClass::Tokens, 1),
+                (
+                    ImportWorkClass::TokenBytes,
+                    usize_amount(context, end - start, "obj-mtl-token-bytes")?,
+                ),
+            ])?;
+            let column = start
+                .checked_add(1)
+                .and_then(|column| u32::try_from(column).ok())
+                .ok_or_else(|| context.resource_limit_exceeded("line-columns", u64::MAX))?;
+            context.push(
+                &mut tokens.values,
+                MtlToken {
+                    text: &line[start..end],
+                    start,
+                    end,
+                    column,
+                },
+            )
         },
     )?;
     Ok(())
 }
 
 fn parse_color(
-    exec: &mut ParseServices<'_, '_, '_>,
+    context: &mut ParseContext<'_, '_>,
     snapshot: &DependencySnapshot<'_>,
     tokens: &[MtlToken<'_>],
     line_number: u32,
@@ -737,7 +631,7 @@ fn parse_color(
 ) -> ParseResult<Option<Color>> {
     if tokens.len() < 4 {
         push_dependency_warning(
-            exec,
+            context,
             snapshot,
             Some((line_number, 1)),
             "obj.mtl_bad_color",
@@ -745,14 +639,15 @@ fn parse_color(
         )?;
         return Ok(None);
     }
-    let Some(red) = parse_f32_warning(exec, snapshot, tokens[1].text, line_number, keyword)? else {
-        return Ok(None);
-    };
-    let Some(green) = parse_f32_warning(exec, snapshot, tokens[2].text, line_number, keyword)?
+    let Some(red) = parse_f32_warning(context, snapshot, tokens[1].text, line_number, keyword)?
     else {
         return Ok(None);
     };
-    let Some(blue) = parse_f32_warning(exec, snapshot, tokens[3].text, line_number, keyword)?
+    let Some(green) = parse_f32_warning(context, snapshot, tokens[2].text, line_number, keyword)?
+    else {
+        return Ok(None);
+    };
+    let Some(blue) = parse_f32_warning(context, snapshot, tokens[3].text, line_number, keyword)?
     else {
         return Ok(None);
     };
@@ -760,7 +655,7 @@ fn parse_color(
 }
 
 fn parse_scalar(
-    exec: &mut ParseServices<'_, '_, '_>,
+    context: &mut ParseContext<'_, '_>,
     snapshot: &DependencySnapshot<'_>,
     tokens: &[MtlToken<'_>],
     line_number: u32,
@@ -768,7 +663,7 @@ fn parse_scalar(
 ) -> ParseResult<Option<f32>> {
     if tokens.len() < 2 {
         push_dependency_warning(
-            exec,
+            context,
             snapshot,
             Some((line_number, 1)),
             "obj.mtl_bad_scalar",
@@ -776,11 +671,11 @@ fn parse_scalar(
         )?;
         return Ok(None);
     }
-    parse_f32_warning(exec, snapshot, tokens[1].text, line_number, keyword)
+    parse_f32_warning(context, snapshot, tokens[1].text, line_number, keyword)
 }
 
 fn parse_i64(
-    exec: &mut ParseServices<'_, '_, '_>,
+    context: &mut ParseContext<'_, '_>,
     snapshot: &DependencySnapshot<'_>,
     tokens: &[MtlToken<'_>],
     line_number: u32,
@@ -788,7 +683,7 @@ fn parse_i64(
 ) -> ParseResult<Option<i64>> {
     if tokens.len() < 2 {
         push_dependency_warning(
-            exec,
+            context,
             snapshot,
             Some((line_number, 1)),
             "obj.mtl_bad_integer",
@@ -798,7 +693,7 @@ fn parse_i64(
     }
     if tokens[1].text.len() > MAX_NUMERIC_LITERAL_BYTES {
         push_dependency_warning(
-            exec,
+            context,
             snapshot,
             Some((line_number, 1)),
             "obj.mtl_bad_integer",
@@ -810,7 +705,7 @@ fn parse_i64(
         Ok(value) => Ok(Some(value)),
         Err(_) => {
             push_dependency_warning(
-                exec,
+                context,
                 snapshot,
                 Some((line_number, 1)),
                 "obj.mtl_bad_integer",
@@ -822,32 +717,32 @@ fn parse_i64(
 }
 
 fn parse_legacy_color(
-    exec: &mut ParseServices<'_, '_, '_>,
+    context: &mut ParseContext<'_, '_>,
     tokens: &[MtlToken<'_>],
     line_number: u32,
 ) -> ParseResult<Color> {
     if !(2..=4).contains(&tokens.len()) {
         return Err(map_syntax_failure(
-            exec,
+            context,
             tokens[0],
             line_number,
             "legacy-color-component-count",
         ));
     }
-    let red = parse_required_map_number(exec, tokens[1], line_number)?;
+    let red = parse_required_map_number(context, tokens[1], line_number)?;
     let green = match tokens.get(2) {
-        Some(token) => parse_required_map_number(exec, *token, line_number)?,
+        Some(token) => parse_required_map_number(context, *token, line_number)?,
         None => red,
     };
     let blue = match tokens.get(3) {
-        Some(token) => parse_required_map_number(exec, *token, line_number)?,
+        Some(token) => parse_required_map_number(context, *token, line_number)?,
         None => red,
     };
     Ok(Color::linear_rgba(red, green, blue, 1.0))
 }
 
 fn parse_f32_warning(
-    exec: &mut ParseServices<'_, '_, '_>,
+    context: &mut ParseContext<'_, '_>,
     snapshot: &DependencySnapshot<'_>,
     text: &str,
     line_number: u32,
@@ -855,7 +750,7 @@ fn parse_f32_warning(
 ) -> ParseResult<Option<f32>> {
     if text.len() > MAX_NUMERIC_LITERAL_BYTES {
         push_dependency_warning(
-            exec,
+            context,
             snapshot,
             Some((line_number, 1)),
             "obj.mtl_bad_float",
@@ -865,7 +760,7 @@ fn parse_f32_warning(
     }
     let Ok(value) = text.parse::<f32>() else {
         push_dependency_warning(
-            exec,
+            context,
             snapshot,
             Some((line_number, 1)),
             "obj.mtl_bad_float",
@@ -875,7 +770,7 @@ fn parse_f32_warning(
     };
     if !value.is_finite() {
         push_dependency_warning(
-            exec,
+            context,
             snapshot,
             Some((line_number, 1)),
             "obj.mtl_bad_float",
@@ -896,7 +791,7 @@ struct MapArguments {
 }
 
 fn parse_map_arguments(
-    exec: &mut ParseServices<'_, '_, '_>,
+    context: &mut ParseContext<'_, '_>,
     tokens: &[MtlToken<'_>],
     line_number: u32,
 ) -> ParseResult<MapArguments> {
@@ -910,12 +805,12 @@ fn parse_map_arguments(
     };
     let mut index = 0;
     while let Some(option) = tokens.get(index).copied() {
-        exec.poll()?;
+        context.poll()?;
         // A stray negative number is an extra operand, not an unknown map option.
         // Numeric filenames can be disambiguated with a prefix such as ./.
         if option.text.parse::<f32>().is_ok() {
             return Err(map_syntax_failure(
-                exec,
+                context,
                 option,
                 line_number,
                 "unexpected-numeric-operand",
@@ -935,7 +830,7 @@ fn parse_map_arguments(
                 };
                 if following.len() < minimum {
                     return Err(map_syntax_failure(
-                        exec,
+                        context,
                         option,
                         line_number,
                         "missing-option-operand",
@@ -948,7 +843,7 @@ fn parse_map_arguments(
                 };
                 let count = numeric_option_arity(following, maximum).max(minimum);
                 for (value, token) in values.iter_mut().zip(following).take(count) {
-                    *value = parse_required_map_number(exec, *token, line_number)?;
+                    *value = parse_required_map_number(context, *token, line_number)?;
                 }
                 match option.text {
                     "-o" => {
@@ -961,7 +856,7 @@ fn parse_map_arguments(
                     }
                     "-boost" if values[0] < 0.0 => {
                         return Err(map_syntax_failure(
-                            exec,
+                            context,
                             option,
                             line_number,
                             "negative-boost",
@@ -973,7 +868,7 @@ fn parse_map_arguments(
             }
             "-clamp" | "-type" | "-texres" => {
                 let operand = following.first().copied().ok_or_else(|| {
-                    map_syntax_failure(exec, option, line_number, "missing-option-operand")
+                    map_syntax_failure(context, option, line_number, "missing-option-operand")
                 })?;
                 let valid = match option.text {
                     "-clamp" => {
@@ -991,14 +886,14 @@ fn parse_map_arguments(
                             | "cube_right"
                     ),
                     "-texres" => {
-                        enforce_map_numeric_limit(exec, operand.text)?;
+                        enforce_map_numeric_limit(context, operand.text)?;
                         operand.text.parse::<u32>().is_ok_and(|value| value > 0)
                     }
                     _ => false,
                 };
                 if !valid {
                     return Err(map_syntax_failure(
-                        exec,
+                        context,
                         operand,
                         line_number,
                         "invalid-option-operand",
@@ -1014,7 +909,7 @@ fn parse_map_arguments(
                     .is_none_or(|token| token.text.starts_with('-'))
                 {
                     return Err(map_syntax_failure(
-                        exec,
+                        context,
                         option,
                         line_number,
                         "missing-option-operand",
@@ -1025,7 +920,7 @@ fn parse_map_arguments(
         };
         index += 1 + consumed;
     }
-    Err(exec.format_failure(crate::ObjFailure::statement(
+    Err(context.format_failure(crate::ObjFailure::statement(
         "map_Kd",
         "missing-texture-path",
         line_number,
@@ -1033,27 +928,27 @@ fn parse_map_arguments(
     )))
 }
 
-fn enforce_map_numeric_limit(exec: &mut ParseServices<'_, '_, '_>, text: &str) -> ParseResult<()> {
-    exec.enforce_resource_limit(
+fn enforce_map_numeric_limit(context: &mut ParseContext<'_, '_>, text: &str) -> ParseResult<()> {
+    context.enforce_resource_limit(
         "obj-mtl-number-bytes",
-        usize_amount(exec, text.len(), "obj-mtl-number-bytes")?,
+        usize_amount(context, text.len(), "obj-mtl-number-bytes")?,
         MAX_NUMERIC_LITERAL_BYTES as u64,
     )
 }
 
 fn parse_required_map_number(
-    exec: &mut ParseServices<'_, '_, '_>,
+    context: &mut ParseContext<'_, '_>,
     token: MtlToken<'_>,
     line_number: u32,
 ) -> ParseResult<f32> {
-    enforce_map_numeric_limit(exec, token.text)?;
+    enforce_map_numeric_limit(context, token.text)?;
     let value = token
         .text
         .parse::<f32>()
-        .map_err(|_| map_syntax_failure(exec, token, line_number, "invalid-numeric-operand"))?;
+        .map_err(|_| map_syntax_failure(context, token, line_number, "invalid-numeric-operand"))?;
     if !value.is_finite() {
         return Err(map_syntax_failure(
-            exec,
+            context,
             token,
             line_number,
             "non-finite-numeric-operand",
@@ -1063,12 +958,12 @@ fn parse_required_map_number(
 }
 
 fn map_syntax_failure(
-    exec: &mut ParseServices<'_, '_, '_>,
+    context: &mut ParseContext<'_, '_>,
     token: MtlToken<'_>,
     line_number: u32,
     reason: &'static str,
 ) -> ParseFailure {
-    exec.format_failure(crate::ObjFailure::statement(
+    context.format_failure(crate::ObjFailure::statement(
         "mtl-material",
         reason,
         line_number,
@@ -1077,7 +972,7 @@ fn map_syntax_failure(
 }
 
 fn map_texture_options(
-    children: &mut ParseChildren<'_, '_, '_>,
+    context: &mut ParseContext<'_, '_>,
     snapshot: &DependencySnapshot<'_>,
     tokens: &[MtlToken<'_>],
     arguments: &MapArguments,
@@ -1085,8 +980,7 @@ fn map_texture_options(
 ) -> ParseResult<(TextureTransform, SamplerState)> {
     let mut index = 0;
     while index < arguments.path_index {
-        let exec = &mut children.services()?;
-        exec.poll()?;
+        context.poll()?;
         let option = tokens[index];
         let code = match option.text {
             "-t" => Some("obj.mtl_texture_turbulence_omitted"),
@@ -1099,7 +993,7 @@ fn map_texture_options(
         };
         if let Some(code) = code {
             record_material_loss(
-                children,
+                context,
                 snapshot,
                 line_number,
                 option,
@@ -1108,7 +1002,7 @@ fn map_texture_options(
             )?;
         } else if !is_known_map_option(option.text) {
             push_dependency_warning(
-                &mut children.services()?,
+                context,
                 snapshot,
                 Some((line_number, option.column)),
                 "obj.mtl_unsupported_texture_option",
@@ -1132,7 +1026,7 @@ fn map_texture_options(
     ] {
         if nonneutral && let Some(index) = option_index {
             record_material_loss(
-                children,
+                context,
                 snapshot,
                 line_number,
                 tokens[index],
@@ -1146,13 +1040,9 @@ fn map_texture_options(
     // components directly; the original manual does not uniquely specify this equation.
     let scale = Vec2::new(arguments.scale[0], arguments.scale[1]);
     let offset = Vec2::new(arguments.offset[0], arguments.offset[1]);
-    let transform =
-        TextureTransform::try_new(offset, 0.0, scale).map_err(|_| match children.services() {
-            Ok(mut exec) => {
-                exec.format_failure(crate::ObjFailure::internal("invalid-texture-transform"))
-            }
-            Err(cause) => cause,
-        })?;
+    let transform = TextureTransform::try_new(offset, 0.0, scale).map_err(|_| {
+        context.format_failure(crate::ObjFailure::internal("invalid-texture-transform"))
+    })?;
     let default = SamplerState::CANONICAL_DEFAULT;
     let address = if arguments.clamp {
         // The manual leaves the underlying material unchanged outside the single map copy.
@@ -1172,7 +1062,7 @@ fn map_texture_options(
 }
 
 fn record_material_loss(
-    children: &mut ParseChildren<'_, '_, '_>,
+    context: &mut ParseContext<'_, '_>,
     snapshot: &DependencySnapshot<'_>,
     line_number: u32,
     token: MtlToken<'_>,
@@ -1181,7 +1071,7 @@ fn record_material_loss(
 ) -> ParseResult<()> {
     let source = snapshot.diagnostic_source();
     let path = owned_format(
-        children,
+        context,
         format_args!(
             "/dependencies/{}/records/{line_number}/{}",
             source.path().as_str(),
@@ -1189,7 +1079,7 @@ fn record_material_loss(
         ),
     )?;
     let code = DiagnosticCode::new(code).expect("static OBJ diagnostic code must be valid");
-    children.services()?.record_source_semantic_loss(
+    context.record_source_semantic_loss(
         code,
         SourceScopeEntityKind::Material,
         path.as_str(),
@@ -1208,22 +1098,21 @@ fn record_material_loss(
 }
 
 fn texture_path_from_tokens<'session>(
-    children: &mut ParseChildren<'_, '_, 'session>,
+    context: &mut ParseContext<'session, '_>,
     raw_line: &str,
     tokens: &[MtlToken<'_>],
 ) -> ParseResult<TexturePathOutcome<'session>> {
-    let exec = &mut children.services()?;
     let first = tokens.first().ok_or_else(|| {
-        exec.format_failure(crate::ObjFailure::internal("missing-map-path-token"))
+        context.format_failure(crate::ObjFailure::internal("missing-map-path-token"))
     })?;
     let last = tokens.last().ok_or_else(|| {
-        exec.format_failure(crate::ObjFailure::internal("missing-map-path-token"))
+        context.format_failure(crate::ObjFailure::internal("missing-map-path-token"))
     })?;
     let path = &raw_line[first.start..last.end];
-    if path.len() > parser::max_text_value_bytes(exec) {
+    if path.len() > parser::max_text_value_bytes(context) {
         return Ok(TexturePathOutcome::TooLong);
     }
-    owned_string(children, path, "obj-mtl-texture-path").map(TexturePathOutcome::Value)
+    owned_string(context, path, "obj-mtl-texture-path").map(TexturePathOutcome::Value)
 }
 
 #[allow(
@@ -1235,58 +1124,23 @@ enum TexturePathOutcome<'session> {
     Value(MeteredString<'session>),
 }
 
-fn owned_string<'session>(
-    children: &mut ParseChildren<'_, '_, 'session>,
-    value: &str,
-    resource: &'static str,
-) -> ParseResult<MeteredString<'session>> {
-    parser::enforce_text_value_limit(&children.services()?, value.len(), resource)?;
-    let string_work = children.bind_group([ImportWorkClass::StringBytes])?;
-    let amount = usize_amount(&children.services()?, value.len(), resource)?;
-    children.child(&string_work, [amount], |work| {
-        work.run_returned_with_storage::<_, crate::ObjFailure>(|mut storage| {
-            let mut output =
-                storage.metered_string(ImportStorageClass::FormatNormalization, resource);
-            storage.append_string(&mut output, value)?;
-            Ok((output, [amount]))
-        })
-    })
-}
-
 fn owned_format<'session>(
-    children: &mut ParseChildren<'_, '_, 'session>,
+    context: &mut ParseContext<'session, '_>,
     arguments: fmt::Arguments<'_>,
 ) -> ParseResult<MeteredString<'session>> {
     use fmt::Write as _;
 
     let mut counter = FormatByteCounter::default();
-    counter.write_fmt(arguments).map_err(|_| {
-        children
-            .error_view()
-            .allocation_failure("obj-mtl-formatted-string-length")
-    })?;
-    parser::enforce_text_value_limit(
-        &children.services()?,
-        counter.bytes,
-        "obj-mtl-formatted-string-bytes",
-    )?;
-    let string_work = children.bind_group([ImportWorkClass::StringBytes])?;
-    let amount = usize_amount(
-        &children.services()?,
-        counter.bytes,
-        "obj-mtl-formatted-string-bytes",
-    )?;
-    children.child(&string_work, [amount], |work| {
-        work.run_returned_with_storage::<_, crate::ObjFailure>(|mut storage| {
-            let mut output = storage.metered_string(
-                ImportStorageClass::FormatNormalization,
-                "obj-mtl-formatted-string",
-            );
-            storage.reserve_string(&mut output, counter.bytes)?;
-            storage.write_string_fmt(&mut output, arguments)?;
-            Ok((output, [amount]))
-        })
-    })
+    counter
+        .write_fmt(arguments)
+        .map_err(|_| context.allocation_failure("obj-mtl-formatted-string-length"))?;
+    parser::enforce_text_value_limit(context, counter.bytes, "obj-mtl-formatted-string-bytes")?;
+    let amount = usize_amount(context, counter.bytes, "obj-mtl-formatted-string-bytes")?;
+    context.charge(ImportWorkClass::StringBytes, amount)?;
+    let mut output = context.string("obj-mtl-formatted-string");
+    context.reserve_string(&mut output, counter.bytes)?;
+    context.write_fmt(&mut output, arguments)?;
+    Ok(output)
 }
 
 #[derive(Default)]
@@ -1343,15 +1197,15 @@ fn trailing_mtl_token_range(tokens: &[MtlToken<'_>]) -> Option<std::ops::Range<u
 }
 
 fn recovery_map_path_range(
-    exec: &mut ParseServices<'_, '_, '_>,
+    context: &mut ParseContext<'_, '_>,
     tokens: &[MtlToken<'_>],
 ) -> ParseResult<Option<std::ops::Range<usize>>> {
     let mut index = 0usize;
     while let Some(token) = tokens.get(index) {
-        exec.poll()?;
+        context.poll()?;
         if !token.text.starts_with('-') {
             let last = tokens.last().ok_or_else(|| {
-                exec.format_failure(crate::ObjFailure::internal("missing-map-path-token"))
+                context.format_failure(crate::ObjFailure::internal("missing-map-path-token"))
             })?;
             return Ok(Some(token.start..last.end));
         }
@@ -1379,7 +1233,7 @@ fn recovery_map_path_range(
         index = index
             .checked_add(1)
             .and_then(|value| value.checked_add(consumed))
-            .ok_or_else(|| exec.allocation_failure("obj-mtl-map-option-index"))?;
+            .ok_or_else(|| context.allocation_failure("obj-mtl-map-option-index"))?;
     }
     Ok(None)
 }
@@ -1408,24 +1262,24 @@ fn map_option_recovery_arity(option: &str) -> MapOptionRecoveryArity {
 }
 
 pub(crate) fn push_warning(
-    exec: &mut ParseServices<'_, '_, '_>,
+    context: &mut ParseContext<'_, '_>,
     location: Option<(u32, u32)>,
     code: &'static str,
     message: fmt::Arguments<'_>,
 ) -> ParseResult<()> {
     let code = DiagnosticCode::new(code).expect("static OBJ diagnostic code must be valid");
     match location {
-        Some((line, column)) => exec.emit_diagnostic(
+        Some((line, column)) => context.emit_diagnostic(
             DiagnosticSeverity::Warning,
             code,
             format_args!("line {line}, column {column}: {message}"),
         ),
-        None => exec.emit_diagnostic(DiagnosticSeverity::Warning, code, message),
+        None => context.emit_diagnostic(DiagnosticSeverity::Warning, code, message),
     }
 }
 
 fn push_dependency_warning(
-    exec: &mut ParseServices<'_, '_, '_>,
+    context: &mut ParseContext<'_, '_>,
     snapshot: &DependencySnapshot<'_>,
     location: Option<(u32, u32)>,
     code: &'static str,
@@ -1433,7 +1287,7 @@ fn push_dependency_warning(
 ) -> ParseResult<()> {
     let code = DiagnosticCode::new(code).expect("static OBJ diagnostic code must be valid");
     match location {
-        Some((line, column)) => exec.emit_diagnostic_with(
+        Some((line, column)) => context.emit_diagnostic_with(
             DiagnosticSeverity::Warning,
             code,
             ImportProgressPhase::Decode,
@@ -1443,7 +1297,7 @@ fn push_dependency_warning(
             |_| {},
             format_args!("line {line}, column {column}: {message}"),
         ),
-        None => exec.emit_diagnostic_with(
+        None => context.emit_diagnostic_with(
             DiagnosticSeverity::Warning,
             code,
             ImportProgressPhase::Decode,

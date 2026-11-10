@@ -6,9 +6,8 @@ use baozi_core::{
 };
 use baozi_format_obj::ObjFailureCode;
 use baozi_import::{
-    DiagnosticDetailValue, FormatFailureDetailValue, ImportCause, ImportDiagnostic,
-    ImportDimension, ImportLossDisposition, ImportLossKind, ImportLossSubject, ImportReport,
-    LossPolicy, ResourceLimits, ScopeAbortCause, SourceScopeEntityKind,
+    FormatFailureDetailValue, ImportCause, ImportDimension, ImportLossKind, ImportReport,
+    LossPolicy, ResourceLimits,
 };
 use common::{
     TestResult, expected_failure, expected_success, import_assets_result, import_bytes,
@@ -41,18 +40,6 @@ fn assert_f32(attribute: AttributeRef<'_>, expected_lanes: u8, expected: &[f32])
         }
         payload => panic!("expected dense f32 attribute, got {payload:?}"),
     }
-}
-
-fn diagnostic_unsigned(diagnostic: &ImportDiagnostic, key: &str) -> Option<u64> {
-    diagnostic.details().iter().find_map(|detail| {
-        if detail.key() != key {
-            return None;
-        }
-        match detail.value() {
-            DiagnosticDetailValue::Unsigned(value) => Some(*value),
-            _ => None,
-        }
-    })
 }
 
 #[test]
@@ -107,7 +94,7 @@ newmtl blue\n{padding}Kd 0.125 0.5 1\nd 0.5"
             0,
         ),
     ] {
-        assert_eq!(mesh.name(), Some(group));
+        assert_eq!(mesh.name(), (object == "short").then_some(object));
         let metadata = scene
             .metadata_entries()
             .filter(|entry| entry.owner() == MetadataOwnerRef::Entity(mesh.metadata_owner()))
@@ -116,9 +103,11 @@ newmtl blue\n{padding}Kd 0.125 0.5 1\nd 0.5"
         assert_eq!(
             metadata,
             vec![
-                ("obj:group", MetadataValueRef::String(group)),
-                ("obj:material", MetadataValueRef::String(material_name)),
                 ("obj:object", MetadataValueRef::String(object)),
+                (
+                    "obj:ordinal",
+                    MetadataValueRef::U64(if object == "short" { 1 } else { 0 })
+                ),
             ]
         );
         assert_eq!(mesh.primitive_count(), 1);
@@ -127,6 +116,10 @@ newmtl blue\n{padding}Kd 0.125 0.5 1\nd 0.5"
         assert_eq!(primitive.corner_count(), 3);
         assert_eq!(primitive.face_count(), 1);
         assert_eq!(primitive.indices(), Some(&[0, 1, 2][..]));
+        assert!(scene.metadata_entries().any(|entry| entry.owner()
+            == MetadataOwnerRef::Entity(primitive.metadata_owner())
+            && entry.key() == "obj:group0_names"
+            && entry.value() == MetadataValueRef::String(group)));
         let material = primitive.authored_material().unwrap();
         assert_eq!(material.name(), Some(material_name));
         let legacy = material.factors().legacy().unwrap();
@@ -197,7 +190,7 @@ fn homogeneous_vertices_are_divided_without_losing_source_positions() -> TestRes
             .ledger()
             .dimension(ImportDimension::Vertices)
             .unwrap()
-            .consumed(),
+            .attempted(),
         6
     );
     Ok(())
@@ -216,7 +209,7 @@ g volume\nf 1/-3 2/-2 3/-1\nf 1/1 3/-1 2/-2\n",
     assert!(report.loss_evidence().is_empty());
     assert!(report.diagnostics().is_empty());
     let scene = report.scene();
-    assert_eq!(scene.mesh_count(), 2);
+    assert_eq!(scene.mesh_count(), 1);
     assert_eq!(scene.primitive_count(), 2);
     assert_eq!(scene.attribute_count(), 4);
     let flat = scene.meshes().next().unwrap().primitives().next().unwrap();
@@ -229,7 +222,7 @@ g volume\nf 1/-3 2/-2 3/-1\nf 1/1 3/-1 2/-2\n",
         .next_back()
         .unwrap()
         .primitives()
-        .next()
+        .next_back()
         .unwrap();
     assert_eq!(volume.vertex_count(), 3);
     assert_eq!(volume.corner_count(), 6);
@@ -261,119 +254,6 @@ fn an_authored_zero_third_uv_component_still_has_three_lanes() -> TestResult<()>
         primitive.texcoords(0, AttributeDomain::Corner).unwrap(),
         3,
         &[0.25, 0.5, 0.0, 0.25, 0.5, 0.0, 0.25, 0.5, 0.0],
-    );
-    Ok(())
-}
-
-#[test]
-fn color_record_shapes_require_source_semantic_loss_authority() -> TestResult<()> {
-    for statement in ["v 2 0 0 0.5 0.25 1", "v 2 0 0 0.5 0.25 1 0.75"] {
-        let document = format!("{statement}\nv 0 1 0\nv 0 0 1\nf 1 2 3\n");
-        for policy in [
-            LossPolicy::preserve_or_fail(),
-            LossPolicy::preserve_or_fail().allow(ImportLossKind::FormatRecovery),
-        ] {
-            let failure = expected_failure(import_bytes_result_with_loss_policy(
-                "colors-rejected.obj",
-                document.as_bytes(),
-                ResourceLimits::default(),
-                policy,
-            )?);
-            assert_eq!(failure.ledger().committed_canonical_members(), 0);
-            assert_eq!(failure.loss_evidence().len(), 1);
-            assert_eq!(failure.diagnostics().len(), 1);
-            let evidence = &failure.loss_evidence()[0];
-            assert_eq!(evidence.kind(), ImportLossKind::SourceSemanticLoss);
-            assert_eq!(evidence.code().as_str(), "obj.vertex_color_omitted");
-            assert_eq!(
-                evidence.disposition(),
-                ImportLossDisposition::RejectedByLossPolicy
-            );
-            assert_eq!(evidence.source().as_str(), "colors-rejected.obj");
-            assert!(
-                matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
-                    abort.cause(), ScopeAbortCause::SourceSemanticLossRejectedByLossPolicy { code }
-                        if *code == evidence.code()
-                ))
-            );
-            assert_eq!(
-                failure.diagnostics()[0].object_path(),
-                Some("/records/1/vertex-color")
-            );
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn authorized_color_omission_preserves_xyz_and_records_each_source_record() -> TestResult<()> {
-    let report = expected_success(import_bytes_result_with_loss_policy(
-        "colors-applied.obj",
-        b"v 2 0 0 0.5 0.25 1\nv 0 4 0 0.25 0.5 0.75 1\nv 0 0 6\nf 1 2 3\n",
-        ResourceLimits::default(),
-        LossPolicy::preserve_or_fail().allow(ImportLossKind::SourceSemanticLoss),
-    )?);
-    let primitive = primitive(&report);
-    assert_eq!(primitive.vertex_count(), 3);
-    assert_eq!(primitive.corner_count(), 3);
-    assert_eq!(primitive.face_count(), 1);
-    assert_eq!(primitive.attributes().len(), 1);
-    assert!(
-        primitive
-            .attribute(AttributeSemanticRef::Color(0), AttributeDomain::Vertex)
-            .is_none()
-    );
-    assert_f32(
-        primitive.positions().unwrap(),
-        3,
-        &[2.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 6.0],
-    );
-    assert_eq!(report.loss_evidence().len(), 2);
-    assert_eq!(report.diagnostics().len(), 2);
-    for (index, components) in [6, 7].into_iter().enumerate() {
-        let evidence = &report.loss_evidence()[index];
-        let diagnostic = &report.diagnostics()[index];
-        assert_eq!(evidence.kind(), ImportLossKind::SourceSemanticLoss);
-        assert_eq!(
-            evidence.subject(),
-            ImportLossSubject::SourceEntity(SourceScopeEntityKind::Mesh)
-        );
-        assert_eq!(evidence.disposition(), ImportLossDisposition::Applied);
-        assert_eq!(evidence.code().as_str(), "obj.vertex_color_omitted");
-        assert_eq!(evidence.source().as_str(), "colors-applied.obj");
-        assert_eq!(diagnostic.code(), evidence.code());
-        assert_eq!(
-            diagnostic.object_path(),
-            Some(format!("/records/{}/vertex-color", index + 1).as_str())
-        );
-        assert_eq!(
-            diagnostic_unsigned(diagnostic, "line"),
-            Some(index as u64 + 1)
-        );
-        assert_eq!(
-            diagnostic_unsigned(diagnostic, "component_count"),
-            Some(components)
-        );
-        assert_eq!(
-            diagnostic_unsigned(diagnostic, "discarded_components"),
-            Some(components - 3)
-        );
-    }
-    assert_eq!(
-        report
-            .ledger()
-            .dimension(ImportDimension::Vertices)
-            .unwrap()
-            .consumed(),
-        6
-    );
-    assert_eq!(
-        report
-            .ledger()
-            .dimension(ImportDimension::LossEvidenceCount)
-            .unwrap()
-            .consumed(),
-        2
     );
     Ok(())
 }

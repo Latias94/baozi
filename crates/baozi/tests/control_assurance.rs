@@ -146,7 +146,7 @@ fn stl_fixture(binary: bool) -> Fixture {
             label: if binary { "STL binary" } else { "STL ASCII" },
             format: "org.baozi.stl",
             positions: CORNERS,
-            indexed: true,
+            indexed: false,
             normals: true,
         },
         source: AssetPath::new("models/assurance.stl").unwrap(),
@@ -582,7 +582,7 @@ fn assert_geometry(scene: &ValidatedScene, expected: ExpectedGeometry) {
     } else {
         assert!(
             primitive.indices().is_none(),
-            "{label}: implicit glTF index stream"
+            "{label}: implicit sequential source vertices"
         );
     }
     let positions = primitive.positions().expect("the fixture has positions");
@@ -604,13 +604,19 @@ fn assert_geometry(scene: &ValidatedScene, expected: ExpectedGeometry) {
             "{label}: position {row}"
         );
     }
-    let normals = primitive.normals(AttributeDomain::Vertex);
-    assert_eq!(normals.is_some(), expected.normals, "{label}");
-    if let Some(normals) = normals {
+    assert!(
+        primitive.normals(AttributeDomain::Vertex).is_none(),
+        "{label}"
+    );
+    if expected.normals {
+        let normals = primitive
+            .normals(AttributeDomain::Face)
+            .expect("STL retains one authored normal per facet");
+        assert_eq!(normals.len(), TRIANGLES, "{label}");
         let AttributeData::DenseF32 { lanes: 3, values } = normals.data() else {
             panic!("{label}: expected dense STL normals");
         };
-        assert_eq!(values.len(), CORNERS * 3, "{label}");
+        assert_eq!(values.len(), TRIANGLES * 3, "{label}");
         for normal in values.chunks_exact(3) {
             assert_eq!(normal, &[0.0, 0.0, 1.0], "{label}");
         }
@@ -650,16 +656,27 @@ fn assert_plan_reusable(plan: &ImportPlan, fixture: &Fixture, retained: &ImportR
     assert!(recovered.evidence().matches_scene(recovered.scene()));
 }
 
-fn assert_completed_parser_work(
+fn assert_parser_admission_survives_rollback(
     ledger: &ImportLedgerSnapshot,
     baseline: &ImportLedgerSnapshot,
     fixture: &Fixture,
 ) {
     let label = fixture.expected.label;
-    // These rows describe completed format work, independent of later validation work units.
+    // Acquired bytes are host-observed work and retain their actual consumption after rollback.
     for key in [
         ImportDimension::PrimaryBytes,
         ImportDimension::DependencyBytes,
+    ] {
+        let actual = dimension(ledger, key);
+        let acquired = dimension(baseline, key);
+        assert_eq!(
+            (actual.attempted(), actual.consumed()),
+            (acquired.attempted(), acquired.consumed()),
+            "{label}: acquired {key:?} bytes must survive rollback"
+        );
+    }
+    // Parser batches record admission; the host does not observe completion of their bodies.
+    for key in [
         ImportDimension::DecodeWork,
         ImportDimension::Records,
         ImportDimension::Vertices,
@@ -668,23 +685,23 @@ fn assert_completed_parser_work(
         ImportDimension::AttributeCells,
     ] {
         let actual = dimension(ledger, key);
-        let completed = dimension(baseline, key);
+        let admitted = dimension(baseline, key);
         assert_eq!(
-            (actual.attempted(), actual.consumed()),
-            (completed.attempted(), completed.consumed()),
-            "{label}: completed {key:?} work must survive rollback"
+            actual.attempted(),
+            admitted.attempted(),
+            "{label}: admitted {key:?} work must survive rollback"
         );
     }
     assert!(
-        dimension(ledger, ImportDimension::Vertices).consumed()
+        dimension(ledger, ImportDimension::Vertices).attempted()
             >= fixture.expected.positions as u64
     );
     assert!(
-        dimension(ledger, ImportDimension::Faces).consumed() >= TRIANGLES as u64,
+        dimension(ledger, ImportDimension::Faces).attempted() >= TRIANGLES as u64,
         "{label}"
     );
     assert!(
-        dimension(ledger, ImportDimension::WorkUnits).consumed() > 0,
+        dimension(ledger, ImportDimension::WorkUnits).attempted() > 0,
         "{label}"
     );
 }
@@ -1074,7 +1091,7 @@ fn observer_cancellation_at_validation_preserves_the_completed_parser_output() {
             event.phase() == ImportProgressPhase::Validate
                 && event.unit() == ImportProgressUnit::WorkUnits
         }));
-        assert_completed_parser_work(failure.ledger(), retained.ledger(), &fixture);
+        assert_parser_admission_survives_rollback(failure.ledger(), retained.ledger(), &fixture);
         assert_plan_reusable(&plan, &fixture, &retained);
     }
 }
@@ -1120,7 +1137,7 @@ fn final_signal_cancellation_cannot_publish_real_format_output() {
         );
         assert_monotone_progress(&delivered, fixture.expected.label);
         assert_final_event(&delivered, fixture.expected.label);
-        assert_completed_parser_work(failure.ledger(), retained.ledger(), &fixture);
+        assert_parser_admission_survives_rollback(failure.ledger(), retained.ledger(), &fixture);
         assert_plan_reusable(&plan, &fixture, &retained);
     }
 }
@@ -1169,7 +1186,7 @@ fn final_observer_cancellation_cannot_publish_real_format_output() {
         );
         assert_monotone_progress(&delivered, fixture.expected.label);
         assert_final_event(&delivered, fixture.expected.label);
-        assert_completed_parser_work(failure.ledger(), retained.ledger(), &fixture);
+        assert_parser_admission_survives_rollback(failure.ledger(), retained.ledger(), &fixture);
         assert_plan_reusable(&plan, &fixture, &retained);
     }
 }
@@ -1261,26 +1278,26 @@ fn sidecar_bound_cancellation_precedes_open_and_preserves_real_parser_work() {
             dimension(failure.ledger(), ImportDimension::PrimaryBytes).consumed(),
             fixture.bytes.len() as u64
         );
-        assert!(dimension(failure.ledger(), ImportDimension::Records).consumed() > 0);
+        assert!(dimension(failure.ledger(), ImportDimension::Records).attempted() > 0);
         if fixture.expected.format == "org.baozi.obj" {
             assert_eq!(
-                dimension(failure.ledger(), ImportDimension::Faces).consumed(),
+                dimension(failure.ledger(), ImportDimension::Faces).attempted(),
                 TRIANGLES as u64
             );
             assert_eq!(
-                dimension(failure.ledger(), ImportDimension::Vertices).consumed(),
+                dimension(failure.ledger(), ImportDimension::Vertices).attempted(),
                 3
             );
             assert_eq!(
-                dimension(failure.ledger(), ImportDimension::TopologyCells).consumed(),
+                dimension(failure.ledger(), ImportDimension::TopologyCells).attempted(),
                 CORNERS as u64
             );
         } else {
             assert!(
-                dimension(failure.ledger(), ImportDimension::DecodeWork).consumed()
+                dimension(failure.ledger(), ImportDimension::DecodeWork).attempted()
                     >= fixture.bytes.len() as u64
             );
-            assert!(dimension(failure.ledger(), ImportDimension::Tokens).consumed() > 0);
+            assert!(dimension(failure.ledger(), ImportDimension::Tokens).attempted() > 0);
         }
         assert_plan_reusable(&plan, &fixture, &retained);
     }

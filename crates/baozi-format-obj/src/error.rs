@@ -118,7 +118,7 @@ impl ObjFailure {
             line: None,
             column: None,
             byte_offset: None,
-            subject: Some("faces"),
+            subject: Some("primitive-records"),
             reason: Some("none-declared"),
         }
     }

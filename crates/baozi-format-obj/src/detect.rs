@@ -59,7 +59,7 @@ fn strip_bom_accounted<'text>(
 
 fn scan_obj_text(text: &str) -> bool {
     let mut position_count = 0usize;
-    let mut has_face = false;
+    let mut has_geometry = false;
 
     for raw_line in text.lines().take(64) {
         let line = raw_line.split_once('#').map_or(raw_line, |(head, _)| head);
@@ -69,11 +69,13 @@ fn scan_obj_text(text: &str) -> bool {
         };
         match first {
             "v" if has_float_components(&mut tokens, 3) => position_count += 1,
-            "f" if has_valid_face(&mut tokens) => has_face = true,
+            "f" if has_valid_references(&mut tokens, 3, is_face_vertex) => has_geometry = true,
+            "l" if has_valid_references(&mut tokens, 2, is_line_vertex) => has_geometry = true,
+            "p" if has_valid_references(&mut tokens, 1, is_nonzero_index) => has_geometry = true,
             _ => {}
         }
 
-        if (position_count > 0 && has_face) || position_count >= 3 {
+        if (position_count > 0 && has_geometry) || position_count >= 3 {
             return true;
         }
     }
@@ -125,15 +127,26 @@ fn has_float_components<'a>(mut tokens: impl Iterator<Item = &'a str>, minimum: 
     })
 }
 
-fn has_valid_face<'a>(tokens: impl Iterator<Item = &'a str>) -> bool {
+fn has_valid_references<'a>(
+    tokens: impl Iterator<Item = &'a str>,
+    minimum: usize,
+    valid: fn(&str) -> bool,
+) -> bool {
     let mut count = 0usize;
     for token in tokens {
-        if !is_face_vertex(token) {
+        if !valid(token) {
             return false;
         }
         count += 1;
     }
-    count >= 3
+    count >= minimum
+}
+
+fn is_line_vertex(token: &str) -> bool {
+    match token.split_once('/') {
+        Some((position, texcoord)) => is_nonzero_index(position) && is_nonzero_index(texcoord),
+        None => is_nonzero_index(token),
+    }
 }
 
 fn is_face_vertex(token: &str) -> bool {

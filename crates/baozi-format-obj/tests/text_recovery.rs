@@ -486,7 +486,8 @@ v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\nusemtl q\u{fffd}\nf 1 3 2"
         assert_eq!((range.start(), range.end()), (start, end));
     }
     let scene = report.scene();
-    assert_eq!(scene.mesh_count(), 2);
+    assert_eq!(scene.mesh_count(), 1);
+    assert_eq!(scene.primitive_count(), 2);
     assert_eq!(scene.material_count(), 2);
     assert_eq!(
         scene
@@ -499,16 +500,11 @@ v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\nusemtl q\u{fffd}\nf 1 3 2"
             MetadataValueRef::String("q\u{fffd}"),
         ]
     );
-    for (mesh, (name, diffuse)) in scene.meshes().zip([
+    for (primitive, (name, diffuse)) in scene.meshes().next().unwrap().primitives().zip([
         (Some(long_name.as_str()), Vec3::new(0.75, 0.25, 0.5)),
         (Some("q\u{fffd}"), Vec3::new(0.125, 0.5, 1.0)),
     ]) {
-        let material = mesh
-            .primitives()
-            .next()
-            .unwrap()
-            .authored_material()
-            .unwrap();
+        let material = primitive.authored_material().unwrap();
         assert_eq!(material.name(), name);
         assert_eq!(material.factors().legacy().unwrap().diffuse(), diffuse);
     }

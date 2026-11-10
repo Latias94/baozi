@@ -16,15 +16,15 @@
 
 | Capability | Status | Notes | Tests |
 | --- | --- | --- | --- |
-| Geometry | Supported | Imports triangle facets as `PrimitiveTopology::Triangles` with duplicated per-facet normals. | `crates/baozi-format-stl/tests/ascii.rs`, `crates/baozi-format-stl/tests/binary.rs` |
+| Geometry | Supported | Imports `TriangleList` primitives with three source vertices per facet, one Face normal per facet, and implicit sequential indices. | `crates/baozi-format-stl/tests/ascii.rs`, `crates/baozi-format-stl/tests/binary.rs`, `crates/baozi-format-stl/tests/facet_domains.rs` |
 | Hierarchy and transforms | Partial | Emits one root node per non-empty ASCII solid and one root node for binary STL. STL has no transforms. | `ascii.rs`, `binary.rs` |
-| Materials | Partial | Emits one default material. Binary Materialise `COLOR=` header maps to material base color. | `binary.rs` |
+| Materials | Partial | Uses `ImplicitDefault` assignment to one material. Binary header and facet colors follow the composition policy below. | `binary.rs`, `color_composition.rs`, `facet_domains.rs` |
 | Textures and sidecars | Unsupported | STL import does not resolve sidecars or textures. | facade and parser tests |
 | Cameras and lights | Unsupported | STL has no camera or light data. | not applicable |
 | Animation | Unsupported | STL has no animation data. | not applicable |
 | Skinning | Unsupported | STL has no skinning data. | not applicable |
 | Morph targets | Unsupported | STL has no morph target data. | not applicable |
-| Metadata | Partial | Adds `stl.storage` and `stl.source` mesh metadata. | snapshot tests |
+| Metadata | Partial | Mesh, primitive, and attribute source lineage retains the original solid ordinal. | `facet_domains.rs` |
 | Compression or containers | Unsupported | Raw `.stl` bytes only; archive/container handling is outside this crate. | not applicable |
 | Coordinate and unit metadata | ParsedLossy | STL is unitless and has no reliable up/front axis. Baozi preserves coordinates as-authored. | docs/model tests by convention |
 | Malformed input diagnostics | Supported | Parse errors include line/column or byte offsets where available; empty ASCII solids emit diagnostics. | malformed, ASCII, binary tests |
@@ -42,9 +42,34 @@ Status values: `Supported`, `Partial`, `ParsedLossy`, `IgnoredWithDiagnostic`, `
 - Unit handling: STL is unitless; Baozi does not infer meters, millimeters, or inches.
 - UV origin handling: STL has no UV data.
 - Winding handling: Baozi preserves facet vertex order as-authored.
-- Material mapping: all STL meshes reference one default material. Binary `COLOR=` header default RGBA maps to `Material.base_color`.
+- Material mapping: primitives use `MaterialAssignment::ImplicitDefault` to reference one default
+  material. `authored_material()` is absent; `effective_material()` returns the material. Binary
+  header and facet RGBA determine its PBR base-color factor and optional Face color channel as
+  described below.
 - Texture color-space rules: not applicable.
 - Sidecar resolution: STL does not open sidecars; bytes imports remain self-contained.
+
+## Geometry and Normal Policy
+
+For `F` facets, the imported primitive has `3 * F` Vertex positions, `3 * F` Corners, and `F` Faces.
+Coincident positions remain separate source vertices. `PrimitiveRef::indices()` returns `None`:
+the `TriangleList` uses implicit sequential source vertices rather than an authored index array.
+
+Each authored facet normal is stored once as dense F32 XYZ in `AttributeDomain::Face`. Its finite
+components retain their source magnitude and signed-zero bits; import does not normalize or
+recompute them. The optional composed binary RGBA channel is also stored once per Face.
+`triangle_vertices` and `list_vertices` sample these Face fields for each draw corner while
+preserving the source Vertex, Corner, and Face identities.
+
+Normal generation is an explicit postprocess operation. `NormalOptions::default()` uses
+`ExistingNormals::Preserve` and keeps the imported Face normals. Requesting normal generation with
+that policy alone leaves the STL Scene unchanged. Choosing
+`ExistingNormals::Replace` authorizes replacement: `NormalMode::Flat` produces generated Corner
+normals from the stored triangle order. `NormalMode::Smooth` uses shared source vertex identities;
+it does not weld STL's coincident facet vertices. The import path performs neither operation.
+
+Source-domain storage, exact scalar bits, draw tuples, implicit assignment, and explicit normal
+preservation/replacement are covered by `crates/baozi-format-stl/tests/facet_domains.rs`.
 
 ## Binary STL
 
@@ -54,15 +79,17 @@ Binary STL is parsed as:
 - 4-byte little-endian `u32` facet count
 - one 50-byte record per facet
 
-Each facet record contains a normal, three vertices, and a 16-bit attribute field. Baozi expands each
-facet into three vertices and three indices.
+Each facet record contains a normal, three vertices, and a 16-bit attribute field. Baozi retains
+three source vertices and one Face normal per record, with implicit sequential indices. The binary
+mesh has source mesh ordinal `0`.
 
 Color handling is experimental:
 
-- a `COLOR=` token in the 80-byte header maps four following bytes to default material RGBA
-- if facet attribute bit `0x8000` is set, Baozi expands a 15-bit facet color into `Mesh.colors[0]`
-- with `COLOR=` present, facet colors use Materialise ordering
-- without `COLOR=`, facet colors use Magics/VisCAM-style ordering
+- a complete `COLOR=` token in the 80-byte header supplies the four following bytes as object RGBA
+- facet attribute bit `0x8000` marks an explicit 15-bit RGB value, retained through a dense F32
+  `Color(0)` channel in the Face domain with the fallback composition below
+- with `COLOR=` present, low/middle/high 5-bit components map to RGB
+- without `COLOR=`, low/middle/high components map to BGR
 
 ## ASCII STL
 
@@ -83,6 +110,13 @@ endsolid part one
 Baozi supports multiple top-level `solid ... endsolid` blocks. Each non-empty solid becomes one mesh
 and one root node, both carrying the solid name. Empty solids emit a warning diagnostic; if every
 solid is empty, import fails because there is no renderable STL geometry.
+
+Source solid ordinals are zero-based and include empty solids. Omitting an empty solid from the
+geometry does not renumber later solids. The retained mesh, primitive, and attribute source owners
+refer to `SourceObjectKind::Mesh` with the original solid ordinal, independently of their dense
+Scene indices or names. Generated nodes, mesh instances, and the default material receive the
+host's document source coverage. `facet_domains.rs` checks that two same-named non-empty solids
+separated by empty solids retain source ordinals `1` and `3`.
 
 Names are the complete remainder of the `solid` or `endsolid` line after trimming surrounding ASCII
 whitespace. Internal spacing is preserved. The opening and closing names must match exactly,
@@ -114,12 +148,16 @@ another complete solid block is accepted, so trailing garbage fails.
 - ASCII text-input planning and decoded-text construction each poll operation control for every
   at-most-4-KiB chunk. Owned solid-name and other string copies use UTF-8-boundary-safe chunks with
   the same bound. Matching solid names are compared in at-most-4-KiB chunks with control checks.
-- Binary facet parsing checks control at each 50-byte record. The optional facet-color expansion pass
-  checks control at least once per 4096 facets.
+- Binary facet parsing and optional Face color composition admit batches of at most 256 facets
+  before processing or growing their storage, with control checks between batches.
+- Parser `ParseContext::charge` admissions increase `attempted` work and enforce the input caps.
+  They do not report an unobserved parser body as physically `consumed`; host IO and canonical
+  operations retain their own observed consumption. Cancellation bounds are checked against actual
+  writes in `crates/baozi-format-stl/src/control_tests.rs`.
 
 Exact decoded-text and line-index admission, one-byte-under rejection, binary-zero accounting, CRLF
 content limits, multiword name string/token limits, distant profile failure cancellation, long
-solid-name copying and comparison, per-facet cancellation, and color-expansion bounds are covered
+solid-name copying and comparison, facet admission, and Face color-composition bounds are covered
 by `crates/baozi-format-stl/tests/limits.rs`. Name preservation in node/mesh snapshots, mismatches,
 unnamed solids, comments, trailing garbage, and EOF behavior are covered by
 `crates/baozi-format-stl/tests/ascii.rs`.
@@ -175,35 +213,26 @@ or opaque white when the header has no complete `COLOR=` value. Header bytes are
 and facet components by `31`, preserving the existing linear numeric interpretation without a
 color-space conversion.
 
-| Input colors | Material base-color factor | Vertex color channel | Alpha mode |
+| Input colors | Material base-color factor | Face color channel | Alpha mode |
 | --- | --- | --- | --- |
 | No explicit facet colors, no object color | Opaque white | Absent | `Opaque` |
 | Object color with no explicit facet colors | Object RGBA | Absent | `Blend` if object alpha is below `1`; otherwise `Opaque` |
 | Explicit colors on some facets | Opaque white | Facet RGBA for explicit colors; object RGBA or opaque white for other facets | `Blend` if a used object fallback has alpha below `1`; otherwise `Opaque` |
 | Explicit colors on every facet | Opaque white | Facet RGBA with alpha `1` | `Opaque`, including when the unused object fallback is transparent |
 
-The final RGBA is the component-wise product of the typed material base-color factor and the vertex
-color, with an absent vertex channel contributing opaque white. An object fallback appears in
-exactly one of those factors. For mixed colors, transparent fallback faces retain their source alpha
-while explicitly colored faces remain opaque; both share a `Blend` material. This avoids applying
-the object tint twice or squaring its alpha, including when an object component is zero.
+The final RGBA is the component-wise product of the typed material base-color factor and the Face
+color sampled at that draw corner, with an absent Face channel contributing opaque white. An object
+fallback appears in exactly one of those factors. For mixed colors, transparent fallback faces
+retain their source alpha while explicitly colored faces remain opaque; both share a `Blend`
+material. This avoids applying the object tint twice or squaring its alpha, including when an
+object component is zero.
 
-This policy follows the material-versus-vertex-color separation in the local Assimp reference at
-`repo-ref/assimp/code/AssetLib/STL/STLLoader.cpp`: its binary loader selects the object color as the
-material color only when there is no vertex color channel, fills missing facet colors from the
-object fallback, and assigns explicit facet colors alpha `1`. Baozi retains its existing channel
-order: low/middle/high 5-bit components map to RGB with `COLOR=`, and BGR without it. The existing
-set-bit color-valid convention applies in both cases. Other Materialise/Magics validity-bit
-conventions are outside this supported dialect; no heuristic switches conventions.
+The set-bit color-valid convention applies in both channel orders described above. Other
+Materialise/Magics validity-bit conventions are outside this supported dialect; no heuristic
+switches conventions.
 
-All RGBA combinations in this supported policy are representable using the existing material and
-attribute schema, including mixed opacity, so strict `preserve_or_fail` imports need no semantic-loss
-authorization. A future source combination that cannot be represented requires a specific
-source-semantic-loss diagnostic and caller authorization, or rejection; silently duplicating a tint,
-clamping colors, or approximating an unsupported composition does not preserve source semantics.
-
-`crates/baozi-format-stl/tests/color_composition.rs` reads actual typed material factors and dense RGBA
-attributes and evaluates their final product for every imported vertex. Fixtures cover uncolored
+`crates/baozi-format-stl/tests/color_composition.rs` reads actual typed material factors and dense Face
+RGBA attributes and evaluates their final product for every imported facet. Fixtures cover uncolored
 geometry, object-only colors, mixed colors and fallback, fully colored meshes, nonwhite facet
 components in both channel orders, zero components, transparent and opaque object alpha, and
 transparent fallbacks overridden on every facet. They use the default strict loss policy and require

@@ -90,7 +90,7 @@ fn with_actual_host<R>(
             share_work,
         },
         domain: &domain,
-        share_layout,
+        share_layout: Some(share_layout),
         boundary: None,
         brand: PhantomData,
         local: PhantomData,

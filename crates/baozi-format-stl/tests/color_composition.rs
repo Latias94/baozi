@@ -31,7 +31,7 @@ fn assert_composition(
     report: &ImportReport,
     expected_material: [f32; 4],
     expected_facets: &[[f32; 4]],
-    has_vertex_colors: bool,
+    has_face_colors: bool,
     expected_alpha: AlphaMode,
 ) {
     // The common import helper uses strict conformance and preserve-or-fail loss policy.
@@ -57,38 +57,37 @@ fn assert_composition(
     );
     assert_rgba(base_color, expected_material);
 
-    let colors = primitive.attribute(AttributeSemanticRef::Color(0), AttributeDomain::Vertex);
-    assert_eq!(colors.is_some(), has_vertex_colors);
+    let colors = primitive.attribute(AttributeSemanticRef::Color(0), AttributeDomain::Face);
+    assert_eq!(colors.is_some(), has_face_colors);
     let colors = colors.map(|attribute| {
-        assert_eq!(attribute.domain(), AttributeDomain::Vertex);
-        assert_eq!(attribute.len(), 3 * expected_facets.len());
+        assert_eq!(attribute.domain(), AttributeDomain::Face);
+        assert_eq!(attribute.len(), expected_facets.len());
         match attribute.data() {
             AttributeData::DenseF32 { lanes: 4, values } => {
-                assert_eq!(values.len(), 12 * expected_facets.len());
+                assert_eq!(values.len(), 4 * expected_facets.len());
                 values
             }
-            payload => panic!("expected dense RGBA vertex colors, got {payload:?}"),
+            payload => panic!("expected dense RGBA face colors, got {payload:?}"),
         }
     });
 
-    // Evaluate the actual typed material factor and every actual vertex color together.
+    // Evaluate the retained material factor and each retained face color together.
     for (face_index, expected) in expected_facets.iter().copied().enumerate() {
-        for corner in 0..3 {
-            let vertex = face_index * 3 + corner;
-            let vertex_color: [f32; 4] = colors.map_or([1.0; 4], |values| {
-                values[vertex * 4..vertex * 4 + 4].try_into().unwrap()
-            });
-            if has_vertex_colors {
-                assert_rgba(vertex_color, expected);
-            }
-            let combined = std::array::from_fn(|lane| base_color[lane] * vertex_color[lane]);
-            assert_rgba(combined, expected);
+        let face_color: [f32; 4] = colors.map_or([1.0; 4], |values| {
+            values[face_index * 4..face_index * 4 + 4]
+                .try_into()
+                .unwrap()
+        });
+        if has_face_colors {
+            assert_rgba(face_color, expected);
         }
+        let combined = std::array::from_fn(|lane| base_color[lane] * face_color[lane]);
+        assert_rgba(combined, expected);
     }
 }
 
 #[test]
-fn uncolored_stl_uses_neutral_material_without_vertex_colors() -> TestResult {
+fn uncolored_stl_uses_neutral_material_without_face_colors() -> TestResult {
     let bytes = binary_stl(b"binary", &[facet(0), facet(0x7fff)]);
     let report = import_bytes("uncolored.stl", &bytes)?;
 

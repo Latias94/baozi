@@ -1234,7 +1234,7 @@ mod unattached_domain_tests {
         TestOwner, TestProgress, TestUnit, test_account, test_factory, test_operation_plan,
     };
     use crate::concrete_store::{RetainedStoreOperation, StoreInvocationRoot};
-    use crate::ledger::ParserChannel;
+    use crate::ledger::WorkLane;
     use crate::{FinalProgress, OperationControl};
 
     #[test]
@@ -1263,7 +1263,7 @@ mod unattached_domain_tests {
                 let work = parts.work.bind([keys.work_dimension]).unwrap();
                 if residue == 2 {
                     let frame = work
-                        .begin_parser(&mut parts.work.work, [0], [None], ParserChannel::Child)
+                        .admit_observed(&mut parts.work.work, [0], WorkLane::Internal)
                         .unwrap();
                     assert_eq!(frame.remaining, [0]);
                     assert!(frame.active);

@@ -74,7 +74,8 @@ mod execution;
 #[cfg(test)]
 mod root_tests;
 pub(crate) use execution::{
-    ExecutionError, ExecutionOrdinaryStorage, check_execution_state, poll_execution,
+    ExecutionError, ExecutionOrdinaryStorage, check_execution_state, check_service_state,
+    poll_execution,
 };
 
 /// Execution has stopped independently of the owner's eventual terminal classification.
@@ -2143,6 +2144,50 @@ where
         D: TerminalEvidenceKey,
     {
         self.common.preflight_exclusive()?;
+        self.execution_parts(false)
+    }
+
+    pub(crate) fn admit_service_work<const N: usize>(
+        &mut self,
+        dimensions: [D; N],
+        amounts: [u64; N],
+        hints: [usize; N],
+    ) -> Result<(), ExecutionError<D>>
+    where
+        P: TerminalEvidenceKey,
+        D: TerminalEvidenceKey,
+    {
+        if self.is_terminal_only() {
+            return Err(ExecutionError::Stopped);
+        }
+        self.common
+            .view()
+            .admit_service_work(dimensions, amounts, hints)
+    }
+
+    pub(crate) fn service_parts(
+        &mut self,
+    ) -> Result<ExclusiveOperationParts<'_, O, P, PP, U, D>, ExecutionError<D>>
+    where
+        P: TerminalEvidenceKey,
+        D: TerminalEvidenceKey,
+    {
+        check_service_state(
+            &self.common.lifecycle().sticky_terminal_cause,
+            &self.common.lifecycle().execution_state,
+            || self.common.recorded_control_cause(),
+        )?;
+        self.execution_parts(true)
+    }
+
+    fn execution_parts(
+        &mut self,
+        service: bool,
+    ) -> Result<ExclusiveOperationParts<'_, O, P, PP, U, D>, ExecutionError<D>>
+    where
+        P: TerminalEvidenceKey,
+        D: TerminalEvidenceKey,
+    {
         if self.is_terminal_only() {
             return Err(ExecutionError::Stopped);
         }
@@ -2158,9 +2203,12 @@ where
                 },
             ..
         } = &mut *retained;
-        common
-            .view()
-            .into_exclusive_parts(baseline.account(), *terminal_account_share_work)
+        let view = common.view();
+        if service {
+            view.into_service_parts(baseline.account(), *terminal_account_share_work)
+        } else {
+            view.into_exclusive_parts(baseline.account(), *terminal_account_share_work)
+        }
     }
 
     pub(crate) fn check_execution_running(&self) -> Result<(), ExecutionError<D>> {

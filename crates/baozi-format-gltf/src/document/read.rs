@@ -1,11 +1,13 @@
 //! One checked dense, sparse or implicit-zero binding, independent of buffer-owner lifetimes.
 
+use baozi_import::ParseContext;
+
 use super::{
     Accessor,
     schema::accessor::{ComponentType as C, Type},
 };
 use crate::GltfFailure;
-use baozi_import::{ParseResult, ParseServices};
+use baozi_import::ParseResult;
 
 #[derive(Clone, Copy)]
 struct Stream<'bytes> {
@@ -32,11 +34,11 @@ pub(crate) struct Bound<'bytes> {
 }
 
 pub(crate) fn bind<'bytes>(
-    ctx: &mut ParseServices<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     accessor: Accessor<'_>,
     mut buffer: impl FnMut(usize) -> Option<&'bytes [u8]>,
 ) -> ParseResult<Bound<'bytes>> {
-    let fail = |reason, ctx: &mut ParseServices<'_, '_, '_>| {
+    let fail = |reason, ctx: &mut ParseContext<'_, '_>| {
         ctx.format_failure(GltfFailure::invalid_accessor(
             Some(accessor.index()),
             reason,
@@ -65,7 +67,7 @@ pub(crate) fn bind<'bytes>(
     }
     let view_bytes = |id: super::schema::Index,
                       buffer: &mut dyn FnMut(usize) -> Option<&'bytes [u8]>,
-                      ctx: &mut ParseServices<'_, '_, '_>|
+                      ctx: &mut ParseContext<'_, '_>|
      -> ParseResult<&'bytes [u8]> {
         let view = accessor
             .doc
@@ -128,7 +130,7 @@ pub(crate) fn bind<'bytes>(
             let slice = |bytes: &'bytes [u8],
                          offset: u64,
                          width: usize,
-                         ctx: &mut ParseServices<'_, '_, '_>|
+                         ctx: &mut ParseContext<'_, '_>|
              -> ParseResult<_> {
                 let start = usize::try_from(offset)
                     .map_err(|_| fail("sparse offset exceeds host domain", ctx))?;
@@ -262,6 +264,7 @@ impl<const N: usize> Iterator for Raw<'_, N> {
 }
 impl<const N: usize> ExactSizeIterator for Raw<'_, N> {}
 
+#[derive(Clone, Copy)]
 pub(crate) struct Floats<'bytes, const N: usize>(Raw<'bytes, N>);
 impl<const N: usize> Iterator for Floats<'_, N> {
     type Item = [f32; N];
@@ -318,16 +321,19 @@ impl<'bytes> Bound<'bytes> {
         }
         self.raw().map(Samples)
     }
+    pub(crate) fn unsigned<const N: usize>(self) -> Option<Raw<'bytes, N>> {
+        if self.normalized || !matches!(self.component, C::U8 | C::U16) {
+            return None;
+        }
+        self.raw()
+    }
     pub(crate) fn scalars(self) -> Option<impl ExactSizeIterator<Item = f32> + 'bytes> {
         self.vectors::<1>()
             .map(|values| values.map(|value| value[0]))
     }
-    pub(crate) fn joints(self) -> Option<impl ExactSizeIterator<Item = [u16; 4]> + 'bytes> {
+    pub(crate) fn joints(self) -> Option<Joints<'bytes>> {
         matches!(self.component, C::U8 | C::U16).then_some(())?;
-        Some(
-            self.raw::<4>()?
-                .map(|values| values.map(|value| value as u16)),
-        )
+        self.raw::<4>().map(Joints)
     }
     pub(crate) fn weights(self) -> Option<Weights<'bytes>> {
         match self.component {
@@ -358,11 +364,25 @@ impl<'bytes> Bound<'bytes> {
         }))
     }
 }
+#[derive(Clone, Copy)]
 pub(crate) enum Weights<'bytes> {
     U8(Raw<'bytes, 4>),
     U16(Raw<'bytes, 4>),
     F32(Floats<'bytes, 4>),
 }
+#[derive(Clone, Copy)]
+pub(crate) struct Joints<'bytes>(Raw<'bytes, 4>);
+impl Iterator for Joints<'_> {
+    type Item = [u16; 4];
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next().map(|values| values.map(|value| value as u16))
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+impl ExactSizeIterator for Joints<'_> {}
+
 pub(crate) struct Indices<'bytes> {
     values: Raw<'bytes, 1>,
     pub(crate) restart: u32,

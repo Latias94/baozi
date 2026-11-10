@@ -8,8 +8,8 @@ use baozi_import::{
     ImportDimension, ImportFailure, ImportLossDisposition, ImportLossKind, ImportLossSubject,
     ImportOperationControl, ImportPlan, ImportReport, ImportRequest, ImportRequestLayer,
     ImportResult, LossPolicy, NoFormatOptions, OptionCompileError, OptionCompileLimits,
-    ParseContext, ParseResult, ParseServices, ReadConfidence, ReadHint, RegistryBuildLimits,
-    RegistryBuildScope, RegistryBuilder, ResourceLimits, ResourceLimitsOverlay, ScopeAbortCause,
+    ParseContext, ParseResult, ReadConfidence, ReadHint, RegistryBuildLimits, RegistryBuildScope,
+    RegistryBuilder, ResourceLimits, ResourceLimitsOverlay, ScopeAbortCause,
     SourceScopeDetailState, SourceScopeDisposition, SourceScopeEntityKind,
     SourceScopeSelectionOutcome, SourceScopeSelectionRequest,
 };
@@ -80,28 +80,23 @@ impl Format for SelectionImporter {
         _options: &Self::Options,
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
-        context.with_execution(|exec| -> ParseResult<()> {
-            let document = AssetPath::new(self.document).unwrap();
-            let actual = match self.actual_scene {
-                Some(index) => SourceScopeSelectionOutcome::declared_scene(document, index),
-                None => SourceScopeSelectionOutcome::parentless_node_projection(document),
-            };
-            let mut builder = exec
-                .services()?
-                .source_scope_builder(self.requested, actual)?;
-            builder.observe(
-                &mut exec.services()?,
-                SourceScopeEntityKind::Scene,
-                SourceScopeDisposition::Selected,
-                "scene:main",
-            )?;
-            let record = builder.finish(&mut exec.services()?)?;
-            exec.services()?.record_source_scope(record)?;
-            if self.fail_after_record {
-                return Err(exec.format_failure(TestFormatFailure));
-            }
-            Ok(())
-        })?;
+        let document = AssetPath::new(self.document).unwrap();
+        let actual = match self.actual_scene {
+            Some(index) => SourceScopeSelectionOutcome::declared_scene(document, index),
+            None => SourceScopeSelectionOutcome::parentless_node_projection(document),
+        };
+        let mut builder = context.source_scope_builder(self.requested, actual)?;
+        builder.observe(
+            context,
+            SourceScopeEntityKind::Scene,
+            SourceScopeDisposition::Selected,
+            "scene:main",
+        )?;
+        let record = builder.finish(context)?;
+        context.record_source_scope(record)?;
+        if self.fail_after_record {
+            return Err(context.format_failure(TestFormatFailure));
+        }
         support::submit_minimal_scene(context)
     }
 }
@@ -142,19 +137,16 @@ impl Format for SourceSemanticLossImporter {
         _options: &Self::Options,
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
-        context.with_execution(|exec| -> ParseResult<()> {
-            exec.services()?.record_source_semantic_loss(
-                DiagnosticCode::new(SOURCE_SEMANTIC_LOSS_CODE).unwrap(),
-                SourceScopeEntityKind::AnimationChannel,
-                "/animations/3/channels/5",
-                |details| {
-                    details.unsigned("animation_index", 3);
-                    details.unsigned("channel_index", 5);
-                },
-                format_args!("omitted one source animation channel"),
-            )?;
-            Ok(())
-        })?;
+        context.record_source_semantic_loss(
+            DiagnosticCode::new(SOURCE_SEMANTIC_LOSS_CODE).unwrap(),
+            SourceScopeEntityKind::AnimationChannel,
+            "/animations/3/channels/5",
+            |details| {
+                details.unsigned("animation_index", 3);
+                details.unsigned("channel_index", 5);
+            },
+            format_args!("omitted one source animation channel"),
+        )?;
         support::submit_minimal_scene(context)
     }
 }
@@ -195,27 +187,24 @@ impl Format for ScopeImporter {
         _options: &Self::Options,
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
-        context.with_execution(|exec| -> ParseResult<()> {
-            match self.exit {
-                Exit::NoRecord => {}
-                Exit::TypedSuccess => record_typed(&mut exec.services()?)?,
-                Exit::LightSuccess => record_lights(&mut exec.services()?, self.identities)?,
-                Exit::Success | Exit::FailureAfterRecord | Exit::Duplicate => {
-                    record(&mut exec.services()?, self.identities)?;
-                    match self.exit {
-                        Exit::FailureAfterRecord => {
-                            return Err(exec.format_failure(TestFormatFailure));
-                        }
-                        Exit::Duplicate => {
-                            record(&mut exec.services()?, &["scene:duplicate"])?;
-                            unreachable!("the sealed source-scope slot must reject a duplicate")
-                        }
-                        _ => {}
+        match self.exit {
+            Exit::NoRecord => {}
+            Exit::TypedSuccess => record_typed(context)?,
+            Exit::LightSuccess => record_lights(context, self.identities)?,
+            Exit::Success | Exit::FailureAfterRecord | Exit::Duplicate => {
+                record(context, self.identities)?;
+                match self.exit {
+                    Exit::FailureAfterRecord => {
+                        return Err(context.format_failure(TestFormatFailure));
                     }
+                    Exit::Duplicate => {
+                        record(context, &["scene:duplicate"])?;
+                        unreachable!("the sealed source-scope slot must reject a duplicate")
+                    }
+                    _ => {}
                 }
             }
-            Ok(())
-        })?;
+        }
         support::submit_minimal_scene(context)
     }
 }
@@ -260,24 +249,22 @@ impl Format for CancelBeforeEmptyIdentityImporter {
         _options: &Self::Options,
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
-        context.with_execution(|exec| -> ParseResult<()> {
-            let mut builder = exec.services()?.source_scope_builder(
-                SourceScopeSelectionRequest::DocumentDefault,
-                selection_outcome(),
-            )?;
-            self.cancellation.cancel();
-            builder.observe(
-                &mut exec.services()?,
-                SourceScopeEntityKind::Scene,
-                SourceScopeDisposition::Selected,
-                "",
-            )?;
-            unreachable!("an empty source identity must still observe cancellation")
-        })
+        let mut builder = context.source_scope_builder(
+            SourceScopeSelectionRequest::DocumentDefault,
+            selection_outcome(),
+        )?;
+        self.cancellation.cancel();
+        builder.observe(
+            context,
+            SourceScopeEntityKind::Scene,
+            SourceScopeDisposition::Selected,
+            "",
+        )?;
+        unreachable!("an empty source identity must still observe cancellation")
     }
 }
 
-fn record(scope: &mut ParseServices<'_, '_, '_>, identities: &[&str]) -> ParseResult<()> {
+fn record(scope: &mut ParseContext<'_, '_>, identities: &[&str]) -> ParseResult<()> {
     let mut builder = scope.source_scope_builder(
         SourceScopeSelectionRequest::DocumentDefault,
         selection_outcome(),
@@ -294,7 +281,7 @@ fn record(scope: &mut ParseServices<'_, '_, '_>, identities: &[&str]) -> ParseRe
     scope.record_source_scope(record)
 }
 
-fn record_typed(scope: &mut ParseServices<'_, '_, '_>) -> ParseResult<()> {
+fn record_typed(scope: &mut ParseContext<'_, '_>) -> ParseResult<()> {
     let mut builder = scope.source_scope_builder(
         SourceScopeSelectionRequest::DocumentDefault,
         selection_outcome(),
@@ -322,7 +309,7 @@ fn record_typed(scope: &mut ParseServices<'_, '_, '_>) -> ParseResult<()> {
     scope.record_source_scope(record)
 }
 
-fn record_lights(scope: &mut ParseServices<'_, '_, '_>, identities: &[&str]) -> ParseResult<()> {
+fn record_lights(scope: &mut ParseContext<'_, '_>, identities: &[&str]) -> ParseResult<()> {
     let mut builder = scope.source_scope_builder(
         SourceScopeSelectionRequest::DocumentDefault,
         selection_outcome(),

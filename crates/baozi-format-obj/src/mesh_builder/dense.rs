@@ -1,12 +1,8 @@
 use super::{
-    BuiltCornerProjection, BuiltGeometryStreams, CornerChannelSelection, FaceVertex,
-    IndexedCornerChannel, IndexedPosition, MeshWorkGroups, ObjFailure, ParsedObj, mtl,
-    usize_amount,
+    BuiltCornerProjection, BuiltGeometryStreams, CornerChannelSelection, IndexedCornerChannel,
+    IndexedPosition, ObjFailure, ParsedObj, VertexReference, mtl, usize_amount,
 };
-use baozi_import::{
-    CapacityPlan, ImportStorageClass, ImportWorkClass, MeteredVec, ParseChildren, ParseErrorView,
-    ParsePieceError, ParseResult, ParseServices, ParseWorkLayout,
-};
+use baozi_import::{CapacityPlan, ImportWorkClass, MeteredVec, ParseContext, ParseResult};
 
 // Each row touches one source/corner and at most one XYZ/UVW value, below eight actions.
 const ROWS_PER_POLL: usize = 32;
@@ -58,34 +54,27 @@ pub(super) fn eligible(
     fits().unwrap_or(false)
 }
 
-fn for_rows<'op, 'session>(
-    children: &mut ParseChildren<'_, 'op, 'session>,
-    group: &ParseWorkLayout<'op, 1>,
+fn for_rows<'session, 'inv: 'session>(
+    context: &mut ParseContext<'session, 'inv>,
     len: usize,
     resource: &'static str,
-    mut visit: impl FnMut(ParseErrorView<'session>, usize) -> Result<(), ParsePieceError<ObjFailure>>,
+    mut visit: impl FnMut(&mut ParseContext<'session, 'inv>, usize) -> ParseResult<()>,
 ) -> ParseResult<()> {
     #[cfg(test)]
-    super::dense_tests::before_rows(&mut children.services()?, resource)?;
-    let mut start = 0;
-    while start < len {
+    super::dense_tests::before_rows(context, resource)?;
+    for start in (0..len).step_by(ROWS_PER_POLL) {
         let end = start.saturating_add(ROWS_PER_POLL).min(len);
-        let amount = usize_amount(&children.services()?, end - start, resource)?;
-        children.child(group, [amount], |work| -> ParseResult<()> {
-            let errors = work.error_view();
-            for cursor in start..end {
-                work.run_returned_with_storage(|_storage| {
-                    visit(errors, cursor)?;
-                    #[cfg(test)]
-                    super::dense_tests::row_completed(resource);
-                    Ok(((), [1]))
-                })?;
-            }
-            Ok(())
-        })?;
-        start = end;
+        context.charge(
+            ImportWorkClass::WorkUnits,
+            usize_amount(context, end - start, resource)?,
+        )?;
+        for cursor in start..end {
+            visit(context, cursor)?;
+            #[cfg(test)]
+            super::dense_tests::row_completed(resource);
+        }
     }
-    Ok(())
+    context.poll()
 }
 
 struct SourceRemap<'session> {
@@ -94,97 +83,87 @@ struct SourceRemap<'session> {
 }
 
 impl<'session> SourceRemap<'session> {
-    fn new<'op>(
-        children: &mut ParseChildren<'_, 'op, 'session>,
-        work: &ParseWorkLayout<'op, 1>,
+    fn new(
+        context: &mut ParseContext<'session, '_>,
         count: usize,
         resources: [&'static str; 3],
     ) -> ParseResult<Self> {
         let [indices_resource, sources_resource, init_resource] = resources;
-        let exec = &mut children.services()?;
-        let mut indices =
-            exec.metered_vec(ImportStorageClass::FormatNormalization, indices_resource);
-        let mut sources =
-            exec.metered_vec(ImportStorageClass::FormatNormalization, sources_resource);
-        indices.try_reserve(exec, count)?;
-        sources.try_reserve(exec, count)?;
-        for_rows(children, work, count, init_resource, |_errors, _| {
-            indices
-                .try_push_reserved(None)
-                .map_err(ParsePieceError::Parse)
+        let mut indices = context.vec(indices_resource);
+        let mut sources = context.vec(sources_resource);
+        context.reserve(&mut indices, count)?;
+        context.reserve(&mut sources, count)?;
+        for_rows(context, count, init_resource, |_, _| {
+            indices.try_push_reserved(None)
         })?;
         Ok(Self { indices, sources })
     }
 
     fn observe(
         &mut self,
-        errors: ParseErrorView<'_>,
+        context: &mut ParseContext<'_, '_>,
         source: usize,
         source_error: &'static str,
         index_resource: &'static str,
-    ) -> Result<u32, ParsePieceError<ObjFailure>> {
+    ) -> ParseResult<u32> {
         let slot = self
             .indices
             .as_mut_slice()
             .get_mut(source)
-            .ok_or_else(|| ParsePieceError::Format(ObjFailure::internal(source_error)))?;
+            .ok_or_else(|| context.format_failure(ObjFailure::internal(source_error)))?;
         if let Some(index) = *slot {
             return Ok(index);
         }
         let index = u32::try_from(self.sources.len())
-            .map_err(|_| errors.allocation_failure(index_resource))?;
+            .map_err(|_| context.allocation_failure(index_resource))?;
         self.sources.try_push_reserved(source)?;
         *slot = Some(index);
         Ok(index)
     }
 
-    fn get(&self, source: usize) -> Result<u32, ParsePieceError<ObjFailure>> {
+    fn get(&self, context: &mut ParseContext<'_, '_>, source: usize) -> ParseResult<u32> {
         self.indices
             .as_slice()
             .get(source)
             .copied()
             .flatten()
             .ok_or_else(|| {
-                ParsePieceError::Format(ObjFailure::internal("obj-dense-source-remap-missing"))
+                context.format_failure(ObjFailure::internal("obj-dense-source-remap-missing"))
             })
     }
 
-    fn sort(&mut self, children: &mut ParseChildren<'_, '_, 'session>) -> ParseResult<()> {
-        mtl::interruptible_sort_by(children, &mut self.sources, |work, left, right| {
-            work.run_leaf(|| left.cmp(right))
+    fn sort(&mut self, context: &mut ParseContext<'session, '_>) -> ParseResult<()> {
+        mtl::interruptible_sort_by(context, &mut self.sources, |work, left, right| {
+            mtl::compare(work, || left.cmp(right))
         })
     }
 }
 
 fn projection<'session, T>(
-    exec: &mut ParseServices<'_, '_, 'session>,
+    context: &mut ParseContext<'session, '_>,
     values: usize,
     corners: usize,
     resources: [&'static str; 2],
 ) -> ParseResult<BuiltCornerProjection<'session, T>> {
-    let mut source_values = exec.metered_vec(ImportStorageClass::FormatNormalization, resources[0]);
-    let mut source_indices =
-        exec.metered_vec(ImportStorageClass::FormatNormalization, resources[1]);
-    source_values.try_reserve(exec, values)?;
-    source_indices.try_reserve(exec, corners)?;
+    let mut source_values = context.vec(resources[0]);
+    let mut source_indices = context.vec(resources[1]);
+    context.reserve(&mut source_values, values)?;
+    context.reserve(&mut source_indices, corners)?;
     Ok(BuiltCornerProjection {
         source_values,
         source_indices,
     })
 }
 
-pub(super) fn materialize<'op, 'session>(
-    children: &mut ParseChildren<'_, 'op, 'session>,
-    groups: &MeshWorkGroups<'op>,
+pub(super) fn materialize<'session>(
+    context: &mut ParseContext<'session, '_>,
     parsed: &ParsedObj<'_>,
-    corners: &[FaceVertex],
+    corners: &[VertexReference],
     channels: CornerChannelSelection,
     attribute_stream_count: usize,
 ) -> ParseResult<BuiltGeometryStreams<'session>> {
-    let work = children.bind_group([ImportWorkClass::WorkUnits])?;
     let mut position_remap = SourceRemap::new(
-        children,
-        &work,
+        context,
         parsed.positions.len(),
         [
             "obj-dense-position-remap",
@@ -192,35 +171,27 @@ pub(super) fn materialize<'op, 'session>(
             "obj-dense-position-init-work",
         ],
     )?;
-    let exec = &mut children.services()?;
-    let mut indices = exec.metered_vec(
-        ImportStorageClass::FormatNormalization,
-        "obj-segment-indices",
-    );
-    indices.try_reserve(exec, corners.len())?;
+    let mut indices = context.vec("obj-segment-indices");
+    context.reserve(&mut indices, corners.len())?;
     for_rows(
-        children,
-        &work,
+        context,
         corners.len(),
         "obj-dense-position-discovery-work",
-        |errors, cursor| {
+        |context, cursor| {
             let index = position_remap.observe(
-                errors,
+                context,
                 corners[cursor].position,
                 "obj-position-source-index-out-of-range",
                 "obj-vertex-index-space",
             )?;
-            indices
-                .try_push_reserved(index)
-                .map_err(ParsePieceError::Parse)
+            indices.try_push_reserved(index)
         },
     )?;
 
     let mut texcoord_lanes = 2_u8;
     let mut texcoord_remap = if channels.texcoords {
         let mut remap = SourceRemap::new(
-            children,
-            &work,
+            context,
             parsed.texcoords.len(),
             [
                 "obj-dense-texcoord-remap",
@@ -229,23 +200,22 @@ pub(super) fn materialize<'op, 'session>(
             ],
         )?;
         for_rows(
-            children,
-            &work,
+            context,
             corners.len(),
             "obj-dense-texcoord-discovery-work",
-            |errors, cursor| {
+            |context, cursor| {
                 let source = corners[cursor].texcoord.ok_or_else(|| {
-                    ParsePieceError::Format(ObjFailure::internal(
+                    context.format_failure(ObjFailure::internal(
                         "complete-texcoord-channel-has-missing-index",
                     ))
                 })?;
                 let value = parsed.texcoords.as_slice().get(source).ok_or_else(|| {
-                    ParsePieceError::Format(ObjFailure::internal(
+                    context.format_failure(ObjFailure::internal(
                         "obj-texcoord-source-index-out-of-range",
                     ))
                 })?;
                 remap.observe(
-                    errors,
+                    context,
                     source,
                     "obj-texcoord-source-index-out-of-range",
                     "obj-texcoord-source-index-space",
@@ -254,15 +224,14 @@ pub(super) fn materialize<'op, 'session>(
                 Ok(())
             },
         )?;
-        remap.sort(children)?;
+        remap.sort(context)?;
         Some(remap)
     } else {
         None
     };
     let mut normal_remap = if channels.normals {
         let mut remap = SourceRemap::new(
-            children,
-            &work,
+            context,
             parsed.normals.len(),
             [
                 "obj-dense-normal-remap",
@@ -271,18 +240,17 @@ pub(super) fn materialize<'op, 'session>(
             ],
         )?;
         for_rows(
-            children,
-            &work,
+            context,
             corners.len(),
             "obj-dense-normal-discovery-work",
-            |errors, cursor| {
+            |context, cursor| {
                 let source = corners[cursor].normal.ok_or_else(|| {
-                    ParsePieceError::Format(ObjFailure::internal(
+                    context.format_failure(ObjFailure::internal(
                         "complete-normal-channel-has-missing-index",
                     ))
                 })?;
                 remap.observe(
-                    errors,
+                    context,
                     source,
                     "obj-normal-source-index-out-of-range",
                     "obj-normal-source-index-space",
@@ -290,21 +258,20 @@ pub(super) fn materialize<'op, 'session>(
                 Ok(())
             },
         )?;
-        remap.sort(children)?;
+        remap.sort(context)?;
         Some(remap)
     } else {
         None
     };
 
     let texcoords = if let Some(remap) = texcoord_remap.as_mut() {
-        let exec = &mut children.services()?;
         let scalar_count = remap
             .sources
             .len()
             .checked_mul(usize::from(texcoord_lanes))
-            .ok_or_else(|| exec.allocation_failure("obj-texcoord-source-scalar-count"))?;
+            .ok_or_else(|| context.allocation_failure("obj-texcoord-source-scalar-count"))?;
         let mut built = projection(
-            exec,
+            context,
             scalar_count,
             corners.len(),
             [
@@ -313,19 +280,18 @@ pub(super) fn materialize<'op, 'session>(
             ],
         )?;
         for_rows(
-            children,
-            &work,
+            context,
             remap.sources.len(),
             "obj-dense-texcoord-projection-work",
-            |errors, cursor| {
+            |context, cursor| {
                 let source = remap.sources.as_slice()[cursor];
                 let value = parsed.texcoords.as_slice().get(source).ok_or_else(|| {
-                    ParsePieceError::Format(ObjFailure::internal(
+                    context.format_failure(ObjFailure::internal(
                         "obj-texcoord-source-index-out-of-range",
                     ))
                 })?;
                 let index = u32::try_from(cursor)
-                    .map_err(|_| errors.allocation_failure("obj-texcoord-source-index-space"))?;
+                    .map_err(|_| context.allocation_failure("obj-texcoord-source-index-space"))?;
                 built
                     .source_values
                     .try_extend_from_slice_reserved(&value.values[..usize::from(texcoord_lanes)])?;
@@ -334,20 +300,18 @@ pub(super) fn materialize<'op, 'session>(
             },
         )?;
         for_rows(
-            children,
-            &work,
+            context,
             corners.len(),
             "obj-dense-texcoord-indices-work",
-            |_errors, cursor| {
+            |context, cursor| {
                 let source = corners[cursor].texcoord.ok_or_else(|| {
-                    ParsePieceError::Format(ObjFailure::internal(
+                    context.format_failure(ObjFailure::internal(
                         "complete-texcoord-channel-has-missing-index",
                     ))
                 })?;
                 built
                     .source_indices
-                    .try_push_reserved(remap.get(source)?)
-                    .map_err(ParsePieceError::Parse)
+                    .try_push_reserved(remap.get(context, source)?)
             },
         )?;
         Some(built)
@@ -356,7 +320,7 @@ pub(super) fn materialize<'op, 'session>(
     };
     let normals = if let Some(remap) = normal_remap.as_mut() {
         let mut built = projection(
-            &mut children.services()?,
+            context,
             remap.sources.len(),
             corners.len(),
             [
@@ -365,11 +329,10 @@ pub(super) fn materialize<'op, 'session>(
             ],
         )?;
         for_rows(
-            children,
-            &work,
+            context,
             remap.sources.len(),
             "obj-dense-normal-projection-work",
-            |errors, cursor| {
+            |context, cursor| {
                 let source = remap.sources.as_slice()[cursor];
                 let value = parsed
                     .normals
@@ -377,82 +340,63 @@ pub(super) fn materialize<'op, 'session>(
                     .get(source)
                     .copied()
                     .ok_or_else(|| {
-                        ParsePieceError::Format(ObjFailure::internal(
+                        context.format_failure(ObjFailure::internal(
                             "obj-normal-source-index-out-of-range",
                         ))
                     })?;
                 let index = u32::try_from(cursor)
-                    .map_err(|_| errors.allocation_failure("obj-normal-source-index-space"))?;
+                    .map_err(|_| context.allocation_failure("obj-normal-source-index-space"))?;
                 built.source_values.try_push_reserved(value)?;
                 remap.indices.as_mut_slice()[source] = Some(index);
                 Ok(())
             },
         )?;
         for_rows(
-            children,
-            &work,
+            context,
             corners.len(),
             "obj-dense-normal-indices-work",
-            |_errors, cursor| {
+            |context, cursor| {
                 let source = corners[cursor].normal.ok_or_else(|| {
-                    ParsePieceError::Format(ObjFailure::internal(
+                    context.format_failure(ObjFailure::internal(
                         "complete-normal-channel-has-missing-index",
                     ))
                 })?;
                 built
                     .source_indices
-                    .try_push_reserved(remap.get(source)?)
-                    .map_err(ParsePieceError::Parse)
+                    .try_push_reserved(remap.get(context, source)?)
             },
         )?;
         Some(built)
     } else {
         None
     };
-
-    let exec = &mut children.services()?;
     let scalar_count = position_remap
         .sources
         .len()
         .checked_mul(3)
-        .ok_or_else(|| exec.allocation_failure("obj-position-scalar-count"))?;
-    let mut positions = exec.metered_vec(
-        ImportStorageClass::FormatNormalization,
-        "obj-segment-position-scalars",
-    );
-    positions.try_reserve(exec, scalar_count)?;
+        .ok_or_else(|| context.allocation_failure("obj-position-scalar-count"))?;
+    let mut positions = context.vec("obj-segment-position-scalars");
+    context.reserve(&mut positions, scalar_count)?;
     #[cfg(test)]
-    super::dense_tests::before_rows(exec, "obj-dense-position-values-work")?;
+    super::dense_tests::before_rows(context, "obj-dense-position-values-work")?;
     for sources in position_remap.sources.as_slice().chunks(ROWS_PER_POLL) {
-        let amount = usize_amount(
-            &children.services()?,
-            sources.len(),
-            "obj-geometry-materialization-work",
-        )?;
-        children.child(
-            &groups.materialization,
-            [amount, amount],
-            |work| -> ParseResult<()> {
-                for source in sources {
-                    work.run_returned_with_storage::<_, ObjFailure>(|_storage| {
-                        let position =
-                            parsed.positions.as_slice().get(*source).ok_or_else(|| {
-                                ParsePieceError::Format(ObjFailure::internal(
-                                    "obj-position-source-index-out-of-range",
-                                ))
-                            })?;
-                        positions.try_extend_from_slice_reserved(&[
-                            position.x, position.y, position.z,
-                        ])?;
-                        #[cfg(test)]
-                        super::dense_tests::row_completed("obj-dense-position-values-work");
-                        Ok(((), [1, 1]))
-                    })?;
-                }
-                Ok(())
-            },
-        )?;
+        let amount = usize_amount(context, sources.len(), "obj-geometry-materialization-work")?;
+        context.charge_batch([
+            (ImportWorkClass::WorkUnits, amount),
+            (ImportWorkClass::Vertices, amount),
+        ])?;
+        for source in sources {
+            let position = parsed.positions.as_slice().get(*source).ok_or_else(|| {
+                context.format_failure(ObjFailure::internal(
+                    "obj-position-source-index-out-of-range",
+                ))
+            })?;
+            positions.try_extend_from_slice_reserved(&[position.x, position.y, position.z])?;
+            #[cfg(test)]
+            super::dense_tests::row_completed("obj-dense-position-values-work");
+        }
     }
+    context.poll()?;
     let built = BuiltGeometryStreams {
         positions,
         texcoords,
@@ -460,6 +404,7 @@ pub(super) fn materialize<'op, 'session>(
         normals,
         indices,
         attribute_stream_count,
+        colors: None,
     };
     #[cfg(test)]
     super::dense_tests::capture(

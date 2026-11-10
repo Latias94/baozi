@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-08-19
-updated: 2026-11-03
+updated: 2026-11-10
 authors:
   - Codex
 decision_type: architecture
@@ -148,7 +148,6 @@ sequenceDiagram
     participant Detect as DetectionScope
     participant Parser as Format
     participant Parse as ParseContext
-    participant Exec as ParseExecution
     participant Core as Scene construction
 
     Caller->>Plan: read method with input authority and control
@@ -156,12 +155,10 @@ sequenceDiagram
     Session->>Detect: borrowed detection capability
     Detect-->>Session: selected format evidence
     Session->>Parser: parse typed Options with exclusive ParseContext
-    Parser->>Parse: with_execution callback
-    Parse->>Exec: borrow existing work, storage, control
-    Parser->>Exec: explicit metered work, storage, services
-    Exec-->>Parse: end region with owned session-bound values
-    Parse-->>Parser: staged authoring storage
-    Parser->>Parse: submit or submit_complete outside region
+    Parser->>Parse: source, typed writers, dependency and bounded checkpoints
+    Parse-->>Parser: session-owned values and source snapshots
+    Parser->>Parse: submit or submit_complete
+    Parse->>Parse: complete absent authoring domains
     Parse->>Core: one complete SceneConstruction
     Core-->>Session: retain private validated candidate or failure
     Parse-->>Parser: ParseResult<()>
@@ -173,21 +170,19 @@ sequenceDiagram
 ```
 
 `DetectionScope` can inspect only the stable primary input and bounded detection facilities.
-`ParseContext<'session>` holds exclusive access to the session owner and is the only parser-facing
-Scene submission capability. `with_execution<R, E>` lends `ParseExecution<'region, 'session>` through
-a higher-ranked callback, `for<'region> FnOnce(&mut ParseExecution<'region, 'session>) -> Result<R, E>`,
-with `E: From<ParseFailure>`. The result is independent of the region lifetime. Bound work groups,
-work scopes, and control cannot escape that region or cross threads; neither the context nor its
-execution view can finalize an outcome, obtain the raw operation, or publish a Scene.
+`ParseContext<'session, 'inv>` gives one parser exclusive access to host services and is its
+only Scene submission capability. Source/dependency snapshots, fallible typed writers, bounded
+work admission, diagnostics and control use this same context. The format author does not compose
+execution roles, work layouts, completion arrays or storage loans. The host retains the actual
+operation and physical allocation ownership. Neither a context nor a scratch container can
+finalize an outcome or publish a Scene.
 
-Execution provides explicit metered work, storage, dependency, diagnostic, loss, and source-scope
-services. It holds no pointer back to the context and cannot submit a Scene. Immutable primary-input
-and origin getters expose their actual session lifetimes. Metered containers retain their values,
-reservations, independent session issuer, and terminal latch, without borrowing the context or
-execution. They may leave a region and supply borrowed authoring input after it ends; growth
-receives the current matching execution explicitly. Text cursors, source-scope builders, and
-dependency handles retain their genuine source, IO, issuer, and storage lifetimes rather than a
-context-address token or saved host. ADR 0047 owns their accounting and release rules.
+Immutable input and origin getters expose their actual session lifetimes. Scratch containers retain
+values, reservations, an independent session issuer and the terminal latch; they borrow no mutable
+context. Growing or advancing a container/cursor receives the current context and rejects a foreign
+issuer before a side effect. The same check applies to capacity-fit writes and exhausted cursors.
+Dependencies retain genuine IO/origin lifetimes and owned snapshots, not a context-address token.
+ADR 0047 owns the meaning of parser admissions and host-observed work.
 
 The registry invokes exactly the selected prepared format. Format failures cross the seam only as
 bounded Baozi-owned inert evidence; foreign error objects, callbacks, handles, and destructors do not
@@ -196,9 +191,11 @@ enter the terminal result.
 ### Candidate Submission and Scene Activation
 
 `ParseContext::submit(StaticSceneBuilder<'_>)` and `submit_complete(SceneAuthoringBatch<'_>)` return
-`ParseResult<()>`. The static builder reuses the existing omitted-domain and document-provenance
-defaulting implementation; complete input follows the same core construction path. Authoring
-allocations run in execution regions that end before submission consumes the dormant owner.
+`ParseResult<()>`. Both inputs pass through one authoring completion path before canonical
+construction. Missing deformation tables align with geometry; missing owner coverage uses the
+actual document identity/digest. Existing finer source locators and local IDs remain intact.
+Metadata, deformation and animation compose over the same data-only tables. Authoring allocations
+are admitted by host writers before submission consumes the dormant owner.
 Complex scenes stage owned payloads and descriptor tables in outer locals, then borrow those tables
 for the final batch. No self-referential prepared object or second canonical model is required.
 
@@ -351,8 +348,8 @@ Negative:
 - Bootstrap creates the only import operation and outcome owner before detection.
 - Detection and parsing receive borrowed, bounded, non-finalizing capabilities.
 - Exactly the selected prepared format is invoked, and foreign failures become inert evidence.
-- Higher-ranked execution regions borrow the existing work/storage/control views; containers retain
-  independent session identity and receive execution explicitly for growth.
+- Parsers use direct context services; containers retain independent session identity and receive
+  the current context for growth and advancement.
 - The ordinary admitted state slot has no whole-owner `RefCell` or parser-container host fallback.
 - Only outer context submission accepts a Scene; submission and parsing return `ParseResult<()>`.
 - Missing/duplicate submission, caught failure, post-submission error/panic, and poison cannot publish.
@@ -362,6 +359,16 @@ Negative:
 - Postprocess uses a separate operation and lifecycle.
 
 ## Amendment History
+
+### 2026-11-10: Make parser services concrete and complete authoring centrally
+
+The existing-format depth plan removes the public root/child/lane and completion protocol.
+Built-ins and independent formats use the same direct context services. Both authoring entries
+complete absent domains and missing document coverage before the same canonical validation and
+publication path; finer source mappings remain producer-owned. The old execution interface is
+deleted, with no compatibility facade. Actual control, limits, terminal failures and owned-result
+lifetimes remain required; exact old parser micro-work transcripts are replaced by ADR 0047's
+parser admission semantics.
 
 ### 2026-11-02: Bind typed format plans to exclusive parse contexts
 

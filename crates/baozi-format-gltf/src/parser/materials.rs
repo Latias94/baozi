@@ -1,5 +1,7 @@
 //! Selected material compilation before dependency IO and reuse during authoring.
 
+use baozi_import::ParseContext;
+
 use super::{
     AppearanceStorage, BindingStorage, ContentError, ExternalImageResources, ImageSource,
     MaterialStorage, ResolvedTextureUris, ResourceClosure, Result, authoring_u32, gltf_parse_error,
@@ -8,14 +10,13 @@ use super::{
 use crate::GltfFailure;
 use crate::document::KHR_TEXTURE_TRANSFORM;
 use crate::document::schema as json;
-use baozi_import::ParseServices;
 use baozi_import::authoring::{
     AlphaMode, AuthoringRange, ClearcoatFactors, Color, ColorInterpretation, EmissionFactors,
     MaterialFactors, MaterialLocalId, PbrMetallicRoughnessFactors, ShadingModel, SheenFactors,
     TextureBlendOperation, TextureChannel, TextureChannelSwizzle, TextureRole, TextureSourceKey,
     TextureStrength, TextureTransform, Vec2, Vec3,
 };
-use baozi_import::{ImportStorageClass, ImportWorkClass, MeteredOrderedMap, MeteredVec, ParseRoot};
+use baozi_import::{ImportWorkClass, MeteredOrderedMap, MeteredVec};
 use std::ops::Range;
 
 #[derive(Debug)]
@@ -51,7 +52,7 @@ impl MaterialContracts<'_> {
 
     pub(super) fn bindings(
         &self,
-        ctx: &mut ParseServices<'_, '_, '_>,
+        ctx: &mut ParseContext<'_, '_>,
         material_index: usize,
     ) -> Result<&[BindingContract]> {
         let range = self.material(ctx, material_index)?.bindings.clone();
@@ -64,7 +65,7 @@ impl MaterialContracts<'_> {
 
     pub(super) fn material(
         &self,
-        _ctx: &mut ParseServices<'_, '_, '_>,
+        _ctx: &mut ParseContext<'_, '_>,
         material_index: usize,
     ) -> Result<&MaterialContract> {
         self.materials.get(&material_index).ok_or_else(|| {
@@ -76,47 +77,35 @@ impl MaterialContracts<'_> {
 }
 
 pub(super) fn preflight<'scope>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     gltf: &crate::document::Document<'_>,
     closure: &ResourceClosure<'_>,
 ) -> Result<MaterialContracts<'scope>> {
     let root = gltf.tables();
     let amount = to_u64(root.extensions_used.len());
-    let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-    let extension_declared = ctx.child(&layout, [amount], |child| {
-        child.run([amount], || {
-            Ok::<_, baozi_import::ParseFailure>(
-                root.extensions_used
-                    .iter()
-                    .any(|name| name == KHR_TEXTURE_TRANSFORM),
-            )
-        })
-    })?;
-    let mut materials = ctx.services()?.metered_ordered_map(
-        ImportStorageClass::FormatNormalization,
-        "gltf-material-contracts",
-    );
-    let mut bindings = ctx.services()?.metered_vec(
-        ImportStorageClass::FormatNormalization,
-        "gltf-material-binding-contracts",
-    );
 
-    let work_group = ctx.bind_group([ImportWorkClass::WorkUnits])?;
+    let extension_declared = {
+        ctx.charge_batch([(ImportWorkClass::WorkUnits, amount)])?;
+        {
+            root.extensions_used
+                .iter()
+                .any(|name| name == KHR_TEXTURE_TRANSFORM)
+        }
+    };
+    let mut materials = ctx.ordered_map("gltf-material-contracts");
+    let mut bindings = ctx.vec("gltf-material-binding-contracts");
+
     for (material_index, material) in root.materials.iter().enumerate() {
-        poll_parser_loop(&mut ctx.services()?, material_index)?;
-        let selected = ctx
-            .child(&work_group, [1], |child| {
-                child.run([1], || {
-                    Ok::<_, baozi_import::ParseFailure>(
-                        closure.materials.as_slice().get(material_index).copied(),
-                    )
-                })
-            })?
-            .ok_or_else(|| {
-                ContentError::from(GltfFailure::internal(
-                    "glTF material closure length changed during material preflight",
-                ))
-            })?;
+        poll_parser_loop(ctx, material_index)?;
+        let selected = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            closure.materials.as_slice().get(material_index).copied()
+        }
+        .ok_or_else(|| {
+            ContentError::from(GltfFailure::internal(
+                "glTF material closure length changed during material preflight",
+            ))
+        })?;
         if !selected {
             continue;
         }
@@ -141,7 +130,7 @@ pub(super) fn preflight<'scope>(
         let sheen = material.sheen.map(|id| gltf.sheen(ctx, id)).transpose()?;
         let pbr = &material.pbr_metallic_roughness;
         let factors = compile_factors(
-            &mut ctx.services()?,
+            ctx,
             pbr.base_color_factor,
             pbr.metallic_factor,
             pbr.roughness_factor,
@@ -229,9 +218,10 @@ pub(super) fn preflight<'scope>(
                 TextureRole::SheenRoughness,
             ),
         ] {
-            let info = ctx.child(&work_group, [1], |child| {
-                child.run([1], || Ok::<_, baozi_import::ParseFailure>(info.as_ref()))
-            })?;
+            let info = {
+                ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                info.as_ref()
+            };
             if let Some(info) = info {
                 {
                     let value = compile_texture_info_contract(
@@ -243,7 +233,7 @@ pub(super) fn preflight<'scope>(
                         info,
                         extension_declared,
                     )?;
-                    bindings.try_push(&mut ctx.services()?, value)
+                    ctx.push(&mut bindings, value)
                 }?;
             }
         }
@@ -253,7 +243,7 @@ pub(super) fn preflight<'scope>(
             } else {
                 ShadingModel::PbrMetallicRoughness
             },
-            alpha_mode: map_alpha_mode(&mut ctx.services()?, material)?,
+            alpha_mode: map_alpha_mode(ctx, material)?,
             factors,
             bindings: binding_start..bindings.len(),
             requires_tangent_space: clearcoat
@@ -261,8 +251,8 @@ pub(super) fn preflight<'scope>(
                 .is_some_and(|coat| coat.normal_texture.is_some())
                 && material.normal_texture.is_none(),
         };
-        if materials
-            .try_insert(&mut ctx.services()?, material_index, contract)?
+        if ctx
+            .insert(&mut materials, material_index, contract)?
             .is_some()
         {
             return Err(ContentError::from(GltfFailure::internal(
@@ -278,7 +268,7 @@ pub(super) fn preflight<'scope>(
 }
 
 fn compile_factors(
-    _ctx: &mut ParseServices<'_, '_, '_>,
+    _ctx: &mut ParseContext<'_, '_>,
     base: [f32; 4],
     metallic: f32,
     roughness: f32,
@@ -300,7 +290,7 @@ fn compile_factors(
 }
 
 fn compile_texture_info_contract(
-    ctx: &mut ParseRoot<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     document: &crate::document::Document<'_>,
     material_index: usize,
     source_key: &'static str,
@@ -308,19 +298,17 @@ fn compile_texture_info_contract(
     info: &json::texture::Info,
     extension_declared: bool,
 ) -> Result<BindingContract> {
-    let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-    let source_texture = ctx.child(&layout, [1], |child| {
-        child.run([1], || {
-            Ok::<_, baozi_import::ParseFailure>(info.index.value())
-        })
-    })?;
+    let source_texture = {
+        ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+        info.index.value()
+    };
     if document.tables().textures.get(source_texture).is_none() {
         return Err(gltf_parse_error(format_args!(
             "glTF material {material_index} {source_key} texture {source_texture} is out of range"
         )));
     }
     require_texture_transform_declaration(
-        &mut ctx.services()?,
+        ctx,
         material_index,
         source_key,
         info.transform.is_some(),
@@ -424,7 +412,7 @@ fn compile_texture_info_contract(
 }
 
 fn require_texture_transform_declaration(
-    _ctx: &mut ParseServices<'_, '_, '_>,
+    _ctx: &mut ParseContext<'_, '_>,
     material_index: usize,
     source_key: &'static str,
     has_transform: bool,
@@ -439,7 +427,7 @@ fn require_texture_transform_declaration(
 }
 
 pub(super) fn add_authoring<'scope, 'document>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     storage: &mut AppearanceStorage<'scope>,
     gltf: &crate::document::Document<'document>,
     material: crate::document::Material<'document>,
@@ -448,38 +436,23 @@ pub(super) fn add_authoring<'scope, 'document>(
     contracts: &MaterialContracts<'_>,
 ) -> Result<()> {
     let material_index = material.index();
-    let contract = contracts.material(&mut ctx.services()?, material_index)?;
+    let contract = contracts.material(ctx, material_index)?;
     let name_bytes = material.name().map_or(0, str::len);
     let source_name = if name_bytes == 0 {
         material.name()
     } else {
-        let layout = ctx.bind_group([ImportWorkClass::CanonicalStringBytes])?;
-        ctx.child(&layout, [to_u64(name_bytes)], |child| {
-            child.run([to_u64(name_bytes)], || {
-                Ok::<_, baozi_import::ParseFailure>(material.name())
-            })
-        })?
+        ctx.charge_batch([(ImportWorkClass::CanonicalStringBytes, to_u64(name_bytes))])?;
+        material.name()
     };
-    let binding_offset = authoring_u32(
-        &mut ctx.services()?,
-        storage.bindings.len(),
-        "gltf-material-binding-offset",
-    )?;
+    let binding_offset =
+        authoring_u32(ctx, storage.bindings.len(), "gltf-material-binding-offset")?;
 
-    let work_group = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-    for (ordinal, binding) in contracts
-        .bindings(&mut ctx.services()?, material_index)?
-        .iter()
-        .enumerate()
-    {
-        poll_parser_loop(&mut ctx.services()?, ordinal)?;
-        let valid = ctx.child(&work_group, [1], |child| {
-            child.run([1], || {
-                Ok::<_, baozi_import::ParseFailure>(
-                    gltf.tables().textures.get(binding.source_texture).is_some(),
-                )
-            })
-        })?;
+    for (ordinal, binding) in contracts.bindings(ctx, material_index)?.iter().enumerate() {
+        poll_parser_loop(ctx, ordinal)?;
+        let valid = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            gltf.tables().textures.get(binding.source_texture).is_some()
+        };
         if !valid {
             return Err(ContentError::from(GltfFailure::internal(
                 "glTF compiled binding texture index is invalid",
@@ -510,11 +483,7 @@ pub(super) fn add_authoring<'scope, 'document>(
         name: owned_name(ctx, source_name, "gltf-normalized-material-name")?,
         bindings: AuthoringRange::new(
             binding_offset,
-            authoring_u32(
-                &mut ctx.services()?,
-                binding_count,
-                "gltf-material-binding-count",
-            )?,
+            authoring_u32(ctx, binding_count, "gltf-material-binding-count")?,
         ),
         alpha_mode: contract.alpha_mode,
         double_sided: material.double_sided(),
@@ -524,27 +493,25 @@ pub(super) fn add_authoring<'scope, 'document>(
 }
 
 pub(super) fn add_default_authoring<'scope>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     storage: &mut AppearanceStorage<'scope>,
 ) -> Result<()> {
-    let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-    let count = ctx.child(&layout, [1], |child| {
-        child.run([1], || {
-            Ok::<_, baozi_import::ParseFailure>(storage.materials.len())
-        })
-    })?;
+    let count = {
+        ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+        storage.materials.len()
+    };
     let id = MaterialLocalId::new(authoring_u32(
-        &mut ctx.services()?,
+        ctx,
         count,
         "gltf-authoring-default-material-id",
     )?);
-    let factors = compile_factors(&mut ctx.services()?, [1.0; 4], 1.0, 1.0, [0.0; 3], None)?;
+    let factors = compile_factors(ctx, [1.0; 4], 1.0, 1.0, [0.0; 3], None)?;
     storage.materials.try_push_reserved(MaterialStorage {
         shading_model: ShadingModel::PbrMetallicRoughness,
         name: None,
         bindings: AuthoringRange::new(
             authoring_u32(
-                &mut ctx.services()?,
+                ctx,
                 storage.bindings.len(),
                 "gltf-default-material-bindings",
             )?,
@@ -559,7 +526,7 @@ pub(super) fn add_default_authoring<'scope>(
 }
 
 fn add_texture_binding<'scope, 'document>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     storage: &mut AppearanceStorage<'scope>,
     resolved_texture_uris: &ResolvedTextureUris<'_>,
     external_images: &ExternalImageResources<'scope>,
@@ -591,12 +558,11 @@ fn add_texture_binding<'scope, 'document>(
     let source_key = if canonical_string_bytes == 0 {
         TextureSourceKey::try_new(contract.source_key)
     } else {
-        let layout = ctx.bind_group([ImportWorkClass::CanonicalStringBytes])?;
-        ctx.child(&layout, [to_u64(canonical_string_bytes)], |child| {
-            child.run([to_u64(canonical_string_bytes)], || {
-                Ok::<_, baozi_import::ParseFailure>(TextureSourceKey::try_new(contract.source_key))
-            })
-        })?
+        ctx.charge_batch([(
+            ImportWorkClass::CanonicalStringBytes,
+            to_u64(canonical_string_bytes),
+        )])?;
+        TextureSourceKey::try_new(contract.source_key)
     };
     let texture_id = storage
         .texture_ids
@@ -612,8 +578,8 @@ fn add_texture_binding<'scope, 'document>(
         })?;
     let source_key =
         source_key.map_err(|_| gltf_parse_error("static glTF texture source key is invalid"))?;
-    storage.bindings.try_push(
-        &mut ctx.services()?,
+    ctx.push(
+        &mut storage.bindings,
         BindingStorage {
             texture: texture_id,
             provenance: 0,
@@ -631,7 +597,7 @@ fn add_texture_binding<'scope, 'document>(
 }
 
 fn map_alpha_mode(
-    _ctx: &mut ParseServices<'_, '_, '_>,
+    _ctx: &mut ParseContext<'_, '_>,
     material: &json::Material<'_>,
 ) -> Result<AlphaMode> {
     match material.alpha_mode {

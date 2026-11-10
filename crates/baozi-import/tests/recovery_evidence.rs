@@ -70,30 +70,25 @@ impl Format for RecoveryImporter {
     }
 
     fn parse(&self, _options: &Self::Options, scope: &mut ParseContext<'_, '_>) -> ParseResult<()> {
-        scope.with_execution(|exec| -> ParseResult<()> {
-            let mut services = exec.services()?;
-            let source = services.diagnostic_source();
-            services.record_format_recovery(
-                DiagnosticCode::new(RECOVERY_CODE).unwrap(),
-                source,
-                DiagnosticByteRange::new(1, 4).unwrap(),
-                format_args!("recovered malformed token"),
-            )?;
-            Ok(())
-        })?;
+        let services = &mut *scope;
+        let source = services.diagnostic_source();
+        services.record_format_recovery(
+            DiagnosticCode::new(RECOVERY_CODE).unwrap(),
+            source,
+            DiagnosticByteRange::new(1, 4).unwrap(),
+            format_args!("recovered malformed token"),
+        )?;
 
         match self.exit {
             RecoveryExit::Success => support::submit_minimal_scene(scope),
-            RecoveryExit::FormatFailure => {
-                scope.with_execution(|exec| Err(exec.format_failure(TestFormatFailure)))
-            }
+            RecoveryExit::FormatFailure => Err(scope.format_failure(TestFormatFailure)),
             RecoveryExit::AuthoringRejection => support::submit_invalid_parent_scene(scope),
             RecoveryExit::Cancellation => {
                 self.cancellation
                     .as_ref()
                     .expect("cancellation token")
                     .cancel();
-                scope.with_execution(|exec| exec.poll())?;
+                scope.poll()?;
                 unreachable!("cancelled recovery import must stop at the scope boundary")
             }
         }

@@ -177,15 +177,18 @@ provenance. The domain determines its exact cardinality:
 | --- | --- | --- |
 | Vertex | primitive vertex count | positions, welded normals, custom vertex properties |
 | Corner | primitive corner count | independently indexed UVs/normals, per-loop tangents |
-| Face | primitive face count | smoothing groups, source face properties |
+| Face | primitive face count | facet normals, colors, smoothing groups, source face properties |
 | Instance | exactly one value for the owning mesh instance | per-instance color or source key |
 
 Within one owner, normalized `(semantic, domain)` keys are unique. Dense payload length must equal its
 domain count. Sparse indices are sorted, unique, in range, and paired with an explicit logical count
 and same-format default. All count, cell, and byte products are checked before allocation.
 
-`POSITION` is vertex-domain geometry. Normals and tangents may be vertex- or corner-domain under ADR
-0030. Skin influences are dedicated variable-length `InfluenceRows`, not a fixed-width generic
+`POSITION` is vertex-domain geometry. Normals may be Vertex, Corner or Face; tangents remain
+Vertex or Corner. RGB/RGBA colors retain F32 or F64 width in Vertex, Corner and Face domains.
+Custom semantic keys keep a controlled namespace and the exact source-local name, including
+case, punctuation and Unicode. `namespace()`, `local_name()` and `as_str()` expose those parts
+without rewriting them. Skin influences are dedicated variable-length `InfluenceRows`, not a fixed-width generic
 attribute. Renderer-oriented expansion or numeric lowering is explicit and never redefines the raw
 canonical domain.
 

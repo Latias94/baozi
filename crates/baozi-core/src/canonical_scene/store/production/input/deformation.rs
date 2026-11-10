@@ -142,7 +142,7 @@ impl<'a> PrimitiveMorphTargetAuthoring<'a> {
         Self { deltas }
     }
 
-    pub(in crate::canonical_scene::store) const fn deltas(self) -> &'a [MorphDeltaAuthoring<'a>] {
+    pub const fn deltas(self) -> &'a [MorphDeltaAuthoring<'a>] {
         self.deltas
     }
 }
@@ -174,9 +174,7 @@ impl<'a> PrimitiveDeformationAuthoring<'a> {
         self.influences
     }
 
-    pub(in crate::canonical_scene::store) const fn morph_targets(
-        self,
-    ) -> &'a [PrimitiveMorphTargetAuthoring<'a>] {
+    pub const fn morph_targets(self) -> &'a [PrimitiveMorphTargetAuthoring<'a>] {
         self.morph_targets
     }
 }
@@ -344,31 +342,23 @@ impl<'a> DeformationAuthoringBatch<'a> {
         }
     }
 
-    pub(in crate::canonical_scene::store) const fn skins(self) -> &'a [SkinAuthoring<'a>] {
+    pub const fn skins(self) -> &'a [SkinAuthoring<'a>] {
         self.skins
     }
 
-    pub(in crate::canonical_scene::store) const fn morph_target_definitions(
-        self,
-    ) -> &'a [MorphTargetDefinitionAuthoring<'a>] {
+    pub const fn morph_target_definitions(self) -> &'a [MorphTargetDefinitionAuthoring<'a>] {
         self.morph_target_definitions
     }
 
-    pub(in crate::canonical_scene::store) const fn logical_meshes(
-        self,
-    ) -> &'a [LogicalMorphAuthoring<'a>] {
+    pub const fn logical_meshes(self) -> &'a [LogicalMorphAuthoring<'a>] {
         self.logical_meshes
     }
 
-    pub(in crate::canonical_scene::store) const fn primitives(
-        self,
-    ) -> &'a [PrimitiveDeformationAuthoring<'a>] {
+    pub const fn primitives(self) -> &'a [PrimitiveDeformationAuthoring<'a>] {
         self.primitives
     }
 
-    pub(in crate::canonical_scene::store) const fn mesh_instances(
-        self,
-    ) -> &'a [MeshInstanceDeformationAuthoring<'a>] {
+    pub const fn mesh_instances(self) -> &'a [MeshInstanceDeformationAuthoring<'a>] {
         self.mesh_instances
     }
 }

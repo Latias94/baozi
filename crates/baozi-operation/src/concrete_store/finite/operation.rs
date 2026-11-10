@@ -107,11 +107,10 @@ where
             .fields
             .raw
             .loan()
-            .ok_or(StoreInvocationError::from(StoreRuntimeError::FallbackOnly))?;
+            .ok_or(StoreRuntimeError::FallbackOnly)?;
         let parts = loan
             .exclusive_parts()
-            .map_err(execution::map_execution_error)
-            .map_err(StoreInvocationError::from)?;
+            .map_err(execution::map_execution_error)?;
         execution::execute_store_parts(
             parts,
             self.fields.domain.as_ref().expect("original finite domain"),

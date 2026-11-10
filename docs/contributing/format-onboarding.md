@@ -24,18 +24,23 @@ Use this checklist before adding or promoting a `baozi-format-*` crate.
   before any import session or IO begins.
 - Execute a frozen `ImportPlan` directly. The plan retains its registry and compiled invocations;
   callers do not pair a prepared request with another importer.
-- Use the selected `ParseExecution` resolver for every sidecar or dependency; format crates receive no
-  raw `AssetIo` or unrestricted path authority.
-- Enter `ParseContext::with_execution` to borrow work, storage and control. Bind repeated work groups
-  once outside their loops, admit work before each physical action, and record its actual completion
-  before the next observable boundary. Reserve live storage before allocation, or document and test
-  a conservative allowance for an opaque trusted backend. Poll at documented bounded frontiers and
-  before IO, allocation, external callbacks and success.
-- Metered containers and text/source cursors may retain session input, values and storage reservations.
-  Pass execution explicitly when they grow or perform accounted work; do not retain execution, a work
-  group, a permit or a mutable context inside them. Region-bound work cannot leave the closure.
+- Use `ParseContext::dependency` and the snapshot's origin for every sidecar. Format crates
+  receive no raw `AssetIo` or unrestricted path authority. Resolve nested references from the
+  resource that declared them, and reuse the host's immutable dependency snapshots.
+- Parse through the same mutable `ParseContext` used for submission. Read stable input through
+  `primary_bytes`, create typed scratch with `vec`, `string` or `ordered_map`, and grow it with
+  the context's fallible `reserve`, `push`, `extend`, `append` and `insert` services.
+  The host owns allocation admission and actual capacity reconciliation.
+- Call `charge` or `charge_batch` before processing a bounded source/semantic batch; these are
+  attempted parser-work admissions, not a claim that an unobserved callback completed. Use
+  fixed byte/element chunks and `poll` at bounded frontiers. Actual host IO and canonical work
+  retain their own completed-work evidence. Parsers do not compose execution lanes, guards,
+  parent/child roles, completion arrays or physical storage accounts.
+- Scratch containers and text/source cursors may retain session input, values and storage
+  reservations. Pass the current context when they grow or advance. Their session identity is
+  checked even when capacity already fits or a cursor is exhausted; they retain no mutable host.
 - Convert backend errors into crate-private synchronous evidence producers admitted through the
-  selected `ParseExecution`, or bounded diagnostics/loss facts. It must copy every code, detail
+  selected context, or bounded diagnostics/loss facts. It must copy every code, detail
   key, string value, and scalar into Baozi-owned evidence and destroy the producer before returning.
 - Never retain or publicly expose a backend error, source chain, concrete downcast target, callback,
   vtable, native handle, or plugin-owned destructor in an import outcome.
@@ -45,8 +50,10 @@ Use this checklist before adding or promoting a `baozi-format-*` crate.
   or reclassify it as a format failure.
 - Continue after optional dependency unavailability only through the resolver's explicit non-abort
   outcome, after it records bounded diagnostic/loss evidence under descriptor and caller policy.
-- Stage authoring values in execution regions, then call outer `ParseContext::submit` with a
-  `StaticSceneBuilder`, or `submit_complete` with a complete `SceneAuthoringBatch`. Return
+- Stage owned authoring payloads and borrowed descriptor tables, then call `ParseContext::submit`
+  with a `StaticSceneBuilder`, or `submit_complete` with a `SceneAuthoringBatch`. Both use one
+  completion path: absent deformation tables and document source coverage come from the host;
+  metadata, animation and finer provenance are supplied only when present. Return
   `ParseResult<()>`. The session retains the candidate and owns central validation, final control
   reconciliation and publication of `ValidatedScene`. A submission followed by error or panic is
   still a failed import; catching a terminal capability failure cannot restore success.

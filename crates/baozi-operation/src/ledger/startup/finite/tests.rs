@@ -115,7 +115,7 @@ struct Observation {
     phases: [(u64, u64, u64); 3],
     header: ([u64; 8], PublicationState, Option<CompletedPhase<Phase>>),
     work: [(Dimension, WorkPolicy, WorkDimensionState); 6],
-    work_header: (WorkMode, u64, bool, bool, bool, bool, Option<usize>, bool),
+    work_header: (WorkMode, u64, bool, bool, Option<usize>, bool),
 }
 
 fn observe(ledger: &FiniteLedger<Owner, Phase, Dimension>) -> Observation {
@@ -157,8 +157,6 @@ fn observe(ledger: &FiniteLedger<Owner, Phase, Dimension>) -> Observation {
             work.mode,
             work.open_envelopes,
             work.producer_open,
-            work.parser_parent_open,
-            work.parser_child_open,
             work.protected_open,
             work.protected_dimension,
             work.integrity_fault,

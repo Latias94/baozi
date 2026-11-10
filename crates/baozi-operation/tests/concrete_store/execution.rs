@@ -6,7 +6,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use baozi_operation::__retained_store_integration::activation::{
-    StoreActionExecution, StoreInvocationError, StoreScanReturn,
+    StoreActionExecution, StoreInvocationError,
 };
 use baozi_operation::__retained_store_integration::authority::PreparedStoreEvidenceOnlyOutcome;
 use baozi_operation::{
@@ -173,7 +173,7 @@ fn borrowed_storage_observation_reads_logical_capacity_before_operation_detach()
 }
 
 #[test]
-fn group_and_partial_permit_survive_real_storage_and_progress() {
+fn actions_survive_real_storage_and_progress() {
     let factory = factory(1);
     let account = Arc::new(account(&factory));
     let callback_account = Arc::clone(&account);
@@ -208,76 +208,59 @@ fn group_and_partial_permit_survive_real_storage_and_progress() {
     let (retained, retained_bytes) = operation
         .with_exclusive_execution::<_, StoreInvocationError>(|context| {
             let layout = context.bind_group([keys.other_dimension])?;
-            let retained = context.parser_scan_child::<_, StoreInvocationError, 1>(
-                layout,
-                [3],
-                [None],
-                |child| {
-                    child.run_prefix([1], 1, || {
-                        output[0] = 1;
-                        Ok::<_, StoreInvocationError>(())
-                    })?;
-                    child.services().report_progress(
-                        TestProgress::Build,
-                        TestUnit::Items,
-                        1,
-                        None,
-                    )?;
-                    assert_eq!(callbacks.load(Ordering::SeqCst), 1);
+            context.run_action(layout, [1], 1, || output[0] = 1)?;
+            context
+                .services()
+                .report_progress(TestProgress::Build, TestUnit::Items, 1, None)?;
+            assert_eq!(callbacks.load(Ordering::SeqCst), 1);
 
-                    let temporary_plan = CapacityPlan::for_type::<u8>(0, 0, 17).unwrap();
-                    let mut temporary = child
-                        .services()
-                        .ordinary_storage()
-                        .reserve(
-                            keys.phase,
-                            keys.dimension,
-                            temporary_plan.envelope_delta_bytes().unwrap(),
-                        )
-                        .unwrap();
-                    let mut scratch = Vec::<u8>::new();
-                    scratch
-                        .try_reserve_exact(temporary_plan.allocator_additional())
-                        .unwrap();
-                    let scratch_bytes = temporary_plan
-                        .finish(scratch.len(), scratch.capacity())
-                        .unwrap();
-                    child.services().resize(&mut temporary, scratch_bytes)?;
-                    scratch.resize(temporary_plan.desired_capacity(), 7);
-                    assert_eq!(scratch, [7; 17]);
-                    drop(scratch);
-                    drop(temporary);
+            let temporary_plan = CapacityPlan::for_type::<u8>(0, 0, 17).unwrap();
+            let mut temporary = context
+                .services()
+                .ordinary_storage()
+                .reserve(
+                    keys.phase,
+                    keys.dimension,
+                    temporary_plan.envelope_delta_bytes().unwrap(),
+                )
+                .unwrap();
+            let mut scratch = Vec::<u8>::new();
+            scratch
+                .try_reserve_exact(temporary_plan.allocator_additional())
+                .unwrap();
+            let scratch_bytes = temporary_plan
+                .finish(scratch.len(), scratch.capacity())
+                .unwrap();
+            context.services().resize(&mut temporary, scratch_bytes)?;
+            scratch.resize(temporary_plan.desired_capacity(), 7);
+            assert_eq!(scratch, [7; 17]);
+            drop(scratch);
+            drop(temporary);
 
-                    let retained_plan = CapacityPlan::for_type::<u8>(0, 0, 31).unwrap();
-                    let mut reservation = child
-                        .services()
-                        .reserve_retained(
-                            keys.phase,
-                            keys.dimension,
-                            retained_plan.envelope_delta_bytes().unwrap(),
-                            1,
-                        )
-                        .expect("the internal account share can nest inside a parser channel");
-                    let mut value = Vec::<u8>::new();
-                    value
-                        .try_reserve_exact(retained_plan.allocator_additional())
-                        .unwrap();
-                    let retained_bytes =
-                        retained_plan.finish(value.len(), value.capacity()).unwrap();
-                    child.services().resize(&mut reservation, retained_bytes)?;
-                    value.resize(retained_plan.desired_capacity(), 9);
-                    let retained = reservation.bind_storage(value).unwrap();
+            let retained_plan = CapacityPlan::for_type::<u8>(0, 0, 31).unwrap();
+            let mut reservation = context
+                .services()
+                .reserve_retained(
+                    keys.phase,
+                    keys.dimension,
+                    retained_plan.envelope_delta_bytes().unwrap(),
+                    1,
+                )
+                .expect("retained storage uses the same Internal account share authority");
+            let mut value = Vec::<u8>::new();
+            value
+                .try_reserve_exact(retained_plan.allocator_additional())
+                .unwrap();
+            let retained_bytes = retained_plan.finish(value.len(), value.capacity()).unwrap();
+            context
+                .services()
+                .resize(&mut reservation, retained_bytes)?;
+            value.resize(retained_plan.desired_capacity(), 9);
+            let retained = reservation.bind_storage(value).unwrap();
 
-                    assert_eq!(child.remaining(), [2]);
-                    child.run_prefix([1], 1, || {
-                        output[1] = 2;
-                        Ok::<_, StoreInvocationError>(())
-                    })?;
-                    Ok(StoreScanReturn::Boundary((retained, retained_bytes)))
-                },
-            )?;
+            context.run_action(layout, [1], 1, || output[1] = 2)?;
             context.run_action(layout, [1], 1, || output[2] = 1)?;
-            Ok(retained)
+            Ok((retained, retained_bytes))
         })
         .unwrap();
 
@@ -291,7 +274,7 @@ fn group_and_partial_permit_survive_real_storage_and_progress() {
         .producer_host()
         .dimension_state(keys.other_dimension)
         .unwrap();
-    assert_eq!((work.attempted(), work.consumed()), (4, 3));
+    assert_eq!((work.attempted(), work.consumed()), (3, 3));
     let storage = operation
         .producer_host()
         .dimension_state(keys.dimension)
@@ -322,7 +305,7 @@ fn group_and_partial_permit_survive_real_storage_and_progress() {
         store_failure_cause(&published.ledger_evidence).class(),
         StorePreparationFailureClass::Requested
     );
-    assert_work(&published.ledger_evidence, keys.other_dimension, 4, 3);
+    assert_work(&published.ledger_evidence, keys.other_dimension, 3, 3);
     assert_eq!(published.ledger_evidence.header().current_live_bytes(), 0);
     assert_eq!(callbacks.load(Ordering::SeqCst), 1);
     drop(published);
@@ -612,68 +595,6 @@ fn cancellation_is_observed_at_entry_or_within_the_explicit_action_bound() {
 }
 
 #[test]
-fn final_checkpoint_preserves_partial_envelope_prefixes_including_a_zero_action_region() {
-    for (actions, attempted, expected_polls) in [
-        (0, 1, 2),
-        (1, 2, 2),
-        (255, 256, 2),
-        (256, 257, 2),
-        (257, 258, 3),
-    ] {
-        let factory = factory(1);
-        let account = account(&factory);
-        let signal = CountedCancellation::default();
-        let mut invocation_root = TestInvocationRoot::new();
-        let (mut operation, keys) = operation_with_work_policy(
-            &mut invocation_root,
-            &account,
-            OperationControl::default().with_cancellation(signal.clone()),
-            DimensionPolicy::counter(512, 512, 0),
-        );
-        signal.polls.store(0, Ordering::SeqCst);
-        let mut physical = [0; 257];
-        let result = operation.with_exclusive_execution::<_, StoreInvocationError>(|context| {
-            let layout = context.bind_group([keys.other_dimension])?;
-            context.parser_child::<_, StoreInvocationError, 1>(
-                layout,
-                [attempted],
-                [None],
-                |child| {
-                    for destination in physical.iter_mut().take(actions) {
-                        child.run_prefix([1], 1, || {
-                            *destination = 1;
-                            Ok::<_, StoreInvocationError>(())
-                        })?;
-                    }
-                    signal.token.cancel();
-                    assert_eq!(signal.polls.load(Ordering::SeqCst), expected_polls - 1);
-                    let checkpoint = child.checkpoint();
-                    assert!(matches!(
-                        checkpoint,
-                        Err(StoreInvocationError::Runtime(StoreRuntimeError::Control(
-                            ControlCause::Cancelled {
-                                origin: CancellationOrigin::Signal,
-                            }
-                        )))
-                    ));
-                    assert_eq!(signal.polls.load(Ordering::SeqCst), expected_polls);
-                    assert_eq!(child.remaining(), [1]);
-                    checkpoint
-                },
-            )
-        });
-        assert!(matches!(
-            result,
-            Err(StoreInvocationError::Runtime(StoreRuntimeError::Control(_)))
-        ));
-        assert!(physical[..actions].iter().all(|value| *value == 1));
-        assert!(physical[actions..].iter().all(|value| *value == 0));
-        let evidence = rejected_success_evidence(operation, StorePreparationFailureClass::Control);
-        assert_work(&evidence, keys.other_dimension, attempted, actions as u64);
-    }
-}
-
-#[test]
 fn explicit_checkpoint_resets_the_debt_shared_by_nested_control_reborrows() {
     let factory = factory(1);
     let account = account(&factory);
@@ -935,15 +856,11 @@ fn binding_rejects_foreign_unplanned_and_protected_keys_before_zero_work() {
         };
         let result = operation.with_exclusive_execution::<_, StoreInvocationError>(|context| {
             match context.bind_group([keys.dimension, invalid_dimension]) {
-                Err(StoreInvocationError::Runtime(StoreRuntimeError::ForeignDimensionDomain {
-                    dimension,
-                })) => {
+                Err(StoreRuntimeError::ForeignDimensionDomain { dimension }) => {
                     assert_eq!(invalid_role, 0);
                     assert_eq!(dimension, invalid_dimension);
                 }
-                Err(StoreInvocationError::Runtime(StoreRuntimeError::Ledger(
-                    LedgerCause::UnknownDimension { dimension },
-                ))) => {
+                Err(StoreRuntimeError::Ledger(LedgerCause::UnknownDimension { dimension })) => {
                     assert_ne!(invalid_role, 0);
                     assert_eq!(dimension, invalid_dimension);
                 }
@@ -951,257 +868,21 @@ fn binding_rejects_foreign_unplanned_and_protected_keys_before_zero_work() {
             }
             assert!(matches!(
                 context.bind_group([keys.dimension]),
-                Err(StoreInvocationError::Runtime(
-                    StoreRuntimeError::FallbackOnly
-                ))
+                Err(StoreRuntimeError::FallbackOnly)
             ));
             assert!(matches!(
                 context.checkpoint(),
-                Err(StoreInvocationError::Runtime(
-                    StoreRuntimeError::FallbackOnly
-                ))
+                Err(StoreRuntimeError::FallbackOnly)
             ));
             Ok(())
         });
-        assert!(matches!(
-            result,
-            Err(StoreInvocationError::Runtime(
-                StoreRuntimeError::FallbackOnly
-            ))
-        ));
+        assert!(matches!(result, Err(StoreRuntimeError::FallbackOnly)));
         let evidence = rejected_success_evidence(operation, StorePreparationFailureClass::Ledger);
         assert_work(
             &evidence,
             keys.dimension,
             baseline.attempted(),
             baseline.consumed(),
-        );
-    }
-}
-
-#[test]
-fn parser_parent_child_and_storage_share_one_owner_without_callback_borrows() {
-    let factory = factory(1);
-    let account = account(&factory);
-    let mut invocation_root = TestInvocationRoot::new();
-    let (mut operation, keys) = operation_with_work_policy(
-        &mut invocation_root,
-        &account,
-        OperationControl::default(),
-        DimensionPolicy::counter(16, 16, 0),
-    );
-    let physical_before = account.snapshot();
-    let mut decoded = [0; 3];
-    operation
-        .with_exclusive_execution::<_, StoreInvocationError>(|context| {
-            let layout = context.bind_group([keys.other_dimension])?;
-            context.parser_parent::<_, StoreInvocationError, 1>(layout, [2], [None], |parent| {
-                parent.child::<_, StoreInvocationError, 1>(layout, [3], [None], |child| {
-                    child.run_prefix([1], 1, || {
-                        decoded[0] = 8;
-                        Ok::<_, StoreInvocationError>(())
-                    })?;
-                    let retained = child.allocate_bytes(keys.phase, keys.dimension, 8)?;
-                    child.report_progress(TestProgress::Build, TestUnit::Items, 1, Some(3))?;
-                    child.run_prefix([2], 1, || {
-                        decoded[1..].copy_from_slice(&[9, 10]);
-                        Ok::<_, StoreInvocationError>(())
-                    })?;
-                    drop(retained);
-                    Ok(())
-                })?;
-                parent.checkpoint()?;
-                parent.complete_parent()
-            })?;
-            assert_eq!(context.work_counters(keys.other_dimension)?, (5, 5, 0));
-            Ok(())
-        })
-        .unwrap();
-    assert_eq!(decoded, [8, 9, 10]);
-    assert_eq!(physical_delta(physical_before, account.snapshot()), (0, 0));
-    let published = operation.prepare_minimal_fallback(71).unwrap().handoff();
-    assert_work(&published.ledger_evidence, keys.other_dimension, 5, 5);
-    assert!(!account.snapshot().poisoned());
-}
-
-#[test]
-fn ignored_parser_item_rejection_keeps_ordered_attempts_and_stops_success() {
-    let factory = factory(1);
-    let account = account(&factory);
-    let mut invocation_root = TestInvocationRoot::new();
-    let (mut operation, keys) = operation_with_work_policy(
-        &mut invocation_root,
-        &account,
-        OperationControl::default(),
-        DimensionPolicy::counter(16, 16, 0),
-    );
-    let result = operation.with_exclusive_execution::<_, StoreInvocationError>(|context| {
-        let layout = context.bind_group([keys.other_dimension; 3])?;
-        assert!(matches!(
-            context.parser_child::<(), StoreInvocationError, 3>(
-                layout,
-                [1, 3, 2],
-                [None, Some(2), None],
-                |_| panic!("a rejected parser admission cannot run its body"),
-            ),
-            Err(StoreInvocationError::ItemLimit {
-                index: 1,
-                value: 3,
-                limit: 2
-            })
-        ));
-        assert!(matches!(
-            context.checkpoint(),
-            Err(StoreInvocationError::Runtime(
-                StoreRuntimeError::FallbackOnly
-            ))
-        ));
-        Ok(())
-    });
-    assert!(matches!(
-        result,
-        Err(StoreInvocationError::Runtime(
-            StoreRuntimeError::FallbackOnly
-        ))
-    ));
-    let evidence = rejected_success_evidence(operation, StorePreparationFailureClass::Ledger);
-    assert_work(&evidence, keys.other_dimension, 4, 0);
-}
-
-#[test]
-fn ignored_parser_completion_and_incomplete_finish_errors_remain_terminal() {
-    for incomplete_finish in [false, true] {
-        let factory = factory(1);
-        let account = account(&factory);
-        let mut invocation_root = TestInvocationRoot::new();
-        let (mut operation, keys) = operation_with_work_policy(
-            &mut invocation_root,
-            &account,
-            OperationControl::default(),
-            DimensionPolicy::counter(16, 16, 0),
-        );
-        let mut decoded = [0; 4];
-        let result = operation.with_exclusive_execution::<_, StoreInvocationError>(|context| {
-            let layout = context.bind_group([keys.other_dimension])?;
-            let rejected = context.parser_child::<_, StoreInvocationError, 1>(
-                layout,
-                [4],
-                [None],
-                |channel| {
-                    channel.run_prefix([2], 1, || {
-                        decoded[..2].copy_from_slice(&[7, 8]);
-                        Ok::<_, StoreInvocationError>(())
-                    })?;
-                    assert_eq!(channel.remaining(), [2]);
-                    if incomplete_finish {
-                        Ok(())
-                    } else {
-                        let rejected = channel.run_prefix([3], 1, || {
-                            decoded[2] = 1;
-                            Ok::<_, StoreInvocationError>(())
-                        });
-                        assert_eq!(channel.remaining(), [2]);
-                        rejected
-                    }
-                },
-            );
-            if incomplete_finish {
-                assert!(matches!(
-                    rejected,
-                    Err(StoreInvocationError::Runtime(
-                        StoreRuntimeError::ObservedWorkIncomplete
-                    ))
-                ));
-            } else {
-                assert!(matches!(
-                    rejected,
-                    Err(StoreInvocationError::Runtime(
-                        StoreRuntimeError::ObservedWorkExceedsAdmitted
-                    ))
-                ));
-            }
-            assert!(matches!(
-                context.run_action(layout, [0], 1, || decoded[3] = 1),
-                Err(StoreInvocationError::Runtime(
-                    StoreRuntimeError::FallbackOnly
-                ))
-            ));
-            assert!(matches!(
-                context.checkpoint(),
-                Err(StoreInvocationError::Runtime(
-                    StoreRuntimeError::FallbackOnly
-                ))
-            ));
-            Ok(())
-        });
-        assert!(matches!(
-            result,
-            Err(StoreInvocationError::Runtime(
-                StoreRuntimeError::FallbackOnly
-            ))
-        ));
-        assert_eq!(decoded, [7, 8, 0, 0]);
-        let class = if incomplete_finish {
-            StorePreparationFailureClass::ProductGraph
-        } else {
-            StorePreparationFailureClass::Ledger
-        };
-        let evidence = rejected_success_evidence(operation, class);
-        assert_work(&evidence, keys.other_dimension, 4, 2);
-    }
-}
-
-#[test]
-#[allow(
-    forgetting_references,
-    reason = "forgetting a client borrow must leave the actual frame with its host"
-)]
-fn forgotten_zero_and_completed_parser_borrows_leave_host_channels_resolved() {
-    for amount in [0, 1] {
-        let factory = factory(1);
-        let account = account(&factory);
-        let mut invocation_root = TestInvocationRoot::new();
-        let (mut operation, keys) = operation_with_work_policy(
-            &mut invocation_root,
-            &account,
-            OperationControl::default(),
-            DimensionPolicy::counter(16, 16, 0),
-        );
-        operation
-            .with_exclusive_execution::<_, StoreInvocationError>(|context| {
-                let layout = context.bind_group([keys.other_dimension])?;
-                context.parser_child::<_, StoreInvocationError, 1>(
-                    layout,
-                    [amount],
-                    [None],
-                    |channel| {
-                        channel.run_prefix([amount], 1, || Ok::<_, StoreInvocationError>(()))?;
-                        assert_eq!(channel.remaining(), [0]);
-                        std::mem::forget(channel);
-                        Ok(())
-                    },
-                )?;
-                assert_eq!(
-                    context.work_counters(keys.other_dimension)?,
-                    (amount, amount, 0)
-                );
-                context.parser_child::<_, StoreInvocationError, 1>(layout, [0], [None], |_| Ok(()))
-            })
-            .unwrap();
-        let success = match operation
-            .prepare_evidence_only_success(final_progress())
-            .unwrap()
-        {
-            PreparedStoreEvidenceOnlyOutcome::Success(success) => success.handoff(),
-            PreparedStoreEvidenceOnlyOutcome::MinimalFallback(_) => {
-                panic!("a host-resolved parser remains eligible for success")
-            }
-        };
-        assert_work(
-            &success.ledger_evidence,
-            keys.other_dimension,
-            amount,
-            amount,
         );
     }
 }
@@ -1236,23 +917,16 @@ fn bound_storage_rejects_foreign_keys_before_polling_or_admitting_bytes() {
                 let result = if retained {
                     context.services().reserve_retained(phase, dimension, 8, 1)
                 } else {
-                    context
-                        .ordinary_storage()
-                        .reserve(phase, dimension, 8)
-                        .map_err(StoreInvocationError::from)
+                    context.ordinary_storage().reserve(phase, dimension, 8)
                 };
                 match result {
-                    Err(StoreInvocationError::Runtime(StoreRuntimeError::ForeignPhaseDomain {
-                        phase: rejected,
-                    })) => {
+                    Err(StoreRuntimeError::ForeignPhaseDomain { phase: rejected }) => {
                         assert!(invalid_phase);
                         assert_eq!(rejected, phase);
                     }
-                    Err(StoreInvocationError::Runtime(
-                        StoreRuntimeError::ForeignDimensionDomain {
-                            dimension: rejected,
-                        },
-                    )) => {
+                    Err(StoreRuntimeError::ForeignDimensionDomain {
+                        dimension: rejected,
+                    }) => {
                         assert!(!invalid_phase);
                         assert_eq!(rejected, dimension);
                     }
@@ -1261,19 +935,12 @@ fn bound_storage_rejects_foreign_keys_before_polling_or_admitting_bytes() {
                 assert_eq!(signal.polls.load(Ordering::SeqCst), polls);
                 assert!(matches!(
                     context.services().checkpoint(),
-                    Err(StoreInvocationError::Runtime(
-                        StoreRuntimeError::FallbackOnly
-                    ))
+                    Err(StoreRuntimeError::FallbackOnly)
                 ));
                 assert_eq!(signal.polls.load(Ordering::SeqCst), polls);
                 Ok(())
             });
-            assert!(matches!(
-                result,
-                Err(StoreInvocationError::Runtime(
-                    StoreRuntimeError::FallbackOnly
-                ))
-            ));
+            assert!(matches!(result, Err(StoreRuntimeError::FallbackOnly)));
             assert_eq!(physical_delta(before, account.snapshot()), (0, 0));
             let evidence =
                 rejected_success_evidence(operation, StorePreparationFailureClass::Ledger);
@@ -1340,8 +1007,7 @@ fn bound_services_reject_foreign_live_tokens_without_changing_the_source_capacit
                                     .validate_live_owner(&reservation),
                                 1 => receiver_context
                                     .ordinary_storage()
-                                    .resize(&mut reservation, 4)
-                                    .map_err(StoreInvocationError::from),
+                                    .resize(&mut reservation, 4),
                                 2 => receiver_context.services().resize(&mut reservation, 4),
                                 3 => receiver_context.services().transition(
                                     &mut reservation,
@@ -1353,9 +1019,7 @@ fn bound_services_reject_foreign_live_tokens_without_changing_the_source_capacit
                             };
                             assert!(matches!(
                                 result,
-                                Err(StoreInvocationError::Runtime(StoreRuntimeError::Ledger(
-                                    LedgerCause::OwnerMismatch
-                                )))
+                                Err(StoreRuntimeError::Ledger(LedgerCause::OwnerMismatch))
                             ));
                             assert_eq!(signal.polls.load(Ordering::SeqCst), polls);
                             assert_eq!(observation.live_bytes(source_context), baseline + 8);
@@ -1365,20 +1029,13 @@ fn bound_services_reject_foreign_live_tokens_without_changing_the_source_capacit
                             );
                             assert!(matches!(
                                 receiver_context.services().checkpoint(),
-                                Err(StoreInvocationError::Runtime(
-                                    StoreRuntimeError::FallbackOnly
-                                ))
+                                Err(StoreRuntimeError::FallbackOnly)
                             ));
                             assert_eq!(signal.polls.load(Ordering::SeqCst), polls);
                             Ok(())
                         },
                     );
-                    assert!(matches!(
-                        rejected,
-                        Err(StoreInvocationError::Runtime(
-                            StoreRuntimeError::FallbackOnly
-                        ))
-                    ));
+                    assert!(matches!(rejected, Err(StoreRuntimeError::FallbackOnly)));
                     source_context.services().checkpoint()?;
                     source_context
                         .services()

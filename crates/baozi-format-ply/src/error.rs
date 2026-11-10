@@ -10,6 +10,7 @@ pub enum PlyFailureCode {
     InvalidRecord,
     InvalidScalar,
     InvalidTopology,
+    InvalidTexcoordCardinality,
     TruncatedPayload,
     InternalInvariant,
 }
@@ -23,6 +24,7 @@ impl PlyFailureCode {
             Self::InvalidRecord => "ply.invalid_record",
             Self::InvalidScalar => "ply.invalid_scalar",
             Self::InvalidTopology => "ply.invalid_topology",
+            Self::InvalidTexcoordCardinality => "ply.invalid_texcoord_cardinality",
             Self::TruncatedPayload => "ply.truncated_payload",
             Self::InternalInvariant => "ply.internal_invariant",
         }

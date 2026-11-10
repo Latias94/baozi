@@ -19,7 +19,7 @@ fn diagnostic_has_code(diagnostic: &ImportDiagnostic, code: &str) -> bool {
     diagnostic.code().as_str() == code
 }
 
-fn assert_diagnostic_starts_at_line(
+fn assert_loss_starts_at_line(
     diagnostics: &[ImportDiagnostic],
     code: &str,
     bytes: &[u8],
@@ -34,14 +34,20 @@ fn assert_diagnostic_starts_at_line(
         .iter()
         .find(|diagnostic| diagnostic_has_code(diagnostic, code))
         .expect("expected diagnostic must be retained");
-    let range = diagnostic
-        .byte_range()
-        .expect("text diagnostic must retain its source byte range");
-    assert_eq!((range.start(), range.end()), (offset, offset));
-    let location = diagnostic
-        .line_column()
-        .expect("text diagnostic must retain its source line and column");
-    assert_eq!((location.line(), location.column()), (line_number, 1));
+    assert_eq!(diagnostic.phase(), ImportProgressPhase::Normalize);
+    for (key, expected) in [
+        ("byte_offset", offset),
+        ("byte_length", 0),
+        ("line", line_number),
+        ("column", 1),
+    ] {
+        let detail = diagnostic
+            .details()
+            .iter()
+            .find(|detail| detail.key() == key)
+            .expect("source location detail");
+        assert_eq!(detail.value(), &DiagnosticDetailValue::Unsigned(expected));
+    }
 }
 
 #[test]
@@ -674,7 +680,12 @@ end_header
     let mut limits = memory_limits();
     limits.max_records = 3;
 
-    let scene = import_bytes_result("ascii-record-exact.ply", bytes, limits)?;
+    let scene = import_bytes_result_with_loss_policy(
+        "ascii-record-exact.ply",
+        bytes,
+        limits,
+        LossPolicy::preserve_or_fail().allow(ImportLossKind::SourceSemanticLoss),
+    )?;
     let report = expected_report(scene)?;
     let diagnostics = report.diagnostics();
     let snapshot = scene_snapshot(&report)?;
@@ -691,24 +702,14 @@ end_header
             .count(),
         1
     );
-    let diagnostic = diagnostics
-        .iter()
-        .find(|diagnostic| diagnostic_has_code(diagnostic, "ply.element_ignored"))
-        .expect("ignored element diagnostic must be retained");
-    assert_eq!(diagnostic.phase(), ImportProgressPhase::Decode);
-    assert_eq!(diagnostic.source().as_str(), "ascii-record-exact.ply");
-    let location = diagnostic
-        .line_column()
-        .expect("ignored element diagnostic must derive a source location");
-    assert_eq!((location.line(), location.column()), (3, 1));
-    let range = diagnostic
-        .byte_range()
-        .expect("ignored element diagnostic must retain its byte range");
-    assert_eq!(range.start(), range.end());
-    assert!(diagnostic.details().iter().any(|detail| {
-        detail.key() == "format"
-            && matches!(detail.value(), DiagnosticDetailValue::String(value) if value == "ply")
-    }));
+    assert_eq!(report.loss_evidence().len(), 1);
+    assert_loss_starts_at_line(
+        diagnostics,
+        "ply.element_ignored",
+        bytes,
+        b"element metadata 2",
+        3,
+    );
     Ok(())
 }
 
@@ -732,7 +733,12 @@ end_header
     let mut limits = memory_limits();
     limits.max_records = 2;
 
-    let scene = import_bytes_result("binary-record-exact.ply", &bytes, limits)?;
+    let scene = import_bytes_result_with_loss_policy(
+        "binary-record-exact.ply",
+        &bytes,
+        limits,
+        LossPolicy::preserve_or_fail().allow(ImportLossKind::SourceSemanticLoss),
+    )?;
     let report = expected_report(scene)?;
     let diagnostics = report.diagnostics();
     let snapshot = scene_snapshot(&report)?;
@@ -778,7 +784,12 @@ fn unrepresentable_record_envelope_is_rejected_before_session_start() -> TestRes
 #[test]
 fn zero_width_record_fuzz_corpus_terminates_with_expected_outcomes() -> TestResult<()> {
     let ascii = include_bytes!("../../../fuzz/corpus/ply_import/ascii_zero_width_records.ply");
-    let ascii_result = import_bytes_result("ascii-zero-width.ply", ascii, memory_limits())?;
+    let ascii_result = import_bytes_result_with_loss_policy(
+        "ascii-zero-width.ply",
+        ascii,
+        memory_limits(),
+        LossPolicy::preserve_or_fail().allow(ImportLossKind::SourceSemanticLoss),
+    )?;
     let report = expected_report(ascii_result)?;
     let diagnostics = report.diagnostics();
     let snapshot = scene_snapshot(&report)?;
@@ -823,7 +834,12 @@ end_header
         bytes.extend_from_slice(&value.to_le_bytes());
     }
 
-    let scene = import_bytes_result("bounded-diagnostics.ply", &bytes, memory_limits())?;
+    let scene = import_bytes_result_with_loss_policy(
+        "bounded-diagnostics.ply",
+        &bytes,
+        memory_limits(),
+        LossPolicy::preserve_or_fail().allow(ImportLossKind::SourceSemanticLoss),
+    )?;
     let report = expected_report(scene)?;
     let diagnostics = report.diagnostics();
     let snapshot = scene_snapshot(&report)?;
@@ -928,75 +944,12 @@ end_header
         );
     }
     assert_eq!(diagnostics.len(), 4);
-    assert_diagnostic_starts_at_line(
+    assert_loss_starts_at_line(
         diagnostics,
         "ply.vertex_list_property_ignored",
         bytes,
         b"property list uchar int neighbors",
         11,
-    );
-    Ok(())
-}
-
-#[test]
-fn face_ignored_property_warnings_are_emitted_once_per_schema() -> TestResult<()> {
-    let bytes = b"ply
-format ascii 1.0
-element vertex 4
-property float x
-property float y
-property float z
-element face 2
-property list uchar uint vertex_indices
-property int material_id
-property list uchar float texcoord
-end_header
-0 0 0
-1 0 0
-1 1 0
-0 1 0
-3 0 1 2 7 6 0 0 1 0 1 1
-3 0 2 3 8 6 0 0 1 1 0 1
-";
-
-    let scene = import_bytes_result("face-schema-warnings.ply", bytes, memory_limits())?;
-    let report = expected_report(scene)?;
-    let diagnostics = report.diagnostics();
-    let snapshot = scene_snapshot(&report)?;
-
-    assert_eq!(snapshot.primitive_index_count(), 6);
-    assert_eq!(snapshot.polygon_boundary_count(), 0);
-    assert!(
-        snapshot_line(&snapshot, "primitive[0]")
-            .contains("topology=triangle_list vertices=4 corners=6 faces=2")
-    );
-    for code in [
-        "ply.face_scalar_property_ignored",
-        "ply.face_list_property_ignored",
-    ] {
-        assert_eq!(
-            diagnostics
-                .iter()
-                .filter(|diagnostic| diagnostic_has_code(diagnostic, code))
-                .count(),
-            1,
-            "diagnostic {code} must be emitted once per face schema"
-        );
-    }
-    assert_eq!(diagnostics.len(), 2);
-    assert_diagnostic_starts_at_line(
-        diagnostics,
-        "ply.face_scalar_property_ignored",
-        bytes,
-        b"property int material_id",
-        9,
-    );
-    assert_diagnostic_starts_at_line(
-        diagnostics,
-        "ply.face_list_property_ignored",
-        bytes,
-        b"property list uchar float texcoord",
-        10,
     );
     Ok(())
 }

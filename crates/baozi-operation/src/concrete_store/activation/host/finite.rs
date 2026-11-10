@@ -195,7 +195,7 @@ where
     ) -> Result<R, E> {
         self.entry
             .as_mut()
-            .ok_or(StoreInvocationError::from(StoreRuntimeError::FallbackOnly))?
+            .ok_or(StoreRuntimeError::FallbackOnly)?
             .with_exclusive_execution(body)
     }
 

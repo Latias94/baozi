@@ -159,10 +159,7 @@ impl Format for RequiredDependencyImporter {
         _options: &Self::Options,
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
-        context.with_execution(|exec| -> ParseResult<()> {
-            let _dependency = support::required_root_dependency(exec, &self.role, "sidecar.bin")?;
-            Ok(())
-        })?;
+        let _dependency = support::required_root_dependency(context, &self.role, "sidecar.bin")?;
         support::submit_minimal_scene(context)
     }
 }
@@ -259,20 +256,18 @@ impl Format for CachedDependencyCancellationImporter {
         _options: &Self::Options,
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
-        context.with_execution(|exec| -> ParseResult<()> {
-            let first = support::required_root_dependency(exec, &self.role, "sidecar.bin")?;
-            drop(first);
+        let first = support::required_root_dependency(context, &self.role, "sidecar.bin")?;
+        drop(first);
 
-            self.cancellation.cancel();
-            let second_succeeded =
-                support::required_root_dependency(exec, &self.role, "sidecar.bin").is_ok();
-            if second_succeeded {
-                self.late_successes.fetch_add(1, Ordering::AcqRel);
-            }
+        self.cancellation.cancel();
+        let second_succeeded =
+            support::required_root_dependency(context, &self.role, "sidecar.bin").is_ok();
+        if second_succeeded {
+            self.late_successes.fetch_add(1, Ordering::AcqRel);
+        }
 
-            exec.poll()?;
-            unreachable!("cancelled parser must not continue")
-        })
+        context.poll()?;
+        unreachable!("cancelled parser must not continue")
     }
 }
 

@@ -40,6 +40,61 @@ fn row_counters<const N: usize>(rows: &[WorkEntry<u8>]) -> [(u64, u64, u64); N] 
 }
 
 #[test]
+fn direct_admission_keeps_duplicate_caller_order_without_claiming_completion() {
+    let (catalog, mut work) = owner([(1, 4, 4), (2, 8, 8)]);
+    assert!(matches!(
+        work.view(&catalog)
+            .charge_attempted_dimensions([1, 1, 2], [2, 3, 1]),
+        Err(LedgerCause::LimitExceeded {
+            class: CounterClass::Attempted,
+            dimension: 1,
+            value: 5,
+            limit: 4
+        }),
+    ));
+    assert_eq!(counters::<2>(&work), [(5, 0, 0), (0, 0, 0)]);
+}
+
+#[test]
+fn direct_admission_checks_all_membership_before_mutating_work() {
+    let (catalog, mut work) = owner([(1, 8, 8), (2, 8, 8)]);
+    assert!(matches!(
+        work.view(&catalog)
+            .charge_attempted_dimensions([1, 3], [1, 1]),
+        Err(LedgerCause::UnknownDimension { dimension: 3 })
+    ));
+    assert_eq!(counters::<2>(&work), [(0, 0, 0); 2]);
+    work.header.protected_dimension = Some(1);
+    assert!(matches!(
+        work.view(&catalog)
+            .charge_attempted_dimensions([1, 2], [1, 1]),
+        Err(LedgerCause::UnknownDimension { dimension: 2 })
+    ));
+    assert_eq!(counters::<2>(&work), [(0, 0, 0); 2]);
+}
+
+#[test]
+fn admission_position_hints_preserve_keys_and_sparse_catalog_membership() {
+    let (catalog, mut work) = owner([(1, 8, 8), (9, 8, 8)]);
+    work.view(&catalog)
+        .charge_attempted_indexed([9, 1, 9], [2, 3, 1], [8, 1, usize::MAX])
+        .unwrap();
+    assert_eq!(counters::<2>(&work), [(3, 0, 0), (3, 0, 0)]);
+    assert!(matches!(
+        work.view(&catalog)
+            .charge_attempted_indexed([1, 2], [1, 1], [0, 1]),
+        Err(LedgerCause::UnknownDimension { dimension: 2 })
+    ));
+    assert_eq!(counters::<2>(&work), [(3, 0, 0), (3, 0, 0)]);
+    work.header.protected_dimension = Some(1);
+    assert!(matches!(
+        work.view(&catalog).charge_attempted_indexed([9], [1], [1]),
+        Err(LedgerCause::UnknownDimension { dimension: 9 })
+    ));
+    assert_eq!(counters::<2>(&work), [(3, 0, 0), (3, 0, 0)]);
+}
+
+#[test]
 fn construction_transfers_existing_buffers_and_preserves_capacities() {
     let mut catalog = Vec::with_capacity(7);
     catalog.push(1_u8);
@@ -909,12 +964,6 @@ fn replenishment_keeps_one_envelope_and_records_each_immediate_prefix() {
             layout.admit_observed(&mut view, [0], WorkLane::Producer),
             Err(LedgerCause::InactiveLinearWorkPermit)
         ));
-        assert!(matches!(
-            layout.begin_parser(&mut view, [0], [None], ParserChannel::Child),
-            Err(ParserWorkError::Ledger(
-                LedgerCause::InactiveLinearWorkPermit
-            ))
-        ));
         frame.resolve(&layout, &mut view, false).unwrap();
     }
     work.as_read(&catalog).check_quiescent().unwrap();
@@ -1332,34 +1381,9 @@ fn modes_invalidate_old_layouts_and_protected_work_needs_private_grant_and_lane(
 }
 
 #[test]
-fn parser_channels_and_orphan_pending_also_prevent_quiescence() {
+fn orphan_pending_work_prevents_quiescence() {
     let (catalog, mut work) = owner([(1, 10, 10)]);
-    let layout = work
-        .as_read(&catalog)
-        .bind_layout([1], WorkGrant::Ordinary)
-        .unwrap();
-    let mut view = work.view(&catalog);
-    view.header.parser_parent_open = true;
-    assert_eq!(
-        kernel::check_quiescent(view.rows, view.header),
-        Err(LedgerCause::OutstandingLinearWorkPermits { count: 1 })
-    );
-    assert!(matches!(
-        layout.admit_observed(&mut view, [0], WorkLane::Producer),
-        Err(LedgerCause::InactiveLinearWorkPermit)
-    ));
-    let mut internal = layout
-        .admit_observed(&mut view, [1], WorkLane::Internal)
-        .unwrap();
-    internal.resolve(&layout, &mut view, false).unwrap();
-    assert!(view.header.parser_parent_open);
-    view.header.parser_parent_open = false;
-    view.header.parser_child_open = true;
-    assert_eq!(
-        kernel::check_quiescent(view.rows, view.header),
-        Err(LedgerCause::OutstandingLinearWorkPermits { count: 1 })
-    );
-    view.header.parser_child_open = false;
+    let view = work.view(&catalog);
     view.rows[0].state.pending_consumed = 1;
     assert_eq!(
         kernel::check_quiescent(view.rows, view.header),

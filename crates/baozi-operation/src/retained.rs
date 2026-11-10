@@ -261,7 +261,8 @@ pub(crate) use operation::{
     RetainedPlanningBaseline, RetainedPlanningContainmentAnchor, RetainedProducerHost,
     RetainedProducerWorkStartError, RetainedWorkConsumeError, RetainedWorkFinishError,
     RetainedWorkPermission, RetainedWorkStartError, StoreExecutionState, check_execution_state,
-    checked_action_debt, poll_execution, record_terminal_cause_with_precedence,
+    check_service_state, checked_action_debt, poll_execution,
+    record_terminal_cause_with_precedence,
 };
 pub(crate) use operation::{
     RetainedControlCheckpoint, RetainedFailureWorkControl, RetainedOperation,

@@ -10,13 +10,11 @@ use crate::diagnostic::{
 use crate::ledger::ImportProgressPhase;
 use crate::metered_storage::{MeteredDecodedText, MeteredVec, metered_vec_replacement_plan};
 use crate::scope::{
-    ImportStorageClass, ImportWorkClass, METERED_COPY_POLL_INTERVAL, ParseChildren, ParseErrorView,
-    ParseFailure, ParseReadRow, ParseResult, ParseServices,
+    ImportStorageClass, ImportWorkClass, METERED_COPY_POLL_INTERVAL, ParseContext, ParseFailure,
+    ParseResult,
 };
-use baozi_operation::__retained_store_integration::activation::StoreScanReturn;
 use std::fmt;
 use std::marker::PhantomData;
-use std::num::NonZeroU64;
 use std::ops::Range;
 
 const TEXT_INPUT_WORK_CHUNK_BYTES: usize = METERED_COPY_POLL_INTERVAL;
@@ -196,45 +194,31 @@ impl TextInputRecordScanLimit {
     }
 }
 
-#[derive(Debug)]
-enum TextInputRecordScanExit {
-    Complete,
-    Boundary(TextInputRecordBoundary),
-    PendingCr { newline: usize },
-    LineLimit { processed: usize, limit: usize },
-}
-
 impl<'session, 'source> TextInputRecordCursor<'session, 'source> {
-    pub(crate) fn new(
-        scope: &mut ParseChildren<'_, '_, 'session>,
-        profile: Option<&TextProfile>,
+    fn new(
+        context: &mut ParseContext<'session, '_>,
+        facts: TextProfileFacts,
         source: DiagnosticSource<'source>,
         options: TextInputOptions,
-    ) -> ParseResult<TextConformanceResult<Self>> {
-        let range = text_input_range(scope.error_view(), &source, options)?;
-        let facts = match text_profile_facts(profile, options.decoding_mode) {
-            Ok(facts) => facts,
-            Err(violation) => return Ok(Err(violation)),
-        };
-        let raw_len = usize_to_u64(scope.error_view(), range.len(), options.resource)?;
+    ) -> ParseResult<Self> {
+        let range = text_input_range(context, &source, options)?;
+        let raw_len = usize_to_u64(context, range.len(), options.resource)?;
         let raw_limit = options.raw_limit.unwrap_or(TextRawLimit {
             resource: options.resource,
-            limit: scope.error_view().limits().max_primary_asset_bytes,
+            limit: context.limits().max_primary_asset_bytes,
         });
-        scope
-            .error_view()
-            .enforce_resource_limit(raw_limit.resource, raw_len, raw_limit.limit)?;
-        let raw_offset = usize_to_u64(scope.error_view(), range.start, options.resource)?;
-        let raw_end = usize_to_u64(scope.error_view(), range.end, options.resource)?;
-        Ok(Ok(Self {
-            issuer: scope.error_view().session_issuer(),
+        context.enforce_resource_limit(raw_limit.resource, raw_len, raw_limit.limit)?;
+        let raw_offset = usize_to_u64(context, range.start, options.resource)?;
+        let raw_end = usize_to_u64(context, range.end, options.resource)?;
+        Ok(Self {
+            issuer: context.session_issuer(),
             facts,
             source,
             options,
             raw_offset,
             raw_end,
             line_number: 1,
-        }))
+        })
     }
 
     /// Returns the absolute raw offset where the next record begins.
@@ -243,28 +227,28 @@ impl<'session, 'source> TextInputRecordCursor<'session, 'source> {
     }
 
     /// Conforms and processes the next physical record without allowing decoded borrows to escape.
-    pub fn with_next_record<'region, 'op, T>(
+    pub fn with_next_record<'inv: 'session, T>(
         &mut self,
-        scope: &mut ParseChildren<'region, 'op, 'session>,
+        context: &mut ParseContext<'session, 'inv>,
         action: impl for<'input> FnOnce(
-            &mut ParseChildren<'region, 'op, 'session>,
+            &mut ParseContext<'session, 'inv>,
             &'input ConformedTextInput<'session>,
             &mut TextInputRecoveryTracker<'input, 'session>,
         ) -> ParseResult<T>,
     ) -> ParseResult<TextConformanceResult<Option<T>>> {
-        scope.error_view().check_session(self.issuer)?;
-        let Some(boundary) = self.next_record_boundary(scope)? else {
+        context.check_session(self.issuer)?;
+        context.poll()?;
+        let Some(boundary) = self.next_record_boundary(context)? else {
             return Ok(Ok(None));
         };
         let raw_end = match boundary {
             TextInputRecordBoundary::Complete(raw_end) => raw_end,
             TextInputRecordBoundary::Violation(violation) => return Ok(Err(violation)),
         };
-        let next_line_number = self.line_number.checked_add(1).ok_or_else(|| {
-            scope
-                .error_view()
-                .resource_limit_exceeded("text-input-line-number", u64::MAX)
-        })?;
+        let next_line_number = self
+            .line_number
+            .checked_add(1)
+            .ok_or_else(|| context.resource_limit_exceeded("text-input-line-number", u64::MAX))?;
         let options = self
             .options
             .with_raw_base(self.raw_offset)
@@ -275,7 +259,7 @@ impl<'session, 'source> TextInputRecordCursor<'session, 'source> {
             self.source.path(),
             self.source.bytes(),
         );
-        let conformed = with_conformed_text_facts(scope, self.facts, source, options, action)?;
+        let conformed = with_conformed_text_facts(context, self.facts, source, options, action)?;
         match conformed {
             Ok(value) => {
                 self.raw_offset = raw_end;
@@ -288,267 +272,114 @@ impl<'session, 'source> TextInputRecordCursor<'session, 'source> {
 
     fn next_record_boundary(
         &self,
-        scope: &mut ParseChildren<'_, '_, 'session>,
+        context: &mut ParseContext<'session, '_>,
     ) -> ParseResult<Option<TextInputRecordBoundary>> {
         if self.raw_offset == self.raw_end {
             return Ok(None);
         }
         let start = usize::try_from(self.raw_offset).map_err(|_| {
-            scope
-                .error_view()
-                .descriptor_contract_failure("text-input-source-offset-out-of-bounds")
+            context.descriptor_contract_failure("text-input-source-offset-out-of-bounds")
         })?;
         let end = usize::try_from(self.raw_end).map_err(|_| {
-            scope
-                .error_view()
-                .descriptor_contract_failure("text-input-source-offset-out-of-bounds")
+            context.descriptor_contract_failure("text-input-source-offset-out-of-bounds")
         })?;
         let bytes = self.source.bytes().get(start..end).ok_or_else(|| {
-            scope
-                .error_view()
-                .descriptor_contract_failure("text-input-source-offset-out-of-bounds")
+            context.descriptor_contract_failure("text-input-source-offset-out-of-bounds")
         })?;
-        let scan_limit = self.record_scan_limit(scope.error_view());
-        let bom_probe_len = self.bom_probe_len(bytes.len());
+        let mut offset = 0usize;
+        let mut admitted_end = 0usize;
+        if self.raw_offset == 0 {
+            admitted_end = 3.min(bytes.len());
+            context.charge(ImportWorkClass::DecodeWork, admitted_end as u64)?;
+            if bytes.starts_with(&[0xef, 0xbb, 0xbf]) {
+                if self.facts.bom_policy == TextBomPolicy::Forbidden {
+                    let raw_end = self.absolute_record_end(context, 3)?;
+                    let range =
+                        DiagnosticByteRange::new(self.raw_offset, raw_end).map_err(|_| {
+                            context
+                                .descriptor_contract_failure("text-input-record-bom-range-invalid")
+                        })?;
+                    return Ok(Some(TextInputRecordBoundary::Violation(
+                        TextConformanceViolation::at(
+                            TextConformanceViolationKind::ForbiddenBom,
+                            range,
+                        ),
+                    )));
+                }
+                offset = 3;
+            }
+        }
+        let input_start = offset;
+        let scan_limit = self.record_scan_limit(context);
         let scan_end = scan_limit.map_or(bytes.len(), |limit| {
-            limit
-                .probe_len()
-                .saturating_add(bom_probe_len)
+            input_start
+                .saturating_add(limit.probe_len())
                 .min(bytes.len())
         });
-        let mut semantic_scan_end = None;
-        let mut line_limit_reached = false;
-        let group = scope.bind_group([ImportWorkClass::DecodeWork])?;
-        let mut chunk_start = 0usize;
-        while chunk_start < scan_end {
-            let chunk_end = if semantic_scan_end.is_none() && bom_probe_len != 0 {
-                bom_probe_len
-            } else {
-                chunk_start
-                    .checked_add(TEXT_INPUT_WORK_CHUNK_BYTES)
-                    .map_or(scan_end, |candidate| candidate.min(scan_end))
-            };
-            let admitted_len = chunk_end.checked_sub(chunk_start).ok_or_else(|| {
-                scope
-                    .error_view()
-                    .descriptor_contract_failure("text-input-record-scan-range-invalid")
-            })?;
-            let admitted_work =
-                usize_to_u64(scope.error_view(), admitted_len, self.options.resource)?;
-            let scan = scope.scan_child(
-                &group,
-                [admitted_work],
-                |scope| -> ParseResult<StoreScanReturn<TextInputRecordScanExit>> {
-                    let mut scan_start = chunk_start;
-                    if semantic_scan_end.is_none() {
-                        let has_bom = scope.run_returned(|| {
-                            let has_bom = bom_probe_len == 3
-                                && bytes
-                                    .get(..3)
-                                    .is_some_and(|prefix| prefix == [0xef, 0xbb, 0xbf]);
-                            Ok((has_bom, [u64::from(has_bom) * 3]))
-                        })?;
-                        if has_bom {
-                            if self.facts.bom_policy == TextBomPolicy::Forbidden {
-                                let raw_end = self.absolute_record_end(scope.error_view(), 3)?;
-                                let raw_range = DiagnosticByteRange::new(self.raw_offset, raw_end)
-                                    .map_err(|_| {
-                                        scope.error_view().descriptor_contract_failure(
-                                            "text-input-record-bom-range-invalid",
-                                        )
-                                    })?;
-                                return Ok(StoreScanReturn::Boundary(
-                                    TextInputRecordScanExit::Boundary(
-                                        TextInputRecordBoundary::Violation(
-                                            TextConformanceViolation::at(
-                                                TextConformanceViolationKind::ForbiddenBom,
-                                                raw_range,
-                                            ),
-                                        ),
-                                    ),
-                                ));
-                            }
-                            scan_start = 3;
-                        }
-                        let input_start = usize::from(has_bom) * 3;
-                        semantic_scan_end = Some(scan_limit.map_or(bytes.len(), |limit| {
-                            limit
-                                .probe_len()
-                                .saturating_add(input_start)
-                                .min(bytes.len())
-                        }));
-                        line_limit_reached = scan_limit.is_some_and(|limit| {
-                            bytes.len().saturating_sub(input_start) >= limit.probe_len()
-                        });
-                    }
-
-                    let scanned_end = chunk_end.min(semantic_scan_end.unwrap_or(bytes.len()));
-                    let chunk = bytes.get(scan_start..scanned_end).ok_or_else(|| {
-                        scope
-                            .error_view()
-                            .descriptor_contract_failure("text-input-record-scan-range-invalid")
-                    })?;
-                    for (relative, byte) in chunk.iter().copied().enumerate() {
-                        let is_newline = scope
-                            .run([1], || Ok::<_, ParseFailure>(matches!(byte, b'\r' | b'\n')))?;
-                        if !is_newline {
-                            continue;
-                        }
-                        let newline = scan_start.checked_add(relative).ok_or_else(|| {
-                            scope
-                                .error_view()
-                                .resource_limit_exceeded(self.options.resource, u64::MAX)
-                        })?;
-                        if byte == b'\r' && newline.checked_add(1) == Some(scanned_end) {
-                            return Ok(StoreScanReturn::Boundary(
-                                TextInputRecordScanExit::PendingCr { newline },
-                            ));
-                        }
-
-                        let mut newline_len = 1;
-                        if byte == b'\r'
-                            && let Some(next) = bytes.get(newline.saturating_add(1))
-                        {
-                            let is_lf = scope.run([1], || Ok::<_, ParseFailure>(*next == b'\n'))?;
-                            newline_len += usize::from(is_lf);
-                        }
-                        let record_len = newline.checked_add(newline_len).ok_or_else(|| {
-                            scope
-                                .error_view()
-                                .resource_limit_exceeded(self.options.resource, u64::MAX)
-                        })?;
-                        let raw_end = self.absolute_record_end(scope.error_view(), record_len)?;
-                        return Ok(StoreScanReturn::Boundary(
-                            TextInputRecordScanExit::Boundary(TextInputRecordBoundary::Complete(
-                                raw_end,
-                            )),
-                        ));
-                    }
-
-                    if (scanned_end < chunk_end || scanned_end == semantic_scan_end.unwrap_or(0))
-                        && line_limit_reached
-                    {
-                        if let Some(TextInputRecordScanLimit::LineBytes { probe_len, limit }) =
-                            scan_limit
-                        {
-                            return Ok(StoreScanReturn::Boundary(
-                                TextInputRecordScanExit::LineLimit {
-                                    processed: probe_len,
-                                    limit,
-                                },
-                            ));
-                        }
-                        return Err(scope.error_view().descriptor_contract_failure(
-                            "text-input-record-line-limit-state-invalid",
-                        ));
-                    }
-                    Ok(StoreScanReturn::Exhausted(
-                        TextInputRecordScanExit::Complete,
-                    ))
-                },
-            );
-            match scan? {
-                TextInputRecordScanExit::Complete => {}
-                TextInputRecordScanExit::Boundary(boundary) => return Ok(Some(boundary)),
-                TextInputRecordScanExit::PendingCr { newline } => {
-                    return self
-                        .record_boundary_after_cr(scope, bytes, newline)
-                        .map(Some);
-                }
-                TextInputRecordScanExit::LineLimit { processed, limit } => {
-                    return Err(self.line_limit_failure(scope, processed, limit));
-                }
+        while offset < scan_end {
+            if offset >= admitted_end {
+                admitted_end = offset
+                    .saturating_add(TEXT_INPUT_WORK_CHUNK_BYTES)
+                    .min(scan_end);
+                context.charge(ImportWorkClass::DecodeWork, (admitted_end - offset) as u64)?;
             }
-            chunk_start = chunk_end;
+            let chunk_end = admitted_end.min(scan_end);
+            let chunk = &bytes[offset..chunk_end];
+            if let Some(relative) = chunk.iter().position(|byte| matches!(byte, b'\r' | b'\n')) {
+                let newline = offset + relative;
+                let next = newline + 1;
+                let newline_len = if bytes[newline] == b'\r' && next < bytes.len() {
+                    if next >= admitted_end {
+                        context.charge(ImportWorkClass::DecodeWork, 1)?;
+                    }
+                    1 + usize::from(bytes[next] == b'\n')
+                } else {
+                    1
+                };
+                return self
+                    .absolute_record_end(context, newline + newline_len)
+                    .map(TextInputRecordBoundary::Complete)
+                    .map(Some);
+            }
+            offset = chunk_end;
+        }
+        if let Some(TextInputRecordScanLimit::LineBytes { probe_len, limit }) = scan_limit
+            && bytes.len().saturating_sub(input_start) >= probe_len
+        {
+            let limit = usize_to_u64(context, limit, self.options.line_resource)?;
+            return Err(context.resource_limit_exceeded(self.options.line_resource, limit));
         }
         Ok(Some(TextInputRecordBoundary::Complete(self.raw_end)))
     }
 
-    fn record_scan_limit(&self, errors: ParseErrorView<'_>) -> Option<TextInputRecordScanLimit> {
+    fn record_scan_limit(
+        &self,
+        context: &ParseContext<'_, '_>,
+    ) -> Option<TextInputRecordScanLimit> {
         if self.options.decoding_mode != TextDecodingMode::RejectInvalid
             || self.facts.lexical_mode != TextLexicalMode::AsciiOnly
         {
             return None;
         }
-        let probe_len = errors.limits().max_line_bytes.checked_add(1)?;
+        let limit = context.limits().max_line_bytes;
         Some(TextInputRecordScanLimit::LineBytes {
-            probe_len,
-            limit: errors.limits().max_line_bytes,
-        })
-    }
-
-    fn bom_probe_len(&self, bytes_len: usize) -> usize {
-        usize::from(self.raw_offset == 0) * 3.min(bytes_len)
-    }
-
-    fn record_boundary_after_cr(
-        &self,
-        scope: &mut ParseChildren<'_, '_, 'session>,
-        bytes: &[u8],
-        newline: usize,
-    ) -> ParseResult<TextInputRecordBoundary> {
-        let Some(next) = newline.checked_add(1) else {
-            return Err(scope
-                .error_view()
-                .resource_limit_exceeded(self.options.resource, u64::MAX));
-        };
-        let newline_len = if let Some(byte) = bytes.get(next) {
-            let group = scope.bind_group([ImportWorkClass::DecodeWork])?;
-            scope.child(&group, [1], |child| {
-                child.run([1], || {
-                    Ok::<_, ParseFailure>(if *byte == b'\n' { 2 } else { 1 })
-                })
-            })?
-        } else {
-            1
-        };
-        let record_len = newline.checked_add(newline_len).ok_or_else(|| {
-            scope
-                .error_view()
-                .resource_limit_exceeded(self.options.resource, u64::MAX)
-        })?;
-        self.absolute_record_end(scope.error_view(), record_len)
-            .map(TextInputRecordBoundary::Complete)
-    }
-
-    fn line_limit_failure(
-        &self,
-        scope: &mut ParseChildren<'_, '_, '_>,
-        processed: usize,
-        limit: usize,
-    ) -> ParseFailure {
-        let processed = match usize_to_u64(scope.error_view(), processed, self.options.resource) {
-            Ok(processed) => processed,
-            Err(failure) => return failure,
-        };
-        let limit = match usize_to_u64(scope.error_view(), limit, self.options.line_resource) {
-            Ok(limit) => limit,
-            Err(failure) => return failure,
-        };
-        match scope.error_view().enforce_resource_limit(
-            self.options.line_resource,
-            processed,
+            probe_len: limit.checked_add(1)?,
             limit,
-        ) {
-            Ok(()) => scope
-                .error_view()
-                .descriptor_contract_failure("text-input-line-limit-probe-accepted"),
-            Err(failure) => failure,
-        }
+        })
     }
 
     fn absolute_record_end(
         &self,
-        errors: ParseErrorView<'_>,
+        context: &ParseContext<'_, '_>,
         record_len: usize,
     ) -> ParseResult<u64> {
-        let record_len = usize_to_u64(errors, record_len, self.options.resource)?;
+        let record_len = usize_to_u64(context, record_len, self.options.resource)?;
         let end = self
             .raw_offset
             .checked_add(record_len)
-            .ok_or_else(|| errors.resource_limit_exceeded(self.options.resource, u64::MAX))?;
+            .ok_or_else(|| context.resource_limit_exceeded(self.options.resource, u64::MAX))?;
         if end > self.raw_end {
-            return Err(errors.descriptor_contract_failure("text-input-record-end-out-of-bounds"));
+            return Err(context.descriptor_contract_failure("text-input-record-end-out-of-bounds"));
         }
         Ok(end)
     }
@@ -800,28 +631,23 @@ impl fmt::Debug for TextInputRecoveryTracker<'_, '_> {
 impl<'session> TextInputRecoveryTracker<'_, 'session> {
     pub fn record_bom_diagnostic(
         &mut self,
-        scope: &mut ParseServices<'_, '_, 'session>,
+        context: &mut ParseContext<'session, '_>,
         bom: &TextInputBom,
         code: DiagnosticCode,
         message: fmt::Arguments<'_>,
     ) -> ParseResult<()> {
-        scope.error_view().check_session(self.issuer)?;
+        context.check_session(self.issuer)?;
         let Some(expected) = self.pending_bom_diagnostic else {
-            return Err(scope
-                .error_view()
-                .descriptor_contract_failure("text-input-bom-diagnostic-overclassified"));
+            return Err(
+                context.descriptor_contract_failure("text-input-bom-diagnostic-overclassified")
+            );
         };
         if !std::ptr::eq(expected, bom) {
-            return Err(scope
-                .error_view()
-                .descriptor_contract_failure("text-input-bom-diagnostic-mismatch"));
+            return Err(context.descriptor_contract_failure("text-input-bom-diagnostic-mismatch"));
         }
-        let line_column = DiagnosticLineColumn::new(self.line_number_base, 1).map_err(|_| {
-            scope
-                .error_view()
-                .descriptor_contract_failure("text-input-bom-location-invalid")
-        })?;
-        scope.emit_diagnostic_with_location(
+        let line_column = DiagnosticLineColumn::new(self.line_number_base, 1)
+            .map_err(|_| context.descriptor_contract_failure("text-input-bom-location-invalid"))?;
+        context.emit_diagnostic_with_location(
             DiagnosticSeverity::Warning,
             code,
             ImportProgressPhase::Decode,
@@ -838,36 +664,34 @@ impl<'session> TextInputRecoveryTracker<'_, 'session> {
 
     pub fn discard_replacement(
         &mut self,
-        scope: &mut ParseServices<'_, '_, 'session>,
+        context: &mut ParseContext<'session, '_>,
         replacement: &TextInputReplacement,
     ) -> ParseResult<()> {
-        self.classify_next(scope, replacement)
+        self.classify_next(context, replacement)
     }
 
     pub fn discard_replacements(
         &mut self,
-        scope: &mut ParseServices<'_, '_, 'session>,
+        context: &mut ParseContext<'session, '_>,
         replacements: &[TextInputReplacement],
     ) -> ParseResult<()> {
-        scope.error_view().check_session(self.issuer)?;
+        context.check_session(self.issuer)?;
         if replacements.is_empty() {
             return Ok(());
         }
-        self.require_bom_diagnostic(scope.error_view())?;
+        self.require_bom_diagnostic(context)?;
         let Some(end) = self.next.checked_add(replacements.len()) else {
-            return Err(scope
-                .error_view()
-                .descriptor_contract_failure("text-input-replacement-overclassified"));
+            return Err(
+                context.descriptor_contract_failure("text-input-replacement-overclassified")
+            );
         };
         let Some(expected) = self.replacements.get(self.next..end) else {
-            return Err(scope
-                .error_view()
-                .descriptor_contract_failure("text-input-replacement-overclassified"));
+            return Err(
+                context.descriptor_contract_failure("text-input-replacement-overclassified")
+            );
         };
         if !std::ptr::eq(expected.as_ptr(), replacements.as_ptr()) {
-            return Err(scope
-                .error_view()
-                .descriptor_contract_failure("text-input-replacement-out-of-order"));
+            return Err(context.descriptor_contract_failure("text-input-replacement-out-of-order"));
         }
         self.next = end;
         Ok(())
@@ -875,18 +699,16 @@ impl<'session> TextInputRecoveryTracker<'_, 'session> {
 
     pub fn record_format_recovery(
         &mut self,
-        scope: &mut ParseServices<'_, '_, 'session>,
+        context: &mut ParseContext<'session, '_>,
         replacement: &TextInputReplacement,
         code: DiagnosticCode,
         message: fmt::Arguments<'_>,
     ) -> ParseResult<()> {
-        self.expect_next(scope.error_view(), replacement)?;
+        self.expect_next(context, replacement)?;
         let line_column = self.line_column(replacement.raw_range()).map_err(|()| {
-            scope
-                .error_view()
-                .descriptor_contract_failure("text-input-recovery-location-invalid")
+            context.descriptor_contract_failure("text-input-recovery-location-invalid")
         })?;
-        scope.record_format_recovery_with_location(
+        context.record_format_recovery_with_location(
             code,
             self.bound_source(),
             replacement.raw_range(),
@@ -899,35 +721,37 @@ impl<'session> TextInputRecoveryTracker<'_, 'session> {
 
     fn classify_next(
         &mut self,
-        scope: &mut ParseServices<'_, '_, 'session>,
+        context: &mut ParseContext<'session, '_>,
         replacement: &TextInputReplacement,
     ) -> ParseResult<()> {
-        self.expect_next(scope.error_view(), replacement)?;
+        self.expect_next(context, replacement)?;
         self.next += 1;
         Ok(())
     }
 
     fn expect_next(
         &self,
-        errors: ParseErrorView<'_>,
+        context: &ParseContext<'_, '_>,
         replacement: &TextInputReplacement,
     ) -> ParseResult<()> {
-        self.require_bom_diagnostic(errors)?;
+        self.require_bom_diagnostic(context)?;
         let Some(expected) = self.replacements.get(self.next) else {
-            return Err(errors.descriptor_contract_failure("text-input-replacement-overclassified"));
+            return Err(
+                context.descriptor_contract_failure("text-input-replacement-overclassified")
+            );
         };
         if !std::ptr::eq(expected, replacement) {
-            return Err(errors.descriptor_contract_failure("text-input-replacement-out-of-order"));
+            return Err(context.descriptor_contract_failure("text-input-replacement-out-of-order"));
         }
         Ok(())
     }
 
-    fn require_bom_diagnostic(&self, errors: ParseErrorView<'_>) -> ParseResult<()> {
-        errors.check_session(self.issuer)?;
+    fn require_bom_diagnostic(&self, context: &ParseContext<'_, '_>) -> ParseResult<()> {
+        context.check_session(self.issuer)?;
         if self.pending_bom_diagnostic.is_none() {
             return Ok(());
         }
-        Err(errors.descriptor_contract_failure("text-input-bom-diagnostic-unclassified"))
+        Err(context.descriptor_contract_failure("text-input-bom-diagnostic-unclassified"))
     }
 
     fn bound_source(&self) -> DiagnosticSource<'_> {
@@ -957,14 +781,12 @@ impl<'session> TextInputRecoveryTracker<'_, 'session> {
         DiagnosticLineColumn::new(line_number, column).map_err(|_| ())
     }
 
-    fn finish(self, scope: &mut ParseServices<'_, '_, 'session>) -> ParseResult<()> {
-        self.require_bom_diagnostic(scope.error_view())?;
+    fn finish(self, context: &mut ParseContext<'session, '_>) -> ParseResult<()> {
+        self.require_bom_diagnostic(context)?;
         if self.next == self.replacements.len() {
             return Ok(());
         }
-        Err(scope
-            .error_view()
-            .descriptor_contract_failure("text-input-replacement-unclassified"))
+        Err(context.descriptor_contract_failure("text-input-replacement-unclassified"))
     }
 }
 
@@ -1011,44 +833,62 @@ impl TextConformanceViolation {
     }
 }
 
-pub(crate) fn with_conformed_text_input<'region, 'op, 'session, 'source, T>(
-    scope: &mut ParseChildren<'region, 'op, 'session>,
-    profile: Option<&TextProfile>,
-    source: DiagnosticSource<'source>,
-    options: TextInputOptions,
-    action: impl for<'input> FnOnce(
-        &mut ParseChildren<'region, 'op, 'session>,
-        &'input ConformedTextInput<'session>,
-        &mut TextInputRecoveryTracker<'input, 'session>,
-    ) -> ParseResult<T>,
-) -> ParseResult<TextConformanceResult<T>> {
-    let _ = text_input_range(scope.error_view(), &source, options)?;
-    let facts = match text_profile_facts(profile, options.decoding_mode) {
-        Ok(facts) => facts,
-        Err(violation) => return Ok(Err(violation)),
-    };
-    with_conformed_text_facts(scope, facts, source, options, action)
+impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
+    /// Conforms source text and lends its decoded views to one format callback.
+    pub fn with_conformed_text_input<'source, T>(
+        &mut self,
+        source: DiagnosticSource<'source>,
+        options: TextInputOptions,
+        action: impl for<'input> FnOnce(
+            &mut Self,
+            &'input ConformedTextInput<'session>,
+            &mut TextInputRecoveryTracker<'input, 'session>,
+        ) -> ParseResult<T>,
+    ) -> ParseResult<TextConformanceResult<T>> {
+        self.poll()?;
+        let _ = text_input_range(self, &source, options)?;
+        let facts = match text_profile_facts(self.text_profile(), options.decoding_mode) {
+            Ok(facts) => facts,
+            Err(violation) => return Ok(Err(violation)),
+        };
+        with_conformed_text_facts(self, facts, source, options, action)
+    }
+
+    /// Creates an incremental cursor over physical records in the selected source range.
+    pub fn text_input_record_cursor<'source>(
+        &mut self,
+        source: DiagnosticSource<'source>,
+        options: TextInputOptions,
+    ) -> ParseResult<TextConformanceResult<TextInputRecordCursor<'session, 'source>>> {
+        self.poll()?;
+        let _ = text_input_range(self, &source, options)?;
+        let facts = match text_profile_facts(self.text_profile(), options.decoding_mode) {
+            Ok(facts) => facts,
+            Err(violation) => return Ok(Err(violation)),
+        };
+        TextInputRecordCursor::new(self, facts, source, options).map(Ok)
+    }
 }
 
-fn with_conformed_text_facts<'region, 'op, 'session, 'source, T>(
-    scope: &mut ParseChildren<'region, 'op, 'session>,
+fn with_conformed_text_facts<'session, 'inv: 'session, 'source, T>(
+    context: &mut ParseContext<'session, 'inv>,
     facts: TextProfileFacts,
     source: DiagnosticSource<'source>,
     options: TextInputOptions,
     action: impl for<'input> FnOnce(
-        &mut ParseChildren<'region, 'op, 'session>,
+        &mut ParseContext<'session, 'inv>,
         &'input ConformedTextInput<'session>,
         &mut TextInputRecoveryTracker<'input, 'session>,
     ) -> ParseResult<T>,
 ) -> ParseResult<TextConformanceResult<T>> {
-    let bytes = text_input_bytes(scope.error_view(), &source, options)?;
-    let primary_source = scope.diagnostic_source_is_primary(&source);
-    let input = match conform_text_input(scope, &facts, bytes, options, primary_source)? {
+    let bytes = text_input_bytes(context, &source, options)?;
+    let primary_source = context.diagnostic_source_is_primary(&source);
+    let input = match conform_text_input(context, &facts, bytes, options, primary_source)? {
         Ok(input) => input,
         Err(violation) => return Ok(Err(violation)),
     };
     let mut recoveries = TextInputRecoveryTracker {
-        issuer: scope.error_view().session_issuer(),
+        issuer: context.session_issuer(),
         source: DiagnosticSource::new(source.authority().clone(), source.path(), source.bytes()),
         line_number_base: input.line_number_base,
         line_starts: input.line_starts.as_slice(),
@@ -1056,65 +896,62 @@ fn with_conformed_text_facts<'region, 'op, 'session, 'source, T>(
         replacements: input.replacements.as_slice(),
         next: 0,
     };
-    let value = action(scope, &input, &mut recoveries)?;
-    recoveries.finish(&mut scope.services()?)?;
+    let value = action(context, &input, &mut recoveries)?;
+    recoveries.finish(context)?;
     Ok(Ok(value))
 }
 
 fn text_input_bytes<'source>(
-    errors: ParseErrorView<'_>,
+    context: &ParseContext<'_, '_>,
     source: &'source DiagnosticSource<'_>,
     options: TextInputOptions,
 ) -> ParseResult<&'source [u8]> {
-    let range = text_input_range(errors, source, options)?;
-    source
-        .bytes()
-        .get(range)
-        .ok_or_else(|| errors.descriptor_contract_failure("text-input-source-offset-out-of-bounds"))
+    let range = text_input_range(context, source, options)?;
+    source.bytes().get(range).ok_or_else(|| {
+        context.descriptor_contract_failure("text-input-source-offset-out-of-bounds")
+    })
 }
 
 fn text_input_range(
-    errors: ParseErrorView<'_>,
+    context: &ParseContext<'_, '_>,
     source: &DiagnosticSource<'_>,
     options: TextInputOptions,
 ) -> ParseResult<Range<usize>> {
     let start = usize::try_from(options.raw_base).map_err(|_| {
-        errors.descriptor_contract_failure("text-input-source-offset-out-of-bounds")
+        context.descriptor_contract_failure("text-input-source-offset-out-of-bounds")
     })?;
     let end = match options.raw_end {
         Some(raw_end) => usize::try_from(raw_end).map_err(|_| {
-            errors.descriptor_contract_failure("text-input-source-offset-out-of-bounds")
+            context.descriptor_contract_failure("text-input-source-offset-out-of-bounds")
         })?,
         None => source.bytes().len(),
     };
     if start > end || end > source.bytes().len() {
-        return Err(errors.descriptor_contract_failure("text-input-source-offset-out-of-bounds"));
+        return Err(context.descriptor_contract_failure("text-input-source-offset-out-of-bounds"));
     }
     Ok(start..end)
 }
 
 fn conform_text_input<'session>(
-    scope: &mut ParseChildren<'_, '_, 'session>,
+    context: &mut ParseContext<'session, '_>,
     facts: &TextProfileFacts,
     bytes: &[u8],
     options: TextInputOptions,
     primary_source: bool,
 ) -> ParseResult<TextConformanceResult<ConformedTextInput<'session>>> {
-    let raw_len = usize_to_u64(scope.error_view(), bytes.len(), options.resource)?;
+    let raw_len = usize_to_u64(context, bytes.len(), options.resource)?;
     let raw_limit = options.raw_limit.unwrap_or(TextRawLimit {
         resource: options.resource,
-        limit: scope.error_view().limits().max_primary_asset_bytes,
+        limit: context.limits().max_primary_asset_bytes,
     });
-    scope
-        .error_view()
-        .enforce_resource_limit(raw_limit.resource, raw_len, raw_limit.limit)?;
+    context.enforce_resource_limit(raw_limit.resource, raw_len, raw_limit.limit)?;
 
-    let plan = match plan_text_input(scope, facts, bytes, options) {
+    let plan = match plan_text_input(context, facts, bytes, options) {
         Ok(plan) => plan,
         Err(TextInputScanError::Scope(failure)) => return Err(failure),
         Err(TextInputScanError::Violation(violation)) => return Ok(Err(violation)),
     };
-    build_text_input(scope, facts, bytes, options, plan, primary_source).map(Ok)
+    build_text_input(context, facts, bytes, options, plan, primary_source).map(Ok)
 }
 
 pub(crate) fn check_text_input_conformance(
@@ -1246,20 +1083,24 @@ struct InitialMeteredVecPlan {
 }
 
 impl InitialMeteredVecPlan {
-    fn add<T>(&mut self, errors: ParseErrorView<'_>, resource: &'static str) -> ParseResult<bool> {
-        let len = checked_add_usize(errors, self.len, 1, resource)?;
+    fn add<T>(
+        &mut self,
+        context: &ParseContext<'_, '_>,
+        resource: &'static str,
+    ) -> ParseResult<bool> {
+        let len = checked_add_usize(context, self.len, 1, resource)?;
         if len <= self.capacity {
             self.len = len;
             return Ok(false);
         }
 
         let replacement_plan = metered_vec_replacement_plan::<T>(0, 0, len)
-            .map_err(|_| errors.resource_limit_exceeded(resource, u64::MAX))?;
+            .map_err(|_| context.resource_limit_exceeded(resource, u64::MAX))?;
         self.len = len;
         self.capacity = replacement_plan.envelope_capacity();
         self.envelope_bytes = replacement_plan
             .envelope_delta_bytes()
-            .map_err(|_| errors.resource_limit_exceeded(resource, u64::MAX))?;
+            .map_err(|_| context.resource_limit_exceeded(resource, u64::MAX))?;
         Ok(true)
     }
 }
@@ -1279,110 +1120,95 @@ impl From<ParseFailure> for TextInputScanError {
 struct TextPlanCursor {
     offset: usize,
     line_len: usize,
-    work: WorkCursor,
 }
 
-enum TextPlanRegionExit {
-    Exhausted,
-    RawPoll,
-    DebtPoll,
-    Violation(TextConformanceViolation),
-}
-
-fn scan_text_plan_region(
-    reads: &mut ParseReadRow<'_, '_, '_>,
-    errors: ParseErrorView<'_>,
+fn scan_text_plan_chunk(
+    context: &ParseContext<'_, '_>,
     facts: &TextProfileFacts,
     bytes: &[u8],
     options: TextInputOptions,
     plan: &mut TextInputPlan,
     cursor: &mut TextPlanCursor,
-) -> ParseResult<TextPlanRegionExit> {
-    while cursor.offset < bytes.len() {
-        if cursor
-            .work
-            .poll_before_unit_due(facts, bytes, cursor.offset)
-        {
-            return Ok(TextPlanRegionExit::RawPoll);
-        }
-        if !reads.ready_for_read()? {
-            return Ok(TextPlanRegionExit::DebtPoll);
-        }
-        let unit = classify_text_unit(facts, options.decoding_mode, bytes, cursor.offset);
-        reads.complete_read(unit.raw_len() as u64)?;
-        let unit_end = checked_add_usize(errors, cursor.offset, unit.raw_len(), options.resource)?;
+    chunk_end: usize,
+) -> ParseResult<TextConformanceResult<()>> {
+    while cursor.offset < chunk_end {
+        let ascii_len = ascii_content_len(facts, &bytes[cursor.offset..chunk_end]);
+        let unit = if ascii_len == 0 {
+            classify_text_unit(facts, options.decoding_mode, bytes, cursor.offset)
+        } else {
+            TextUnit::Valid {
+                raw_len: ascii_len,
+                newline: None,
+            }
+        };
+        let unit_end = checked_add_usize(context, cursor.offset, unit.raw_len(), options.resource)?;
         match unit {
             TextUnit::Valid { raw_len, newline } => {
                 plan.decoded_len =
-                    checked_add_usize(errors, plan.decoded_len, raw_len, options.resource)?;
+                    checked_add_usize(context, plan.decoded_len, raw_len, options.resource)?;
                 enforce_usize_limit(
-                    errors,
+                    context,
                     plan.decoded_len,
                     options.decoded_resource,
-                    errors.limits().max_decoded_utf8_bytes,
+                    context.limits().max_decoded_utf8_bytes,
                 )?;
                 if newline.is_some() {
                     enforce_usize_limit(
-                        errors,
+                        context,
                         cursor.line_len,
                         options.line_resource,
-                        errors.limits().max_line_bytes as u64,
+                        context.limits().max_line_bytes as u64,
                     )?;
                     if unit_end < bytes.len() {
                         plan.line_index_limit_dirty |= plan
                             .line_starts
-                            .add::<TextInputLineStart>(errors, options.line_index_resource)?;
+                            .add::<TextInputLineStart>(context, options.line_index_resource)?;
                     }
-                    enforce_line_index_limit(errors, plan, options)?;
+                    enforce_line_index_limit(context, plan, options)?;
                     cursor.line_len = 0;
                 } else {
                     cursor.line_len =
-                        checked_add_usize(errors, cursor.line_len, raw_len, options.resource)?;
+                        checked_add_usize(context, cursor.line_len, raw_len, options.resource)?;
                 }
             }
             TextUnit::Replacement { .. } => {
                 plan.decoded_len = checked_add_usize(
-                    errors,
+                    context,
                     plan.decoded_len,
                     '\u{fffd}'.len_utf8(),
                     options.resource,
                 )?;
                 enforce_usize_limit(
-                    errors,
+                    context,
                     plan.decoded_len,
                     options.decoded_resource,
-                    errors.limits().max_decoded_utf8_bytes,
+                    context.limits().max_decoded_utf8_bytes,
                 )?;
                 plan.line_index_limit_dirty |= plan
                     .replacements
-                    .add::<TextInputReplacement>(errors, options.line_index_resource)?;
+                    .add::<TextInputReplacement>(context, options.line_index_resource)?;
                 cursor.line_len = checked_add_usize(
-                    errors,
+                    context,
                     cursor.line_len,
                     '\u{fffd}'.len_utf8(),
                     options.resource,
                 )?;
-                enforce_line_index_limit(errors, plan, options)?;
+                enforce_line_index_limit(context, plan, options)?;
             }
             TextUnit::Violation { kind, .. } => {
-                return Ok(TextPlanRegionExit::Violation(TextConformanceViolation::at(
+                return Ok(Err(TextConformanceViolation::at(
                     kind,
-                    raw_range_parse(errors, options, cursor.offset, unit_end)?,
+                    raw_range_parse(context, options, cursor.offset, unit_end)?,
                 )));
             }
         }
         cursor.offset = unit_end;
-        #[cfg(test)]
-        tests::classified_unit(tests::ScanPass::Planning, cursor.offset);
-        if cursor.offset >= cursor.work.next_poll_at {
-            return Ok(TextPlanRegionExit::RawPoll);
-        }
     }
-    Ok(TextPlanRegionExit::Exhausted)
+    Ok(Ok(()))
 }
 
 fn plan_text_input(
-    scope: &mut ParseChildren<'_, '_, '_>,
+    context: &mut ParseContext<'_, '_>,
     facts: &TextProfileFacts,
     bytes: &[u8],
     options: TextInputOptions,
@@ -1395,264 +1221,161 @@ fn plan_text_input(
         line_index_limit_dirty: false,
         bom: None,
     };
-    let work_amount = usize_to_u64(scope.error_view(), bytes.len(), options.resource)?;
-    let group = scope.bind_group([ImportWorkClass::DecodeWork])?;
-    let scan = scope.scan_child(
-        &group,
-        [work_amount],
-        |scope| -> ParseResult<StoreScanReturn<TextConformanceResult<()>>> {
-            let has_bom = scope.run_returned(|| {
-                let has_bom = options.raw_base == 0 && bytes.starts_with(&[0xef, 0xbb, 0xbf]);
-                Ok((has_bom, [u64::from(has_bom) * 3]))
-            })?;
-            if has_bom {
-                let raw_range = raw_range_parse(scope.error_view(), options, 0, 3)?;
-                match facts.bom_policy {
-                    TextBomPolicy::Forbidden => {
-                        return Ok(StoreScanReturn::Boundary(Err(
-                            TextConformanceViolation::at(
-                                TextConformanceViolationKind::ForbiddenBom,
-                                raw_range,
-                            ),
-                        )));
-                    }
-                    TextBomPolicy::Accepted => {
-                        plan.input_start = 3;
-                        plan.bom = Some(TextInputBom::new(raw_range, false));
-                    }
-                    TextBomPolicy::AcceptedWithDiagnostic => {
-                        plan.input_start = 3;
-                        plan.bom = Some(TextInputBom::new(raw_range, true));
-                    }
+    let mut cursor = TextPlanCursor {
+        offset: 0,
+        line_len: 0,
+    };
+    let mut chunk_start = 0;
+    let mut admitted_end = 0;
+    while chunk_start < bytes.len() {
+        let next_admitted_end = chunk_start
+            .saturating_add(TEXT_INPUT_WORK_CHUNK_BYTES)
+            .min(bytes.len());
+        context.charge(
+            ImportWorkClass::DecodeWork,
+            (next_admitted_end - admitted_end) as u64,
+        )?;
+        admitted_end = next_admitted_end;
+        let chunk_end = text_chunk_end(bytes, chunk_start);
+        if chunk_start == 0 {
+            if options.raw_base == 0 && bytes.starts_with(&[0xef, 0xbb, 0xbf]) {
+                let raw_range = raw_range_parse(context, options, 0, 3)?;
+                if facts.bom_policy == TextBomPolicy::Forbidden {
+                    return Err(TextInputScanError::Violation(TextConformanceViolation::at(
+                        TextConformanceViolationKind::ForbiddenBom,
+                        raw_range,
+                    )));
                 }
+                plan.input_start = 3;
+                plan.bom = Some(TextInputBom::new(
+                    raw_range,
+                    facts.bom_policy == TextBomPolicy::AcceptedWithDiagnostic,
+                ));
+                cursor.offset = 3;
             }
             if plan.input_start < bytes.len() {
                 plan.line_index_limit_dirty = plan
                     .line_starts
-                    .add::<TextInputLineStart>(scope.error_view(), options.line_index_resource)?;
+                    .add::<TextInputLineStart>(context, options.line_index_resource)?;
             }
-            let mut cursor = TextPlanCursor {
-                offset: plan.input_start,
-                line_len: 0,
-                work: WorkCursor::new(),
-            };
-            let errors = scope.error_view();
-            while cursor.offset < bytes.len() {
-                match scope.with_read_row(&mut |reads| {
-                    scan_text_plan_region(
-                        reads,
-                        errors,
-                        facts,
-                        bytes,
-                        options,
-                        &mut plan,
-                        &mut cursor,
-                    )
-                })? {
-                    TextPlanRegionExit::Exhausted => break,
-                    TextPlanRegionExit::RawPoll => {
-                        scope.poll()?;
-                        cursor.work.next_poll_at =
-                            cursor.offset.saturating_add(TEXT_INPUT_WORK_CHUNK_BYTES);
-                    }
-                    TextPlanRegionExit::DebtPoll => scope.poll()?,
-                    TextPlanRegionExit::Violation(violation) => {
-                        return Ok(StoreScanReturn::Boundary(Err(violation)));
-                    }
-                }
-            }
-            enforce_usize_limit(
-                scope.error_view(),
-                cursor.line_len,
-                options.line_resource,
-                scope.error_view().limits().max_line_bytes as u64,
-            )?;
-            enforce_line_index_limit(scope.error_view(), &mut plan, options)?;
-            Ok(StoreScanReturn::Exhausted(Ok(())))
-        },
-    )?;
-    match scan {
-        Ok(()) => Ok(plan),
-        Err(violation) => Err(TextInputScanError::Violation(violation)),
+        }
+        if let Err(violation) = scan_text_plan_chunk(
+            context,
+            facts,
+            bytes,
+            options,
+            &mut plan,
+            &mut cursor,
+            chunk_end,
+        )? {
+            return Err(TextInputScanError::Violation(violation));
+        }
+        #[cfg(test)]
+        tests::scanned_chunk(tests::ScanPass::Planning, chunk_end);
+        chunk_start = chunk_end;
     }
+    context.poll()?;
+    enforce_usize_limit(
+        context,
+        cursor.line_len,
+        options.line_resource,
+        context.limits().max_line_bytes as u64,
+    )?;
+    enforce_line_index_limit(context, &mut plan, options)?;
+    Ok(plan)
 }
 
 fn build_text_input<'session>(
-    scope: &mut ParseChildren<'_, '_, 'session>,
+    context: &mut ParseContext<'session, '_>,
     facts: &TextProfileFacts,
     bytes: &[u8],
     options: TextInputOptions,
     plan: TextInputPlan,
     primary_source: bool,
 ) -> ParseResult<ConformedTextInput<'session>> {
-    let mut line_starts = scope
-        .services()?
-        .metered_vec(ImportStorageClass::LineIndex, options.line_index_resource);
-    line_starts.try_reserve(&mut scope.services()?, plan.line_starts.len)?;
-    let mut replacements = scope
-        .services()?
-        .metered_vec(ImportStorageClass::LineIndex, options.line_index_resource);
-    replacements.try_reserve(&mut scope.services()?, plan.replacements.len)?;
-    let mut text = scope
-        .services()?
-        .metered_decoded_text(plan.decoded_len, options.decoded_resource)?;
-    let raw_start = raw_offset(scope.error_view(), options, plan.input_start)?;
-    let raw_end = raw_offset(scope.error_view(), options, bytes.len())?;
-
-    let work_amount = usize_to_u64(scope.error_view(), bytes.len(), options.resource)?;
-    let group = scope.bind_group([ImportWorkClass::DecodeWork])?;
-    scope.child(&group, [work_amount], |scope| -> ParseResult<()> {
-        let mut cursor = WorkCursor::new();
-        if plan.input_start != 0 {
-            let prefix = bytes.get(..3).ok_or_else(|| {
-                scope
-                    .error_view()
-                    .descriptor_contract_failure("text-input-plan-revalidation-failed")
-            })?;
-            let has_bom = scope.run([3], || Ok::<_, ParseFailure>(prefix == [0xef, 0xbb, 0xbf]))?;
-            if !has_bom || plan.input_start != 3 {
-                return Err(scope
-                    .error_view()
-                    .descriptor_contract_failure("text-input-plan-revalidation-failed"));
-            }
-        }
-        if plan.line_starts.len != 0 {
-            line_starts.try_push_reserved(TextInputLineStart {
+    let mut line_starts = context.vec(options.line_index_resource);
+    line_starts.class = ImportStorageClass::LineIndex;
+    context.reserve(&mut line_starts, plan.line_starts.len)?;
+    let mut replacements = context.vec(options.line_index_resource);
+    replacements.class = ImportStorageClass::LineIndex;
+    context.reserve(&mut replacements, plan.replacements.len)?;
+    let mut text = context.decoded_text(plan.decoded_len, options.decoded_resource)?;
+    let raw_start = raw_offset(context, options, plan.input_start)?;
+    let raw_end = raw_offset(context, options, bytes.len())?;
+    if plan.line_starts.len != 0 {
+        context.push(
+            &mut line_starts,
+            TextInputLineStart {
                 raw_offset: raw_start,
                 decoded_offset: 0,
                 replacement_index: 0,
-            })?;
-        }
-        let mut offset = plan.input_start;
-        let mut valid_run_start = offset;
-        let errors = scope.error_view();
-        while offset < bytes.len() {
-            let exit = scope.with_read_row(&mut |reads| {
-                while offset < bytes.len() {
-                    if cursor.poll_before_unit_due(facts, bytes, offset) {
-                        return Ok(TextEmissionRegionExit::RawPoll);
-                    }
-                    if !reads.ready_for_read()? {
-                        return Ok(TextEmissionRegionExit::DebtPoll);
-                    }
-                    let ascii_len = if offset == valid_run_start {
-                        0
-                    } else {
-                        let maximum = (bytes.len() - offset)
-                            .min(cursor.next_poll_at.saturating_sub(offset))
-                            .min(
-                                TEXT_INPUT_WORK_CHUNK_BYTES
-                                    .saturating_sub(offset - valid_run_start),
-                            );
-                        let bound = reads.ascii_span_bound(maximum as u64) as usize;
-                        bytes[offset..offset + bound]
-                            .iter()
-                            .take_while(|&&byte| byte.is_ascii() && !matches!(byte, b'\r' | b'\n'))
-                            .count()
-                    };
-                    let unit = if let Some(units) = NonZeroU64::new(ascii_len as u64) {
-                        reads.complete_ascii_span(units)?;
-                        TextEmission::Valid {
-                            raw_len: ascii_len,
-                            newline: false,
-                        }
-                    } else {
-                        let unit = TextEmission::read(bytes, offset);
-                        reads.complete_read(unit.raw_len() as u64)?;
-                        unit
-                    };
-                    let unit_end =
-                        checked_add_usize(errors, offset, unit.raw_len(), options.resource)?;
-                    match unit {
-                        TextEmission::Valid { newline, .. } => {
-                            if unit_end.saturating_sub(valid_run_start)
-                                > TEXT_INPUT_WORK_CHUNK_BYTES
-                            {
-                                append_valid_run(
-                                    errors,
-                                    &mut text,
-                                    bytes,
-                                    valid_run_start,
-                                    offset,
-                                )?;
-                                valid_run_start = offset;
-                            }
-                            if newline {
-                                append_valid_run(
-                                    errors,
-                                    &mut text,
-                                    bytes,
-                                    valid_run_start,
-                                    unit_end,
-                                )?;
-                                if unit_end < bytes.len() {
-                                    line_starts.try_push_reserved(TextInputLineStart {
-                                        raw_offset: raw_offset(errors, options, unit_end)?,
-                                        decoded_offset: text.len(),
-                                        replacement_index: replacements.len(),
-                                    })?;
-                                }
-                                valid_run_start = unit_end;
-                            } else if unit_end.saturating_sub(valid_run_start)
-                                >= TEXT_INPUT_WORK_CHUNK_BYTES
-                            {
-                                append_valid_run(
-                                    errors,
-                                    &mut text,
-                                    bytes,
-                                    valid_run_start,
-                                    unit_end,
-                                )?;
-                                valid_run_start = unit_end;
-                            }
-                        }
-                        TextEmission::Replacement { .. } => {
-                            append_valid_run(errors, &mut text, bytes, valid_run_start, offset)?;
-                            let raw_range = raw_range_parse(errors, options, offset, unit_end)?;
-                            let decoded_start = text.len();
-                            text.try_push_str_reserved("\u{fffd}")?;
-                            let decoded_end = text.len();
-                            replacements.try_push_reserved(TextInputReplacement::new(
-                                raw_range,
-                                decoded_start,
-                                decoded_end,
-                            ))?;
-                            valid_run_start = unit_end;
-                        }
-                    }
-                    offset = unit_end;
-                    #[cfg(test)]
-                    tests::classified_unit(tests::ScanPass::Building, offset);
-                    if offset >= cursor.next_poll_at {
-                        return Ok(TextEmissionRegionExit::RawPoll);
-                    }
-                }
-                Ok(TextEmissionRegionExit::Exhausted)
-            })?;
-            match exit {
-                TextEmissionRegionExit::Exhausted => break,
-                TextEmissionRegionExit::RawPoll => {
-                    scope.poll()?;
-                    cursor.next_poll_at = offset.saturating_add(TEXT_INPUT_WORK_CHUNK_BYTES);
-                }
-                TextEmissionRegionExit::DebtPoll => scope.poll()?,
-            }
-        }
-        append_valid_run(
-            scope.error_view(),
-            &mut text,
-            bytes,
-            valid_run_start,
-            bytes.len(),
+            },
         )?;
-        Ok(())
-    })?;
-
-    let text = text.finish_exact(&mut scope.services()?)?;
+    }
+    let mut offset = plan.input_start;
+    let mut chunk_start = 0;
+    let mut admitted_end = 0;
+    while chunk_start < bytes.len() {
+        let next_admitted_end = chunk_start
+            .saturating_add(TEXT_INPUT_WORK_CHUNK_BYTES)
+            .min(bytes.len());
+        context.charge(
+            ImportWorkClass::DecodeWork,
+            (next_admitted_end - admitted_end) as u64,
+        )?;
+        admitted_end = next_admitted_end;
+        let chunk_end = text_chunk_end(bytes, chunk_start);
+        let mut valid_run_start = offset;
+        while offset < chunk_end {
+            let ascii_len = ascii_content_len(facts, &bytes[offset..chunk_end]);
+            let unit = if ascii_len == 0 {
+                TextEmission::read(bytes, offset)
+            } else {
+                TextEmission::Valid {
+                    raw_len: ascii_len,
+                    newline: false,
+                }
+            };
+            let unit_end = checked_add_usize(context, offset, unit.raw_len(), options.resource)?;
+            match unit {
+                TextEmission::Valid { newline, .. } => {
+                    if newline {
+                        append_valid_run(context, &mut text, bytes, valid_run_start, unit_end)?;
+                        if unit_end < bytes.len() {
+                            let raw_offset = raw_offset(context, options, unit_end)?;
+                            line_starts.try_push_reserved(TextInputLineStart {
+                                raw_offset,
+                                decoded_offset: text.len(),
+                                replacement_index: replacements.len(),
+                            })?;
+                        }
+                        valid_run_start = unit_end;
+                    }
+                }
+                TextEmission::Replacement { .. } => {
+                    append_valid_run(context, &mut text, bytes, valid_run_start, offset)?;
+                    let raw_range = raw_range_parse(context, options, offset, unit_end)?;
+                    let decoded_start = text.len();
+                    text.try_push_str_reserved("\u{fffd}")?;
+                    let decoded_end = text.len();
+                    replacements.try_push_reserved(TextInputReplacement::new(
+                        raw_range,
+                        decoded_start,
+                        decoded_end,
+                    ))?;
+                    valid_run_start = unit_end;
+                }
+            }
+            offset = unit_end;
+        }
+        append_valid_run(context, &mut text, bytes, valid_run_start, offset)?;
+        #[cfg(test)]
+        tests::scanned_chunk(tests::ScanPass::Building, chunk_end);
+        chunk_start = chunk_end;
+    }
+    let text = context.finish_decoded(text)?;
     if line_starts.len() != plan.line_starts.len || replacements.len() != plan.replacements.len {
-        return Err(scope
-            .error_view()
-            .descriptor_contract_failure("text-input-plan-count-mismatch"));
+        return Err(context.descriptor_contract_failure("text-input-plan-count-mismatch"));
     }
     Ok(ConformedTextInput {
         text,
@@ -1667,7 +1390,7 @@ fn build_text_input<'session>(
 }
 
 fn append_valid_run(
-    errors: ParseErrorView<'_>,
+    context: &ParseContext<'_, '_>,
     text: &mut MeteredDecodedText<'_>,
     bytes: &[u8],
     start: usize,
@@ -1678,10 +1401,20 @@ fn append_valid_run(
     }
     let chunk = bytes
         .get(start..end)
-        .ok_or_else(|| errors.descriptor_contract_failure("text-input-copy-range-invalid"))?;
+        .ok_or_else(|| context.descriptor_contract_failure("text-input-copy-range-invalid"))?;
     let decoded = std::str::from_utf8(chunk)
-        .map_err(|_| errors.descriptor_contract_failure("text-input-copy-utf8-invalid"))?;
+        .map_err(|_| context.descriptor_contract_failure("text-input-copy-utf8-invalid"))?;
+    // The caller has admitted this block and reserved its exact output capacity.
     text.try_push_str_reserved(decoded)
+}
+
+fn ascii_content_len(facts: &TextProfileFacts, bytes: &[u8]) -> usize {
+    bytes
+        .iter()
+        .take_while(|&&byte| {
+            byte.is_ascii() && (!byte.is_ascii_control() || horizontal_tab_allowed(facts, byte))
+        })
+        .count()
 }
 
 /// Navigation over the same immutable input already accepted by the private planning pass.
@@ -1690,12 +1423,6 @@ fn append_valid_run(
 enum TextEmission {
     Valid { raw_len: usize, newline: bool },
     Replacement { raw_len: usize },
-}
-
-enum TextEmissionRegionExit {
-    Exhausted,
-    RawPoll,
-    DebtPoll,
 }
 
 impl TextEmission {
@@ -1910,43 +1637,37 @@ const fn is_utf8_continuation(byte: u8) -> bool {
     byte & 0xc0 == 0x80
 }
 
-#[derive(Debug)]
-struct WorkCursor {
-    next_poll_at: usize,
-}
-
-impl WorkCursor {
-    const fn new() -> Self {
-        Self {
-            next_poll_at: TEXT_INPUT_WORK_CHUNK_BYTES,
+/// Keeps UTF-8 units and CRLF pairs within one admitted byte block.
+fn text_chunk_end(bytes: &[u8], start: usize) -> usize {
+    let mut end = start
+        .saturating_add(TEXT_INPUT_WORK_CHUNK_BYTES)
+        .min(bytes.len());
+    if end == bytes.len() {
+        return end;
+    }
+    if bytes[end - 1] == b'\r' {
+        end -= 1;
+    }
+    // Defer possible incomplete UTF-8 units without reading past the admitted bytes.
+    let tail_start = end.saturating_sub(3).max(start);
+    for (relative, &byte) in bytes[tail_start..end].iter().enumerate() {
+        let offset = tail_start + relative;
+        let width = match byte {
+            0xc2..=0xdf => 2,
+            0xe0..=0xef => 3,
+            0xf0..=0xf4 => 4,
+            _ => 1,
+        };
+        if offset.saturating_add(width) > end {
+            end = offset;
+            break;
         }
     }
-
-    fn poll_before_unit_due(&self, facts: &TextProfileFacts, bytes: &[u8], offset: usize) -> bool {
-        if offset.saturating_add(4) <= self.next_poll_at {
-            return false;
-        }
-        // Only bounded width lookahead precedes the poll; semantic classification follows it.
-        let raw_len = text_unit_raw_len(facts, bytes, offset);
-        offset.saturating_add(raw_len) > self.next_poll_at
-    }
-}
-
-fn text_unit_raw_len(facts: &TextProfileFacts, bytes: &[u8], offset: usize) -> usize {
-    if let Some((_, raw_len)) = newline_at(bytes, offset) {
-        return raw_len;
-    }
-    if bytes.get(offset).is_none_or(u8::is_ascii) {
-        return 1;
-    }
-    match classify_utf8_unit(bytes, offset) {
-        Utf8Unit::Valid(_) if facts.lexical_mode == TextLexicalMode::AsciiOnly => 1,
-        Utf8Unit::Valid(raw_len) | Utf8Unit::Invalid(raw_len) => raw_len,
-    }
+    end
 }
 
 fn enforce_usize_limit(
-    errors: ParseErrorView<'_>,
+    context: &ParseContext<'_, '_>,
     value: usize,
     resource: &'static str,
     limit: u64,
@@ -1954,11 +1675,11 @@ fn enforce_usize_limit(
     if u64::try_from(value).is_ok_and(|attempted| attempted <= limit) {
         return Ok(());
     }
-    Err(errors.resource_limit_exceeded(resource, limit))
+    Err(context.resource_limit_exceeded(resource, limit))
 }
 
 fn enforce_line_index_limit(
-    errors: ParseErrorView<'_>,
+    context: &ParseContext<'_, '_>,
     plan: &mut TextInputPlan,
     options: TextInputOptions,
 ) -> ParseResult<()> {
@@ -1970,74 +1691,75 @@ fn enforce_line_index_limit(
         .envelope_bytes
         .checked_add(plan.replacements.envelope_bytes)
     else {
-        return Err(errors.resource_limit_exceeded(options.line_index_resource, u64::MAX));
+        return Err(context.resource_limit_exceeded(options.line_index_resource, u64::MAX));
     };
-    let limit = errors.limits().max_line_index_bytes;
+    let limit = context.limits().max_line_index_bytes;
     if bytes > limit {
-        return Err(errors.resource_limit_exceeded(options.line_index_resource, limit));
+        return Err(context.resource_limit_exceeded(options.line_index_resource, limit));
     }
     plan.line_index_limit_dirty = false;
     Ok(())
 }
 
 fn raw_range_parse(
-    errors: ParseErrorView<'_>,
+    context: &ParseContext<'_, '_>,
     options: TextInputOptions,
     start: usize,
     end: usize,
 ) -> ParseResult<DiagnosticByteRange> {
-    let start = raw_offset(errors, options, start)?;
-    let end = raw_offset(errors, options, end)?;
+    let start = raw_offset(context, options, start)?;
+    let end = raw_offset(context, options, end)?;
     DiagnosticByteRange::new(start, end)
-        .map_err(|_| errors.descriptor_contract_failure("text-input-raw-range-invalid"))
+        .map_err(|_| context.descriptor_contract_failure("text-input-raw-range-invalid"))
 }
 
 fn raw_offset(
-    errors: ParseErrorView<'_>,
+    context: &ParseContext<'_, '_>,
     options: TextInputOptions,
     offset: usize,
 ) -> ParseResult<u64> {
-    let offset = usize_to_u64(errors, offset, options.resource)?;
+    let offset = usize_to_u64(context, offset, options.resource)?;
     options
         .raw_base
         .checked_add(offset)
-        .ok_or_else(|| errors.resource_limit_exceeded(options.resource, u64::MAX))
+        .ok_or_else(|| context.resource_limit_exceeded(options.resource, u64::MAX))
 }
 
 fn checked_add_usize(
-    errors: ParseErrorView<'_>,
+    context: &ParseContext<'_, '_>,
     left: usize,
     right: usize,
     resource: &'static str,
 ) -> ParseResult<usize> {
     left.checked_add(right)
-        .ok_or_else(|| errors.resource_limit_exceeded(resource, u64::MAX))
+        .ok_or_else(|| context.resource_limit_exceeded(resource, u64::MAX))
 }
 
 fn usize_to_u64(
-    errors: ParseErrorView<'_>,
+    context: &ParseContext<'_, '_>,
     value: usize,
     resource: &'static str,
 ) -> ParseResult<u64> {
-    u64::try_from(value).map_err(|_| errors.resource_limit_exceeded(resource, u64::MAX))
+    u64::try_from(value).map_err(|_| context.resource_limit_exceeded(resource, u64::MAX))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::authoring::{Presence, StaticSceneBuilder};
     use crate::{
-        CapabilityStatus, DetectionOutcome, DetectionResult, DetectionScope, Format,
-        FormatCapability, FormatDescriptor, FormatEncoding, ImportCause, ImportDimension,
-        ImportOperationControl, ImportRequest, OptionCompileLimits, ReadConfidence, ReadHint,
-        RegistryBuildLimits, RegistryBuilder, ScopeAbortCause, TextHardCaps,
+        CapabilityStatus, ConformancePolicy, DetectionOutcome, DetectionResult, DetectionScope,
+        Format, FormatCapability, FormatDescriptor, FormatEncoding, ImportCause,
+        ImportConfigOverlay, ImportDimension, ImportFailure, ImportLossKind,
+        ImportOperationControl, ImportRequest, ImportRequestLayer, LossPolicy, OptionCompileLimits,
+        ReadConfidence, ReadHint, RegistryBuildLimits, RegistryBuilder, ResourceLimits,
+        ResourceLimitsOverlay, ScopeAbortCause, TextHardCaps,
     };
     use baozi_core::FormatId;
     use baozi_io::AssetPath;
-    use baozi_operation::{CancellationOrigin, CancellationToken, ControlCause};
+    use baozi_operation::{CancellationToken, ControlCause};
+    use std::cell::RefCell;
     use std::panic::{AssertUnwindSafe, catch_unwind};
-    use std::{cell::RefCell, marker::PhantomData, rc::Rc};
-
-    mod ascii_spans;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(super) enum ScanPass {
@@ -2045,85 +1767,60 @@ mod tests {
         Building,
     }
 
-    enum FrontierAction {
-        Cancel(CancellationToken),
-        Panic,
-    }
-
-    struct FrontierProbe {
+    struct ScanProbe {
         pass: ScanPass,
-        trigger_offset: usize,
-        completed: usize,
+        token: CancellationToken,
         endpoints: Vec<usize>,
-        raised_at: Option<usize>,
-        action: Option<FrontierAction>,
     }
 
     thread_local! {
-        static FRONTIER_PROBE: RefCell<Option<FrontierProbe>> = const { RefCell::new(None) };
+        static SCAN_PROBE: RefCell<Option<ScanProbe>> = const { RefCell::new(None) };
     }
 
-    struct FrontierProbeGuard(PhantomData<Rc<()>>);
+    struct ScanProbeGuard;
 
-    impl FrontierProbeGuard {
-        fn install(pass: ScanPass, trigger_offset: usize, action: FrontierAction) -> Self {
-            FRONTIER_PROBE.with(|slot| {
-                let mut slot = slot.borrow_mut();
-                assert!(slot.is_none());
-                *slot = Some(FrontierProbe {
+    impl ScanProbeGuard {
+        fn install(pass: ScanPass, token: CancellationToken) -> Self {
+            SCAN_PROBE.with(|slot| {
+                assert!(slot.borrow().is_none());
+                *slot.borrow_mut() = Some(ScanProbe {
                     pass,
-                    trigger_offset,
-                    completed: 0,
+                    token,
                     endpoints: Vec::new(),
-                    raised_at: None,
-                    action: Some(action),
                 });
             });
-            Self(PhantomData)
+            Self
         }
 
-        fn finish(self) -> FrontierProbe {
-            FRONTIER_PROBE.with(|slot| {
-                slot.borrow_mut()
-                    .take()
-                    .expect("active text frontier probe")
-            })
+        fn endpoints(&self) -> Vec<usize> {
+            SCAN_PROBE.with(|slot| slot.borrow().as_ref().unwrap().endpoints.clone())
         }
     }
 
-    impl Drop for FrontierProbeGuard {
+    impl Drop for ScanProbeGuard {
         fn drop(&mut self) {
-            let probe = FRONTIER_PROBE.with(|slot| slot.borrow_mut().take());
-            drop(probe);
+            SCAN_PROBE.with(|slot| *slot.borrow_mut() = None);
         }
     }
 
-    pub(super) fn classified_unit(pass: ScanPass, completed: usize) {
-        let action = FRONTIER_PROBE.with(|slot| {
+    pub(super) fn scanned_chunk(pass: ScanPass, completed: usize) {
+        SCAN_PROBE.with(|slot| {
             let mut slot = slot.borrow_mut();
-            let probe = slot.as_mut()?;
-            if probe.pass != pass {
-                return None;
-            }
-            probe.completed = completed;
-            probe.endpoints.push(completed);
-            if completed == probe.trigger_offset && probe.raised_at.is_none() {
-                probe.raised_at = Some(completed);
-                probe.action.take()
-            } else {
-                None
+            if let Some(probe) = slot.as_mut()
+                && probe.pass == pass
+            {
+                probe.endpoints.push(completed);
+                probe.token.cancel();
             }
         });
-        match action {
-            Some(FrontierAction::Cancel(token)) => token.cancel(),
-            Some(FrontierAction::Panic) => panic!("injected text emission prefix panic"),
-            None => {}
-        }
     }
 
-    struct FrontierImporter;
+    struct TextImporter {
+        profile: TextProfile,
+        parse: fn(&mut ParseContext<'_, '_>) -> ParseResult<()>,
+    }
 
-    impl Format for FrontierImporter {
+    impl Format for TextImporter {
         type Options = crate::NoFormatOptions;
 
         fn compile_defaults(
@@ -2135,27 +1832,12 @@ mod tests {
 
         fn descriptor(&self) -> FormatDescriptor {
             FormatDescriptor::builder(
-                FormatId::new("dev.baozi.test.text-frontier").unwrap(),
-                "Text Frontier Probe",
+                FormatId::new("dev.baozi.test.direct-text").unwrap(),
+                "Direct Text Input",
             )
             .extensions(["txt"])
             .encoding(FormatEncoding::Text)
-            .text_profile(
-                TextProfile::builder(
-                    TextHardCaps::new(65_536, 65_536, 65_536, 65_536, 65_536).unwrap(),
-                )
-                .source_encodings([TextSourceEncoding::Utf8])
-                .bom_policy(TextBomPolicy::Forbidden)
-                .newlines([TextNewline::Lf])
-                .lexical_mode(TextLexicalMode::Utf8Document)
-                .decoding_modes([
-                    TextDecodingMode::RejectInvalid,
-                    TextDecodingMode::ReplaceInvalidUtf8,
-                ])
-                .control_policy(TextControlPolicy::RejectAll)
-                .build()
-                .unwrap(),
-            )
+            .text_profile(self.profile.clone())
             .capabilities([(FormatCapability::Geometry, CapabilityStatus::Supported)])
             .build()
             .unwrap()
@@ -2173,436 +1855,585 @@ mod tests {
         fn parse(
             &self,
             _options: &Self::Options,
-            context: &mut crate::ParseContext<'_, '_>,
+            context: &mut ParseContext<'_, '_>,
         ) -> ParseResult<()> {
-            context.with_execution(|exec| -> ParseResult<()> {
-                let source = exec.services()?.diagnostic_source();
-                exec.with_conformed_text_input(
-                    source,
-                    TextInputOptions::new(TextDecodingMode::ReplaceInvalidUtf8, "frontier-text"),
-                    |_exec, _input, _recoveries| -> ParseResult<()> {
-                        panic!("the text frontier must observe cancellation")
-                    },
-                )?
-                .expect("the text profile must permit the cancellation fixture");
-                unreachable!("the text scan must stop before returning a conformed input")
-            })
+            (self.parse)(context)?;
+            context.submit(StaticSceneBuilder::new(Presence::Present(&[]), &[]))
         }
     }
 
-    #[test]
-    fn real_text_passes_observe_physical_byte_frontiers_without_splitting_utf8() {
+    fn profile(bom_policy: TextBomPolicy, lexical_mode: TextLexicalMode) -> TextProfile {
+        TextProfile::builder(TextHardCaps::new(65_536, 65_536, 65_536, 65_536, 65_536).unwrap())
+            .source_encodings([TextSourceEncoding::Utf8])
+            .bom_policy(bom_policy)
+            .newlines([TextNewline::Lf, TextNewline::CrLf, TextNewline::Cr])
+            .lexical_mode(lexical_mode)
+            .decoding_modes(
+                [
+                    TextDecodingMode::RejectInvalid,
+                    TextDecodingMode::ReplaceInvalidUtf8,
+                ]
+                .into_iter()
+                .filter(|mode| {
+                    lexical_mode != TextLexicalMode::AsciiOnly
+                        || *mode == TextDecodingMode::RejectInvalid
+                }),
+            )
+            .control_policy(TextControlPolicy::AllowHorizontalTab)
+            .build()
+            .unwrap()
+    }
+
+    fn request(
+        parse: fn(&mut ParseContext<'_, '_>) -> ParseResult<()>,
+        profile: TextProfile,
+        limits: ResourceLimits,
+        recovery: bool,
+    ) -> crate::ImportPlan {
         let mut registry = RegistryBuilder::new();
-        registry.register(FrontierImporter).unwrap();
-        let plan = registry
+        registry.register(TextImporter { profile, parse }).unwrap();
+        let config = ImportConfigOverlay::default()
+            .with_resource_limits(ResourceLimitsOverlay::from_limits(limits))
+            .with_conformance_policy(if recovery {
+                ConformancePolicy::AllowDeclaredRecovery
+            } else {
+                ConformancePolicy::Strict
+            })
+            .with_loss_policy(if recovery {
+                LossPolicy::preserve_or_fail().allow(ImportLossKind::FormatRecovery)
+            } else {
+                LossPolicy::preserve_or_fail()
+            });
+        registry
             .freeze(RegistryBuildLimits::default())
             .unwrap()
-            .plan(&ImportRequest::new(), OptionCompileLimits::default())
+            .plan(
+                &ImportRequest::new().with_caller_layer(ImportRequestLayer::new(config)),
+                OptionCompileLimits::default(),
+            )
+            .unwrap()
+    }
+
+    fn text_options(mode: TextDecodingMode) -> TextInputOptions {
+        TextInputOptions::new(mode, "test-text")
+            .with_decoded_resource("test-decoded")
+            .with_line_resource("test-line")
+            .with_line_index_resource("test-line-index")
+    }
+
+    fn read_failure(plan: &crate::ImportPlan, bytes: &[u8]) -> ImportFailure {
+        plan.read_bytes(
+            AssetPath::new("input.txt").unwrap(),
+            bytes,
+            ImportOperationControl::default(),
+        )
+        .expect_err("the fixture must reject text input")
+        .into_operation_failure()
+        .expect("the fixture must initialize the import session")
+    }
+
+    fn assert_storage_released(failure: &ImportFailure) {
+        assert_eq!(failure.ledger().current_live_bytes(), 0);
+        assert_eq!(failure.ledger().active_reservations(), 0);
+        assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    }
+
+    #[test]
+    fn mixed_text_preserves_bom_newlines_replacements_and_borrowed_line_views() {
+        let plan = request(
+            |context| {
+                context
+                    .with_conformed_text_input(
+                        context.diagnostic_source(),
+                        text_options(TextDecodingMode::ReplaceInvalidUtf8),
+                        |context, input, recoveries| {
+                            assert_eq!(input.text(), "a\t\u{1f4a9}\r\nb\u{fffd}z\rc\n");
+                            let bom = input.bom().unwrap();
+                            assert_eq!(bom.raw_range(), DiagnosticByteRange::new(0, 3).unwrap());
+                            assert!(bom.requires_diagnostic());
+                            recoveries.record_bom_diagnostic(
+                                context,
+                                bom,
+                                DiagnosticCode::new("test.text.bom").unwrap(),
+                                format_args!("accepted BOM"),
+                            )?;
+                            let lines = input.lines().collect::<Vec<_>>();
+                            assert_eq!(lines.len(), 3);
+                            for (line, (number, text, raw_start, raw_end, record_end, newline)) in
+                                lines.iter().zip([
+                                    (1, "a\t\u{1f4a9}", 3, 9, 11, TextNewline::CrLf),
+                                    (2, "b\u{fffd}z", 11, 15, 16, TextNewline::Cr),
+                                    (3, "c", 16, 17, 18, TextNewline::Lf),
+                                ])
+                            {
+                                assert_eq!(line.number(), number);
+                                assert_eq!(line.text(), text);
+                                assert_eq!(
+                                    line.raw_content_range(),
+                                    DiagnosticByteRange::new(raw_start, raw_end).unwrap()
+                                );
+                                assert_eq!(
+                                    line.raw_record_range(),
+                                    DiagnosticByteRange::new(raw_start, record_end).unwrap()
+                                );
+                                assert_eq!(line.newline(), Some(newline));
+                                let view = &input.text()[line.decoded_content_range()];
+                                assert!(std::ptr::eq(line.text(), view));
+                                for replacement in line.replacements() {
+                                    assert_eq!(
+                                        replacement.raw_range(),
+                                        DiagnosticByteRange::new(12, 14).unwrap()
+                                    );
+                                    assert_eq!(
+                                        (replacement.decoded_start(), replacement.decoded_end()),
+                                        (9, 12)
+                                    );
+                                    recoveries.record_format_recovery(
+                                        context,
+                                        replacement,
+                                        DiagnosticCode::new("test.text.replaced").unwrap(),
+                                        format_args!("replaced malformed UTF-8"),
+                                    )?;
+                                }
+                            }
+                            Ok(())
+                        },
+                    )?
+                    .expect("the declared text policy must accept the fixture");
+                Ok(())
+            },
+            profile(
+                TextBomPolicy::AcceptedWithDiagnostic,
+                TextLexicalMode::Utf8Document,
+            ),
+            ResourceLimits::default(),
+            true,
+        );
+        let report = plan
+            .read_bytes(
+                AssetPath::new("mixed.txt").unwrap(),
+                b"\xef\xbb\xbfa\t\xf0\x9f\x92\xa9\r\nb\xe2\x82z\rc\n",
+                ImportOperationControl::default(),
+            )
             .unwrap();
-        for pass in [ScanPass::Planning, ScanPass::Building] {
-            for shape in 0..3 {
-                let mut bytes = vec![b'a'; 3 * TEXT_INPUT_WORK_CHUNK_BYTES + 8];
-                let (trigger, expected_prefix) = if shape == 1 {
-                    bytes[4095..4099].copy_from_slice(b"\xf0\x9f\x92\xa9");
-                    (4095, 4095)
-                } else {
-                    if shape == 2 {
-                        // Replacement is legal in the planning pass; the selected pass must
-                        // still stop before this later invalid unit is classified.
-                        bytes[8192] = 0xff;
-                    }
-                    (1, TEXT_INPUT_WORK_CHUNK_BYTES)
-                };
-                let token = CancellationToken::new();
-                let probe = FrontierProbeGuard::install(
-                    pass,
-                    trigger,
-                    FrontierAction::Cancel(token.clone()),
-                );
-                let failure = plan
-                    .read_bytes(
-                        AssetPath::new("frontier.txt").unwrap(),
-                        &bytes,
-                        ImportOperationControl::default().with_cancellation(token),
-                    )
-                    .expect_err("a classified unit raises cancellation in the selected text pass")
-                    .into_operation_failure()
-                    .expect("ordinary cancellation failure");
-                let probe = probe.finish();
-                assert_eq!(probe.raised_at, Some(trigger), "{pass:?}, shape {shape}");
-                assert_eq!(probe.completed, expected_prefix, "{pass:?}, shape {shape}");
-                assert!(probe.completed - trigger < TEXT_INPUT_WORK_CHUNK_BYTES);
-                assert!(matches!(
-                    failure.cause(),
-                    ImportCause::Scope(abort) if matches!(
-                        abort.cause(),
-                        ScopeAbortCause::Control(ControlCause::Cancelled { origin: CancellationOrigin::Signal })
-                    )
-                ));
-                let prior_pass_bytes = if pass == ScanPass::Building {
-                    bytes.len() as u64
-                } else {
-                    0
-                };
-                let decode = failure
-                    .ledger()
-                    .dimension(ImportDimension::DecodeWork)
-                    .unwrap();
-                assert_eq!(decode.attempted(), prior_pass_bytes + bytes.len() as u64);
-                assert_eq!(decode.consumed(), prior_pass_bytes + expected_prefix as u64);
-                assert_eq!(failure.ledger().current_live_bytes(), 0);
-                assert_eq!(failure.ledger().active_reservations(), 0);
-                assert_eq!(failure.ledger().committed_canonical_members(), 0);
-                assert!(failure.diagnostics().is_empty());
+        assert_eq!(report.loss_evidence().len(), 1);
+        assert_eq!(report.diagnostics().len(), 2);
+    }
+
+    #[test]
+    fn block_boundaries_preserve_whole_utf8_malformed_prefixes_and_crlf() {
+        let facts = TextProfileFacts::new(&profile(
+            TextBomPolicy::Accepted,
+            TextLexicalMode::Utf8Document,
+        ));
+        for special in [
+            b"\r\n".as_slice(),
+            b"\xc3\xa9",
+            b"\xe2\x82\xac",
+            b"\xf0\x9f\x92\xa9",
+            b"\xf0\x9f\x92x",
+        ] {
+            for prefix in 1..special.len() {
+                let start = TEXT_INPUT_WORK_CHUNK_BYTES - prefix;
+                let mut bytes = vec![b'a'; start];
+                bytes.extend_from_slice(special);
+                bytes.extend_from_slice(b"tail");
+                let end = text_chunk_end(&bytes, 0);
+                let raw_len =
+                    classify_text_unit(&facts, TextDecodingMode::ReplaceInvalidUtf8, &bytes, start)
+                        .raw_len();
+                assert!(end == start || end == TEXT_INPUT_WORK_CHUNK_BYTES);
+                assert!(end <= start || start + raw_len <= end);
+                assert!(end <= TEXT_INPUT_WORK_CHUNK_BYTES);
             }
         }
     }
 
-    struct EmissionUnwindImporter;
+    #[test]
+    fn real_block_scans_preserve_long_text_and_source_offsets() {
+        let plan = request(
+            |context| {
+                context
+                    .with_conformed_text_input(
+                        context.diagnostic_source(),
+                        text_options(TextDecodingMode::ReplaceInvalidUtf8),
+                        |context, input, recoveries| {
+                            assert_eq!(
+                                input.text(),
+                                String::from_utf8_lossy(&context.primary_bytes()[3..]),
+                            );
+                            let lines = input.lines().collect::<Vec<_>>();
+                            assert_eq!(lines.len(), 3);
+                            for (line, (raw_start, raw_end, decoded_start, decoded_end)) in
+                                lines.iter().zip([
+                                    (3, 8192, 0, 8189),
+                                    (8192, 8496, 8189, 8494),
+                                    (8496, 9096, 8494, 9094),
+                                ])
+                            {
+                                assert_eq!(
+                                    line.raw_record_range(),
+                                    DiagnosticByteRange::new(raw_start, raw_end).unwrap(),
+                                );
+                                assert_eq!(line.decoded_record_range(), decoded_start..decoded_end);
+                                recoveries.discard_replacements(context, line.replacements())?;
+                            }
+                            let replacement = &lines[1].replacements()[0];
+                            assert_eq!(
+                                replacement.raw_range(),
+                                DiagnosticByteRange::new(8492, 8494).unwrap(),
+                            );
+                            assert_eq!(
+                                (replacement.decoded_start(), replacement.decoded_end()),
+                                (8489, 8492),
+                            );
+                            Ok(())
+                        },
+                    )?
+                    .unwrap();
+                Ok(())
+            },
+            profile(TextBomPolicy::Accepted, TextLexicalMode::Utf8Document),
+            ResourceLimits::default(),
+            false,
+        );
+        let mut bytes = b"\xef\xbb\xbf".to_vec();
+        bytes.extend_from_slice(&vec![b'a'; 4092]);
+        bytes.extend_from_slice(b"\xf0\x9f\x92\xa9");
+        bytes.extend_from_slice(&vec![b'b'; 4091]);
+        bytes.extend_from_slice(b"\r\n");
+        bytes.extend_from_slice(&vec![b'c'; 300]);
+        bytes.extend_from_slice(b"\xe2\x82z\r");
+        bytes.extend_from_slice(&vec![b'd'; 600]);
+        plan.read_bytes(
+            AssetPath::new("long.txt").unwrap(),
+            &bytes,
+            ImportOperationControl::default(),
+        )
+        .unwrap();
+    }
 
-    impl Format for EmissionUnwindImporter {
-        type Options = crate::NoFormatOptions;
+    #[test]
+    fn bom_interpretation_stays_at_source_zero_for_selected_ranges() {
+        let plan = request(
+            |context| {
+                context
+                    .with_conformed_text_input(
+                        context.diagnostic_source(),
+                        text_options(TextDecodingMode::RejectInvalid)
+                            .with_raw_base(2)
+                            .with_raw_end(7),
+                        |_, input, _| {
+                            assert!(input.bom().is_none());
+                            assert_eq!(input.text(), "\u{feff}a\n");
+                            let line = input.lines().next().unwrap();
+                            assert_eq!(
+                                line.raw_record_range(),
+                                DiagnosticByteRange::new(2, 7).unwrap(),
+                            );
+                            Ok(())
+                        },
+                    )?
+                    .unwrap();
+                Ok(())
+            },
+            profile(TextBomPolicy::Forbidden, TextLexicalMode::Utf8Document),
+            ResourceLimits::default(),
+            false,
+        );
+        plan.read_bytes(
+            AssetPath::new("selected.txt").unwrap(),
+            b"__\xef\xbb\xbfa\n\xff",
+            ImportOperationControl::default(),
+        )
+        .unwrap();
+    }
 
-        fn compile_defaults(
-            &self,
-            scope: &mut crate::RegistryBuildScope<'_>,
-        ) -> Result<crate::CompiledOptions<Self::Options>, crate::OptionCompileError> {
-            crate::NoFormatOptions::compile_defaults(scope)
-        }
-
-        fn descriptor(&self) -> FormatDescriptor {
-            FrontierImporter.descriptor()
-        }
-
-        fn detect(
-            &self,
-            probe: &crate::Probe<'_>,
-            hint: &ReadHint,
-            scope: &mut DetectionScope<'_, '_>,
-        ) -> DetectionResult<DetectionOutcome> {
-            FrontierImporter.detect(probe, hint, scope)
-        }
-
-        fn parse(
-            &self,
-            _options: &Self::Options,
-            context: &mut crate::ParseContext<'_, '_>,
-        ) -> ParseResult<()> {
-            context.with_execution(|exec| -> ParseResult<()> {
-                let descriptor = self.descriptor();
-                let facts = TextProfileFacts::new(descriptor.text_profile().unwrap());
-                let options = TextInputOptions::new(TextDecodingMode::RejectInvalid, "unwind-text");
-                let source = exec.services()?.diagnostic_source();
-                let mut children = exec.children()?;
-                let later = children.bind_group([ImportWorkClass::DecodeWork])?;
-                let plan = match plan_text_input(&mut children, &facts, source.bytes(), options) {
-                    Ok(plan) => plan,
-                    Err(TextInputScanError::Scope(failure)) => return Err(failure),
-                    Err(TextInputScanError::Violation(_)) => panic!("unwind fixture must conform"),
-                };
-                let caught = catch_unwind(AssertUnwindSafe(|| {
-                    build_text_input(&mut children, &facts, source.bytes(), options, plan, true)
-                }));
-                let Err(payload) = caught else {
-                    panic!("the real emission prefix must unwind before returning an input");
-                };
-                assert_eq!(
-                    payload.downcast_ref::<&str>().copied(),
-                    Some("injected text emission prefix panic")
-                );
-                let failure = children
-                    .child(&later, [1], |_| -> ParseResult<()> {
-                        panic!("caught emission unwind must reject later physical work")
-                    })
-                    .expect_err("an abandoned emission cannot resume or report success");
-                Err(failure)
-            })
+    #[test]
+    fn empty_and_bom_only_input_do_not_invent_lines() {
+        let plan = request(
+            |context| {
+                context
+                    .with_conformed_text_input(
+                        context.diagnostic_source(),
+                        text_options(TextDecodingMode::RejectInvalid),
+                        |context, input, _| {
+                            assert!(input.text().is_empty());
+                            assert_eq!(input.lines().count(), 0);
+                            assert_eq!(input.bom().is_some(), !context.primary_bytes().is_empty());
+                            Ok(())
+                        },
+                    )?
+                    .unwrap();
+                Ok(())
+            },
+            profile(TextBomPolicy::Accepted, TextLexicalMode::Utf8Document),
+            ResourceLimits::default(),
+            false,
+        );
+        for bytes in [b"".as_slice(), b"\xef\xbb\xbf"] {
+            plan.read_bytes(
+                AssetPath::new("empty.txt").unwrap(),
+                bytes,
+                ImportOperationControl::default(),
+            )
+            .unwrap();
         }
     }
 
     #[test]
-    fn emission_unwind_keeps_committed_prefix_and_rejects_later_work() {
-        let mut registry = RegistryBuilder::new();
-        registry.register(EmissionUnwindImporter).unwrap();
-        let request = registry
-            .freeze(RegistryBuildLimits::default())
-            .unwrap()
-            .plan(&ImportRequest::new(), OptionCompileLimits::default())
-            .unwrap();
-        let probe = FrontierProbeGuard::install(ScanPass::Building, 2, FrontierAction::Panic);
-        let failure = request
-            .read_bytes(
-                AssetPath::new("unwind.txt").unwrap(),
-                b"a\nb\n",
-                ImportOperationControl::default(),
-            )
-            .expect_err("caught emission unwind must remain an import failure")
-            .into_operation_failure()
-            .expect("ordinary failed emission");
-        let probe = probe.finish();
-        assert_eq!((probe.raised_at, probe.completed), (Some(2), 2));
-        assert!(matches!(
-            failure.cause(),
-            ImportCause::Scope(abort) if matches!(
-                abort.cause(),
-                ScopeAbortCause::DescriptorContract { code: "import-store-runtime-contract" }
-            )
-        ));
+    fn record_cursor_stops_before_binary_suffix_and_keeps_absolute_ranges() {
+        let plan = request(
+            |context| {
+                let mut cursor = context
+                    .text_input_record_cursor(
+                        context.diagnostic_source(),
+                        text_options(TextDecodingMode::RejectInvalid),
+                    )?
+                    .unwrap();
+                for (number, text, start, record_end) in [(1, "a", 0, 3), (2, "", 3, 4)] {
+                    cursor
+                        .with_next_record(context, |_context, input, _recoveries| {
+                            let line = input.lines().next().unwrap();
+                            assert_eq!((line.number(), line.text()), (number, text));
+                            assert_eq!(
+                                line.raw_record_range(),
+                                DiagnosticByteRange::new(start, record_end).unwrap()
+                            );
+                            assert!(std::ptr::eq(
+                                line.text(),
+                                &input.text()[line.decoded_content_range()]
+                            ));
+                            Ok(())
+                        })?
+                        .unwrap()
+                        .unwrap();
+                }
+                assert_eq!(cursor.raw_offset(), 4);
+                Ok(())
+            },
+            profile(TextBomPolicy::Forbidden, TextLexicalMode::Utf8Document),
+            ResourceLimits::default(),
+            false,
+        );
+        plan.read_bytes(
+            AssetPath::new("prefix.txt").unwrap(),
+            b"a\r\n\n\xff\x00binary",
+            ImportOperationControl::default(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn record_cursor_keeps_current_record_on_callback_panic_and_conformance_failure() {
+        let plan = request(
+            |context| {
+                let mut cursor = context
+                    .text_input_record_cursor(
+                        context.diagnostic_source(),
+                        text_options(TextDecodingMode::RejectInvalid),
+                    )?
+                    .unwrap();
+                assert!(
+                    catch_unwind(AssertUnwindSafe(|| {
+                        cursor.with_next_record(context, |_, _, _| -> ParseResult<()> {
+                            panic!("record callback panic")
+                        })
+                    }))
+                    .is_err()
+                );
+                assert_eq!(cursor.raw_offset(), 0);
+                cursor
+                    .with_next_record(context, |_, input, _| {
+                        assert_eq!(input.text(), "a\n");
+                        Ok(())
+                    })?
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(cursor.raw_offset(), 2);
+                for _ in 0..2 {
+                    let violation = cursor
+                        .with_next_record(context, |_, _, _| -> ParseResult<()> {
+                            panic!("invalid text cannot reach the callback")
+                        })?
+                        .unwrap_err();
+                    assert_eq!(violation.kind(), TextConformanceViolationKind::InvalidUtf8);
+                    assert_eq!(
+                        violation.raw_range(),
+                        Some(DiagnosticByteRange::new(2, 3).unwrap())
+                    );
+                    assert_eq!(cursor.raw_offset(), 2);
+                }
+                Ok(())
+            },
+            profile(TextBomPolicy::Forbidden, TextLexicalMode::Utf8Document),
+            ResourceLimits::default(),
+            false,
+        );
+        plan.read_bytes(
+            AssetPath::new("transaction.txt").unwrap(),
+            b"a\n\xff\n",
+            ImportOperationControl::default(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn bounded_cursor_does_not_consume_crlf_outside_its_source_range() {
+        let plan = request(
+            |context| {
+                let mut cursor = context
+                    .text_input_record_cursor(
+                        context.diagnostic_source(),
+                        text_options(TextDecodingMode::RejectInvalid)
+                            .with_raw_base(2)
+                            .with_raw_end(4),
+                    )?
+                    .unwrap();
+                cursor
+                    .with_next_record(context, |_, input, _| {
+                        let line = input.lines().next().unwrap();
+                        assert_eq!(line.text(), "x");
+                        assert_eq!(line.newline(), Some(TextNewline::Cr));
+                        assert_eq!(
+                            line.raw_record_range(),
+                            DiagnosticByteRange::new(2, 4).unwrap()
+                        );
+                        Ok(())
+                    })?
+                    .unwrap()
+                    .unwrap();
+                assert!(
+                    cursor
+                        .with_next_record(context, |_, _, _| -> ParseResult<()> {
+                            panic!("an exhausted cursor cannot invoke the callback")
+                        })?
+                        .unwrap()
+                        .is_none()
+                );
+                assert_eq!(cursor.raw_offset(), 4);
+                Ok(())
+            },
+            profile(TextBomPolicy::Forbidden, TextLexicalMode::Utf8Document),
+            ResourceLimits::default(),
+            false,
+        );
+        plan.read_bytes(
+            AssetPath::new("bounded.txt").unwrap(),
+            b"__x\r\n\xff",
+            ImportOperationControl::default(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn record_cursor_rejects_overlong_ascii_before_decoding_or_allocating() {
+        let limits = ResourceLimits {
+            max_line_bytes: 4,
+            ..ResourceLimits::default()
+        };
+        let plan = request(
+            |context| {
+                let mut cursor = context
+                    .text_input_record_cursor(
+                        context.diagnostic_source(),
+                        text_options(TextDecodingMode::RejectInvalid),
+                    )?
+                    .unwrap();
+                let _ = cursor.with_next_record(context, |_, _, _| -> ParseResult<()> {
+                    panic!("an overlong record cannot invoke the callback")
+                })?;
+                panic!("the shared line bound must reject the record")
+            },
+            profile(TextBomPolicy::Accepted, TextLexicalMode::AsciiOnly),
+            limits,
+            false,
+        );
+        let failure = read_failure(&plan, b"\xef\xbb\xbfabcdefghijklmnopqrstuvwxyz");
+        assert!(
+            matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
+                abort.cause(), ScopeAbortCause::ResourceLimit { resource: "test-line", limit: 4 }
+            ))
+        );
         let decode = failure
             .ledger()
             .dimension(ImportDimension::DecodeWork)
             .unwrap();
-        assert_eq!((decode.attempted(), decode.consumed()), (8, 6));
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().active_reservations(), 0);
-        assert_eq!(failure.ledger().committed_canonical_members(), 0);
-        assert!(failure.diagnostics().is_empty());
+        assert!(decode.consumed() <= 8);
+        assert_storage_released(&failure);
     }
 
-    struct AllocationFailureImporter;
-
-    impl Format for AllocationFailureImporter {
-        type Options = crate::NoFormatOptions;
-
-        fn compile_defaults(
-            &self,
-            scope: &mut crate::RegistryBuildScope<'_>,
-        ) -> Result<crate::CompiledOptions<Self::Options>, crate::OptionCompileError> {
-            crate::NoFormatOptions::compile_defaults(scope)
-        }
-
-        fn descriptor(&self) -> FormatDescriptor {
-            FormatDescriptor::builder(
-                FormatId::new("dev.baozi.test.text-input-allocation")
-                    .expect("static format id must be valid"),
-                "Text Input Allocation Failure",
-            )
-            .extensions(["txt"])
-            .encoding(FormatEncoding::Text)
-            .text_profile(
-                TextProfile::builder(
-                    TextHardCaps::new(1024, 1024, 1024, 1024, 1024)
-                        .expect("test text hard caps must be valid"),
-                )
-                .source_encodings([TextSourceEncoding::Utf8])
-                .bom_policy(TextBomPolicy::Forbidden)
-                .newlines([TextNewline::Lf])
-                .lexical_mode(TextLexicalMode::Utf8Document)
-                .decoding_modes([TextDecodingMode::RejectInvalid])
-                .control_policy(TextControlPolicy::RejectAll)
-                .build()
-                .expect("test text profile must be valid"),
-            )
-            .capabilities([(FormatCapability::Geometry, CapabilityStatus::Supported)])
-            .build()
-            .expect("test text descriptor must be valid")
-        }
-
-        fn detect(
-            &self,
-            _probe: &crate::Probe<'_>,
-            _hint: &ReadHint,
-            _scope: &mut DetectionScope<'_, '_>,
-        ) -> DetectionResult<DetectionOutcome> {
-            Ok(DetectionOutcome::Match(ReadConfidence::Certain))
-        }
-
-        fn parse(
-            &self,
-            _options: &Self::Options,
-            scope: &mut crate::ParseContext<'_, '_>,
-        ) -> ParseResult<()> {
-            scope.with_execution(|exec| -> ParseResult<()> {
-                crate::scope::inject_next_metered_allocation_failure();
-                let source = exec.services()?.diagnostic_source();
-                exec.with_conformed_text_input(
-                    source,
-                    TextInputOptions::new(TextDecodingMode::RejectInvalid, "test-text")
-                        .with_line_index_resource("test-text-line-index"),
-                    |_exec, _input, _recoveries| Ok(()),
-                )?
-                .expect("the allocation fixture must otherwise conform");
-                Ok(())
-            })?;
-            panic!("injected allocation failure must stop text construction")
-        }
-    }
-
-    struct CopyFailureImporter;
-
-    impl Format for CopyFailureImporter {
-        type Options = crate::NoFormatOptions;
-
-        fn compile_defaults(
-            &self,
-            scope: &mut crate::RegistryBuildScope<'_>,
-        ) -> Result<crate::CompiledOptions<Self::Options>, crate::OptionCompileError> {
-            crate::NoFormatOptions::compile_defaults(scope)
-        }
-
-        fn descriptor(&self) -> FormatDescriptor {
-            AllocationFailureImporter.descriptor()
-        }
-
-        fn detect(
-            &self,
-            probe: &crate::Probe<'_>,
-            hint: &ReadHint,
-            scope: &mut DetectionScope<'_, '_>,
-        ) -> DetectionResult<DetectionOutcome> {
-            AllocationFailureImporter.detect(probe, hint, scope)
-        }
-
-        fn parse(
-            &self,
-            _options: &Self::Options,
-            scope: &mut crate::ParseContext<'_, '_>,
-        ) -> ParseResult<()> {
-            scope.with_execution(|exec| -> ParseResult<()> {
-                let descriptor = self.descriptor();
-                let facts = TextProfileFacts::new(descriptor.text_profile().unwrap());
-                let options = TextInputOptions::new(TextDecodingMode::RejectInvalid, "test-text");
-                let source = exec.services()?.diagnostic_source();
-                let bytes = source.bytes();
-                let mut children = exec.children()?;
-                let mut plan = match plan_text_input(&mut children, &facts, bytes, options) {
-                    Ok(plan) => plan,
-                    Err(TextInputScanError::Scope(failure)) => return Err(failure),
-                    Err(TextInputScanError::Violation(_)) => panic!("copy fixture must conform"),
-                };
-                // Fault the copy capacity after a valid plan so classification precedes rejection.
-                plan.decoded_len = 0;
-                let _ = build_text_input(&mut children, &facts, bytes, options, plan, true)?;
-                Ok(())
-            })?;
-            panic!("the shortened decoded capacity must reject the first copy")
-        }
-    }
-
-    #[test]
-    fn raw_unit_frontier_lookahead_keeps_utf8_and_malformed_prefix_widths() {
-        let descriptor = AllocationFailureImporter.descriptor();
-        let mut facts = TextProfileFacts::new(descriptor.text_profile().unwrap());
-        for (bytes, expected) in [
-            (b"a".as_slice(), 1),
-            (b"\r\n".as_slice(), 2),
-            (b"\xc3\xa9".as_slice(), 2),
-            (b"\xe2\x82\xac".as_slice(), 3),
-            (b"\xf0\x9f\x92\xa9".as_slice(), 4),
-            (b"\xff".as_slice(), 1),
-            (b"\xe2\x82x".as_slice(), 2),
-            (b"\xf0\x9f\x92x".as_slice(), 3),
-            (b"\xf0\x9f\x92".as_slice(), 3),
-        ] {
-            assert_eq!(text_unit_raw_len(&facts, bytes, 0), expected);
-            for mode in [
-                TextDecodingMode::RejectInvalid,
-                TextDecodingMode::ReplaceInvalidUtf8,
-            ] {
-                assert_eq!(
-                    classify_text_unit(&facts, mode, bytes, 0).raw_len(),
-                    expected
-                );
-            }
-        }
-        facts.lexical_mode = TextLexicalMode::AsciiOnly;
-        assert_eq!(text_unit_raw_len(&facts, b"\xc3\xa9", 0), 1);
-        assert_eq!(
-            classify_text_unit(&facts, TextDecodingMode::RejectInvalid, b"\xc3\xa9", 0).raw_len(),
-            1
-        );
-    }
-
-    #[test]
-    fn copy_failure_keeps_classified_raw_units_without_a_final_completion_replay() {
-        for (bytes, attempted, consumed) in [
-            (b"a".as_slice(), 2, 2),
-            (b"a\n".as_slice(), 4, 4),
-            (b"a\nb".as_slice(), 6, 5),
-            (b"\xc3\xa9".as_slice(), 4, 4),
-        ] {
-            let mut registry = RegistryBuilder::new();
-            registry.register(CopyFailureImporter).unwrap();
-            let request = registry
-                .freeze(RegistryBuildLimits::default())
-                .unwrap()
-                .plan(&ImportRequest::new(), OptionCompileLimits::default())
-                .unwrap();
-            let error = request
-                .read_bytes(
-                    AssetPath::new("copy.txt").unwrap(),
-                    bytes,
-                    ImportOperationControl::default(),
-                )
-                .expect_err("the first reserved decoded copy must fail");
-            let failure = error
-                .into_operation_failure()
-                .unwrap_or_else(|source| panic!("test session must initialize: {source}"));
-            assert!(matches!(
-                failure.cause(),
-                ImportCause::Scope(abort)
-                    if matches!(
-                        abort.cause(),
-                        ScopeAbortCause::DescriptorContract {
-                            code: "decoded-text-length-exhausted",
-                        }
-                    )
-            ));
-            let decode = failure
-                .ledger()
-                .dimension(ImportDimension::DecodeWork)
-                .unwrap();
-            assert_eq!(
-                (decode.attempted(), decode.consumed()),
-                (attempted, consumed)
-            );
-            assert_eq!(failure.ledger().current_live_bytes(), 0);
-        }
-    }
-
-    #[test]
-    fn line_start_index_retains_three_constant_size_offsets_per_line() {
-        assert_eq!(
-            std::mem::size_of::<TextInputLineStart>(),
-            std::mem::size_of::<u64>() + 2 * std::mem::size_of::<usize>()
-        );
-    }
-
-    #[test]
-    fn line_index_allocation_failure_releases_all_text_storage() {
-        let mut registry = RegistryBuilder::new();
-        registry
-            .register(AllocationFailureImporter)
-            .expect("test importer registration must succeed");
-        let request = registry
-            .freeze(RegistryBuildLimits::default())
-            .expect("test registry must freeze")
-            .plan(&ImportRequest::new(), OptionCompileLimits::default())
-            .expect("test request must compile");
-        let error = request
-            .read_bytes(
-                AssetPath::new("allocation.txt").expect("static source path must be valid"),
-                b"a",
-                ImportOperationControl::default(),
-            )
-            .expect_err("injected line-index allocation must fail");
-        let failure = error
-            .into_operation_failure()
-            .unwrap_or_else(|source| panic!("test session must initialize: {source}"));
-
-        assert!(matches!(
-            failure.cause(),
-            ImportCause::Scope(abort)
-                if matches!(
-                    abort.cause(),
-                    ScopeAbortCause::Allocation {
-                        resource: "test-text-line-index",
+    fn conform_and_discard(context: &mut ParseContext<'_, '_>) -> ParseResult<()> {
+        context
+            .with_conformed_text_input(
+                context.diagnostic_source(),
+                text_options(TextDecodingMode::ReplaceInvalidUtf8),
+                |context, input, recoveries| {
+                    for line in input.lines() {
+                        recoveries.discard_replacements(context, line.replacements())?;
                     }
+                    Ok(())
+                },
+            )?
+            .unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn cancellation_stops_each_real_text_pass_at_a_bounded_block() {
+        let plan = request(
+            conform_and_discard,
+            profile(TextBomPolicy::Forbidden, TextLexicalMode::Utf8Document),
+            ResourceLimits::default(),
+            false,
+        );
+        for pass in [ScanPass::Planning, ScanPass::Building] {
+            let mut bytes = vec![b'a'; 3 * TEXT_INPUT_WORK_CHUNK_BYTES + 8];
+            bytes[TEXT_INPUT_WORK_CHUNK_BYTES - 1..TEXT_INPUT_WORK_CHUNK_BYTES + 3]
+                .copy_from_slice(b"\xf0\x9f\x92\xa9");
+            let token = CancellationToken::new();
+            let probe = ScanProbeGuard::install(pass, token.clone());
+            let failure = plan
+                .read_bytes(
+                    AssetPath::new("cancel.txt").unwrap(),
+                    &bytes,
+                    ImportOperationControl::default().with_cancellation(token),
                 )
-        ));
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert!(failure.diagnostics().is_empty());
-        assert!(failure.loss_evidence().is_empty());
+                .unwrap_err()
+                .into_operation_failure()
+                .unwrap();
+            let endpoints = probe.endpoints();
+            assert_eq!(endpoints.len(), 1);
+            assert!(endpoints[0] <= TEXT_INPUT_WORK_CHUNK_BYTES);
+            assert!(std::str::from_utf8(&bytes[..endpoints[0]]).is_ok());
+            assert!(
+                matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
+                    abort.cause(), ScopeAbortCause::Control(ControlCause::Cancelled { .. })
+                ))
+            );
+            assert_storage_released(&failure);
+        }
+    }
+
+    #[test]
+    fn batch_work_admission_rejects_before_text_construction() {
+        let limits = ResourceLimits {
+            max_decode_work: TEXT_INPUT_WORK_CHUNK_BYTES as u64 - 1,
+            ..ResourceLimits::default()
+        };
+        let plan = request(
+            conform_and_discard,
+            profile(TextBomPolicy::Forbidden, TextLexicalMode::Utf8Document),
+            limits,
+            false,
+        );
+        let failure = read_failure(&plan, &vec![b'a'; 2 * TEXT_INPUT_WORK_CHUNK_BYTES]);
+        assert!(
+            matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
+                abort.cause(), ScopeAbortCause::Ledger(_)
+            ))
+        );
+        assert_storage_released(&failure);
         assert_eq!(
             failure
                 .ledger()
@@ -2610,5 +2441,233 @@ mod tests {
                 .map_or(0, |evidence| evidence.peak_live_bytes()),
             0
         );
+    }
+
+    #[test]
+    fn text_limits_reject_decoded_growth_lines_and_index_before_allocation() {
+        let cases = [
+            (
+                ResourceLimits {
+                    max_decoded_utf8_bytes: 3,
+                    ..ResourceLimits::default()
+                },
+                b"a\xff".as_slice(),
+                "test-decoded",
+            ),
+            (
+                ResourceLimits {
+                    max_line_bytes: 3,
+                    ..ResourceLimits::default()
+                },
+                b"a\xff".as_slice(),
+                "test-line",
+            ),
+            (
+                ResourceLimits {
+                    max_line_index_bytes: 1,
+                    ..ResourceLimits::default()
+                },
+                b"a".as_slice(),
+                "test-line-index",
+            ),
+        ];
+        for (limits, bytes, resource) in cases {
+            let plan = request(
+                conform_and_discard,
+                profile(TextBomPolicy::Forbidden, TextLexicalMode::Utf8Document),
+                limits,
+                false,
+            );
+            let failure = read_failure(&plan, bytes);
+            assert!(
+                matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
+                    abort.cause(), ScopeAbortCause::ResourceLimit { resource: actual, .. } if *actual == resource
+                ))
+            );
+            assert_storage_released(&failure);
+            assert_eq!(
+                failure
+                    .ledger()
+                    .dimension(ImportDimension::DecodedTextBytes)
+                    .map_or(0, |evidence| evidence.peak_live_bytes()),
+                0,
+            );
+        }
+    }
+
+    #[test]
+    fn cursor_enforces_the_complete_selected_raw_limit_before_iteration() {
+        let plan = request(
+            |context| {
+                let _ = context.text_input_record_cursor(
+                    context.diagnostic_source(),
+                    text_options(TextDecodingMode::RejectInvalid).with_raw_limit("selected-raw", 1),
+                )?;
+                panic!("a short record cannot bypass the selected raw bound")
+            },
+            profile(TextBomPolicy::Forbidden, TextLexicalMode::Utf8Document),
+            ResourceLimits::default(),
+            false,
+        );
+        let failure = read_failure(&plan, b"a\nb\n");
+        assert!(
+            matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
+                abort.cause(), ScopeAbortCause::ResourceLimit { resource: "selected-raw", limit: 1 }
+            ))
+        );
+        assert_eq!(
+            failure
+                .ledger()
+                .dimension(ImportDimension::DecodeWork)
+                .map_or(0, |evidence| evidence.consumed()),
+            0,
+        );
+        assert_storage_released(&failure);
+    }
+
+    #[test]
+    fn line_index_allocation_failure_releases_all_text_storage() {
+        let plan = request(
+            |context| {
+                crate::scope::inject_next_metered_allocation_failure();
+                conform_and_discard(context)
+            },
+            profile(TextBomPolicy::Forbidden, TextLexicalMode::Utf8Document),
+            ResourceLimits::default(),
+            false,
+        );
+        let failure = read_failure(&plan, b"a");
+        assert!(
+            matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
+                abort.cause(), ScopeAbortCause::Allocation { resource: "test-line-index" }
+            ))
+        );
+        assert_storage_released(&failure);
+        assert!(failure.diagnostics().is_empty());
+    }
+
+    #[test]
+    fn unclassified_replacement_and_bom_obligations_reject_success() {
+        for (bom_policy, bytes, code) in [
+            (
+                TextBomPolicy::Forbidden,
+                b"\xff".as_slice(),
+                "text-input-replacement-unclassified",
+            ),
+            (
+                TextBomPolicy::AcceptedWithDiagnostic,
+                b"\xef\xbb\xbfa",
+                "text-input-bom-diagnostic-unclassified",
+            ),
+        ] {
+            let plan = request(
+                |context| {
+                    context
+                        .with_conformed_text_input(
+                            context.diagnostic_source(),
+                            text_options(TextDecodingMode::ReplaceInvalidUtf8),
+                            |_, _, _| Ok(()),
+                        )?
+                        .unwrap();
+                    Ok(())
+                },
+                profile(bom_policy, TextLexicalMode::Utf8Document),
+                ResourceLimits::default(),
+                false,
+            );
+            let failure = read_failure(&plan, bytes);
+            assert!(
+                matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
+                    abort.cause(), ScopeAbortCause::DescriptorContract { code: actual } if *actual == code
+                ))
+            );
+            assert_storage_released(&failure);
+        }
+    }
+
+    #[test]
+    fn replacement_recovery_requires_caller_authority() {
+        let plan = request(
+            |context| {
+                context
+                    .with_conformed_text_input(
+                        context.diagnostic_source(),
+                        text_options(TextDecodingMode::ReplaceInvalidUtf8),
+                        |context, input, recoveries| {
+                            let line = input.lines().next().unwrap();
+                            recoveries.record_format_recovery(
+                                context,
+                                &line.replacements()[0],
+                                DiagnosticCode::new("test.text.replaced").unwrap(),
+                                format_args!("semantic replacement"),
+                            )
+                        },
+                    )?
+                    .unwrap();
+                Ok(())
+            },
+            profile(TextBomPolicy::Forbidden, TextLexicalMode::Utf8Document),
+            ResourceLimits::default(),
+            false,
+        );
+        let failure = read_failure(&plan, b"\xff");
+        assert!(
+            matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
+                abort.cause(), ScopeAbortCause::FormatRecoveryRejectedByConformance { .. }
+            ))
+        );
+        assert_storage_released(&failure);
+    }
+
+    #[test]
+    fn conformance_retains_precise_violation_kinds_and_raw_ranges() {
+        let utf8 = profile(TextBomPolicy::Forbidden, TextLexicalMode::Utf8Document);
+        let ascii = profile(TextBomPolicy::Accepted, TextLexicalMode::AsciiOnly);
+        for (profile, bytes, kind, start, end) in [
+            (
+                &utf8,
+                b"\xef\xbb\xbfa".as_slice(),
+                TextConformanceViolationKind::ForbiddenBom,
+                0,
+                3,
+            ),
+            (
+                &utf8,
+                b"a\xff",
+                TextConformanceViolationKind::InvalidUtf8,
+                1,
+                2,
+            ),
+            (
+                &utf8,
+                b"a\x00",
+                TextConformanceViolationKind::ForbiddenControl,
+                1,
+                2,
+            ),
+            (
+                &utf8,
+                b"a\xc2\x85",
+                TextConformanceViolationKind::ForbiddenControl,
+                1,
+                3,
+            ),
+            (
+                &ascii,
+                b"a\xc3\xa9",
+                TextConformanceViolationKind::NonAscii,
+                1,
+                2,
+            ),
+        ] {
+            let violation =
+                check_text_input_conformance(profile, bytes, TextDecodingMode::RejectInvalid)
+                    .unwrap_err();
+            assert_eq!(violation.kind(), kind);
+            assert_eq!(
+                violation.raw_range(),
+                Some(DiagnosticByteRange::new(start, end).unwrap())
+            );
+        }
     }
 }

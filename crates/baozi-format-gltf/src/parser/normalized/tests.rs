@@ -2,7 +2,7 @@ use super::*;
 use crate::parser::model::{AttributeStorage, LogicalMeshStorage, PrimitiveStorage};
 use crate::parser::{ContentError, owned_name};
 use crate::source_map::{GltfSourceMap, SourceEntityKind};
-use baozi_import::ParseServices;
+use baozi_import::ParseContext;
 use baozi_import::{
     DetectionOutcome, DetectionResult, DetectionScope, Format, FormatDescriptor, FormatSelection,
     ImportConfigOverlay, ImportOperationControl, ImportRequest, ImportRequestLayer,
@@ -54,44 +54,32 @@ impl Format for HandBuiltModel {
     }
 
     fn parse(&self, _: &Self::Options, context: &mut ParseContext<'_, '_>) -> ParseResult<()> {
-        let result = context
-            .with_execution(|scope| build_fixture(scope, self.0))
-            .and_then(|model| submit(context, &model));
+        let result = { build_fixture(context, self.0) }.and_then(|model| submit(context, &model));
         match result {
             Ok(()) => Ok(()),
             Err(ContentError::Scope(failure)) => Err(failure),
-            Err(error) => context
-                .with_execution(|scope| Err(scope.format_failure(error.into_format_failure()))),
+            Err(error) => Err(context.format_failure(error.into_format_failure())),
         }
     }
 }
 
 fn values<'scope, T: Copy>(
-    scope: &mut ParseServices<'_, '_, 'scope>,
+    scope: &mut ParseContext<'scope, '_>,
     values: &[T],
 ) -> Result<MeteredVec<'scope, T>> {
-    let mut output = scope.metered_vec(
-        ImportStorageClass::FormatNormalization,
-        "normalized-fixture",
-    );
-    output.try_extend_from_slice(scope, values)?;
+    let mut output = scope.vec("normalized-fixture");
+    scope.extend(&mut output, values)?;
     Ok(output)
 }
 
-fn one<'scope, T>(
-    scope: &mut ParseServices<'_, '_, 'scope>,
-    value: T,
-) -> Result<MeteredVec<'scope, T>> {
-    let mut output = scope.metered_vec(
-        ImportStorageClass::FormatNormalization,
-        "normalized-fixture",
-    );
-    output.try_push(scope, value)?;
+fn one<'scope, T>(scope: &mut ParseContext<'scope, '_>, value: T) -> Result<MeteredVec<'scope, T>> {
+    let mut output = scope.vec("normalized-fixture");
+    scope.push(&mut output, value)?;
     Ok(output)
 }
 
 fn build_fixture<'scope>(
-    scope: &mut ParseRoot<'_, '_, 'scope>,
+    scope: &mut ParseContext<'scope, '_>,
     fault: FixtureFault,
 ) -> Result<NormalizedGltf<'scope>> {
     use source_profile::{DOCUMENT, OwnerSourceRun, SelectedSourceProfile, entity};
@@ -158,77 +146,56 @@ fn build_fixture<'scope>(
     let positions = AttributeStorage {
         semantic: AttributeSemantic::Position,
         lanes: 3,
-        values: values(
-            &mut scope.services()?,
+        values: AttributeValues::F32(values(
+            scope,
             &[0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0, 0.0],
-        )?,
+        )?),
         provenance: AccessorSources::ROOT,
     };
     let primitive = PrimitiveStorage {
         topology: GeometryTopologyAuthoring::TriangleList,
         has_indices: true,
-        indices: values(&mut scope.services()?, &[2, 0, 1])?,
+        indices: values(scope, &[2, 0, 1])?,
         material_assignment: MaterialAssignment::Unspecified,
-        attributes: one(&mut scope.services()?, positions)?,
-        influence_offsets: values(&mut scope.services()?, &[])?,
-        influences: values(&mut scope.services()?, &[])?,
+        attributes: one(scope, positions)?,
+        influence_offsets: values(scope, &[])?,
+        influences: values(scope, &[])?,
         provenance_offset: 0,
         provenance_count: 1,
     };
     let appearance = AppearanceStorage {
-        images: scope
-            .services()?
-            .metered_vec(ImportStorageClass::FormatNormalization, "fixture-images"),
-        image_names: scope.services()?.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "fixture-image-names",
-        ),
-        encoded_image_payloads: scope
-            .services()?
-            .metered_vec(ImportStorageClass::FormatNormalization, "fixture-images"),
-        samplers: scope
-            .services()?
-            .metered_vec(ImportStorageClass::FormatNormalization, "fixture-samplers"),
-        sampler_names: scope.services()?.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "fixture-sampler-names",
-        ),
-        sampler_provenance: values(&mut scope.services()?, &[])?,
-        textures: scope
-            .services()?
-            .metered_vec(ImportStorageClass::FormatNormalization, "fixture-textures"),
-        texture_provenance: values(&mut scope.services()?, &[])?,
-        texture_names: scope.services()?.metered_vec(
-            ImportStorageClass::FormatNormalization,
-            "fixture-texture-names",
-        ),
-        bindings: scope
-            .services()?
-            .metered_vec(ImportStorageClass::FormatNormalization, "fixture-bindings"),
-        materials: scope
-            .services()?
-            .metered_vec(ImportStorageClass::FormatNormalization, "fixture-materials"),
-        image_ids: values(&mut scope.services()?, &[])?,
-        sampler_ids: values(&mut scope.services()?, &[])?,
-        texture_ids: values(&mut scope.services()?, &[])?,
+        images: scope.vec("fixture-images"),
+        image_names: scope.vec("fixture-image-names"),
+        encoded_image_payloads: scope.vec("fixture-images"),
+        samplers: scope.vec("fixture-samplers"),
+        sampler_names: scope.vec("fixture-sampler-names"),
+        sampler_provenance: values(scope, &[])?,
+        textures: scope.vec("fixture-textures"),
+        texture_provenance: values(scope, &[])?,
+        texture_names: scope.vec("fixture-texture-names"),
+        bindings: scope.vec("fixture-bindings"),
+        materials: scope.vec("fixture-materials"),
+        image_ids: values(scope, &[])?,
+        sampler_ids: values(scope, &[])?,
+        texture_ids: values(scope, &[])?,
         default_sampler: None,
         default_material: None,
-        material_ids: values(&mut scope.services()?, &[])?,
+        material_ids: values(scope, &[])?,
     };
     let mesh = LogicalMeshStorage {
         name: owned_name(scope, Some("hand-built mesh"), "fixture-mesh-name")?,
-        primitives: one(&mut scope.services()?, primitive)?,
+        primitives: one(scope, primitive)?,
     };
     let node_id = NodeLocalId::new(0);
     let geometry = GeometryStorage {
-        logical_meshes: one(&mut scope.services()?, mesh)?,
-        logical_mesh_ids: values(&mut scope.services()?, &[Some(LogicalMeshLocalId::new(0))])?,
-        primitive_provenance: values(&mut scope.services()?, &[0])?,
+        logical_meshes: one(scope, mesh)?,
+        logical_mesh_ids: values(scope, &[Some(LogicalMeshLocalId::new(0))])?,
+        primitive_provenance: values(scope, &[0])?,
     };
     let nodes = NodeStorage {
-        roots: values(&mut scope.services()?, &[node_id])?,
+        roots: values(scope, &[node_id])?,
         nodes: values(
-            &mut scope.services()?,
+            scope,
             &[NodeAuthoringNode::new(
                 Presence::Absent,
                 AuthoredTransform::identity_trs(),
@@ -242,11 +209,11 @@ fn build_fixture<'scope>(
         )?,
         names: {
             let argument_0 = owned_name(scope, Some("手工节点"), "fixture-node-name")?;
-            one(&mut scope.services()?, argument_0)
+            one(scope, argument_0)
         }?,
-        node_ids: values(&mut scope.services()?, &[Some(node_id)])?,
+        node_ids: values(scope, &[Some(node_id)])?,
         mesh_instances: one(
-            &mut scope.services()?,
+            scope,
             MeshInstanceStorage {
                 authored: GeometryMeshInstanceAuthoring::new(node_id, LogicalMeshLocalId::new(0)),
                 skin_index: None,
@@ -256,7 +223,7 @@ fn build_fixture<'scope>(
     };
     let morphs = morph::MorphStorage {
         definitions: values(
-            &mut scope.services()?,
+            scope,
             &[MorphTargetDefinitionAuthoring::new(
                 MorphTargetIdentity::new(0),
                 Presence::Absent,
@@ -265,25 +232,19 @@ fn build_fixture<'scope>(
         logical_meshes: {
             let argument_0 = morph::LogicalMorphStorage {
                 definitions: AuthoringRange::new(0, 1),
-                weights: values(&mut scope.services()?, &[0.5])?,
+                weights: values(scope, &[0.5])?,
             };
-            one(&mut scope.services()?, argument_0)
+            one(scope, argument_0)
         }?,
-        primitives: one(&mut scope.services()?, 0..1)?,
-        targets: one(
-            &mut scope.services()?,
-            morph::MorphTargetStorage { deltas: 0..1 },
-        )?,
+        primitives: one(scope, 0..1)?,
+        targets: one(scope, morph::MorphTargetStorage { deltas: 0..1 })?,
         deltas: {
             let argument_0 = morph::MorphDeltaStorage {
                 semantic: MorphDeltaSemantic::Position,
-                values: values(
-                    &mut scope.services()?,
-                    &[0.0, 0.0, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 3.0],
-                )?,
+                values: values(scope, &[0.0, 0.0, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 3.0])?,
                 provenance: AccessorSources::ROOT,
             };
-            one(&mut scope.services()?, argument_0)
+            one(scope, argument_0)
         }?,
     };
     Ok(NormalizedGltf {
@@ -292,19 +253,14 @@ fn build_fixture<'scope>(
         appearance,
         geometry,
         cameras: CameraStorage {
-            authored: scope
-                .services()?
-                .metered_vec(ImportStorageClass::FormatNormalization, "fixture-cameras"),
-            names: scope.services()?.metered_vec(
-                ImportStorageClass::FormatNormalization,
-                "fixture-camera-names",
-            ),
-            camera_ids: values(&mut scope.services()?, &[])?,
+            authored: scope.vec("fixture-cameras"),
+            names: scope.vec("fixture-camera-names"),
+            camera_ids: values(scope, &[])?,
         },
         lights: if matches!(fault, FixtureFault::Light) {
             super::super::lights::LightStorage {
                 authored: one(
-                    &mut scope.services()?,
+                    scope,
                     LightDefinition::try_from_scaled_linear_srgb(
                         LightKind::point(Some(8.0)).unwrap(),
                         LocalAxes::STANDARD,
@@ -316,46 +272,37 @@ fn build_fixture<'scope>(
                 names: {
                     let argument_0 =
                         owned_name(scope, Some("Hand-built light"), "fixture-light-name")?;
-                    one(&mut scope.services()?, argument_0)
+                    one(scope, argument_0)
                 }?,
-                light_ids: values(&mut scope.services()?, &[Some(LightLocalId::new(0))])?,
+                light_ids: values(scope, &[Some(LightLocalId::new(0))])?,
             }
         } else {
             super::super::lights::LightStorage {
-                authored: values(&mut scope.services()?, &[])?,
-                names: scope.services()?.metered_vec(
-                    ImportStorageClass::FormatNormalization,
-                    "fixture-light-names",
-                ),
-                light_ids: values(&mut scope.services()?, &[])?,
+                authored: values(scope, &[])?,
+                names: scope.vec("fixture-light-names"),
+                light_ids: values(scope, &[])?,
             }
         },
         nodes,
         skins: SkinStorage {
-            skins: scope
-                .services()?
-                .metered_vec(ImportStorageClass::FormatNormalization, "fixture-skins"),
-            skin_ids: values(&mut scope.services()?, &[])?,
+            skins: scope.vec("fixture-skins"),
+            skin_ids: values(scope, &[])?,
         },
         instance_deformations: {
             let argument_0 = InstanceDeformationStorage {
                 skin: Presence::Absent,
-                weights: Some(values(&mut scope.services()?, &[0.75])?),
+                weights: Some(values(scope, &[0.75])?),
             };
-            one(&mut scope.services()?, argument_0)
+            one(scope, argument_0)
         }?,
         buffers: BufferResources {
-            values: scope
-                .services()?
-                .metered_vec(ImportStorageClass::FormatNormalization, "fixture-buffers"),
+            values: scope.vec("fixture-buffers"),
         },
         external_images: ExternalImageResources {
-            values: scope
-                .services()?
-                .metered_vec(ImportStorageClass::FormatNormalization, "fixture-images"),
+            values: scope.vec("fixture-images"),
             resource_offset: 1,
         },
-        animations: animation::AnimationStorage::empty(&mut scope.services()?),
+        animations: animation::AnimationStorage::empty(scope),
         morphs,
     })
 }
@@ -499,7 +446,7 @@ fn normalized_authoring_rejects_missing_required_source_ranges_and_owner_links()
 }
 
 fn inspect_source_inventory(
-    scope: &mut ParseRoot<'_, '_, '_>,
+    scope: &mut ParseContext<'_, '_>,
     map: &GltfSourceMap<'_>,
 ) -> Result<()> {
     use source_profile::{DOCUMENT, OwnerSourceRun, SelectedSourceProfile, entity};
@@ -580,14 +527,8 @@ fn inspect_source_inventory(
         sources.source_index(scope, 1, node_zero)?,
         sources.source_index(scope, 1, node_one)?
     );
-    let mut owners = scope.services()?.metered_vec(
-        ImportStorageClass::FormatNormalization,
-        "fixture-source-order-owners",
-    );
-    let mut provenance = scope.services()?.metered_vec(
-        ImportStorageClass::FormatNormalization,
-        "fixture-source-order-values",
-    );
+    let mut owners = scope.vec("fixture-source-order-owners");
+    let mut provenance = scope.vec("fixture-source-order-values");
     push_owner_sources(
         scope,
         &mut owners,

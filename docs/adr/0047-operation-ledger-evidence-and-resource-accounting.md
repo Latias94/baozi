@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-08-19
-updated: 2026-11-03
+updated: 2026-11-10
 authors:
   - Codex
 decision_type: architecture
@@ -96,54 +96,36 @@ global baseline. The outgoing snapshot's backing is excluded from current ledger
 while its construction overlap remains in the peak. Final composition uses preadmitted staging and
 retains the metered catalogue owners through the observation interval.
 
-### Import Execution Regions and Storage Identity
+### Parser Admission and Storage Identity
 
-`ParseContext::with_execution` lends `ParseExecution<'region, 'session>` through a higher-ranked
-callback whose result cannot depend on `'region`. The execution view borrows the existing
-invocation's disjoint work, storage, and control capabilities. It creates no new ledger, numeric
-backend, pending-work cache, or reference-counted work owner. The startup-admitted state slot is an
-ordinary exclusive value; no whole-owner `RefCell` guard or saved session host mediates parser work
-or container growth. The short numeric `LocalWork` borrows above remain part of the sole mechanism.
-ADR 0046 owns capability issuance and the outer submission lifecycle.
+Format code uses concrete `ParseContext` services. It does not bind work roles, hold numeric
+frames, return completion arrays or borrow physical account capabilities. Private host services
+borrow the one operation only for their actual IO, storage, evidence or canonical work; a service
+borrow does not add another parser entry/final checkpoint or rescan quiescent parser frames.
+The registry and terminal owner retain unwind containment, first-cause latching and final control.
 
-Bind an `ImportWorkGroup<'region, N>` for the actual repeated dimensions at region or loop entry.
-`with_work` and `with_parent_work` receive that group and pass both execution and the existing
-`ImportWorkScope<'region, N>` to their callbacks. These are the invocation's real parser channels,
-not observed-work envelopes that preconsume unused headroom. Cold convenience adapters may bind
-once for a whole cold operation. Ordinary children remain non-nestable; a semantic parent may admit
-sequential children through the explicit executor. Group admission preserves caller-ordered
-attempted/item-limit checks; completion across the admitted dimensions remains atomic.
+`charge` and `charge_batch` admit bounded parser work **before** the parser processes it. They
+increase attempted counters and enforce each configured dimension. They do not increase consumed
+counters: the host cannot observe the arbitrary parser body's completion. A failed admission
+precedes input-driven growth or work. This replaces the pre-release parser completion protocol;
+old token/action transcript totals are not compatibility guarantees. Physical reads, hashing,
+canonical construction and other host-observed actions keep their attempted/completed accounting.
+A batch is bounded by actual source bytes or semantic elements, with a cancellation checkpoint
+before the next batch. A format must not request an unbounded batch to evade control latency.
 
-Complete each physical prefix immediately. Poll before automatic parent completion and before a
-region returns success. Callback errors, incomplete returns, and cancellation retain the existing
-cause precedence; cleanup may resolve only a verified suffix. Work groups, scopes, and control
-cannot escape the region or cross threads. A forgotten scope remains outstanding in the same owner,
-including a zero-sized or fully completed scope, and prevents region success and terminal freeze.
+`MeteredVec`, `MeteredString`, `MeteredOrderedMap` and `MeteredDecodedText` own payload and capacity
+reservations together. Identity uses the session issuer and terminal latch; containers retain no
+mutable context, numeric work owner or physical account API. Context writers check the issuer
+before allocation or mutation, including capacity-fit operations. Actual backing is admitted before
+allocator entry and reconciled afterward. Reserved writes fill admitted capacity under the caller's
+bounded batch; they neither allocate nor claim additional observed completion. Decoded logical
+bytes and allocator slack remain distinct.
 
-Numeric/string comparison leaves admit only their next actual work, complete it immediately,
-and advance an independent control cadence. A chunked source visitor records each completed
-item before a later fallible lookup, push or poll. Neither a normal short tail nor an interrupted
-chunk may fabricate completion or lose its already completed prefix. ADR 0033 owns the shared
-geometry-action bound and separate text-byte frontier.
-
-`MeteredVec`, `MeteredString`, `MeteredOrderedMap`, and `MeteredDecodedText` own their values and
-capacity reservations together. Their independent identity uses the session's existing issuer and
-terminal latch, without borrowing owner state, vocabulary, context, execution, or control. Such
-containers may leave one execution region and be reused in another from the same session, or supply
-borrowed authoring input after the region ends. Growth and metered copying receive the current
-`ParseExecution` explicitly and verify issuer identity before allocation or accounting mutation.
-Reserved writes need no executor when they only fill already admitted capacity: they do not enter
-the allocator or introduce a hidden poll after source-unit completion. Their caller still owns the
-bounded work and control boundary. Decoded logical bytes and allocator slack remain distinct.
-
-Text advancement and recovery, source-scope observation/finalization, dependency acquisition, graph
-updates, and hashing receive execution explicitly. Cursors and evidence builders retain genuine
-source/profile/issuer state and owned reservations; dependency handles retain actual IO/issuer
-lifetimes and snapshot owners. None reacquires a whole-session host or uses a context-address token.
-Ending a region releases no container capacity by itself. The actual payload is destroyed before
-its reservation. Temporary parser authoring storage is released before terminal freeze; retained
-failure and outcome evidence keeps its actual owners under the rules below. Submission uses the
-same dormant operation after the relevant region borrows end, without a second construction ledger.
+Text cursors, source-scope builders and dependency handles retain genuine source/IO/issuer and
+storage lifetimes. Their advancement receives the current context. Payloads drop before capacity
+reservations; parser scratch is released before terminal freeze. Retained failure and result
+storage keep their actual owners. Submission uses the same dormant operation and the common
+authoring completion path, without a second construction ledger.
 
 ### Evidence Planes
 
@@ -164,8 +146,8 @@ The planes are non-interchangeable:
 
 | Plane | Meaning | Refund rule |
 | --- | --- | --- |
-| Attempted | admitted work or item amount before the action | never decreases |
-| Consumed | action units that completed, including a completed semantic rejection | never decreases |
+| Attempted | admitted work or item amount before processing, including parser batches | never decreases |
+| Consumed | host-observed action units that completed, including a completed semantic rejection | never decreases |
 | Live | currently owned temporary or attributable storage | decreases only after verified release |
 | Peak | greatest live amount observed | never decreases |
 | Committed output | logical canonical output published by the operation | written only at terminal preparation |
@@ -350,8 +332,8 @@ Negative:
   whole-owner `RefCell`, saved parser host, or second work backend.
 - Region-bound parser groups/scopes use the existing channels and preserve ordered admission,
   completed prefixes, parent/child rules, failure precedence, and outstanding-scope detection.
-- Containers retain independent session identity and actual reservations, receive execution for
-  growth, and may outlive a region without retaining work or control authority.
+- Containers retain independent session identity and actual reservations, receive the current
+  context for growth, and retain no work or control authority.
 - Attempted, consumed, live, peak, committed output, and outcome evidence remain distinct.
 - Attempted and consumed counters never decrease; completed work is never refunded.
 - An action consumes only after normal return, including a returned semantic rejection.
@@ -362,6 +344,15 @@ Negative:
 - Public outcomes expose immutable semantic evidence, not raw ledger or retained-store authority.
 
 ## Amendment History
+
+### 2026-11-10: Separate parser admission from observed completion
+
+The public parser execution roles and completion arrays are removed. Concrete context services
+admit parser batches as attempted work and leave their arbitrary bodies unobserved. Host actions
+continue recording actual completion, capacity and ownership at their own boundaries. Keeping the
+old completion frames behind a new facade was rejected because it retained both author burden and
+repeated runtime cost. This changes pre-release parser micro-unit totals, while preserving input
+and allocation limits, terminal latching, cancellation frontiers and truthful evidence planes.
 
 ### 2026-11-02: Separate import execution borrows from metered storage identity
 

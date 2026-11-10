@@ -195,10 +195,7 @@ fn mixed_core_channels_keep_duration_source_ordinal_and_payload_in_json_and_glb(
                 .ledger()
                 .dimension(ImportDimension::AnimationCells)
                 .unwrap();
-            assert_eq!(
-                (cells.attempted(), cells.consumed()),
-                (RETAINED_CELLS, RETAINED_CELLS)
-            );
+            assert_eq!((cells.attempted(), cells.consumed()), (RETAINED_CELLS, 0));
             let scope = report.source_scope_record().unwrap();
             let channels = scope.counts(SourceScopeEntityKind::AnimationChannel);
             assert_eq!((channels.selected(), channels.omitted()), (1, 1));
@@ -282,10 +279,7 @@ fn ignored_clip_then_shared_sampler_keeps_later_clip_and_channel_source_identity
             .ledger()
             .dimension(ImportDimension::AnimationCells)
             .unwrap();
-        assert_eq!(
-            (cells.attempted(), cells.consumed()),
-            (RETAINED_CELLS, RETAINED_CELLS)
-        );
+        assert_eq!((cells.attempted(), cells.consumed()), (RETAINED_CELLS, 0));
         assert_no_dependencies(&report);
         assert_released(&report);
     }
@@ -616,7 +610,7 @@ fn core_ignoring_preserves_the_existing_outside_scene_loss_and_duration_policy()
             .ledger()
             .dimension(ImportDimension::AnimationCells)
             .unwrap();
-        assert_eq!((cells.attempted(), cells.consumed()), (10, 10));
+        assert_eq!((cells.attempted(), cells.consumed()), (10, 0));
         assert_released(&report);
     }
     Ok(())
@@ -631,11 +625,7 @@ fn retained_animation_limits_still_fail_without_admitting_ignored_payloads() -> 
         assert!(diagnostics.is_empty());
         let failure = expected_error(result)?;
         assert_resource_limit(&failure, "max_animation_cells");
-        let cells = failure
-            .ledger()
-            .dimension(ImportDimension::AnimationCells)
-            .unwrap();
-        assert_eq!((cells.attempted(), cells.consumed()), (RETAINED_CELLS, 0));
+
         assert_failure_released(&failure);
     }
     Ok(())

@@ -126,11 +126,7 @@ pub use resource_graph::{
     ManifestSessionOpaqueReason, ManifestUnavailableClass, ManifestUnavailableCode,
     ManifestUnavailableReplay, ResourceManifestCounts, SuccessfulInputManifest,
 };
-pub use scope::{
-    ImportStorageClass, ImportWorkClass, ParseChildren, ParseContext, ParseErrorView, ParseFailure,
-    ParseParser, ParsePieceError, ParseResult, ParseRoot, ParseScanReturn, ParseServices,
-    ParseStorage, ParseWorkLayout,
-};
+pub use scope::{ImportWorkClass, ParseContext, ParseFailure, ParseResult};
 pub use session::ReadHint;
 pub use source_scope::{
     FinalizedSourceScopeRecord, SourceScopeCounts, SourceScopeDetail, SourceScopeDetailState,

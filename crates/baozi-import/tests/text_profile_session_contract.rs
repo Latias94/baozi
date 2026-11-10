@@ -88,27 +88,22 @@ impl Format for ContractImporter {
         _options: &Self::Options,
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
-        context.with_execution(|exec| -> ParseResult<()> {
-            let mut services = exec.services()?;
-            self.parse_calls.fetch_add(1, Ordering::AcqRel);
-            *self
-                .captured_limits
-                .lock()
-                .expect("captured-limit mutex must remain available") =
-                Some(services.limits().clone());
+        let services = &mut *context;
+        self.parse_calls.fetch_add(1, Ordering::AcqRel);
+        *self
+            .captured_limits
+            .lock()
+            .expect("captured-limit mutex must remain available") = Some(services.limits().clone());
 
-            if matches!(self.behavior, ParserBehavior::Recover) {
-                let source = services.diagnostic_source();
-                services.record_format_recovery(
-                    DiagnosticCode::new(RECOVERY_CODE)
-                        .expect("static diagnostic code must be valid"),
-                    source,
-                    DiagnosticByteRange::new(1, 4).expect("static byte range must be valid"),
-                    format_args!("replaced invalid UTF-8"),
-                )?;
-            }
-            Ok(())
-        })?;
+        if matches!(self.behavior, ParserBehavior::Recover) {
+            let source = services.diagnostic_source();
+            services.record_format_recovery(
+                DiagnosticCode::new(RECOVERY_CODE).expect("static diagnostic code must be valid"),
+                source,
+                DiagnosticByteRange::new(1, 4).expect("static byte range must be valid"),
+                format_args!("replaced invalid UTF-8"),
+            )?;
+        }
         support::submit_minimal_scene(context)
     }
 }

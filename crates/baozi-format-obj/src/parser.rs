@@ -1,86 +1,55 @@
 use crate::options::{ObjImportOptions, ObjTextDecodingMode};
 use crate::{ObjFailure, mesh_builder, mtl, obj};
 use baozi_import::{
-    ConformedTextInput, DiagnosticCode, DiagnosticSource, ImportWorkClass, ParseChildren,
-    ParseContext, ParseFailure, ParsePieceError, ParseResult, ParseServices, ParseWorkLayout,
-    TextConformanceViolation, TextConformanceViolationKind, TextDecodingMode, TextInputLine,
-    TextInputOptions, TextInputRecoveryTracker,
+    ConformedTextInput, DiagnosticCode, DiagnosticSource, ImportWorkClass, MeteredString,
+    ParseContext, ParseFailure, ParseResult, TextConformanceViolation,
+    TextConformanceViolationKind, TextDecodingMode, TextInputLine, TextInputOptions,
+    TextInputRecoveryTracker,
 };
 use std::ops::Range;
 
 pub(crate) const SCAN_CHUNK_BYTES: usize = 4 * 1024;
 
-// Bind once for the parser region; each physical scan and token still admits its own work.
-pub(crate) struct TokenWorkLayouts<'op> {
-    pub(crate) tokens: ParseWorkLayout<'op, 2>,
-    pub(crate) scan: ParseWorkLayout<'op, 1>,
-}
-
-impl<'op> TokenWorkLayouts<'op> {
-    pub(crate) fn bind(children: &mut ParseChildren<'_, 'op, '_>) -> ParseResult<Self> {
-        Ok(Self {
-            tokens: children.bind_group([ImportWorkClass::Tokens, ImportWorkClass::TokenBytes])?,
-            scan: children.bind_group([ImportWorkClass::DecodeWork])?,
-        })
-    }
-}
-
-// A document reuses these initialized buffers; scans read only the populated prefix.
-pub(crate) struct TokenScanScratch {
-    offsets: [u16; SCAN_CHUNK_BYTES],
-    characters: [char; SCAN_CHUNK_BYTES],
-}
-
-impl TokenScanScratch {
-    pub(crate) fn new() -> Self {
-        Self {
-            offsets: [0_u16; SCAN_CHUNK_BYTES],
-            characters: ['\0'; SCAN_CHUNK_BYTES],
-        }
-    }
-}
-
 pub(crate) fn usize_amount(
-    exec: &ParseServices<'_, '_, '_>,
+    context: &ParseContext<'_, '_>,
     value: usize,
     resource: &'static str,
 ) -> ParseResult<u64> {
-    u64::try_from(value).map_err(|_| exec.allocation_failure(resource))
+    u64::try_from(value).map_err(|_| context.allocation_failure(resource))
 }
 
-pub(crate) fn with_obj_text<'region, 'op, 'session, 'source, T>(
-    exec: &mut ParseChildren<'region, 'op, 'session>,
+pub(crate) fn with_obj_text<'session, 'inv: 'session, 'source, T>(
+    context: &mut ParseContext<'session, 'inv>,
     options: &ObjImportOptions,
     source: DiagnosticSource<'source>,
     resource: &'static str,
     action: impl for<'input> FnOnce(
-        &mut ParseChildren<'region, 'op, 'session>,
+        &mut ParseContext<'session, 'inv>,
         &'input ConformedTextInput<'session>,
         &mut TextInputRecoveryTracker<'input, 'session>,
     ) -> ParseResult<T>,
 ) -> ParseResult<T> {
-    with_obj_text_options(exec, source, obj_text_options(options, resource), action)
+    with_obj_text_options(context, source, obj_text_options(options, resource), action)
 }
 
-pub(crate) fn with_obj_dependency_text_limit<'region, 'op, 'session, 'source, T>(
-    exec: &mut ParseChildren<'region, 'op, 'session>,
+pub(crate) fn with_obj_dependency_text_limit<'session, 'inv: 'session, 'source, T>(
+    context: &mut ParseContext<'session, 'inv>,
     options: &ObjImportOptions,
     source: DiagnosticSource<'source>,
     resource: &'static str,
     effective_raw_limit: u64,
     action: impl for<'input> FnOnce(
-        &mut ParseChildren<'region, 'op, 'session>,
+        &mut ParseContext<'session, 'inv>,
         &'input ConformedTextInput<'session>,
         &mut TextInputRecoveryTracker<'input, 'session>,
     ) -> ParseResult<T>,
 ) -> ParseResult<T> {
     let options = obj_text_options(options, resource).with_raw_limit(resource, effective_raw_limit);
-    with_obj_text_options(exec, source, options, action)
+    with_obj_text_options(context, source, options, action)
 }
 
 fn obj_text_options(options: &ObjImportOptions, resource: &'static str) -> TextInputOptions {
-    let selected_mode = options.text_decoding_mode();
-    let decoding_mode = match selected_mode {
+    let decoding_mode = match options.text_decoding_mode() {
         ObjTextDecodingMode::RejectInvalid => TextDecodingMode::RejectInvalid,
         ObjTextDecodingMode::ReplaceInvalidUtf8 => TextDecodingMode::ReplaceInvalidUtf8,
     };
@@ -90,24 +59,24 @@ fn obj_text_options(options: &ObjImportOptions, resource: &'static str) -> TextI
         .with_line_index_resource("obj-line-index-bytes")
 }
 
-fn with_obj_text_options<'region, 'op, 'session, 'source, T>(
-    exec: &mut ParseChildren<'region, 'op, 'session>,
+fn with_obj_text_options<'session, 'inv: 'session, 'source, T>(
+    context: &mut ParseContext<'session, 'inv>,
     source: DiagnosticSource<'source>,
     options: TextInputOptions,
     action: impl for<'input> FnOnce(
-        &mut ParseChildren<'region, 'op, 'session>,
+        &mut ParseContext<'session, 'inv>,
         &'input ConformedTextInput<'session>,
         &mut TextInputRecoveryTracker<'input, 'session>,
     ) -> ParseResult<T>,
 ) -> ParseResult<T> {
-    match exec.with_conformed_text_input(source, options, action)? {
+    match context.with_conformed_text_input(source, options, action)? {
         Ok(value) => Ok(value),
-        Err(violation) => Err(text_conformance_failure(&mut exec.services()?, violation)),
+        Err(violation) => Err(text_conformance_failure(context, violation)),
     }
 }
 
 pub(crate) fn authorize_line_recoveries<'session>(
-    exec: &mut ParseServices<'_, '_, 'session>,
+    exec: &mut ParseContext<'session, '_>,
     recoveries: &mut TextInputRecoveryTracker<'_, 'session>,
     line: &TextInputLine<'_, '_>,
     allowed_value: Option<Range<usize>>,
@@ -166,7 +135,7 @@ pub(crate) fn authorize_line_recoveries<'session>(
 }
 
 fn text_conformance_failure(
-    exec: &mut ParseServices<'_, '_, '_>,
+    exec: &mut ParseContext<'_, '_>,
     violation: TextConformanceViolation,
 ) -> ParseFailure {
     let raw_offset = violation.raw_range().map(|range| range.start());
@@ -206,7 +175,7 @@ fn text_conformance_failure(
 }
 
 fn document_byte_failure(
-    exec: &mut ParseServices<'_, '_, '_>,
+    exec: &mut ParseContext<'_, '_>,
     raw_offset: Option<u64>,
     reason: &'static str,
     missing_range_reason: &'static str,
@@ -217,71 +186,33 @@ fn document_byte_failure(
     }
 }
 
-pub(crate) fn scan_token_ranges<'region, 'op, 'session>(
-    exec: &mut ParseChildren<'region, 'op, 'session>,
-    scan_work: &ParseWorkLayout<'op, 1>,
-    scratch: &mut TokenScanScratch,
+pub(crate) fn scan_token_ranges<'session, 'inv: 'session>(
+    context: &mut ParseContext<'session, 'inv>,
     line: &str,
     resource: &'static str,
-    mut inspect: impl FnMut(usize, char) -> Result<(), ParsePieceError<ObjFailure>>,
-    mut visit: impl FnMut(&mut ParseChildren<'region, 'op, 'session>, usize, usize) -> ParseResult<()>,
+    mut inspect: impl FnMut(&mut ParseContext<'session, 'inv>, usize, char) -> ParseResult<()>,
+    mut visit: impl FnMut(&mut ParseContext<'session, 'inv>, usize, usize) -> ParseResult<()>,
 ) -> ParseResult<Option<usize>> {
     let mut token_start = None;
-    let mut chunk_start = 0usize;
-
+    let mut chunk_start = 0;
     while chunk_start < line.len() {
         let chunk_end = str_chunk_end(line, chunk_start);
-        let mut scanned_len = 0usize;
-        let amount = usize_amount(&exec.services()?, chunk_end - chunk_start, resource)?;
-        let errors = exec.error_view();
-        exec.child(scan_work, [amount], |work| {
-            work.run([amount], || -> ParseResult<()> {
-                for (relative, character) in line[chunk_start..chunk_end].char_indices() {
-                    let offset =
-                        u16::try_from(relative).map_err(|_| errors.allocation_failure(resource))?;
-                    let stored_offset = scratch
-                        .offsets
-                        .get_mut(scanned_len)
-                        .ok_or_else(|| errors.allocation_failure(resource))?;
-                    let stored_character = scratch
-                        .characters
-                        .get_mut(scanned_len)
-                        .ok_or_else(|| errors.allocation_failure(resource))?;
-                    *stored_offset = offset;
-                    *stored_character = character;
-                    scanned_len = scanned_len
-                        .checked_add(1)
-                        .ok_or_else(|| errors.allocation_failure(resource))?;
-                }
-                Ok(())
-            })
-        })?;
-
-        // Token visitors can meter their own work, so semantic callbacks run only after the
-        // bounded scan capability has closed. The fixed buffer avoids an unmetered allocation or
-        // a second UTF-8 decode pass while preserving callback order.
-        for (&relative, &character) in scratch.offsets[..scanned_len]
-            .iter()
-            .zip(&scratch.characters[..scanned_len])
-        {
-            let index = chunk_start
-                .checked_add(usize::from(relative))
-                .ok_or_else(|| exec.error_view().allocation_failure(resource))?;
+        context.charge(
+            ImportWorkClass::DecodeWork,
+            usize_amount(context, chunk_end - chunk_start, resource)?,
+        )?;
+        for (relative, character) in line[chunk_start..chunk_end].char_indices() {
+            let index = chunk_start + relative;
             if character == '#' {
                 if let Some(start) = token_start.take() {
-                    visit(exec, start, index)?;
+                    visit(context, start, index)?;
                 }
                 return Ok(Some(index));
             }
-            if let Err(cause) = inspect(index, character) {
-                return Err(match cause {
-                    ParsePieceError::Parse(cause) => cause,
-                    ParsePieceError::Format(cause) => exec.services()?.format_failure(cause),
-                });
-            }
+            inspect(context, index, character)?;
             if character.is_whitespace() {
                 if let Some(start) = token_start.take() {
-                    visit(exec, start, index)?;
+                    visit(context, start, index)?;
                 }
             } else if token_start.is_none() {
                 token_start = Some(index);
@@ -289,9 +220,8 @@ pub(crate) fn scan_token_ranges<'region, 'op, 'session>(
         }
         chunk_start = chunk_end;
     }
-
     if let Some(start) = token_start {
-        visit(exec, start, line.len())?;
+        visit(context, start, line.len())?;
     }
     Ok(None)
 }
@@ -300,48 +230,56 @@ pub(crate) fn read_obj(
     options: &ObjImportOptions,
     context: &mut ParseContext<'_, '_>,
 ) -> ParseResult<()> {
-    let parsed = context.with_execution(|root| {
-        let source = root.services()?.diagnostic_source();
-        with_obj_text(
-            &mut root.children()?,
-            options,
-            source,
-            "obj-primary-text",
-            |exec, text, recoveries| obj::parse(exec, text, recoveries),
-        )
-    })?;
-    let materials = context
-        .with_execution(|exec| mtl::load_libraries(exec, options, parsed.mtllibs.as_slice()))?;
-
+    let source = context.diagnostic_source();
+    let parsed = with_obj_text(context, options, source, "obj-primary-text", obj::parse)?;
+    let materials = mtl::load_libraries(context, options, parsed.mtllibs.as_slice())?;
     mesh_builder::scene_from_parsed(context, parsed, &materials)
 }
 
-fn invalid_utf8_failure(exec: &mut ParseServices<'_, '_, '_>, raw_offset: u64) -> ParseFailure {
-    exec.format_failure(ObjFailure::invalid_utf8_at(raw_offset))
+fn invalid_utf8_failure(context: &mut ParseContext<'_, '_>, raw_offset: u64) -> ParseFailure {
+    context.format_failure(ObjFailure::invalid_utf8_at(raw_offset))
 }
 
-pub(crate) fn max_text_value_bytes(exec: &ParseServices<'_, '_, '_>) -> usize {
-    exec.limits().max_string_bytes
+pub(crate) fn max_text_value_bytes(context: &ParseContext<'_, '_>) -> usize {
+    context.limits().max_string_bytes
 }
 
 pub(crate) fn enforce_text_value_limit(
-    exec: &ParseServices<'_, '_, '_>,
+    context: &ParseContext<'_, '_>,
     bytes: usize,
     _resource: &'static str,
 ) -> ParseResult<()> {
-    exec.enforce_resource_limit(
+    context.enforce_resource_limit(
         "string-bytes",
-        usize_amount(exec, bytes, "string-bytes")?,
-        usize_amount(exec, exec.limits().max_string_bytes, "string-bytes")?,
+        usize_amount(context, bytes, "string-bytes")?,
+        usize_amount(context, context.limits().max_string_bytes, "string-bytes")?,
     )
 }
 
+pub(crate) fn owned_string<'session>(
+    context: &mut ParseContext<'session, '_>,
+    value: &str,
+    resource: &'static str,
+) -> ParseResult<MeteredString<'session>> {
+    enforce_text_value_limit(context, value.len(), resource)?;
+    let mut output = context.string(resource);
+    let mut start = 0;
+    while start < value.len() {
+        let end = str_chunk_end(value, start);
+        context.charge(
+            ImportWorkClass::StringBytes,
+            usize_amount(context, end - start, resource)?,
+        )?;
+        context.append(&mut output, &value[start..end])?;
+        start = end;
+    }
+    Ok(output)
+}
+
 fn str_chunk_end(text: &str, start: usize) -> usize {
-    let mut end = start
-        .checked_add(SCAN_CHUNK_BYTES)
-        .map_or(text.len(), |end| end.min(text.len()));
-    while end > start && !text.is_char_boundary(end) {
+    let mut end = start.saturating_add(SCAN_CHUNK_BYTES).min(text.len());
+    while !text.is_char_boundary(end) {
         end -= 1;
     }
-    if end == start { text.len() } else { end }
+    end
 }

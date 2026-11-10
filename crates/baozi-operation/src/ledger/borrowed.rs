@@ -40,6 +40,19 @@ impl<'loan, O, P, D> LedgerView<'loan, O, P, D> {
         self.storage.reborrow()
     }
 
+    pub(crate) fn charge_attempted_indexed<const N: usize>(
+        &mut self,
+        dimensions: [D; N],
+        amounts: [u64; N],
+        hints: [usize; N],
+    ) -> Result<(), LedgerCause<D>>
+    where
+        D: Copy + Ord,
+    {
+        self.work
+            .charge_attempted_indexed(dimensions, amounts, hints)
+    }
+
     pub(crate) fn as_read(&self) -> LedgerReadView<'_, O, P, D> {
         LedgerReadView {
             identity: self.identity,
@@ -88,6 +101,13 @@ impl<'loan, O, P, D> LedgerView<'loan, O, P, D> {
         self,
     ) -> Result<super::exclusive::WorkAndStorage<'loan, O, P, D>, LedgerCause<D>> {
         self.check_work_quiescent()?;
+        self.into_service()
+    }
+
+    /// Splits uniquely borrowed host services; actual work and final publication own quiescence.
+    pub(crate) fn into_service(
+        self,
+    ) -> Result<super::exclusive::WorkAndStorage<'loan, O, P, D>, LedgerCause<D>> {
         self.work.as_read().ensure_active(WorkGrant::Ordinary)?;
         Ok((
             ExclusiveWork {

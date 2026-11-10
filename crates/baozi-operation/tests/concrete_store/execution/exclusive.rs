@@ -8,12 +8,12 @@ use baozi_operation::__retained_store_integration::activation::StoreInvocationEr
 use baozi_operation::__retained_store_integration::authority::RetainedStorage;
 
 #[derive(Debug)]
-enum ParsePieceError {
+enum SemanticActionError {
     Runtime(StoreInvocationError),
     Semantic { code: u32, identity: Rc<()> },
 }
 
-impl From<StoreInvocationError> for ParsePieceError {
+impl From<StoreInvocationError> for SemanticActionError {
     fn from(cause: StoreInvocationError) -> Self {
         Self::Runtime(cause)
     }
@@ -216,7 +216,7 @@ fn rejected_action_result_drop_unwind_keeps_original_control_and_disposes_storag
 }
 
 #[test]
-fn normal_parser_error_retains_only_verified_piece_and_the_original_semantic_owner() {
+fn normal_action_error_retains_only_verified_work_and_the_original_semantic_owner() {
     let factory = factory(1);
     let account = account(&factory);
     let signal = CountedCancellation::default();
@@ -230,47 +230,32 @@ fn normal_parser_error_retains_only_verified_piece_and_the_original_semantic_own
     signal.polls.store(0, Ordering::SeqCst);
     let semantic_owner = Rc::new(());
     let mut physical = [0; 3];
-    let result = operation.with_exclusive_execution::<_, ParsePieceError>(|context| {
+    let result = operation.with_exclusive_execution::<_, SemanticActionError>(|context| {
         let layout = context.bind_group([keys.other_dimension])?;
-        let result = context.parser_child::<_, ParsePieceError, 1>(
+        context.run_action(layout, [1], 7, || physical[0] = 17)?;
+        let result = context.run_fallible_action(
             layout,
-            [2],
-            [None],
-            |child| -> Result<(), ParsePieceError> {
-                child.run_prefix([1], 7, || {
-                    physical[0] = 17;
-                    Ok::<_, ParsePieceError>(())
-                })?;
-                child.run_prefix([1], 11, || -> Result<(), ParsePieceError> {
-                    physical[1] = 29;
-                    Err(ParsePieceError::Semantic {
-                        code: 41,
-                        identity: Rc::clone(&semantic_owner),
-                    })
-                })?;
-                child.run_prefix([0], 1, || {
-                    physical[2] = 1;
-                    Ok::<_, ParsePieceError>(())
-                })?;
-                Ok(())
+            [1],
+            11,
+            || -> Result<(), SemanticActionError> {
+                physical[1] = 29;
+                Err(SemanticActionError::Semantic {
+                    code: 41,
+                    identity: Rc::clone(&semantic_owner),
+                })
             },
-        );
+        )?;
         assert_eq!(context.work_counters(keys.other_dimension)?, (2, 1, 0));
-        assert!(
-            context
-                .run_action(layout, [1], 1, || physical[2] = 1)
-                .is_err()
-        );
         result
     });
     match result {
-        Err(ParsePieceError::Semantic { code: 41, identity }) => {
+        Err(SemanticActionError::Semantic { code: 41, identity }) => {
             assert!(Rc::ptr_eq(&identity, &semantic_owner))
         }
-        Err(ParsePieceError::Runtime(cause)) => {
+        Err(SemanticActionError::Runtime(cause)) => {
             panic!("runtime cleanup replaced semantic error: {cause}")
         }
-        other => panic!("unexpected parser result: {other:?}"),
+        other => panic!("unexpected action result: {other:?}"),
     }
     assert_eq!(physical, [17, 29, 0]);
     assert_eq!(signal.polls.load(Ordering::SeqCst), 1);
@@ -310,7 +295,7 @@ impl CancellationSignal for BoundaryCancellation {
 }
 
 #[test]
-fn postallocation_control_rejection_drops_real_backing_before_the_next_child_piece() {
+fn postallocation_control_rejection_drops_real_backing_before_the_next_action() {
     let factory = factory(1);
     let account = account(&factory);
     let signal = BoundaryCancellation::new();
@@ -331,24 +316,14 @@ fn postallocation_control_rejection_drops_real_backing_before_the_next_child_pie
     let next_piece = Cell::new(0);
     let result = operation.with_exclusive_execution::<_, StoreInvocationError>(|context| {
         let layout = context.bind_group([keys.other_dimension])?;
-        context.parser_parent::<_, StoreInvocationError, 1>(layout, [1], [None], |parent| {
-            parent.child::<_, StoreInvocationError, 1>(layout, [1], [None], |child| {
-                let _storage = child.allocate_bytes(keys.phase, keys.dimension, 5)?;
-                child.run_prefix([1], 2, || {
-                    next_piece.set(1);
-                    Ok(())
-                })
-            })?;
-            parent.run_prefix([1], 3, || Ok(()))
-        })
+        let _storage = context.allocate_bytes(keys.phase, keys.dimension, 5)?;
+        context.run_action(layout, [1], 2, || next_piece.set(1))
     });
     assert!(matches!(
         result,
-        Err(StoreInvocationError::Runtime(StoreRuntimeError::Control(
-            ControlCause::Cancelled {
-                origin: CancellationOrigin::Signal
-            }
-        )))
+        Err(StoreRuntimeError::Control(ControlCause::Cancelled {
+            origin: CancellationOrigin::Signal
+        }))
     ));
     assert_eq!(signal.polls.load(Ordering::SeqCst), 3);
     assert_eq!(next_piece.get(), 0);
@@ -367,11 +342,9 @@ fn postallocation_control_rejection_drops_real_backing_before_the_next_child_pie
     });
     assert!(matches!(
         reentry,
-        Err(StoreInvocationError::Runtime(StoreRuntimeError::Control(
-            ControlCause::Cancelled {
-                origin: CancellationOrigin::Signal
-            }
-        )))
+        Err(StoreRuntimeError::Control(ControlCause::Cancelled {
+            origin: CancellationOrigin::Signal
+        }))
     ));
     assert_eq!(reentered.get(), 0);
     assert_eq!(signal.polls.load(Ordering::SeqCst), 3);
@@ -395,7 +368,7 @@ fn postallocation_control_rejection_drops_real_backing_before_the_next_child_pie
         baseline.attempted() + 2,
         baseline.consumed() + 2,
     );
-    assert_work(&evidence, keys.other_dimension, 2, 0);
+    assert_work(&evidence, keys.other_dimension, 0, 0);
     assert!(!account.snapshot().poisoned());
 }
 
@@ -453,11 +426,9 @@ fn final_poll_rejection_drops_returned_real_owner_and_preserves_control_through_
         } else {
             assert!(matches!(
                 result,
-                Ok(Err(StoreInvocationError::Runtime(
-                    StoreRuntimeError::Control(ControlCause::Cancelled {
-                        origin: CancellationOrigin::Signal
-                    })
-                )))
+                Ok(Err(StoreRuntimeError::Control(ControlCause::Cancelled {
+                    origin: CancellationOrigin::Signal
+                })))
             ));
         }
         assert_eq!(drops.get(), 1);
@@ -481,7 +452,7 @@ fn final_poll_rejection_drops_returned_real_owner_and_preserves_control_through_
 }
 
 #[test]
-fn nested_parser_allocation_internal_share_and_escaping_storage_use_one_real_owner() {
+fn action_allocation_internal_share_and_escaping_storage_use_one_real_owner() {
     let factory = factory(1);
     let account = account(&factory);
     let mut invocation_root = TestInvocationRoot::new();
@@ -499,43 +470,17 @@ fn nested_parser_allocation_internal_share_and_escaping_storage_use_one_real_own
     let mut output = [0; 3];
     let storage = operation
         .with_exclusive_execution::<_, StoreInvocationError>(|context| {
-            let parent_layout = context.bind_group([keys.other_dimension])?;
-            let storage = context.parser_parent::<_, StoreInvocationError, 1>(
-                parent_layout,
-                [2],
-                [None],
-                |parent| {
-                    let child_layout = parent.bind_group([keys.other_dimension])?;
-                    let storage = parent.child::<_, StoreInvocationError, 1>(
-                        child_layout,
-                        [3],
-                        [Some(3)],
-                        |child| {
-                            child.run_prefix([1], 7, || {
-                                output[0] = 1;
-                                Ok::<(), StoreInvocationError>(())
-                            })?;
-                            let storage = child.allocate_bytes(keys.phase, keys.dimension, 5)?;
-                            assert!(storage.as_ref().capacity() >= 5);
-                            assert!(storage.as_ref().capacity() <= 8);
-                            assert_eq!(
-                                physical_delta(physical, account.snapshot()),
-                                (storage.as_ref().capacity() as u64, 1)
-                            );
-                            child.run_prefix([2], 11, || {
-                                output[1] = 2;
-                                Ok::<(), StoreInvocationError>(())
-                            })?;
-                            Ok(storage)
-                        },
-                    )?;
-                    parent.run_prefix([2], 5, || {
-                        output[2] = 3;
-                        Ok::<(), StoreInvocationError>(())
-                    })?;
-                    Ok(storage)
-                },
-            )?;
+            let layout = context.bind_group([keys.other_dimension])?;
+            context.run_action(layout, [1], 7, || output[0] = 1)?;
+            let storage = context.allocate_bytes(keys.phase, keys.dimension, 5)?;
+            assert!(storage.as_ref().capacity() >= 5);
+            assert!(storage.as_ref().capacity() <= 8);
+            assert_eq!(
+                physical_delta(physical, account.snapshot()),
+                (storage.as_ref().capacity() as u64, 1)
+            );
+            context.run_action(layout, [2], 11, || output[1] = 2)?;
+            context.run_action(layout, [2], 5, || output[2] = 3)?;
             assert_eq!(context.work_counters(keys.other_dimension)?, (5, 5, 0));
             assert_eq!(
                 context.work_counters(keys.dimension)?,
@@ -676,11 +621,9 @@ fn weighted_frontier_observes_real_cancellation_before_the_next_admission() {
     });
     assert!(matches!(
         result,
-        Err(StoreInvocationError::Runtime(StoreRuntimeError::Control(
-            ControlCause::Cancelled {
-                origin: CancellationOrigin::Signal
-            }
-        )))
+        Err(StoreRuntimeError::Control(ControlCause::Cancelled {
+            origin: CancellationOrigin::Signal
+        }))
     ));
     assert_eq!(physical, 2);
     assert_eq!(signal.polls.load(Ordering::SeqCst), 2);
@@ -706,59 +649,13 @@ fn invalid_action_weights_deny_the_leaf_without_attempting_numeric_work() {
                 let layout = context.bind_group([keys.other_dimension])?;
                 context.run_action(layout, [1], cost, || physical.set(1))
             }),
-            Err(StoreInvocationError::Runtime(
-                StoreRuntimeError::FallbackOnly
-            ))
+            Err(StoreRuntimeError::FallbackOnly)
         ));
         assert_eq!(physical.get(), 0);
         let evidence =
             rejected_success_evidence(operation, StorePreparationFailureClass::ProductGraph);
         assert_work(&evidence, keys.other_dimension, 0, 0);
     }
-}
-
-#[test]
-fn direct_parser_denial_keeps_the_literal_item_index_and_caller_ordered_attempts() {
-    let factory = factory(1);
-    let account = account(&factory);
-    let signal = CountedCancellation::default();
-    let mut invocation_root = TestInvocationRoot::new();
-    let (mut operation, keys) = operation_with_work_policy(
-        &mut invocation_root,
-        &account,
-        OperationControl::default().with_cancellation(signal.clone()),
-        DimensionPolicy::counter(8, 8, 0),
-    );
-    signal.polls.store(0, Ordering::SeqCst);
-    let physical = Cell::new(0);
-    let result = operation.with_exclusive_execution::<_, StoreInvocationError>(|context| {
-        let layout = context.bind_group([
-            keys.other_dimension,
-            keys.other_dimension,
-            keys.other_dimension,
-        ])?;
-        context.parser_child::<_, StoreInvocationError, 3>(
-            layout,
-            [1, 3, 2],
-            [None, Some(2), None],
-            |_child| {
-                physical.set(1);
-                Ok(())
-            },
-        )
-    });
-    assert!(matches!(
-        result,
-        Err(StoreInvocationError::ItemLimit {
-            index: 1,
-            value: 3,
-            limit: 2
-        })
-    ));
-    assert_eq!(physical.get(), 0);
-    assert_eq!(signal.polls.load(Ordering::SeqCst), 1);
-    let evidence = rejected_success_evidence(operation, StorePreparationFailureClass::Ledger);
-    assert_work(&evidence, keys.other_dimension, 4, 0);
 }
 
 #[test]
@@ -801,54 +698,6 @@ fn caught_leaf_panic_immediately_resolves_pending_and_prevents_more_physical_wor
     assert_eq!(signal.polls.load(Ordering::SeqCst), 1);
     let evidence = rejected_success_evidence(operation, StorePreparationFailureClass::ProductGraph);
     assert_work(&evidence, keys.other_dimension, 2, 1);
-}
-
-#[test]
-fn parser_prefix_panic_caught_inside_the_child_closes_its_channel_immediately() {
-    let factory = factory(1);
-    let account = account(&factory);
-    let signal = CountedCancellation::default();
-    let mut invocation_root = TestInvocationRoot::new();
-    let (mut operation, keys) = operation_with_work_policy(
-        &mut invocation_root,
-        &account,
-        OperationControl::default().with_cancellation(signal.clone()),
-        DimensionPolicy::counter(8, 8, 0),
-    );
-    signal.polls.store(0, Ordering::SeqCst);
-    let mut physical = 0;
-    let result = operation.with_exclusive_execution::<_, StoreInvocationError>(|context| {
-        let layout = context.bind_group([keys.other_dimension])?;
-        context.parser_parent::<_, StoreInvocationError, 1>(layout, [1], [None], |parent| {
-            parent.child::<_, StoreInvocationError, 1>(layout, [2], [None], |child| {
-                child.run_prefix([1], 2, || {
-                    physical += 1;
-                    Ok::<(), StoreInvocationError>(())
-                })?;
-                assert!(
-                    catch_unwind(AssertUnwindSafe(|| child.run_prefix(
-                        [1],
-                        2,
-                        || -> Result<(), StoreInvocationError> {
-                            physical += 1;
-                            panic!("parser prefix");
-                        }
-                    )))
-                    .is_err()
-                );
-                child.run_prefix([1], 2, || {
-                    physical += 1;
-                    Ok::<(), StoreInvocationError>(())
-                })
-            })?;
-            parent.run_prefix([1], 2, || Ok(()))
-        })
-    });
-    assert!(result.is_err());
-    assert_eq!(physical, 2);
-    assert_eq!(signal.polls.load(Ordering::SeqCst), 1);
-    let evidence = rejected_success_evidence(operation, StorePreparationFailureClass::ProductGraph);
-    assert_work(&evidence, keys.other_dimension, 3, 1);
 }
 
 struct DropProbe {
@@ -976,64 +825,17 @@ fn explicit_policy_tightening_denies_the_next_capture_without_polling_again() {
     });
     assert!(matches!(
         result,
-        Err(StoreInvocationError::Runtime(StoreRuntimeError::Ledger(
-            LedgerCause::LimitExceeded {
-                class: CounterClass::Attempted,
-                value: 2,
-                limit: 1,
-                ..
-            }
-        )))
+        Err(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
+            class: CounterClass::Attempted,
+            value: 2,
+            limit: 1,
+            ..
+        }))
     ));
     assert_eq!(physical, 1);
     assert_eq!(signal.polls.load(Ordering::SeqCst), 1);
     let evidence = rejected_success_evidence(operation, StorePreparationFailureClass::Ledger);
     assert_work(&evidence, keys.other_dimension, 2, 1);
-}
-
-#[test]
-#[allow(
-    forgetting_references,
-    reason = "a client may forget its borrow but cannot forget the host's frame"
-)]
-fn forgetting_a_parser_borrow_cannot_forget_zero_or_incomplete_host_ownership() {
-    for amount in [0, 1] {
-        let factory = factory(1);
-        let account = account(&factory);
-        let mut invocation_root = TestInvocationRoot::new();
-        let (mut operation, keys) = operation_with_work_policy(
-            &mut invocation_root,
-            &account,
-            OperationControl::default(),
-            DimensionPolicy::counter(8, 8, 0),
-        );
-        let result = operation.with_exclusive_execution::<_, StoreInvocationError>(|context| {
-            let layout = context.bind_group([keys.other_dimension])?;
-            context.parser_parent::<_, StoreInvocationError, 1>(
-                layout,
-                [amount],
-                [None],
-                |parent| {
-                    std::mem::forget(parent);
-                    Ok(())
-                },
-            )
-        });
-        if amount == 0 {
-            result.unwrap();
-            assert!(matches!(
-                operation
-                    .prepare_evidence_only_success(final_progress())
-                    .unwrap(),
-                PreparedStoreEvidenceOnlyOutcome::Success(_)
-            ));
-        } else {
-            assert!(result.is_err());
-            let evidence =
-                rejected_success_evidence(operation, StorePreparationFailureClass::ProductGraph);
-            assert_work(&evidence, keys.other_dimension, 1, 0);
-        }
-    }
 }
 
 #[test]

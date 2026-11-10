@@ -93,7 +93,7 @@ fn non_ascii_ascii_body_grammar_is_rejected_at_first_raw_byte() -> TestResult<()
 }
 
 #[test]
-fn trailing_invalid_utf8_preserves_inert_evidence_offset_and_failed_record_accounting()
+fn trailing_invalid_utf8_preserves_inert_evidence_offset_and_admitted_record_accounting()
 -> TestResult<()> {
     const HEADER: &[u8] = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n";
 
@@ -158,7 +158,7 @@ fn forbidden_bom_is_terminal_at_raw_offset_zero() -> TestResult<()> {
         .ledger()
         .dimension(ImportDimension::DecodeWork)
         .expect("forbidden BOM classification must publish bounded decode work");
-    assert_eq!((decode.attempted(), decode.consumed()), (3, 3));
+    assert_eq!((decode.attempted(), decode.consumed()), (3, 0));
     Ok(())
 }
 
@@ -322,7 +322,7 @@ fn binary_body_bytes_are_not_scanned_as_ascii_text() -> TestResult<()> {
 }
 
 #[test]
-fn binary_payload_boundaries_preserve_first_bytes_and_consumed_text_evidence() -> TestResult<()> {
+fn binary_payload_boundaries_preserve_first_bytes_and_text_storage() -> TestResult<()> {
     const LF_HEADER: &[u8] = b"ply\nformat binary_little_endian 1.0\nelement vertex 1\nproperty uchar x\nproperty uchar y\nproperty uchar z\nend_header\n";
     const CRLF_HEADER: &[u8] = b"ply\r\nformat binary_little_endian 1.0\r\nelement vertex 1\r\nproperty uchar x\r\nproperty uchar y\r\nproperty uchar z\r\nend_header\r\n";
 
@@ -361,14 +361,19 @@ fn binary_payload_boundaries_preserve_first_bytes_and_consumed_text_evidence() -
                 .dimension(ImportDimension::LineIndexBytes)
                 .expect("binary header must publish line-index storage");
             assert!(decode.attempted() >= decode.consumed());
-            let consumed_text_evidence = (
-                decode.consumed(),
-                decoded.peak_live_bytes(),
-                line_index.peak_live_bytes(),
-            );
+            let text_storage = (decoded.peak_live_bytes(), line_index.peak_live_bytes());
             match expected_text_evidence {
-                Some(expected) => assert_eq!(consumed_text_evidence, expected),
-                None => expected_text_evidence = Some(consumed_text_evidence),
+                Some((baseline_work, expected_storage)) => {
+                    assert_eq!(text_storage, expected_storage);
+                    // Record scanning admits a fixed byte block before looking for its newline.
+                    // A longer binary suffix may enlarge that envelope without becoming text.
+                    let record_count = header.iter().filter(|&&byte| byte == b'\n').count();
+                    assert!(
+                        decode.attempted()
+                            <= baseline_work + (record_count * SCAN_CHUNK_BYTES) as u64
+                    );
+                }
+                None => expected_text_evidence = Some((decode.attempted(), text_storage)),
             }
         }
     }

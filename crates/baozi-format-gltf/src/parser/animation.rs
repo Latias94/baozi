@@ -5,15 +5,14 @@ use super::{
     validate_accessor,
 };
 use crate::document::schema as json;
-use baozi_import::ParseServices;
+use baozi_import::ParseContext;
 use baozi_import::authoring::{
     AnimationAuthoringBatch, AnimationChannelAuthoring, AnimationClipAuthoring,
     AnimationExtrapolation, AnimationInterpolation, AnimationTargetAuthoring, AnimationTimeDomain,
     AuthoringRange, NodeLocalId, Presence, Quat,
 };
 use baozi_import::{
-    DiagnosticCode, ImportStorageClass, ImportWorkClass, MeteredString, MeteredVec, ParseParser,
-    ParseRoot, SourceScopeEntityKind,
+    DiagnosticCode, ImportWorkClass, MeteredString, MeteredVec, SourceScopeEntityKind,
 };
 
 const MAX_CHANNEL_PROVENANCE_SOURCES: usize = 2 * AccessorSources::MAX_SOURCES;
@@ -135,73 +134,62 @@ pub(super) struct AnimationStorage<'scope> {
 }
 
 pub(super) fn preflight<'scope, 'document>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     gltf: &'document crate::document::Document<'_>,
     selected_nodes: &[bool],
 ) -> Result<AnimationContracts<'scope, 'document>> {
+    ctx.poll()?;
+    let value = preflight_inner(ctx, gltf, selected_nodes);
     {
         ctx.poll()?;
-        let value = preflight_inner(ctx, gltf, selected_nodes);
-        ctx.poll_result(value)
+        value
     }
 }
 
 fn preflight_inner<'scope, 'document>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     gltf: &'document crate::document::Document<'_>,
     selected_nodes: &[bool],
 ) -> Result<AnimationContracts<'scope, 'document>> {
     let source_animations = &gltf.tables().animations;
     let mut source_channel_count = 0usize;
     for (index, animation) in source_animations.iter().enumerate() {
-        super::poll_parser_loop(&mut ctx.services()?, index)?;
+        super::poll_parser_loop(ctx, index)?;
         source_channel_count = source_channel_count
             .checked_add(animation.channels.len())
-            .ok_or_else(|| {
-                ctx.error_view()
-                    .allocation_failure("gltf-animation-channel-count")
-            })?;
+            .ok_or_else(|| ctx.allocation_failure("gltf-animation-channel-count"))?;
     }
-    let node_target_count = selected_nodes.len().checked_mul(4).ok_or_else(|| {
-        ctx.error_view()
-            .allocation_failure("gltf-animation-target-count")
-    })?;
+    let node_target_count = selected_nodes
+        .len()
+        .checked_mul(4)
+        .ok_or_else(|| ctx.allocation_failure("gltf-animation-target-count"))?;
     let mut seen_targets = try_vec_filled(
-        &mut ctx.services()?,
-        ImportStorageClass::FormatNormalization,
+        ctx,
         node_target_count,
         usize::MAX,
         "gltf-animation-seen-targets",
     )?;
 
     let mut morph_widths = try_vec_filled(
-        &mut ctx.services()?,
-        ImportStorageClass::FormatNormalization,
+        ctx,
         gltf.tables().meshes.len(),
         None,
         "gltf-animation-morph-widths",
     )?;
     let mut clips = try_vec_capacity(
-        &mut ctx.services()?,
-        ImportStorageClass::FormatNormalization,
+        ctx,
         source_animations.len(),
         "gltf-animation-contract-clips",
     )?;
     let mut materialization_channels = try_vec_capacity(
-        &mut ctx.services()?,
-        ImportStorageClass::FormatNormalization,
+        ctx,
         source_channel_count,
         "gltf-animation-materialization-channels",
     )?;
-    let mut selected_animations = try_vec_capacity(
-        &mut ctx.services()?,
-        ImportStorageClass::FormatNormalization,
-        source_animations.len(),
-        "gltf-animation-selection",
-    )?;
+    let mut selected_animations =
+        try_vec_capacity(ctx, source_animations.len(), "gltf-animation-selection")?;
     let mut source_channels = try_vec_capacity(
-        &mut ctx.services()?,
-        ImportStorageClass::FormatNormalization,
+        ctx,
         source_channel_count,
         "gltf-animation-channel-selection",
     )?;
@@ -210,7 +198,6 @@ fn preflight_inner<'scope, 'document>(
     let mut retained_channel_count = 0usize;
     let mut visited_channels = 0usize;
 
-    let work_group = ctx.bind_group([ImportWorkClass::WorkUnits])?;
     for animation in gltf.animations() {
         let animation_index = animation.index();
         let source_animation = source_animations.get(animation_index).ok_or_else(|| {
@@ -226,20 +213,19 @@ fn preflight_inner<'scope, 'document>(
         let mut animation_cells = 0usize;
 
         for (channel_index, runtime_channel) in animation.channels().enumerate() {
-            let runtime_channel = ctx.child(&work_group, [1], |child| {
-                child.run([1], || Ok::<_, baozi_import::ParseFailure>(runtime_channel))
-            })?;
+            let runtime_channel = {
+                ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                runtime_channel
+            };
             if visited_channels.is_multiple_of(GEOMETRY_POLL_INTERVAL) {
                 ctx.poll()?;
             }
-            visited_channels = visited_channels.checked_add(1).ok_or_else(|| {
-                ctx.error_view()
-                    .allocation_failure("gltf-animation-channel-progress")
-            })?;
-            runtime_channel_count = runtime_channel_count.checked_add(1).ok_or_else(|| {
-                ctx.error_view()
-                    .allocation_failure("gltf-animation-runtime-channel-count")
-            })?;
+            visited_channels = visited_channels
+                .checked_add(1)
+                .ok_or_else(|| ctx.allocation_failure("gltf-animation-channel-progress"))?;
+            runtime_channel_count = runtime_channel_count
+                .checked_add(1)
+                .ok_or_else(|| ctx.allocation_failure("gltf-animation-runtime-channel-count"))?;
             let source_channel = source_animation
                 .channels
                 .get(channel_index)
@@ -276,7 +262,7 @@ fn preflight_inner<'scope, 'document>(
                 channel_index,
             };
             let input = validate_accessor(
-                &mut ctx.services()?,
+                ctx,
                 gltf,
                 sampler.input.value(),
                 owner,
@@ -293,10 +279,9 @@ fn preflight_inner<'scope, 'document>(
             }
             if !selected {
                 source_channels.try_push_reserved(SourceChannelDisposition::ScopeOmitted)?;
-                animation_cells = animation_cells.checked_add(input.count).ok_or_else(|| {
-                    ctx.error_view()
-                        .allocation_failure("gltf-animation-duration-cells")
-                })?;
+                animation_cells = animation_cells
+                    .checked_add(input.count)
+                    .ok_or_else(|| ctx.allocation_failure("gltf-animation-duration-cells"))?;
                 materialization_channels.try_push_reserved(
                     AnimationMaterializationContract::DurationOnly(AnimationDurationContract {
                         source: runtime_channel,
@@ -311,10 +296,7 @@ fn preflight_inner<'scope, 'document>(
             let seen_index = source_node_index
                 .checked_mul(4)
                 .and_then(|base| base.checked_add(property.target_slot()))
-                .ok_or_else(|| {
-                    ctx.error_view()
-                        .allocation_failure("gltf-animation-target-index")
-                })?;
+                .ok_or_else(|| ctx.allocation_failure("gltf-animation-target-index"))?;
             let seen = seen_targets
                 .as_mut_slice()
                 .get_mut(seen_index)
@@ -388,7 +370,7 @@ fn preflight_inner<'scope, 'document>(
                 )));
             }
             let output = validate_accessor(
-                &mut ctx.services()?,
+                ctx,
                 gltf,
                 sampler.output.value(),
                 owner,
@@ -410,10 +392,7 @@ fn preflight_inner<'scope, 'document>(
                         1
                     })
                 })
-                .ok_or_else(|| {
-                    ctx.error_view()
-                        .allocation_failure("gltf-animation-output-count")
-                })?;
+                .ok_or_else(|| ctx.allocation_failure("gltf-animation-output-count"))?;
             if output.count != expected_output_count {
                 return Err(gltf_parse_error(format_args!(
                     "glTF animation {animation_index} channel {channel_index} output accessor count {} does not match expected {expected_output_count}",
@@ -423,18 +402,14 @@ fn preflight_inner<'scope, 'document>(
             let output_cells = output
                 .count
                 .checked_mul(property.accessor_width())
-                .ok_or_else(|| {
-                    ctx.error_view()
-                        .allocation_failure("gltf-animation-output-cells")
-                })?;
-            let cell_count = input.count.checked_add(output_cells).ok_or_else(|| {
-                ctx.error_view()
-                    .allocation_failure("gltf-animation-channel-cells")
-            })?;
-            animation_cells = animation_cells.checked_add(cell_count).ok_or_else(|| {
-                ctx.error_view()
-                    .allocation_failure("gltf-animation-total-cells")
-            })?;
+                .ok_or_else(|| ctx.allocation_failure("gltf-animation-output-cells"))?;
+            let cell_count = input
+                .count
+                .checked_add(output_cells)
+                .ok_or_else(|| ctx.allocation_failure("gltf-animation-channel-cells"))?;
+            animation_cells = animation_cells
+                .checked_add(cell_count)
+                .ok_or_else(|| ctx.allocation_failure("gltf-animation-total-cells"))?;
             materialization_channels.try_push_reserved(
                 AnimationMaterializationContract::Retained(AnimationChannelContract {
                     source: runtime_channel,
@@ -453,10 +428,7 @@ fn preflight_inner<'scope, 'document>(
             animation_selected = true;
             animation_retained_channel_count = animation_retained_channel_count
                 .checked_add(1)
-                .ok_or_else(|| {
-                    ctx.error_view()
-                        .allocation_failure("gltf-animation-retained-channel-count")
-                })?;
+                .ok_or_else(|| ctx.allocation_failure("gltf-animation-retained-channel-count"))?;
         }
 
         if runtime_channel_count != source_animation.channels.len() {
@@ -468,27 +440,17 @@ fn preflight_inner<'scope, 'document>(
         let materialization_count = materialization_channels
             .len()
             .checked_sub(materialization_offset)
-            .ok_or_else(|| {
-                ctx.error_view()
-                    .allocation_failure("gltf-animation-materialization-range")
-            })?;
+            .ok_or_else(|| ctx.allocation_failure("gltf-animation-materialization-range"))?;
         if animation_selected {
             total_name_bytes = total_name_bytes
                 .checked_add(animation.name().map_or(0, str::len))
-                .ok_or_else(|| {
-                    ctx.error_view()
-                        .allocation_failure("gltf-animation-name-bytes")
-                })?;
-            total_cells = total_cells.checked_add(animation_cells).ok_or_else(|| {
-                ctx.error_view()
-                    .allocation_failure("gltf-animation-total-cells")
-            })?;
+                .ok_or_else(|| ctx.allocation_failure("gltf-animation-name-bytes"))?;
+            total_cells = total_cells
+                .checked_add(animation_cells)
+                .ok_or_else(|| ctx.allocation_failure("gltf-animation-total-cells"))?;
             retained_channel_count = retained_channel_count
                 .checked_add(animation_retained_channel_count)
-                .ok_or_else(|| {
-                    ctx.error_view()
-                        .allocation_failure("gltf-animation-retained-channel-count")
-                })?;
+                .ok_or_else(|| ctx.allocation_failure("gltf-animation-retained-channel-count"))?;
             clips.try_push_reserved(AnimationClipContract {
                 source_index: animation_index,
                 name: animation.name(),
@@ -501,12 +463,9 @@ fn preflight_inner<'scope, 'document>(
         }
         let source_channel_end = source_channel_offset
             .checked_add(runtime_channel_count)
-            .ok_or_else(|| {
-                ctx.error_view()
-                    .allocation_failure("gltf-animation-channel-range")
-            })?;
+            .ok_or_else(|| ctx.allocation_failure("gltf-animation-channel-range"))?;
         record_channel_losses(
-            &mut ctx.services()?,
+            ctx,
             animation_index,
             source_channels
                 .as_slice()
@@ -537,16 +496,13 @@ fn preflight_inner<'scope, 'document>(
 }
 
 fn record_channel_losses(
-    ctx: &mut ParseServices<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     animation_index: usize,
     dispositions: &[SourceChannelDisposition],
     animation_selected: bool,
 ) -> Result<()> {
-    let mut object_path = ctx.metered_string(
-        ImportStorageClass::FormatNormalization,
-        "gltf-animation-loss-object-path",
-    );
-    object_path.try_reserve(ctx, 48)?;
+    let mut object_path = ctx.string("gltf-animation-loss-object-path");
+    ctx.reserve_string(&mut object_path, 48)?;
     for (channel_index, disposition) in dispositions.iter().copied().enumerate() {
         if channel_index.is_multiple_of(super::GEOMETRY_POLL_INTERVAL) {
             ctx.poll()?;
@@ -560,8 +516,8 @@ fn record_channel_losses(
             ),
         };
         object_path.truncate(0);
-        object_path.try_write_fmt(
-            ctx,
+        ctx.write_fmt(
+            &mut object_path,
             format_args!("/animations/{animation_index}/channels/{channel_index}"),
         )?;
         let code = DiagnosticCode::new(code).map_err(|_| {
@@ -631,26 +587,24 @@ fn output_contract(property: AnimationProperty) -> AccessorContract {
 }
 
 pub(super) fn build_storage<'scope>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     buffers: &[Option<BufferData<'_>>],
     node_ids: &[Option<NodeLocalId>],
     mesh_instances: &[MeshInstanceStorage],
     contracts: &AnimationContracts<'_, '_>,
 ) -> Result<AnimationStorage<'scope>> {
     let mut instance_ids = try_vec_filled(
-        &mut ctx.services()?,
-        ImportStorageClass::FormatNormalization,
+        ctx,
         node_ids.len(),
         None,
         "gltf-animation-mesh-instance-map",
     )?;
-    let work_group = ctx.bind_group([ImportWorkClass::WorkUnits])?;
+
     for (ordinal, instance) in mesh_instances.iter().enumerate() {
-        let source_node_index = ctx.child(&work_group, [1], |child| {
-            child.run([1], || {
-                Ok::<_, baozi_import::ParseFailure>(instance.source_node_index)
-            })
-        })?;
+        let source_node_index = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            instance.source_node_index
+        };
         let slot = instance_ids
             .as_mut_slice()
             .get_mut(source_node_index)
@@ -665,7 +619,7 @@ pub(super) fn build_storage<'scope>(
             )));
         }
         *slot = Some(authoring_u32(
-            &mut ctx.services()?,
+            ctx,
             ordinal,
             "gltf-animation-mesh-instance-index",
         )?);
@@ -675,234 +629,195 @@ pub(super) fn build_storage<'scope>(
         .materialization_channels
         .len()
         .checked_add(contracts.retained_channel_count)
-        .ok_or_else(|| {
-            ctx.error_view()
-                .allocation_failure("gltf-animation-provenance-count")
-        })?;
+        .ok_or_else(|| ctx.allocation_failure("gltf-animation-provenance-count"))?;
     let provenance_work = to_u64(accessor_count)
         .checked_mul(AccessorSources::COLLECTION_WORK_BOUND)
-        .ok_or_else(|| {
-            ctx.error_view()
-                .allocation_failure("gltf-animation-provenance-work")
-        })?;
+        .ok_or_else(|| ctx.allocation_failure("gltf-animation-provenance-work"))?;
     let available_provenance_count = {
-        let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-        ctx.child(&layout, [to_u64(buffers.len())], |child| -> Result<_> {
-            let mut count = 0usize;
-            for (index, buffer) in buffers.iter().enumerate() {
-                super::poll_parser_loop(&mut child.services()?, index)?;
-                child.run([1], || {
+        let mut count = 0usize;
+        for (index, buffer) in buffers.iter().enumerate() {
+            super::poll_parser_loop(ctx, index)?;
+            {
+                ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                {
                     count += usize::from(buffer.is_some());
-                    Ok::<_, baozi_import::ParseFailure>(())
-                })?;
-            }
-            Ok(count.max(1))
-        })
-    }?;
+                }
+            };
+        }
+        count.max(1)
+    };
     let maximum_channel_provenance = contracts
         .retained_channel_count
         .checked_mul(available_provenance_count.min(MAX_CHANNEL_PROVENANCE_SOURCES))
-        .ok_or_else(|| {
-            ctx.error_view()
-                .allocation_failure("gltf-animation-channel-provenance-count")
-        })?;
+        .ok_or_else(|| ctx.allocation_failure("gltf-animation-channel-provenance-count"))?;
     let mut maximum_pending_provenance = 0;
     let mut maximum_clip_provenance = 0usize;
     for clip in contracts.clips.as_slice() {
-        let counts = ctx.child(&work_group, [1], |child| {
-            child.run([1], || {
-                Ok::<_, baozi_import::ParseFailure>((
-                    clip.materialization_count,
-                    clip.retained_channel_count,
-                ))
-            })
-        })?;
+        let counts = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            (clip.materialization_count, clip.retained_channel_count)
+        };
         let references = counts
             .0
             .checked_add(counts.1)
             .and_then(|count| count.checked_mul(AccessorSources::MAX_SOURCES))
-            .ok_or_else(|| {
-                ctx.error_view()
-                    .allocation_failure("gltf-animation-clip-provenance-count")
-            })?;
+            .ok_or_else(|| ctx.allocation_failure("gltf-animation-clip-provenance-count"))?;
         maximum_pending_provenance = maximum_pending_provenance.max(references);
         maximum_clip_provenance = maximum_clip_provenance
             .checked_add(references.min(available_provenance_count))
-            .ok_or_else(|| {
-                ctx.error_view()
-                    .allocation_failure("gltf-animation-clip-provenance-count")
-            })?;
+            .ok_or_else(|| ctx.allocation_failure("gltf-animation-clip-provenance-count"))?;
     }
-    let provenance_layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-    let provenance_clips = ctx.child(&provenance_layout, [provenance_work], |child| {
-        child.run([provenance_work], || {
-            Ok::<_, ContentError>(contracts.clips.as_slice())
-        })
-    })?;
+
+    let provenance_clips = {
+        ctx.charge_batch([(ImportWorkClass::WorkUnits, provenance_work)])?;
+        contracts.clips.as_slice()
+    };
     let mut clip_provenance = try_vec_capacity(
-        &mut ctx.services()?,
-        ImportStorageClass::FormatNormalization,
+        ctx,
         maximum_clip_provenance,
         "gltf-animation-clip-provenance",
     )?;
     let mut clip_ranges = try_vec_capacity(
-        &mut ctx.services()?,
-        ImportStorageClass::FormatNormalization,
+        ctx,
         contracts.clips.len(),
         "gltf-animation-clip-source-ranges",
     )?;
     let mut pending = try_vec_capacity(
-        &mut ctx.services()?,
-        ImportStorageClass::FormatNormalization,
+        ctx,
         maximum_pending_provenance,
         "gltf-animation-pending-provenance",
     )?;
     for contract in provenance_clips {
         ctx.poll()?;
         let start = clip_provenance.len();
-        for channel in checked_contract_range(&mut ctx.services()?, contracts, *contract)? {
+        for channel in checked_contract_range(ctx, contracts, *contract)? {
             ctx.poll()?;
             let sampler = match channel {
                 AnimationMaterializationContract::Retained(channel) => channel.source.sampler(),
                 AnimationMaterializationContract::DurationOnly(channel) => channel.source.sampler(),
             };
-            let input = accessor_provenance(&mut ctx.services()?, buffers, sampler.input())?;
+            let input = accessor_provenance(ctx, buffers, sampler.input())?;
             pending.try_extend_from_slice_reserved(input.as_slice())?;
             if matches!(channel, AnimationMaterializationContract::Retained(_)) {
-                let output = accessor_provenance(&mut ctx.services()?, buffers, sampler.output())?;
+                let output = accessor_provenance(ctx, buffers, sampler.output())?;
                 pending.try_extend_from_slice_reserved(output.as_slice())?;
             }
         }
-        try_extend_provenance_unique(&mut ctx.children()?, &mut clip_provenance, &mut pending)?;
+        try_extend_provenance_unique(ctx, &mut clip_provenance, &mut pending)?;
         clip_ranges.try_push_reserved((start, clip_provenance.len() - start))?;
     }
     drop(pending);
+    ctx.enforce_resource_limit(
+        "max_animation_cells",
+        to_u64(contracts.total_cells),
+        to_u64(ctx.limits().max_animation_cells),
+    )?;
+    ctx.enforce_resource_limit(
+        "max_canonical_string_bytes",
+        to_u64(contracts.total_name_bytes),
+        to_u64(ctx.limits().max_canonical_string_bytes),
+    )?;
     let storage = {
-        let layout = ctx.bind_group([
-            ImportWorkClass::WorkUnits,
-            ImportWorkClass::AnimationCells,
-            ImportWorkClass::CanonicalStringBytes,
-        ])?;
-        ctx.child(
-            &layout,
-            [
-                to_u64(contracts.total_cells),
-                to_u64(contracts.total_cells),
-                to_u64(contracts.total_name_bytes),
-            ],
-            |child| -> Result<_> {
-                let mut clips = try_vec_capacity(
-                    &mut child.services()?,
-                    ImportStorageClass::SceneConstruction,
-                    contracts.clips.len(),
-                    "gltf-animation-storage-clips",
-                )?;
-                let mut channels = try_vec_capacity(
-                    &mut child.services()?,
-                    ImportStorageClass::SceneConstruction,
-                    contracts.retained_channel_count,
-                    "gltf-animation-storage-channels",
-                )?;
-                let mut channel_provenance = try_vec_capacity(
-                    &mut child.services()?,
-                    ImportStorageClass::FormatNormalization,
-                    maximum_channel_provenance,
-                    "gltf-animation-channel-provenance",
-                )?;
+        let mut clips =
+            try_vec_capacity(ctx, contracts.clips.len(), "gltf-animation-storage-clips")?;
+        let mut channels = try_vec_capacity(
+            ctx,
+            contracts.retained_channel_count,
+            "gltf-animation-storage-channels",
+        )?;
+        let mut channel_provenance = try_vec_capacity(
+            ctx,
+            maximum_channel_provenance,
+            "gltf-animation-channel-provenance",
+        )?;
 
-                for (clip_index, clip) in contracts.clips.as_slice().iter().enumerate() {
-                    child.poll()?;
-                    let materialization_channels =
-                        checked_contract_range(&mut child.services()?, contracts, *clip)?;
-                    let channel_offset = channels.len();
-                    let (provenance_offset, provenance_count) = clip_ranges.as_slice()[clip_index];
-                    let mut duration = 0.0_f64;
-                    for contract in materialization_channels {
-                        match contract {
-                            AnimationMaterializationContract::Retained(contract) => {
-                                let (channel, channel_duration) = read_channel(
-                                    child,
-                                    buffers,
-                                    node_ids,
-                                    instance_ids.as_slice(),
-                                    contract,
-                                    &mut channel_provenance,
-                                )?;
-                                duration = duration.max(channel_duration);
-                                channels.try_push_reserved(channel)?;
-                            }
-                            AnimationMaterializationContract::DurationOnly(contract) => {
-                                let (channel_duration, _sources) =
-                                    read_duration_channel(child, buffers, contract)?;
-                                duration = duration.max(channel_duration);
-                            }
-                        }
+        for (clip_index, clip) in contracts.clips.as_slice().iter().enumerate() {
+            ctx.poll()?;
+            let materialization_channels = checked_contract_range(ctx, contracts, *clip)?;
+            let channel_offset = channels.len();
+            let (provenance_offset, provenance_count) = clip_ranges.as_slice()[clip_index];
+            let mut duration = 0.0_f64;
+            for contract in materialization_channels {
+                match contract {
+                    AnimationMaterializationContract::Retained(contract) => {
+                        let (channel, channel_duration) = read_channel(
+                            ctx,
+                            buffers,
+                            node_ids,
+                            instance_ids.as_slice(),
+                            contract,
+                            &mut channel_provenance,
+                        )?;
+                        duration = duration.max(channel_duration);
+                        channels.try_push_reserved(channel)?;
                     }
-                    let name = clip
-                        .name
-                        .map(|name| -> Result<_> {
-                            let mut owned = child.services()?.metered_string(
-                                ImportStorageClass::FormatNormalization,
-                                "gltf-normalized-clip-name",
-                            );
-                            owned.try_reserve(&mut child.services()?, name.len())?;
-                            let mut rest = name;
-                            while !rest.is_empty() {
-                                child.poll()?;
-                                let mut end = rest.len().min(super::BYTE_POLL_INTERVAL);
-                                while !rest.is_char_boundary(end) {
-                                    end -= 1;
-                                }
-                                let (chunk, tail) = rest.split_at(end);
-                                child.append_string(
-                                    [0, 0, to_u64(chunk.len())],
-                                    &mut owned,
-                                    chunk,
-                                )?;
-                                rest = tail;
-                            }
-                            Ok(owned)
-                        })
-                        .transpose()?;
-                    clips.try_push_reserved(AnimationClipStorage {
-                        source_index: clip.source_index,
-                        name,
-                        duration,
-                        channel_offset,
-                        channel_count: clip.retained_channel_count,
-                        provenance_offset,
-                        provenance_count,
-                    })?;
+                    AnimationMaterializationContract::DurationOnly(contract) => {
+                        let (channel_duration, _sources) =
+                            read_duration_channel(ctx, buffers, contract)?;
+                        duration = duration.max(channel_duration);
+                    }
                 }
-                if channels.len() != contracts.retained_channel_count {
-                    return Err(ContentError::from(super::GltfFailure::internal(
-                        "animation storage did not materialize every admitted channel",
-                    )));
-                }
-                Ok(AnimationStorage {
-                    clips,
-                    channels,
-                    clip_provenance,
-                    channel_provenance,
+            }
+            let name = clip
+                .name
+                .map(|name| -> Result<_> {
+                    let mut owned = ctx.string("gltf-normalized-clip-name");
+                    ctx.reserve_string(&mut owned, name.len())?;
+                    let mut rest = name;
+                    while !rest.is_empty() {
+                        ctx.poll()?;
+                        let mut end = rest.len().min(super::BYTE_POLL_INTERVAL);
+                        while !rest.is_char_boundary(end) {
+                            end -= 1;
+                        }
+                        let (chunk, tail) = rest.split_at(end);
+                        {
+                            ctx.charge_batch([
+                                (ImportWorkClass::WorkUnits, 0),
+                                (ImportWorkClass::AnimationCells, 0),
+                                (ImportWorkClass::CanonicalStringBytes, to_u64(chunk.len())),
+                            ])?;
+                            ctx.append(&mut owned, chunk)
+                        }?;
+                        rest = tail;
+                    }
+                    Ok(owned)
                 })
-            },
-        )
-    }?;
+                .transpose()?;
+            clips.try_push_reserved(AnimationClipStorage {
+                source_index: clip.source_index,
+                name,
+                duration,
+                channel_offset,
+                channel_count: clip.retained_channel_count,
+                provenance_offset,
+                provenance_count,
+            })?;
+        }
+        if channels.len() != contracts.retained_channel_count {
+            return Err(ContentError::from(super::GltfFailure::internal(
+                "animation storage did not materialize every admitted channel",
+            )));
+        }
+        AnimationStorage {
+            clips,
+            channels,
+            clip_provenance,
+            channel_provenance,
+        }
+    };
     Ok(storage)
 }
 
 fn checked_contract_range<'a>(
-    ctx: &mut ParseServices<'_, '_, '_>,
+    ctx: &mut ParseContext<'_, '_>,
     contracts: &'a AnimationContracts<'_, '_>,
     clip: AnimationClipContract<'_>,
 ) -> Result<&'a [AnimationMaterializationContract<'a>]> {
     let end = clip
         .materialization_offset
         .checked_add(clip.materialization_count)
-        .ok_or_else(|| {
-            ctx.error_view()
-                .allocation_failure("gltf-animation-contract-range")
-        })?;
+        .ok_or_else(|| ctx.allocation_failure("gltf-animation-contract-range"))?;
     contracts
         .materialization_channels
         .as_slice()
@@ -915,17 +830,13 @@ fn checked_contract_range<'a>(
 }
 
 fn read_duration_channel(
-    ctx: &mut ParseParser<'_, '_, '_, '_, '_, 3, true>,
+    ctx: &mut ParseContext<'_, '_>,
     buffers: &[Option<BufferData<'_>>],
     contract: &AnimationDurationContract<'_>,
 ) -> Result<(f64, AccessorSources)> {
-    let source = accessor_provenance(
-        &mut ctx.services()?,
-        buffers,
-        contract.source.sampler().input(),
-    )?;
+    let source = accessor_provenance(ctx, buffers, contract.source.sampler().input())?;
     let source_accessor = contract.source.sampler().input();
-    let mut input = super::accessor::bind(&mut ctx.services()?, source_accessor, buffers)?
+    let mut input = super::accessor::bind(ctx, source_accessor, buffers)?
         .scalars()
         .ok_or_else(|| {
             channel_error_at(
@@ -937,9 +848,14 @@ fn read_duration_channel(
     let mut previous = None;
     for key in 0..contract.key_count {
         if key.is_multiple_of(GEOMETRY_POLL_INTERVAL) {
-            ctx.poll()?;
+            let count = (contract.key_count - key).min(GEOMETRY_POLL_INTERVAL);
+            let cells = to_u64(count);
+            ctx.charge_batch([
+                (ImportWorkClass::WorkUnits, cells),
+                (ImportWorkClass::AnimationCells, cells),
+            ])?;
         }
-        ctx.run([1, 1, 0], || -> Result<()> {
+        {
             let time = next_gltf_value("glTF animation duration input iteration", &mut input)?
                 .ok_or_else(|| {
                     channel_error_at(
@@ -955,8 +871,7 @@ fn read_duration_channel(
                 previous,
             )?;
             previous = Some(time);
-            Ok(())
-        })?;
+        };
     }
     if next_gltf_value("glTF animation duration input iteration", &mut input)?.is_some() {
         return Err(channel_error_at(
@@ -969,7 +884,7 @@ fn read_duration_channel(
 }
 
 fn read_channel<'scope>(
-    ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 3, true>,
+    ctx: &mut ParseContext<'scope, '_>,
     buffers: &[Option<BufferData<'_>>],
     node_ids: &[Option<NodeLocalId>],
     instance_ids: &[Option<u32>],
@@ -1006,8 +921,8 @@ fn read_channel<'scope>(
     };
     let provenance_offset = provenance.len();
     let sampler = contract.source.sampler();
-    let input_sources = accessor_provenance(&mut ctx.services()?, buffers, sampler.input())?;
-    let output_sources = accessor_provenance(&mut ctx.services()?, buffers, sampler.output())?;
+    let input_sources = accessor_provenance(ctx, buffers, sampler.input())?;
+    let output_sources = accessor_provenance(ctx, buffers, sampler.output())?;
     let input_sources = input_sources.as_slice();
     let output_sources = output_sources.as_slice();
     let source_count = input_sources.len() + output_sources.len();
@@ -1023,7 +938,7 @@ fn read_channel<'scope>(
             previous = Some(source);
         }
     }
-    let input = super::accessor::bind(&mut ctx.services()?, sampler.input(), buffers)?
+    let input = super::accessor::bind(ctx, sampler.input(), buffers)?
         .scalars()
         .ok_or_else(|| channel_error(contract, "input accessor could not be read"))?;
     let (times, duration) = read_times(ctx, contract, input)?;
@@ -1031,35 +946,17 @@ fn read_channel<'scope>(
     let scalar_count = contract
         .key_count
         .checked_mul(contract.value_width)
-        .ok_or_else(|| {
-            ctx.error_view()
-                .allocation_failure("gltf-animation-value-count")
-        })?;
-    let mut values = try_vec_capacity(
-        &mut ctx.services()?,
-        ImportStorageClass::SceneConstruction,
-        scalar_count,
-        "gltf-animation-values",
-    )?;
+        .ok_or_else(|| ctx.allocation_failure("gltf-animation-value-count"))?;
+    let mut values = try_vec_capacity(ctx, scalar_count, "gltf-animation-values")?;
     let tangent_count = if contract.interpolation == AnimationInterpolation::CubicSpline {
         scalar_count
     } else {
         0
     };
-    let mut in_tangents = try_vec_capacity(
-        &mut ctx.services()?,
-        ImportStorageClass::SceneConstruction,
-        tangent_count,
-        "gltf-animation-in-tangents",
-    )?;
-    let mut out_tangents = try_vec_capacity(
-        &mut ctx.services()?,
-        ImportStorageClass::SceneConstruction,
-        tangent_count,
-        "gltf-animation-out-tangents",
-    )?;
+    let mut in_tangents = try_vec_capacity(ctx, tangent_count, "gltf-animation-in-tangents")?;
+    let mut out_tangents = try_vec_capacity(ctx, tangent_count, "gltf-animation-out-tangents")?;
 
-    let output = super::accessor::bind(&mut ctx.services()?, sampler.output(), buffers)?;
+    let output = super::accessor::bind(ctx, sampler.output(), buffers)?;
     match contract.property {
         AnimationProperty::Translation | AnimationProperty::Scale => {
             let output = output
@@ -1127,22 +1024,22 @@ fn read_channel<'scope>(
 }
 
 fn read_times<'scope>(
-    ctx: &mut ParseParser<'_, '_, '_, '_, 'scope, 3, true>,
+    ctx: &mut ParseContext<'scope, '_>,
     contract: &AnimationChannelContract<'_>,
     mut input: impl Iterator<Item = f32>,
 ) -> Result<(MeteredVec<'scope, f64>, f64)> {
-    let mut times = try_vec_capacity(
-        &mut ctx.services()?,
-        ImportStorageClass::SceneConstruction,
-        contract.key_count,
-        "gltf-animation-times",
-    )?;
+    let mut times = try_vec_capacity(ctx, contract.key_count, "gltf-animation-times")?;
     let mut previous = None;
     for key in 0..contract.key_count {
         if key.is_multiple_of(GEOMETRY_POLL_INTERVAL) {
-            ctx.poll()?;
+            let count = (contract.key_count - key).min(GEOMETRY_POLL_INTERVAL);
+            let cells = to_u64(count);
+            ctx.charge_batch([
+                (ImportWorkClass::WorkUnits, cells),
+                (ImportWorkClass::AnimationCells, cells),
+            ])?;
         }
-        ctx.run([1, 1, 0], || -> Result<()> {
+        {
             let time = next_gltf_value("glTF animation input iteration", &mut input)?
                 .ok_or_else(|| channel_error(contract, "input accessor ended early"))?;
             let time = validate_animation_time(
@@ -1153,8 +1050,7 @@ fn read_times<'scope>(
             )?;
             previous = Some(time);
             times.try_push_reserved(time)?;
-            Ok(())
-        })?;
+        };
     }
     if next_gltf_value("glTF animation input iteration", &mut input)?.is_some() {
         return Err(channel_error(
@@ -1195,7 +1091,7 @@ impl CubicPart {
 }
 
 fn read_output_weights(
-    ctx: &mut ParseParser<'_, '_, '_, '_, '_, 3, true>,
+    ctx: &mut ParseContext<'_, '_>,
     contract: &AnimationChannelContract<'_>,
     mut output: impl Iterator<Item = f32>,
     values: &mut MeteredVec<'_, f32>,
@@ -1204,9 +1100,14 @@ fn read_output_weights(
 ) -> Result<()> {
     for ordinal in 0..contract.output_count {
         if ordinal.is_multiple_of(GEOMETRY_POLL_INTERVAL) {
-            ctx.poll()?;
+            let count = (contract.output_count - ordinal).min(GEOMETRY_POLL_INTERVAL);
+            let cells = to_u64(count);
+            ctx.charge_batch([
+                (ImportWorkClass::WorkUnits, cells),
+                (ImportWorkClass::AnimationCells, cells),
+            ])?;
         }
-        ctx.run([1, 1, 0], || -> Result<()> {
+        {
             let weight = next_gltf_value("glTF animation weight output iteration", &mut output)?
                 .ok_or_else(|| channel_error(contract, "output accessor ended early"))?;
             // Each cubic part contains one whole weight vector, not one scalar.
@@ -1219,8 +1120,7 @@ fn read_output_weights(
                 CubicPart::Value => values.try_push_reserved(weight)?,
                 CubicPart::OutTangent => out_tangents.try_push_reserved(weight)?,
             }
-            Ok(())
-        })?;
+        };
     }
     if next_gltf_value("glTF animation weight output iteration", &mut output)?.is_some() {
         return Err(channel_error(
@@ -1232,7 +1132,7 @@ fn read_output_weights(
 }
 
 fn read_output_vectors<const N: usize>(
-    ctx: &mut ParseParser<'_, '_, '_, '_, '_, 3, true>,
+    ctx: &mut ParseContext<'_, '_>,
     contract: &AnimationChannelContract<'_>,
     mut output: impl Iterator<Item = [f32; N]>,
     values: &mut MeteredVec<'_, f32>,
@@ -1246,10 +1146,14 @@ fn read_output_vectors<const N: usize>(
     }
     for ordinal in 0..contract.output_count {
         if ordinal.is_multiple_of(GEOMETRY_POLL_INTERVAL) {
-            ctx.poll()?;
+            let count = (contract.output_count - ordinal).min(GEOMETRY_POLL_INTERVAL);
+            let cells = to_u64(count) * to_u64(N);
+            ctx.charge_batch([
+                (ImportWorkClass::WorkUnits, cells),
+                (ImportWorkClass::AnimationCells, cells),
+            ])?;
         }
-        let cells = to_u64(N);
-        ctx.run([cells, cells, 0], || -> Result<()> {
+        {
             let sample = next_gltf_value("glTF animation output iteration", &mut output)?
                 .ok_or_else(|| channel_error(contract, "output accessor ended early"))?;
             let part = CubicPart::at(contract.interpolation, ordinal);
@@ -1270,8 +1174,7 @@ fn read_output_vectors<const N: usize>(
                 CubicPart::Value => values.try_extend_from_slice_reserved(&sample)?,
                 CubicPart::OutTangent => out_tangents.try_extend_from_slice_reserved(&sample)?,
             }
-            Ok(())
-        })?;
+        };
     }
     if next_gltf_value("glTF animation output iteration", &mut output)?.is_some() {
         return Err(channel_error(
@@ -1336,13 +1239,12 @@ fn channel_error_at(
 
 impl<'scope> AnimationStorage<'scope> {
     #[cfg(test)]
-    pub(super) fn empty(ctx: &mut ParseServices<'_, '_, 'scope>) -> Self {
-        let class = ImportStorageClass::FormatNormalization;
+    pub(super) fn empty(ctx: &mut ParseContext<'scope, '_>) -> Self {
         Self {
-            clips: ctx.metered_vec(class, "gltf-empty-animation-clips"),
-            channels: ctx.metered_vec(class, "gltf-empty-animation-channels"),
-            clip_provenance: ctx.metered_vec(class, "gltf-empty-animation-clip-provenance"),
-            channel_provenance: ctx.metered_vec(class, "gltf-empty-animation-channel-provenance"),
+            clips: ctx.vec("gltf-empty-animation-clips"),
+            channels: ctx.vec("gltf-empty-animation-channels"),
+            clip_provenance: ctx.vec("gltf-empty-animation-clip-provenance"),
+            channel_provenance: ctx.vec("gltf-empty-animation-channel-provenance"),
         }
     }
 
@@ -1356,32 +1258,28 @@ impl<'scope> AnimationStorage<'scope> {
 
     pub(super) fn non_primary_provenance_count(
         &self,
-        ctx: &mut ParseRoot<'_, '_, '_>,
+        ctx: &mut ParseContext<'_, '_>,
     ) -> Result<usize> {
         let mut count = 0usize;
-        let work_group = ctx.bind_group([ImportWorkClass::WorkUnits])?;
+
         for sources in [
             self.clip_provenance.as_slice(),
             self.channel_provenance.as_slice(),
         ] {
-            ctx.child(
-                &work_group,
-                [to_u64(sources.len())],
-                |child| -> Result<()> {
-                    for (index, &source) in sources.iter().enumerate() {
-                        super::poll_parser_loop(&mut child.services()?, index)?;
-                        let errors = child.error_view();
-                        child.run([1], || -> Result<()> {
+            {
+                for (index, &source) in sources.iter().enumerate() {
+                    super::poll_parser_loop(ctx, index)?;
+                    {
+                        ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                        {
                             count =
                                 count.checked_add(usize::from(source != 0)).ok_or_else(|| {
-                                    errors.allocation_failure("gltf-animation-provenance-count")
+                                    ctx.allocation_failure("gltf-animation-provenance-count")
                                 })?;
-                            Ok(())
-                        })?;
-                    }
-                    Ok(())
-                },
-            )?;
+                        }
+                    };
+                }
+            };
         }
         Ok(count)
     }
@@ -1406,17 +1304,11 @@ impl<'scope> AnimationStorage<'scope> {
 
     pub(super) fn authoring_tables<'model>(
         &'model self,
-        ctx: &mut ParseServices<'_, '_, 'scope>,
+        ctx: &mut ParseContext<'scope, '_>,
     ) -> Result<AnimationAuthoringTables<'scope, 'model>> {
-        let mut clips = try_vec_capacity(
-            ctx,
-            ImportStorageClass::SceneConstruction,
-            self.clips.len(),
-            "gltf-animation-authoring-clips",
-        )?;
+        let mut clips = try_vec_capacity(ctx, self.clips.len(), "gltf-animation-authoring-clips")?;
         let mut channels = try_vec_capacity(
             ctx,
-            ImportStorageClass::SceneConstruction,
             self.channels.len(),
             "gltf-animation-authoring-channels",
         )?;
@@ -1424,10 +1316,7 @@ impl<'scope> AnimationStorage<'scope> {
             let end = clip
                 .channel_offset
                 .checked_add(clip.channel_count)
-                .ok_or_else(|| {
-                    ctx.error_view()
-                        .allocation_failure("gltf-animation-storage-range")
-                })?;
+                .ok_or_else(|| ctx.allocation_failure("gltf-animation-storage-range"))?;
             let source_channels = self
                 .channels
                 .as_slice()

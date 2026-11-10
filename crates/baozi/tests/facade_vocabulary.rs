@@ -370,20 +370,16 @@ mod required_dependency_fixture {
             _options: &Self::Options,
             scope: &mut ParseContext<'_, '_>,
         ) -> ParseResult<()> {
-            scope.with_execution(|exec| -> ParseResult<()> {
-                let root = exec.services()?.root_origin();
-                let role =
-                    DependencyRoleId::new("material-library").expect("valid dependency role");
-                let outcome = exec.dependency(&root, &role, "./materials/triangle.mtl")?;
-                assert_eq!(
-                    outcome
-                        .snapshot()
-                        .expect("required dependency is available")
-                        .bytes(),
-                    super::MATERIAL
-                );
-                Ok(())
-            })?;
+            let root = scope.root_origin();
+            let role = DependencyRoleId::new("material-library").expect("valid dependency role");
+            let outcome = scope.dependency(&root, &role, "./materials/triangle.mtl")?;
+            assert_eq!(
+                outcome
+                    .snapshot()
+                    .expect("required dependency is available")
+                    .bytes(),
+                super::MATERIAL
+            );
             super::support::submit_minimal_scene(scope)
         }
     }

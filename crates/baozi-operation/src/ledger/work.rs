@@ -11,19 +11,13 @@ use std::num::NonZeroU64;
 use super::{CounterClass, DimensionPolicy, LedgerCause, LinearWorkCompletion};
 
 mod kernel;
-mod parser;
 
-pub(crate) use kernel::ParserChannel;
-pub(crate) use kernel::{
-    ParserFrame, ParserReadRow, ReservedProducerRow, WorkFrame, WorkLayout, WorkReadView, WorkView,
-};
+pub(crate) use kernel::{ReservedProducerRow, WorkFrame, WorkLayout, WorkReadView, WorkView};
 #[cfg(test)]
 use kernel::{
     add_attempted, add_consumed, charge_attempted_entry, check_limit, consume_observed_entry,
 };
 pub(super) use kernel::{check_quiescent, validate_work_state};
-
-pub(crate) use parser::ParserWorkError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct WorkPolicy {
@@ -80,8 +74,6 @@ pub(super) struct WorkHeader {
     pub(super) mode: WorkMode,
     pub(super) open_envelopes: u64,
     pub(super) producer_open: bool,
-    pub(super) parser_parent_open: bool,
-    pub(super) parser_child_open: bool,
     pub(super) protected_open: bool,
     pub(super) protected_dimension: Option<usize>,
     pub(super) integrity_fault: bool,
@@ -93,8 +85,6 @@ impl WorkHeader {
             mode: WorkMode::Ordinary,
             open_envelopes: 0,
             producer_open: false,
-            parser_parent_open: false,
-            parser_child_open: false,
             protected_open: false,
             protected_dimension: None,
             integrity_fault: false,

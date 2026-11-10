@@ -127,7 +127,6 @@ fn fixture(encoding: &str, wide_list: bool) -> Vec<u8> {
         encoding,
         "ascii" | "binary_little_endian" | "binary_big_endian"
     ));
-    assert!(!wide_list || encoding != "ascii");
     const {
         assert!(FACE_ROWS > FACE_TRIGGER + MAX_FURTHER_LEAVES);
         assert!(WIDE_INDICES > INDEX_TRIGGER + MAX_FURTHER_LEAVES);
@@ -142,7 +141,15 @@ fn fixture(encoding: &str, wide_list: bool) -> Vec<u8> {
     if encoding == "ascii" {
         bytes.extend_from_slice(b"0 0 0\n1 0 0\n0 1 0\n");
         for _ in 0..face_count {
-            bytes.extend_from_slice(b"3 0 1 2\n");
+            if wide_list {
+                bytes.extend_from_slice(WIDE_INDICES.to_string().as_bytes());
+                for corner in 0..WIDE_INDICES {
+                    bytes.extend_from_slice(format!(" {}", corner % 3).as_bytes());
+                }
+                bytes.push(b'\n');
+            } else {
+                bytes.extend_from_slice(b"3 0 1 2\n");
+            }
         }
         assert!(bytes.len() - body_start > 2 * 4_096);
         return bytes;
@@ -361,20 +368,36 @@ fn assert_parser_cancellation(encoding: &str, wide_list: bool) {
         Some(((physical.indices - 1) % 3) as u32)
     );
     let ledger = failure.ledger();
-    for (dimension, consumed) in [
+    let admitted_faces = ledger
+        .dimension(ImportDimension::Faces)
+        .unwrap()
+        .attempted();
+    assert!(admitted_faces >= physical.face_rows as u64);
+    assert!(admitted_faces <= physical.face_rows as u64 + MAX_FURTHER_LEAVES as u64);
+    let admitted_topology = if wide_list {
+        WIDE_INDICES as u64 + 1
+    } else {
+        physical.indices as u64
+    };
+    // Work counters describe admitted batches; physical probes establish cancellation latency.
+    for (dimension, attempted) in [
         (ImportDimension::Vertices, 3),
-        (ImportDimension::Faces, physical.face_rows as u64),
-        (ImportDimension::Records, 3 + physical.face_rows as u64),
-        // An unfinished wide face has no completed polygon-count cell.
-        (ImportDimension::TopologyCells, physical.indices as u64),
+        (ImportDimension::Faces, admitted_faces),
+        (ImportDimension::Records, 3 + admitted_faces),
+        (ImportDimension::TopologyCells, admitted_topology),
     ] {
         assert_eq!(
             ledger
                 .dimension(dimension)
-                .expect("PLY work prefix")
-                .consumed(),
-            consumed,
+                .expect("PLY admitted work")
+                .attempted(),
+            attempted,
             "{encoding}, wide_list={wide_list}: {dimension:?}, {observed:?}"
+        );
+        assert_eq!(
+            ledger.dimension(dimension).unwrap().consumed(),
+            0,
+            "parser admission cannot claim observed completion: {dimension:?}"
         );
     }
     if wide_list {
@@ -426,7 +449,7 @@ fn assert_parser_cancellation(encoding: &str, wide_list: bool) {
     assert!(retained_evidence.matches_scene(&retained_scene));
     assert_scene(&retained_scene, wide_list);
 
-    // Count completed index leaves, not parent Records/Faces or a whole unbounded list.
+    // Count physically written indices rather than the admitted list envelope.
     assert!(
         physical.indices - raised_at.indices <= MAX_FURTHER_LEAVES,
         "{encoding}, wide_list={wide_list}: more than {MAX_FURTHER_LEAVES} further fixed index leaves: {observed:?}"
@@ -446,6 +469,11 @@ fn little_endian_face_rows_cancel_after_completed_face_257() {
 #[test]
 fn big_endian_face_rows_cancel_after_completed_face_257() {
     assert_parser_cancellation("binary_big_endian", false);
+}
+
+#[test]
+fn ascii_wide_list_cancels_within_256_further_indices() {
+    assert_parser_cancellation("ascii", true);
 }
 
 #[test]

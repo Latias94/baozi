@@ -164,10 +164,7 @@ impl Format for RequiredDependencyImporter {
         _options: &Self::Options,
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
-        context.with_execution(|exec| -> ParseResult<()> {
-            let _dependency = support::required_root_dependency(exec, &self.role, "sidecar.bin")?;
-            Ok(())
-        })?;
+        let _dependency = support::required_root_dependency(context, &self.role, "sidecar.bin")?;
         support::submit_minimal_scene(context)
     }
 }

@@ -151,6 +151,23 @@ pub struct ProfileAuthoringBatch<'a> {
 }
 
 impl<'a> ProfileAuthoringBatch<'a> {
+    pub const fn empty() -> Self {
+        Self::new(
+            lineage::LineageAuthoringBatch::new(&[], &[], &[], &[]),
+            metadata::MetadataAuthoringBatch::empty(),
+        )
+    }
+
+    /// Returns the transient snapshots in producer resource order.
+    pub const fn snapshots(self) -> &'a [ResourceSnapshotAuthoring<'a>] {
+        self.resource_snapshots
+    }
+
+    pub const fn with_metadata(mut self, metadata: metadata::MetadataAuthoringBatch<'a>) -> Self {
+        self.metadata = metadata;
+        self
+    }
+
     pub const fn new(
         lineage: lineage::LineageAuthoringBatch<'a>,
         metadata: metadata::MetadataAuthoringBatch<'a>,
@@ -175,15 +192,11 @@ impl<'a> ProfileAuthoringBatch<'a> {
         self
     }
 
-    pub(in crate::canonical_scene::store) const fn lineage(
-        self,
-    ) -> lineage::LineageAuthoringBatch<'a> {
+    pub const fn lineage(self) -> lineage::LineageAuthoringBatch<'a> {
         self.lineage
     }
 
-    pub(in crate::canonical_scene::store) const fn metadata(
-        self,
-    ) -> metadata::MetadataAuthoringBatch<'a> {
+    pub const fn metadata(self) -> metadata::MetadataAuthoringBatch<'a> {
         self.metadata
     }
 
@@ -271,6 +284,19 @@ pub struct SceneAuthoringBatch<'a> {
 }
 
 impl<'a> SceneAuthoringBatch<'a> {
+    pub const fn with_deformation(
+        mut self,
+        deformation: deformation::DeformationAuthoringBatch<'a>,
+    ) -> Self {
+        self.deformation = deformation;
+        self
+    }
+
+    pub const fn with_profile(mut self, profile: ProfileAuthoringBatch<'a>) -> Self {
+        self.profile = profile;
+        self
+    }
+
     pub const fn new(
         spatial: spatial::SpatialAuthoringBatch<'a>,
         nodes: NodeAuthoringBatch<'a>,
@@ -291,41 +317,31 @@ impl<'a> SceneAuthoringBatch<'a> {
         }
     }
 
-    pub(in crate::canonical_scene::store) const fn spatial(
-        self,
-    ) -> spatial::SpatialAuthoringBatch<'a> {
+    pub const fn spatial(self) -> spatial::SpatialAuthoringBatch<'a> {
         self.spatial
     }
 
-    pub(in crate::canonical_scene::store) const fn nodes(self) -> NodeAuthoringBatch<'a> {
+    pub const fn nodes(self) -> NodeAuthoringBatch<'a> {
         self.nodes
     }
 
-    pub(in crate::canonical_scene::store) const fn appearance(
-        self,
-    ) -> appearance::AppearanceAuthoringBatch<'a> {
+    pub const fn appearance(self) -> appearance::AppearanceAuthoringBatch<'a> {
         self.appearance
     }
 
-    pub(in crate::canonical_scene::store) const fn geometry(
-        self,
-    ) -> geometry::GeometryAuthoringBatch<'a> {
+    pub const fn geometry(self) -> geometry::GeometryAuthoringBatch<'a> {
         self.geometry
     }
 
-    pub(in crate::canonical_scene::store) const fn deformation(
-        self,
-    ) -> deformation::DeformationAuthoringBatch<'a> {
+    pub const fn deformation(self) -> deformation::DeformationAuthoringBatch<'a> {
         self.deformation
     }
 
-    pub(in crate::canonical_scene::store) const fn animations(
-        self,
-    ) -> animation::AnimationAuthoringBatch<'a> {
+    pub const fn animations(self) -> animation::AnimationAuthoringBatch<'a> {
         self.animations
     }
 
-    pub(in crate::canonical_scene::store) const fn profile(self) -> ProfileAuthoringBatch<'a> {
+    pub const fn profile(self) -> ProfileAuthoringBatch<'a> {
         self.profile
     }
 }
@@ -338,11 +354,11 @@ impl<'a> NodeAuthoringBatch<'a> {
         Self { roots, nodes }
     }
 
-    pub(in crate::canonical_scene::store) const fn roots(self) -> Presence<&'a [NodeLocalId]> {
+    pub const fn roots(self) -> Presence<&'a [NodeLocalId]> {
         self.roots
     }
 
-    pub(in crate::canonical_scene::store) const fn nodes(self) -> &'a [NodeAuthoringNode<'a>] {
+    pub const fn nodes(self) -> &'a [NodeAuthoringNode<'a>] {
         self.nodes
     }
 }

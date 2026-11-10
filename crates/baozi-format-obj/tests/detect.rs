@@ -61,6 +61,30 @@ fn obj_like_content_is_likely() {
 }
 
 #[test]
+fn point_and_line_sources_are_detected_without_an_obj_extension() {
+    for bytes in [
+        b"v 0 0 0\np -1\n".as_slice(),
+        b"v 0 0 0\nv 1 0 0\nl 1 -1\n".as_slice(),
+        b"v 0 0 0\nvt 0.25 0.5\nl 1/1 -1/-1\n".as_slice(),
+    ] {
+        assert_eq!(
+            detect("geometry.bin", bytes, 4096),
+            DetectionOutcome::Match(ReadConfidence::Likely)
+        );
+    }
+    for bytes in [
+        b"v 0 0 0\np 1/1\n".as_slice(),
+        b"v 0 0 0\nl 1\n".as_slice(),
+        b"v 0 0 0\nl 1//1 1//1\n".as_slice(),
+    ] {
+        assert_eq!(
+            detect("geometry.bin", bytes, 4096),
+            DetectionOutcome::NoMatch
+        );
+    }
+}
+
+#[test]
 fn complete_vertex_prefix_is_strong_obj_evidence_before_the_first_face() {
     let bytes = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
     let face_offset = bytes

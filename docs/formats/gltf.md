@@ -12,7 +12,7 @@
 - Extensions: `.gltf`, `.glb`
 - Media types: `model/gltf+json`, `model/gltf-binary`
 - Encoding: JSON plus binary buffers, base64 buffer data URIs, or GLB container
-- Sidecar policy: selected external buffers and images through the origin-qualified `ParseExecution`
+- Sidecar policy: selected external buffers and images through the origin-qualified `ParseContext`
   dependency resolver; base64 buffer data URIs and GLB BIN payloads remain embedded in the
   enclosing primary resource
 
@@ -53,6 +53,14 @@ document. Fresh target/sanitizer and archive-consumer evidence belongs to the
 - Positions, normals, tangents, texture coordinates, colors, indices, and complete paired
   `JOINTS_n` / `WEIGHTS_n` streams when present. Influence set indices start at zero without gaps;
   the existing attribute, cell, work and storage limits bound their count.
+- Application-defined vertex attributes retain their exact `_SOURCE` semantic under the `gltf`
+  namespace. SCALAR and VEC2/VEC3/VEC4 fields preserve F32 values or unnormalized U8/U16 integers
+  as canonical U32. Normalized U8/U16 fields decode to F32 using the common normalization rule.
+  Dense, sparse and implicit-zero custom accessors use the selected resource closure and source
+  provenance of the built-in attributes.
+- Contiguous `TEXCOORD_n` and `COLOR_n` sets have no fixed eight-set limit. Actual descriptors,
+  logical cells, work and storage bounds determine admission; large set numbers do not create
+  max-index-sized tables. Indexed spelling and continuity rules are detailed below.
 - Selected FLOAT base NORMAL and TANGENT.xyz must have an absolute squared-length error at
   most `1e-4`, evaluated from decoded F32 components in F64. This is Baozi's admission tolerance,
   not a normative glTF epsilon. Invalid directions return `InvalidAccessor`; admitted values
@@ -84,7 +92,8 @@ document. Fresh target/sanitizer and archive-consumer evidence belongs to the
   NORMAL/TANGENT, and signed or unnormalized unsigned TEXCOORD encodings. POSITION may be
   normalized or unnormalized. Morph POSITION admits signed I8/I16 with either normalization;
   morph NORMAL/TANGENT admit signed normalized I8/I16. All existing FLOAT encodings remain.
-  COLOR, JOINTS and WEIGHTS keep their core component profile. Both `extensionsUsed` and
+  COLOR, JOINTS and WEIGHTS keep their core component profile; application-defined attributes use
+  their separate scalar profile below without requiring quantization. Both `extensionsUsed` and
   `extensionsRequired` must declare quantization, even for a recognized extra encoding in an
   omitted mesh. A used-only declaration is invalid even when all attributes happen to be FLOAT.
   Canonical values remain F32; source integer widths do not reduce logical admission or change
@@ -379,6 +388,66 @@ deduplicated with admitted capacity/work; even a completely replaced base remain
 These rules follow the [Khronos sparse accessor contract](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#sparse-accessors).
 They do not add new component types, extension-provided element sources or matrix forms.
 
+### Application-defined vertex attributes
+
+A primitive attribute key beginning with `_` retains its complete decoded JSON spelling. For
+example, `_TEMPERATURE` becomes `gltf:_TEMPERATURE`, `_temperature` stays distinct, and
+`_Source:raw/µ` retains its punctuation and UTF-8 text. JSON escapes are decoded exactly once;
+source field order never becomes an ordinal name. `AttributeSemanticRef::namespace()` returns
+`gltf`, and `local_name()` returns the complete original key, including its leading underscore.
+The complete `gltf:<source-key>` must fit the core custom-semantic limit of 64 encoded bytes and
+contain no control characters. An unrepresentable name fails explicitly; it is never truncated,
+sanitized or case-folded.
+
+The admitted payloads are SCALAR, VEC2, VEC3 and VEC4, each with the primitive's complete Position
+count:
+
+| Accessor component and normalization | Canonical scalar representation | Retained values |
+| --- | --- | --- |
+| F32, not normalized | F32 | Exact finite source bits, including signed zero |
+| U8 or U16, not normalized | U32 | Exact unsigned source integers |
+| U8 or U16, normalized | F32 | Common nearest, ties-to-even normalized conversion |
+
+F32 with `normalized: true`, signed integer components, U32 components and matrix shapes are
+outside this custom-attribute profile. A custom name does not make a field a position, direction,
+UV or color: no direction validation, color alpha padding or spatial interpretation is inferred
+from its spelling. Ordinary morph target semantics remain POSITION/NORMAL/TANGENT; this profile
+does not add custom, UV or color morph deltas.
+
+Optional min/max bounds are checked in the stored component domain after sparse replacement.
+Custom streams use the same checked base/stride, sparse index/value and implicit-zero accessors
+as built-in streams. Each selected custom accessor contributes its base, sparse selectors and
+sparse replacements to dependency closure and precise attribute provenance; fields on omitted
+meshes do not authorize their external buffers. Canonical values and names outlive the private
+document, and borrowed readers remain tied to the final Scene owner. Applications copy selected
+typed elements into their own buffers when those buffers must outlive the Scene.
+
+These contracts are covered by `crates/baozi-format-gltf/tests/custom_attributes.rs`.
+
+### Resource-bounded indexed attribute sets
+
+`TEXCOORD_n`, `COLOR_n`, `JOINTS_n` and `WEIGHTS_n` require an ASCII decimal U32 suffix spelled
+`0` or a nonzero digit followed by digits. Signs, leading zeros, an empty suffix, fractional
+spellings and U32 overflow are invalid. Each present semantic family starts at zero without gaps;
+JOINTS and WEIGHTS additionally require a partner for every set. These selected checks run before
+dependency IO.
+
+The importer walks the sorted descriptors that actually exist. It does not allocate a bitset or
+vector indexed by the largest supplied suffix, and it has no special boundary at set eight.
+Contiguous TEXCOORD_0 through TEXCOORD_8 and COLOR_0 through COLOR_8 are admitted within resource
+limits. An isolated set numbered 4294967295 fails continuity without a huge allocation. The
+limits `max_vertex_attribute_streams_per_mesh`, `max_total_vertex_attribute_streams` and
+`max_total_vertex_attribute_cells` count actual streams and logical vertex cells before selected
+dependency IO; work, live storage and canonical payload limits remain authoritative throughout
+materialization. Canonical material bindings retain their separate UV-set representation bounds.
+
+`crates/baozi-format-gltf/tests/attribute_sets.rs` covers the ninth set, gaps, malformed and huge
+suffixes, and stream/cell denials before dependency IO. The external assets consumer's
+`selected_gltf_depth_survives_topology_only_preparation_and_detached_buffers` test joins explicit
+scene selection, two skin palettes, sparse morphs, animation targets and exact custom fields
+through public topology-only preparation and application-owned output. It preserves missing
+normals rather than generating a frame to bypass consumer policy.
+
 ### Complete influence sets
 
 Each selected primitive must provide both JOINTS_n and WEIGHTS_n for each set, with contiguous
@@ -416,7 +485,7 @@ This preflight uses document admission because JSON is a document grammar rather
 line-record grammar.
 Materializing the complete JSON surface as `ConformedTextInput` would add a decoded copy and line
 index without enforcing duplicate-key, nesting, token, object, array, string, number, GLB chunk, or
-padding limits. U6 therefore uses one borrowed, bounded JSON/GLB admission path that preserves
+padding limits. The importer uses one borrowed, bounded JSON/GLB admission path that preserves
 container-relative raw ranges and exposes the validated BIN chunk separately. The private typed
 document borrows these surfaces and the source index; it never materializes an extra GLB BIN copy.
 
@@ -436,6 +505,11 @@ document borrows these surfaces and the source index; it never materializes an e
   at-most-4096 encoded bytes. Decoding uses independent 4096-byte chunks, a multiple of four, and
   polls before each chunk. Offset-bearing decode errors add the chunk start to the library-local
   offset before producing format evidence.
+- Source parsing and accessor/authoring loops use direct `ParseContext` services with bounded byte
+  or element batches. `charge` and `charge_batch` admit attempted work before the corresponding
+  parser body; they do not claim that an unobserved body physically completed. Attempted caps
+  still apply to every dimension. Actual host IO, canonical publication and retained work keep
+  their own consumed evidence, while cancellation stops at the next bounded checkpoint.
 
 These contracts are exercised by `crates/baozi-format-gltf/tests/text_preflight.rs` and
 `crates/baozi-format-gltf/tests/limits.rs`.
@@ -443,7 +517,7 @@ These contracts are exercised by `crates/baozi-format-gltf/tests/text_preflight.
 ## Bounded Format Failure Evidence
 
 `GltfFailure` is a crate-private synchronous evidence producer. Its human reason uses a sanitized
-70-byte inline buffer rather than a heap-backed `String`. The selected `ParseExecution` copies the stable
+70-byte inline buffer rather than a heap-backed `String`. The selected `ParseContext` copies the stable
 code, detail keys, string values, and scalar details into Baozi-owned `FormatFailureEvidence`, then
 destroys the producer before returning the sealed envelope. A transient `std::str::Utf8Error` is used
 only to compute the container-relative offset and bounded reason; neither it nor a glTF wrapper is

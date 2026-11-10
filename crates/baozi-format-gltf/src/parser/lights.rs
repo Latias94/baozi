@@ -1,5 +1,7 @@
 //! The single lowering owner for selected glTF punctual-light definitions.
 
+use baozi_import::ParseContext;
+
 use super::{
     GltfFailure, Result, authoring_u32, enforce_usize_limit, gltf_parse_error, owned_name,
     selected_count, try_vec_capacity, try_vec_filled,
@@ -7,9 +9,8 @@ use super::{
 use crate::document::Document;
 use crate::source_map::{SourceEntityId, SourceEntityKind};
 use baozi_import::ImportWorkClass;
-use baozi_import::ParseServices;
 use baozi_import::authoring::{Color, LightDefinition, LightKind, LightLocalId, LocalAxes};
-use baozi_import::{ImportStorageClass, MeteredString, MeteredVec, ParseRoot};
+use baozi_import::{MeteredString, MeteredVec};
 
 pub(super) struct LightStorage<'scope> {
     pub(super) authored: MeteredVec<'scope, LightDefinition>,
@@ -18,7 +19,7 @@ pub(super) struct LightStorage<'scope> {
 }
 
 pub(super) fn prepare<'scope>(
-    ctx: &mut ParseRoot<'_, '_, 'scope>,
+    ctx: &mut ParseContext<'scope, '_>,
     document: &Document<'scope>,
     selected: &[bool],
 ) -> Result<LightStorage<'scope>> {
@@ -27,35 +28,20 @@ pub(super) fn prepare<'scope>(
     }
     let count = selected_count(ctx, selected)?;
     {
-        let argument_0 = ctx.services()?.limits().max_records;
-        enforce_usize_limit(&mut ctx.services()?, "max_records", count, argument_0)
+        let argument_0 = ctx.limits().max_records;
+        enforce_usize_limit(ctx, "max_records", count, argument_0)
     }?;
     let mut storage = LightStorage {
-        authored: try_vec_capacity(
-            &mut ctx.services()?,
-            ImportStorageClass::SceneConstruction,
-            count,
-            "gltf-authoring-lights",
-        )?,
-        names: try_vec_capacity(
-            &mut ctx.services()?,
-            ImportStorageClass::FormatNormalization,
-            count,
-            "gltf-light-names",
-        )?,
-        light_ids: try_vec_filled(
-            &mut ctx.services()?,
-            ImportStorageClass::FormatNormalization,
-            selected.len(),
-            None,
-            "gltf-light-id-map",
-        )?,
+        authored: try_vec_capacity(ctx, count, "gltf-authoring-lights")?,
+        names: try_vec_capacity(ctx, count, "gltf-light-names")?,
+        light_ids: try_vec_filled(ctx, selected.len(), None, "gltf-light-id-map")?,
     };
-    let work_group = ctx.bind_group([ImportWorkClass::WorkUnits])?;
+
     for (index, &selected) in selected.iter().enumerate() {
-        let selected = ctx.child(&work_group, [1], |child| {
-            child.run([1], || Ok::<_, baozi_import::ParseFailure>(selected))
-        })?;
+        let selected = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            selected
+        };
         if !selected {
             continue;
         }
@@ -79,14 +65,10 @@ pub(super) fn prepare<'scope>(
         };
         let comparisons =
             u64::from(usize::BITS - document.source_map().entities().len().leading_zeros()) + 1;
-        let supported = ctx.child(&work_group, [comparisons], |child| {
-            child.run([comparisons], || {
-                Ok::<_, baozi_import::ParseFailure>(matches!(
-                    source.kind.as_str(),
-                    "directional" | "point" | "spot"
-                ))
-            })
-        })?;
+        let supported = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, comparisons)])?;
+            matches!(source.kind.as_str(), "directional" | "point" | "spot")
+        };
         if !supported {
             return Err(unsupported(
                 "glTF light type is outside the admitted profile",
@@ -102,20 +84,20 @@ pub(super) fn prepare<'scope>(
             if !(0.0..=1.0).contains(&value) {
                 return Err(gltf_parse_error("glTF light color must be in [0, 1]"));
             }
-            *component = narrow(&mut ctx.services()?, value)?;
+            *component = narrow(ctx, value)?;
         }
         let [red, green, blue] = color;
         if source.intensity < 0.0 {
             return Err(gltf_parse_error("glTF light intensity must be nonnegative"));
         }
-        let intensity = narrow(&mut ctx.services()?, source.intensity)?;
+        let intensity = narrow(ctx, source.intensity)?;
         let range = source
             .range
             .map(|range| {
                 if range <= 0.0 {
                     return Err(gltf_parse_error("glTF light range must be positive"));
                 }
-                narrow(&mut ctx.services()?, range)
+                narrow(ctx, range)
             })
             .transpose()?;
         let kind = match source.kind.as_str() {
@@ -141,8 +123,8 @@ pub(super) fn prepare<'scope>(
                         "glTF spot requires 0 <= inner < outer <= pi/2",
                     ));
                 }
-                let inner = narrow(&mut ctx.services()?, spot.inner_cone_angle)?;
-                let outer = narrow(&mut ctx.services()?, spot.outer_cone_angle)?;
+                let inner = narrow(ctx, spot.inner_cone_angle)?;
+                let outer = narrow(ctx, spot.outer_cone_angle)?;
                 if inner >= outer {
                     return Err(gltf_parse_error(
                         "glTF spot cone angles collapse in canonical F32",
@@ -153,49 +135,39 @@ pub(super) fn prepare<'scope>(
             }
             _ => return Err(GltfFailure::internal("checked glTF light kind changed").into()),
         };
-        let definition = ctx
-            .child(&work_group, [1], |child| {
-                child.run([1], || {
-                    Ok::<_, baozi_import::ParseFailure>(
-                        LightDefinition::try_from_scaled_linear_srgb(
-                            kind,
-                            LocalAxes::STANDARD,
-                            Color::linear_rgba(red, green, blue, 1.0),
-                            intensity,
-                        ),
-                    )
-                })
-            })?
-            .map_err(|_| {
-                gltf_parse_error("glTF light emission is not representable in canonical F32")
-            })?;
+        let definition = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            {
+                LightDefinition::try_from_scaled_linear_srgb(
+                    kind,
+                    LocalAxes::STANDARD,
+                    Color::linear_rgba(red, green, blue, 1.0),
+                    intensity,
+                )
+            }
+        }
+        .map_err(|_| {
+            gltf_parse_error("glTF light emission is not representable in canonical F32")
+        })?;
         let name = source.name.as_ref().map(|name| name.as_str());
         if let Some(name) = name {
             {
-                let argument_0 = ctx.services()?.limits().max_string_bytes;
-                enforce_usize_limit(
-                    &mut ctx.services()?,
-                    "max_string_bytes",
-                    name.len(),
-                    argument_0,
-                )
+                let argument_0 = ctx.limits().max_string_bytes;
+                enforce_usize_limit(ctx, "max_string_bytes", name.len(), argument_0)
             }?;
         }
         let name = match name {
             Some(name) if !name.is_empty() => {
-                let layout = ctx.bind_group([ImportWorkClass::CanonicalStringBytes])?;
-                ctx.child(&layout, [super::to_u64(name.len())], |child| {
-                    child.run([super::to_u64(name.len())], || {
-                        Ok::<_, baozi_import::ParseFailure>(
-                            source.name.as_ref().map(|name| name.as_str()),
-                        )
-                    })
-                })?
+                ctx.charge_batch([(
+                    ImportWorkClass::CanonicalStringBytes,
+                    super::to_u64(name.len()),
+                )])?;
+                source.name.as_ref().map(|name| name.as_str())
             }
             name => name,
         };
         let id = LightLocalId::new(authoring_u32(
-            &mut ctx.services()?,
+            ctx,
             storage.authored.len(),
             "gltf-authoring-light-id",
         )?);
@@ -209,7 +181,7 @@ pub(super) fn prepare<'scope>(
 }
 
 /// Validate source bounds first; narrowing must not erase positive source values.
-fn narrow(_ctx: &mut ParseServices<'_, '_, '_>, value: f64) -> Result<f32> {
+fn narrow(_ctx: &mut ParseContext<'_, '_>, value: f64) -> Result<f32> {
     let narrowed = value as f32;
     if !value.is_finite() || !narrowed.is_finite() || (value > 0.0 && narrowed == 0.0) {
         return Err(gltf_parse_error(

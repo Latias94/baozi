@@ -96,23 +96,20 @@ impl Format for TestImporter {
         _options: &Self::Options,
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
-        context.with_execution(|exec| -> ParseResult<()> {
-            assert_eq!(exec.primary_bytes(), PAYLOAD);
-            if !matches!(self.lane, Lane::Primary) {
-                let role = DependencyRoleId::new("test.sidecar").unwrap();
-                for _ in 0..2 {
-                    let outcome = support::root_dependency(exec, &role, DEPENDENCY)?;
-                    if let Some(snapshot) = outcome.snapshot() {
-                        assert_eq!(snapshot.bytes(), PAYLOAD);
-                        self.available_snapshots.fetch_add(1, Ordering::AcqRel);
-                    } else {
-                        assert!(matches!(self.lane, Lane::Optional));
-                        assert!(outcome.unavailable_evidence().is_some());
-                    }
+        assert_eq!(context.primary_bytes(), PAYLOAD);
+        if !matches!(self.lane, Lane::Primary) {
+            let role = DependencyRoleId::new("test.sidecar").unwrap();
+            for _ in 0..2 {
+                let outcome = support::root_dependency(context, &role, DEPENDENCY)?;
+                if let Some(snapshot) = outcome.snapshot() {
+                    assert_eq!(snapshot.bytes(), PAYLOAD);
+                    self.available_snapshots.fetch_add(1, Ordering::AcqRel);
+                } else {
+                    assert!(matches!(self.lane, Lane::Optional));
+                    assert!(outcome.unavailable_evidence().is_some());
                 }
             }
-            Ok(())
-        })?;
+        }
         support::submit_minimal_scene(context)
     }
 }

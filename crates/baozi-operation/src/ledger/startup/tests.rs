@@ -371,8 +371,6 @@ struct FiniteStartupWorkObservation {
     mode: WorkMode,
     open_envelopes: u64,
     producer_open: bool,
-    parser_parent_open: bool,
-    parser_child_open: bool,
     protected_open: bool,
     protected_dimension: Option<usize>,
     integrity_fault: bool,
@@ -389,8 +387,7 @@ fn finite_work_observation(
         mode: ledger.work_header.mode,
         open_envelopes: ledger.work_header.open_envelopes,
         producer_open: ledger.work_header.producer_open,
-        parser_parent_open: ledger.work_header.parser_parent_open,
-        parser_child_open: ledger.work_header.parser_child_open,
+
         protected_open: ledger.work_header.protected_open,
         protected_dimension: ledger.work_header.protected_dimension,
         integrity_fault: ledger.work_header.integrity_fault,

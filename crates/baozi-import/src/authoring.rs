@@ -13,6 +13,7 @@
 
 pub use baozi_core::__scene_integration::authoring::*;
 
+pub(crate) mod completion;
 pub(crate) mod static_scene;
 
 pub use static_scene::StaticSceneBuilder;

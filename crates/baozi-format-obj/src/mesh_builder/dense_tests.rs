@@ -2,7 +2,7 @@ use super::{BuiltGeometryStreams, CornerChannelSelection, dense};
 use baozi_import::{
     ImportCause, ImportConfigOverlay, ImportDimension, ImportFailure, ImportOperationControl,
     ImportReport, ImportRequest, ImportRequestLayer, ImportTerminalFailureClass,
-    OptionCompileLimits, ParseResult, ParseServices, RegistryBuildLimits, RegistryBuilder,
+    OptionCompileLimits, ParseContext, ParseResult, RegistryBuildLimits, RegistryBuilder,
     ResourceLimits, ResourceLimitsOverlay, ScopeAbortCause,
 };
 use baozi_io::AssetPath;
@@ -88,7 +88,7 @@ impl Drop for ProbeGuard {
 }
 
 pub(super) fn before_rows(
-    exec: &mut ParseServices<'_, '_, '_>,
+    exec: &mut ParseContext<'_, '_>,
     resource: &'static str,
 ) -> ParseResult<()> {
     let token = PROBE.with(|slot| {
@@ -291,7 +291,7 @@ fn identity_document() -> String {
             document.push_str(&format!("v {x} 0 0\nvt 0.5 -0\nvn 0 0 1\n"));
         }
     }
-    document.push_str("g first\nf 8/8/8 3/3/3 8/8/8 6/6/6 3/3/3 6/6/6 8/8/8 3/3/3 6/6/6\n");
+    document.push_str("o first\nf 8/8/8 3/3/3 8/8/8 6/6/6 3/3/3 6/6/6 8/8/8 3/3/3 6/6/6\n");
     document
 }
 
@@ -340,8 +340,8 @@ fn dense_staging_preserves_source_identity_order_and_signed_zero() {
 #[test]
 fn dense_and_sparse_segments_choose_independently_and_do_not_alias() {
     let mut document = identity_document();
-    document.push_str("g sparse\nf 8/8/8 3/3/3 6/6/6\n");
-    document.push_str("g last\nf 3/3/3 8/8/8 6/6/6 3/3/3 6/6/6 8/8/8 3/3/3 6/6/6 8/8/8\n");
+    document.push_str("o sparse\nf 8/8/8 3/3/3 6/6/6\n");
+    document.push_str("o last\nf 3/3/3 8/8/8 6/6/6 3/3/3 6/6/6 8/8/8 3/3/3 6/6/6 8/8/8\n");
     let token = CancellationToken::new();
     let guard = ProbeGuard::install("", None, token.clone());
     let report = read(document.as_bytes(), None, token).unwrap();
@@ -355,7 +355,7 @@ fn dense_and_sparse_segments_choose_independently_and_do_not_alias() {
         .ledger()
         .dimension(ImportDimension::Vertices)
         .unwrap();
-    assert_eq!((vertices.attempted(), vertices.consumed()), (17, 17));
+    assert_eq!((vertices.attempted(), vertices.consumed()), (17, 0));
 }
 
 #[test]
@@ -366,15 +366,14 @@ fn every_dense_pass_cancels_at_a_physical_prefix_and_preserves_short_tails() {
         assert_cancelled(&before);
         assert_eq!(probe.completed, 0);
         let (attempted, consumed) = counts(&before);
-        assert_eq!(attempted, consumed);
         for (cancel_after, expected) in [(3, 32), (129, 130)] {
             let (failure, probe) =
                 failed_pass(document.as_bytes(), target, Some(cancel_after), None);
             assert_cancelled(&failure);
             assert_eq!(probe.completed, expected, "{target}");
             assert!(probe.completed - cancel_after <= 31, "{target}");
-            let prefix = consumed + expected as u64;
-            assert_eq!(counts(&failure), (prefix, prefix), "{target}");
+            let prefix = attempted + expected as u64;
+            assert_eq!(counts(&failure), (prefix, consumed), "{target}");
         }
     }
 }
@@ -384,8 +383,8 @@ fn denied_dense_pass_admission_never_mutates_or_consumes_the_next_rows() {
     let document = wide_document(130);
     for target in PASSES {
         let (before, _) = failed_pass(document.as_bytes(), target, Some(0), None);
-        let (_, consumed) = counts(&before);
-        let (failure, probe) = failed_pass(document.as_bytes(), target, None, Some(consumed));
+        let (attempted, consumed) = counts(&before);
+        let (failure, probe) = failed_pass(document.as_bytes(), target, None, Some(attempted));
         match failure.cause() {
             ImportCause::Scope(abort) => {
                 assert!(matches!(abort.cause(), ScopeAbortCause::Ledger(_)));
@@ -396,7 +395,7 @@ fn denied_dense_pass_admission_never_mutates_or_consumes_the_next_rows() {
             cause => panic!("expected dense admission rejection, got {cause:?}"),
         }
         assert_eq!(probe.completed, 0, "{target}");
-        assert_eq!(counts(&failure), (consumed + 32, consumed), "{target}");
+        assert_eq!(counts(&failure), (attempted + 32, consumed), "{target}");
     }
 }
 
@@ -425,7 +424,7 @@ fn singleton_sources_do_not_alias_zero_or_consume_a_full_work_chunk() {
     assert_eq!(primitive.vertex_count(), 1);
     for target in PASSES {
         let (before, _) = failed_pass(document, target, Some(0), None);
-        let (_, consumed) = counts(&before);
+        let (attempted, consumed) = counts(&before);
         let (failure, probe) = failed_pass(document, target, Some(1), None);
         assert_cancelled(&failure);
         let expected = if target.contains("discovery") || target.contains("indices") {
@@ -436,7 +435,7 @@ fn singleton_sources_do_not_alias_zero_or_consume_a_full_work_chunk() {
         assert_eq!(probe.completed, expected, "{target}");
         assert_eq!(
             counts(&failure),
-            (consumed + expected as u64, consumed + expected as u64),
+            (attempted + expected as u64, consumed),
             "{target}"
         );
     }

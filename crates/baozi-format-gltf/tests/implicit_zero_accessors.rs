@@ -638,7 +638,7 @@ fn implicit_logical_counts_are_admitted_before_any_vertex_materialization() -> T
                 .ledger()
                 .dimension(ImportDimension::Vertices)
                 .unwrap()
-                .consumed(),
+                .attempted(),
             17
         );
         assert_released(&report);
@@ -710,7 +710,7 @@ fn zero_materialization_obeys_live_storage_and_work_limits_and_releases_failure_
         .ledger()
         .dimension(ImportDimension::WorkUnits)
         .unwrap()
-        .consumed();
+        .attempted();
     assert!(peak > 0 && work > 0);
     assert_released(&report);
     drop(report);
@@ -756,8 +756,8 @@ fn zero_materialization_obeys_live_storage_and_work_limits_and_releases_failure_
             .ledger()
             .dimension(ImportDimension::WorkUnits)
             .unwrap()
-            .consumed()
-            < work
+            .attempted()
+            >= work
     );
     assert_eq!(failure.ledger().committed_canonical_members(), 0);
     assert_failure_released(&failure);

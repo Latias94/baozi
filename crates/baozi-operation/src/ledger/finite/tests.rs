@@ -578,15 +578,13 @@ fn common_snapshot_rows_use_fixed_staging_before_and_after_real_storage_promotio
 
 #[test]
 fn common_snapshot_shape_rejects_each_unfinished_channel_even_with_zero_pending_rows() {
-    for fault in 0..7 {
+    for fault in 0..5 {
         let mut ledger = ledger();
         match fault {
             0 => ledger.work_header.integrity_fault = true,
             1 => ledger.work_header.open_envelopes = 2,
             2 => ledger.work_header.producer_open = true,
-            3 => ledger.work_header.parser_parent_open = true,
-            4 => ledger.work_header.parser_child_open = true,
-            5 => ledger.work_header.protected_open = true,
+            3 => ledger.work_header.protected_open = true,
             _ => ledger.work[1].state.pending_consumed = 1,
         }
         let state = ledger.storage.read();

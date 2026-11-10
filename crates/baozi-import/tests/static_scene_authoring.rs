@@ -17,11 +17,11 @@ use baozi_import::authoring::{
     NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, NodeParent, ObservedResourceAuthoring,
     OwnerProvenanceAuthoring, Presence, PrimitiveDeformationAuthoring, ProfileAuthoringBatch,
     ProfileOwner, ProvenanceLocalId, ProvenanceNodeAuthoring, ResourceIdentity,
-    ResourceIdentityLocalId, SamplerAuthoring, SamplerLocalId, SamplerState, SceneAuthoringBatch,
-    SceneSpace, SessionOpaqueReason, ShadingModel, SourceIdentityAuthoring, SourceIdentityLocalId,
-    SourceObjectKind, SourceObjectLocator, SpatialAuthoringBatch, StaticSceneBuilder,
-    TextureAuthoring, TextureBlendOperation, TextureChannelSwizzle, TextureLocalId, TextureRole,
-    TextureStrength, TextureTransform,
+    ResourceIdentityLocalId, ResourceSnapshotAuthoring, SamplerAuthoring, SamplerLocalId,
+    SamplerState, SceneAuthoringBatch, SceneSpace, SessionOpaqueReason, ShadingModel,
+    SourceIdentityAuthoring, SourceIdentityLocalId, SourceObjectKind, SourceObjectLocator,
+    SpatialAuthoringBatch, StaticSceneBuilder, TextureAuthoring, TextureBlendOperation,
+    TextureChannelSwizzle, TextureLocalId, TextureRole, TextureStrength, TextureTransform,
 };
 use baozi_import::{
     CapabilityStatus, CauseOwner, CompiledOptions, DetectionOutcome, DetectionResult,
@@ -52,6 +52,16 @@ enum Input {
     EmptyAbsent,
     InvalidIndex,
     InvalidParent,
+    Metadata,
+    BulkDefault,
+    FineProfile,
+    InvalidEmptyProvenance,
+    InvalidAppendedProvenance,
+    InvalidSourceProvenance,
+    InvalidGeneratedParent,
+    FullPrimaryProfile,
+    FullPrimaryAbsentSnapshot,
+    FullPrimaryExplicitSnapshot,
 }
 
 struct ExpectedDocument {
@@ -102,6 +112,130 @@ impl Format for CustomImporter {
                 Presence::Absent
             };
             return scope.submit(StaticSceneBuilder::new(roots, &[]));
+        }
+
+        if matches!(
+            self.input,
+            Input::InvalidSourceProvenance | Input::InvalidGeneratedParent
+        ) {
+            let parents = [ProvenanceLocalId::new(1)];
+            let provenance = [if matches!(self.input, Input::InvalidSourceProvenance) {
+                ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(0))
+            } else {
+                ProvenanceNodeAuthoring::operation(
+                    baozi_import::authoring::ProvenanceOperationAuthoring::new(
+                        &baozi_import::authoring::OperationKind::Generated,
+                        baozi_import::authoring::OptionsDigest::sha256([0; 32]),
+                        &parents,
+                        &[],
+                    ),
+                )
+            }];
+            return scope.submit(
+                StaticSceneBuilder::new(Presence::Present(&[]), &[]).with_profile(
+                    ProfileAuthoringBatch::new(
+                        LineageAuthoringBatch::new(&[], &[], &provenance, &[]),
+                        MetadataAuthoringBatch::empty(),
+                    ),
+                ),
+            );
+        }
+
+        if matches!(
+            self.input,
+            Input::InvalidEmptyProvenance | Input::InvalidAppendedProvenance
+        ) {
+            let identity = ResourceIdentity::new(PATH).unwrap();
+            let resources = [ObservedResourceAuthoring::session_opaque(
+                &identity,
+                SessionOpaqueReason::CallerLabel,
+            )];
+            let format = FormatId::new(FORMAT).unwrap();
+            let locator = SourceObjectLocator::indexed(SourceObjectKind::Image, 17);
+            let sources = [SourceIdentityAuthoring::new(
+                ResourceIdentityLocalId::new(0),
+                &format,
+                &locator,
+            )];
+            let provenance = [ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(
+                0,
+            ))];
+            let populated = matches!(self.input, Input::InvalidAppendedProvenance);
+            let invalid = [ProvenanceLocalId::new(u32::from(populated))];
+            let owners = [OwnerProvenanceAuthoring::new(ProfileOwner::Scene, &invalid)];
+            let profile = ProfileAuthoringBatch::new(
+                LineageAuthoringBatch::new(
+                    if populated { &resources } else { &[] },
+                    if populated { &sources } else { &[] },
+                    if populated { &provenance } else { &[] },
+                    &owners,
+                ),
+                MetadataAuthoringBatch::empty(),
+            );
+            return scope.submit(
+                StaticSceneBuilder::new(Presence::Present(&[]), &[]).with_profile(profile),
+            );
+        }
+
+        if matches!(
+            self.input,
+            Input::FullPrimaryProfile
+                | Input::FullPrimaryAbsentSnapshot
+                | Input::FullPrimaryExplicitSnapshot
+        ) {
+            let identity = ResourceIdentity::new(PATH).unwrap();
+            let resources = [ObservedResourceAuthoring::session_opaque(
+                &identity,
+                SessionOpaqueReason::CallerLabel,
+            )];
+            let format = FormatId::new(FORMAT).unwrap();
+            let locator = SourceObjectLocator::indexed(SourceObjectKind::Image, 17);
+            let sources =
+                [
+                    SourceIdentityAuthoring::new(
+                        ResourceIdentityLocalId::new(0),
+                        &format,
+                        &locator,
+                    )
+                    .with_content_digest(ContentDigest::sha256(Sha256::digest(SOURCE).into())),
+                ];
+            let provenance = [ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(
+                0,
+            ))];
+            let roots = [ProvenanceLocalId::new(0)];
+            let owners = [
+                ProfileOwner::Scene,
+                ProfileOwner::SyntheticRoot,
+                ProfileOwner::Image(0),
+            ]
+            .map(|owner| OwnerProvenanceAuthoring::new(owner, &roots));
+            let snapshots = [
+                if matches!(self.input, Input::FullPrimaryExplicitSnapshot) {
+                    ResourceSnapshotAuthoring::snapshotted(IMAGE)
+                } else {
+                    ResourceSnapshotAuthoring::absent()
+                },
+            ];
+            let profile = ProfileAuthoringBatch::new(
+                LineageAuthoringBatch::new(&resources, &sources, &provenance, &owners),
+                MetadataAuthoringBatch::empty(),
+            )
+            .with_resource_snapshots(
+                if matches!(self.input, Input::FullPrimaryProfile) {
+                    &[]
+                } else {
+                    &snapshots
+                },
+            );
+            let images = [ImageAuthoring::session_resource(
+                ResourceIdentityLocalId::new(0),
+                Presence::Absent,
+            )];
+            return scope.submit(
+                StaticSceneBuilder::new(Presence::Present(&[]), &[])
+                    .with_appearance(&images, &[], &[], &[], &[])
+                    .with_profile(profile),
+            );
         }
 
         let roots = [NodeLocalId::new(0), NodeLocalId::new(1)];
@@ -209,6 +343,52 @@ impl Format for CustomImporter {
         // complete document profile belong to the session's submission helper.
         let mut builder = StaticSceneBuilder::new(roots, nodes)
             .with_geometry(meshes, primitives, attributes, instances);
+        if matches!(self.input, Input::Metadata) {
+            let key = baozi_core::NamespacedName::new("fixture:temperature").unwrap();
+            let entries = [baozi_import::authoring::MetadataAuthoringEntry::new(
+                ProfileOwner::Primitive(0),
+                &key,
+                baozi_import::authoring::ExtensionValueRef::F64(23.5),
+            )];
+            return scope.submit(builder.with_metadata(MetadataAuthoringBatch::new(&entries)));
+        }
+        if matches!(self.input, Input::BulkDefault) {
+            return scope.submit_complete(SceneAuthoringBatch::new(
+                SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
+                NodeAuthoringBatch::new(roots, nodes),
+                AppearanceAuthoringBatch::empty(),
+                GeometryAuthoringBatch::new(meshes, primitives, attributes, instances),
+                DeformationAuthoringBatch::empty(),
+                AnimationAuthoringBatch::empty(),
+                ProfileAuthoringBatch::empty(),
+            ));
+        }
+        if matches!(self.input, Input::FineProfile) {
+            let identity = ResourceIdentity::new(scope.source().as_str()).unwrap();
+            let resources = [ObservedResourceAuthoring::session_opaque(
+                &identity,
+                SessionOpaqueReason::CallerLabel,
+            )];
+            let format = FormatId::new(FORMAT).unwrap();
+            let locator = SourceObjectLocator::indexed(SourceObjectKind::Primitive, 17);
+            let sources = [SourceIdentityAuthoring::new(
+                ResourceIdentityLocalId::new(0),
+                &format,
+                &locator,
+            )];
+            let provenance = [ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(
+                0,
+            ))];
+            let refs = [ProvenanceLocalId::new(0)];
+            let owners = [OwnerProvenanceAuthoring::new(
+                ProfileOwner::Primitive(0),
+                &refs,
+            )];
+            return scope.submit(builder.with_profile(ProfileAuthoringBatch::new(
+                LineageAuthoringBatch::new(&resources, &sources, &provenance, &owners),
+                MetadataAuthoringBatch::empty(),
+            )));
+        }
         let known_space = SceneSpace::STANDARD_TARGET;
         if matches!(self.input, Input::KnownSpace) {
             builder = builder.with_scene_space(&known_space);
@@ -413,6 +593,55 @@ fn custom_triangle_needs_only_nodes_and_geometry() {
 }
 
 #[test]
+fn metadata_composes_without_unrelated_empty_domains() {
+    let report = import(Input::Metadata);
+    let scene = report.scene();
+    let entry = scene.metadata_entries().next().unwrap();
+    assert_eq!(entry.key(), "fixture:temperature");
+    assert_eq!(entry.value(), baozi_core::MetadataValueRef::F64(23.5));
+    let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
+    let baozi_core::MetadataOwnerRef::Entity(owner) = entry.owner() else {
+        panic!("entity metadata");
+    };
+    assert_eq!(owner, primitive.metadata_owner());
+    assert_eq!(snapshot(&report).profile_owner_count(), 7);
+    assert_eq!(report.ledger().current_live_bytes(), 0);
+}
+
+#[test]
+fn bulk_and_convenience_inputs_share_default_completion() {
+    assert_eq!(
+        snapshot(&import(Input::BulkDefault)).digest(),
+        snapshot(&import(Input::Triangle)).digest()
+    );
+}
+
+#[test]
+fn default_document_coverage_keeps_finer_primitive_sources() {
+    let report = import(Input::FineProfile);
+    let scene = report.scene();
+    let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
+    for (owner, kind, index) in [
+        (primitive.metadata_owner(), SourceObjectKind::Primitive, 17),
+        (scene.metadata_owner(), SourceObjectKind::Document, 0),
+    ] {
+        let sources: Vec<_> = scene.owner_provenance(owner).unwrap().collect();
+        assert_eq!(sources.len(), 1);
+        let baozi_core::ProvenanceKindRef::Source(source) = sources[0].kind() else {
+            panic!("source provenance");
+        };
+        assert_eq!(
+            source.locator(),
+            baozi_core::SourceObjectLocatorRef::Indexed { kind, index }
+        );
+        assert_eq!(source.resource().identity(), PATH);
+    }
+    assert_eq!(scene.profile_resource_count(), 1);
+    assert_eq!(scene.source_identity_count(), 2);
+    assert_eq!(snapshot(&report).profile_owner_count(), 7);
+}
+
+#[test]
 fn generated_empty_deformation_rows_align_with_every_geometry_row() {
     let report = import(Input::TwoMeshes);
     let snapshot = snapshot(&report);
@@ -467,6 +696,48 @@ fn primary_document_resource_references_use_the_session_snapshot() {
         report.scene().images().next().unwrap().encoded_bytes(),
         SOURCE
     );
+}
+
+#[test]
+fn complete_owner_profiles_still_receive_missing_primary_snapshots() {
+    for input in [
+        Input::FullPrimaryProfile,
+        Input::FullPrimaryAbsentSnapshot,
+        Input::FullPrimaryExplicitSnapshot,
+    ] {
+        let report = import(input);
+        assert_eq!(
+            report.scene().images().next().unwrap().encoded_bytes(),
+            if matches!(input, Input::FullPrimaryExplicitSnapshot) {
+                IMAGE
+            } else {
+                SOURCE
+            },
+        );
+        assert_eq!(report.scene().profile_resource_count(), 1);
+        assert_eq!(report.scene().source_identity_count(), 1);
+        assert_eq!(snapshot(&report).profile_owner_count(), 3);
+        let image = report.scene().images().next().unwrap();
+        let source = report
+            .scene()
+            .owner_provenance(image.metadata_owner())
+            .unwrap()
+            .next()
+            .unwrap();
+        let baozi_core::ProvenanceKindRef::Source(source) = source.kind() else {
+            panic!("producer image source must remain intact");
+        };
+        assert_eq!(source.index(), 0);
+        assert_eq!(
+            source.locator(),
+            baozi_core::SourceObjectLocatorRef::Indexed {
+                kind: SourceObjectKind::Image,
+                index: 17
+            }
+        );
+        assert_eq!(report.ledger().current_live_bytes(), 0);
+        assert_eq!(report.ledger().active_reservations(), 0);
+    }
 }
 
 #[test]
@@ -574,6 +845,34 @@ fn static_submission_preserves_central_semantic_errors_and_their_source_chain() 
                 parent: 3,
                 node_count: 2,
             },
+        ),
+        (
+            Input::InvalidEmptyProvenance,
+            SceneValidationError::ProvenanceOutOfRange {
+                usage: "owner provenance attachment",
+                provenance: 0,
+                provenance_count: 0,
+            },
+        ),
+        (
+            Input::InvalidAppendedProvenance,
+            SceneValidationError::ProvenanceOutOfRange {
+                usage: "owner provenance attachment",
+                provenance: 1,
+                provenance_count: 1,
+            },
+        ),
+        (
+            Input::InvalidSourceProvenance,
+            SceneValidationError::SourceIdentityOutOfRange {
+                node: 0,
+                source_index: 0,
+                source_count: 0,
+            },
+        ),
+        (
+            Input::InvalidGeneratedParent,
+            SceneValidationError::ParentNotBeforeChild { node: 0, parent: 1 },
         ),
     ] {
         let failure = import_with(input, PATH, SOURCE, ResourceLimitsOverlay::default())

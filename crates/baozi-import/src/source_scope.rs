@@ -328,29 +328,15 @@ impl fmt::Debug for SourceScopeRecord {
 
 /// Incremental, session-metered construction of one source-scope record.
 ///
-/// Finalized evidence can be submitted through a fresh short service borrow:
+/// Finalized evidence is submitted through the same parser context:
 /// ```
-/// use baozi_import::{ParseResult, ParseRoot, SourceScopeRecordBuilder};
+/// use baozi_import::{ParseContext, ParseResult, SourceScopeRecordBuilder};
 /// fn submit<'session>(
-///     root: &mut ParseRoot<'_, '_, 'session>,
+///     context: &mut ParseContext<'session, '_>,
 ///     builder: SourceScopeRecordBuilder<'session>,
 /// ) -> ParseResult<()> {
-///     let finalized = builder.finish(&mut root.services()?)?;
-///     root.services()?.record_source_scope(finalized)
-/// }
-/// ```
-///
-/// A live service borrow excludes another service borrow from the same root:
-/// ```compile_fail,E0499
-/// use baozi_import::{ParseResult, ParseRoot, SourceScopeRecordBuilder};
-/// fn submit<'session>(
-///     root: &mut ParseRoot<'_, '_, 'session>,
-///     builder: SourceScopeRecordBuilder<'session>,
-/// ) -> ParseResult<()> {
-///     let mut services = root.services()?;
-///     let finalized = builder.finish(&mut services)?;
-///     root.services()?.record_source_scope(finalized)?;
-///     services.poll()
+///     let finalized = builder.finish(context)?;
+///     context.record_source_scope(finalized)
 /// }
 /// ```
 #[must_use = "finish and submit source-scope evidence or drop the builder"]
@@ -427,6 +413,16 @@ impl<'session> SourceScopeRecordBuilder<'session> {
     }
 
     pub fn observe(
+        &mut self,
+        context: &mut crate::ParseContext<'session, '_>,
+        kind: SourceScopeEntityKind,
+        disposition: SourceScopeDisposition,
+        identity: &str,
+    ) -> ParseResult<()> {
+        context.with_services(|scope| self.observe_in(scope, kind, disposition, identity))
+    }
+
+    fn observe_in(
         &mut self,
         scope: &mut ParseServices<'_, '_, 'session>,
         kind: SourceScopeEntityKind,
@@ -554,6 +550,13 @@ impl<'session> SourceScopeRecordBuilder<'session> {
     }
 
     pub fn finish(
+        self,
+        context: &mut crate::ParseContext<'session, '_>,
+    ) -> ParseResult<FinalizedSourceScopeRecord<'session>> {
+        context.with_services(|scope| self.finish_in(scope))
+    }
+
+    fn finish_in(
         self,
         scope: &mut ParseServices<'_, '_, 'session>,
     ) -> ParseResult<FinalizedSourceScopeRecord<'session>> {
@@ -712,8 +715,8 @@ mod tests {
             _options: &Self::Options,
             context: &mut crate::ParseContext<'_, '_>,
         ) -> ParseResult<()> {
-            context.with_execution(|root| -> ParseResult<()> {
-                let mut scope = root.services()?;
+            {
+                let scope = context;
                 let document = scope
                     .source()
                     .try_clone()
@@ -723,16 +726,16 @@ mod tests {
                     SourceScopeSelectionOutcome::parentless_node_projection(document),
                 )?;
                 builder.observe(
-                    &mut scope,
+                    scope,
                     SourceScopeEntityKind::Scene,
                     SourceScopeDisposition::Selected,
                     "scene",
                 )?;
-                let finalized = builder.finish(&mut scope)?;
+                let finalized = builder.finish(scope)?;
                 inject_next_accounted_allocation_failure();
                 scope.record_source_scope(finalized)?;
                 unreachable!("the injected loss-evidence allocation must fail")
-            })
+            }
         }
     }
 

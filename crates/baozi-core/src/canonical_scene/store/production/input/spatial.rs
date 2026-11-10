@@ -65,15 +65,15 @@ impl<'a> SpatialAuthoringBatch<'a> {
         }
     }
 
-    pub(in crate::canonical_scene::store) const fn scene_space(self) -> &'a SceneSpace {
+    pub const fn scene_space(self) -> &'a SceneSpace {
         self.scene_space
     }
 
-    pub(in crate::canonical_scene::store) const fn cameras(self) -> &'a [CameraProjection] {
+    pub const fn cameras(self) -> &'a [CameraProjection] {
         self.cameras
     }
 
-    pub(in crate::canonical_scene::store) const fn lights(self) -> &'a [LightDefinition] {
+    pub const fn lights(self) -> &'a [LightDefinition] {
         self.lights
     }
 }

@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-09
-updated: 2026-11-02
+updated: 2026-11-10
 authors:
   - Codex
 decision_type: architecture
@@ -154,6 +154,7 @@ not claim that encoded samples were decoded or validated.
 | Occlusion | one data lane in `[0, 1]` | with strength `s` in `[0, 1]`, factor is `1 + s * (sample - 1)` |
 | Opacity | one data lane in `[0, 1]` | effective opacity is material opacity times active base/diffuse alpha times `1 + s * (sample - 1)`, with strength `s` in `[0, 1]` |
 | Normal, clearcoat normal | two or three data lanes | finite signed strength scales tangent-space X/Y before checked normal reconstruction/normalization; no color transfer applies |
+| Height | one finite data lane | scalar bump height with finite signed dimensionless strength; no normal reconstruction or Scene-unit scaling is implicit |
 | Displacement | one finite data lane | signed Scene-unit offset is `sample * strength`; nonzero bias or unknown units require an admitted schema or explicit loss/failure |
 | Thickness | one data lane in `[0, 1]` | nonnegative Scene-unit material thickness multiplied by the sample; canonical binding strength is one |
 

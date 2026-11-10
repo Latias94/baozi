@@ -262,7 +262,7 @@ fn many_resource_source_identities_have_bounded_construction() -> TestResult {
             .ledger()
             .dimension(ImportDimension::Vertices)
             .unwrap()
-            .consumed(),
+            .attempted(),
         3 * RESOURCES as u64
     );
     assert_eq!(baseline.scene().primitive_count(), RESOURCES);
@@ -469,10 +469,7 @@ fn assert_success(report: &ImportReport, container: Container) {
     assert_scene(report.scene());
     let ledger = report.ledger();
     let cells = ledger.dimension(ImportDimension::MorphCells).unwrap();
-    assert_eq!(
-        (cells.attempted(), cells.consumed()),
-        (MORPH_CELLS, MORPH_CELLS)
-    );
+    assert_eq!((cells.attempted(), cells.consumed()), (MORPH_CELLS, 0));
     let dependency = ledger.dimension(ImportDimension::DependencyBytes).unwrap();
     let expected_bytes = match container {
         Container::Json => (2 * ROW_COUNT * 3 * size_of::<f32>()) as u64,
@@ -510,9 +507,11 @@ fn assert_cancelled(failure: &ImportFailure, completed_rows: usize) {
         ImportTerminalCause::Failure(cause) if cause.class() == ImportTerminalFailureClass::Control
     ));
     let cells = ledger.dimension(ImportDimension::MorphCells).unwrap();
-    assert_eq!(cells.attempted(), MORPH_CELLS);
-    assert_eq!(cells.consumed(), 2 + 3 * completed_rows as u64);
-    assert!(cells.consumed() < cells.attempted());
+    assert_eq!(cells.consumed(), 0);
+    let physically_written = 2 + 3 * completed_rows as u64;
+    assert!(cells.attempted() >= physically_written);
+    assert!(cells.attempted() <= physically_written + 3 * MAX_FURTHER_ROWS as u64);
+    assert!(cells.attempted() < MORPH_CELLS);
     assert_eq!(ledger.committed_canonical_members(), 0);
     assert_eq!(ledger.current_live_bytes(), 0);
     assert_eq!(ledger.active_reservations(), 0);

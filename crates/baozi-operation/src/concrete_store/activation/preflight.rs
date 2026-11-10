@@ -213,8 +213,8 @@ where
             .with_root_execution(boundary, body)
     }
 
-    /// Lends the existing Dormant root to the one executor; activation authority never escapes.
-    pub fn with_parser_execution<R, E: From<crate::concrete_store::StoreInvocationError>>(
+    /// Lends host services without adding polling or registry unwind classification.
+    pub fn with_service_execution<R, E: From<crate::concrete_store::StoreInvocationError>>(
         &mut self,
         boundary: &crate::concrete_store::StoreImporterBoundary,
         body: impl for<'op> FnOnce(
@@ -223,7 +223,18 @@ where
     ) -> Result<R, E> {
         self.dormant
             .operation_mut()
-            .with_parser_execution(boundary, body)
+            .with_service_execution(boundary, body)
+    }
+
+    /// Polls and admits host work without constructing a callback execution region.
+    pub fn admit_service_work<const N: usize>(
+        &mut self,
+        dimensions: [crate::concrete_store::StoreDimensionKey; N],
+        amounts: [u64; N],
+    ) -> Result<(), StoreRuntimeError> {
+        self.dormant
+            .operation_mut()
+            .admit_service_work(dimensions, amounts)
     }
 
     /// Shared gate for replacement execution, legacy entry and both submission paths.

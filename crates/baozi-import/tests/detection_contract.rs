@@ -127,13 +127,11 @@ impl Format for TestImporter {
     fn parse(&self, _options: &Self::Options, scope: &mut ParseContext<'_, '_>) -> ParseResult<()> {
         match &self.parser {
             ParseBehavior::Success => support::submit_minimal_scene(scope),
-            ParseBehavior::FormatFailure => {
-                scope.with_execution(|exec| Err(exec.format_failure(TestFormatCause)))
-            }
+            ParseBehavior::FormatFailure => Err(scope.format_failure(TestFormatCause)),
             ParseBehavior::RejectedScene => support::submit_invalid_parent_scene(scope),
             ParseBehavior::Cancel(token) => {
                 token.cancel();
-                scope.with_execution(|exec| exec.poll())?;
+                scope.poll()?;
                 support::submit_minimal_scene(scope)
             }
         }

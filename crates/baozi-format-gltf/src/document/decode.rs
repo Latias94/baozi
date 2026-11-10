@@ -2,7 +2,8 @@ use super::schema::*;
 use crate::GltfFailure;
 use crate::json_syntax::{DecodedScalars, IndexedValue, JsonIndex, ValueId, ValueKind};
 use baozi_import::ImportWorkClass;
-use baozi_import::{ImportStorageClass, ParseResult, ParseRoot, ParseWorkLayout};
+use baozi_import::ParseContext;
+use baozi_import::ParseResult;
 
 #[cfg(test)]
 mod tests;
@@ -18,7 +19,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     fn invalid<'session: 'scope>(
         &self,
         reason: &'static str,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> baozi_import::ParseFailure {
         ctx.format_failure(GltfFailure::invalid_document(reason))
     }
@@ -32,7 +33,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         id: ValueId,
         kind: ValueKind,
         reason: &'static str,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<()> {
         if self.value(id).kind == kind {
             Ok(())
@@ -44,7 +45,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     pub(super) fn object<'session: 'scope>(
         &self,
         id: ValueId,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<()> {
         self.kind(
             id,
@@ -54,57 +55,41 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         )
     }
 
-    fn key_eq<'op, 'session: 'scope>(
+    fn key_eq<'session: 'scope>(
         &self,
         id: ValueId,
         key: &str,
-        layout: &mut Option<ParseWorkLayout<'op, 1>>,
-        ctx: &mut ParseRoot<'_, 'op, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<bool> {
         let value = self.value(id);
-        let amount = (value.key_end - value.key_start) as u64 + 1;
-        let layout = match *layout {
-            Some(layout) => layout,
-            None => {
-                let bound = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-                *layout = Some(bound);
-                bound
+        // Comparing a schema key decodes at most its expected scalars and one terminator.
+        let amount = (value.key_end - value.key_start).min((key.len() + 1) * 12);
+        ctx.charge(ImportWorkClass::WorkUnits, amount as u64)?;
+        let mut scalars = DecodedScalars::new(self.bytes, value.key_start + 1, value.key_end - 1);
+        for expected in key.chars() {
+            if scalars
+                .next_scalar()
+                .map_err(|()| self.invalid("invalid admitted key", ctx))?
+                != Some(u32::from(expected))
+            {
+                return Ok(false);
             }
-        };
-        let compared = ctx.child(&layout, [amount], |child| {
-            child.run([amount], || {
-                Ok::<_, baozi_import::ParseFailure>((|| -> Result<bool, GltfFailure> {
-                    let mut scalars =
-                        DecodedScalars::new(self.bytes, value.key_start + 1, value.key_end - 1);
-                    for expected in key.chars() {
-                        if scalars
-                            .next_scalar()
-                            .map_err(|()| GltfFailure::invalid_document("invalid admitted key"))?
-                            != Some(u32::from(expected))
-                        {
-                            return Ok(false);
-                        }
-                    }
-                    Ok(scalars
-                        .next_scalar()
-                        .map_err(|()| GltfFailure::invalid_document("invalid admitted key"))?
-                        .is_none())
-                })())
-            })
-        })?;
-        compared.map_err(|failure| ctx.format_failure(failure))
+        }
+        Ok(scalars
+            .next_scalar()
+            .map_err(|()| self.invalid("invalid admitted key", ctx))?
+            .is_none())
     }
 
     pub(super) fn field<'session: 'scope>(
         &self,
         object: ValueId,
         key: &str,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<Option<ValueId>> {
         self.object(object, ctx)?;
-        let mut layout = None;
         for id in self.children(object) {
-            if self.key_eq(id, key, &mut layout, ctx)? {
+            if self.key_eq(id, key, ctx)? {
                 return Ok(Some(id));
             }
         }
@@ -115,7 +100,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         &self,
         object: ValueId,
         key: &'static str,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<ValueId> {
         self.field(object, key, ctx)?
             .ok_or_else(|| self.invalid(key, ctx))
@@ -130,7 +115,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     fn raw_str<'session: 'scope>(
         &self,
         id: ValueId,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<&'scope str> {
         let value = self.value(id);
         std::str::from_utf8(&self.bytes[value.start..value.end])
@@ -141,18 +126,14 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         &self,
         start: usize,
         end: usize,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<Text<'scope>> {
+        const CHUNK: usize = crate::parser::BYTE_POLL_INTERVAL;
         let bytes = &self.bytes[start..end];
         let mut escaped = false;
-        let work_group = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-        for chunk in bytes.chunks(crate::parser::BYTE_POLL_INTERVAL) {
-            ctx.child(&work_group, [chunk.len() as u64], |child| {
-                child.run([chunk.len() as u64], || {
-                    escaped |= chunk.contains(&b'\\');
-                    Ok::<_, baozi_import::ParseFailure>(())
-                })
-            })?;
+        for chunk in bytes.chunks(CHUNK) {
+            ctx.charge(ImportWorkClass::WorkUnits, chunk.len() as u64)?;
+            escaped |= chunk.contains(&b'\\');
         }
         if !escaped {
             return Ok(Text::Borrowed(
@@ -161,100 +142,63 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
             ));
         }
         let mut scalars = DecodedScalars::new(self.bytes, start, end);
+        let mut admitted = start;
         let mut decoded_len = 0usize;
-        ctx.child(
-            &work_group,
-            [(end - start) as u64],
-            |child| -> ParseResult<()> {
-                let mut polled = start;
-                let errors = child.error_view();
-                loop {
-                    // A surrogate escape pair is indivisible and at most 12 raw bytes.
-                    if scalars.position() - polled + 12 > crate::parser::BYTE_POLL_INTERVAL {
-                        child.poll()?;
-                        polled = scalars.position();
-                    }
-                    if scalars.position() == end {
-                        break;
-                    }
-                    child.run_returned_with_storage(|_storage| {
-                        let before = scalars.position();
-                        let Some(scalar) = scalars.next_scalar().map_err(|()| {
-                            baozi_import::ParsePieceError::Format(GltfFailure::invalid_document(
-                                "invalid admitted escape",
-                            ))
-                        })?
-                        else {
-                            return Err(baozi_import::ParsePieceError::Format(
-                                GltfFailure::invalid_document("invalid admitted escape"),
-                            ));
-                        };
-                        let scalar = char::from_u32(scalar).ok_or_else(|| {
-                            baozi_import::ParsePieceError::Format(GltfFailure::invalid_document(
-                                "invalid admitted scalar",
-                            ))
-                        })?;
-                        decoded_len =
-                            decoded_len.checked_add(scalar.len_utf8()).ok_or_else(|| {
-                                errors.allocation_failure("gltf-document-escaped-string")
-                            })?;
-                        Ok(((), [(scalars.position() - before) as u64]))
-                    })?;
-                }
-                Ok(())
-            },
-        )?;
-        // Admit the decoded length before the first owned byte, including empty strings.
-        let mut decoded = ctx.services()?.metered_string(
-            ImportStorageClass::BackendDecode,
-            "gltf-document-escaped-string",
-        );
-        decoded.try_reserve(&mut ctx.services()?, decoded_len)?;
+        while scalars.position() < end {
+            // A surrogate pair consumes at most 12 raw bytes and stays indivisible.
+            if scalars.position().saturating_add(12).min(end) > admitted {
+                let len = (end - admitted).min(CHUNK);
+                ctx.charge(ImportWorkClass::WorkUnits, len as u64)?;
+                admitted += len;
+            }
+            let scalar = scalars
+                .next_scalar()
+                .map_err(|()| self.invalid("invalid admitted escape", ctx))?
+                .and_then(char::from_u32)
+                .ok_or_else(|| self.invalid("invalid admitted scalar", ctx))?;
+            decoded_len = decoded_len
+                .checked_add(scalar.len_utf8())
+                .ok_or_else(|| ctx.allocation_failure("gltf-document-escaped-string"))?;
+        }
+        // Admit the exact decoded capacity before the first owned byte.
+        let mut decoded = ctx.string("gltf-document-escaped-string");
+        ctx.reserve_string(&mut decoded, decoded_len)?;
         let mut scalars = DecodedScalars::new(self.bytes, start, end);
-        ctx.child(
-            &work_group,
-            [(end - start) as u64],
-            |child| -> ParseResult<()> {
-                let mut polled = start;
-                loop {
-                    if scalars.position() - polled + 12 > crate::parser::BYTE_POLL_INTERVAL {
-                        child.poll()?;
-                        polled = scalars.position();
-                    }
-                    if scalars.position() == end {
-                        break;
-                    }
-                    child.run_returned_with_storage(|mut storage| {
-                        let before = scalars.position();
-                        let Some(scalar) = scalars.next_scalar().map_err(|()| {
-                            baozi_import::ParsePieceError::Format(GltfFailure::invalid_document(
-                                "invalid admitted escape",
-                            ))
-                        })?
-                        else {
-                            return Err(baozi_import::ParsePieceError::Format(
-                                GltfFailure::invalid_document("invalid admitted escape"),
-                            ));
-                        };
-                        let scalar = char::from_u32(scalar).ok_or_else(|| {
-                            baozi_import::ParsePieceError::Format(GltfFailure::invalid_document(
-                                "invalid admitted scalar",
-                            ))
-                        })?;
-                        storage.append_string(&mut decoded, scalar.encode_utf8(&mut [0; 4]))?;
-                        Ok(((), [(scalars.position() - before) as u64]))
-                    })?;
-                }
-                Ok(())
-            },
-        )?;
+        let mut admitted = start;
+        let mut buffer = [0_u8; CHUNK];
+        let mut len = 0;
+        while scalars.position() < end {
+            if scalars.position().saturating_add(12).min(end) > admitted {
+                let count = (end - admitted).min(CHUNK);
+                ctx.charge(ImportWorkClass::WorkUnits, count as u64)?;
+                admitted += count;
+            }
+            let scalar = scalars
+                .next_scalar()
+                .map_err(|()| self.invalid("invalid admitted escape", ctx))?
+                .and_then(char::from_u32)
+                .ok_or_else(|| self.invalid("invalid admitted scalar", ctx))?;
+            let mut encoded = [0; 4];
+            let text = scalar.encode_utf8(&mut encoded);
+            if len + text.len() > buffer.len() {
+                let text = std::str::from_utf8(&buffer[..len])
+                    .map_err(|_| self.invalid("invalid decoded string", ctx))?;
+                ctx.append(&mut decoded, text)?;
+                len = 0;
+            }
+            buffer[len..len + text.len()].copy_from_slice(text.as_bytes());
+            len += text.len();
+        }
+        let text = std::str::from_utf8(&buffer[..len])
+            .map_err(|_| self.invalid("invalid decoded string", ctx))?;
+        ctx.append(&mut decoded, text)?;
         Ok(Text::Decoded(decoded))
     }
 
     fn text<'session: 'scope>(
         &self,
         id: ValueId,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<Text<'scope>> {
         self.kind(
             id,
@@ -269,7 +213,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     fn name<'session: 'scope>(
         &self,
         id: ValueId,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<Option<Text<'scope>>> {
         self.field(id, "name", ctx)?
             .map(|id| self.text(id, ctx))
@@ -279,7 +223,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     pub(super) fn uint<'session: 'scope>(
         &self,
         id: ValueId,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<u64> {
         self.kind(
             id,
@@ -298,7 +242,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     fn size<'session: 'scope>(
         &self,
         id: ValueId,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<u64> {
         let value = self.uint(id, ctx)?;
         usize::try_from(value).map_err(|_| {
@@ -313,7 +257,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     fn id<'session: 'scope>(
         &self,
         id: ValueId,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<Index> {
         let value = self.uint(id, ctx)?;
         Ok(Index(u32::try_from(value).map_err(|_| {
@@ -325,7 +269,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         &self,
         object: ValueId,
         key: &str,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<Option<Index>> {
         self.field(object, key, ctx)?
             .map(|id| self.id(id, ctx))
@@ -336,7 +280,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         &self,
         object: ValueId,
         key: &'static str,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<Index> {
         self.id(self.required(object, key, ctx)?, ctx)
     }
@@ -344,7 +288,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     fn number<'session: 'scope>(
         &self,
         id: ValueId,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<f64> {
         self.kind(
             id,
@@ -353,14 +297,12 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
             ctx,
         )?;
         let text = self.raw_str(id, ctx)?;
-        let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-        let value = ctx
-            .child(&layout, [text.len() as u64], |child| {
-                child.run([text.len() as u64], || {
-                    Ok::<_, baozi_import::ParseFailure>(text.parse::<f64>())
-                })
-            })?
-            .map_err(|_| self.invalid("glTF number is invalid", ctx))?;
+
+        let value = {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, text.len() as u64)])?;
+            text.parse::<f64>()
+        }
+        .map_err(|_| self.invalid("glTF number is invalid", ctx))?;
         if !value.is_finite() {
             return Err(self.invalid("glTF number exceeds the JSON number domain", ctx));
         }
@@ -370,7 +312,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     fn float<'session: 'scope>(
         &self,
         id: ValueId,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<f32> {
         Ok(self.number(id, ctx)? as f32)
     }
@@ -380,7 +322,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         object: ValueId,
         key: &str,
         default: f32,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<f32> {
         self.field(object, key, ctx)?
             .map_or(Ok(default), |id| self.float(id, ctx))
@@ -391,7 +333,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         object: ValueId,
         key: &str,
         default: bool,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<bool> {
         let Some(id) = self.field(object, key, ctx)? else {
             return Ok(default);
@@ -408,7 +350,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     fn fixed<'session: 'scope, const N: usize>(
         &self,
         id: ValueId,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<[f32; N]> {
         self.kind(
             id,
@@ -431,7 +373,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         object: ValueId,
         key: &str,
         default: [f32; N],
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<[f32; N]> {
         self.field(object, key, ctx)?
             .map_or(Ok(default), |id| self.fixed(id, ctx))
@@ -440,12 +382,10 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     fn list<'session: 'scope, T>(
         &self,
         id: Option<ValueId>,
-        decode: impl Fn(ValueId, &mut ParseRoot<'_, '_, 'session>) -> ParseResult<T>,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        decode: impl Fn(ValueId, &mut ParseContext<'session, '_>) -> ParseResult<T>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<List<'scope, T>> {
-        let mut list = ctx
-            .services()?
-            .metered_vec(ImportStorageClass::BackendDecode, "gltf-document-table");
+        let mut list = ctx.vec("gltf-document-table");
         if let Some(id) = id {
             self.kind(
                 id,
@@ -456,15 +396,15 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
             let count = self.value(id).child_count;
             u32::try_from(count)
                 .map_err(|_| self.invalid("glTF table exceeds the U32 domain", ctx))?;
-            list.try_reserve(&mut ctx.services()?, count)?;
-            let work_group = ctx.bind_group([ImportWorkClass::WorkUnits])?;
+            ctx.reserve(&mut list, count)?;
+
             let mut children = self.children(id);
             for _ordinal in 0..count {
-                let id = ctx
-                    .child(&work_group, [1], |child| {
-                        child.run([1], || Ok::<_, baozi_import::ParseFailure>(children.next()))
-                    })?
-                    .ok_or_else(|| self.invalid("glTF table child count is inconsistent", ctx))?;
+                let id = {
+                    ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                    children.next()
+                }
+                .ok_or_else(|| self.invalid("glTF table child count is inconsistent", ctx))?;
                 list.try_push_reserved(decode(id, ctx)?)?;
             }
         }
@@ -474,7 +414,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     fn weights<'session: 'scope>(
         &self,
         id: ValueId,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<Option<List<'scope, f32>>> {
         self.field(id, "weights", ctx)?
             .map(|id| self.list(Some(id), |id, ctx| self.float(id, ctx), ctx))
@@ -485,7 +425,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         &self,
         id: ValueId,
         choices: &[(&str, T)],
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<T>
     where
         T: Copy,
@@ -502,7 +442,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         &self,
         id: ValueId,
         choices: &[(u64, T)],
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<T> {
         let number = self.uint(id, ctx)?;
         choices
@@ -515,7 +455,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     fn component<'session: 'scope>(
         &self,
         id: ValueId,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<accessor::ComponentType> {
         use accessor::ComponentType::*;
         self.enum_uint(
@@ -536,7 +476,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         &self,
         object: ValueId,
         key: &str,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<Option<accessor::Bounds>> {
         let Some(id) = self.field(object, key, ctx)? else {
             return Ok(None);
@@ -567,7 +507,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     fn accessor<'session: 'scope>(
         &self,
         id: ValueId,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<accessor::Accessor> {
         use accessor::Type::*;
         self.object(id, ctx)?;
@@ -606,7 +546,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     fn sparse<'session: 'scope>(
         &self,
         id: ValueId,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<accessor::Sparse> {
         let indices = self.required(id, "indices", ctx)?;
         let values = self.required(id, "values", ctx)?;
@@ -643,8 +583,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     fn semantic<'session: 'scope>(
         &self,
         child: ValueId,
-        ordinal: usize,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<mesh::Semantic> {
         use mesh::Semantic::*;
         let value = self.value(child);
@@ -653,17 +592,28 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
             "POSITION" => Positions,
             "NORMAL" => Normals,
             "TANGENT" => Tangents,
-            key if key.starts_with('_') => Extras(
-                u32::try_from(ordinal)
-                    .map_err(|_| self.invalid("too many custom semantics", ctx))?,
-            ),
+            key if key.starts_with('_') => {
+                let mut qualified = ctx.string("gltf-custom-semantic");
+                ctx.append(&mut qualified, "gltf:")?;
+                ctx.append(&mut qualified, key)?;
+                Custom(
+                    baozi_import::authoring::CustomAttributeSemantic::new(qualified.as_str())
+                        .map_err(|error| {
+                            ctx.format_failure(GltfFailure::unsupported(
+                                "custom-attribute-name",
+                                format_args!(
+                                    "glTF custom attribute name cannot be retained: {error}"
+                                ),
+                            ))
+                        })?,
+                )
+            }
             key => {
                 let (name, set) = key
                     .rsplit_once('_')
                     .ok_or_else(|| self.invalid("glTF attribute semantic is invalid", ctx))?;
-                let set = set
-                    .parse::<u32>()
-                    .map_err(|_| self.invalid("glTF attribute semantic set is invalid", ctx))?;
+                let set = super::mesh_encoding::attribute_set_index(set)
+                    .ok_or_else(|| self.invalid("glTF attribute semantic set is invalid", ctx))?;
                 match name {
                     "COLOR" => Colors(set),
                     "TEXCOORD" => TexCoords(set),
@@ -678,59 +628,55 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     fn primitive<'session: 'scope>(
         &self,
         id: ValueId,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<mesh::Primitive<'scope>> {
         use mesh::Mode::*;
         let attributes_id = self.required(id, "attributes", ctx)?;
         self.object(attributes_id, ctx)?;
-        let mut attributes = ctx.services()?.metered_vec(
-            ImportStorageClass::BackendDecode,
-            "gltf-document-attributes",
-        );
-        attributes.try_reserve(&mut ctx.services()?, self.value(attributes_id).child_count)?;
-        let work_group = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-        for (ordinal, child) in self.children(attributes_id).enumerate() {
-            let semantic = self.semantic(child, ordinal, ctx)?;
+        let mut attributes = ctx.vec("gltf-document-attributes");
+        ctx.reserve(&mut attributes, self.value(attributes_id).child_count)?;
+
+        for child in self.children(attributes_id) {
+            let semantic = self.semantic(child, ctx)?;
             let accessor = self.id(child, ctx)?;
-            ctx.child(&work_group, [1], |child| -> ParseResult<()> {
-                child.run([1], || attributes.try_push_reserved((semantic, accessor)))
-            })?;
+            {
+                ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                attributes.try_push_reserved((semantic, accessor))
+            }?;
         }
-        ctx.child(&work_group, [0], |child| -> ParseResult<()> {
+        {
             let mut comparisons = 0usize;
             attributes.try_sort_unstable_by(|a, b| -> ParseResult<_> {
                 if comparisons.is_multiple_of(baozi_import::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS) {
-                    child.poll()?;
+                    ctx.poll()?;
                 }
-                child.replenish(1)?;
-                let ordering =
-                    child.run([1], || Ok::<_, baozi_import::ParseFailure>(a.0.cmp(&b.0)))?;
+
+                let ordering = {
+                    ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                    a.0.cmp(&b.0)
+                };
                 comparisons += 1;
                 Ok(ordering)
             })
-        })?;
-        ctx.child(
-            &work_group,
-            [attributes.len().saturating_sub(1) as u64],
-            |child| -> ParseResult<()> {
-                for (ordinal, pair) in attributes.as_slice().windows(2).enumerate() {
-                    if ordinal.is_multiple_of(baozi_import::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS) {
-                        child.poll()?;
-                    }
-                    let duplicate = child.run([1], || {
-                        Ok::<_, baozi_import::ParseFailure>(pair[0].0 == pair[1].0)
-                    })?;
-                    #[cfg(test)]
-                    crate::control_tests::semantic_pair_completed(ordinal + 1);
-                    if duplicate {
-                        return Err(child.services()?.format_failure(
-                            GltfFailure::invalid_document("duplicate glTF attribute semantic"),
-                        ));
-                    }
+        }?;
+        {
+            for (ordinal, pair) in attributes.as_slice().windows(2).enumerate() {
+                if ordinal.is_multiple_of(baozi_import::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS) {
+                    ctx.poll()?;
                 }
-                Ok(())
-            },
-        )?;
+                let duplicate = {
+                    ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                    pair[0].0 == pair[1].0
+                };
+                #[cfg(test)]
+                crate::control_tests::semantic_pair_completed(ordinal + 1);
+                if duplicate {
+                    return Err(ctx.format_failure(GltfFailure::invalid_document(
+                        "duplicate glTF attribute semantic",
+                    )));
+                }
+            }
+        };
         Ok(mesh::Primitive {
             attributes: mesh::Attributes(List(attributes)),
             indices: self.optional_id(id, "indices", ctx)?,
@@ -760,13 +706,10 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     fn morph_target<'session: 'scope>(
         &self,
         id: ValueId,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<mesh::MorphTarget<'scope>> {
         self.object(id, ctx)?;
-        let mut unknown = ctx.services()?.metered_vec(
-            ImportStorageClass::BackendDecode,
-            "gltf-document-morph-semantics",
-        );
+        let mut unknown = ctx.vec("gltf-document-morph-semantics");
         let mut positions = None;
         let mut normals = None;
         let mut tangents = None;
@@ -780,7 +723,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
                 _ => {
                     {
                         let value = (key, self.id(child, ctx)?);
-                        unknown.try_push(&mut ctx.services()?, value)
+                        ctx.push(&mut unknown, value)
                     }?;
                     continue;
                 }
@@ -799,7 +742,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         &self,
         id: ValueId,
         strength_key: Option<&str>,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<texture::Info> {
         let transform = self
             .field(id, "extensions", ctx)?
@@ -819,7 +762,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     fn pbr<'session: 'scope>(
         &self,
         id: Option<ValueId>,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<Pbr> {
         let Some(id) = id else {
             return Ok(Pbr {
@@ -848,7 +791,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     fn material<'session: 'scope>(
         &self,
         id: ValueId,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<Material<'scope>> {
         Ok(Material {
             name: self.name(id, ctx)?,
@@ -910,7 +853,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     fn camera<'session: 'scope>(
         &self,
         id: ValueId,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<Camera<'scope>> {
         let orthographic = self
             .field(id, "orthographic", ctx)?
@@ -961,7 +904,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     pub(super) fn emissive_strength<'session: 'scope>(
         &self,
         id: ValueId,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<f32> {
         self.object(id, ctx)?;
         let Some(id) = self.field(id, "emissiveStrength", ctx)? else {
@@ -981,16 +924,15 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         // A nonzero JSON mantissa may already have underflowed while parsing f64.
         if value == 0.0 {
             let text = self.raw_str(id, ctx)?;
-            let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-            let underflows = ctx.child(&layout, [text.len() as u64], |child| {
-                child.run([text.len() as u64], || {
-                    Ok::<_, baozi_import::ParseFailure>(
-                        text.bytes()
-                            .take_while(|&byte| !matches!(byte, b'e' | b'E'))
-                            .any(|byte| matches!(byte, b'1'..=b'9')),
-                    )
-                })
-            })?;
+
+            let underflows = {
+                ctx.charge_batch([(ImportWorkClass::WorkUnits, text.len() as u64)])?;
+                {
+                    text.bytes()
+                        .take_while(|&byte| !matches!(byte, b'e' | b'E'))
+                        .any(|byte| matches!(byte, b'1'..=b'9'))
+                }
+            };
             if underflows {
                 return Err(self.invalid(
                     "glTF emissiveStrength underflows the canonical F32 domain",
@@ -1005,7 +947,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         &self,
         id: ValueId,
         unit: bool,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<f32> {
         let value = self.number(id, ctx)?;
         if unit && !(0.0..=1.0).contains(&value) {
@@ -1021,26 +963,29 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         if value == 0.0 {
             let token = self.value(id);
             let mut mantissa = true;
-            let work_group = ctx.bind_group([ImportWorkClass::WorkUnits])?;
+
             for chunk in
                 self.bytes[token.start..token.end].chunks(crate::parser::BYTE_POLL_INTERVAL)
             {
-                ctx.child(&work_group, [chunk.len() as u64], |child| -> ParseResult<()> {
+                {
                     for &byte in chunk {
-                        let underflows = child.run([1], || {
-                        if matches!(byte, b'e' | b'E') {
-                            mantissa = false;
-                        }
-                        Ok::<_, baozi_import::ParseFailure>(mantissa && matches!(byte, b'1'..=b'9'))
-                        })?;
+                        let underflows = {
+                            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                            {
+                                if matches!(byte, b'e' | b'E') {
+                                    mantissa = false;
+                                }
+
+                                mantissa && matches!(byte, b'1'..=b'9')
+                            }
+                        };
                         if underflows {
-                            return Err(child.services()?.format_failure(GltfFailure::invalid_document(
+                            return Err(ctx.format_failure(GltfFailure::invalid_document(
                                 "glTF material extension number underflows the canonical F32 domain",
                             )));
                         }
                     }
-                    Ok(())
-                })?;
+                };
             }
         }
         Ok(narrowed)
@@ -1051,7 +996,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         object: ValueId,
         key: &str,
         default: f32,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<f32> {
         self.field(object, key, ctx)?.map_or(Ok(default), |id| {
             self.material_extension_float(id, true, ctx)
@@ -1063,7 +1008,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         object: ValueId,
         key: &str,
         normal: bool,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<Option<texture::Info>> {
         self.field(object, key, ctx)?
             .map(|id| {
@@ -1081,7 +1026,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     pub(super) fn clearcoat<'session: 'scope>(
         &self,
         id: ValueId,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<Clearcoat> {
         self.object(id, ctx)?;
         Ok(Clearcoat {
@@ -1106,7 +1051,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     pub(super) fn sheen<'session: 'scope>(
         &self,
         id: ValueId,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<Sheen> {
         self.object(id, ctx)?;
         let mut color = [0.0; 3];
@@ -1140,7 +1085,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     pub(super) fn transform<'session: 'scope>(
         &self,
         id: ValueId,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<extensions::texture::TextureTransform> {
         self.object(id, ctx)?;
         Ok(extensions::texture::TextureTransform {
@@ -1154,7 +1099,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     pub(super) fn punctual_light_reference<'session: 'scope>(
         &self,
         id: ValueId,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<Index> {
         self.required_id(id, "light", ctx)
     }
@@ -1162,22 +1107,21 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     fn light_number<'session: 'scope>(
         &self,
         id: ValueId,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<f64> {
         let value = self.number(id, ctx)?;
         if value == 0.0 {
             let text = self.raw_str(id, ctx)?;
-            let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
+
             // Source signs and nonzero values must not disappear during binary64 parsing.
-            let underflows = ctx.child(&layout, [text.len() as u64], |child| {
-                child.run([text.len() as u64], || {
-                    Ok::<_, baozi_import::ParseFailure>(
-                        text.bytes()
-                            .take_while(|&byte| !matches!(byte, b'e' | b'E'))
-                            .any(|byte| matches!(byte, b'1'..=b'9')),
-                    )
-                })
-            })?;
+            let underflows = {
+                ctx.charge_batch([(ImportWorkClass::WorkUnits, text.len() as u64)])?;
+                {
+                    text.bytes()
+                        .take_while(|&byte| !matches!(byte, b'e' | b'E'))
+                        .any(|byte| matches!(byte, b'1'..=b'9'))
+                }
+            };
             if underflows {
                 return Err(self.invalid(
                     "glTF light number underflows the binary64 source domain",
@@ -1191,7 +1135,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     pub(super) fn light<'session: 'scope>(
         &self,
         id: ValueId,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<Light<'scope>> {
         self.object(id, ctx)?;
         let mut color = [1.0; 3];
@@ -1245,7 +1189,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
 
     fn lights<'session: 'scope>(
         &self,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<List<'scope, ValueId>> {
         let payload = self
             .field(0, "extensions", ctx)?
@@ -1272,7 +1216,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
 
     pub(super) fn root<'session: 'scope>(
         &self,
-        ctx: &mut ParseRoot<'_, '_, 'session>,
+        ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<Tables<'scope>> {
         self.object(0, ctx)?;
         self.version(ctx)?;
@@ -1312,14 +1256,11 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
                         let columns = std::array::from_fn(|column| {
                             std::array::from_fn(|row| cells[column * 4 + row])
                         });
-                        let layout = ctx.bind_group([ImportWorkClass::WorkUnits])?;
-                        ctx.child(&layout, [22], |child| {
-                            child.run([22], || {
-                                Ok::<_, baozi_import::ParseFailure>(super::transforms::node_matrix(
-                                    &columns,
-                                ))
-                            })
-                        })?
+
+                        {
+                            ctx.charge_batch([(ImportWorkClass::WorkUnits, 22)])?;
+                            super::transforms::node_matrix(&columns)
+                        }
                         .map_err(|reason| self.invalid(reason, ctx))?;
                     }
                     Ok(Node {
@@ -1607,7 +1548,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         })
     }
 
-    fn version<'session: 'scope>(&self, ctx: &mut ParseRoot<'_, '_, 'session>) -> ParseResult<()> {
+    fn version<'session: 'scope>(&self, ctx: &mut ParseContext<'session, '_>) -> ParseResult<()> {
         let asset = self.required(0, "asset", ctx)?;
         self.object(asset, ctx)?;
         let version_id = self.required(asset, "version", ctx)?;

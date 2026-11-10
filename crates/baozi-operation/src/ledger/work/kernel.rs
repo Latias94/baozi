@@ -2,7 +2,6 @@
 //! The immutable owner catalog is borrowed by WorkView; layouts contain only positions and roles.
 //! Subsequent row transactions perform no dynamic borrow, lock, allocation or user action.
 
-use super::parser::ParserWorkError;
 use super::{
     CounterClass, LedgerCause, LinearWorkCompletion, WorkDimensionState, WorkEntry, WorkGrant,
     WorkHeader, WorkLane, WorkPolicy,
@@ -76,6 +75,51 @@ impl<D> WorkView<'_, D> {
             rows: self.rows,
             header: self.header,
         }
+    }
+}
+
+impl<D: Copy + Ord> WorkView<'_, D> {
+    /// Admission needs ordered positions, but no duplicate aggregation or completion ordering.
+    #[inline]
+    pub(in crate::ledger) fn charge_attempted_dimensions<const N: usize>(
+        &mut self,
+        dimensions: [D; N],
+        amounts: [u64; N],
+    ) -> Result<(), LedgerCause<D>> {
+        self.charge_attempted_indexed(dimensions, amounts, [usize::MAX; N])
+    }
+
+    /// Dense host catalogs avoid a search; sparse or unrelated hints use the same key lookup.
+    #[inline]
+    pub(in crate::ledger) fn charge_attempted_indexed<const N: usize>(
+        &mut self,
+        dimensions: [D; N],
+        amounts: [u64; N],
+        hints: [usize; N],
+    ) -> Result<(), LedgerCause<D>> {
+        self.as_read().ensure_active(WorkGrant::Ordinary)?;
+        let mut positions = [0; N];
+        for (index, dimension) in dimensions.iter().copied().enumerate() {
+            let position = if self.catalog.get(hints[index]) == Some(&dimension) {
+                hints[index]
+            } else {
+                self.catalog
+                    .binary_search(&dimension)
+                    .map_err(|_| LedgerCause::UnknownDimension { dimension })?
+            };
+            if Some(position) == self.header.protected_dimension {
+                return Err(LedgerCause::UnknownDimension { dimension });
+            }
+            positions[index] = position;
+        }
+        for (index, amount) in amounts.into_iter().enumerate() {
+            charge_attempted_entry(
+                &mut self.rows[positions[index]],
+                || dimensions[index],
+                amount,
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -350,10 +394,7 @@ impl<const N: usize> WorkLayout<N> {
         lane: WorkLane,
     ) -> Result<WorkFrame<N>, LedgerCause<D>> {
         match (self.grant, lane) {
-            (WorkGrant::Ordinary, WorkLane::Producer)
-                if !state.header.producer_open
-                    && !state.header.parser_parent_open
-                    && !state.header.parser_child_open => {}
+            (WorkGrant::Ordinary, WorkLane::Producer) if !state.header.producer_open => {}
             (WorkGrant::Protected, WorkLane::Protected) if !state.header.protected_open => {}
             (_, WorkLane::Internal) => {}
             _ => return Err(LedgerCause::InactiveLinearWorkPermit),
@@ -686,10 +727,7 @@ impl WorkFrame<1> {
         {
             return Err(LedgerCause::InactiveLinearWorkPermit);
         }
-        if !lane_is_open(state, self.lane)
-            || state.header.parser_parent_open
-            || state.header.parser_child_open
-        {
+        if !lane_is_open(state, self.lane) {
             state.header.integrity_fault = true;
             self.faulted = true;
             return Err(LedgerCause::InactiveLinearWorkPermit);
@@ -836,242 +874,6 @@ pub(in crate::ledger) fn validate_work_state<D: Copy>(
     )
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum ParserChannel {
-    Parent,
-    Child,
-}
-
-impl ParserChannel {
-    pub(super) fn is_open(self, header: &WorkHeader) -> bool {
-        match self {
-            Self::Parent => header.parser_parent_open,
-            Self::Child => header.parser_child_open,
-        }
-    }
-
-    fn set_open(self, header: &mut WorkHeader, open: bool) {
-        match self {
-            Self::Parent => header.parser_parent_open = open,
-            Self::Child => header.parser_child_open = open,
-        }
-    }
-
-    fn has_child(self, header: &WorkHeader) -> bool {
-        matches!(self, Self::Parent) && header.parser_child_open
-    }
-}
-
-impl<const N: usize> WorkLayout<N> {
-    pub(crate) fn begin_parser<D: Copy>(
-        &self,
-        state: &mut WorkView<'_, D>,
-        amounts: [u64; N],
-        item_limits: [Option<u64>; N],
-        channel: ParserChannel,
-    ) -> Result<ParserFrame<N>, ParserWorkError<D>> {
-        let catalog = state.catalog;
-        if self.grant != WorkGrant::Ordinary
-            || state.header.producer_open
-            || state.header.protected_open
-            || channel.is_open(state.header)
-            || channel.has_child(state.header)
-        {
-            return Err(LedgerCause::InactiveLinearWorkPermit.into());
-        }
-        for (index, amount) in amounts.into_iter().enumerate() {
-            charge_attempted_entry(
-                &mut state.rows[self.positions[index]],
-                || self.dimension(catalog, index),
-                amount,
-            )?;
-            if let Some(limit) = item_limits[index]
-                && amount > limit
-            {
-                return Err(ParserWorkError::ItemLimit {
-                    index,
-                    value: amount,
-                    limit,
-                });
-            }
-        }
-        channel.set_open(state.header, true);
-        Ok(ParserFrame {
-            remaining: amounts,
-            item_limits,
-            channel,
-            active: true,
-        })
-    }
-}
-
-pub(crate) struct ParserFrame<const N: usize> {
-    pub(crate) remaining: [u64; N],
-    item_limits: [Option<u64>; N],
-    channel: ParserChannel,
-    pub(crate) active: bool,
-}
-
-pub(crate) struct ParserReadRow<'loan, D> {
-    row: &'loan mut WorkEntry<D>,
-    remaining: &'loan mut u64,
-    dimension: D,
-}
-
-impl<D: Copy> ParserReadRow<'_, D> {
-    /// Bounds a successful prefix from the current exclusive row without reserving it.
-    /// Invalid arithmetic leaves the original completion to report its exact failure.
-    #[inline]
-    pub(crate) fn successful_prefix_bound(&self, maximum: u64) -> u64 {
-        let Some(effective) = self
-            .row
-            .state
-            .consumed
-            .checked_add(self.row.state.pending_consumed)
-        else {
-            return 0;
-        };
-        let Some(attempted) = self.row.state.attempted.checked_sub(effective) else {
-            return 0;
-        };
-        let Some(limit) = self.row.policy.consumed_limit.checked_sub(effective) else {
-            return 0;
-        };
-        maximum.min(*self.remaining).min(attempted).min(limit)
-    }
-
-    pub(crate) fn complete(&mut self, amount: u64) -> Result<(), LedgerCause<D>> {
-        if amount > *self.remaining {
-            return Err(LedgerCause::InactiveLinearWorkPermit);
-        }
-        if amount == 0 {
-            return Ok(());
-        }
-        let dimension = self.dimension;
-        let consumed = add_consumed(self.row.state.consumed, amount, || dimension)?;
-        check_effective(
-            || dimension,
-            consumed,
-            self.row.state.pending_consumed,
-            self.row.state.attempted,
-            self.row.policy.consumed_limit,
-        )?;
-        self.row.state.consumed = consumed;
-        *self.remaining -= amount;
-        Ok(())
-    }
-}
-
-impl<const N: usize> ParserFrame<N> {
-    /// Records one exact group prefix without reserving a pending-consumed envelope.
-    pub(crate) fn complete<D: Copy>(
-        &mut self,
-        group: &WorkLayout<N>,
-        state: &mut WorkView<'_, D>,
-        amounts: [u64; N],
-    ) -> Result<(), LedgerCause<D>> {
-        self.validate(state)?;
-        if amounts
-            .iter()
-            .zip(self.remaining)
-            .any(|(amount, remaining)| *amount > remaining)
-        {
-            return Err(LedgerCause::InactiveLinearWorkPermit);
-        }
-        if amounts.iter().all(|amount| *amount == 0) {
-            return Ok(());
-        }
-        // Channel validation and numeric completion share one short borrow. No callback or
-        // physical action runs while it is held; the ordinary group uses this same kernel.
-        group.consume_direct_atomic(state, amounts)?;
-        for (remaining, amount) in self.remaining.iter_mut().zip(amounts) {
-            *remaining -= amount;
-        }
-        Ok(())
-    }
-
-    fn validate<D>(&self, state: &mut WorkView<'_, D>) -> Result<(), LedgerCause<D>> {
-        if !self.active {
-            return Err(LedgerCause::InactiveLinearWorkPermit);
-        }
-        if !self.channel.is_open(state.header)
-            || state.header.producer_open
-            || state.header.protected_open
-        {
-            state.header.integrity_fault = true;
-            return Err(LedgerCause::InactiveLinearWorkPermit);
-        }
-        if self.channel.has_child(state.header) {
-            return Err(LedgerCause::InactiveLinearWorkPermit);
-        }
-        Ok(())
-    }
-
-    pub(crate) fn resolve<D>(&mut self, state: &mut WorkView<'_, D>) -> Result<(), LedgerCause<D>> {
-        if !self.active {
-            return Err(LedgerCause::InactiveLinearWorkPermit);
-        }
-        let invalid_channel = !self.channel.is_open(state.header)
-            || self.channel.has_child(state.header)
-            || state.header.producer_open
-            || state.header.protected_open;
-        if invalid_channel {
-            state.header.integrity_fault = true;
-        }
-        self.channel.set_open(state.header, false);
-        self.active = false;
-        if invalid_channel {
-            return Err(LedgerCause::InactiveLinearWorkPermit);
-        }
-        Ok(())
-    }
-}
-
-impl ParserFrame<1> {
-    pub(crate) fn borrow_read_row<'a, D: Copy>(
-        &'a mut self,
-        group: &WorkLayout<1>,
-        state: &'a mut WorkView<'_, D>,
-    ) -> Result<ParserReadRow<'a, D>, LedgerCause<D>> {
-        if group.positions[0] >= state.catalog.len() {
-            return Err(LedgerCause::FinalSnapshotShapeMismatch);
-        }
-        group.validate_active(state)?;
-        if group.grant != WorkGrant::Ordinary {
-            return Err(LedgerCause::InactiveLinearWorkPermit);
-        }
-        self.validate(state)?;
-        Ok(ParserReadRow {
-            row: &mut state.rows[group.positions[0]],
-            remaining: &mut self.remaining[0],
-            dimension: state.catalog[group.positions[0]],
-        })
-    }
-
-    /// Admits another chunk only for a fully consumed scope without a per-item limit.
-    pub(crate) fn replenish<D: Copy>(
-        &mut self,
-        group: &WorkLayout<1>,
-        state: &mut WorkView<'_, D>,
-        amount: u64,
-    ) -> Result<(), LedgerCause<D>> {
-        let catalog = state.catalog;
-        {
-            self.validate(state)?;
-            if self.item_limits[0].is_some() || self.remaining[0] != 0 {
-                return Err(LedgerCause::InactiveLinearWorkPermit);
-            }
-            charge_attempted_entry(
-                &mut state.rows[group.positions[0]],
-                || group.dimension(catalog, 0),
-                amount,
-            )?;
-        }
-        self.remaining[0] = amount;
-        Ok(())
-    }
-}
-
 /// Shared persistent ownership check. The aliasable adapter additionally checks borrow faults.
 pub(in crate::ledger) fn check_quiescent<D>(
     rows: &[WorkEntry<D>],
@@ -1082,8 +884,6 @@ pub(in crate::ledger) fn check_quiescent<D>(
     }
     if header.open_envelopes != 0
         || header.producer_open
-        || header.parser_parent_open
-        || header.parser_child_open
         || header.protected_open
         || rows.iter().any(|row| row.state.pending_consumed != 0)
     {

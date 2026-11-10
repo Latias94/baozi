@@ -430,8 +430,6 @@ impl<P, D> SnapshotRows<'_, P, D> {
         }
         if self.work_header.open_envelopes != 0
             || self.work_header.producer_open
-            || self.work_header.parser_parent_open
-            || self.work_header.parser_child_open
             || self.work_header.protected_open
             || self
                 .work_rows
