@@ -18,6 +18,8 @@ from check_features import CASES, validate_consumer_features
 
 
 CONSUMER_DEPENDENCIES = ("baozi", "baozi-import")
+FORMAT_FIXTURE = "baozi-external-format-fixture"
+FORMAT_FIXTURE_PATH = "fixtures/external-format"
 GLTF_CONSUMER_DEPENDENCIES = ("baozi-format-gltf", "baozi-import", "baozi-io")
 NATIVE_DEPENDENCY = "baozi-native-io-candidate"
 NATIVE_HELPERS = ("baozi-cap-primitives", "baozi-cap-std", "baozi-cap-fs-ext")
@@ -128,6 +130,8 @@ def stage_consumer(source: Path, destination: Path, artifacts: dict[str, Path]) 
     consumer = read_manifest(source / "Cargo.toml")
     if set(consumer["dependencies"]) != set(CONSUMER_DEPENDENCIES):
         raise ValueError("Update the small staging manifest for changed consumer dependencies")
+    if consumer.get("dev-dependencies") != {FORMAT_FIXTURE: {"path": FORMAT_FIXTURE_PATH}}:
+        raise ValueError("The scene consumer must use the maintained independent format fixture")
     shutil.copytree(source, destination, ignore=shutil.ignore_patterns("target", "__pycache__"))
     if not (destination / "Cargo.lock").is_file():
         raise ValueError("The maintained scene consumer needs a checked-in Cargo.lock")
@@ -136,15 +140,36 @@ def stage_consumer(source: Path, destination: Path, artifacts: dict[str, Path]) 
         "[package]",
         *(f"{key} = {json.dumps(package[key], ensure_ascii=False)}"
           for key in ("name", "version", "edition", "rust-version")),
-        "publish = false", "", "[workspace]", 'resolver = "3"', "", "[dependencies]",
+        "publish = false", "", "[workspace]", 'resolver = "3"',
+        f"members = [{json.dumps(FORMAT_FIXTURE_PATH)}]", "", "[dependencies]",
     ]
     for name in CONSUMER_DEPENDENCIES:
         lines.append(registry_dependency(name, artifacts))
+    lines.extend(["", "[dev-dependencies]",
+                  f"{FORMAT_FIXTURE} = {{ path = {json.dumps(FORMAT_FIXTURE_PATH)} }}"])
     lines.extend(["", "[features]"])
     # Copy the maintained forwarding lists verbatim; Cargo interprets the features.
     lines.extend(f"{json.dumps(name, ensure_ascii=False)} = {json.dumps(features, ensure_ascii=False)}"
                  for name, features in consumer["features"].items())
     (destination / "Cargo.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    fixture = destination / FORMAT_FIXTURE_PATH
+    manifest = read_manifest(fixture / "Cargo.toml")
+    package = manifest["package"]
+    fixture_lines = [
+        "[package]",
+        *(f"{key} = {json.dumps(package[key])}"
+          for key in ("name", "version", "edition", "rust-version")),
+        "publish = false", "", "[dependencies]",
+    ]
+    for name, dependency in manifest["dependencies"].items():
+        version = read_manifest(artifacts[name] / "Cargo.toml")["package"]["version"]
+        fixture_lines.append(
+            f'{json.dumps(name)} = {{ version = "={version}", '
+            f'default-features = {str(dependency.get("default-features", True)).lower()}, '
+            f'features = {json.dumps(dependency.get("features", []))} }}'
+        )
+    (fixture / "Cargo.toml").write_text("\n".join(fixture_lines) + "\n", encoding="utf-8")
+    validate_registry_manifest(read_manifest(fixture / "Cargo.toml"))
 
 
 def stage_native_consumer(destination: Path, artifacts: dict[str, Path]) -> None:
@@ -211,6 +236,9 @@ def verify_artifact_sources(metadata: dict, consumer: Path, artifacts: dict[str,
     for package in metadata["packages"]:
         manifest = Path(package["manifest_path"]).resolve()
         if manifest == consumer_manifest:
+            continue
+        if (manifest == (consumer / FORMAT_FIXTURE_PATH / "Cargo.toml").resolve()
+                and package["name"] == FORMAT_FIXTURE and package["source"] is None):
             continue
         artifact = artifacts.get(package["name"])
         if package["source"] != CRATES_IO:
@@ -510,7 +538,11 @@ def main() -> None:
     # Command-line configuration takes precedence over inherited source replacements.
     rehearsal_cargo = cargo + ["--config", str(config)]
     for staged, required in consumers:
-        validate_registry_manifest(read_manifest(staged / "Cargo.toml"))
+        manifest = read_manifest(staged / "Cargo.toml")
+        if staged == consumer:
+            # The application and test-format source stay local; all product dependencies use archives.
+            manifest = {key: value for key, value in manifest.items() if key != "dev-dependencies"}
+        validate_registry_manifest(manifest)
         resolved = run(rehearsal_cargo + [
             "metadata", "--offline", "--format-version", "1", "--all-features",
             "--manifest-path", str(staged / "Cargo.toml"),
@@ -520,6 +552,9 @@ def main() -> None:
     # Compile archive contents in a fresh directory, independent of checkout build artifacts.
     operation = "check" if args.check else "build"
     builds = [(consumer, name, features, [expected], operation) for name, features, expected in cases]
+    builds.append((consumer, "independent format and owned output",
+                   ["--no-default-features", "--test", "external_format"],
+                   None, "check" if args.check else "test"))
     if args.gltf_conformance:
         builds.append((gltf_consumer, "direct glTF conformance consumer", ["--all-targets"],
                        None, "check" if args.check else "test"))

@@ -68,12 +68,14 @@ The stages are distinct:
    records use each new local archive's own digest; upstream archive provenance is
    a separate identity. Include the registry closure for any helper features being
    checked as well as the selected native profiles.
-4. Stage the scene consumer with its unchanged Rust source and feature forwarding
-   lists, but exact version-only `baozi` and `baozi-import` root dependencies.
+4. Stage the scene consumer and independent format fixture with unchanged Rust source
+   and feature forwarding lists, but exact version-only product dependencies.
+   The application retains one local development edge to `fixtures/external-format`;
+   that fixture's `baozi-core` and `baozi-import` edges use the extracted archives.
    `--native` stages a separate small native consumer and STL fixture, plus a helper
    consumer that explicitly requests all maintained dependency features. Configure
    Cargo's standard source replacement to use the directory snapshot, with a fresh
-   staging `CARGO_HOME`. Consumer roots contain no patches or checkout paths, and
+   staging `CARGO_HOME`. Product edges contain no patches or checkout paths, and
    artifact manifests are not rewritten to point at source directories.
 5. Resolve each staged consumer offline and regenerate or transition only its
    staging `Cargo.lock` to the registry package identities. This initial resolution
@@ -82,7 +84,9 @@ The stages are distinct:
    this run's exact extracted artifacts and registry snapshot. There is no retry
    that relaxes locking after a build failure.
 6. Build the selected consumer cases in the fresh artifact build directory and
-   execute their semantic assertions. `--check` performs only a Cargo check and
+   execute their semantic assertions. Run the independent format integration test
+   separately with default features disabled, using the same parser and application
+   source as the checkout. `--check` performs only a Cargo check and
    makes no runtime claim. The optional repository case compiles the feature;
    it does not execute repository capture. The helper consumer always uses a
    compile-only all-feature Cargo check.
@@ -106,6 +110,15 @@ left-handed centimeters. Handwritten assertions check positions, normals, index/
 assumed source units, and evidence lifetime after Scene teardown. It builds application-owned
 vertex/index buffers from complete borrowed draw tuples and checks them after dropping the Scene.
 Global vertex deduplication is a separate caller policy.
+
+`tools/consumers/scene/fixtures/external-format` is a test-only format crate, outside
+the production archive closure. Its primary bytes determine dynamic F64 positions and
+Corner UVs; typed options and nested material-relative texture references exercise the
+public registration, parser services and authoring path. The staged integration test
+checks source-dependent values, exact image bytes and application-owned buffers after
+Baozi owners are dropped. Only this named fixture may remain a local dependency in the
+staged scene workspace. Every Baozi product package must still resolve to this run's
+exact archive directory. This fixture does not add a supported production format.
 
 The same fixed consumer also checks first-release maturation semantics. PLY cases retain adjacent
 F64 Position values, signed zero and F64 world bounds. glTF cases distinguish authored `{}` from

@@ -11,6 +11,8 @@ from unittest.mock import patch
 
 from check_packages import (
     CRATES_IO,
+    FORMAT_FIXTURE,
+    FORMAT_FIXTURE_PATH,
     file_sha256,
     read_manifest,
     snapshot_registry,
@@ -185,16 +187,44 @@ rust-version = "1.95"
 [dependencies]
 baozi = { path = "../../crates/baozi", default-features = false }
 baozi-import = { path = "../../crates/baozi-import", default-features = false }
+[dev-dependencies]
+baozi-external-format-fixture = { path = "fixtures/external-format" }
 [features]
 default = ["baozi/default"]
 '''
         (source / "Cargo.toml").write_text(manifest, encoding="utf-8")
         (source / "Cargo.lock").write_bytes(b"original lockfile\n")
-        artifacts = {name: self.artifact(name) for name in ("baozi", "baozi-import")}
+        fixture = source / FORMAT_FIXTURE_PATH
+        (fixture / "src").mkdir(parents=True)
+        (fixture / "Cargo.toml").write_text('''[package]
+name = "baozi-external-format-fixture"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+[dependencies]
+baozi-core = { path = "../../../../../crates/baozi-core", version = "0.1.0" }
+baozi-import = { path = "../../../../../crates/baozi-import", default-features = false }
+''', encoding="utf-8")
+        (fixture / "src/lib.rs").write_bytes(b"// Actual independent parser source\n")
+        original_fixture_manifest = (fixture / "Cargo.toml").read_bytes()
+        artifacts = {name: self.artifact(name) for name in ("baozi", "baozi-import", "baozi-core")}
         destination = self.root / "consumer"
         stage_consumer(source, destination, artifacts)
         staged = read_manifest(destination / "Cargo.toml")
-        validate_registry_manifest(staged)
+        validate_registry_manifest({key: value for key, value in staged.items()
+                                    if key != "dev-dependencies"})
+        staged_fixture = destination / FORMAT_FIXTURE_PATH
+        fixture_manifest = read_manifest(staged_fixture / "Cargo.toml")
+        validate_registry_manifest(fixture_manifest)
+        self.assertEqual(staged["dev-dependencies"],
+                         {FORMAT_FIXTURE: {"path": FORMAT_FIXTURE_PATH}})
+        self.assertEqual(fixture_manifest["dependencies"]["baozi-core"]["version"], "=0.1.0")
+        self.assertTrue(fixture_manifest["dependencies"]["baozi-core"]["default-features"])
+        self.assertFalse(fixture_manifest["dependencies"]["baozi-import"]["default-features"])
+        self.assertEqual((fixture / "Cargo.toml").read_bytes(), original_fixture_manifest)
+        self.assertEqual((staged_fixture / "src/lib.rs").read_bytes(),
+                         (fixture / "src/lib.rs").read_bytes())
         self.assertEqual(staged["dependencies"]["baozi"]["version"], "=0.1.0")
         self.assertNotIn("patch", staged)
         self.assertEqual(staged["features"], {"default": ["baozi/default"]})
@@ -208,6 +238,10 @@ default = ["baozi/default"]
                    "manifest_path": str(artifact / "Cargo.toml")}
         artifacts = {"baozi": artifact}
         verify_artifact_sources({"packages": [package]}, consumer, artifacts, {"baozi"})
+        fixture_package = {"name": FORMAT_FIXTURE, "version": "0.0.0", "source": None,
+                           "manifest_path": str(consumer / FORMAT_FIXTURE_PATH / "Cargo.toml")}
+        verify_artifact_sources({"packages": [package, fixture_package]},
+                                consumer, artifacts, {"baozi"})
         invalid = [
             [],
             [{**package, "source": None}],
