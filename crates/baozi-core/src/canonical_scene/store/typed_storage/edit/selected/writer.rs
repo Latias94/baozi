@@ -81,6 +81,18 @@ impl<'a, C: TypedStorageBuildControl> Writer<'a, C> {
         length: usize,
         projection_work: u64,
     ) -> EditResult<bool, C::Error> {
+        let work = (length as u64)
+            .checked_add(projection_work)
+            .ok_or_else(overflow)?;
+        self.plan_span_work(pool, length, work)
+    }
+
+    pub(super) fn plan_span_work(
+        &mut self,
+        pool: usize,
+        length: usize,
+        replay_work: u64,
+    ) -> EditResult<bool, C::Error> {
         if !self.planning() {
             return Ok(false);
         }
@@ -89,8 +101,7 @@ impl<'a, C: TypedStorageBuildControl> Writer<'a, C> {
                 let end = self.counts[pool].checked_add(length).ok_or_else(overflow)?;
                 let work = self
                     .replay_work
-                    .checked_add(length as u64)
-                    .and_then(|work| work.checked_add(projection_work))
+                    .checked_add(replay_work)
                     .ok_or_else(overflow)?;
                 self.counts[pool] = end;
                 self.replay_work = work;
@@ -398,6 +409,46 @@ emit!(
     |values: &mut GeometryU32Pool, value, plan| values.try_push(value, plan)
 );
 emit!(i32, i32_values, 8, i32, |a, b| a == b);
+
+macro_rules! emit_tuple {
+    ($method:ident, $field:ident, $pool:expr, $ty:ty) => {
+        impl<C: TypedStorageBuildControl> Writer<'_, C> {
+            pub(super) fn $method(&mut self, values: &[$ty]) -> EditResult<(), C::Error> {
+                let index = self.counts[$pool];
+                let comparison = self.comparison;
+                let mode = &mut self.mode;
+                self.replay_work = self.replay_work.checked_add(1).ok_or_else(overflow)?;
+                let valid = self
+                    .control
+                    .run_unit(|| match mode {
+                        Mode::Build(output, capacities) => output
+                            .$field
+                            .try_extend_tuple(values, capacities[$pool])
+                            .is_ok(),
+                        Mode::Compare(output) => {
+                            values.iter().enumerate().all(|(offset, value)| {
+                                index
+                                    .checked_add(offset)
+                                    .and_then(|i| comparison.and_then(|span| span.index($pool, i)))
+                                    .and_then(|i| output.$field.get(i))
+                                    .is_some_and(|actual| actual.to_bits() == value.to_bits())
+                            })
+                        }
+                        Mode::Plan => false,
+                    })
+                    .map_err(TypedStorageBuildError::Control)?;
+                if !valid {
+                    return Err(TypedStorageBuildError::Invariant);
+                }
+                self.counts[$pool] = index.checked_add(values.len()).ok_or_else(overflow)?;
+                Ok(())
+            }
+        }
+    };
+}
+
+emit_tuple!(f32_tuple, f32_values, 5, f32);
+emit_tuple!(f64_tuple, f64_values, 6, f64);
 
 impl<C: TypedStorageBuildControl> Writer<'_, C> {
     pub(super) fn attribute(&mut self, value: StoredAttribute) -> EditResult<usize, C::Error> {

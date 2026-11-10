@@ -1129,9 +1129,9 @@ fn generated<const N: usize, C: TypedStorageBuildControl>(
             };
             w.project(5, actual);
             let first = w.counts[5];
-            if !w.plan_span(5, values.as_flattened().len(), 0)? {
-                for &value in values.as_flattened() {
-                    w.f32(value)?;
+            if !w.plan_span_work(5, values.as_flattened().len(), values.len() as u64)? {
+                for value in values {
+                    w.f32_tuple(value)?;
                 }
             }
             Payload::DenseF32(TableRange::new(first, w.counts[5] - first))
@@ -1144,9 +1144,9 @@ fn generated<const N: usize, C: TypedStorageBuildControl>(
             };
             w.project(6, actual);
             let first = w.counts[6];
-            if !w.plan_span(6, values.as_flattened().len(), 0)? {
-                for &value in values.as_flattened() {
-                    w.f64(value)?;
+            if !w.plan_span_work(6, values.as_flattened().len(), values.len() as u64)? {
+                for value in values {
+                    w.f64_tuple(value)?;
                 }
             }
             Payload::DenseF64(TableRange::new(first, w.counts[6] - first))

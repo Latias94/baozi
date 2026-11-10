@@ -231,11 +231,14 @@ finite error owner and exposes discovery-only counters through `preparation_reso
 
 `PostProcessBudgets::max_work_actions` and `storage_bytes` supply hard operation action and storage
 limits. Resource evidence names attempted/consumed work actions and exposes
-`work_action_contract() == "bounded-preparation-actions/v3"`. A normally returned bounded action
+`work_action_contract() == "bounded-preparation-actions/v4"`. A normally returned bounded action
 is consumed even on semantic error; an unwind does not fabricate completion. Numeric normal
 loops admit chunks of at most 64 rows, tightened for sparse lookups and face arithmetic so each
 chunk stays within the fixed cancellation frontier. Flat face chunks include their three-corner
-output; Copy scans retain their at-most-32-record bound. The catalog also includes actual
+output; Copy scans retain their at-most-32-record bound. Generated normal and tangent storage
+writes and correspondence visits use one three- or four-scalar vector action. The existing
+finite tuple writer admits the whole vector and rejects non-finite values before mutation;
+correspondence still compares every scalar bit. The catalog also includes actual
 selection/core/share/protected-terminal work. Conservative control debt is separate from this
 budget. Earlier action vocabularies have no supported numeric conversion or compatibility alias.
 `NormalOptions` contains only

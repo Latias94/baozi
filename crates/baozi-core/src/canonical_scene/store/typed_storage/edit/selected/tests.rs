@@ -126,7 +126,8 @@ fn planning_admits_span_sizes_without_consuming_future_scalar_writes() {
     );
     let mut build = Control::default();
     let output = plan.materialize(&mut build).unwrap();
-    assert_eq!(build.completed, 4 * CORNERS as u64 + 16);
+    // Generated vectors use one bounded tuple action; inherited scalars retain their own visits.
+    assert_eq!(build.completed, 2 * CORNERS as u64 + 16);
     assert_eq!(build.completed, plan.work());
     assert!(planning.completed < build.completed);
     assert_eq!(output.u32_values.as_slice(), source.u32_values.as_slice());
