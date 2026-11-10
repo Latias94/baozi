@@ -123,6 +123,8 @@ Publication, package uploads and a release decision remain outside this plan.
 - KTD11. **Publish the actual typed Scene owners without a legacy record directory.** Replace the Scene-specific generic activation/root/count-mirror/publication graph with one concrete construction/edit session. Keep the existing numerical invocation, physical retained owners, actual central validation, real edit evidence, final control and generation admission. Carry the exact published source and shared account through an opaque inline operation-owned lineage receipt; no directory, count record or alternate owner registry is required. Fresh imports and both production edit programs must switch together. Remove their replaced implementation and protocol-only fixtures after migrating unique behavior tests. This implements KTD3/KTD5 and R8–R11; it is a distinct runtime hypothesis whose retention still requires ordinary measurements.
 - KTD12. **Keep the finite numerical layout in the real shared owner.** For the existing six-dimension/three-phase edit operation, replace conversion into three dynamic row vectors with one Fixed/Dynamic backing over the existing storage/work kernels. Keep the actual fixed rows through both sharing triggers, reservation, weak rollback, snapshots, terminal recovery and commit; reuse only the invocation's actual immutable role bindings across action, output, evidence and terminal regions. Work remains local and exclusive. Remove replaced conversion/forwarding rather than retaining another runtime or mutable mirror. Import may remain Dynamic in the same owner and must pass regression lanes. This is an unqualified performance experiment: current-source stage/locality evidence motivates it but does not prove a speedup.
 - KTD13. **Remove empty typed-output terminal transport.** Keep the original operation's assembly and terminal transaction, but replace its additional empty canonical source batch and absent-evidence source batch with one inline, invocation-bound destination commitment pair. Stage the pair only after the existing complete destination preflight; bind it transactionally into the admitted baseline after final control and generation. Retain actual edit evidence, retained-output coverage, zero-evidence policy checks, original fallback and error precedence, exact account/source lineage and final physical eligibility. Delete the fake table plans, empty batch admission/covers, absorption and shell retirement together. This candidate changes no numerical backing, snapshot algorithm, parser API or physical release mechanism; latency benefit remains unknown until ordinary comparisons.
+- KTD14. **Borrow published geometry through its sealed owner.** An internal geometry-view constructor may accept only the immutable, centrally validated `SceneStorage` already exposed through `ValidatedScene`, rather than pair raw storage and a separate count proof again at each public getter. Keep actual construction/central semantic qualification on the checked raw-storage/proof path. Preserve public view layout, generation/owner/range errors, scalar precision, source identity and payload checks. This is a bounded ownership-boundary candidate, not a general unchecked reader or a replay of the rejected direct-getter experiment. Its performance retention still requires normal comparisons.
+- KTD15. **Share only the actual geometry validator's control-independent algorithm.** The linked import/postprocess geometry validators use identical concrete tables and production error type but retain two algorithm bodies. Test one borrowed boolean-action method on the existing private validation-control trait, preserving its original generic method for other validators. Keep geometry predicates and their exact work, cancellation, panic and error order; production still delegates to the same output execution. Before runtime testing, require one shared production algorithm and a smaller combined algorithm/adapter/predicate-thunk text footprint under the same build profile. Reject re-specialization or no shrink without adding a framework or forced outlining. Polygon/sparse indirect-call cost remains a risk. No authoring/materialization erasure or other-domain conversion is included.
 
 ### High-Level Technical Design
 
@@ -447,6 +449,28 @@ candidate reduced the linked caller by about 5 KiB but failed two ordinary reten
 and was removed. Narrow the remaining read-only caller costs and establish actual linked control
 duplication before any broader representation change. Continue U9 attribution; final full-lane,
 memory and package gates remain required.
+
+KTD14 tested that narrower published-read boundary first. The explicit caller capture locates about
+1.0–1.25 us in the consumer's first geometry/topology gate and about 1.0–1.2 us in the public
+unchanged preparation call. That does not authorize changing the measured workflow or skipping
+any call. The source question is whether the existing sealed published owner is enough authority
+to lend its immutable geometry view while the real unpublished-table path retains all of its
+central checks. If any production path can mutate or independently pair those published fields,
+the premise fails and the candidate must not bypass the current qualification.
+
+That ownership premise passed independent review and all 700 core tests, with the existing
+postprocess and separate consumers green. Two ordinary comparisons did not establish a stable
+latency improvement: the first STL preparation gain was not repeated. The two owned files were
+restored after hash checks. The
+[first-touch receipt](../reviews/2026-11-11-executable-first-touch.md) records this rejected
+candidate separately from the observed diagnostic effect.
+
+KTD15 now tests only the independently observed actual-geometry duplication. Source preflight
+has no second surviving body to eliminate; materialization mixes genuine payload/destructor
+specializations and is outside this evidence. Do not infer a saving from the combined original
+12.7 KiB alone. A borrowed virtual predicate can also add cost or inhibit optimization; only a
+successful static gate followed by the existing interruption/schema tests and normal large/small
+comparisons can justify retention. Keep one implementation candidate at a time.
 
 **Files:** New `tools/consumers/scene/fixtures/external-format/{Cargo.toml,src/lib.rs}` and original fixture bytes; `tools/consumers/scene/{Cargo.toml,Cargo.lock,src/custom_scene.rs,tests/contracts.rs}`; `scripts/check_packages.py`; `docs/contributing/{format-onboarding,package-consumer-checks}.md`, format/model/ADR documentation affected by U2–U8, `README.md`, `docs/roadmap.md`; new dated final comparison receipt and lane export under `docs/reviews/`.
 

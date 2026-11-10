@@ -85,6 +85,8 @@ target-array drop, and the consumer's preliminary topology gate. Five cases each
 discarded fresh warmups and 20 retained fresh children, with three complete public pipelines per
 child. All 345 observations match the corpus. The helper adds only caller timers; the library is
 the accepted `abb3878` runtime. These measurements cannot replace ordinary endpoint qualification.
+The capture uses the pipeline endpoint. Standalone preparation performs source-width observation
+before its own stage clock, so these stage shares must not be transferred unchanged to that lane.
 
 First-call medians below are microseconds. The remaining column is computed per observation
 before summarization, after subtracting the five named children from the preparation endpoint.
@@ -129,6 +131,17 @@ byte saving or latency benefit is established. The machine-local
 `core-control-codegen-feasibility.md` records exact hashes, addresses, matched instructions,
 already-shared helpers, a narrow possible interface and its static rejection gate. It does not
 justify a new generalized operation port.
+
+The separate published-geometry-view candidate subsequently replaced repeated raw storage/proof
+pairing in public reads with one constructor accepting only the sealed `SceneStorage`. Independent
+review confirmed the immutable-owner premise, with zero remaining P1/P2 findings. All 700 core
+tests, 327 postprocess tests, 142 asset-consumer tests, nine scene-consumer tests, 16 fuzz tests,
+strict core Clippy and fmt passed without changing tests. Real draft/central `try_new` checks were
+preserved. The two ordinary rounds did not show a stable gain: STL1 preparation changed from
+2.812 / 2.542 us to 1.771 / 2.458 us, exceeding dispersion only in the first round. No other gain
+exceeded both IQRs twice. The two owned source files were restored after frozen-hash checks;
+`published-geometry-view-*` artifacts retain the complete candidate, ordinary reports, review and
+decision. The accepted runtime remains `abb3878`.
 
 ## Evidence and cleanup
 
