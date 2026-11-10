@@ -150,13 +150,13 @@ fn restrict_work(
 
 #[test]
 fn projected_flat_cancellation_keeps_periodic_and_final_short_region_prefixes() {
-    // 198 output rows form seven chunks. Three validations then precede the face phase.
-    // Each face returns one evaluation and three output actions, with control costs 9+1+1+1.
-    // Twenty-one faces fit 252 credits; the next face polls before its reads.
+    // 198 output rows form seven chunks. One position chunk precedes the face phase.
+    // Each face chunk combines evaluation and output for at most21 faces (252 credits).
+    // The next chunk polls before its reads, including the final three-face tail.
     const FACES: usize = 66;
     const CORNERS: u64 = 198;
-    const BEFORE_FACES: u64 = 18; // startup6 + share2 + init7 + validation3
-    const COMPLETE: u64 = 282; // BEFORE_FACES + 66*4 semantic actions
+    const BEFORE_FACES: u64 = 16; // startup6 + share2 + init7 + validation1
+    const COMPLETE: u64 = 20; // BEFORE_FACES + four face/output chunks
     let mut obj = b"v 0 0 0\nv 1 0 0\nv 0 1 0\n".to_vec();
     for _ in 0..FACES {
         obj.extend_from_slice(b"f 1 2 3\n");
@@ -180,9 +180,9 @@ fn projected_flat_cancellation_keeps_periodic_and_final_short_region_prefixes() 
         (1, ENTRY_WORK),
         (2, 15),
         (3, BEFORE_FACES),
-        (4, 102),
-        (5, 186),
-        (6, 270),
+        (4, 17),
+        (5, 18),
+        (6, 19),
         (7, COMPLETE),
         (8, COMPLETE),
         (usize::MAX, COMPLETE),
@@ -256,12 +256,12 @@ fn projected_flat_cancellation_keeps_periodic_and_final_short_region_prefixes() 
 fn projected_smooth_cancellation_keeps_ordering_and_final_short_prefixes() {
     const FACES: usize = 90;
     const CORNERS: u64 = 3 * FACES as u64;
-    // 9 output +9 order/tail +3 cache chunks, three shares, three Position validations,
-    // and90 face evaluations: 6+6+21+3+90=126 before ordering.
-    const BEFORE_ORDER: u64 = 126;
+    // 9 output +9 order/tail +3 cache chunks, three shares, one position chunk,
+    // and four face chunks: 6+6+21+1+4=38 before ordering.
+    const BEFORE_ORDER: u64 = 38;
     // Ordering adds3 group +1 reset +9 histogram +1 prefix +9 scatter chunks =23 actions.
-    // 272 candidate visits, 270 outputs, 3 starts and3 finishes:548 actions.
-    const COMPLETE: u64 = 697;
+    // Each of three buckets has two candidate chunks, two output chunks, a start and finish.
+    const COMPLETE: u64 = 79;
     let mut obj = b"v 0 0 0\nv 1 0 0\nv 0 1 0\ns 1\n".to_vec();
     for _ in 0..FACES {
         obj.extend_from_slice(b"f 1 2 3\n");
@@ -278,11 +278,14 @@ fn projected_smooth_cancellation_keeps_ordering_and_final_short_prefixes() {
     // another eight fit before poll13; poll14 begins accumulation.
     for (stop, completed) in [
         (11, BEFORE_ORDER),
-        (12, 134),
-        (13, 142),
-        (14, 149),
-        (19, COMPLETE),
-        (20, COMPLETE),
+        (12, 46),
+        (13, 54),
+        (14, 61),
+        (15, 63),
+        (16, 65),
+        (19, 71),
+        (23, COMPLETE),
+        (24, COMPLETE),
         (usize::MAX, COMPLETE),
     ] {
         let polls = Arc::new(AtomicUsize::new(0));
@@ -318,10 +321,10 @@ fn projected_smooth_cancellation_keeps_ordering_and_final_short_prefixes() {
                     returned_output = true;
                     Ok::<_, input::InputError>(())
                 });
-                assert_eq!(returned_output, stop >= 20);
+                assert_eq!(returned_output, stop >= 24);
                 assert_eq!(
                     polls.load(Ordering::Relaxed),
-                    if stop == usize::MAX { 21 } else { stop + 1 }
+                    if stop == usize::MAX { 25 } else { stop + 1 }
                 );
                 let failure = if stop == usize::MAX {
                     result.unwrap();
@@ -420,31 +423,28 @@ fn projected_dense_action_denial_keeps_sort_and_output_prefixes() {
     let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
     let positions = primitive.positions().unwrap();
     let generation = scene.generation();
-    // Flat: startup6+share2+one output chunk=9; validation10..12, face13, output14..16.
-    // Smooth: startup/share/init=15; validation16..18, face19, ordering20..23;
-    // first bucket output28, next33, final37. A hard group instead uses one proof,
+    // Flat: startup6+share2+one output chunk=9; validation10, face/output11.
+    // Smooth: startup/share/init=15; validation16, face17, ordering18..21;
+    // first bucket output25, next29, final33. A hard group instead uses one proof,
     // one identity chunk, and bounded heap levels/extractions before the same candidate protocol.
     let hard_groups = [0_u32];
     for (mode, groups, allowed, complete) in [
-        (NormalMode::Flat, None, 8, 16),  // Denied initialization.
-        (NormalMode::Flat, None, 9, 16),  // Denied first logical Position.
-        (NormalMode::Flat, None, 12, 16), // Denied face before any face tuple.
-        (NormalMode::Flat, None, 13, 16), // Denied first output.
-        (NormalMode::Flat, None, 14, 16),
-        (NormalMode::Flat, None, 15, 16),
-        (NormalMode::Flat, None, 16, 16),
-        (NormalMode::Smooth, None, 19, 37), // Denied reset chunk.
-        (NormalMode::Smooth, None, 20, 37), // Denied histogram chunk.
-        (NormalMode::Smooth, None, 21, 37), // Denied prefix chunk.
-        (NormalMode::Smooth, None, 22, 37), // Denied scatter chunk.
-        (NormalMode::Smooth, None, 27, 37), // Denied first bucket output.
-        (NormalMode::Smooth, None, 36, 37),
-        (NormalMode::Smooth, None, 37, 37),
-        (NormalMode::Smooth, Some(hard_groups.as_slice()), 19, 39),
-        (NormalMode::Smooth, Some(hard_groups.as_slice()), 20, 39),
-        (NormalMode::Smooth, Some(hard_groups.as_slice()), 21, 39),
-        (NormalMode::Smooth, Some(hard_groups.as_slice()), 38, 39),
-        (NormalMode::Smooth, Some(hard_groups.as_slice()), 39, 39),
+        (NormalMode::Flat, None, 8, 11),  // Denied initialization.
+        (NormalMode::Flat, None, 9, 11),  // Denied position chunk.
+        (NormalMode::Flat, None, 10, 11), // Denied face/output chunk.
+        (NormalMode::Flat, None, 11, 11),
+        (NormalMode::Smooth, None, 17, 33), // Denied reset chunk.
+        (NormalMode::Smooth, None, 18, 33), // Denied histogram chunk.
+        (NormalMode::Smooth, None, 19, 33), // Denied prefix chunk.
+        (NormalMode::Smooth, None, 20, 33), // Denied scatter chunk.
+        (NormalMode::Smooth, None, 24, 33), // Denied first bucket output.
+        (NormalMode::Smooth, None, 32, 33),
+        (NormalMode::Smooth, None, 33, 33),
+        (NormalMode::Smooth, Some(hard_groups.as_slice()), 17, 35),
+        (NormalMode::Smooth, Some(hard_groups.as_slice()), 18, 35),
+        (NormalMode::Smooth, Some(hard_groups.as_slice()), 19, 35),
+        (NormalMode::Smooth, Some(hard_groups.as_slice()), 34, 35),
+        (NormalMode::Smooth, Some(hard_groups.as_slice()), 35, 35),
     ] {
         for class in [CounterClass::Attempted, CounterClass::Consumed] {
             let polls = Arc::new(AtomicUsize::new(0));
@@ -518,22 +518,24 @@ fn projected_dense_action_denial_keeps_sort_and_output_prefixes() {
 fn real_runtime_kernel_output_rejection_preserves_the_written_prefix() {
     let scene = common::canonical_triangle_scene();
     let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
-    // Without adapter scratch, three Position validations and one face action precede output.
-    // Inspect real destination storage, independently of ledger totals.
-    for written in 0..=3 {
+    // Without adapter scratch, one position chunk precedes three face/output chunks.
+    // Inspect two full chunks and the one-face tail in real destination storage.
+    let ids = [0, 1, 2].repeat(43);
+    let generation = scene.generation();
+    for (chunks, written) in [(0, 0), (1, 63), (2, 126), (3, 129)] {
         let (operation, (keys, failure, allowed)) =
             with_operation(&scene, PostProcessControl::default(), |operation, keys| {
                 let physical = live_storage(operation);
-                let allowed = ENTRY_WORK + 4 + written;
-                let mut output = [[73.0; 3]; 3];
+                let allowed = ENTRY_WORK + 1 + chunks;
+                let mut output = [[73.0; 3]; 129];
                 let result = with_execution(operation, keys, |active| {
-                    if written < 3 {
+                    if chunks < 3 {
                         restrict_work(active, keys, CounterClass::Attempted, allowed);
                     }
                     kernel::generate_into(
                         kernel::Input {
                             positions: primitive.positions().unwrap(),
-                            vertex_ids: kernel::VertexIds::Indexed(primitive.indices().unwrap()),
+                            vertex_ids: kernel::VertexIds::Indexed(&ids),
                             smoothing_groups: None,
                         },
                         kernel::Mode::Flat,
@@ -554,17 +556,13 @@ fn real_runtime_kernel_output_rejection_preserves_the_written_prefix() {
                     .map_err(input::InputError::Kernel)
                 });
                 assert!(
-                    output[..written as usize]
+                    output[..written]
                         .iter()
                         .all(|value| *value == [0.0, 0.0, 1.0])
                 );
-                assert!(
-                    output[written as usize..]
-                        .iter()
-                        .all(|value| *value == [73.0; 3])
-                );
+                assert!(output[written..].iter().all(|value| *value == [73.0; 3]));
                 assert_eq!(live_storage(operation), physical);
-                if written < 3 {
+                if chunks < 3 {
                     assert_budget_rejection(result, keys, CounterClass::Attempted, allowed);
                     (keys, Some(StorePreparationFailureClass::Ledger), allowed)
                 } else {
@@ -579,6 +577,7 @@ fn real_runtime_kernel_output_rejection_preserves_the_written_prefix() {
             allowed + u64::from(failure.is_some()),
             allowed,
         );
+        assert_eq!(scene.generation(), generation);
         assert!(primitive.normals(AttributeDomain::Corner).is_none());
     }
 }
@@ -688,8 +687,8 @@ fn projected_sparse_action_denial_keeps_logical_read_face_and_output_prefixes() 
     assert!(!kernel::PositionSource::is_f64(&positions));
     let generation = scene.generation();
     // Sparse comparisons are pure internal reads. The semantic sequence equals the dense
-    // triangle: startup6+share2+init1, three logical validations, face1, three outputs.
-    for allowed in [8, 9, 10, 11, 12, 13, 14, 15, 16] {
+    // triangle: startup6+share2+init1, one position chunk and one face/output chunk.
+    for allowed in [8, 9, 10, 11] {
         for class in [CounterClass::Attempted, CounterClass::Consumed] {
             let polls = Arc::new(AtomicUsize::new(0));
             let (operation, (keys, failure)) = with_operation(
@@ -724,8 +723,8 @@ fn projected_sparse_action_denial_keeps_logical_read_face_and_output_prefixes() 
                         returned_output = true;
                         Ok::<_, input::InputError>(())
                     });
-                    assert_eq!(returned_output, allowed == 16);
-                    let failure = if allowed == 16 {
+                    assert_eq!(returned_output, allowed == 11);
+                    let failure = if allowed == 11 {
                         result.unwrap();
                         None
                     } else {

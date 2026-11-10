@@ -2,14 +2,14 @@ use crate::OperationOwner;
 use crate::control::{
     CancellationOrigin, ControlCause, OperationControl, OperationPoll, ProgressDecision,
     ProgressEvent, ProgressPhase, ProgressStorageError, ProgressUnit, ProgressViolation,
-    discard_extension, discard_untrusted_panic_payload,
+    deliver_progress, discard_untrusted_panic_payload,
 };
 use crate::ledger::{
     Commitment, ExclusiveStorage, Ledger, LedgerCause, LedgerEvidenceError, LedgerLimits,
     LedgerSnapshot, LedgerView, LiveReservation, PendingPublication, PublicationReservationBatch,
 };
 use std::fmt;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::catch_unwind;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -462,20 +462,9 @@ where
         };
 
         let event = ProgressEvent::new(phase, unit, completed, total, self.delivery.next_sequence);
-        let Some(mut observer) = poll.control.observer.take() else {
-            return Ok(());
-        };
-        let decision = catch_unwind(AssertUnwindSafe(|| observer.observe(event)));
-        let decision = match decision {
-            Ok(decision) => {
-                poll.control.observer = Some(observer);
-                decision
-            }
-            Err(payload) => {
-                discard_extension(observer);
-                discard_untrusted_panic_payload(payload);
-                return self.fail(poll, ControlCause::ObserverPanicked);
-            }
+        let decision = match deliver_progress(poll.control, event) {
+            Ok(decision) => decision,
+            Err(cause) => return self.fail(poll, cause),
         };
 
         if let Some(encoded_bytes) = encoded_bytes {
@@ -1014,7 +1003,7 @@ where
     }
 }
 
-fn poll_operation_control<PP, U>(
+pub(crate) fn poll_operation_control<PP, U>(
     control: &mut OperationControl<PP, U>,
     terminal: &mut Option<ControlCause>,
 ) -> Result<(), ControlCause> {

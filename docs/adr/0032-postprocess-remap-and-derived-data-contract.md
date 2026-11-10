@@ -220,14 +220,24 @@ most one generation. A later target failure, exhausted work/storage or cancellat
 original Scene. Single-target triangulation, Normal and Tangent functions delegate to this engine;
 the previous production reconstruction implementations are deleted.
 
+Read-only effect discovery resolves the selection before starting a canonical invocation. An
+entirely unchanged selection returns the original Scene without creating a candidate, canonical
+runtime or publication graph. Discovery still admits its actual actions and temporary selection
+capacity, checks cancellation and deadlines, and delivers the final observer event before returning
+success. Its counters report only the work and capacity that existed. If an edit is needed,
+discovery scratch is released first, its work is deducted from the remaining budget, and its
+counters are combined with the canonical result. An invocation failure retains the original
+finite error owner and exposes discovery-only counters through `preparation_resources()`.
+
 `PostProcessBudgets::max_work_actions` and `storage_bytes` supply hard operation action and storage
 limits. Resource evidence names attempted/consumed work actions and exposes
-`work_action_contract() == "bounded-normal-actions/v2"`. A normally returned bounded normal
-operation consumes one action even on semantic error; an unwind does not fabricate completion.
-The catalog includes bounded face/candidate/output operations and at-most-32-record Copy scans,
-plus the existing delegated selection/core/share/protected-terminal units. Conservative control
-debt is separate from this budget and preserves the previous scheduling envelope. The retired
-getter-count vocabulary has no supported numeric conversion or compatibility alias.
+`work_action_contract() == "bounded-preparation-actions/v3"`. A normally returned bounded action
+is consumed even on semantic error; an unwind does not fabricate completion. Numeric normal
+loops admit chunks of at most 64 rows, tightened for sparse lookups and face arithmetic so each
+chunk stays within the fixed cancellation frontier. Flat face chunks include their three-corner
+output; Copy scans retain their at-most-32-record bound. The catalog also includes actual
+selection/core/share/protected-terminal work. Conservative control debt is separate from this
+budget. Earlier action vocabularies have no supported numeric conversion or compatibility alias.
 `NormalOptions` contains only
 mode and existing-field policy; `TangentPolicy::{Preserve, Remove, Generate}` is the sole Tangent
 decision. The direct Normal function receives that policy as a separate argument.

@@ -285,6 +285,120 @@ fn empty_and_unchanged_preparation_finish_without_retained_terminal_publication(
 }
 
 #[test]
+fn unchanged_preparation_needs_only_its_actual_work_and_selection_storage() {
+    for count in [0, 1, 3] {
+        let (scene, evidence) = import(Fixture::lists(count.max(1))).into_parts();
+        let generation = scene.generation();
+        let mut ids = targets(&scene);
+        ids.truncate(count);
+        ids.reverse();
+        let storage_bytes = if count > 1 { 4096 } else { 0 };
+        let outcome = prepare_triangles(
+            scene,
+            &ids,
+            TrianglePreparationOptions {
+                budgets: PostProcessBudgets {
+                    max_work_actions: 64,
+                    storage_bytes,
+                },
+                ..Default::default()
+            },
+            PostProcessControl::default(),
+        )
+        .expect("read-only preparation does not reserve canonical failure publication work");
+        assert_eq!(outcome.scene().generation(), generation);
+        assert!(evidence.matches_scene(outcome.scene()));
+        let resources = outcome.report().resources();
+        assert!(resources.attempted_work_actions() <= 64);
+        assert_eq!(
+            resources.attempted_work_actions(),
+            resources.consumed_work_actions()
+        );
+        assert_eq!(resources.current_live_bytes(), 0);
+        assert_eq!(resources.active_reservations(), 0);
+        assert_eq!(resources.committed_canonical_bytes(), 0);
+        assert_eq!(resources.published_outcome_evidence_bytes(), 0);
+        assert_eq!(resources.published_terminal_evidence_records(), 0);
+        assert!(resources.peak_staging_bytes() <= storage_bytes);
+    }
+}
+
+#[test]
+fn unchanged_preparation_records_each_denied_action_and_releases_selection_storage() {
+    for count in [1, 3] {
+        let (scene, evidence) = import(Fixture::lists(count)).into_parts();
+        let generation = scene.generation();
+        let original = field_bits(&scene);
+        let mut ids = targets(&scene);
+        ids.reverse();
+        let outcome = prepare_triangles(
+            scene,
+            &ids,
+            TrianglePreparationOptions::default(),
+            PostProcessControl::default(),
+        )
+        .unwrap();
+        let required = outcome.report().resources().consumed_work_actions();
+        let (mut scene, report) = outcome.into_parts();
+        assert_eq!(report.resources().attempted_work_actions(), required);
+        for maximum in 0..required {
+            let failure = prepare_triangles(
+                scene,
+                &ids,
+                TrianglePreparationOptions {
+                    budgets: PostProcessBudgets {
+                        max_work_actions: maximum,
+                        storage_bytes: 4096,
+                    },
+                    ..Default::default()
+                },
+                PostProcessControl::default(),
+            )
+            .unwrap_err();
+            assert_eq!(failure.input().generation(), generation);
+            assert!(evidence.matches_scene(failure.input()));
+            assert_eq!(field_bits(failure.input()), original);
+            let baozi_postprocess::PostProcessRunError::Preparation { failure: error } =
+                failure.error()
+            else {
+                panic!("typed discovery failure")
+            };
+            assert!(
+                matches!(error.cause(), baozi_postprocess::PreparationCause::Limit {
+                unit: baozi_postprocess::SceneEditLimitUnit::WorkActions,
+                actual, maximum: cap, ..
+            } if *actual == maximum + 1 && *cap == maximum)
+            );
+            let resources = error.resources().unwrap();
+            assert_eq!(resources.attempted_work_actions(), maximum + 1);
+            assert_eq!(resources.consumed_work_actions(), maximum);
+            assert_eq!(resources.current_live_bytes(), 0);
+            assert_eq!(resources.active_reservations(), 0);
+            assert_eq!(resources.committed_canonical_bytes(), 0);
+            assert_eq!(resources.published_terminal_evidence_records(), 0);
+            scene = failure.into_parts().0;
+        }
+        let outcome = prepare_triangles(
+            scene,
+            &ids,
+            TrianglePreparationOptions {
+                budgets: PostProcessBudgets {
+                    max_work_actions: required,
+                    storage_bytes: 4096,
+                },
+                ..Default::default()
+            },
+            PostProcessControl::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            outcome.report().resources().consumed_work_actions(),
+            required
+        );
+    }
+}
+
+#[test]
 fn preparation_error_releases_prework_and_keeps_original_cause_without_retained_terminal() {
     for (topology, options) in [
         (TopologyKind::TriangleList, recipe()),

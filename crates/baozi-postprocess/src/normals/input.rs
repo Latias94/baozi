@@ -59,16 +59,26 @@ impl GeneratedNormals {
         if reverse {
             match &mut self.normals {
                 NormalValues::F32(values) => {
-                    for value in values.values_mut() {
+                    for chunk in values
+                        .values_mut()
+                        .chunks_mut(kernel::Action::OrientElement.chunk_len())
+                    {
                         run_copy_action(operation, kernel::Action::OrientElement, || {
-                            *value = value.map(|v| if v == 0.0 { v } else { -v })
+                            for value in chunk {
+                                *value = value.map(|v| if v == 0.0 { v } else { -v })
+                            }
                         })?;
                     }
                 }
                 NormalValues::F64(values) => {
-                    for value in values.values_mut() {
+                    for chunk in values
+                        .values_mut()
+                        .chunks_mut(kernel::Action::OrientElement.chunk_len())
+                    {
                         run_copy_action(operation, kernel::Action::OrientElement, || {
-                            *value = value.map(|v| if v == 0.0 { v } else { -v })
+                            for value in chunk {
+                                *value = value.map(|v| if v == 0.0 { v } else { -v })
+                            }
                         })?;
                     }
                 }

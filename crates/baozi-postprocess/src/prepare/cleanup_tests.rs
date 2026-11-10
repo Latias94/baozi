@@ -38,11 +38,20 @@ pub(crate) enum Event {
         len: usize,
         capacity: usize,
     },
+    PreparationSelectionDropped {
+        address: usize,
+        len: usize,
+        capacity: usize,
+    },
     Preparing(Branch),
     Frozen(StoreTerminalCause),
     BeforePreparedOutput,
     PreparedPrefixReady(usize),
     PreparationReturned(bool),
+    PreparationPrefix {
+        attempted: u64,
+        consumed: u64,
+    },
     PreparationCancellationObserved,
     FinalProgressCancelled,
     ObserverDropped,
@@ -54,6 +63,7 @@ enum Frontier {
     BackfillAppend,
     PreparationReturn,
     FinalProgress,
+    InvocationDisposition,
 }
 
 struct Buffer {
@@ -77,6 +87,7 @@ struct Trace {
     output_reservation_bytes: u64,
     pending_target: Option<PrimitiveId>,
     prefix_targets: Vec<PrimitiveId>,
+    preparation_prefix: Option<(u64, u64)>,
 }
 
 thread_local! {
@@ -88,6 +99,13 @@ pub(crate) fn record(event: Event) {
     input::selection_tests::record_cleanup(event);
     TRACE.with_borrow_mut(|trace| {
         if let Some(trace) = trace {
+            if let Event::PreparationPrefix {
+                attempted,
+                consumed,
+            } = event
+            {
+                trace.preparation_prefix = Some((attempted, consumed));
+            }
             trace.events.push(event);
         }
     });
@@ -226,6 +244,14 @@ pub(super) fn preparation_returned(prepared: &input::PreparedSelection) {
         };
         trace.events.push(Event::PreparationReturned(changed));
     });
+}
+
+pub(super) fn omit_prepared_disposition() -> bool {
+    TRACE.with_borrow(|trace| {
+        trace
+            .as_ref()
+            .is_some_and(|trace| trace.frontier == Some(Frontier::InvocationDisposition))
+    })
 }
 
 pub(super) fn selection_ready(
@@ -544,6 +570,65 @@ fn changed_selection_drops_real_scratch_before_candidate_publication_and_freeze(
     .unwrap();
 }
 
+#[test]
+fn changed_invocation_failure_keeps_original_owner_and_preparation_after_input_is_released() {
+    let (scene, import) = crate::test_fixtures::canonical_quad_import().into_parts();
+    let input_target = target(&scene);
+    let original = primitive_snapshots(&scene);
+    let recording = Recording::start_at(Frontier::InvocationDisposition);
+    let failure = prepare_triangles(
+        scene,
+        &[input_target],
+        TrianglePreparationOptions::default(),
+        PostProcessControl::default(),
+    )
+    .unwrap_err();
+    let trace = recording.finish();
+    let returned = trace.at(Event::PreparationReturned(true));
+    assert!(trace.at(Event::BeforePreparedOutput) < returned);
+    for name in ["triangles", "face_offsets", "prepared"] {
+        assert!(returned < trace.dropped(name));
+    }
+    assert_eq!(trace.preparation_prefix(), (2, 2));
+    assert_eq!(primitive_snapshots(failure.input()), original);
+    assert!(import.matches_scene(failure.input()));
+    let (scene, error) = failure.into_parts();
+    drop(scene);
+    drop(import);
+
+    let PostProcessRunError::Invocation { failure } = error else {
+        panic!("the real finite body must reject its missing disposition: {error:?}");
+    };
+    let original = std::error::Error::source(&failure)
+        .unwrap()
+        .downcast_ref::<crate::operation::runtime::EditInvocationError>()
+        .expect("the public failure retains the original finite error owner");
+    assert!(matches!(
+        original.cause(),
+        baozi_operation::__retained_store_integration::authority::FiniteStoreExitCause::Body(_)
+    ));
+    assert!(std::ptr::eq(failure.cause(), original.cause()));
+    assert!(failure.domain().is_some());
+    assert!(failure.has_residue());
+    assert_eq!(failure.has_residue(), original.has_residue());
+    let preparation = failure.preparation_resources().unwrap();
+    assert_eq!(
+        preparation.attempted_work_actions(),
+        trace.preparation_prefix().0
+    );
+    assert_eq!(
+        preparation.consumed_work_actions(),
+        trace.preparation_prefix().1
+    );
+    assert_eq!(preparation.current_live_bytes(), 0);
+    assert_eq!(preparation.active_reservations(), 0);
+    assert_eq!(preparation.peak_staging_bytes(), 0);
+    assert_eq!(preparation.peak_administrative_bytes(), 0);
+    assert_eq!(preparation.committed_canonical_bytes(), 0);
+    assert_eq!(preparation.published_outcome_evidence_bytes(), 0);
+    assert_eq!(preparation.published_terminal_evidence_records(), 0);
+}
+
 enum ExpectedFailure {
     Explicit(crate::PostProcessCancellationOrigin),
     FinalControl,
@@ -763,6 +848,11 @@ fn unattached_failure_after_source_drop(
 }
 
 impl Trace {
+    fn preparation_prefix(&self) -> (u64, u64) {
+        self.preparation_prefix
+            .expect("the actual read-only prefix finished before canonical execution")
+    }
+
     fn assert_unattached(&self) {
         assert!(!self.events.iter().any(|event| matches!(
             event,
@@ -791,6 +881,11 @@ impl Trace {
             .enumerate()
             .filter_map(|(index, event)| match event {
                 Event::ScratchDropped {
+                    address,
+                    len,
+                    capacity,
+                }
+                | Event::PreparationSelectionDropped {
                     address,
                     len,
                     capacity,
@@ -865,8 +960,9 @@ fn first_lowered_payload_drops_when_actual_delayed_output_storage_is_denied() {
     assert_eq!(before.2, 0);
     assert_eq!(trace.work_after_tightening, Some(before));
     let resources = failure.resources().unwrap();
-    assert_eq!(resources.attempted_work_actions(), before.0);
-    assert_eq!(resources.consumed_work_actions(), before.1);
+    let prefix = trace.preparation_prefix();
+    assert_eq!(resources.attempted_work_actions(), prefix.0 + before.0);
+    assert_eq!(resources.consumed_work_actions(), prefix.1 + before.1);
 }
 
 #[test]
@@ -916,8 +1012,9 @@ fn denied_second_backfill_append_drops_real_initialized_prefix_and_pending_lower
     assert_eq!(*class, CounterClass::Consumed);
     assert_eq!((*value, *limit), (before.1 + 2, before.1 + 1));
     let resources = failure.resources().unwrap();
-    assert_eq!(resources.attempted_work_actions(), before.0 + 2);
-    assert_eq!(resources.consumed_work_actions(), before.1 + 1);
+    let prefix = trace.preparation_prefix();
+    assert_eq!(resources.attempted_work_actions(), prefix.0 + before.0 + 2);
+    assert_eq!(resources.consumed_work_actions(), prefix.1 + before.1 + 1);
 }
 
 struct CancelAfterPreparation;

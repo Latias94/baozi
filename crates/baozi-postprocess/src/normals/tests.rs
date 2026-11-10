@@ -704,12 +704,20 @@ fn small_face_survives_large_opposing_area_contributions() {
             [0.0, large, 0.0],
             [large, 0.0, 0.0],
         ];
-        let ids = [0, 1, 2, 0, 3, 4, 0, 5, 6];
+        // The shared bucket spans candidate and output chunks. Its tiny middle contribution
+        // must survive the opposing sums across those control boundaries.
+        let mut ids = [0, 1, 2].repeat(32);
+        ids.extend([0, 3, 4]);
+        ids.extend([0, 5, 6].repeat(32));
         for cached in [false, true] {
-            assert_normals(
-                &run(indexed(&positions, &ids, None), Mode::Smooth, cached).unwrap(),
-                &[Z, Z, Z, Z, Z, Z, Z, [0.0, 0.0, -1.0], [0.0, 0.0, -1.0]],
-            );
+            let output = run(indexed(&positions, &ids, None), Mode::Smooth, cached).unwrap();
+            for (&vertex, normal) in ids.iter().zip(output) {
+                if vertex == 0 {
+                    assert_eq!(normal.map(f32::to_bits), Z.map(f32::to_bits));
+                } else {
+                    assert_normal(normal, if vertex < 5 { Z } else { [0.0, 0.0, -1.0] });
+                }
+            }
         }
     }
 }
@@ -1223,20 +1231,22 @@ fn face_denial_and_internal_unwind_never_fabricate_a_face_completion() {
             assert_eq!(result.unwrap(), Err(Error::Control("face denied")));
             assert_eq!(reads.get(), 3);
         }
-        assert_eq!((began, completed), (4, 3));
+        assert_eq!((began, completed), (2, 1));
         assert_eq!(output, [[73.0; 3]; 3]);
     }
 }
 
 #[test]
 fn flat_output_admission_and_completion_failures_keep_the_literal_prefix() {
-    // Three logical validations and one face evaluation precede the three output stores.
+    // One position chunk precedes face chunks of at most21 faces, including their outputs.
+    // Denying the second face chunk or the first chunk's completion keeps the same63 rows.
+    let ids = [0, 1, 2].repeat(22);
     for reject_begin in [true, false] {
-        let mut output = [[73.0; 3]; 3];
+        let mut output = [[73.0; 3]; 66];
         let mut begins = 0;
         let mut completes = 0;
         let result = generate(
-            indexed(&POSITIONS[..3], &[0, 1, 2], None),
+            indexed(&POSITIONS[..3], &ids, None),
             Mode::Flat,
             &mut output,
             Workspace {
@@ -1247,8 +1257,8 @@ fn flat_output_admission_and_completion_failures_keep_the_literal_prefix() {
             |event| {
                 begins += usize::from(matches!(event, WorkEvent::Begin(_)));
                 completes += usize::from(event == WorkEvent::Complete);
-                if (reject_begin && matches!(event, WorkEvent::Begin(_)) && begins == 6)
-                    || (!reject_begin && event == WorkEvent::Complete && completes == 5)
+                if (reject_begin && matches!(event, WorkEvent::Begin(_)) && begins == 3)
+                    || (!reject_begin && event == WorkEvent::Complete && completes == 2)
                 {
                     Err("output boundary rejected")
                 } else {
@@ -1257,9 +1267,10 @@ fn flat_output_admission_and_completion_failures_keep_the_literal_prefix() {
             },
         );
         assert_eq!(result, Err(Error::Control("output boundary rejected")));
-        assert_eq!(output, [Z, [73.0; 3], [73.0; 3]]);
-        assert_eq!(completes, 5);
-        assert_eq!(begins, if reject_begin { 6 } else { 5 });
+        assert_eq!(output[..63], [Z; 63]);
+        assert_eq!(output[63..], [[73.0; 3]; 3]);
+        assert_eq!(completes, 2);
+        assert_eq!(begins, if reject_begin { 3 } else { 2 });
     }
 }
 

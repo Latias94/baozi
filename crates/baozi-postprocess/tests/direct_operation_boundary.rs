@@ -42,7 +42,7 @@ fn unchanged_operation_preserves_input_identity_and_import_evidence() {
     assert_no_canonical_write(report.resources());
     assert_eq!(
         report.resources().work_action_contract(),
-        "bounded-normal-actions/v2"
+        "bounded-preparation-actions/v3"
     );
     assert!(report.resources().consumed_work_actions() > 0);
 
@@ -94,6 +94,65 @@ fn expired_deadline_returns_the_original_scene_and_terminal_control_evidence() {
             .expect("deadline rejection must retain real terminal evidence"),
     );
     assert_eq!(failure.resources().unwrap().peak_administrative_bytes(), 0);
+}
+
+#[test]
+fn changed_budget_rejection_keeps_actual_work_after_input_is_released() {
+    let (scene, evidence) = canonical_quad_import().into_parts();
+    let generation = scene.generation();
+    let target = primitive_id(&scene);
+    let failure = baozi_postprocess::prepare_triangles(
+        scene,
+        &[target],
+        baozi_postprocess::TrianglePreparationOptions {
+            budgets: baozi_postprocess::PostProcessBudgets {
+                storage_bytes: 0,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        PostProcessControl::default(),
+    )
+    .expect_err("real quad lowering must reject its first staging allocation without storage");
+    let (scene, error) = failure.into_parts();
+    assert_eq!(scene.generation(), generation);
+    assert!(evidence.matches_scene(&scene));
+    assert_eq!(
+        scene.primitive(target).unwrap().topology(),
+        TopologyKind::Polygons
+    );
+    drop(scene);
+    drop(evidence);
+    let PostProcessRunError::Preparation { failure } = error else {
+        panic!("the actual lowering budget rejection remains typed: {error:?}");
+    };
+    assert!(matches!(
+        failure.cause(),
+        baozi_postprocess::PreparationCause::Triangulation(TriangulationCause::Runtime {
+            source: baozi_postprocess::StoreRuntimeError::Ledger(
+                baozi_postprocess::LedgerCause::LimitExceeded {
+                    class: baozi_postprocess::CounterClass::Live,
+                    value: 24,
+                    limit: 0,
+                    ..
+                }
+            ),
+        })
+    ));
+    assert!(failure.source().is_some());
+    let resources = failure
+        .resources()
+        .expect("the consumed failure keeps actual preparation and canonical counters");
+    assert_eq!(
+        resources.work_action_contract(),
+        "bounded-preparation-actions/v3"
+    );
+    // Two read-only discovery actions precede the six actual canonical preparation actions.
+    assert_eq!(resources.attempted_work_actions(), 8);
+    assert_eq!(resources.consumed_work_actions(), 8);
+    assert_no_canonical_write(resources);
+    assert_eq!(resources.peak_staging_bytes(), 0);
+    assert_eq!(resources.peak_administrative_bytes(), 0);
 }
 
 #[test]

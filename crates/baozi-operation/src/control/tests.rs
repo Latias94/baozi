@@ -64,6 +64,78 @@ fn empty_disposal_is_idempotent() {
 }
 
 #[test]
+fn read_only_final_delivery_bypasses_transient_limits_and_keeps_observer_cancellation() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let called = Arc::clone(&calls);
+    let control = OperationControl::default()
+        .with_progress_limits(ProgressDeliveryLimits::new(0, 0, u64::MAX).with_max_states(1))
+        .with_progress_observer(move |event: ProgressEvent<(), ()>| {
+            assert_eq!(
+                (event.completed(), event.total(), event.sequence()),
+                (7, Some(7), 0)
+            );
+            called.fetch_add(1, Ordering::Relaxed);
+            ProgressDecision::Cancel
+        });
+    assert_eq!(
+        control.finish_read_only(Some(crate::FinalProgress::new((), (), 7))),
+        Err(ControlCause::Cancelled {
+            origin: CancellationOrigin::Observer
+        })
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn read_only_final_poll_observes_callback_cancellation_and_disposal_failure() {
+    let token = CancellationToken::new();
+    let cancel = token.clone();
+    let control = OperationControl::default()
+        .with_cancellation(token)
+        .with_progress_observer(move |_: ProgressEvent<(), ()>| {
+            cancel.cancel();
+            ProgressDecision::Continue
+        });
+    assert_eq!(
+        control.finish_read_only(Some(crate::FinalProgress::new((), (), 1))),
+        Err(ControlCause::Cancelled {
+            origin: CancellationOrigin::Signal
+        })
+    );
+
+    let cancellation_drops = Arc::new(AtomicUsize::new(0));
+    let observer_drops = Arc::new(AtomicUsize::new(0));
+    let control = OperationControl::<(), ()>::default()
+        .with_cancellation(DropProbe::new(&cancellation_drops, false))
+        .with_progress_observer(DropProbe::new(&observer_drops, true));
+    assert_eq!(
+        control.finish_read_only(Some(crate::FinalProgress::new((), (), 1))),
+        Err(ControlCause::ObserverPanicked)
+    );
+    assert_eq!(cancellation_drops.load(Ordering::Relaxed), 1);
+    assert_eq!(observer_drops.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn read_only_rejection_disposes_extensions_without_another_callback() {
+    struct NoPoll;
+    impl CancellationSignal for NoPoll {
+        fn is_cancelled(&self) -> bool {
+            panic!("a rejected body must not poll again")
+        }
+    }
+    let observer_drops = Arc::new(AtomicUsize::new(0));
+    let control = OperationControl::<(), ()>::default()
+        .with_cancellation(NoPoll)
+        .with_progress_observer(DropProbe::new(&observer_drops, true));
+    assert_eq!(
+        control.finish_read_only(None),
+        Err(ControlCause::ObserverPanicked)
+    );
+    assert_eq!(observer_drops.load(Ordering::Relaxed), 1);
+}
+
+#[test]
 fn both_panics_are_contained_and_first_failure_is_sticky() {
     let cancellation_drops = Arc::new(AtomicUsize::new(0));
     let observer_drops = Arc::new(AtomicUsize::new(0));

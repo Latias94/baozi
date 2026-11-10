@@ -368,15 +368,17 @@ fn check_cancelling_bucket<P: PositionSource>(positions: P) {
 }
 
 fn check_weighted_bits<P: PositionSource>(positions: P) {
-    let ids = [0, 1, 2, 0, 3, 4];
-    for groups in [None, Some([7, 7].as_slice())] {
+    // Each shared bucket spans multiple candidate and output chunks in both source widths.
+    let ids = [0, 1, 2, 0, 3, 4].repeat(33);
+    let groups = vec![7; ids.len() / 3];
+    for groups in [None, Some(groups.as_slice())] {
         let mut expected = None;
         for cached in [false, true] {
             for supplied in [false, true] {
-                let mut output = [[73.0; 3]; 6];
-                let mut order = [usize::MAX; 6];
+                let mut output = vec![[73.0; 3]; ids.len()];
+                let mut order = vec![usize::MAX; ids.len()];
                 let mut cursors = [usize::MAX; 5];
-                let mut crosses = [Estimate3::default(); 2];
+                let mut crosses = vec![Estimate3::default(); ids.len() / 3];
                 generate_into(
                     Input {
                         positions,
@@ -393,9 +395,12 @@ fn check_weighted_bits<P: PositionSource>(positions: P) {
                     |_| Ok::<_, Infallible>(()),
                 )
                 .unwrap();
-                let bits = output.map(|row| row.map(f64::to_bits));
-                if let Some(expected) = expected {
-                    assert_eq!(bits, expected);
+                let bits: Vec<_> = output
+                    .into_iter()
+                    .map(|row| row.map(f64::to_bits))
+                    .collect();
+                if let Some(expected) = &expected {
+                    assert_eq!(&bits, expected);
                 } else {
                     expected = Some(bits);
                 }

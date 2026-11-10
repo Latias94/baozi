@@ -64,7 +64,7 @@ one finite request. `TriangleLowering::Lists` lowers polygons, strips and fans; 
 geometry reconstruction and central validation publish at most one new generation. Work and
 storage caps come from `PostProcessBudgets::max_work_actions` and `storage_bytes`. Resource
 evidence exposes attempted/consumed work actions with its explicit `work_action_contract`;
-normal operations and bounded Copy chunks use `bounded-normal-actions/v2`, with delegated
+normal operations and bounded Copy chunks use `bounded-preparation-actions/v3`, with delegated
 core/share/terminal units on the same ledger. Control-cost credits are separate from consumed
 actions. Duplicate/stale targets, unsupported dependencies,
 a later target's numerical failure or cancellation return the original immutable Scene.

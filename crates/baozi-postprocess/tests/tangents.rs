@@ -640,7 +640,12 @@ fn tight_selected_work_budget_rejects_indexed_generation_before_output_allocatio
     let protected = baozi_core::__scene_integration::integration::SceneEditBootstrap::
         failure_terminal_work_requirement()
         .unwrap();
-    let work_limit = protected.attempted_work_limit().checked_add(12).unwrap();
+    // Lean discovery reads the target/header and three attribute descriptors plus the end.
+    const DISCOVERY_WORK: u64 = 6;
+    let work_limit = protected
+        .attempted_work_limit()
+        .checked_add(12 + DISCOVERY_WORK)
+        .unwrap();
     assert!(work_limit <= 150);
     let (scene, import_evidence) = import_fixture(Fixture::WorkLimit).into_parts();
     let input = primitive(&scene);
@@ -707,8 +712,8 @@ fn tight_selected_work_budget_rejects_indexed_generation_before_output_allocatio
     assert_eq!(*value, limit + 1);
     assert!(*limit <= work_limit);
     let resources = preparation.resources().unwrap();
-    assert_eq!(resources.attempted_work_actions(), *value);
-    assert!(resources.consumed_work_actions() <= *limit);
+    assert_eq!(resources.attempted_work_actions(), DISCOVERY_WORK + *value);
+    assert!(resources.consumed_work_actions() <= DISCOVERY_WORK + *limit);
     assert!(resources.consumed_work_actions() <= work_limit);
     assert!(resources.attempted_work_actions() >= resources.consumed_work_actions());
     assert!(resources.peak_staging_bytes() < 909_093 * std::mem::size_of::<[f32; 4]>() as u64);

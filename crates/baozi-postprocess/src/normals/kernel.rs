@@ -19,7 +19,7 @@ pub(crate) enum VertexIds<'a> {
     NonIndexed,
 }
 
-/// Closed normal-work vocabulary. Cost bounds old fixed-size bodies for control only.
+/// Closed normal-work vocabulary. Numeric loops admit bounded chunks, never individual scalars.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
     PositionValidate {
@@ -54,8 +54,29 @@ pub(crate) enum Action {
 
 impl Action {
     pub(crate) const fn control_cost(self) -> u16 {
+        self.element_cost() * self.chunk_len() as u16
+    }
+
+    /// Every chunk stays within the existing fixed-cost cancellation frontier.
+    pub(crate) const fn chunk_len(self) -> usize {
+        match self {
+            Self::PositionValidate { .. }
+            | Self::FaceEvaluate { .. }
+            | Self::SmoothCandidate { .. }
+            | Self::OutputElement
+            | Self::OrientElement => {
+                let count = baozi_operation::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS
+                    / self.element_cost() as usize;
+                if count < 64 { count } else { 64 }
+            }
+            _ => 1,
+        }
+    }
+
+    const fn element_cost(self) -> u16 {
         // Face: IDs1 + canonicalization3 + tuples3 + cross1; sparse adds3*33,
         // wide adds9 scales and1 unit check; Flat narrow adds1 unit; cache adds1.
+        // Flat also publishes three corners inside the same chunk.
         // Candidate: membership1 + face-cross or cache + one three-axis accumulation.
         // Copy scans reserve their literal32-row maximum even on a shorter tail.
         match self {
@@ -76,6 +97,7 @@ impl Action {
                     + if wide { 9 } else { 0 }
                     + if wide || flat { 1 } else { 0 }
                     + if cached { 1 } else { 0 }
+                    + if flat { 3 } else { 0 }
             }
             Self::SmoothCandidate {
                 sparse,
@@ -433,7 +455,8 @@ pub(crate) enum Error<E> {
 /// Sparse lookup has at most 33 comparisons per tuple. Smooth uses C caller-owned usize
 /// entries, optional V count/cursor entries bounded by C, an optional C / 3 cross cache, and
 /// constant stack space; Flat needs no corner scratch.
-/// Every input-sized loop exposes semantic actions: one face/candidate/output or <=32 Copy rows.
+/// Every input-sized loop exposes semantic chunks: <=64 numeric rows or <=32 Copy rows,
+/// tightened for sparse reads and face arithmetic to the fixed cancellation frontier.
 /// Begin carries a conservative control cost, independently of one ledger action. Complete follows
 /// normal return, including semantic error. No action encloses another action or checkpoint;
 /// Checkpoint requests a full poll at entry, phase boundaries and successful completion.
@@ -491,13 +514,13 @@ pub(crate) fn generate_into<E, P: PositionSource>(
 
     let wide = input.positions.is_f64();
     let mut maximum = 0.0_f64;
-    for vertex in 0..input.positions.len() {
-        run_action(
-            &mut control,
-            Action::PositionValidate {
-                sparse: input.positions.is_sparse(),
-            },
-            || {
+    let position_action = Action::PositionValidate {
+        sparse: input.positions.is_sparse(),
+    };
+    for start in (0..input.positions.len()).step_by(position_action.chunk_len()) {
+        run_action(&mut control, position_action, || {
+            let end = (input.positions.len() - start).min(position_action.chunk_len()) + start;
+            for vertex in start..end {
                 let position = input.positions.read(vertex)?;
                 for (component, value) in position.into_iter().enumerate() {
                     if !value.is_finite() {
@@ -513,9 +536,9 @@ pub(crate) fn generate_into<E, P: PositionSource>(
                         })?;
                     }
                 }
-                Ok(())
-            },
-        )?;
+            }
+            Ok(())
+        })?;
     }
     // Every face and smoothing bucket uses this single scale, retaining relative areas.
     let scale = if wide {
@@ -527,18 +550,18 @@ pub(crate) fn generate_into<E, P: PositionSource>(
     };
 
     control(WorkEvent::Checkpoint).map_err(Error::Control)?;
-    for face in 0..faces {
-        let flat_normal = run_action(
-            &mut control,
-            Action::FaceEvaluate {
-                sparse: input.positions.is_sparse(),
-                wide,
-                cached: workspace.face_crosses.is_some(),
-                flat: mode == Mode::Flat,
-            },
-            || {
+    let face_action = Action::FaceEvaluate {
+        sparse: input.positions.is_sparse(),
+        wide,
+        cached: workspace.face_crosses.is_some(),
+        flat: mode == Mode::Flat,
+    };
+    for start in (0..faces).step_by(face_action.chunk_len()) {
+        run_action(&mut control, face_action, || {
+            let end = (faces - start).min(face_action.chunk_len()) + start;
+            for face in start..end {
                 let cross = read_face_cross(input, face, scale)?;
-                finish_face(
+                let flat_normal = finish_face(
                     cross,
                     face,
                     wide,
@@ -547,18 +570,17 @@ pub(crate) fn generate_into<E, P: PositionSource>(
                         .face_crosses
                         .as_deref_mut()
                         .map(|crosses| &mut crosses[face]),
-                )
-            },
-        )?;
-        if let Some(normal) = flat_normal {
-            for corner in 3 * face..3 * face + 3 {
-                run_action(&mut control, Action::OutputElement, || {
-                    output
-                        .publish(corner, normal)
-                        .map_err(|issue| Error::Numerical { face, issue })
-                })?;
+                )?;
+                if let Some(normal) = flat_normal {
+                    for corner in 3 * face..3 * face + 3 {
+                        output
+                            .publish(corner, normal)
+                            .map_err(|issue| Error::Numerical { face, issue })?;
+                    }
+                }
             }
-        }
+            Ok(())
+        })?;
     }
 
     if mode == Mode::Smooth {
@@ -596,15 +618,15 @@ pub(crate) fn generate_into<E, P: PositionSource>(
                 corner: first,
                 issue,
             };
+            let candidate_action = Action::SmoothCandidate {
+                sparse: input.positions.is_sparse(),
+                wide,
+                cached: workspace.face_crosses.is_some(),
+            };
             while end < corners {
-                let same_bucket = run_action(
-                    &mut control,
-                    Action::SmoothCandidate {
-                        sparse: input.positions.is_sparse(),
-                        wide,
-                        cached: workspace.face_crosses.is_some(),
-                    },
-                    || {
+                let same_bucket = run_action(&mut control, candidate_action, || {
+                    let limit = (corners - end).min(candidate_action.chunk_len()) + end;
+                    while end < limit {
                         let corner = workspace.corner_order[end];
                         if smoothing_key(input, corner) != key {
                             return Ok(false);
@@ -618,13 +640,13 @@ pub(crate) fn generate_into<E, P: PositionSource>(
                         } else {
                             accumulate(&mut sum, &mut correction, cross.value);
                         }
-                        Ok(true)
-                    },
-                )?;
+                        end += 1;
+                    }
+                    Ok(true)
+                })?;
                 if !same_bucket {
                     break;
                 }
-                end += 1;
             }
             let normal = run_action(&mut control, Action::BucketFinish, || {
                 if wide {
@@ -652,9 +674,14 @@ pub(crate) fn generate_into<E, P: PositionSource>(
                     })
                 }
             })?;
-            for &corner in &workspace.corner_order[start..end] {
+            for chunk in
+                workspace.corner_order[start..end].chunks(Action::OutputElement.chunk_len())
+            {
                 run_action(&mut control, Action::OutputElement, || {
-                    output.publish(corner, normal).map_err(numeric_error)
+                    for &corner in chunk {
+                        output.publish(corner, normal).map_err(numeric_error)?;
+                    }
+                    Ok(())
                 })?;
             }
             start = end;

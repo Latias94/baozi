@@ -523,6 +523,24 @@ fn owned_unattached_failure(
     failure
 }
 
+fn canonical_selection_failure(
+    scene: ValidatedScene,
+    targets: &[PrimitiveId],
+    control: crate::PostProcessControl,
+) -> crate::PostProcessRunFailure {
+    // These injected leaves belong to the canonical resolver. Public lean discovery has
+    // separate exact-budget and cancellation coverage without a runtime policy injection.
+    super::super::run_canonical(
+        scene,
+        targets,
+        TrianglePreparationOptions::default(),
+        control.into_runtime(),
+        super::super::Invocation::Preparation,
+        crate::PostProcessResourceEvidence::preparation(0, 0, 0),
+    )
+    .expect_err("the designated canonical selection leaf must reject")
+}
+
 #[test]
 fn actual_many_selection_denies_each_remaining_leaf_before_its_closure() {
     let foreign = crate::test_fixtures::canonical_triangle_scene();
@@ -558,13 +576,8 @@ fn actual_many_selection_denies_each_remaining_leaf_before_its_closure() {
             Leaf::Swap => unreachable!("the retained direct-sort test covers swap admission"),
         };
         let recording = Recording::start(Fault::Deny(leaf, occurrence));
-        let failure = crate::prepare_triangles(
-            scene,
-            &targets,
-            TrianglePreparationOptions::default(),
-            crate::PostProcessControl::default(),
-        )
-        .expect_err("the designated real leaf must reject before validation");
+        let failure =
+            canonical_selection_failure(scene, &targets, crate::PostProcessControl::default());
         let trace = recording.finish();
         trace.assert_stopped(leaf, &expected);
         let before = trace.frontier.as_ref().unwrap().work;
@@ -632,13 +645,11 @@ fn actual_many_lookup_cancellation_preserves_the_completed_reader_prefix() {
     let prefix = MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS / 2;
     let targets: Vec<_> = authored.into_iter().cycle().take(prefix + 2).collect();
     let recording = Recording::start(Fault::CancelLookup(prefix));
-    let failure = crate::prepare_triangles(
+    let failure = canonical_selection_failure(
         scene,
         &targets,
-        TrianglePreparationOptions::default(),
         crate::PostProcessControl::default().with_cancellation_signal(SelectionCancellation),
-    )
-    .expect_err("the next existing control poll must stop the Many resolver");
+    );
     let trace = recording.finish();
     trace.assert_stopped(Leaf::Lookup, &targets[..prefix]);
     let frontier = trace.frontier.as_ref().unwrap();

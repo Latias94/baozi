@@ -724,8 +724,13 @@ fn sparse_f64_logical_domain_is_scanned_without_densifying_positions() {
     let resources = result.report().resources();
     assert!(resources.peak_staging_bytes() < 64 * 1024);
     assert!(resources.committed_canonical_bytes() < 64 * 1024);
-    assert!(resources.attempted_work_actions() > u64::from(logical_count));
-    assert!(resources.attempted_work_actions() < 8 * u64::from(logical_count) + 10_000);
+    // Sparse logical validation admits at most seven rows per semantic work chunk.
+    let validation_chunks = u64::from(logical_count).div_ceil(7);
+    let attempted = resources.attempted_work_actions();
+    let consumed = resources.consumed_work_actions();
+    assert!(consumed >= validation_chunks);
+    assert!(attempted >= consumed);
+    assert!(attempted < validation_chunks + 10_000);
 }
 
 #[test]

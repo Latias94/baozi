@@ -16,13 +16,15 @@ pub use resource::PostProcessResourceEvidence;
 /// Owns the original finite invocation error and any retained failure residue.
 ///
 /// Its diagnostics borrow the original error, including after the invocation's host
-/// and source have been released. No separate terminal resource snapshot is required.
+/// and source have been released. An optional preparation prefix records only the
+/// read-only discovery that completed before this finite invocation began.
 /// The original owner can move between threads. It is not shared between threads:
 /// retained invocation state includes local cells and Send-only control extensions.
 #[derive(Debug)]
 pub struct PostProcessInvocationFailure {
     inner:
         FiniteStoreExitError<PostProcessOwner, PostProcessProgressPhase, PostProcessProgressUnit>,
+    preparation_resources: Option<PostProcessResourceEvidence>,
 }
 
 impl PostProcessInvocationFailure {
@@ -33,7 +35,26 @@ impl PostProcessInvocationFailure {
             PostProcessProgressUnit,
         >,
     ) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            preparation_resources: None,
+        }
+    }
+
+    pub(crate) fn with_preparation_resources(
+        mut self,
+        resources: PostProcessResourceEvidence,
+    ) -> Self {
+        self.preparation_resources = Some(resources);
+        self
+    }
+
+    /// Borrows actual read-only preparation counters from before finite invocation startup.
+    ///
+    /// These counters exclude canonical runtime work and are not whole-invocation totals.
+    /// They remain owned by this failure after the original input Scene is released.
+    pub const fn preparation_resources(&self) -> Option<&PostProcessResourceEvidence> {
+        self.preparation_resources.as_ref()
     }
 
     /// Borrows the original invocation's startup, body, or finalization cause.

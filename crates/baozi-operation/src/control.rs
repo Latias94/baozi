@@ -318,6 +318,56 @@ pub struct OperationControl<P, U> {
 }
 
 impl<P, U> OperationControl<P, U> {
+    /// Polls cancellation and the deadline without constructing an accounting owner.
+    /// A rejected checkpoint remains terminal when control moves into a coordinator.
+    pub fn checkpoint(&mut self) -> Result<(), ControlCause> {
+        let mut terminal = self.disposal_failure.clone();
+        let result = crate::coordinator::poll_operation_control(self, &mut terminal);
+        self.disposal_failure = terminal;
+        result
+    }
+
+    /// Closes a read-only operation and disposes both control extensions.
+    ///
+    /// A successful body supplies its one final event. An already rejected body supplies
+    /// `None`, which performs no further polling or observer callback. Disposal errors are
+    /// returned in either case; this method creates no publication or accounting facts.
+    /// The single inline final state requires no retained evidence capacity. Final delivery
+    /// bypasses transient event/byte limits and coalescing, just as coordinated publication does.
+    pub fn finish_read_only(
+        mut self,
+        progress: Option<crate::FinalProgress<P, U>>,
+    ) -> Result<(), ControlCause>
+    where
+        P: Copy + 'static,
+        U: Copy + 'static,
+    {
+        let delivery = if let Some(progress) = progress {
+            self.checkpoint().and_then(|()| {
+                let decision = deliver_progress(
+                    &mut self,
+                    ProgressEvent::new(
+                        progress.phase(),
+                        progress.unit(),
+                        progress.total(),
+                        Some(progress.total()),
+                        0,
+                    ),
+                )?;
+                if decision == ProgressDecision::Cancel {
+                    return Err(ControlCause::Cancelled {
+                        origin: CancellationOrigin::Observer,
+                    });
+                }
+                self.checkpoint()
+            })
+        } else {
+            Ok(())
+        };
+        let disposal = self.dispose_extensions();
+        delivery.and(disposal)
+    }
+
     /// Replaces the no-op cancellation signal.
     pub fn with_cancellation(mut self, cancellation: impl CancellationSignal) -> Self {
         if let Some(previous) = self.cancellation.replace(Arc::new(cancellation))
@@ -393,6 +443,26 @@ impl<P, U> OperationControl<P, U> {
     /// Returns the first contained disposal failure without clearing it, for owner control checks.
     pub(crate) fn disposal_failure(&self) -> Option<&ControlCause> {
         self.disposal_failure.as_ref()
+    }
+}
+
+pub(crate) fn deliver_progress<P: 'static, U: 'static>(
+    control: &mut OperationControl<P, U>,
+    event: ProgressEvent<P, U>,
+) -> Result<ProgressDecision, ControlCause> {
+    let Some(mut observer) = control.observer.take() else {
+        return Ok(ProgressDecision::Continue);
+    };
+    match catch_unwind(AssertUnwindSafe(|| observer.observe(event))) {
+        Ok(decision) => {
+            control.observer = Some(observer);
+            Ok(decision)
+        }
+        Err(payload) => {
+            discard_extension(observer);
+            discard_untrusted_panic_payload(payload);
+            Err(ControlCause::ObserverPanicked)
+        }
     }
 }
 
