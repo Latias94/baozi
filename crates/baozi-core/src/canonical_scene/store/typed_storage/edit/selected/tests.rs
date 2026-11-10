@@ -112,7 +112,7 @@ fn planning_admits_span_sizes_without_consuming_future_scalar_writes() {
     // Validate every new vector, with a fixed allowance for the source descriptors and plan.
     let mut planning = Control {
         completed: 0,
-        stop: Some(CORNERS as u64 + 32),
+        stop: Some(CORNERS.div_ceil(GENERATED_VECTORS_PER_ACTION) as u64 + 32),
     };
     let plan = GeometrySelectionPlan::try_new(
         &source,
@@ -127,8 +127,11 @@ fn planning_admits_span_sizes_without_consuming_future_scalar_writes() {
     );
     let mut build = Control::default();
     let output = plan.materialize(&mut build).unwrap();
-    // Generated vectors use one bounded tuple action; inherited scalars retain their own visits.
-    assert_eq!(build.completed, 2 * CORNERS as u64 + 13);
+    // Inherited indices use at most 32 values; generated fields use at most eight vectors.
+    assert_eq!(
+        build.completed,
+        (CORNERS.div_ceil(32) + CORNERS.div_ceil(GENERATED_VECTORS_PER_ACTION)) as u64 + 13
+    );
     assert_eq!(build.completed, plan.work());
     assert!(planning.completed < build.completed);
     assert_eq!(output.u32_values.as_slice(), source.u32_values.as_slice());
@@ -326,6 +329,63 @@ fn every_materialization_action_is_cancellable_and_source_remains_unchanged() {
         original
     );
     assert_eq!(source.attributes.len(), 3);
+}
+
+#[test]
+fn generated_field_batches_check_invalid_rows_across_the_short_tail() {
+    let mut source = source(1, TopologyKind::TriangleList);
+    source.u32_values = [0, 1, 2].repeat(3).into();
+    source.primitives[0].indices = Some(TableRange::new(0, 9));
+    source.primitives[0].corner_count = 9;
+    source.primitives[0].face_count = 3;
+    for invalid in [None, Some(0), Some(7), Some(8)] {
+        for tangent in [false, true] {
+            let mut normals = [[0.0_f64, -0.0, 1.0]; 9];
+            let mut tangents = [[1.0_f64, 0.0, -0.0, -1.0]; 9];
+            if let Some(row) = invalid {
+                if tangent {
+                    tangents[row][3] = 0.0;
+                } else {
+                    normals[row][0] = f64::NAN;
+                }
+            }
+            let mut edits = requests(1);
+            edits[0].normals = Some(VectorValues::F64(&normals));
+            edits[0].tangents = Some(VectorValues::F64(&tangents));
+            let mut mappings = Vec::with_capacity(1);
+            let result = GeometrySelectionPlan::try_new(
+                &source,
+                &edits,
+                SceneGeometryPlanScratch::for_test(&mut mappings),
+                &mut Control::default(),
+            );
+            if invalid.is_some() {
+                assert!(matches!(result, Err(TypedStorageBuildError::Invariant)));
+            } else {
+                let plan = result.unwrap();
+                let mut build = Control::default();
+                let output = plan.materialize(&mut build).unwrap();
+                assert_eq!(build.completed, plan.work());
+                assert_eq!(output.u32_values.as_slice(), &[0, 1, 2, 0, 1, 2, 0, 1, 2]);
+                let Payload::DenseF64(range) = output.attributes[2].payload else {
+                    panic!("the generated tangent keeps its F64 width")
+                };
+                assert_eq!(
+                    range
+                        .get(&output.f64_values)
+                        .unwrap()
+                        .iter()
+                        .map(|v| v.to_bits())
+                        .collect::<Vec<_>>(),
+                    tangents
+                        .as_flattened()
+                        .iter()
+                        .map(|v| v.to_bits())
+                        .collect::<Vec<_>>(),
+                );
+            }
+        }
+    }
 }
 
 #[test]

@@ -64,8 +64,11 @@ one finite request. `TriangleLowering::Lists` lowers polygons, strips and fans; 
 geometry reconstruction and central validation publish at most one new generation. Work and
 storage caps come from `PostProcessBudgets::max_work_actions` and `storage_bytes`. Resource
 evidence exposes attempted/consumed work actions with its explicit `work_action_contract`;
-normal operations and bounded Copy chunks use `bounded-preparation-actions/v5`, with delegated
-core/share/terminal units on the same ledger. New normal and tangent payloads are written one three- or four-scalar vector per action.
+normal operations and bounded Copy chunks use `bounded-preparation-actions/v6`, with delegated
+core/share/terminal units on the same ledger. Generated normal/tangent qualification and writes
+process at most eight vectors per action.
+Unchanged primitive indices copy at most 32 values per action from their sealed source span.
+New or remapped indices still qualify each value against its primitive-local vertex domain.
 The private constructor copies or projects immutable source values at their original width, then
 moves the output into immutable retained storage. Selected edits perform no second value replay;
 central validation still checks topology, descriptor shape and cross-table relations.

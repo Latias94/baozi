@@ -231,14 +231,17 @@ finite error owner and exposes discovery-only counters through `preparation_reso
 
 `PostProcessBudgets::max_work_actions` and `storage_bytes` supply hard operation action and storage
 limits. Resource evidence names attempted/consumed work actions and exposes
-`work_action_contract() == "bounded-preparation-actions/v5"`. A normally returned bounded action
+`work_action_contract() == "bounded-preparation-actions/v6"`. A normally returned bounded action
 is consumed even on semantic error; an unwind does not fabricate completion. Numeric normal
 loops admit chunks of at most 64 rows, tightened for sparse lookups and face arithmetic so each
 chunk stays within the fixed cancellation frontier. Flat face chunks include their three-corner
-output; Copy scans retain their at-most-32-record bound. Generated normal and tangent storage
-writes use one three- or four-scalar vector action. The existing finite tuple writer admits the
-whole vector and rejects non-finite values before mutation. Selected geometry has one private
-constructor over immutable source/replacement borrows; its output moves directly into retained
+output; Copy scans retain their at-most-32-record bound. Generated normal and tangent checks
+and writes process at most eight three- or four-scalar vectors per action. Every vector retains
+its finite, unit-length and handedness checks; the finite tuple writer rejects the whole write
+before mutation when any scalar is invalid. Unchanged primitive indices copy at most 32 values
+per action from the same immutable source owner that sealed their vertex domain. New or remapped
+indices still check every value against the primitive-local domain. Selected geometry has one
+private constructor over immutable source/replacement borrows; its output moves directly into retained
 storage exposing shared reads only. Source projection and precision are construction behavior,
 covered by literal source-to-output tests. Replaying that constructor would repeat the same
 mapping algorithm and adds no independent check, so selected edits do not perform value

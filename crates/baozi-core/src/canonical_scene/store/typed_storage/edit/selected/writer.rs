@@ -145,6 +145,43 @@ impl<'a, C: TypedStorageBuildControl> Writer<'a, C> {
         Ok(())
     }
 
+    pub(super) fn inherited_indices(
+        &mut self,
+        source: &GeometryStorage,
+        row: usize,
+    ) -> EditResult<Option<PrimitiveIndices>, C::Error> {
+        let primitive = source
+            .primitives
+            .get(row)
+            .ok_or(TypedStorageBuildError::Invariant)?;
+        let Some(indices) = primitive.indices else {
+            return Ok(None);
+        };
+        let length = indices.len();
+        let work = length.div_ceil(GeometryU32Pool::INHERITED_INDICES_PER_ACTION) as u64;
+        let start = self.counts[7];
+        let indices = if self.plan_span_work(7, length, work)? {
+            None
+        } else if let Mode::Build(output, capacities) = &mut self.mode {
+            let indices = output.u32_values.append_inherited_indices(
+                capacities[7],
+                source,
+                row,
+                self.control,
+            )?;
+            self.build_work = self.build_work.checked_add(work).ok_or_else(overflow)?;
+            self.counts[7] = start.checked_add(length).ok_or_else(overflow)?;
+            indices
+        } else {
+            return Err(TypedStorageBuildError::Invariant);
+        };
+        self.primitive_index_count = self
+            .primitive_index_count
+            .checked_add(length as u64)
+            .ok_or_else(overflow)?;
+        Ok(indices)
+    }
+
     pub(super) fn name(
         &mut self,
         source: &GeometryStorage,

@@ -9,6 +9,8 @@ pub use storage::{SceneGeometryPlanScratch, SceneGeometryPlanStorage};
 mod writer;
 use writer::{Mode, Writer};
 
+const GENERATED_VECTORS_PER_ACTION: usize = 8;
+
 use baozi_operation::CapacityPlan;
 
 use crate::attribute::AttributeDomain;
@@ -512,39 +514,45 @@ fn validate_local<C: TypedStorageBuildControl>(
         None => p.corner_count as usize,
     };
     u32::try_from(corners).map_err(|_| overflow())?;
-    for i in 0..edit.normals.map_or(0, VectorValues::len) {
-        if !control
-            .run_copy_unit(|| {
-                edit.normals.is_some_and(|n| {
-                    n.len() == corners
-                        && n.get(i).is_some_and(|v| {
-                            v.iter().all(|v| v.is_finite())
-                                && (v.iter().map(|v| v * v).sum::<f64>() - 1.0).abs()
-                                    <= n.unit_length_tolerance()
+    if let Some(normals) = edit.normals {
+        for start in (0..normals.len()).step_by(GENERATED_VECTORS_PER_ACTION) {
+            let end = (start + GENERATED_VECTORS_PER_ACTION).min(normals.len());
+            if !control
+                .run_copy_unit(|| {
+                    normals.len() == corners
+                        && (start..end).all(|i| {
+                            normals.get(i).is_some_and(|v| {
+                                v.iter().all(|v| v.is_finite())
+                                    && (v.iter().map(|v| v * v).sum::<f64>() - 1.0).abs()
+                                        <= normals.unit_length_tolerance()
+                            })
                         })
                 })
-            })
-            .map_err(TypedStorageBuildError::Control)?
-        {
-            return Err(TypedStorageBuildError::Invariant);
+                .map_err(TypedStorageBuildError::Control)?
+            {
+                return Err(TypedStorageBuildError::Invariant);
+            }
         }
     }
-    for i in 0..edit.tangents.map_or(0, VectorValues::len) {
-        if !control
-            .run_copy_unit(|| {
-                edit.tangents.is_some_and(|n| {
-                    n.len() == corners
-                        && n.get(i).is_some_and(|v| {
-                            v.iter().all(|v| v.is_finite())
-                                && v[3].abs() == 1.0
-                                && (v[..3].iter().map(|v| v * v).sum::<f64>() - 1.0).abs()
-                                    <= n.unit_length_tolerance()
+    if let Some(tangents) = edit.tangents {
+        for start in (0..tangents.len()).step_by(GENERATED_VECTORS_PER_ACTION) {
+            let end = (start + GENERATED_VECTORS_PER_ACTION).min(tangents.len());
+            if !control
+                .run_copy_unit(|| {
+                    tangents.len() == corners
+                        && (start..end).all(|i| {
+                            tangents.get(i).is_some_and(|v| {
+                                v.iter().all(|v| v.is_finite())
+                                    && v[3].abs() == 1.0
+                                    && (v[..3].iter().map(|v| v * v).sum::<f64>() - 1.0).abs()
+                                        <= tangents.unit_length_tolerance()
+                            })
                         })
                 })
-            })
-            .map_err(TypedStorageBuildError::Control)?
-        {
-            return Err(TypedStorageBuildError::Invariant);
+                .map_err(TypedStorageBuildError::Control)?
+            {
+                return Err(TypedStorageBuildError::Invariant);
+            }
         }
     }
     if edit.normals.is_some_and(|v| v.len() != corners)
@@ -771,18 +779,7 @@ fn reconstruct<C: TypedStorageBuildControl>(
                         .transpose()
                 };
             output.polygon_boundaries = copy(primitive.polygon_boundaries)?;
-            let values = primitive
-                .indices
-                .map(|indices| {
-                    indices
-                        .get(&source.u32_values)
-                        .ok_or(TypedStorageBuildError::Invariant)
-                })
-                .transpose()?;
-            w.indices(
-                primitive.vertex_count,
-                values.map(|values| (values.len(), values.iter().copied().map(Ok))),
-            )?
+            w.inherited_indices(source, row)?
         };
         w.primitive(output, output_indices)?;
         start += count;
@@ -1043,18 +1040,26 @@ fn generated<const N: usize, C: TypedStorageBuildControl>(
     Ok(match values {
         VectorValues::F32(values) => {
             let first = w.counts[5];
-            if !w.plan_span_work(5, values.as_flattened().len(), values.len() as u64)? {
-                for value in values {
-                    w.f32_tuple(value)?;
+            if !w.plan_span_work(
+                5,
+                values.as_flattened().len(),
+                values.len().div_ceil(GENERATED_VECTORS_PER_ACTION) as u64,
+            )? {
+                for value in values.chunks(GENERATED_VECTORS_PER_ACTION) {
+                    w.f32_tuple(value.as_flattened())?;
                 }
             }
             Payload::DenseF32(TableRange::new(first, w.counts[5] - first))
         }
         VectorValues::F64(values) => {
             let first = w.counts[6];
-            if !w.plan_span_work(6, values.as_flattened().len(), values.len() as u64)? {
-                for value in values {
-                    w.f64_tuple(value)?;
+            if !w.plan_span_work(
+                6,
+                values.as_flattened().len(),
+                values.len().div_ceil(GENERATED_VECTORS_PER_ACTION) as u64,
+            )? {
+                for value in values.chunks(GENERATED_VECTORS_PER_ACTION) {
+                    w.f64_tuple(value.as_flattened())?;
                 }
             }
             Payload::DenseF64(TableRange::new(first, w.counts[6] - first))

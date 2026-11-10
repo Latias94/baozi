@@ -80,6 +80,8 @@ pub(in crate::canonical_scene::store) struct GeometryU32Pool {
 }
 
 impl GeometryU32Pool {
+    pub(in crate::canonical_scene::store) const INHERITED_INDICES_PER_ACTION: usize = 32;
+
     pub(in crate::canonical_scene::store) fn allocate<E>(
         plan: CapacityPlan,
     ) -> BuildResult<Self, E> {
@@ -176,6 +178,41 @@ impl GeometryU32Pool {
             range: TableRange::new(start, self.values.len() - start),
             vertex_count,
         })
+    }
+
+    /// The immutable source owns both the sealed primitive and its append-only index pool.
+    pub(in crate::canonical_scene::store) fn append_inherited_indices<
+        C: TypedStorageBuildControl,
+    >(
+        &mut self,
+        plan: CapacityPlan,
+        source: &super::GeometryStorage,
+        row: usize,
+        control: &mut C,
+    ) -> BuildResult<Option<PrimitiveIndices>, C::Error> {
+        let primitive = source
+            .primitives
+            .get(row)
+            .ok_or(TypedStorageBuildError::Invariant)?;
+        let Some(range) = primitive.indices else {
+            return Ok(None);
+        };
+        let values = range
+            .get(&source.u32_values)
+            .ok_or(TypedStorageBuildError::Invariant)?;
+        let start = self.values.len();
+        for chunk in values.chunks(Self::INHERITED_INDICES_PER_ACTION) {
+            if !control
+                .run_unit(|| self.try_extend_tuple(chunk, plan))
+                .map_err(TypedStorageBuildError::Control)?
+            {
+                return Err(TypedStorageBuildError::Invariant);
+            }
+        }
+        Ok(Some(PrimitiveIndices {
+            range: TableRange::new(start, values.len()),
+            vertex_count: primitive.vertex_count,
+        }))
     }
 }
 
