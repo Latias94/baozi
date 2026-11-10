@@ -1003,6 +1003,7 @@ where
     }
 }
 
+#[inline(always)]
 pub(crate) fn poll_operation_control<PP, U>(
     control: &mut OperationControl<PP, U>,
     terminal: &mut Option<ControlCause>,
