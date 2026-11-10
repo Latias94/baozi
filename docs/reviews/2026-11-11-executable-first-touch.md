@@ -78,6 +78,58 @@ hash verification. `cold-debt-checkpoint-*` artifacts retain the source, binary,
 raw reports and decision. This negative result does not remove the measured first-touch effect;
 it rejects this particular code-layout intervention.
 
+## Read-only caller attribution
+
+A separate isolated consumer splits target collection, the public preparation call, report drop,
+target-array drop, and the consumer's preliminary topology gate. Five cases each use three
+discarded fresh warmups and 20 retained fresh children, with three complete public pipelines per
+child. All 345 observations match the corpus. The helper adds only caller timers; the library is
+the accepted `abb3878` runtime. These measurements cannot replace ordinary endpoint qualification.
+
+First-call medians below are microseconds. The remaining column is computed per observation
+before summarization, after subtracting the five named children from the preparation endpoint.
+
+| Endpoint component | STL1 | GLB1 | grid2 | OBJ1, changed |
+| --- | ---: | ---: | ---: | ---: |
+| Consumer topology gate | 1.167 | 1.041 | 1.250 | 1.125 |
+| Target collection | 0.125 | 0.125 | 0.125 | 0.125 |
+| Public preparation call | 1.188 | 1.084 | 1.042 | 143.625 |
+| Report drop | 0.000 | 0.042 | 0.000 | 2.833 |
+| Target-array drop | 0.042 | 0.041 | 0.041 | 0.042 |
+| Remaining entry/timer work | 0.792 | 0.792 | 0.770 | 0.812 |
+| Preparation endpoint | 3.271 | 3.042 | 3.229 | 148.417 |
+
+The report/target destruction is not the dominant unchanged-path cost. The topology gate uses
+real public geometry accessors before the public preparation call, so the entire endpoint must
+not be labeled library execution. This does not authorize removing the gate, skipping preparation,
+moving caller work outside the clock, or changing the comparison workload. It identifies another
+real consumer of the same cold geometry-reading path. The changed operation remains dominated
+by the public call.
+
+The clock resolves roughly 42 ns ticks in this capture; the median of 40 empty spans per child
+is zero. Zero cells in the table mean below useful resolution, not free destruction. The remaining
+entry/timer contribution is not attributed to a single mechanism, and instrumented code layout
+differs from the normal executable. Results and both source-overlay versions are retained under
+`readonly-caller-attribution` and `readonly-gate-attribution` in the machine-local run roots. All
+four isolated consumer files were hash-verified and restored or removed after capture.
+
+## Bounded linked-code finding
+
+Independent read-only symbol and disassembly inspection finds one surviving
+`validate_node_scene_batches` body (23,392 bytes), so erasing authoring owner parameters has no
+demonstrated duplicate preflight loop to remove. Materialization combines real payload and
+destructor specializations; its complete instance sizes cannot be counted as control duplication.
+
+Actual retained-geometry validation has two production bodies, 6,332 / 6,360 bytes, reached by
+import and changed postprocess respectively. Both consume the same concrete table data and
+return the same production error type through different control instantiations. This supports
+investigating only the existing private geometry-validation control seam. A virtual boolean
+action could share code but also add indirect calls in polygon/sparse loops. No implementation,
+byte saving or latency benefit is established. The machine-local
+`core-control-codegen-feasibility.md` records exact hashes, addresses, matched instructions,
+already-shared helpers, a narrow possible interface and its static rejection gate. It does not
+justify a new generalized operation port.
+
 ## Evidence and cleanup
 
 Machine-local evidence is under `target/review/format-depth-execution/cold-text-prefault/`:
