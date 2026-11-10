@@ -153,6 +153,39 @@ fn empty_resource_and_manifest_hashes_observe_cancellation() {
 }
 
 #[test]
+fn single_node_sealing_matches_the_general_manifest_encoding() {
+    let limits = ResourceLimits::default();
+    with_store_body(
+        limits.clone(),
+        ImportOperationControl::default(),
+        |exec, _account| {
+            let authority = AuthorityDomain::new();
+            let path = AssetPath::new("models/primary.bin").unwrap();
+            let mut graph = ResourceGraph::new(limits);
+            graph
+                .bind_primary(exec, &authority, &path, b"a single immutable input")
+                .unwrap();
+            graph.seal(exec).unwrap();
+            let single = graph.take_manifest().unwrap();
+            let bytes = single.canonical_bytes().unwrap();
+            let digest = single.digest();
+            let counts = single.counts();
+            let replay = single.replay_status().clone();
+            drop(single);
+            let (classes, primary) = graph
+                .general_manifest_classes(exec, graph.primary.unwrap())
+                .unwrap();
+            graph.finish_manifest(exec, classes, primary).unwrap();
+            let general = graph.take_manifest().unwrap();
+            assert_eq!(general.canonical_bytes().unwrap(), bytes);
+            assert_eq!(general.digest(), digest);
+            assert_eq!(general.counts(), counts);
+            assert_eq!(general.replay_status(), &replay);
+        },
+    );
+}
+
+#[test]
 fn primary_snapshot_hash_is_metered_once_before_manifest_sealing() {
     let limits = ResourceLimits::default();
     with_store_body(

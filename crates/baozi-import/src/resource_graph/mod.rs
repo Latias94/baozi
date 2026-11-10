@@ -888,6 +888,19 @@ impl ResourceGraph {
         }
         self.validate_relation_storage(exec)?;
         let primary = self.primary.ok_or(ResourceGraphError::MissingPrimary)?;
+        let (classes, primary_digest) = if self.nodes.len() == 1 && self.relations.is_empty() {
+            self.single_node_classes(exec, primary)?
+        } else {
+            self.general_manifest_classes(exec, primary)?
+        };
+        self.finish_manifest(exec, classes, primary_digest)
+    }
+
+    fn general_manifest_classes(
+        &self,
+        exec: &mut ImportRootExecution<'_, '_>,
+        primary: usize,
+    ) -> Result<(AccountedVec<ManifestNodeClass>, ManifestDigest), ResourceGraphError> {
         let postorder = self.postorder(exec, primary)?;
         if postorder.len() != self.nodes.len() {
             return Err(ResourceGraphError::DanglingNode);
@@ -974,6 +987,64 @@ impl ResourceGraph {
             .get(primary)
             .and_then(|digest| *digest)
             .ok_or(ResourceGraphError::MissingPrimary)?;
+        Ok((classes, primary_digest))
+    }
+
+    fn single_node_classes(
+        &self,
+        exec: &mut ImportRootExecution<'_, '_>,
+        primary: usize,
+    ) -> Result<(AccountedVec<ManifestNodeClass>, ManifestDigest), ResourceGraphError> {
+        let node = self
+            .nodes
+            .get(primary)
+            .ok_or(ResourceGraphError::MissingPrimary)?;
+        if node.first_outgoing.is_some() || node.last_outgoing.is_some() || node.outgoing_count != 0
+        {
+            return Err(ResourceGraphError::DanglingNode);
+        }
+        let relations = AccountedVec::new();
+        let length = node_class_len(
+            &node.public_identity,
+            node.byte_length,
+            node.content_digest,
+            &relations,
+        )?;
+        let mut canonical = manifest_scratch_vec(exec, length, "resource-manifest-node-class")?;
+        encode_node_class_into_accounted(
+            &node.public_identity,
+            node.byte_length,
+            node.content_digest,
+            &relations,
+            length,
+            &mut canonical,
+        )?;
+        let digest = hash_manifest_bytes(exec, &canonical)?;
+        let (identity, reservation) = clone_manifest_identity(
+            exec,
+            &node.public_identity,
+            "resource-manifest-node-identity",
+        )?;
+        let mut classes = manifest_output_vec(exec, 1, "resource-manifest-folded-node-classes")?;
+        classes.push_reserved_infallible(
+            ManifestNodeClass::new(
+                digest,
+                identity,
+                node.byte_length,
+                node.content_digest,
+                relations,
+            )
+            .with_path_reservation(reservation),
+        );
+        Ok((classes, digest))
+    }
+
+    fn finish_manifest(
+        &mut self,
+        exec: &mut ImportRootExecution<'_, '_>,
+        classes: AccountedVec<ManifestNodeClass>,
+        primary_digest: ManifestDigest,
+    ) -> Result<(), ResourceGraphError> {
         let (counts, replay_status) =
             manifest_counts_and_replay_status(exec, &classes, self.maximum_depth)?;
         let provisional = SuccessfulInputManifest::new(
@@ -3289,9 +3360,9 @@ mod tests {
                 let manifest_work = exec
                     .dimension_state(ImportDimension::InputManifestWork)
                     .unwrap();
-                // One relation-count scan, state initialization, two traversal steps, digest initialization,
-                // node projection, and replay/count classification surround the two byte hashes.
-                let expected_work = 7 + node_hash_work + 5_327;
+                // The single-node path scans relation counts and classifies replay/count facts.
+                // It has no graph traversal, digest table initialization or node folding.
+                let expected_work = 2 + node_hash_work + 5_327;
                 assert_eq!(manifest_work.attempted(), expected_work);
                 assert_eq!(manifest_work.consumed(), expected_work);
                 assert_eq!(manifest.schema_version(), 1);
@@ -3335,7 +3406,7 @@ mod tests {
                     .dimension_state(ImportDimension::ScratchBytes)
                     .unwrap()
                     .live_bytes();
-                const PRE_HASH_WORK: u64 = 6;
+                const PRE_HASH_WORK: u64 = 1;
                 exec.tighten_dimension_policy(
                     ImportDimension::InputManifestWork,
                     DimensionPolicy::counter(PRE_HASH_WORK, PRE_HASH_WORK, 0),
