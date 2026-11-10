@@ -1537,12 +1537,17 @@ where
         limits.max_metadata_entries(),
     )?;
 
-    let metadata_owner_count = owners
-        .owner_count()
-        .checked_add(u64::from(source_count))
-        .ok_or(ProfileAuthoringSemanticError::AccountingOverflow {
-            dimension: "metadata owner count",
-        })?;
+    // Empty metadata needs no owner buckets; lineage still uses the complete owner catalog.
+    let metadata_owner_count = if metadata_entry_count == 0 {
+        0
+    } else {
+        owners
+            .owner_count()
+            .checked_add(u64::from(source_count))
+            .ok_or(ProfileAuthoringSemanticError::AccountingOverflow {
+                dimension: "metadata owner count",
+            })?
+    };
     let initialization_work = metadata_owner_count
         .checked_mul(3)
         .and_then(|work| work.checked_add(owners.owner_count()))
@@ -1642,15 +1647,17 @@ where
         &mut metrics,
         &mut context,
     )?;
-    validate_metadata(
-        metadata,
-        owners,
-        source_count,
-        limits,
-        &mut storage,
-        &mut metrics,
-        &mut context,
-    )?;
+    if metadata_entry_count != 0 {
+        validate_metadata(
+            metadata,
+            owners,
+            source_count,
+            limits,
+            &mut storage,
+            &mut metrics,
+            &mut context,
+        )?;
+    }
 
     let retention_shape = retention_shape_from_metrics(
         resource_count,

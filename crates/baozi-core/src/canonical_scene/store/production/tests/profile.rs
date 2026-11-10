@@ -771,8 +771,8 @@ fn duplicate_metadata_keys_and_non_finite_values_are_rejected() {
     );
     assert_eq!(
         dense.validation_work() - baseline_work,
-        59,
-        "retain 24 key visits, 24 value-byte visits, six scalar checks and five metadata actions"
+        75,
+        "16 owner-table traversals, 24 key visits, 24 value-byte visits, six scalar checks and five metadata actions"
     );
     drop(dense);
 
@@ -1195,20 +1195,62 @@ fn profile_work_budget_is_preflighted_and_exact() {
     let lineage = LineageAuthoringBatch::new(&resources, &sources, &provenance, &owner_rows);
 
     let mut baseline_control = TestControl::default();
-    let baseline = validate_profile_batch_with_control(
-        lineage,
-        MetadataAuthoringBatch::empty(),
-        owners,
-        SceneValidationLimits::default(),
-        &mut baseline_control,
-    )
-    .expect("the baseline profile must validate");
+    let mut baseline = None;
+    let allocation = allocation_counter::measure(|| {
+        baseline = Some(
+            validate_profile_batch_with_control(
+                lineage,
+                MetadataAuthoringBatch::empty(),
+                owners,
+                SceneValidationLimits::default(),
+                &mut baseline_control,
+            )
+            .expect("the baseline profile must validate"),
+        );
+    });
+    let baseline = baseline.unwrap();
+    assert_eq!(
+        allocation.count_total, 2,
+        "empty metadata needs only provenance depths and owner plans"
+    );
+    assert_eq!(allocation.bytes_total, baseline.scratch_bytes());
+    assert_eq!(allocation.bytes_max, allocation.bytes_total);
+    assert_eq!(allocation.count_current, 2);
+    assert_eq!(
+        u64::try_from(allocation.bytes_current).unwrap(),
+        baseline.scratch_bytes()
+    );
+    let exact_scratch = baseline_control.peak_bytes();
     let exact_work = baseline.validation_work();
+    assert_eq!(baseline.metadata_entry_count(), 0);
+    assert!(baseline.metadata_entry(0).is_none());
+    assert_eq!(baseline.source_leaf(SOURCE_PROVENANCE), Some(SOURCE_ID));
+    assert_eq!(baseline.provenance_depth(SOURCE_PROVENANCE), Some(1));
+    let source = baseline.source_identity(SOURCE_ID).unwrap();
+    assert_eq!(source.resource().identity(), &vocabulary().resource);
+    assert_eq!(source.source().format(), &vocabulary().format);
+    assert_eq!(source.source().locator(), &vocabulary().locator);
+    assert_eq!(
+        source.source().content_digest(),
+        Some(ContentDigest::sha256([7; 32]))
+    );
+    for owner in [
+        CanonicalProfileOwner::Scene,
+        CanonicalProfileOwner::SyntheticRoot,
+        CanonicalProfileOwner::Node(1),
+    ] {
+        assert_eq!(
+            baseline.owner_provenance(owner),
+            Some(attachment.as_slice())
+        );
+    }
     assert_eq!(baseline.payload_cell_count(), 71);
     assert_eq!(
-        exact_work, 38,
-        "three owner initializations, ten lineage actions, nine attachment actions and 16 metadata traversals"
+        exact_work, 22,
+        "three owner initializations, ten lineage actions and nine attachment actions"
     );
+    assert_eq!(baseline_control.work, exact_work);
+    assert_eq!(baseline_control.polls, 2);
     drop(baseline);
 
     let mut exact_control = TestControl::default();
@@ -1216,7 +1258,9 @@ fn profile_work_budget_is_preflighted_and_exact() {
         lineage,
         MetadataAuthoringBatch::empty(),
         owners,
-        SceneValidationLimits::default().with_max_work(exact_work),
+        SceneValidationLimits::default()
+            .with_max_work(exact_work)
+            .with_max_scratch_bytes(exact_scratch),
         &mut exact_control,
     )
     .expect("the exact profile work limit must be inclusive");
@@ -1241,6 +1285,8 @@ fn profile_work_budget_is_preflighted_and_exact() {
             }
         )) if actual == exact_work && maximum == exact_work - 1
     ));
+    assert_eq!(one_short_control.work, exact_work - 1);
+    assert_eq!(one_short_control.polls, 1);
 
     let mut zero_control = TestControl::default();
     let zero = validate_profile_batch_with_control(
@@ -1298,7 +1344,7 @@ fn profile_work_budget_is_preflighted_and_exact() {
             TestControlError::Cancelled
         ))
     ));
-    assert_eq!(final_control.work, 38);
+    assert_eq!(final_control.work, 22);
     assert_eq!(final_control.polls, 2);
 
     drop(domains);
