@@ -615,6 +615,16 @@ main and the isolated source. The updated [execution receipt](../reviews/2026-11
 retains its separate bytes and results. Stop this execution-layout line; return to actual accepted
 runtime attribution, including format work, rather than another tuning sweep.
 
+Current accepted-source GLB1/GLB32 attribution then separated document decoding from global
+validation. All 46 fresh diagnostic children passed analytic semantics. GLB32's entire root
+decoder is 51.438 us of an 887.480 us instrumented pipeline, with global validation at 3.917 us;
+the proposed five-member primitive cursor affects an unmeasured subset of that decoder and
+remains No Go. Normalization is 244.646 us and JSON admission 100.250 us, so their actual work is
+the next bounded attribution target. The [decode receipt](../reviews/2026-11-11-gltf-decode-attribution.md)
+records source identities, dispersion, limitations and exact cleanup of all eight isolated
+diagnostic overlays. No production code or existing terminal precedence changed. The accepted
+full110 checkpoint still has 43 repeated timing failures; U9 remains incomplete.
+
 **Files:** New `tools/consumers/scene/fixtures/external-format/{Cargo.toml,src/lib.rs}` and original fixture bytes; `tools/consumers/scene/{Cargo.toml,Cargo.lock,src/custom_scene.rs,tests/contracts.rs}`; `scripts/check_packages.py`; `docs/contributing/{format-onboarding,package-consumer-checks}.md`, format/model/ADR documentation affected by U2–U8, `README.md`, `docs/roadmap.md`; new dated final comparison receipt and lane export under `docs/reviews/`.
 
 **Approach:** Keep the fixture format independent of built-in format crates, test support, `baozi-operation` and hidden integration APIs. Parse a small real magic/version/count-based input with dynamic F64 positions, Corner UVs, one scalar option and a nested material/texture reference. Stage the same format/app source outside root feature unification and through the existing extracted-artifact rehearsal. Prune obsolete wrappers/tests/docs and run final affected/workspace/package checks once. Complete same-host comparison and memory acceptance from the final source under the Success Criteria; retain open failures rather than changing the task.
