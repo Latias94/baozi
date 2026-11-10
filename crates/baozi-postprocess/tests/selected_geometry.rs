@@ -824,10 +824,11 @@ fn mixed_selection_reports_complete_source_order_and_final_unchanged_identities(
     let generation = scene.generation();
     let ids = targets(&scene);
     let before = field_bits(&scene);
+    let options = TrianglePreparationOptions::default();
     let (scene, report) = prepare_triangles(
         scene,
         &[ids[2], ids[0], ids[1]],
-        TrianglePreparationOptions::default(),
+        options,
         PostProcessControl::default(),
     )
     .unwrap()
@@ -835,6 +836,13 @@ fn mixed_selection_reports_complete_source_order_and_final_unchanged_identities(
     let output_generation = scene.generation();
     let output_targets = targets(&scene);
     assert_ne!(output_generation, generation);
+    assert!(matches!(
+        report.operation(),
+        baozi_postprocess::PostProcessOperation::PrepareTriangles {
+            input_generation,
+            options: reported,
+        } if input_generation == generation && reported == options
+    ));
     let effects = report.geometry_preparation().unwrap();
     let after = field_bits(&scene);
     for index in [0, 2] {

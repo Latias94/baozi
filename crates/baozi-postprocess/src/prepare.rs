@@ -262,11 +262,7 @@ pub(crate) fn run(
         consumed: prefix.consumed_work_actions(),
     });
     match inspected {
-        Ok(true) => {
-            let mut remaining = options;
-            remaining.budgets.max_work_actions -= prefix.attempted_work_actions();
-            run_canonical(input, targets, remaining, control, invocation, prefix)
-        }
+        Ok(true) => run_canonical(input, targets, options, control, invocation, prefix),
         result => {
             #[cfg(test)]
             if result.is_ok() {
@@ -316,11 +312,13 @@ pub(crate) fn run(
 fn run_canonical(
     input: ValidatedScene,
     targets: &[PrimitiveId],
-    options: TrianglePreparationOptions,
+    mut options: TrianglePreparationOptions,
     control: crate::operation::RuntimePostProcessControl,
     invocation: Invocation,
     prefix: PostProcessResourceEvidence,
 ) -> Result<PostProcessRunOutcome, PostProcessRunFailure> {
+    let requested_options = options;
+    options.budgets.max_work_actions -= prefix.attempted_work_actions();
     let requirement = match SceneEditBootstrap::failure_terminal_work_requirement() {
         Ok(requirement) => requirement.attempted_work_limit(),
         Err(cause) => {
@@ -602,7 +600,7 @@ fn run_canonical(
     finish_preparation(
         input,
         invocation,
-        options,
+        requested_options,
         source_generation,
         result,
         &mut invocation_failure,
