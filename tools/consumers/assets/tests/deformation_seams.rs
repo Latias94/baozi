@@ -1,17 +1,23 @@
 use std::sync::Arc;
 
 use baozi::{
-    AssetPath, AttributeData, AttributeDomain, Axis, DiagnosticSeverity, FrontFaceWinding,
-    Handedness, Importer, Mat4, MemoryAssetIo, MorphDeltaSemantic, TargetSpace,
+    AnimationTarget, AssetPath, AttributeData, AttributeDomain, AttributeElement,
+    AttributeSemanticRef, Axis, DiagnosticSeverity, EntityMetadataOwner, FrontFaceWinding,
+    GltfImportOptions, GltfSceneSelection, Handedness, ImportConfigOverlay, ImportDimension,
+    ImportOperationControl, ImportRequest, ImportRequestLayer, Importer, Mat4, MaterialAssignment,
+    MemoryAssetIo, MorphDeltaSemantic, OptionCompileLimits, ProvenanceKindRef,
+    SourceObjectLocatorRef, SourceScopeSelectionOutcome, SourceScopeSelectionRequest, TargetSpace,
+    TopologyKind, ValidatedScene,
     postprocess::{
         NormalMode, NormalOptions, PostProcessControl, SpaceConversionOptions, TangentPolicy,
-        convert_scene_space, generate_normals,
+        TrianglePreparationOptions, convert_scene_space, generate_normals, list_vertices,
+        prepare_triangles,
     },
 };
 use baozi_asset_consumer::{
-    ApplicationAsset, EvaluationError, EvaluationLimits, EvaluationRequest, FrameFailure,
-    FramePolicy, NormalIntent, NormalPolicyCause, NormalPolicyFailure, Options, Output, Result,
-    SampleTime, evaluate, process,
+    ApplicationAsset, ChannelTarget, EvaluationError, EvaluationLimits, EvaluationRequest,
+    FrameFailure, FramePolicy, NormalIntent, NormalPolicyCause, NormalPolicyFailure, Options,
+    Output, Result, SampleTime, evaluate, process,
 };
 use serde_json::json;
 
@@ -208,7 +214,7 @@ fn bound_folded_quad_io() -> Result<MemoryAssetIo> {
     bound_folded_quad_policy_io(false)
 }
 
-fn bound_folded_quad_policy_io(without_morphs: bool) -> Result<MemoryAssetIo> {
+fn bound_folded_quad_fixture() -> Result<(serde_json::Value, Vec<u8>)> {
     let mut payload = Vec::new();
     for value in POSITIONS.iter().flatten() {
         payload.extend_from_slice(&value.to_le_bytes());
@@ -239,7 +245,7 @@ fn bound_folded_quad_policy_io(without_morphs: bool) -> Result<MemoryAssetIo> {
     assert_eq!(payload.len(), 652);
     // A's effective joint-bind translations alternate 10/12. B's reverse-ordered palette
     // alternates 22/20. Every inverse bind has its own nonidentity translation.
-    let mut document = json!({
+    let document = json!({
         "asset": {"version": "2.0"}, "scene": 0,
         "scenes": [{"nodes": [0, 1, 2]}],
         "nodes": [
@@ -292,6 +298,11 @@ fn bound_folded_quad_policy_io(without_morphs: bool) -> Result<MemoryAssetIo> {
             {"bufferView": 7, "componentType": 5126, "count": 6, "type": "MAT4"}
         ]
     });
+    Ok((document, payload))
+}
+
+fn bound_folded_quad_policy_io(without_morphs: bool) -> Result<MemoryAssetIo> {
+    let (mut document, payload) = bound_folded_quad_fixture()?;
     if without_morphs {
         remove_folded_morphs(&mut document);
     }
@@ -302,6 +313,622 @@ fn bound_folded_quad_policy_io(without_morphs: bool) -> Result<MemoryAssetIo> {
     )?;
     io.try_insert(AssetPath::new("bound-seams.bin")?, Arc::from(payload))?;
     Ok(io)
+}
+
+const DEPTH_FLOAT_BITS: [u32; 4] = [0x8000_0000, 0x3eaa_aaab, 0xbf80_0001, 0x4000_0001];
+const DEPTH_IDS: [[u16; 2]; 4] = [[0, 65535], [32769, 42], [1, 60000], [65534, 2]];
+const DEPTH_CORNERS: [u32; 6] = [2, 0, 1, 0, 3, 1];
+
+fn selected_depth_io() -> Result<MemoryAssetIo> {
+    let (mut document, mut payload) = bound_folded_quad_fixture()?;
+    // Shift real declarations past unavailable source objects. The selected output must use
+    // canonical identities rather than treating these nonzero source ordinals as dense IDs.
+    for node in document["nodes"].as_array_mut().unwrap().iter_mut() {
+        for field in ["mesh", "skin"] {
+            if let Some(index) = node.get_mut(field) {
+                *index = json!(index.as_u64().unwrap() + 1);
+            }
+        }
+        if let Some(children) = node
+            .get_mut("children")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for index in children {
+                *index = json!(index.as_u64().unwrap() + 1);
+            }
+        }
+    }
+    document["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"name": "omitted", "mesh": 0, "skin": 0}));
+    document["scenes"] = json!([{"nodes": [0]}, {"nodes": [1, 2, 3]}]);
+    for skin in document["skins"].as_array_mut().unwrap().iter_mut() {
+        for index in skin["joints"].as_array_mut().unwrap() {
+            *index = json!(index.as_u64().unwrap() + 1);
+        }
+        skin["skeleton"] = json!(skin["skeleton"].as_u64().unwrap() + 1);
+        skin["inverseBindMatrices"] = json!(skin["inverseBindMatrices"].as_u64().unwrap() + 1);
+    }
+    document["skins"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"joints": [0]}));
+    for view in document["bufferViews"].as_array_mut().unwrap().iter_mut() {
+        view["buffer"] = json!(1);
+    }
+    document["bufferViews"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"buffer": 0, "byteLength": 36}));
+    document["buffers"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"uri": "omitted.bin", "byteLength": 36}));
+    for accessor in document["accessors"].as_array_mut().unwrap().iter_mut() {
+        accessor["bufferView"] = json!(accessor["bufferView"].as_u64().unwrap() + 1);
+    }
+    document["accessors"].as_array_mut().unwrap().insert(
+        0,
+        json!({"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+            "min": [0,0,0], "max": [1,1,0]}),
+    );
+    let primitive = &mut document["meshes"][0]["primitives"][0];
+    for index in primitive["attributes"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        *index = json!(index.as_u64().unwrap() + 1);
+    }
+    primitive["indices"] = json!(2);
+    primitive["targets"][0]["POSITION"] = json!(3);
+    primitive["material"] = json!(1);
+    primitive["mode"] = json!(5);
+    document["meshes"][0]["name"] = json!("selected-depth");
+    document["meshes"].as_array_mut().unwrap().insert(
+        0,
+        json!({"name": "omitted", "primitives": [{"attributes": {"POSITION": 0}, "material": 0}]}),
+    );
+    document["materials"] = json!([
+        {"name": "omitted"},
+        {"name": "selected-material", "pbrMetallicRoughness": {
+            "baseColorFactor": [0.25,0.5,0.75,1], "metallicFactor": 0.25, "roughnessFactor": 0.75}}
+    ]);
+    for (index, vertex) in [2_u16, 0, 1, 3].into_iter().enumerate() {
+        payload[48 + index * 2..50 + index * 2].copy_from_slice(&vertex.to_le_bytes());
+    }
+    document["bufferViews"][2]["byteLength"] = json!(8);
+    document["accessors"][2]["count"] = json!(4);
+
+    let selectors = vec![1, 3];
+    let replacements = [BOUND_DELTAS[1], BOUND_DELTAS[3]]
+        .into_iter()
+        .flatten()
+        .flat_map(f32::to_le_bytes)
+        .collect::<Vec<_>>();
+    document["buffers"].as_array_mut().unwrap().extend([
+        json!({"uri": "depth-indices.bin", "byteLength": selectors.len()}),
+        json!({"uri": "depth-values.bin", "byteLength": replacements.len()}),
+    ]);
+    let selector_view = document["bufferViews"].as_array().unwrap().len();
+    document["bufferViews"].as_array_mut().unwrap().extend([
+        json!({"buffer": 2, "byteLength": selectors.len()}),
+        json!({"buffer": 3, "byteLength": replacements.len()}),
+    ]);
+    document["accessors"][3]
+        .as_object_mut()
+        .unwrap()
+        .remove("bufferView");
+    document["accessors"][3]["min"] = json!([0, 0, -0.5]);
+    document["accessors"][3]["max"] = json!([2, 0.25, 1]);
+    document["accessors"][3]["sparse"] = json!({"count": 2,
+        "indices": {"bufferView": selector_view, "componentType": 5121},
+        "values": {"bufferView": selector_view + 1}});
+
+    let times = document["accessors"].as_array().unwrap().len();
+    for (component, shape, count, bytes) in [
+        (
+            5126,
+            "SCALAR",
+            2,
+            [0.0_f32, 2.0]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect::<Vec<_>>(),
+        ),
+        (
+            5126,
+            "VEC3",
+            2,
+            [10.0_f32, 0.0, 0.0, 14.0, 0.0, 0.0]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect(),
+        ),
+        (
+            5126,
+            "SCALAR",
+            2,
+            [0.25_f32, 0.75]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect(),
+        ),
+        (
+            5126,
+            "SCALAR",
+            4,
+            DEPTH_FLOAT_BITS
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect(),
+        ),
+        (
+            5123,
+            "VEC2",
+            4,
+            DEPTH_IDS
+                .into_iter()
+                .flatten()
+                .flat_map(u16::to_le_bytes)
+                .collect(),
+        ),
+    ] {
+        let view = document["bufferViews"].as_array().unwrap().len();
+        let mut descriptor =
+            json!({"buffer": 1, "byteOffset": payload.len(), "byteLength": bytes.len()});
+        if component == 5123 {
+            descriptor["byteStride"] = json!(4);
+        }
+        document["bufferViews"]
+            .as_array_mut()
+            .unwrap()
+            .push(descriptor);
+        document["accessors"].as_array_mut().unwrap().push(json!({
+            "bufferView": view, "componentType": component, "type": shape, "count": count}));
+        payload.extend(bytes);
+    }
+    document["buffers"][1]["byteLength"] = json!(payload.len());
+    document["accessors"][times]["min"] = json!([0]);
+    document["accessors"][times]["max"] = json!([2]);
+    let attributes = &mut document["meshes"][1]["primitives"][0]["attributes"];
+    attributes["_TEMPERATURE"] = json!(times + 3);
+    attributes["_temperature"] = json!(times + 3);
+    attributes["_ID"] = json!(times + 4);
+    document["animations"] = json!([
+        {"name": "omitted", "samplers": [{"input": times, "output": times + 1}],
+            "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}]},
+        {"name": "selected-depth", "samplers": [
+            {"input": times, "output": times + 1},
+            {"input": times, "output": times + 1},
+            {"input": times, "output": times + 2}],
+         "channels": [
+            {"sampler": 0, "target": {"path": "translation"}},
+            {"sampler": 1, "target": {"node": 1, "path": "translation"}},
+            {"sampler": 2, "target": {"node": 2, "path": "weights"}}]}
+    ]);
+    let io = MemoryAssetIo::new();
+    for (path, bytes) in [
+        ("bound-seams.gltf", serde_json::to_vec(&document)?),
+        ("bound-seams.bin", payload),
+        ("depth-indices.bin", selectors),
+        ("depth-values.bin", replacements),
+    ] {
+        io.try_insert(AssetPath::new(path)?, Arc::from(bytes))?;
+    }
+    Ok(io)
+}
+
+fn selected_depth_sources(
+    scene: &ValidatedScene,
+    owner: EntityMetadataOwner,
+) -> Result<Vec<String>> {
+    let mut pending = scene.owner_provenance(owner)?.collect::<Vec<_>>();
+    let mut visited = Vec::new();
+    let mut locators = Vec::new();
+    while let Some(node) = pending.pop() {
+        if visited.contains(&node.id()) {
+            continue;
+        }
+        visited.push(node.id());
+        assert_eq!(node.id().generation(), scene.generation());
+        if let ProvenanceKindRef::Source(source) = node.kind() {
+            assert_eq!(source.generation(), scene.generation());
+            if let SourceObjectLocatorRef::Namespaced { value, .. } = source.locator() {
+                locators.push(value.to_owned());
+            }
+        }
+        pending.extend(node.parents());
+    }
+    Ok(locators)
+}
+
+#[test]
+fn selected_gltf_depth_survives_topology_only_preparation_and_detached_buffers() -> Result<()> {
+    let (asset, custom_floats, custom_ids, evidence) = {
+        let io = selected_depth_io()?;
+        let importer = Importer::new()?;
+        let caller = ImportRequestLayer::new(ImportConfigOverlay::default())
+            .try_with_format_option(
+                GltfImportOptions::default()
+                    .with_scene_selection(GltfSceneSelection::SceneIndex(1))
+                    .to_envelope()?,
+            )?;
+        let plan = importer.plan(
+            &ImportRequest::new().with_caller_layer(caller),
+            OptionCompileLimits::default(),
+        )?;
+        let report = plan
+            .read_asset(
+                &io,
+                AssetPath::new("bound-seams.gltf")?,
+                ImportOperationControl::default(),
+            )
+            .map_err(baozi::Error::from)?;
+        assert!(report.loss_evidence().is_empty());
+        assert_eq!(report.diagnostics().len(), 1);
+        assert_eq!(
+            report.diagnostics()[0].code().as_str(),
+            "gltf.influence_weight_sum"
+        );
+        let (scene, evidence) = report.into_parts();
+        assert_eq!(
+            (
+                scene.mesh_count(),
+                scene.skin_count(),
+                scene.mesh_instance_count()
+            ),
+            (1, 2, 2)
+        );
+        assert_eq!(scene.material_count(), 1);
+        let input = scene.meshes().next().unwrap().primitives().next().unwrap();
+        assert_eq!(input.topology(), TopologyKind::TriangleStrip);
+        let input_target = input.id();
+        let old_generation = scene.generation();
+        let old_first = scene
+            .nodes()
+            .find(|node| node.name() == Some("first"))
+            .unwrap()
+            .id();
+        let (scene, prepared) = prepare_triangles(
+            scene,
+            &[input_target],
+            TrianglePreparationOptions {
+                normals: None,
+                tangents: TangentPolicy::Preserve,
+                ..TrianglePreparationOptions::default()
+            },
+            PostProcessControl::default(),
+        )?
+        .into_parts();
+        assert_ne!(scene.generation(), old_generation);
+        assert!(scene.node(old_first).is_err());
+        let preparation = prepared
+            .geometry_preparation()
+            .ok_or("missing selected preparation")?;
+        assert_eq!(preparation.geometry_reconstruction_count(), 1);
+        let target = preparation.target(0).ok_or("missing selected target")?;
+        assert_eq!(target.input_target(), input_target);
+        assert_eq!(target.output_target().generation(), scene.generation());
+        assert_eq!(
+            target.source_corner_origins(),
+            Some([0, 1, 2, 1, 3, 2].as_slice())
+        );
+        assert_eq!(target.output_normal_attribute_index(), None);
+        assert_eq!(target.output_tangent_attribute_index(), None);
+        let primitive = scene.primitive(target.output_target())?;
+        assert_eq!(primitive.topology(), TopologyKind::TriangleList);
+        assert_eq!(primitive.indices(), Some(DEPTH_CORNERS.as_slice()));
+        let material = primitive
+            .authored_material()
+            .ok_or("missing selected material")?;
+        assert_eq!(material.id().generation(), scene.generation());
+        assert!(
+            selected_depth_sources(&scene, material.metadata_owner())?
+                .iter()
+                .any(|source| source.starts_with("kind=material;parent=-;index=1;"))
+        );
+        assert!(primitive.normals(AttributeDomain::Vertex).is_none());
+        assert!(primitive.normals(AttributeDomain::Corner).is_none());
+        assert!(
+            selected_depth_sources(&scene, primitive.metadata_owner())?
+                .iter()
+                .any(|source| source.starts_with("kind=primitive;parent=1;index=0;"))
+        );
+        let first = scene
+            .mesh_instances()
+            .find(|instance| instance.node().name() == Some("first"))
+            .unwrap();
+        let second = scene
+            .mesh_instances()
+            .find(|instance| instance.node().name() == Some("second"))
+            .unwrap();
+        assert_ne!(first.skin().unwrap().id(), second.skin().unwrap().id());
+        for (instance, source_skin, names) in [
+            (first, 1, ["a0", "a1", "a2", "a3", "a4", "a5"]),
+            (second, 2, ["b0", "b1", "b2", "b3", "b4", "b5"]),
+        ] {
+            assert_eq!(instance.id().generation(), scene.generation());
+            assert_eq!(instance.node().id().generation(), scene.generation());
+            assert_eq!(instance.mesh().id(), primitive.mesh().id());
+            let skin = instance.skin().unwrap();
+            assert_eq!(skin.id().generation(), scene.generation());
+            assert_eq!(scene.skin(skin.id())?.id(), skin.id());
+            for (joint, name) in skin.joints().zip(names) {
+                assert_eq!(joint.generation(), scene.generation());
+                assert_eq!(scene.node(joint)?.name(), Some(name));
+            }
+            assert!(
+                selected_depth_sources(&scene, skin.metadata_owner())?
+                    .iter()
+                    .any(|source| source
+                        .starts_with(&format!("kind=skin;parent=-;index={source_skin};")))
+            );
+        }
+        let morph = primitive.morph_targets().next().unwrap();
+        assert_eq!(morph.id().generation(), scene.generation());
+        let delta = morph.deltas().next().unwrap();
+        let morph_sources = selected_depth_sources(&scene, delta.metadata_owner())?;
+        for prefix in [
+            "kind=accessor;parent=-;index=3;",
+            "kind=buffer;parent=-;index=2;",
+            "kind=buffer;parent=-;index=3;",
+        ] {
+            assert!(
+                morph_sources
+                    .iter()
+                    .any(|source| source.starts_with(prefix))
+            );
+        }
+        let clip = scene.animation_clips().next().unwrap();
+        assert_eq!(scene.animation_clip_count(), 1);
+        assert_eq!(clip.name(), Some("selected-depth"));
+        assert_eq!(clip.id().generation(), scene.generation());
+        assert_eq!(clip.channel_count(), 2);
+        for (index, channel) in clip.channels().enumerate() {
+            assert_eq!(
+                channel.target(),
+                [
+                    AnimationTarget::NodeTranslation(first.node().id()),
+                    AnimationTarget::MeshInstanceMorphWeights(second.id())
+                ][index]
+            );
+            assert_eq!(channel.key_times(), [0.0, 2.0]);
+            assert!(
+                selected_depth_sources(&scene, channel.metadata_owner())?
+                    .iter()
+                    .any(|source| source.starts_with(&format!(
+                        "kind=animation-channel;parent=1;index={};",
+                        index + 1
+                    )))
+            );
+        }
+        // Copy application-selected custom fields from the same public draw view used by the
+        // shared consumer layout. No Scene handle or borrowed scalar escapes this scope.
+        let tuples = list_vertices(primitive)?;
+        let mut custom_floats = Vec::new();
+        for name in ["gltf:_TEMPERATURE", "gltf:_temperature"] {
+            let stream = tuples
+                .attribute(AttributeSemanticRef::Custom(name), AttributeDomain::Vertex)
+                .ok_or("missing exact custom scalar")?;
+            assert_eq!(stream.attribute().semantic().namespace(), Some("gltf"));
+            assert_eq!(
+                stream.attribute().semantic().local_name(),
+                name.strip_prefix("gltf:")
+            );
+            assert!(
+                selected_depth_sources(&scene, stream.attribute().metadata_owner())?
+                    .iter()
+                    .any(|source| source.starts_with("kind=accessor;parent=-;index=12;"))
+            );
+            let values = stream
+                .elements()
+                .map(|element| match element {
+                    AttributeElement::F32(values) if values.len() == 1 => Ok(values[0].to_bits()),
+                    _ => Err("custom scalar changed its representation".into()),
+                })
+                .collect::<Result<Vec<_>>>()?;
+            custom_floats.push((name.to_owned(), values));
+        }
+        let custom_ids = tuples
+            .attribute(
+                AttributeSemanticRef::Custom("gltf:_ID"),
+                AttributeDomain::Vertex,
+            )
+            .ok_or("missing custom integer field")?
+            .elements()
+            .map(|element| match element {
+                AttributeElement::U32(values) if values.len() == 2 => Ok(values.to_vec()),
+                _ => Err("custom integer field changed its representation".into()),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let asset = ApplicationAsset::from_scene(&scene)?;
+        (asset, custom_floats, custom_ids, evidence)
+    };
+    // The Scene, preparation report, import plan, importer and IO have all been dropped.
+    let scope = evidence
+        .source_scope_record()
+        .ok_or("missing selected source scope")?;
+    assert_eq!(
+        scope.selection_request(),
+        &SourceScopeSelectionRequest::ExplicitScene { scene_index: 1 }
+    );
+    assert_eq!(
+        scope.selection_outcome(),
+        &SourceScopeSelectionOutcome::declared_scene(AssetPath::new("bound-seams.gltf")?, 1)
+    );
+    assert_eq!(
+        evidence
+            .ledger()
+            .dimension(ImportDimension::AssetOpen)
+            .unwrap()
+            .consumed(),
+        4
+    );
+    assert_eq!(
+        evidence
+            .successful_input_manifest()
+            .counts()
+            .node_class_count(),
+        4
+    );
+    drop(evidence);
+    assert_eq!(
+        (
+            asset.mesh_count,
+            asset.draws.len(),
+            asset.instances.len(),
+            asset.skins.len()
+        ),
+        (1, 1, 2, 2)
+    );
+    assert!(
+        asset
+            .nodes
+            .iter()
+            .all(|node| node.name.as_deref() != Some("omitted"))
+    );
+    assert_eq!(
+        asset.materials[0].name.as_deref(),
+        Some("selected-material")
+    );
+    let pbr = asset.materials[0]
+        .factors
+        .pbr_metallic_roughness()
+        .ok_or("missing selected PBR factors")?;
+    let color = pbr.base_color();
+    assert_eq!([color.r, color.g, color.b, color.a], [0.25, 0.5, 0.75, 1.0]);
+    assert_eq!((pbr.metallic(), pbr.roughness()), (0.25, 0.75));
+    assert_eq!(asset.draws[0].material, MaterialAssignment::Authored(0));
+    assert_eq!(asset.mesh_morph_weights, [vec![0.5]]);
+    let instances = ["first", "second"].map(|name| {
+        asset
+            .instances
+            .iter()
+            .position(|instance| asset.nodes[instance.node].name.as_deref() == Some(name))
+            .unwrap()
+    });
+    assert!(asset.instances[instances[0]].morph_weights.is_none());
+    assert_eq!(
+        asset.instances[instances[1]].morph_weights.as_deref(),
+        Some([0.25].as_slice())
+    );
+    assert_eq!(
+        asset.animations[0].channels[0].target,
+        ChannelTarget::Translation(asset.instances[instances[0]].node)
+    );
+    assert_eq!(
+        asset.animations[0].channels[1].target,
+        ChannelTarget::MorphWeights(instances[1])
+    );
+    assert_eq!(
+        asset.animations[0].channels[0].values,
+        [10.0, 0.0, 0.0, 14.0, 0.0, 0.0]
+    );
+    assert_eq!(asset.animations[0].channels[1].values, [0.25, 0.75]);
+    let draw = &asset.draws[0];
+    assert_eq!(
+        (draw.morphs[0].target, draw.morphs[0].semantic),
+        (0, MorphDeltaSemantic::Position)
+    );
+    assert!(
+        draw.vertices
+            .iter()
+            .all(|vertex| vertex.normal.is_none() && vertex.tangent.is_none())
+    );
+    let influences = draw
+        .influences
+        .as_ref()
+        .ok_or("missing detached skin rows")?;
+    for (corner, source) in DEPTH_CORNERS.into_iter().enumerate() {
+        let source = source as usize;
+        let vertex = draw.indices[corner] as usize;
+        assert_eq!(
+            draw.vertices[vertex].position,
+            POSITIONS[source].map(f64::from)
+        );
+        let range = influences.offsets[vertex]..influences.offsets[vertex + 1];
+        assert_eq!(
+            &influences.joints[range.clone()],
+            BOUND_JOINTS[source].map(u32::from)
+        );
+        assert_eq!(
+            influences.weights[range]
+                .iter()
+                .map(|weight| weight.to_bits())
+                .collect::<Vec<_>>(),
+            BOUND_WEIGHTS.map(f32::to_bits)
+        );
+        assert_eq!(
+            draw.morphs[0].values[vertex],
+            if source == 1 || source == 3 {
+                BOUND_DELTAS[source]
+            } else {
+                [0.0; 3]
+            }
+        );
+        for (name, values) in &custom_floats {
+            assert!(name == "gltf:_TEMPERATURE" || name == "gltf:_temperature");
+            assert_eq!(values[corner], DEPTH_FLOAT_BITS[source]);
+        }
+        assert_eq!(custom_ids[corner], DEPTH_IDS[source].map(u32::from));
+    }
+    let evaluated = evaluate(
+        &asset,
+        Some(0),
+        SampleTime::Declared(1.0),
+        EvaluationRequest {
+            frames: FramePolicy::PositionOnly,
+            limits: EvaluationLimits::default(),
+            cancellation: None,
+        },
+    )?;
+    let packed_indices = asset.draws[0].indices.clone();
+    let first_node = asset.instances[instances[0]].node;
+    drop(asset);
+    point(
+        std::array::from_fn(|lane| evaluated.world_transforms[first_node][3][lane]),
+        [12.0, 0.0, 0.0],
+    );
+    for (placement, instance) in instances.into_iter().enumerate() {
+        assert_eq!(evaluated.morph_weights[instance], [0.5]);
+        let output = evaluated
+            .draws
+            .iter()
+            .find(|draw| draw.instance == instance)
+            .ok_or("missing evaluated skin placement")?;
+        let joints = [
+            [11.0_f64, 14.0, 13.0, 16.0, 15.0, 18.0],
+            [23.0, 22.0, 25.0, 24.0, 27.0, 26.0],
+        ][placement];
+        for (corner, source) in DEPTH_CORNERS.into_iter().enumerate() {
+            let source = source as usize;
+            let delta = if source == 1 || source == 3 {
+                BOUND_DELTAS[source]
+            } else {
+                [0.0; 3]
+            };
+            let local = std::array::from_fn::<_, 3, _>(|lane| {
+                f64::from(POSITIONS[source][lane]) + 0.5 * f64::from(delta[lane])
+            });
+            let translation: f64 = BOUND_JOINTS[source]
+                .into_iter()
+                .zip(BOUND_WEIGHTS)
+                .map(|(joint, weight)| {
+                    f64::from(weight) * (joints[usize::from(joint)] - f64::from(joint) - 1.0)
+                })
+                .sum();
+            let world = [2.0 * local[0] + translation, 2.0 * local[1], 2.0 * local[2]];
+            let vertex = packed_indices[corner] as usize;
+            point(output.world_positions[vertex], world);
+            point(
+                output.positions[vertex],
+                [world[0] - 2.0 * [12.0, 20.0][placement], world[1], world[2]],
+            );
+        }
+    }
+    Ok(())
 }
 
 fn detached_bound_seams() -> Result<(ApplicationAsset, ApplicationAsset)> {
