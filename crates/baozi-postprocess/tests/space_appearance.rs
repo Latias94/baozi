@@ -26,19 +26,23 @@ use baozi_postprocess::{
 
 const FORMAT: &str = "dev.baozi.test.space-appearance";
 const PATH: &str = "fixtures/materials.spacefixture";
-const ROLES: [TextureRole; 5] = [
+const ROLES: [TextureRole; 7] = [
     TextureRole::Normal,
     TextureRole::Displacement,
     TextureRole::Thickness,
+    TextureRole::Height,
     TextureRole::Displacement,
+    TextureRole::Height,
     TextureRole::Displacement,
 ];
-const UV_SETS: [u16; 5] = [u16::MAX, 7, 0, 23, 1];
-const KEYS: [Option<&str>; 5] = [
+const UV_SETS: [u16; 7] = [u16::MAX, 7, 0, 5, 23, 17, 1];
+const KEYS: [Option<&str>; 7] = [
     Some("test:normal"),
     Some("test:positive"),
     None,
+    Some("test:height"),
     Some("test:negative"),
+    Some("test:height-zero"),
     Some("test:zero"),
 ];
 
@@ -134,12 +138,14 @@ fn transform() -> TextureTransform {
     .unwrap()
 }
 
-fn strengths(lengths: Lengths) -> [f32; 5] {
+fn strengths(lengths: Lengths) -> [f32; 7] {
     [
         f32::from_bits(0xbe80_0001),
         lengths.displacement[0],
         1.0,
+        0.25,
         lengths.displacement[1],
+        -0.0,
         lengths.displacement[2],
     ]
 }
@@ -203,7 +209,7 @@ impl Format for AppearanceImporter {
         )];
         let keys = KEYS.map(|key| key.map(|key| TextureSourceKey::try_new(key).unwrap()));
         let strengths = strengths(self.lengths);
-        let bindings = std::array::from_fn::<_, 5, _>(|index| {
+        let bindings = std::array::from_fn::<_, 7, _>(|index| {
             MaterialBindingAuthoring::try_from_parts(
                 TextureLocalId::new(0),
                 ROLES[index],
@@ -223,7 +229,7 @@ impl Format for AppearanceImporter {
         });
         let materials = [
             MaterialAuthoring::try_from_parts(
-                AuthoringRange::new(0, 3),
+                AuthoringRange::new(0, 4),
                 ShadingModel::PbrMetallicRoughness,
                 AlphaMode::mask(-0.0).unwrap(),
                 true,
@@ -232,7 +238,7 @@ impl Format for AppearanceImporter {
             .unwrap()
             .with_name("layered"),
             MaterialAuthoring::try_from_parts(
-                AuthoringRange::new(3, 1),
+                AuthoringRange::new(4, 2),
                 ShadingModel::Unspecified,
                 AlphaMode::Blend,
                 false,
@@ -241,7 +247,7 @@ impl Format for AppearanceImporter {
             .unwrap()
             .with_name(""),
             MaterialAuthoring::try_from_parts(
-                AuthoringRange::new(4, 1),
+                AuthoringRange::new(6, 1),
                 ShadingModel::PbrMetallicRoughness,
                 AlphaMode::Opaque,
                 false,
@@ -386,7 +392,7 @@ fn assert_factors(actual: MaterialFactors, expected: MaterialFactors) {
 fn assert_appearance(scene: &ValidatedScene, expected: Lengths, image_len: usize) {
     assert_eq!((scene.node_count(), scene.root_count()), (1, 1));
     assert_eq!(scene.material_count(), 3);
-    assert_eq!(scene.material_binding_count(), 5);
+    assert_eq!(scene.material_binding_count(), 7);
     assert_eq!(
         (
             scene.image_count(),
@@ -409,7 +415,7 @@ fn assert_appearance(scene: &ValidatedScene, expected: Lengths, image_len: usize
     let mut binding_index = 0;
     for (index, material) in scene.materials().enumerate() {
         assert_eq!(material.name(), [Some("layered"), Some(""), None][index]);
-        assert_eq!(material.binding_count(), [3, 1, 1][index]);
+        assert_eq!(material.binding_count(), [4, 2, 1][index]);
         assert_eq!(material.double_sided(), index == 0);
         assert_eq!(
             material.shading_model(),
@@ -470,7 +476,7 @@ fn assert_appearance(scene: &ValidatedScene, expected: Lengths, image_len: usize
             binding_index += 1;
         }
     }
-    assert_eq!(binding_index, 5);
+    assert_eq!(binding_index, 7);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -478,13 +484,13 @@ struct PayloadAddresses {
     image: *const u8,
     media: *const u8,
     names: [Option<*const u8>; 3],
-    keys: [Option<*const u8>; 5],
+    keys: [Option<*const u8>; 7],
 }
 
 fn payload_addresses(scene: &ValidatedScene) -> PayloadAddresses {
     let image = scene.images().next().unwrap();
     let mut names = [None; 3];
-    let mut keys = [None; 5];
+    let mut keys = [None; 7];
     let mut binding_index = 0;
     for (index, material) in scene.materials().enumerate() {
         names[index] = material.name().map(str::as_ptr);
@@ -493,7 +499,7 @@ fn payload_addresses(scene: &ValidatedScene) -> PayloadAddresses {
             binding_index += 1;
         }
     }
-    assert_eq!(binding_index, 5);
+    assert_eq!(binding_index, 7);
     PayloadAddresses {
         image: image.encoded_bytes().as_ptr(),
         media: image.media_type().unwrap().as_ptr(),
@@ -509,7 +515,7 @@ fn assert_finished(resources: &PostProcessResourceEvidence) {
 }
 
 #[test]
-fn reflection_scales_thickness_and_signed_displacement_preserving_nonlength_truth() {
+fn reflection_scales_lengths_preserving_dimensionless_height_and_nonlength_truth() {
     let (input, evidence) = import_fixture(Lengths::SOURCE, 64).into_parts();
     assert_appearance(&input, Lengths::SOURCE, 64);
     let generation = input.generation();
@@ -593,7 +599,7 @@ fn overflow_and_underflow_return_typed_material_or_binding_errors_and_the_origin
         let expected = if displacement {
             lengths.displacement[1] = value;
             SpaceConversionIssue::NumericDisplacement {
-                binding: 3,
+                binding: 4,
                 source: numeric,
             }
         } else {

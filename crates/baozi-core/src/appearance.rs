@@ -141,10 +141,14 @@ pub enum TextureRole {
     Thickness,
     SheenColor,
     SheenRoughness,
+    /// A scalar bump map with finite, dimensionless strength.
+    ///
+    /// This is distinct from tangent-space normals and length-valued displacement.
+    Height,
 }
 
 impl TextureRole {
-    pub(crate) const BUILTIN_COUNT: usize = 18;
+    pub(crate) const BUILTIN_COUNT: usize = 19;
 
     const fn builtin_index(self) -> usize {
         match self {
@@ -166,6 +170,7 @@ impl TextureRole {
             Self::Thickness => 15,
             Self::SheenColor => 16,
             Self::SheenRoughness => 17,
+            Self::Height => 18,
         }
     }
 
@@ -188,7 +193,8 @@ impl TextureRole {
             | Self::ClearcoatNormal
             | Self::Transmission
             | Self::Thickness
-            | Self::SheenRoughness => TextureUsageClass::Data,
+            | Self::SheenRoughness
+            | Self::Height => TextureUsageClass::Data,
         }
     }
 
@@ -208,7 +214,8 @@ impl TextureRole {
             | Self::ClearcoatRoughness
             | Self::Transmission
             | Self::Thickness
-            | Self::SheenRoughness => (1, 1),
+            | Self::SheenRoughness
+            | Self::Height => (1, 1),
         }
     }
 }
@@ -414,7 +421,7 @@ pub enum TextureTransformError {
 
 /// A finite role-specific scale or strength.
 ///
-/// The value is intentionally signed: displacement and normal-map conventions
+/// The value is intentionally signed: height, displacement, and normal-map conventions
 /// can use sign, while unit-constrained concepts use typed material factors.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextureStrength(f32);
@@ -845,9 +852,10 @@ fn validate_binding_strength(
         | TextureRole::Transmission
         | TextureRole::Thickness
         | TextureRole::SheenRoughness => TextureStrengthRequirement::ExactlyOne,
-        TextureRole::Normal | TextureRole::ClearcoatNormal | TextureRole::Displacement => {
-            TextureStrengthRequirement::FiniteSigned
-        }
+        TextureRole::Normal
+        | TextureRole::ClearcoatNormal
+        | TextureRole::Displacement
+        | TextureRole::Height => TextureStrengthRequirement::FiniteSigned,
     };
     let value = strength.get();
     let valid = match requirement {
@@ -1217,6 +1225,118 @@ mod tests {
             )),
             Err(AppearanceBuildError::BuiltInRoleRequiresReplace {
                 role: TextureRole::BaseColor,
+            })
+        );
+    }
+
+    #[test]
+    fn height_authoring_requires_scalar_data_and_accepts_finite_signed_strength() {
+        use crate::__scene_integration::authoring::{MaterialBindingAuthoring, TextureLocalId};
+
+        let binding = |role, channels, interpretation, strength| {
+            MaterialBindingAuthoring::try_from_parts(
+                TextureLocalId::new(0),
+                role,
+                0,
+                channels,
+                interpretation,
+                TextureTransform::IDENTITY,
+                TextureStrength::try_new(strength).unwrap(),
+                REPLACE,
+                None,
+            )
+        };
+        for strength in [0.25_f32, -0.0, -2.0] {
+            binding(
+                TextureRole::Height,
+                TextureChannelSwizzle::RED,
+                ColorInterpretation::Data,
+                strength,
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            binding(
+                TextureRole::Height,
+                TextureChannelSwizzle::RGB,
+                ColorInterpretation::Data,
+                0.25,
+            ),
+            Err(AppearanceBuildError::IncompatibleChannelCount {
+                role: TextureRole::Height,
+                minimum: 1,
+                maximum: 1,
+                actual: 3,
+            })
+        );
+        for interpretation in [
+            ColorInterpretation::SrgbColor,
+            ColorInterpretation::LinearColor,
+        ] {
+            assert_eq!(
+                binding(
+                    TextureRole::Height,
+                    TextureChannelSwizzle::RED,
+                    interpretation,
+                    0.25,
+                ),
+                Err(AppearanceBuildError::IncompatibleColorInterpretation {
+                    role: TextureRole::Height,
+                    interpretation,
+                })
+            );
+        }
+        assert_eq!(
+            binding(
+                TextureRole::Specular,
+                TextureChannelSwizzle::RED,
+                ColorInterpretation::LinearColor,
+                0.25,
+            ),
+            Err(AppearanceBuildError::IncompatibleChannelCount {
+                role: TextureRole::Specular,
+                minimum: 3,
+                maximum: 3,
+                actual: 1,
+            })
+        );
+    }
+
+    #[test]
+    fn height_has_independent_binding_authority_from_normal_and_displacement() {
+        let height = binding_semantics(
+            TextureRole::Height,
+            TextureChannelSwizzle::RED,
+            ColorInterpretation::Data,
+            TextureStrength::try_new(0.25).unwrap(),
+            REPLACE,
+            None,
+        );
+        let normal = binding_semantics(
+            TextureRole::Normal,
+            TextureChannelSwizzle::RGB,
+            ColorInterpretation::Data,
+            TextureStrength::ONE,
+            REPLACE,
+            None,
+        );
+        let displacement = binding_semantics(
+            TextureRole::Displacement,
+            TextureChannelSwizzle::RED,
+            ColorInterpretation::Data,
+            TextureStrength::ONE,
+            REPLACE,
+            None,
+        );
+        validate_material_texture_binding_semantics([normal, displacement, height].into_iter())
+            .unwrap();
+        assert_eq!(
+            validate_material_texture_binding_semantics(
+                [normal, displacement, height, height].into_iter()
+            ),
+            Err(AppearanceBuildError::DuplicateBindingAuthority {
+                first_index: 2,
+                duplicate_index: 3,
             })
         );
     }

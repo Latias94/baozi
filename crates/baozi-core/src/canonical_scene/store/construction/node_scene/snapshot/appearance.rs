@@ -651,6 +651,7 @@ const fn encode_texture_role(value: TextureRole) -> u8 {
         TextureRole::Thickness => 15,
         TextureRole::SheenColor => 16,
         TextureRole::SheenRoughness => 17,
+        TextureRole::Height => 18,
     }
 }
 

@@ -156,6 +156,94 @@ fn material_factor_presence_and_strength_have_independent_complete_snapshot_fram
     assert_eq!(account.snapshot().live_retained_allocations(), 0);
 }
 
+#[test]
+fn height_snapshot_encodes_its_own_role_and_exact_strength_bits() {
+    use crate::appearance::{
+        ColorInterpretation, TextureBlendOperation, TextureChannelSwizzle, TextureRole,
+        TextureStrength, TextureTransform,
+    };
+    use crate::canonical_scene::store::production::{
+        ImageLocalId, MaterialBindingAuthoring, SamplerAuthoring, SamplerLocalId, TextureAuthoring,
+        TextureLocalId,
+    };
+    use crate::image::SamplerState;
+
+    let factory = factory();
+    let account = account(&factory);
+    let images = [ImageAuthoring::encoded(b"height", Presence::Absent)];
+    let samplers = [SamplerAuthoring::new(SamplerState::CANONICAL_DEFAULT)];
+    let textures = [TextureAuthoring::new(
+        ImageLocalId::new(0),
+        SamplerLocalId::new(0),
+    )];
+    let materials = [MaterialAuthoring::new(
+        AuthoringRange::new(0, 1),
+        MaterialSemantics::new(
+            ShadingModel::Unlit,
+            AlphaMode::Opaque,
+            false,
+            MaterialFactors::empty(),
+        ),
+    )];
+    let mut digests = Vec::new();
+    for strength in [0.0_f32, -0.0] {
+        let bindings = [MaterialBindingAuthoring::try_from_parts(
+            TextureLocalId::new(0),
+            TextureRole::Height,
+            0,
+            TextureChannelSwizzle::RED,
+            ColorInterpretation::Data,
+            TextureTransform::IDENTITY,
+            TextureStrength::try_new(strength).unwrap(),
+            TextureBlendOperation::Replace,
+            None,
+        )
+        .unwrap()];
+        let parts = build_scene_with_appearance_and_geometry(
+            &account,
+            &[],
+            &[],
+            AppearanceAuthoringBatch::new(&images, &samplers, &textures, &bindings, &materials),
+            GeometryAuthoringBatch::empty(),
+        );
+        let (snapshot, transcript) = capture_node_scene_with_test_transcript(
+            &parts.scene,
+            snapshot_limits(16_384, 64),
+            None,
+        )
+        .unwrap();
+        assert!(transcript.complete);
+        // The appended role tag retains the scalar Data binding framing.
+        assert!(
+            transcript
+                .bytes
+                .windows(11)
+                .any(|bytes| { bytes == [71, 18, 151, 0, 152, 0, 0, 0, 0, 153, 1] })
+        );
+        let mut scalars = vec![160, 11];
+        scalars.extend_from_slice(&6_u64.to_le_bytes());
+        for value in [0.0_f32, 0.0, 0.0, 1.0, 1.0, strength] {
+            scalars.push(165);
+            scalars.extend_from_slice(&value.to_bits().to_le_bytes());
+        }
+        scalars.extend_from_slice(&[161, 0]);
+        assert!(
+            transcript
+                .bytes
+                .windows(scalars.len())
+                .any(|bytes| bytes == scalars)
+        );
+        assert!(!digests.contains(&snapshot.digest));
+        digests.push(snapshot.digest);
+        let scene = ValidatedScene::from_node_scene(parts.scene);
+        let binding = scene.materials().next().unwrap().bindings().next().unwrap();
+        assert_eq!(binding.role(), TextureRole::Height);
+        assert_eq!(binding.strength().get().to_bits(), strength.to_bits());
+    }
+    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(account.snapshot().live_retained_allocations(), 0);
+}
+
 fn f64_builtin_scene(
     account: &PhysicalStorageAccount,
     attribute: GeometryAttributeAuthoring<'_>,

@@ -396,6 +396,7 @@ fn encode_gltf_source(
             TextureRole::Thickness => 15,
             TextureRole::SheenColor => 16,
             TextureRole::SheenRoughness => 17,
+            TextureRole::Height => 18,
         };
         encoder.u8(tag);
     }
