@@ -132,7 +132,7 @@ Publication, package uploads and a release decision remain outside this plan.
 - KTD20. **Test removing predicate-free profile payload replay.** Central profile validation executes one action per byte in valid String/opaque byte pools and per i64/u64 value without testing any property. The candidate deleted those identity-only loops and their exact planned work together, keeping every shape, UTF-8 boundary, complete range coverage, grammar, owner/reference/depth, bool-byte `<= 1` and finite-float check. Actual String and integer storage establish their value domains without an inherited proof, skip flag or new owner token. The proposed v9 work definition kept cardinality limits, actual construction work, retained capacity, final control and failure precedence. Full behavior passed, but GLB32 extraction repeatedly regressed in ordinary rounds and direct alternating file/memory contrasts. The exact 12 owned paths were withdrawn; v8 remains accepted.
 - KTD21. **Test one selected-accessor source projection inside glTF association.** The candidate resolved each accessor's selected declaration/view/buffer ordinals on first use and reused its bounded sorted unique chain. It used one row per selected accessor in the existing inventory's Accessor slice; omitted indices and maximum source ordinals did not size the allocation. It retained actual owner order, sparse base/index/value relationships, source identities, primitive unions, role-specific resource preflight and immediate failure propagation. Each Attribute wrote the resolved Primitive prefix and ordered chain directly into the real owner range. GLB32's 92.042 us association span is a loose opportunity ceiling; the candidate eliminated repeated lookups and 96 Attribute sorts, adding projection storage/lookups. All 555 glTF tests and strict lint passed; the source review recorded a first-fill polling difference from its proposal. Two ordinary40 rounds had no repeated qualifying gain, and the exact three paths were withdrawn. No projection, previous experimental variant or Operation change is retained.
 - KTD22. **Retain structured source locations through the existing locator contract.** One format-neutral `Structural` value carries kind, full-width optional parent ordinal, original index and checked half-open byte range through glTF authoring, retained rows, readers, snapshots and copied source metadata. `Indexed` and genuine extension `Namespaced` locators remain available. All original resource and owner relations survive. The [qualification](../reviews/2026-11-11-structured-source-locations.md) records a repeated 14% GLB32 import improvement and no repeated material control regression. The public row costs eight more bytes, while selected glTF staging and lineage text shrink. The complete 3x timing target remains open.
-- KTD23. **Price direct settlement of existing terminal owners.** Determine whether typed Scene publication can consume the original numerical evidence, fallback and positioned commitment pair without allocating and filling two generic destination batches. Start with the actual dynamic import path, then map finite Scene edits and ordinary Store/transcript callers to the shared ledger preflight and commit. Preserve destination limits, physical/account coverage, final control and generation order, and original failure priority. Advance only a design that removes real backing and merge work without introducing a second ledger or compatibility path for Scene authors.
+- KTD23. **Price direct settlement of existing terminal owners.** The [attribution](../reviews/2026-11-11-terminal-destination-attribution.md) confirms four startup backing allocations and real row transfers across both destinations. Dynamic backing allocation is 0.271–0.333 µs and typed row moves are 0.083–0.166 µs in the sampled lanes. Reject a standalone rewrite of the shared qualification, snapshot and commit for this narrow opportunity. No production terminal code or error priority changed.
 
 ### High-Level Technical Design
 
@@ -702,22 +702,19 @@ no regression met that criterion. The new source passes all semantic lanes and a
 checks. The full 110-lane rounds still have 42 / 41 breaches, 41 of them repeated. The 3x criteria
 and the Assimp 6.0.6 pin remain unchanged.
 
-**Next feasibility pass: terminal destination assembly.** The fresh caller diagnostic placed
+**Completed feasibility pass: terminal destination assembly.** The fresh caller diagnostic placed
 21.0 µs of STL1 import within session attachment and 15.3 µs in terminal publication. The current
 `prepare_attachment` still prepares two destination batches before parsing. Each reserves separate
 attribution and commitment backing. The typed terminal later appends its already positioned pair
 and absorbs numerical evidence. The two startup destinations are distinct from the empty source
 batches removed by KTD13. Those inclusive timings locate the work; they are not a savings estimate.
 
-Trace the actual proof, failure and drop order through dynamic import, finite edits and the
-ordinary Store/transcript consumers before choosing a replacement. Test direct settlement from
-the existing owners and inline commitments through one common preflight/commit. Require a concrete
-count of removed allocations, reservations and row transfers before another runtime experiment.
-The replacement must leave fallback and numerical evidence admitted before trusted work, maintain
-late-control and generation ordering, and avoid inventing a different first-error rule. Use STL1
-and GLB1 file/memory import and pipeline as sensitive lanes, with GLB32, OBJ grid128 and selected
-prepare/extract controls. A destination-layout-only rewrite or a duplicate terminal graph is not
-a candidate.
+The [isolated capture](../reviews/2026-11-11-terminal-destination-attribution.md) verified 161
+real calls. On STL1 memory import, both destination backings take 0.291 µs and their row move
+takes 0.083 µs. Admission of the full startup ledger graph takes 3.396 µs and includes the
+required evidence and fallback owners. The finite OBJ1 edit shows similarly small backing and
+move costs. The shared qualification and account-bound commit also serve ordinary Store and
+transcript callers. Do not duplicate or rewrite those paths for this standalone timing opportunity.
 
 **Files:** New `tools/consumers/scene/fixtures/external-format/{Cargo.toml,src/lib.rs}` and original fixture bytes; `tools/consumers/scene/{Cargo.toml,Cargo.lock,src/custom_scene.rs,tests/contracts.rs}`; `scripts/check_packages.py`; `docs/contributing/{format-onboarding,package-consumer-checks}.md`, format/model/ADR documentation affected by U2–U8, `README.md`, `docs/roadmap.md`; new dated final comparison receipt and lane export under `docs/reviews/`.
 
