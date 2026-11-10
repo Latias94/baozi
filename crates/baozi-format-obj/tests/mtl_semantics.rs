@@ -233,7 +233,7 @@ fn recognized_texture_omissions_require_semantic_permission() -> TestResult<()> 
                 LossPolicy::preserve_or_fail().allow(ImportLossKind::FormatRecovery),
             ] {
                 let failure = expected_failure(import_material(&statement, conformance, policy)?);
-                assert_eq!(failure.ledger().committed_canonical_members(), 0);
+                assert_eq!(failure.ledger().committed_scene_publications(), 0);
                 assert_eq!(failure.loss_evidence().len(), 1, "{options}");
                 let loss = &failure.loss_evidence()[0];
                 assert_eq!(loss.kind(), ImportLossKind::SourceSemanticLoss);
@@ -367,7 +367,7 @@ fn malformed_map_arguments_remain_format_failures_with_loss_permission() -> Test
             };
             assert_eq!(envelope.code(), ObjFailureCode::InvalidStatement.as_str());
             assert!(failure.loss_evidence().is_empty(), "{arguments}");
-            assert_eq!(failure.ledger().committed_canonical_members(), 0);
+            assert_eq!(failure.ledger().committed_scene_publications(), 0);
         }
     }
     Ok(())

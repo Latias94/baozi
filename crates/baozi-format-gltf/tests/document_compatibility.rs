@@ -46,7 +46,7 @@ fn assert_content_failure(
     assert_gltf_failure(failure, code, reason)?;
     assert!(failure.diagnostics().is_empty());
     assert_released_without_dependencies(failure.ledger());
-    assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     assert!(matches!(
         failure.ledger().terminal_cause(),
         ImportTerminalCause::Failure(_)

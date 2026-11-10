@@ -15,7 +15,6 @@ use std::time::{Duration, Instant};
 fn unchanged_operation_preserves_input_identity_and_import_evidence() {
     let (mut scene, evidence) = canonical_triangle_import().into_parts();
     let generation = scene.generation();
-    let blocks = scene.canonical_block_count();
     let target = primitive_id(&scene);
 
     let success = triangulate_primitive(&mut scene, target, PostProcessControl::default())
@@ -24,13 +23,8 @@ fn unchanged_operation_preserves_input_identity_and_import_evidence() {
     let report = success;
 
     assert_eq!(scene.generation(), generation);
-    assert_eq!(scene.canonical_block_count(), blocks);
     assert!(evidence.matches_scene(&scene));
     assert_eq!(evidence.scene_generation(), generation);
-    assert_eq!(
-        evidence.ledger().committed_canonical_members(),
-        u64::try_from(blocks).expect("canonical block count should fit the ledger scalar")
-    );
     assert_eq!(
         report.operation(),
         PostProcessOperation::Triangulate { target }
@@ -39,10 +33,10 @@ fn unchanged_operation_preserves_input_identity_and_import_evidence() {
     assert_eq!(report.output_generation(), generation);
     assert!(report.matches_scene(&scene));
     assert!(report.triangulation_remap().is_none());
-    assert_no_canonical_write(report.resources());
+    assert_no_scene_publication(report.resources());
     assert_eq!(
         report.resources().work_action_contract(),
-        "bounded-preparation-actions/v7"
+        "typed-scene-preparation-actions/v8"
     );
     assert!(report.resources().consumed_work_actions() > 0);
 
@@ -51,7 +45,7 @@ fn unchanged_operation_preserves_input_identity_and_import_evidence() {
     assert_eq!(report.input_generation(), generation);
     assert_eq!(report.resources().peak_administrative_bytes(), 0);
     assert_eq!(report.resources().peak_staging_bytes(), 0);
-    assert_eq!(report.resources().published_outcome_evidence_bytes(), 0);
+    assert_eq!(report.resources().published_outcome_evidence_members(), 0);
     assert_eq!(report.resources().published_terminal_evidence_records(), 0);
 }
 
@@ -88,7 +82,7 @@ fn expired_deadline_returns_the_original_scene_and_terminal_control_evidence() {
             cause: PostProcessControlCause::DeadlineExceeded
         }
     ));
-    assert_no_canonical_write(
+    assert_no_scene_publication(
         failure
             .resources()
             .expect("deadline rejection must retain real terminal evidence"),
@@ -145,12 +139,12 @@ fn changed_budget_rejection_keeps_actual_work_after_input_is_released() {
         .expect("the consumed failure keeps actual preparation and canonical counters");
     assert_eq!(
         resources.work_action_contract(),
-        "bounded-preparation-actions/v7"
+        "typed-scene-preparation-actions/v8"
     );
-    // Two read-only discovery actions precede the six actual canonical preparation actions.
+    // Two read-only discovery actions precede the six actual geometry preparation actions.
     assert_eq!(resources.attempted_work_actions(), 8);
     assert_eq!(resources.consumed_work_actions(), 8);
-    assert_no_canonical_write(resources);
+    assert_no_scene_publication(resources);
     assert_eq!(resources.peak_staging_bytes(), 0);
     assert_eq!(resources.peak_administrative_bytes(), 0);
 }
@@ -232,6 +226,7 @@ fn direct_operation_and_detached_report_can_move_between_threads() {
     .expect("the direct-operation thread must not panic");
     let report = report.expect("the quad should triangulate on another thread");
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
+    assert_eq!(report.resources().committed_scene_outputs(), 1);
     assert!(!evidence.matches_scene(&scene));
     let output_generation = scene.generation();
     drop(scene);
@@ -251,7 +246,7 @@ fn direct_operation_and_detached_report_can_move_between_threads() {
         assert_eq!(remap.output_target().generation(), output_generation);
         assert_eq!(remap.source_corner_origins().len(), 6);
         assert_eq!(remap.source_face_triangle_offsets(), &[0, 2]);
-        assert!(report.resources().published_outcome_evidence_bytes() > 0);
+        assert!(report.resources().published_outcome_evidence_members() > 0);
         assert_eq!(report.resources().current_live_bytes(), 0);
         assert_eq!(report.resources().active_reservations(), 0);
     })
@@ -287,7 +282,7 @@ fn failure_source_chain_retains_the_direct_cause_and_terminal_evidence() {
             }
         }
     ));
-    assert_no_canonical_write(
+    assert_no_scene_publication(
         operation
             .resources()
             .expect("ordinary cancellation must retain terminal evidence"),
@@ -305,11 +300,11 @@ fn primitive_id(scene: &ValidatedScene) -> PrimitiveId {
         .id()
 }
 
-fn assert_no_canonical_write(resources: &PostProcessResourceEvidence) {
+fn assert_no_scene_publication(resources: &PostProcessResourceEvidence) {
     assert_eq!(resources.current_live_bytes(), 0);
     assert_eq!(resources.active_reservations(), 0);
-    assert_eq!(resources.committed_canonical_bytes(), 0);
-    assert_eq!(resources.published_outcome_evidence_bytes(), 0);
+    assert_eq!(resources.committed_scene_outputs(), 0);
+    assert_eq!(resources.published_outcome_evidence_members(), 0);
     assert_eq!(resources.published_terminal_evidence_records(), 0);
     assert!(resources.peak_administrative_bytes() >= resources.current_administrative_bytes());
 }

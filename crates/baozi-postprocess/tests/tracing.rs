@@ -120,8 +120,12 @@ fn tracing_is_fieldless_and_does_not_change_postprocess_results() {
         assert_eq!(without_report.disposition(), expected);
         assert_eq!(with_report.disposition(), expected);
         assert_eq!(
-            scene_without_subscriber.canonical_block_count(),
-            scene_with_subscriber.canonical_block_count()
+            without_report.resources().committed_scene_outputs(),
+            u64::from(changed)
+        );
+        assert_eq!(
+            with_report.resources().committed_scene_outputs(),
+            u64::from(changed)
         );
         let primitive = |scene: &baozi_core::ValidatedScene| {
             let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();

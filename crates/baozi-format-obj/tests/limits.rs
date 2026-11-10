@@ -488,7 +488,7 @@ fn decode_admits_bounded_raw_ranges_before_records_cross_the_four_kib_frontier()
                 }
                 assert_eq!(failure.ledger().current_live_bytes(), 0);
                 assert_eq!(failure.ledger().active_reservations(), 0);
-                assert_eq!(failure.ledger().committed_canonical_members(), 0);
+                assert_eq!(failure.ledger().committed_scene_publications(), 0);
             }
         }
     }
@@ -684,7 +684,7 @@ fn reused_obj_scan_keeps_later_comment_chunk_admission_and_cancellation_prefixes
         assert_eq!(work_attempted(failure, ImportDimension::Vertices), 1);
         assert_eq!(failure.ledger().current_live_bytes(), 0);
         assert_eq!(failure.ledger().active_reservations(), 0);
-        assert_eq!(failure.ledger().committed_canonical_members(), 0);
+        assert_eq!(failure.ledger().committed_scene_publications(), 0);
     }
     Ok(())
 }
@@ -716,7 +716,7 @@ fn reused_obj_scan_finishes_later_record_chunks_before_token_rejection() -> Test
     }
     assert_eq!(failure.ledger().current_live_bytes(), 0);
     assert_eq!(failure.ledger().active_reservations(), 0);
-    assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     Ok(())
 }
 
@@ -752,7 +752,7 @@ fn reused_mtl_scan_preserves_later_token_rejection_prefix_and_releases_storage()
     }
     assert_eq!(failure.ledger().current_live_bytes(), 0);
     assert_eq!(failure.ledger().active_reservations(), 0);
-    assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     Ok(())
 }
 
@@ -791,7 +791,7 @@ fn mtl_rejects_later_token_bytes_before_numeric_interpretation() -> TestResult<(
     }
     assert_eq!(failure.ledger().current_live_bytes(), 0);
     assert_eq!(failure.ledger().active_reservations(), 0);
-    assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     Ok(())
 }
 
@@ -896,7 +896,7 @@ v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
         let failure = expected_failure(run(excess)?);
         assert_live_limit(&failure, exact_peak - 1);
         assert_eq!(failure.ledger().active_reservations(), 0);
-        assert_eq!(failure.ledger().committed_canonical_members(), 0);
+        assert_eq!(failure.ledger().committed_scene_publications(), 0);
 
         let token_count = baseline
             .ledger()
@@ -953,7 +953,7 @@ v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
         assert_eq!(failure.diagnostics()[1].byte_range(), Some(range));
         assert_eq!(failure.ledger().current_live_bytes(), 0);
         assert_eq!(failure.ledger().active_reservations(), 0);
-        assert_eq!(failure.ledger().committed_canonical_members(), 0);
+        assert_eq!(failure.ledger().committed_scene_publications(), 0);
     }
     Ok(())
 }
@@ -1088,7 +1088,7 @@ fn owned_string_chunks_obey_admission_and_cancellation_before_the_next_record() 
             );
             assert_eq!(failure.ledger().current_live_bytes(), 0);
             assert_eq!(failure.ledger().active_reservations(), 0);
-            assert_eq!(failure.ledger().committed_canonical_members(), 0);
+            assert_eq!(failure.ledger().committed_scene_publications(), 0);
         }
     }
     Ok(())
@@ -1235,7 +1235,7 @@ fn corner_projection_cancellation_releases_all_import_storage() -> TestResult<()
     assert!(work_attempted(&failure, ImportDimension::Vertices) >= target_vertices);
     assert_eq!(failure.ledger().current_live_bytes(), 0);
     assert_eq!(failure.ledger().active_reservations(), 0);
-    assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     Ok(())
 }
 
@@ -1402,7 +1402,7 @@ fn smoothing_backfill_cancellation_is_bounded_by_cell_chunks() -> TestResult<()>
     );
     assert_eq!(failure.ledger().current_live_bytes(), 0);
     assert_eq!(failure.ledger().active_reservations(), 0);
-    assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     assert_eq!(report.scene().mesh_count(), 1);
     Ok(())
 }
@@ -1690,7 +1690,7 @@ fn corner_attribute_cell_limit_precedes_projection_allocation() -> TestResult<()
     assert_eq!(cells.consumed(), 0);
     assert_eq!(failure.ledger().current_live_bytes(), 0);
     assert_eq!(failure.ledger().active_reservations(), 0);
-    assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     Ok(())
 }
 
@@ -1715,7 +1715,7 @@ fn smoothing_attribute_cells_are_charged_at_the_exact_boundary() -> TestResult<(
     assert_ledger_limit(&failure, ImportDimension::AttributeCells);
     assert_eq!(failure.ledger().current_live_bytes(), 0);
     assert_eq!(failure.ledger().active_reservations(), 0);
-    assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     assert!(failure.diagnostics().is_empty());
     assert!(failure.loss_evidence().is_empty());
     let canonical_output = failure
@@ -1894,7 +1894,7 @@ fn mixed_primitives_share_one_mesh_budget_and_retain_all_topology_cells() -> Tes
         }
         let failure = expected_failure(import_bytes_result("mixed-budget.obj", bytes, excess)?);
         assert_ledger_limit(&failure, dimension);
-        assert_eq!(failure.ledger().committed_canonical_members(), 0);
+        assert_eq!(failure.ledger().committed_scene_publications(), 0);
         assert_eq!(failure.ledger().current_live_bytes(), 0);
     }
     Ok(())
@@ -1922,7 +1922,7 @@ fn effective_colors_and_presence_have_an_exact_attribute_cell_budget() -> TestRe
     exact.max_total_vertex_attribute_cells = 7;
     let failure = expected_failure(import_bytes_result("color-cells.obj", bytes, exact)?);
     assert_ledger_limit(&failure, ImportDimension::AttributeCells);
-    assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     assert_eq!(failure.ledger().current_live_bytes(), 0);
     Ok(())
 }

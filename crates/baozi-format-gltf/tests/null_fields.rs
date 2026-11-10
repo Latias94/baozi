@@ -41,7 +41,7 @@ fn assert_invalid_before_dependencies(failure: &ImportFailure) -> TestResult<()>
     assert_gltf_failure(failure, GltfFailureCode::InvalidDocument, None)?;
     assert!(failure.diagnostics().is_empty());
     assert!(failure.source_scope_record().is_none());
-    assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     assert_released_without_dependencies(failure.ledger());
     assert!(matches!(
         failure.ledger().terminal_cause(),

@@ -1,65 +1,8 @@
 use super::*;
-use crate::concrete_store::activation::FiniteCanonicalOperationPublication;
 use crate::concrete_store::tests::{TestOwner, TestProgress, TestUnit, test_account, test_factory};
 use std::num::{NonZeroU32, NonZeroU64};
 
-type Host = FiniteCanonicalInvocationHost<TestOwner, TestProgress, TestUnit, (), ()>;
-
-#[test]
-fn rejected_finite_start_disposes_body_captures_before_original_uninstalled_control() {
-    use std::sync::{Arc, Mutex};
-
-    struct Signal(Arc<Mutex<Vec<&'static str>>>);
-    impl crate::CancellationSignal for Signal {
-        fn is_cancelled(&self) -> bool {
-            false
-        }
-    }
-    impl Drop for Signal {
-        fn drop(&mut self) {
-            self.0.lock().unwrap().push("control");
-        }
-    }
-    struct Capture(Arc<Mutex<Vec<&'static str>>>);
-    impl Drop for Capture {
-        fn drop(&mut self) {
-            assert!(
-                self.0.lock().unwrap().is_empty(),
-                "body captures must end before original control"
-            );
-            self.0.lock().unwrap().push("capture");
-        }
-    }
-
-    for poisoned_account in [false, true] {
-        let factory = test_factory();
-        let account = test_account(&factory);
-        let (ledger, start, dimensions, _) = plans();
-        let start = if poisoned_account {
-            let _ =
-                account.test_record_poison(crate::AccountPoisonReason::OwnershipGraphUnverified);
-            start
-        } else {
-            plans().1
-        };
-        let observations = Arc::new(Mutex::new(Vec::new()));
-        let capture = Capture(Arc::clone(&observations));
-        let control =
-            OperationControl::default().with_cancellation(Signal(Arc::clone(&observations)));
-        let mut host = Host::new();
-        let error = host
-            .run_bound_body(control, ledger, &account, start, move |_, _| {
-                let _capture = &capture;
-                panic!("the rejected finite entry must never invoke its body");
-            })
-            .err()
-            .expect("the rejected finite entry must return its owned Start error");
-        assert!(matches!(error.cause(), FiniteStoreExitCause::Start(_)));
-        assert!(error.domain().unwrap().owns_dimension(dimensions[0]));
-        assert_eq!(*observations.lock().unwrap(), ["capture", "control"]);
-        assert!(host.store.is_none());
-    }
-}
+type Root = FiniteStoreInvocationRoot<TestOwner, TestProgress, TestUnit>;
 
 pub(in crate::concrete_store) fn plans() -> (
     FiniteStoreLedgerPlan,
@@ -160,34 +103,27 @@ fn finite_store_root_start_body_terminal_ownership() {
         let factory = test_factory();
         let account = test_account(&factory);
         let (ledger, start, dimensions, phases) = plans();
-        let mut host = Host::new();
-        let finish = host
-            .run_bound_body(
-                OperationControl::default(),
-                ledger,
-                &account,
-                start,
-                |mut parts, disposition| {
-                    parts
-                        .startup
-                        .with_action_execution(dimensions[2], |actions| {
-                            actions.begin_action(1)?;
-                            actions.complete_action()?;
-                            Ok::<_, StoreRuntimeError>(())
-                        })
-                        .unwrap();
-                    parts.startup.request_unchanged(disposition).unwrap();
-                    Ok(())
-                },
-            )
+        let mut root = Root::new();
+        let mut entry = FiniteStoreEntry::new(&account);
+        let mut bound = root
+            .bind_output(&mut entry, OperationControl::default(), ledger, start)
             .unwrap();
-        let facts = finish.finish_unattached(progress()).unwrap();
+        bound
+            .with_action_execution(dimensions[2], |actions| {
+                actions.begin_action(1)?;
+                actions.complete_action()?;
+                Ok::<_, StoreRuntimeError>(())
+            })
+            .unwrap();
+        let pending = bound.defer_until_body_cleanup(None).unwrap();
+        let facts = root
+            .finish_output_unattached(pending, &mut entry, progress())
+            .unwrap();
         assert!(!account.snapshot().poisoned());
         (facts, dimensions, phases)
     };
     let work = facts.dimension(dimensions[2]).unwrap();
-    assert_eq!(work.attempted(), 1);
-    assert_eq!(work.consumed(), 1);
+    assert_eq!((work.attempted(), work.consumed()), (1, 1));
     assert_eq!(facts.header().dimension_count(), 6);
     assert_eq!(facts.header().phase_count(), 3);
     assert_eq!(
@@ -205,47 +141,31 @@ fn finite_store_root_start_body_terminal_ownership() {
 fn finite_unattached_extraction_keeps_original_domain_in_the_physical_remainder() {
     let factory = test_factory();
     let account = test_account(&factory);
-    let mut reservation = None;
+    let reservation;
     let (mut error, dimensions) = {
         let (ledger, start, dimensions, phases) = plans();
-        let mut host = Host::new();
-        let finish = host
-            .run_bound_body(
-                OperationControl::default(),
-                ledger,
-                &account,
-                start,
-                |mut parts, disposition| {
-                    reservation = Some(
-                        parts
-                            .startup
-                            .with_exclusive_execution(|context| {
-                                context
-                                    .ordinary_storage()
-                                    .reserve(phases[0], dimensions[0], 7)
-                            })
-                            .unwrap(),
-                    );
-                    parts.startup.request_unchanged(disposition).unwrap();
-                    Ok(())
-                },
-            )
+        let mut root = Root::new();
+        let mut entry = FiniteStoreEntry::new(&account);
+        let mut bound = root
+            .bind_output(&mut entry, OperationControl::default(), ledger, start)
             .unwrap();
-        let actual = finish
-            .host
-            .store
-            .as_ref()
-            .unwrap()
-            .raw
-            .terminal_catalog()
-            .unwrap();
+        reservation = Some(
+            bound
+                .with_exclusive_execution(|context| {
+                    context
+                        .ordinary_storage()
+                        .reserve(phases[0], dimensions[0], 7)
+                })
+                .unwrap(),
+        );
+        let pending = bound.defer_until_body_cleanup(None).unwrap();
+        let actual = root.raw.terminal_catalog().unwrap();
         assert_eq!(actual.planning_state().current_live_bytes(), 7);
         assert_eq!(actual.planning_state().active_reservations(), 1);
-        let error = finish
-            .finish_unattached(progress())
+        let error = root
+            .finish_output_unattached(pending, &mut entry, progress())
             .err()
             .expect("the original live reservation must return an extracted numerical failure");
-        assert!(host.store.is_none());
         (error, dimensions)
     };
     assert!(matches!(
@@ -353,37 +273,34 @@ fn finite_rejected_unattached_binding_keeps_the_complete_root_and_original_token
 }
 
 #[test]
-fn finite_body_error_moves_original_domain_and_nonzero_work_after_host_end() {
+fn finite_body_error_moves_original_domain_and_nonzero_work_after_root_end() {
     let (error, dimensions) = {
         let factory = test_factory();
         let account = test_account(&factory);
         let (ledger, start, dimensions, _) = plans();
-        let mut host = Host::new();
-        let error = match host.run_bound_body(
-            OperationControl::default(),
-            ledger,
-            &account,
-            start,
-            |mut parts, _| {
-                parts
-                    .startup
-                    .with_action_execution(dimensions[2], |actions| {
-                        actions.begin_action(1)?;
-                        actions.complete_action()?;
-                        Ok::<_, StoreRuntimeError>(())
-                    })
-                    .unwrap();
-                let _forgotten = std::mem::ManuallyDrop::new(parts.startup);
-                Ok(())
-            },
-        ) {
-            Err(error) => error,
-            Ok(_) => panic!("a forgotten permission is not a terminal disposition"),
-        };
-        assert!(host.store.is_none());
-        (error, dimensions)
+        let mut root = Root::new();
+        let mut entry = FiniteStoreEntry::new(&account);
+        let mut bound = root
+            .bind_output(&mut entry, OperationControl::default(), ledger, start)
+            .unwrap();
+        bound
+            .with_action_execution(dimensions[2], |actions| {
+                actions.begin_action(1)?;
+                actions.complete_action()?;
+                Ok::<_, StoreRuntimeError>(())
+            })
+            .unwrap();
+        (
+            root.capture_body_error(StoreRuntimeError::ObservedWorkIncomplete),
+            dimensions,
+        )
     };
-    assert!(matches!(error.cause(), FiniteStoreExitCause::Body(_)));
+    assert!(matches!(
+        error.cause(),
+        FiniteStoreExitCause::Finalize(FiniteStoreFinalizeCause::PublicationOpen(
+            StoreRuntimeError::ObservedWorkIncomplete
+        ))
+    ));
     assert!(error.domain().unwrap().owns_dimension(dimensions[2]));
     let FiniteStoreExitState::Rooted {
         root: Some(root),
@@ -393,17 +310,8 @@ fn finite_body_error_moves_original_domain_and_nonzero_work_after_host_end() {
         panic!("the body error must retain its complete original root");
     };
     let actual = root.raw.terminal_catalog().unwrap();
-    assert_eq!(
-        actual
-            .dimension_evidence(dimensions[2])
-            .unwrap()
-            .attempted(),
-        1
-    );
-    assert_eq!(
-        actual.dimension_evidence(dimensions[2]).unwrap().consumed(),
-        1
-    );
+    let work = actual.dimension_evidence(dimensions[2]).unwrap();
+    assert_eq!((work.attempted(), work.consumed()), (1, 1));
 }
 
 #[test]
@@ -432,36 +340,33 @@ fn finite_returned_body_error_keeps_healthy_original_owner_and_cleans_foreign_ho
         let original_control_drops = Arc::new(AtomicUsize::new(0));
         let (original_error, dimensions, phases) = {
             let (ledger, start, dimensions, phases) = plans();
-            let mut host = Host::new();
-            let error = host
-                .run_bound_body(
+            let mut root = Root::new();
+            let mut entry = FiniteStoreEntry::new(&original_account);
+            let mut bound = root
+                .bind_output(
+                    &mut entry,
                     OperationControl::default()
                         .with_cancellation(Signal(Arc::clone(&original_control_drops))),
                     ledger,
-                    &original_account,
                     start,
-                    |mut parts, _| {
-                        parts
-                            .startup
-                            .with_action_execution(dimensions[2], |actions| {
-                                actions.begin_action(1)?;
-                                actions.complete_action()?;
-                                Ok::<_, StoreRuntimeError>(())
-                            })
-                            .unwrap();
-                        Ok(())
-                    },
                 )
-                .err()
-                .expect("unattached work without a request returns the actual owned Body error");
-            assert!(host.body_entered);
-            assert!(host.store.is_none());
+                .unwrap();
+            bound
+                .with_action_execution(dimensions[2], |actions| {
+                    actions.begin_action(1)?;
+                    actions.complete_action()?;
+                    Ok::<_, StoreRuntimeError>(())
+                })
+                .unwrap();
+            let error = root.capture_body_error(StoreRuntimeError::ObservedWorkIncomplete);
             (error, dimensions, phases)
         };
-        let FiniteStoreExitCause::Body(cause) = original_error.cause() else {
-            panic!("the original real Host must return a Body error");
-        };
-        assert!(cause.containment().is_none());
+        assert!(matches!(
+            original_error.cause(),
+            FiniteStoreExitCause::Finalize(FiniteStoreFinalizeCause::PublicationOpen(
+                StoreRuntimeError::ObservedWorkIncomplete
+            ))
+        ));
         assert!(original_error.has_residue());
         let original_cause = format!("{:?}", original_error.cause());
         let (original_identity, original_work, original_phases) = {
@@ -491,53 +396,43 @@ fn finite_returned_body_error_keeps_healthy_original_owner_and_cleans_foreign_ho
         let host_account = test_account(&host_factory);
         let host_control_drops = Arc::new(AtomicUsize::new(0));
         let (ledger, start, host_dimensions, host_phases) = plans();
-        let mut returned_error = Some(original_error);
-        let error = {
-            let mut host = Host::new();
-            let error = host
-                .run_bound_body(
+        {
+            let mut root = Root::new();
+            let mut entry = FiniteStoreEntry::new(&host_account);
+            let mut bound = root
+                .bind_output(
+                    &mut entry,
                     OperationControl::default()
                         .with_cancellation(Signal(Arc::clone(&host_control_drops))),
                     ledger,
-                    &host_account,
                     start,
-                    move |mut parts, disposition| {
-                        if attached_host {
-                            let mut operation = parts.startup.attach().unwrap();
-                            operation
-                                .with_action_execution(host_dimensions[4], |actions| {
-                                    actions.begin_action(1)?;
-                                    actions.complete_action()?;
-                                    Ok::<_, StoreRuntimeError>(())
-                                })
-                                .unwrap();
-                            let live = operation.physical_storage_snapshot();
-                            assert!(live.live_retained_bytes() > 0);
-                            assert!(live.live_retained_allocations() > 0);
-                            assert!(!live.poisoned());
-                            operation.request_unchanged(disposition).unwrap();
-                        } else {
-                            parts
-                                .startup
-                                .with_action_execution(host_dimensions[4], |actions| {
-                                    actions.begin_action(1)?;
-                                    actions.complete_action()?;
-                                    Ok::<_, StoreRuntimeError>(())
-                                })
-                                .unwrap();
-                        }
-                        Err(returned_error
-                            .take()
-                            .expect("the original error returns once"))
-                    },
                 )
-                .err()
-                .expect("the original error wins over either a missing or installed disposition");
-            assert!(host.body_entered);
-            assert!(host.store.is_none());
-            assert_eq!(host_control_drops.load(Ordering::Relaxed), 1);
-            error
-        };
+                .unwrap();
+            if attached_host {
+                let mut operation = bound.attach().unwrap();
+                operation
+                    .with_action_execution(host_dimensions[4], |actions| {
+                        actions.begin_action(1)?;
+                        actions.complete_action()?;
+                        Ok::<_, StoreRuntimeError>(())
+                    })
+                    .unwrap();
+                let live = operation.physical_storage_snapshot();
+                assert!(live.live_retained_bytes() > 0);
+                assert!(live.live_retained_allocations() > 0);
+                assert!(!live.poisoned());
+            } else {
+                bound
+                    .with_action_execution(host_dimensions[4], |actions| {
+                        actions.begin_action(1)?;
+                        actions.complete_action()?;
+                        Ok::<_, StoreRuntimeError>(())
+                    })
+                    .unwrap();
+            }
+        }
+        let error = original_error;
+        assert_eq!(host_control_drops.load(Ordering::Relaxed), 1);
 
         assert_eq!(format!("{:?}", error.cause()), original_cause);
         assert!(error.has_residue());
@@ -599,19 +494,18 @@ fn finite_start_error_retains_original_domain_without_fabricating_facts() {
         let account = test_account(&factory);
         let (ledger, _, dimensions, _) = plans();
         let (_, foreign_start, _, _) = plans();
-        let mut host = Host::new();
-        let error = match host.run_bound_body(
-            OperationControl::default(),
-            ledger,
-            &account,
-            foreign_start,
-            |_, _| {
-                panic!("foreign start keys reject before the callback");
-            },
-        ) {
-            Err(error) => error,
-            Ok(_) => panic!("foreign start keys cannot bind"),
-        };
+        let mut root = Root::new();
+        let mut entry = FiniteStoreEntry::new(&account);
+        let cause = root
+            .bind_output(
+                &mut entry,
+                OperationControl::default(),
+                ledger,
+                foreign_start,
+            )
+            .err()
+            .expect("foreign start keys reject before body work");
+        let error = root.capture_start_error(cause);
         (error, dimensions)
     };
     assert!(matches!(error.cause(), FiniteStoreExitCause::Start(_)));
@@ -627,54 +521,43 @@ fn finite_start_error_retains_original_domain_without_fabricating_facts() {
 }
 
 #[test]
-fn finite_attached_tableless_rails_use_the_production_host() {
+fn finite_attached_tableless_rails_use_the_original_root() {
     for minimal in [false, true] {
         let factory = test_factory();
         let account = test_account(&factory);
         let (ledger, start, dimensions, _) = plans();
-        let mut host = Host::new();
-        let finish = host
-            .run_bound_body(
-                OperationControl::default(),
-                ledger,
-                &account,
-                start,
-                |parts, disposition| {
-                    let mut operation = parts.startup.attach().unwrap();
-                    operation
-                        .with_action_execution(dimensions[2], |actions| {
-                            actions.begin_action(1)?;
-                            actions.complete_action()?;
-                            Ok::<_, StoreRuntimeError>(())
-                        })
-                        .unwrap();
-                    if minimal {
-                        operation.request_minimal_fallback(disposition, 71).unwrap();
-                    } else {
-                        operation.request_unchanged(disposition).unwrap();
-                    }
-                    Ok(())
-                },
-            )
+        let mut root = Root::new();
+        let mut entry = FiniteStoreEntry::new(&account);
+        let mut operation = root
+            .bind_output(&mut entry, OperationControl::default(), ledger, start)
+            .unwrap()
+            .attach()
             .unwrap();
-        let outcome = finish.finish_attached(progress()).unwrap();
-        let facts = match outcome {
-            FiniteCanonicalOperationPublication::EvidenceOnly(
-                PreparedFiniteStoreEvidenceOnlyOutcome::Success(prepared),
-            ) if !minimal => prepared.handoff().facts,
-            FiniteCanonicalOperationPublication::MinimalFallback(prepared) if minimal => {
-                let parts = prepared.handoff();
-                assert_eq!(
-                    parts
-                        .facts
-                        .dimension(dimensions[4])
-                        .unwrap()
-                        .published_outcome_evidence(),
-                    3
-                );
-                parts.facts
-            }
-            _ => panic!("the original finite tableless rail must be preserved"),
+        operation
+            .with_action_execution(dimensions[2], |actions| {
+                actions.begin_action(1)?;
+                actions.complete_action()?;
+                Ok::<_, StoreRuntimeError>(())
+            })
+            .unwrap();
+        let facts = if minimal {
+            let parts = operation.prepare_minimal_fallback(71).unwrap().handoff();
+            assert_eq!(
+                parts
+                    .facts
+                    .dimension(dimensions[4])
+                    .unwrap()
+                    .published_outcome_evidence(),
+                3
+            );
+            parts.facts
+        } else {
+            let PreparedFiniteStoreEvidenceOnlyOutcome::Success(prepared) =
+                operation.prepare_evidence_only_success(progress()).unwrap()
+            else {
+                panic!("the original finite unchanged rail must succeed");
+            };
+            prepared.handoff().facts
         };
         assert!(facts.dimension(dimensions[2]).unwrap().attempted() > 0);
         assert!(!account.snapshot().poisoned());
@@ -1191,10 +1074,6 @@ fn finite_lineage_destructor_panic_retains_actual_root_and_domain_after_validati
 
 #[test]
 fn finite_failure_fields_use_the_shared_protected_record_lane_and_keep_original_facts() {
-    use crate::concrete_store::activation::{
-        FailureEvidenceWorkBudget, FailureEvidenceWorkEnvelope, run_failure_evidence_build,
-    };
-
     let factory = test_factory();
     let account = test_account(&factory);
     let (output, dimensions) = {
@@ -1202,7 +1081,7 @@ fn finite_failure_fields_use_the_shared_protected_record_lane_and_keep_original_
         let mut entry = FiniteEntryAdmission::new(&account);
         let mut control = Some(OperationControl::default());
         let (ledger, start, dimensions, phases) = plans_with_failure_work(2, 1, 1);
-        let mut operation = bind_finite_store(
+        let operation = bind_finite_store(
             &mut root,
             &mut entry,
             &mut control,
@@ -1214,18 +1093,6 @@ fn finite_failure_fields_use_the_shared_protected_record_lane_and_keep_original_
         .unwrap()
         .attach()
         .unwrap();
-        let (max_evidence_members, construction_work_limit, validation_work_limit) = operation
-            .fields
-            .raw
-            .loan()
-            .unwrap()
-            .failure_terminal_work_limits()
-            .unwrap();
-        let mut failure_work = FailureEvidenceWorkBudget::new(FailureEvidenceWorkEnvelope {
-            max_evidence_members,
-            construction_work_limit,
-            validation_work_limit,
-        });
         let table = |members| {
             RetainedStoreBlockTablePlan::new(
                 RetainedStoreWriterPlan::new(
@@ -1247,19 +1114,26 @@ fn finite_failure_fields_use_the_shared_protected_record_lane_and_keep_original_
             FiniteStoreSuccessValidation::Rejected(failure) => failure,
             _ => panic!("semantic rejection must retain the original finite failure owner"),
         };
-        let failure_root = run_failure_evidence_build(
-            failure.evidence_loan().unwrap(),
-            &mut failure_work,
-            |lane| {
-                let root = lane
-                    .try_retain_records(RecordPlan::new(1, 1).unwrap(), (), |writer| {
-                        writer.write_row(|row| row.write_sequence_ref(evidence))
-                    })
-                    .unwrap();
-                lane.complete(root)
-            },
-        )
-        .unwrap();
+        let record = RecordPlan::new(1, 1).unwrap();
+        let failure_root: OutcomeEvidenceRecordRef<()> = failure
+            .evidence_loan()
+            .unwrap()
+            .try_retain_protected(record.allocation_plan().unwrap(), |emplacer, control| {
+                let mut permit = control.try_begin(NonZeroU64::MIN).unwrap_or_else(|_| {
+                    panic!("the actual protected record work must be admitted")
+                });
+                permit.poll().unwrap();
+                let mut writer = OutcomeEvidenceRecordWriter::new(record)?;
+                writer.write_row(|row| row.write_sequence_ref(evidence))?;
+                permit
+                    .complete_units(NonZeroU64::MIN)
+                    .unwrap_or_else(|_| panic!("the actual record write must complete its work"));
+                permit
+                    .complete()
+                    .unwrap_or_else(|_| panic!("the completed protected record must close"));
+                Ok(emplacer.place(writer.finish()?, ()))
+            })
+            .unwrap();
         failure
             .evidence_loan()
             .unwrap()
@@ -1314,33 +1188,29 @@ fn finite_body_capture_cancellation_precedes_unchanged_terminal_authority() {
         let cancellation = crate::CancellationToken::new();
         let capture = CancelOnDrop(cancellation.clone());
         let (ledger, start, dimensions, _) = plans();
-        let mut host = Host::new();
-        let finish = host
-            .run_bound_body(
+        let mut root = Root::new();
+        let mut entry = FiniteStoreEntry::new(&account);
+        let mut operation = root
+            .bind_output(
+                &mut entry,
                 OperationControl::default().with_cancellation(cancellation.clone()),
                 ledger,
-                &account,
                 start,
-                move |parts, disposition| {
-                    let _capture = &capture;
-                    let mut operation = parts.startup.attach().unwrap();
-                    operation
-                        .with_action_execution(dimensions[4], |actions| {
-                            actions.begin_action(1)?;
-                            actions.complete_action()?;
-                            Ok::<_, StoreRuntimeError>(())
-                        })
-                        .unwrap();
-                    operation.request_unchanged(disposition).unwrap();
-                    Ok(())
-                },
             )
+            .unwrap()
+            .attach()
             .unwrap();
+        operation
+            .with_action_execution(dimensions[4], |actions| {
+                actions.begin_action(1)?;
+                actions.complete_action()?;
+                Ok::<_, StoreRuntimeError>(())
+            })
+            .unwrap();
+        drop(capture);
         assert!(cancellation.is_cancelled());
-        let publication = finish.finish_attached(progress()).unwrap();
-        let FiniteCanonicalOperationPublication::EvidenceOnly(
-            PreparedFiniteStoreEvidenceOnlyOutcome::MinimalFallback(prepared),
-        ) = publication
+        let PreparedFiniteStoreEvidenceOnlyOutcome::MinimalFallback(prepared) =
+            operation.prepare_evidence_only_success(progress()).unwrap()
         else {
             panic!("capture cancellation must precede the outer unchanged publication gate");
         };

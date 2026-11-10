@@ -409,7 +409,7 @@ fn reject(fixture: &Fixture, mode: NormalMode) -> NormalIssue {
     let resources = failure.resources().unwrap();
     assert_eq!(resources.current_live_bytes(), 0);
     assert_eq!(resources.active_reservations(), 0);
-    assert_eq!(resources.committed_canonical_bytes(), 0);
+    assert_eq!(resources.committed_scene_outputs(), 0);
     let NormalCause::Issue { issue } = failure.cause() else {
         panic!("numeric issue: {failure:?}");
     };
@@ -719,7 +719,7 @@ fn sparse_f64_logical_domain_is_scanned_without_densifying_positions() {
     assert_normals(&result.0, Width::F64, &[[0.0, 0.0, 1.0]; 3]);
     let resources = result.1.resources();
     assert!(resources.peak_staging_bytes() < 64 * 1024);
-    assert!(resources.committed_canonical_bytes() < 64 * 1024);
+    assert_eq!(resources.committed_scene_outputs(), 1);
     // Sparse logical validation admits at most seven rows per semantic work chunk.
     let validation_chunks = u64::from(logical_count).div_ceil(7);
     let attempted = resources.attempted_work_actions();

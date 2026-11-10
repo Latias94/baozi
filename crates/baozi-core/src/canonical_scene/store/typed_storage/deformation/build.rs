@@ -10,7 +10,7 @@ use crate::canonical_scene::store::production::{
 };
 use crate::canonical_scene::store::typed_storage::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append, append_name,
-    capacity, finish, push,
+    backing_totals, capacity, finish, push,
 };
 
 use super::*;
@@ -324,7 +324,7 @@ impl DeformationStoragePlan {
         batch: &ValidatedDeformationBatch<'_, R>,
         nodes: &ValidatedNodeBatch<'_, NR>,
         mut control: C,
-    ) -> BuildResult<DeformationStorage, C::Error> {
+    ) -> BuildResult<(DeformationStorage, u64, u64), C::Error> {
         if Self::new(batch).map_err(|_| TypedStorageBuildError::Invariant)? != self {
             return Err(TypedStorageBuildError::Invariant);
         }
@@ -478,8 +478,8 @@ impl DeformationStoragePlan {
                 &mut control,
             )?;
         }
-        builder.finish(&storage)?;
-        Ok(storage)
+        let (bytes, allocations) = builder.finish(&storage)?;
+        Ok((storage, bytes, allocations))
     }
 }
 
@@ -649,42 +649,44 @@ impl DeformationStorageBuilder {
         })
     }
 
-    fn finish<E>(&self, storage: &DeformationStorage) -> BuildResult<(), E> {
-        finish(&storage.skins, self.capacities[SKINS])?;
-        finish(&storage.logical_morphs, self.capacities[LOGICAL_MORPHS])?;
-        finish(
-            &storage.morph_definitions,
-            self.capacities[MORPH_DEFINITIONS],
-        )?;
-        finish(&storage.primitives, self.capacities[PRIMITIVES])?;
-        finish(&storage.morph_targets, self.capacities[MORPH_TARGETS])?;
-        finish(&storage.morph_deltas, self.capacities[MORPH_DELTAS])?;
-        finish(&storage.mesh_instances, self.capacities[MESH_INSTANCES])?;
-        finish(&storage.joints, self.capacities[JOINTS])?;
-        finish(
-            &storage.inverse_bind_matrices,
-            self.capacities[INVERSE_BIND_MATRICES],
-        )?;
-        finish(&storage.names, self.capacities[NAMES])?;
-        finish(
-            &storage.influence_vertex_offsets,
-            self.capacities[INFLUENCE_VERTEX_OFFSETS],
-        )?;
-        finish(&storage.influence_joints, self.capacities[INFLUENCE_JOINTS])?;
-        finish(
-            &storage.influence_weights,
-            self.capacities[INFLUENCE_WEIGHTS],
-        )?;
-        finish(
-            &storage.influence_source_orders,
-            self.capacities[INFLUENCE_SOURCE_ORDERS],
-        )?;
-        finish(&storage.morph_weights, self.capacities[MORPH_WEIGHTS])?;
-        finish(&storage.morph_values, self.capacities[MORPH_VALUES])?;
-        finish(
-            &storage.morph_sparse_indices,
-            self.capacities[MORPH_SPARSE_INDICES],
-        )
+    fn finish<E>(&self, storage: &DeformationStorage) -> BuildResult<(u64, u64), E> {
+        backing_totals([
+            finish(&storage.skins, self.capacities[SKINS])?,
+            finish(&storage.logical_morphs, self.capacities[LOGICAL_MORPHS])?,
+            finish(
+                &storage.morph_definitions,
+                self.capacities[MORPH_DEFINITIONS],
+            )?,
+            finish(&storage.primitives, self.capacities[PRIMITIVES])?,
+            finish(&storage.morph_targets, self.capacities[MORPH_TARGETS])?,
+            finish(&storage.morph_deltas, self.capacities[MORPH_DELTAS])?,
+            finish(&storage.mesh_instances, self.capacities[MESH_INSTANCES])?,
+            finish(&storage.joints, self.capacities[JOINTS])?,
+            finish(
+                &storage.inverse_bind_matrices,
+                self.capacities[INVERSE_BIND_MATRICES],
+            )?,
+            finish(&storage.names, self.capacities[NAMES])?,
+            finish(
+                &storage.influence_vertex_offsets,
+                self.capacities[INFLUENCE_VERTEX_OFFSETS],
+            )?,
+            finish(&storage.influence_joints, self.capacities[INFLUENCE_JOINTS])?,
+            finish(
+                &storage.influence_weights,
+                self.capacities[INFLUENCE_WEIGHTS],
+            )?,
+            finish(
+                &storage.influence_source_orders,
+                self.capacities[INFLUENCE_SOURCE_ORDERS],
+            )?,
+            finish(&storage.morph_weights, self.capacities[MORPH_WEIGHTS])?,
+            finish(&storage.morph_values, self.capacities[MORPH_VALUES])?,
+            finish(
+                &storage.morph_sparse_indices,
+                self.capacities[MORPH_SPARSE_INDICES],
+            )?,
+        ])
     }
 }
 

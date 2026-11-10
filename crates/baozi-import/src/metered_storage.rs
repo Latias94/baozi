@@ -607,11 +607,11 @@ mod tests {
     use super::*;
     use crate::ledger::{ImportDimension, ImportLedgerPhase, ImportOperationControl};
     use crate::limits::ResourceLimits;
+    use crate::store::ImportParserOutcome;
     use crate::store::{
         ImportStoreBodyParts, ImportStoreHostError, ImportStoreInvocationRoot,
         ImportStoreSessionOwner, try_import_store_bootstrap,
     };
-    use baozi_core::__scene_integration::integration::SceneParseOutcome;
     use baozi_operation::{
         PhysicalStorageAccount, PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
         PhysicalStorageAccountLimits,
@@ -699,12 +699,12 @@ mod tests {
                     account: started_account,
                 } = store;
                 owner
-                    .request_finish(disposition, SceneParseOutcome::Rejected)
+                    .request_finish(disposition, ImportParserOutcome::Rejected)
                     .unwrap();
                 account = Some(started_account);
             })
             .expect("the inspected import body must record its actual disposition");
-        let _finish = finish;
+        drop(finish);
         drop(root);
         assert_store_released(account.unwrap());
     }
@@ -1099,11 +1099,11 @@ mod tests {
                     .unwrap();
                 let StoreHarness { owner, account } = store;
                 let _request = owner
-                    .request_finish(disposition, SceneParseOutcome::Rejected)
+                    .request_finish(disposition, ImportParserOutcome::Rejected)
                     .expect("a terminal request preserves the poisoned owner for outer cleanup");
                 contained_account = Some(account);
             });
-        let _finish = body.expect("the recorded request exits the body before root containment");
+        drop(body.expect("the recorded request exits the body before root containment"));
         drop(root);
         let contained = contained_account.unwrap().snapshot();
         assert!(contained.poisoned());

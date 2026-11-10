@@ -1,10 +1,8 @@
 use super::super::cleanup_tests::Event as CleanupEvent;
 use super::*;
 use crate::operation::runtime::{MAX_WORK, with_execution, with_test_operation};
-use baozi_operation::__retained_store_integration::activation::{
-    FiniteCanonicalOperationPublication, StoreInvocationError,
-};
 use baozi_operation::__retained_store_integration::authority::PreparedFiniteStoreEvidenceOnlyOutcome;
+use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
 use baozi_operation::{
     CancellationSignal, CapacityPlan, CounterClass, DimensionPolicy, LedgerCause,
     MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS, StoreRuntimeError,
@@ -98,11 +96,7 @@ impl Trace {
             event,
             Event::Validation
                 | Event::Cleanup(
-                    CleanupEvent::Planned
-                        | CleanupEvent::Materializing
-                        | CleanupEvent::BuildingEvidence
-                        | CleanupEvent::Validating
-                        | CleanupEvent::ValidationProgress
+                    CleanupEvent::BuildStarted
                         | CleanupEvent::PreparedEditDropped
                         | CleanupEvent::Preparing(_)
                 )
@@ -355,10 +349,7 @@ fn denied_reader_sort_swap_keeps_the_completed_comparison_and_original_order() {
             (keys, before)
         },
     );
-    let FiniteCanonicalOperationPublication::EvidenceOnly(
-        PreparedFiniteStoreEvidenceOnlyOutcome::MinimalFallback(fallback),
-    ) = publication
-    else {
+    let PreparedFiniteStoreEvidenceOnlyOutcome::MinimalFallback(fallback) = publication else {
         panic!("the original numerical rejection must prevent successful publication");
     };
     let facts = fallback.handoff().facts;
@@ -427,10 +418,7 @@ fn denied_many_reader_storage_precedes_the_first_invalid_lookup() {
             keys
         },
     );
-    let FiniteCanonicalOperationPublication::EvidenceOnly(
-        PreparedFiniteStoreEvidenceOnlyOutcome::MinimalFallback(fallback),
-    ) = publication
-    else {
+    let PreparedFiniteStoreEvidenceOnlyOutcome::MinimalFallback(fallback) = publication else {
         panic!("the original denied storage admission must retain its own failure");
     };
     let facts = fallback.handoff().facts;
@@ -514,8 +502,8 @@ fn owned_unattached_failure(
     let resources = failure.resources().expect("owned original operation facts");
     assert_eq!(resources.current_live_bytes(), 0);
     assert_eq!(resources.active_reservations(), 0);
-    assert_eq!(resources.committed_canonical_bytes(), 0);
-    assert_eq!(resources.published_outcome_evidence_bytes(), 0);
+    assert_eq!(resources.committed_scene_outputs(), 0);
+    assert_eq!(resources.published_outcome_evidence_members(), 0);
     assert_eq!(resources.published_terminal_evidence_records(), 0);
     failure
 }
@@ -766,10 +754,7 @@ fn actual_many_semantic_lookup_error_completes_before_projection_without_cleanup
     drop(scene);
     drop(import);
     drop(foreign);
-    let FiniteCanonicalOperationPublication::EvidenceOnly(
-        PreparedFiniteStoreEvidenceOnlyOutcome::MinimalFallback(fallback),
-    ) = publication
-    else {
+    let PreparedFiniteStoreEvidenceOnlyOutcome::MinimalFallback(fallback) = publication else {
         panic!("the original failed execution cannot publish success");
     };
     let facts = fallback.handoff().facts;

@@ -4,8 +4,8 @@ use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
-use baozi_operation::__retained_store_integration::activation::StoreInvocationError;
 use baozi_operation::__retained_store_integration::authority::RetainedStorage;
+use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
 
 #[derive(Debug)]
 enum SemanticActionError {
@@ -840,7 +840,7 @@ fn explicit_policy_tightening_denies_the_next_capture_without_polling_again() {
 
 #[test]
 fn host_caught_extension_panic_is_not_a_normally_returned_error_or_eof() {
-    use baozi_operation::__retained_store_integration::activation::StoreExtensionResult;
+    use baozi_operation::__retained_store_integration::authority::StoreExtensionResult;
     for panic in [false, true] {
         let factory = factory(1);
         let account = account(&factory);

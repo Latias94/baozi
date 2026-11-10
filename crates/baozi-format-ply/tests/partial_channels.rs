@@ -79,7 +79,7 @@ fn each_partial_channel_requires_semantic_loss_permission_in_every_encoding() ->
                     failure.loss_evidence()[0].disposition(),
                     ImportLossDisposition::RejectedByLossPolicy
                 );
-                assert_eq!(failure.ledger().committed_canonical_members(), 0);
+                assert_eq!(failure.ledger().committed_scene_publications(), 0);
             }
 
             let report = expected_report(import_bytes_result_with_loss_policy(

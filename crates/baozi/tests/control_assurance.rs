@@ -544,7 +544,11 @@ fn assert_control_failure(
         "{label}"
     );
     assert_released(failure.ledger(), label);
-    assert_eq!(failure.ledger().committed_canonical_members(), 0, "{label}");
+    assert_eq!(
+        failure.ledger().committed_scene_publications(),
+        0,
+        "{label}"
+    );
     assert_eq!(
         dimension(failure.ledger(), ImportDimension::CanonicalOutputBytes).committed(),
         0
@@ -812,7 +816,7 @@ fn real_formats_report_monotone_progress_and_detached_output() {
             report.ledger().terminal_cause(),
             ImportTerminalCause::Success
         );
-        assert!(report.ledger().committed_canonical_members() > 0);
+        assert_eq!(report.ledger().committed_scene_publications(), 1);
         assert_released(report.ledger(), expected.label);
         assert_eq!(
             dimension(report.ledger(), ImportDimension::PrimaryBytes).consumed(),

@@ -132,7 +132,7 @@ impl<'a> TestSelection<'a> {
     pub fn materialize<C: TypedStorageBuildControl>(
         self,
         control: &mut C,
-    ) -> EditResult<GeometryStorage, C::Error> {
+    ) -> EditResult<(GeometryStorage, u64, u64), C::Error> {
         self.with_plan(|p| p.materialize(control))
     }
 }

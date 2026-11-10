@@ -287,7 +287,7 @@ fn named_properties_and_skipped_lists_preserve_binary_alignment() -> TestResult<
                 failure.loss_evidence()[0].code().as_str(),
                 "ply.vertex_list_property_ignored"
             );
-            assert_eq!(failure.ledger().committed_canonical_members(), 0);
+            assert_eq!(failure.ledger().committed_scene_publications(), 0);
         }
         let report = expected_report(import_bytes_result_with_loss_policy(
             &format!("reordered-lists-{format}.ply"),

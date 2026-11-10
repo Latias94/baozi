@@ -1,6 +1,5 @@
 //! Exclusive numeric execution and host-owned service/action regions over one invocation.
 
-use super::super::ordinary::StoreOperationLoan;
 use super::*;
 use crate::ledger::{WorkFrame, WorkLane, WorkLayout, WorkView};
 use crate::retained::{
@@ -12,8 +11,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 mod actions;
-pub use actions::StoreActionExecution;
 pub(in crate::concrete_store) use actions::execute_store_action_parts;
+pub(in crate::concrete_store) use actions::execute_store_output_parts;
+pub use actions::{StoreActionExecution, StoreOutputExecution, StoreOutputStorageBuildControl};
 mod copy_units;
 mod services;
 pub use services::StoreInvocationServices;
@@ -127,7 +127,7 @@ pub struct StoreInvocationLayout<'op, const N: usize> {
 ///
 /// ```
 /// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
-/// use baozi_operation::__retained_store_integration::activation::{
+/// use baozi_operation::__retained_store_integration::authority::{
 ///     StoreInvocation, StoreInvocationError, StoreInvocationLayout,
 /// };
 /// fn valid<'op, O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
@@ -143,7 +143,7 @@ pub struct StoreInvocationLayout<'op, const N: usize> {
 ///
 /// ```compile_fail,E0499
 /// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
-/// use baozi_operation::__retained_store_integration::activation::{
+/// use baozi_operation::__retained_store_integration::authority::{
 ///     StoreInvocation, StoreInvocationError, StoreInvocationLayout,
 /// };
 /// fn reenter<'op, O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
@@ -160,7 +160,7 @@ pub struct StoreInvocationLayout<'op, const N: usize> {
 /// ```
 /// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey};
 /// use baozi_operation::__retained_store_integration::authority::RetainedStoreOperation;
-/// use baozi_operation::__retained_store_integration::activation::StoreInvocationError;
+/// use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
 /// fn owned<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
 ///     operation: &mut RetainedStoreOperation<'_, O, P, U>, key: StoreDimensionKey,
 /// ) -> Result<u64, StoreInvocationError> {
@@ -174,7 +174,7 @@ pub struct StoreInvocationLayout<'op, const N: usize> {
 /// ```compile_fail
 /// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey};
 /// use baozi_operation::__retained_store_integration::authority::RetainedStoreOperation;
-/// use baozi_operation::__retained_store_integration::activation::StoreInvocationError;
+/// use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
 /// fn escape<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
 ///     operation: &mut RetainedStoreOperation<'_, O, P, U>, key: StoreDimensionKey,
 /// ) {
@@ -187,7 +187,7 @@ pub struct StoreInvocationLayout<'op, const N: usize> {
 /// ```compile_fail
 /// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey};
 /// use baozi_operation::__retained_store_integration::authority::RetainedStoreOperation;
-/// use baozi_operation::__retained_store_integration::activation::StoreInvocationError;
+/// use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
 /// fn mix<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
 ///     first: &mut RetainedStoreOperation<'_, O, P, U>, second: &mut RetainedStoreOperation<'_, O, P, U>,
 ///     key: StoreDimensionKey,
@@ -205,7 +205,7 @@ pub struct StoreInvocationLayout<'op, const N: usize> {
 /// ```compile_fail
 /// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
 /// use baozi_operation::__retained_store_integration::authority::RetainedStoreOperation;
-/// use baozi_operation::__retained_store_integration::activation::StoreInvocationError;
+/// use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
 /// fn context_escape<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
 ///     operation: &mut RetainedStoreOperation<'_, O, P, U>,
 /// ) {
@@ -216,7 +216,7 @@ pub struct StoreInvocationLayout<'op, const N: usize> {
 /// ```compile_fail
 /// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
 /// use baozi_operation::__retained_store_integration::authority::RetainedStoreOperation;
-/// use baozi_operation::__retained_store_integration::activation::StoreInvocationError;
+/// use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
 /// fn context_swap<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
 ///     first: &mut RetainedStoreOperation<'_, O, P, U>, second: &mut RetainedStoreOperation<'_, O, P, U>,
 /// ) {
@@ -232,7 +232,7 @@ pub struct StoreInvocationLayout<'op, const N: usize> {
 /// ```
 /// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey};
 /// use baozi_operation::__retained_store_integration::authority::RetainedStoreOperation;
-/// use baozi_operation::__retained_store_integration::activation::StoreInvocationError;
+/// use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
 /// fn separate<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
 ///     first: &mut RetainedStoreOperation<'_, O, P, U>, second: &mut RetainedStoreOperation<'_, O, P, U>,
 ///     first_key: StoreDimensionKey, second_key: StoreDimensionKey,
@@ -254,7 +254,7 @@ pub struct StoreInvocationLayout<'op, const N: usize> {
 /// ```
 /// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey};
 /// use baozi_operation::__retained_store_integration::authority::RetainedStoreOperation;
-/// use baozi_operation::__retained_store_integration::activation::StoreInvocationError;
+/// use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
 /// fn send_owned<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
 ///     operation: &mut RetainedStoreOperation<'_, O, P, U>, key: StoreDimensionKey,
 /// ) -> Result<u64, StoreInvocationError> {
@@ -268,7 +268,7 @@ pub struct StoreInvocationLayout<'op, const N: usize> {
 ///
 /// ```compile_fail,E0277
 /// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
-/// use baozi_operation::__retained_store_integration::activation::StoreInvocation;
+/// use baozi_operation::__retained_store_integration::authority::StoreInvocation;
 /// fn send<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
 ///     context: &mut StoreInvocation<'_, O, P, U>,
 /// ) {
@@ -390,13 +390,6 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
             .ordinary
             .completed_action(cost)
             .map_err(map_execution_error)
-    }
-
-    pub(in crate::concrete_store) fn check_work_quiescent(&self) -> Result<(), StoreRuntimeError> {
-        runtime_ledger(
-            self.parts.ordinary.failure,
-            self.parts.work.check_quiescent(),
-        )
     }
 
     pub(in crate::concrete_store) fn validate_live_owner(
@@ -963,6 +956,26 @@ impl Drop for InvocationRegionGuard<'_> {
 impl<'inv, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, L>
     RetainedStoreOperation<'inv, O, PP, U, L>
 {
+    /// Checks the original sticky execution gate without polling or admitting work.
+    pub fn check_execution_running(&self) -> Result<(), StoreRuntimeError> {
+        self.raw
+            .loan()
+            .check_execution_running()
+            .map_err(map_execution_error)
+    }
+
+    /// Settles an unwind caught by the importer that owns the actual extension boundary.
+    pub fn settle_importer_return(&self) {
+        self.raw.loan().settle_importer_return();
+    }
+
+    /// Keeps a semantic rejection provisional until a trusted runtime cause is observed.
+    pub fn record_requested_failure(&mut self, code: u32) {
+        self.raw
+            .loan_mut()
+            .record_terminal_cause(PreparationFailureCode::domain(code));
+    }
+
     /// Generative closed entry. No owning numeric permit or mutable invocation escapes.
     /// Known errors close without an additional poll; success has an explicit final checkpoint.
     pub fn with_exclusive_execution<R, E: From<StoreInvocationError>>(
@@ -973,7 +986,7 @@ impl<'inv, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, L>
     }
 
     /// Ordinary root loans preserve the former loan's one entry checkpoint.
-    pub(crate) fn with_root_execution<R, E: From<StoreInvocationError>>(
+    pub fn with_root_execution<R, E: From<StoreInvocationError>>(
         &mut self,
         boundary: &StoreImporterBoundary,
         body: impl for<'op> FnOnce(&mut StoreInvocation<'op, O, PP, U>) -> Result<R, E>,
@@ -982,7 +995,7 @@ impl<'inv, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, L>
     }
 
     /// Lends host services; each service owns its actual polling and admission boundary.
-    pub(crate) fn with_service_execution<R, E: From<StoreInvocationError>>(
+    pub fn with_service_execution<R, E: From<StoreInvocationError>>(
         &mut self,
         boundary: &StoreImporterBoundary,
         body: impl for<'op> FnOnce(&mut StoreInvocation<'op, O, PP, U>) -> Result<R, E>,
@@ -997,7 +1010,7 @@ impl<'inv, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, L>
     }
 
     /// A host checkpoint or admission does not need an execution region or storage view.
-    pub(crate) fn admit_service_work<const N: usize>(
+    pub fn admit_service_work<const N: usize>(
         &mut self,
         dimensions: [StoreDimensionKey; N],
         amounts: [u64; N],
@@ -1033,16 +1046,6 @@ impl<'inv, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, L>
     }
 }
 
-impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, L> StoreOperationLoan<'_, O, PP, U, L> {
-    pub(in crate::concrete_store) fn invocation_context<'op>(
-        &'op mut self,
-        boundary: Option<&'op StoreImporterBoundary>,
-    ) -> Result<StoreInvocation<'op, O, PP, U>, StoreRuntimeError> {
-        let parts = self.raw.exclusive_parts().map_err(map_execution_error)?;
-        bind_invocation_context(parts, self.domain, boundary)
-    }
-}
-
 impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, L>
     BoundStoreOperation<'_, '_, O, PP, U, L>
 {
@@ -1053,6 +1056,28 @@ impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, L>
     ) -> Result<R, E> {
         let context = self.invocation_context()?;
         execute_invocation_region(context, RegionPolicy::Exclusive, body)
+    }
+
+    /// Borrows the original dormant numeric root at the importer boundary.
+    pub fn with_root_execution<R, E: From<StoreInvocationError>>(
+        &mut self,
+        boundary: &StoreImporterBoundary,
+        body: impl for<'op> FnOnce(&mut StoreInvocation<'op, O, PP, U>) -> Result<R, E>,
+    ) -> Result<R, E> {
+        let parts = self.raw.exclusive_parts().map_err(map_execution_error)?;
+        let context = bind_invocation_context(parts, &self.domain, Some(boundary))?;
+        execute_invocation_region(context, RegionPolicy::RootLoan, body)
+    }
+
+    /// Dormant services retain their own admission and polling frontiers.
+    pub fn with_service_execution<R, E: From<StoreInvocationError>>(
+        &mut self,
+        boundary: &StoreImporterBoundary,
+        body: impl for<'op> FnOnce(&mut StoreInvocation<'op, O, PP, U>) -> Result<R, E>,
+    ) -> Result<R, E> {
+        let parts = self.raw.service_parts().map_err(map_execution_error)?;
+        let context = bind_invocation_context(parts, &self.domain, Some(boundary))?;
+        execute_invocation_region(context, RegionPolicy::Service, body)
     }
 
     pub(in crate::concrete_store) fn invocation_context(
@@ -1091,26 +1116,6 @@ where
 {
     let context = bind_invocation_context(parts, domain, None)?;
     execute_invocation_region(context, RegionPolicy::Exclusive, body)
-}
-
-pub(in crate::concrete_store) fn execute_failure_storage<'op, O, PP, U, R, E>(
-    parts: ExclusiveOperationParts<'op, O, StorePhaseKey, PP, U, StoreDimensionKey>,
-    domain: &'op StoreKeyDomain,
-    boundary: &'op StoreImporterBoundary,
-    body: impl for<'borrow, 'region> FnOnce(
-        StoreFailureStorage<'borrow, 'region, O, PP, U>,
-    ) -> Result<R, E>,
-) -> Result<R, E>
-where
-    O: OperationOwner,
-    PP: ProgressPhase,
-    U: ProgressUnit,
-    E: From<StoreInvocationError>,
-{
-    let context = bind_invocation_context(parts, domain, Some(boundary))?;
-    execute_invocation_region(context, RegionPolicy::Service, |context| {
-        body(context.failure_storage())
-    })
 }
 
 fn execute_invocation_region<

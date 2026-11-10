@@ -21,13 +21,6 @@ impl ValidatedScene {
         self.0.generation()
     }
 
-    /// Returns the number of directory-backed retained blocks owned by this Scene.
-    ///
-    /// Private typed node and geometry owners are separate from this legacy block count.
-    pub fn canonical_block_count(&self) -> usize {
-        self.0.canonical_block_count()
-    }
-
     /// Restricts access to the sealed retained rail so semantic views and SceneEdit can project
     /// domain data without exposing the raw canonical store.
     pub(in crate::canonical_scene::store) const fn as_node_scene(&self) -> &SceneStorage {

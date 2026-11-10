@@ -125,7 +125,7 @@ fn failed(plan: &ImportPlan, io: &CountingIo, control: ImportOperationControl) -
 }
 
 fn assert_unpublished(failure: &ImportFailure) {
-    assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 

@@ -54,7 +54,28 @@ fn conversion_cancellation_during_planning_validation_and_publication_releases_a
             assert_eq!(scene.generation(), generation);
             assert!(evidence.matches_scene(&scene));
             assert_eq!(scene.space().unit_scale_to_meters, None);
-            let PostProcessRunError::SpaceConversion { failure } = error else {
+            let PostProcessRunError::SpaceConversion { failure } = &error else {
+                if let PostProcessRunError::Invocation { failure } = &error {
+                    use baozi_operation::__retained_store_integration::authority::{
+                        FiniteStoreExitCause, FiniteStoreFinalizeCause, RetainedStoreStartError,
+                    };
+                    assert!(
+                        matches!(
+                            failure.cause(),
+                            FiniteStoreExitCause::Start(RetainedStoreStartError::Runtime(
+                                baozi_operation::StoreRuntimeError::Control(_)
+                            )) | FiniteStoreExitCause::Finalize(
+                                FiniteStoreFinalizeCause::PublicationOpen(
+                                    baozi_operation::StoreRuntimeError::Control(_)
+                                )
+                            )
+                        ),
+                        "{failure:?}"
+                    );
+                    assert!(failure.domain().is_some());
+                    assert!(failure.has_residue());
+                    return polls.load(Ordering::Relaxed);
+                }
                 panic!("space conversion failure");
             };
             assert!(
@@ -69,7 +90,7 @@ fn conversion_cancellation_during_planning_validation_and_publication_releases_a
                 .expect("ordinary cancellation retains terminal evidence");
             assert_eq!(resources.current_live_bytes(), 0);
             assert_eq!(resources.active_reservations(), 0);
-            assert_eq!(resources.committed_canonical_bytes(), 0);
+            assert_eq!(resources.committed_scene_outputs(), 0);
         }
         polls.load(Ordering::Relaxed)
     };

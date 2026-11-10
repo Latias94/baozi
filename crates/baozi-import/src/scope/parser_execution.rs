@@ -2,7 +2,7 @@
 use super::*;
 use crate::ledger::ImportOperationOwner;
 use crate::store::{ImportExecutionFailure, ImportStoreVocabulary, project_store_runtime_error};
-use baozi_operation::__retained_store_integration::activation::{
+use baozi_operation::__retained_store_integration::authority::{
     StoreFailureStorage, StoreInvocationError, StoreInvocationServices,
 };
 type FailureStorage<'b, 'op> =

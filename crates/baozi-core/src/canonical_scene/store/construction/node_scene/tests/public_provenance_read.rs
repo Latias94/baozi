@@ -77,7 +77,7 @@ fn provenance_scene(account: &PhysicalStorageAccount) -> ValidatedScene {
         },
     )];
     let mut construction_root_1 =
-        crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new();
+        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let parts = successful_parts(
         NodeSceneTestTransaction::with_account(
             &mut construction_root_1,

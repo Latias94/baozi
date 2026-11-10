@@ -1,75 +1,27 @@
-#[cfg(test)]
-use baozi_operation::__retained_store_integration::activation::{
-    CanonicalCandidateStoreSession, CanonicalCauseSlot, CanonicalFinal, CanonicalGenerationSlots,
-    CentrallyRejectedCanonicalStoreSession, InterruptedCanonicalStoreSession,
-    NeverActivatedStoreSession, PendingMinimalFallback, RejectedCanonicalStoreSession,
-};
-#[cfg(test)]
-use baozi_operation::__retained_store_integration::authority::{
-    PreparedStoreFailure, PreparedStoreFallback, TerminalStoreLineage,
-};
-use baozi_operation::__retained_store_integration::producer::{
-    CanonicalActivationRequest, CanonicalActivationRequestIdentity,
-    mint_canonical_activation_request,
-};
-#[cfg(test)]
-use baozi_operation::{
-    FinalProgress, OperationOwner, ProgressPhase, ProgressUnit, PublishedOutcomeEvidenceStore,
-    PublishedRichFailureStore, PublishedStoreFallbackOutput, RecordPlan, StoreLedgerEvidence,
-};
-use baozi_operation::{PublishedCanonicalStore, RecordBlock, StorePlanError, StoreRuntimeError};
-use thiserror::Error;
-
-use crate::identity::SceneGenerationId;
+//! Concrete Scene construction, validation and retained publication.
 
 use super::super::production::{
     AnimationAuthoringFailure, AppearanceAuthoringFailure, DeformationAuthoringFailure,
     GeometryAuthoringFailure, NodeAuthoringFailure, ProfileAuthoringFailure,
     ProfileOwnerCatalogError, SceneAuthoringAggregateError, SpatialAuthoringFailure,
 };
-#[cfg(test)]
-use super::super::schema::NodeSceneOutcomeEvidenceSchema;
-use super::super::schema::SceneDirectorySchema;
+use super::super::typed_storage::SceneTables;
 use super::super::validation::NodeSceneValidationProof;
-use super::{ConstructionBrand, SceneConstructionStartError};
-#[cfg(test)]
-use super::{SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit};
-
-pub(super) type ConstructionRequestIdentity = CanonicalActivationRequestIdentity;
-
-impl ConstructionBrand {
-    fn reserve_with_activation_request()
-    -> Result<(Self, CanonicalActivationRequest), SceneConstructionStartError> {
-        mint_canonical_activation_request()
-            .map(|(identity, request)| (Self(identity), request))
-            .ok_or(SceneConstructionStartError::BrandExhausted)
-    }
-
-    fn activation_request_identity(self) -> CanonicalActivationRequestIdentity {
-        self.0
-    }
-}
+use crate::identity::SceneGenerationId;
+use baozi_operation::__retained_store_integration::authority::StoreOutputLineage;
+use baozi_operation::{StorePlanError, StoreRuntimeError};
+use thiserror::Error;
 
 pub(crate) mod edit;
 mod geometry;
 mod materialization;
-pub(in crate::canonical_scene::store) use materialization::NodeSceneActivationRequest;
-pub(in crate::canonical_scene::store) use materialization::NodeSceneMaterializedRefs;
-pub(in crate::canonical_scene::store) use materialization::maximum_node_scene_structural_work;
+pub(in crate::canonical_scene::store) use materialization::NodeSceneConstruction;
+pub use materialization::SceneConstructionRejection;
 #[cfg(test)]
 pub(in crate::canonical_scene::store) use materialization::validate_node_scene_batches_for_test;
-pub use materialization::{
-    NodeSceneActivationPostflight, NodeSceneActivationTransaction, NodeSceneEvidenceRecipe,
-    NodeSceneLaneOutput, NodeSceneLanePlan, NodeSceneLaneRejection, NodeSceneLaneValidationProof,
-    NodeSceneSessionActivationBootstrap,
-};
 mod profile;
 mod publication;
-pub use publication::{
-    NodeSceneLaneFreezePermit, NodeSceneLaneGenerationRejection, NodeScenePublicationError,
-    NodeScenePublishedSuccess, PreparedNodeScenePublication, PreparedNodeSceneSuccess,
-    SceneParseOutcome, consume_node_scene_freeze_permit,
-};
+pub use publication::{SceneCandidate, ScenePublicationError, ScenePublishedSuccess};
 mod scratch;
 pub(in crate::canonical_scene::store) use scratch::{
     NodeSceneCentralValidationPlan, NodeSceneMeteredValidationScratch,
@@ -79,11 +31,15 @@ pub(in crate::canonical_scene::store) mod snapshot;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
-pub(in crate::canonical_scene::store) use test_support::NodeSceneTestTransaction;
-mod view;
-
+pub(in crate::canonical_scene::store) use test_support::{
+    NodeSceneConstructionTerminal, NodeSceneDraftBuild, NodeSceneFailure, NodeSceneSuccessParts,
+    NodeSceneTestTransaction, NodeSceneValidationTestControl, PendingNodeSceneDraft,
+    PreparedNodeSceneFailure, SceneParseOutcome, central_validation_fixture_for_test,
+    replace_scene_proof_for_test, revalidate_scene_for_test,
+};
 #[cfg(test)]
 mod tests;
+mod view;
 
 const NODE_SCENE_BUILD_INVARIANT_CODE: u32 = 0x5343_1001;
 const NODE_SCENE_STORAGE_REJECTION_CODE: u32 = 0x5343_1005;
@@ -101,15 +57,12 @@ const NODE_SCENE_PLANNING_REJECTION_CODE: u32 = 0x5343_110a;
 #[cfg(test)]
 #[derive(Clone, Copy)]
 struct NodeSceneBuildFaults {
-    directory_revision: Option<u32>,
-    evidence_revision: Option<u32>,
     alter_first_authored_transform: bool,
     appearance: Option<test_support::AppearanceBuildFault>,
     spatial: Option<test_support::SpatialBuildFault>,
     deformation: Option<test_support::DeformationBuildFault>,
     animation: Option<test_support::AnimationBuildFault>,
     profile: profile::ProfileBuildFault,
-    planning: Option<materialization::NodeScenePlanningFault>,
     panic_central_validator: bool,
 }
 
@@ -117,15 +70,12 @@ struct NodeSceneBuildFaults {
 impl NodeSceneBuildFaults {
     const fn none() -> Self {
         Self {
-            directory_revision: None,
-            evidence_revision: None,
             alter_first_authored_transform: false,
             appearance: None,
             spatial: None,
             deformation: None,
             animation: None,
             profile: profile::ProfileBuildFault::none(),
-            planning: None,
             panic_central_validator: false,
         }
     }
@@ -180,52 +130,6 @@ impl NodeSceneBuildFaults {
     }
 }
 
-#[cfg(test)]
-type PreparedNodeStoreFailure = PreparedStoreFailure<RecordBlock, NodeSceneOutcomeEvidenceSchema>;
-#[cfg(test)]
-type ActivatedNodeSceneCandidate<
-    'inv,
-    O = SceneConstructionOwner,
-    PP = SceneConstructionPhase,
-    U = SceneConstructionUnit,
-> = CanonicalFinal<
-    CanonicalCandidateStoreSession<
-        'inv,
-        O,
-        PP,
-        U,
-        materialization::NodeSceneLaneOutput,
-        materialization::NodeSceneLaneValidationProof,
-        RecordBlock,
-        SceneDirectorySchema,
-        RecordBlock,
-        NodeSceneOutcomeEvidenceSchema,
-    >,
->;
-#[cfg(test)]
-type RejectedNodeSceneActivation<'inv, O, PP, U> = CanonicalFinal<
-    RejectedCanonicalStoreSession<'inv, O, PP, U, materialization::NodeSceneLaneRejection>,
->;
-#[cfg(test)]
-type NeverActivatedNodeScene<'inv, O, PP, U, L = TerminalStoreLineage> = CanonicalFinal<
-    NeverActivatedStoreSession<'inv, O, PP, U, materialization::NodeSceneLaneRejection, L>,
->;
-#[cfg(test)]
-type CentrallyRejectedNodeScene<'inv, O, PP, U> = CanonicalFinal<
-    CentrallyRejectedCanonicalStoreSession<
-        'inv,
-        O,
-        PP,
-        U,
-        materialization::NodeSceneLaneRejection,
-        RecordBlock,
-        NodeSceneOutcomeEvidenceSchema,
-    >,
->;
-#[cfg(test)]
-type InterruptedNodeScene<'inv, O, PP, U> = CanonicalFinal<
-    InterruptedCanonicalStoreSession<'inv, O, PP, U, RecordBlock, NodeSceneOutcomeEvidenceSchema>,
->;
 #[derive(Debug, Error)]
 pub(in crate::canonical_scene::store) enum NodeSceneConstructionRejection<E = StoreRuntimeError>
 where
@@ -253,6 +157,10 @@ where
     Planning(#[source] StorePlanError),
     #[error("canonical Scene materialization rejected the sealed construction plan")]
     Materialization(#[source] StoreRuntimeError),
+    #[error("central validation rejected the actual Scene tables")]
+    CentralValidation,
+    #[error("central validation of the materialized Scene was interrupted")]
+    CentralValidationInterrupted(#[source] StoreRuntimeError),
 }
 
 impl<E> NodeSceneConstructionRejection<E>
@@ -272,104 +180,14 @@ where
             Self::Aggregate(_) => NODE_SCENE_AGGREGATE_AUTHORING_REJECTION_CODE,
             Self::Planning(_) => NODE_SCENE_PLANNING_REJECTION_CODE,
             Self::Materialization(_) => NODE_SCENE_STORAGE_REJECTION_CODE,
+            Self::CentralValidation => NODE_SCENE_BUILD_INVARIANT_CODE,
+            Self::CentralValidationInterrupted(_) => NODE_SCENE_BUILD_INVARIANT_CODE,
         }
     }
 }
 
-/// Retained, centrally validated materialization owner awaiting the final parser outcome.
-#[must_use = "a pending node Scene draft owner must be centrally prepared or deliberately dropped"]
-#[cfg(test)]
-pub(in crate::canonical_scene::store) struct PendingNodeSceneDraft<
-    'inv,
-    O = SceneConstructionOwner,
-    PP = SceneConstructionPhase,
-    U = SceneConstructionUnit,
-> where
-    O: OperationOwner,
-    PP: ProgressPhase,
-    U: ProgressUnit,
-{
-    candidate: ActivatedNodeSceneCandidate<'inv, O, PP, U>,
-    generation_slots: CanonicalGenerationSlots<'inv, NodeSceneLaneGenerationRejection>,
-    failure_fallback: CanonicalCauseSlot<'inv, StoreRuntimeError>,
-    final_progress: FinalProgress<PP, U>,
-}
-
-/// The exact outcome of source-backed materialization before central graph validation.
-#[must_use = "a node Scene draft build owns either central validation work or a failure"]
-#[allow(
-    clippy::large_enum_variant,
-    reason = "the failure owner stays inline so materialization preserves exact containment"
-)]
-#[cfg(test)]
-pub(in crate::canonical_scene::store) enum NodeSceneDraftBuild<
-    'inv,
-    O = SceneConstructionOwner,
-    PP = SceneConstructionPhase,
-    U = SceneConstructionUnit,
-> where
-    O: OperationOwner,
-    PP: ProgressPhase,
-    U: ProgressUnit,
-{
-    Draft {
-        owner: PendingNodeSceneDraft<'inv, O, PP, U>,
-    },
-    Failure {
-        authoring_rejection: Option<NodeSceneConstructionRejection<StoreRuntimeError>>,
-        // Keep the prepared physical publication last so a future rejection payload destructor
-        // cannot unwind after its containment owner has already been released.
-        prepared: PreparedNodeSceneFailure,
-    },
-}
-
-/// Failure continuation retained by the import session until every parser-owned reservation has
-/// been released. No terminal ledger snapshot is frozen while this owner is pending.
-#[cfg(test)]
-#[must_use = "a pending Scene failure must be prepared after parser storage is released"]
-#[allow(
-    clippy::large_enum_variant,
-    reason = "all linear failure states remain inline so deferred preparation cannot allocate"
-)]
-pub(in crate::canonical_scene::store) enum PendingNodeSceneFailure<
-    'inv,
-    O,
-    PP,
-    U,
-    L = TerminalStoreLineage,
-> where
-    O: OperationOwner,
-    PP: ProgressPhase,
-    U: ProgressUnit,
-{
-    ActivationRejected {
-        owner: RejectedNodeSceneActivation<'inv, O, PP, U>,
-        evidence_plan: RecordPlan,
-        evidence_counts: SceneEvidenceCounts,
-        final_progress: FinalProgress<PP, U>,
-    },
-    NeverActivated {
-        owner: NeverActivatedNodeScene<'inv, O, PP, U, L>,
-        evidence_plan: RecordPlan,
-        evidence_counts: SceneEvidenceCounts,
-        final_progress: FinalProgress<PP, U>,
-    },
-    CentralRejected {
-        owner: CentrallyRejectedNodeScene<'inv, O, PP, U>,
-        evidence_counts: SceneEvidenceCounts,
-        final_progress: FinalProgress<PP, U>,
-    },
-    CentralInterrupted {
-        owner: InterruptedNodeScene<'inv, O, PP, U>,
-        evidence_counts: SceneEvidenceCounts,
-        final_progress: FinalProgress<PP, U>,
-    },
-    DeferredFallback(CanonicalFinal<PendingMinimalFallback<'inv, O, PP, U>>),
-}
-
 #[derive(Clone, Copy)]
 pub(in crate::canonical_scene::store) struct SceneEvidenceCounts {
-    pub(in crate::canonical_scene::store) canonical_block_count: u32,
     pub(in crate::canonical_scene::store) node_count: u32,
     pub(in crate::canonical_scene::store) camera_count: u32,
     pub(in crate::canonical_scene::store) light_count: u32,
@@ -390,7 +208,6 @@ pub(in crate::canonical_scene::store) struct SceneEvidenceCounts {
     pub(in crate::canonical_scene::store) morph_delta_count: u32,
     pub(in crate::canonical_scene::store) animation_clip_count: u32,
     pub(in crate::canonical_scene::store) animation_channel_count: u32,
-    pub(in crate::canonical_scene::store) payload_block_count: u32,
     pub(in crate::canonical_scene::store) profile_segment_count: u32,
     pub(in crate::canonical_scene::store) profile_resource_count: u32,
     pub(in crate::canonical_scene::store) profile_source_count: u32,
@@ -400,7 +217,6 @@ pub(in crate::canonical_scene::store) struct SceneEvidenceCounts {
     pub(in crate::canonical_scene::store) profile_owner_count: u32,
     pub(in crate::canonical_scene::store) profile_attachment_count: u32,
     pub(in crate::canonical_scene::store) profile_metadata_entry_count: u32,
-    pub(in crate::canonical_scene::store) shareable_leaf_block_count: u32,
 }
 
 impl SceneEvidenceCounts {
@@ -429,94 +245,35 @@ impl SceneEvidenceCounts {
         })
         .ok()
     }
+}
+/// One closed set of actual owners and the proof minted for those same tables.
+/// No externally supplied proof or retained-root pairing enters this owner.
+pub(in crate::canonical_scene::store) struct NodeSceneCandidate {
+    tables: SceneTables,
+    proof: NodeSceneValidationProof,
+}
 
-    const fn authoring_rejection() -> Self {
-        Self {
-            canonical_block_count: 0,
-            node_count: 0,
-            camera_count: 0,
-            light_count: 0,
-            image_count: 0,
-            sampler_count: 0,
-            texture_count: 0,
-            material_count: 0,
-            material_binding_count: 0,
-            logical_mesh_count: 0,
-            primitive_count: 0,
-            attribute_count: 0,
-            mesh_instance_count: 0,
-            skin_count: 0,
-            logical_morph_count: 0,
-            morph_definition_count: 0,
-            primitive_deformation_count: 0,
-            morph_target_count: 0,
-            morph_delta_count: 0,
-            animation_clip_count: 0,
-            animation_channel_count: 0,
-            payload_block_count: 0,
-            profile_segment_count: 0,
-            profile_resource_count: 0,
-            profile_source_count: 0,
-            profile_provenance_count: 0,
-            profile_operation_count: 0,
-            profile_parent_count: 0,
-            profile_owner_count: 0,
-            profile_attachment_count: 0,
-            profile_metadata_entry_count: 0,
-            shareable_leaf_block_count: 0,
+impl NodeSceneCandidate {
+    pub(in crate::canonical_scene::store) fn from_validated(
+        tables: SceneTables,
+        proof: NodeSceneValidationProof,
+    ) -> Self {
+        Self { tables, proof }
+    }
+
+    pub(in crate::canonical_scene::store) fn into_scene(
+        self,
+        generation: SceneGenerationId,
+        lineage: StoreOutputLineage,
+    ) -> SceneStorage {
+        SceneStorage {
+            generation,
+            tables: self.tables,
+            lineage,
+            proof: self.proof.bind_generation(generation),
+            #[cfg(test)]
+            semantic_read_fault: None,
         }
-    }
-}
-
-#[cfg(test)]
-pub(in crate::canonical_scene::store) struct PreparedNodeSceneRichFailure {
-    store: PreparedNodeStoreFailure,
-}
-
-#[cfg(test)]
-pub(in crate::canonical_scene::store) struct PreparedNodeSceneFallback {
-    store: PreparedStoreFallback,
-}
-
-#[cfg(test)]
-pub(in crate::canonical_scene::store) struct NodeSceneFallback {
-    _fallback: PublishedStoreFallbackOutput,
-    ledger_evidence: StoreLedgerEvidence,
-}
-
-#[cfg(test)]
-impl NodeSceneFallback {
-    pub(in crate::canonical_scene::store) const fn ledger_evidence(&self) -> &StoreLedgerEvidence {
-        &self.ledger_evidence
-    }
-}
-
-#[cfg(test)]
-#[must_use = "every prepared node Scene failure owns an exact frozen publication"]
-#[allow(
-    clippy::large_enum_variant,
-    reason = "prepared failure owners remain inline so terminal handoff is allocation-free"
-)]
-pub(in crate::canonical_scene::store) enum PreparedNodeSceneFailure {
-    RichFailure(PreparedNodeSceneRichFailure),
-    MinimalFallback(PreparedNodeSceneFallback),
-}
-
-#[must_use = "every prepared node Scene owns an exact frozen publication"]
-#[allow(
-    clippy::large_enum_variant,
-    reason = "prepared publication owners remain inline so terminal handoff is allocation-free"
-)]
-#[cfg(test)]
-pub(in crate::canonical_scene::store) enum PreparedNodeSceneConstruction {
-    Publication(PreparedNodeScenePublication),
-    Failure(PreparedNodeSceneFailure),
-}
-
-#[cfg(test)]
-impl From<PreparedNodeSceneFailure> for PreparedNodeSceneConstruction {
-    fn from(failure: PreparedNodeSceneFailure) -> Self {
-        Self::Failure(failure)
     }
 }
 
@@ -524,13 +281,17 @@ impl From<PreparedNodeSceneFailure> for PreparedNodeSceneConstruction {
 pub(in crate::canonical_scene::store) struct SceneStorage {
     generation: SceneGenerationId,
     tables: super::super::typed_storage::SceneTables,
-    canonical: PublishedCanonicalStore<RecordBlock, SceneDirectorySchema>,
+    lineage: StoreOutputLineage,
     proof: NodeSceneValidationProof,
     #[cfg(test)]
     semantic_read_fault: Option<semantic::NodeSceneSemanticReadFault>,
 }
 
 impl SceneStorage {
+    pub(in crate::canonical_scene::store) fn lineage(&self) -> &StoreOutputLineage {
+        &self.lineage
+    }
+
     pub(in crate::canonical_scene::store) fn read_nodes(
         &self,
     ) -> &super::super::typed_storage::NodeStorage {
@@ -575,34 +336,4 @@ impl SceneStorage {
     pub(in crate::canonical_scene::store) const fn read_proof(&self) -> &NodeSceneValidationProof {
         &self.proof
     }
-}
-
-#[cfg(test)]
-pub(in crate::canonical_scene::store) struct NodeSceneSuccessReport {
-    outcome_evidence: PublishedOutcomeEvidenceStore<RecordBlock, NodeSceneOutcomeEvidenceSchema>,
-    ledger_evidence: StoreLedgerEvidence,
-}
-
-#[cfg(test)]
-pub(in crate::canonical_scene::store) struct NodeSceneSuccessParts {
-    pub(in crate::canonical_scene::store) scene: SceneStorage,
-    pub(in crate::canonical_scene::store) report: NodeSceneSuccessReport,
-}
-
-#[cfg(test)]
-pub(in crate::canonical_scene::store) struct NodeSceneRichFailure {
-    outcome_evidence: PublishedRichFailureStore<RecordBlock, NodeSceneOutcomeEvidenceSchema>,
-    ledger_evidence: StoreLedgerEvidence,
-}
-
-#[must_use = "the terminal owns the exact node Scene construction outcome"]
-#[allow(
-    clippy::large_enum_variant,
-    reason = "published Scene and evidence owners remain inline so handoff is a pure ownership move"
-)]
-#[cfg(test)]
-pub(in crate::canonical_scene::store) enum NodeSceneConstructionTerminal {
-    Success(NodeSceneSuccessParts),
-    RichFailure(NodeSceneRichFailure),
-    MinimalFallback(NodeSceneFallback),
 }

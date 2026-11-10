@@ -113,7 +113,7 @@ fn source_appearance(account: &PhysicalStorageAccount, nonzero: bool) -> NodeSce
         ),
     );
     let mut construction_root_1 =
-        crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new();
+        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let parts = successful_parts(
         NodeSceneTestTransaction::with_account(
             &mut construction_root_1,
@@ -182,7 +182,7 @@ fn changed_lengths_retain_only_rows_and_rebind_exact_owners_to_own_and_scene_par
         "Scene, one Material, one TextureBinding"
     );
     let mut invocation_root_1 =
-        crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new();
+        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let output = retain_edit(&mut invocation_root_1, pending);
     let tables = output.output();
     let before = &source.scene.tables.appearance;
@@ -314,7 +314,7 @@ fn unchanged_lengths_share_both_owners_and_equal_bytes_cannot_substitute_payload
     .unwrap();
     assert_eq!(pending.counts.profile.target_count.as_u32(), 1);
     let mut invocation_root_2 =
-        crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new();
+        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let output = retain_edit(&mut invocation_root_2, pending);
     assert!(std::ptr::eq(
         source.scene.tables.appearance.rows.as_ref(),
@@ -371,7 +371,7 @@ fn interrupted_appearance_retention_releases_new_rows_and_preserves_both_source_
         let polls = Arc::new(AtomicUsize::new(0));
         let armed = Arc::new(AtomicBool::new(false));
         let mut invocation_root_3 =
-            crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new();
+            crate::canonical_scene::store::construction::SceneInvocationRoot::new();
         let result = retain_controlled_edit(
             &mut invocation_root_3,
             pending,

@@ -8,10 +8,8 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use baozi_operation::__retained_store_integration::activation::{
-    FiniteCanonicalInvocationOutcome, FiniteCanonicalOperationPublication, StoreInvocationError,
-};
 use baozi_operation::__retained_store_integration::authority::PreparedFiniteStoreEvidenceOnlyOutcome;
+use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
 use baozi_operation::{
     CancellationOrigin, CancellationSignal, ControlCause, CounterClass, LedgerCause,
     StorePreparationFailureClass, StoreTerminalCause,
@@ -19,6 +17,8 @@ use baozi_operation::{
 
 use super::*;
 use crate::{PostProcessControl, test_fixtures};
+use baozi_core::__scene_integration::integration::scene_output_lineage;
+use baozi_operation::__retained_store_integration::authority::FiniteStoreEntry;
 
 struct CountPolls {
     polls: Arc<AtomicUsize>,
@@ -47,7 +47,7 @@ impl From<StoreRuntimeError> for TestError {
 fn with_operation<T>(
     polls: &Arc<AtomicUsize>,
     body: impl for<'inv> FnMut(&mut EditOperation<'inv>, RuntimeKeys, u64) -> T,
-) -> (FiniteCanonicalOperationPublication, T) {
+) -> (PreparedFiniteStoreEvidenceOnlyOutcome, T) {
     with_operation_and_cancel_at(polls, &Arc::new(AtomicUsize::new(usize::MAX)), body)
 }
 
@@ -55,7 +55,7 @@ fn with_operation_and_cancel_at<T>(
     polls: &Arc<AtomicUsize>,
     cancel_at: &Arc<AtomicUsize>,
     mut body: impl for<'inv> FnMut(&mut EditOperation<'inv>, RuntimeKeys, u64) -> T,
-) -> (FiniteCanonicalOperationPublication, T) {
+) -> (PreparedFiniteStoreEvidenceOnlyOutcome, T) {
     let scene = test_fixtures::canonical_triangle_scene();
     let control = PostProcessControl::default().with_cancellation_signal(CountPolls {
         polls: Arc::clone(polls),
@@ -74,16 +74,14 @@ fn with_operation_and_cancel_at<T>(
 }
 
 fn assert_failed_prefix(
-    operation: FiniteCanonicalOperationPublication,
+    operation: PreparedFiniteStoreEvidenceOnlyOutcome,
     keys: RuntimeKeys,
     class: StorePreparationFailureClass,
     attempted: u64,
     consumed: u64,
 ) {
     // An ignored adapter failure must still refuse success and retain usable evidence.
-    let FiniteCanonicalOperationPublication::EvidenceOnly(prepared) = operation else {
-        panic!("the fixture must preserve its unchanged request");
-    };
+    let prepared = operation;
     let PreparedFiniteStoreEvidenceOnlyOutcome::MinimalFallback(fallback) = prepared else {
         panic!("unfinished or rejected runtime work must prevent success");
     };
@@ -265,96 +263,81 @@ fn idle_success_and_known_error_explicitly_close_without_abandonment() {
             polls: Arc::clone(&polls),
             cancel_at: Arc::new(AtomicUsize::new(usize::MAX)),
         });
-        let (writer, _, _) = SceneEditBootstrap::try_new().unwrap().into_parts();
+        let writer = writer_limits().unwrap();
         let (keys, ledger, plan) =
             plan_selected_runtime(writer, crate::PostProcessBudgets::default()).unwrap();
-        let mut host = EditHost::new();
-        let mut initial = 0;
-        let finish = baozi_core::__scene_integration::integration::run_finite_scene_edit_body(
-            &mut host,
-            &scene,
-            control.into_runtime(),
-            ledger,
-            plan,
-            |parts, disposition| {
-                let mut operation = parts.startup.attach().unwrap();
-                let baseline = operation
-                    .with_exclusive_execution::<_, StoreInvocationError>(|active| {
-                        active.dimension_state(keys.work)
-                    })
-                    .unwrap();
-                assert_eq!(baseline.attempted(), baseline.consumed());
-                initial = baseline.consumed();
-                let mut physical = [0; 3];
-                let mut polls_at_exit = 0;
-                let result = with_execution(&mut operation, keys, |active| {
-                    assert_eq!(
-                        active.work_counters(keys.work).unwrap(),
-                        (initial, initial, 0)
-                    );
-                    for (index, destination) in physical.iter_mut().enumerate() {
-                        run_unit(active, || *destination = index + 1)?;
-                        let completed = initial + index as u64 + 1;
-                        assert_eq!(
-                            active.work_counters(keys.work).unwrap(),
-                            (completed, completed, 0)
-                        );
-                    }
-                    polls_at_exit = polls.load(Ordering::Relaxed);
-                    if known_error {
-                        Err(TestError::Callback("known idle error"))
-                    } else {
-                        Ok(())
-                    }
-                });
-                assert_eq!(physical, [1, 2, 3]);
-                if known_error {
-                    assert_eq!(result, Err(TestError::Callback("known idle error")));
-                } else {
-                    assert_eq!(result, Ok(()));
-                }
+        let mut root = EditRoot::new();
+        let mut entry = FiniteStoreEntry::new(scene_output_lineage(&scene).account());
+        let mut operation = root
+            .bind_output(&mut entry, control.into_runtime(), ledger, plan)
+            .unwrap()
+            .attach()
+            .unwrap();
+        let baseline = operation
+            .with_exclusive_execution::<_, StoreInvocationError>(|active| {
+                active.dimension_state(keys.work)
+            })
+            .unwrap();
+        assert_eq!(baseline.attempted(), baseline.consumed());
+        let initial = baseline.consumed();
+        let mut physical = [0; 3];
+        let mut polls_at_exit = 0;
+        let result = with_execution(&mut operation, keys, |active| {
+            assert_eq!(
+                active.work_counters(keys.work).unwrap(),
+                (initial, initial, 0)
+            );
+            for (index, destination) in physical.iter_mut().enumerate() {
+                run_unit(active, || *destination = index + 1)?;
+                let completed = initial + index as u64 + 1;
                 assert_eq!(
-                    polls.load(Ordering::Relaxed),
-                    polls_at_exit + usize::from(!known_error)
+                    active.work_counters(keys.work).unwrap(),
+                    (completed, completed, 0)
                 );
-                if known_error {
-                    operation.request_minimal_fallback(disposition, 41).unwrap();
-                } else {
-                    operation.request_unchanged(disposition).unwrap();
-                }
+            }
+            polls_at_exit = polls.load(Ordering::Relaxed);
+            if known_error {
+                Err(TestError::Callback("known idle error"))
+            } else {
                 Ok(())
-            },
-        )
-        .unwrap();
-        let FiniteCanonicalInvocationOutcome::Operation(operation) =
-            finish.resume().unwrap().outcome
-        else {
-            panic!("the body must preserve its explicit terminal request");
+            }
+        });
+        assert_eq!(physical, [1, 2, 3]);
+        if known_error {
+            assert_eq!(result, Err(TestError::Callback("known idle error")));
+        } else {
+            assert_eq!(result, Ok(()));
+        }
+        assert_eq!(
+            polls.load(Ordering::Relaxed),
+            polls_at_exit + usize::from(!known_error)
+        );
+        let publication = if known_error {
+            PreparedFiniteStoreEvidenceOnlyOutcome::MinimalFallback(
+                operation.prepare_minimal_fallback(41).unwrap(),
+            )
+        } else {
+            operation
+                .prepare_evidence_only_success(final_progress())
+                .unwrap()
         };
-        let (facts, _terminal_account) =
-            match (known_error, operation.finish(final_progress()).unwrap()) {
-                (
-                    false,
-                    FiniteCanonicalOperationPublication::EvidenceOnly(
-                        PreparedFiniteStoreEvidenceOnlyOutcome::Success(success),
-                    ),
-                ) => {
-                    let handoff = success.handoff();
-                    (handoff.facts, handoff.terminal_account)
-                }
-                (true, FiniteCanonicalOperationPublication::MinimalFallback(fallback)) => {
-                    let handoff = fallback.handoff();
-                    let StoreTerminalCause::Failure(cause) =
-                        handoff.facts.header().terminal_cause()
-                    else {
-                        panic!("a handled semantic error retains its requested failure");
-                    };
-                    assert_eq!(cause.class(), StorePreparationFailureClass::Requested);
-                    assert_eq!(cause.code(), 41);
-                    (handoff.facts, handoff.terminal_account)
-                }
-                _ => panic!("resolved success and handled failure must not become abandonment"),
-            };
+        let (facts, _terminal_account) = match (known_error, publication) {
+            (false, PreparedFiniteStoreEvidenceOnlyOutcome::Success(success)) => {
+                let handoff = success.handoff();
+                (handoff.facts, handoff.terminal_account)
+            }
+            (true, PreparedFiniteStoreEvidenceOnlyOutcome::MinimalFallback(fallback)) => {
+                let handoff = fallback.handoff();
+                let StoreTerminalCause::Failure(cause) = handoff.facts.header().terminal_cause()
+                else {
+                    panic!("a handled semantic error retains its requested failure");
+                };
+                assert_eq!(cause.class(), StorePreparationFailureClass::Requested);
+                assert_eq!(cause.code(), 41);
+                (handoff.facts, handoff.terminal_account)
+            }
+            _ => panic!("resolved success and handled failure must not become abandonment"),
+        };
         if !known_error {
             assert_eq!(facts.header().terminal_cause(), StoreTerminalCause::Success);
         }
@@ -589,9 +572,7 @@ fn scratch_share_between_leaves_keeps_one_authority_and_releases_physical_storag
         assert!(!after.poisoned());
         (keys, initial)
     });
-    let FiniteCanonicalOperationPublication::EvidenceOnly(prepared) = operation else {
-        panic!("the fixture must preserve its unchanged request");
-    };
+    let prepared = operation;
     let PreparedFiniteStoreEvidenceOnlyOutcome::Success(success) = prepared else {
         panic!("scratch sharing must not abandon the idle producer sequence");
     };
@@ -794,7 +775,7 @@ fn mapping_scratch_observes_entry_reservation_and_exit_control_before_returning_
         (1, false, 3),
     ] {
         let scene = test_fixtures::canonical_triangle_scene();
-        let (writer, _, _) = SceneEditBootstrap::try_new().unwrap().into_parts();
+        let writer = writer_limits().unwrap();
         let (keys, ledger, start) =
             plan_selected_runtime(writer, crate::PostProcessBudgets::default()).unwrap();
         let (foreign, _, _) =
@@ -805,66 +786,53 @@ fn mapping_scratch_observes_entry_reservation_and_exit_control_before_returning_
             polls: Arc::clone(&polls),
             cancel_at: Arc::clone(&cancel_at),
         });
-        let mut host = EditHost::new();
-        let observed = std::cell::Cell::new(false);
-        let finish = baozi_core::__scene_integration::integration::run_finite_scene_edit_body(
-            &mut host,
-            &scene,
-            control.into_runtime(),
-            ledger,
-            start,
-            |parts, disposition| {
-                let mut operation = parts.startup.attach().unwrap();
-                let before = operation.physical_storage_snapshot();
-                polls.store(0, Ordering::Relaxed);
-                cancel_at.store(cancel_poll, Ordering::Relaxed);
-                let entered = std::cell::Cell::new(false);
-                let result = with_execution(&mut operation, keys, |runtime| {
-                    entered.set(true);
-                    SceneGeometryPlanStorage::try_new(
-                        runtime,
-                        if foreign_phase {
-                            foreign.planning
-                        } else {
-                            keys.planning
-                        },
-                        keys.scratch,
-                        count,
-                    )
-                });
-                match result {
-                    Err(StoreRuntimeError::Control(ControlCause::Cancelled {
-                        origin: CancellationOrigin::Signal,
-                    })) if cancel_poll != usize::MAX => {
-                        assert_eq!(entered.get(), cancel_poll != 1);
-                    }
-                    Ok(owner) if cancel_poll == usize::MAX => {
-                        assert!(entered.get());
-                        drop(owner);
-                    }
-                    _ => panic!("the actual mapping boundary must retain control precedence"),
-                }
-                assert_eq!(polls.load(Ordering::Relaxed), cancel_poll.min(3));
-                let after = operation.physical_storage_snapshot();
-                assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
-                assert_eq!(
-                    after.live_retained_allocations(),
-                    before.live_retained_allocations()
-                );
-                assert!(!after.poisoned());
-                observed.set(true);
-                operation.request_unchanged(disposition).unwrap();
-                Ok(())
-            },
-        )
-        .unwrap();
-        let FiniteCanonicalInvocationOutcome::Operation(operation) =
-            finish.resume().unwrap().outcome
-        else {
-            panic!("the actual mapping witness must retain its original finite request");
-        };
-        let _publication = operation.finish(final_progress()).unwrap();
-        assert!(observed.get());
+        let mut root = EditRoot::new();
+        let mut entry = FiniteStoreEntry::new(scene_output_lineage(&scene).account());
+        let mut operation = root
+            .bind_output(&mut entry, control.into_runtime(), ledger, start)
+            .unwrap()
+            .attach()
+            .unwrap();
+        let before = operation.physical_storage_snapshot();
+        polls.store(0, Ordering::Relaxed);
+        cancel_at.store(cancel_poll, Ordering::Relaxed);
+        let entered = std::cell::Cell::new(false);
+        let result = with_execution(&mut operation, keys, |runtime| {
+            entered.set(true);
+            SceneGeometryPlanStorage::try_new(
+                runtime,
+                if foreign_phase {
+                    foreign.planning
+                } else {
+                    keys.planning
+                },
+                keys.scratch,
+                count,
+            )
+        });
+        match result {
+            Err(StoreRuntimeError::Control(ControlCause::Cancelled {
+                origin: CancellationOrigin::Signal,
+            })) if cancel_poll != usize::MAX => {
+                assert_eq!(entered.get(), cancel_poll != 1);
+            }
+            Ok(owner) if cancel_poll == usize::MAX => {
+                assert!(entered.get());
+                drop(owner);
+            }
+            _ => panic!("the actual mapping boundary must retain control precedence"),
+        }
+        assert_eq!(polls.load(Ordering::Relaxed), cancel_poll.min(3));
+        let after = operation.physical_storage_snapshot();
+        assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
+        assert_eq!(
+            after.live_retained_allocations(),
+            before.live_retained_allocations()
+        );
+        assert!(!after.poisoned());
+        let _publication = operation
+            .prepare_evidence_only_success(final_progress())
+            .unwrap();
     }
 }
 
@@ -872,34 +840,26 @@ fn mapping_scratch_observes_entry_reservation_and_exit_control_before_returning_
 fn invocation_classification_leaves_the_original_error_owned_after_host_and_source_exit() {
     let (error, keys) = {
         let scene = test_fixtures::canonical_triangle_scene();
-        let (writer, requirements, _) = SceneEditBootstrap::try_new().unwrap().into_parts();
-        let mut requirements = Some(requirements);
+        let writer = writer_limits().unwrap();
         let (keys, ledger, start) =
             plan_selected_runtime(writer, crate::PostProcessBudgets::default()).unwrap();
         let (foreign, _, _) =
             plan_selected_runtime(writer, crate::PostProcessBudgets::default()).unwrap();
-        let mut host = EditHost::new();
-        let body = baozi_core::__scene_integration::integration::run_finite_scene_edit_body(
-            &mut host,
-            &scene,
-            PostProcessControl::default().into_runtime(),
-            ledger,
-            start,
-            |parts, _| {
-                let operation = parts.startup.attach().unwrap();
-                match operation.into_session_outcome_owner(
-                    foreign.session_policy(),
-                    writer,
-                    requirements.take().expect("the body runs at most once"),
-                ) {
-                    Err(error) => Err(error),
-                    Ok(_) => panic!("a foreign policy cannot own the original invocation"),
-                }
-            },
-        );
-        let error = match body {
+        let mut root = EditRoot::new();
+        let mut entry = FiniteStoreEntry::new(scene_output_lineage(&scene).account());
+        let operation = root
+            .bind_output(
+                &mut entry,
+                PostProcessControl::default().into_runtime(),
+                ledger,
+                start,
+            )
+            .unwrap()
+            .attach()
+            .unwrap();
+        let error = match operation.try_output_assembly(foreign.output_policy(), None) {
             Err(error) => error,
-            Ok(_) => panic!("the body must return its actual foreign-policy error"),
+            Ok(_) => panic!("a foreign policy cannot own the original invocation"),
         };
         (error, keys)
     };

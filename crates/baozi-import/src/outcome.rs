@@ -9,7 +9,7 @@ use crate::loss::ImportLossEvidence;
 use crate::metered_storage::AccountedVec;
 use crate::resource_graph::SuccessfulInputManifest;
 use crate::source_scope::SourceScopeRecord;
-use crate::store::{ImportStoreMinimalFallback, ImportStoreRichFailure, ImportStoreSuccessReport};
+use crate::store::ImportStoreMinimalFallback;
 use baozi_core::{FormatId, SceneGenerationId, ValidatedScene};
 use baozi_io::AssetPath;
 use baozi_operation::LedgerLimitsError;
@@ -220,7 +220,6 @@ pub struct ImportReport {
 #[must_use = "import evidence retains the successful publication and terminal ledger"]
 pub struct ImportEvidence {
     scene_generation: SceneGenerationId,
-    _scene_report: ImportStoreSuccessReport,
     source: AssetPath,
     format: Arc<FormatDescriptor>,
     detection: AccountedVec<DetectionEvidence>,
@@ -236,7 +235,6 @@ pub struct ImportEvidence {
 
 pub(crate) struct ImportReportParts {
     pub scene: ValidatedScene,
-    pub scene_report: ImportStoreSuccessReport,
     pub source: AssetPath,
     pub format: Arc<FormatDescriptor>,
     pub detection: AccountedVec<DetectionEvidence>,
@@ -257,7 +255,6 @@ impl ImportReport {
             scene: parts.scene,
             evidence: ImportEvidence {
                 scene_generation,
-                _scene_report: parts.scene_report,
                 source: parts.source,
                 format: parts.format,
                 detection: parts.detection,
@@ -606,9 +603,8 @@ impl fmt::Debug for ImportFailure {
     }
 }
 
-pub(crate) enum ImportFailureStoreOwner {
-    Rich { _owner: ImportStoreRichFailure },
-    Minimal { _owner: ImportStoreMinimalFallback },
+pub(crate) struct ImportFailureStoreOwner {
+    pub(crate) _owner: ImportStoreMinimalFallback,
 }
 
 impl fmt::Display for ImportFailure {

@@ -93,6 +93,15 @@ fn cancellation_during_later_preparation_validation_and_publication_returns_orig
             );
         }
         let PostProcessRunError::Preparation { failure } = &failure else {
+            if let PostProcessRunError::Invocation { failure } = &failure {
+                assert!(matches!(
+                    failure.original_freeze_control(),
+                    Some(baozi_operation::ControlCause::Cancelled { .. })
+                ));
+                assert!(failure.domain().is_some());
+                assert!(failure.has_residue());
+                continue;
+            }
             panic!("preparation failure")
         };
         if let Some(resources) = failure.resources() {

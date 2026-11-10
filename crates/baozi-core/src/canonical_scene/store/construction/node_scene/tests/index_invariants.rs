@@ -59,7 +59,7 @@ fn source_bad_index_preserves_nonzero_primitive_and_corner_in_the_public_error()
             animation,
             profile.batch(),
         );
-        let mut host = SceneCanonicalInvocationHost::new();
+        let mut host = SceneInvocationRoot::new();
         let failure = {
             let draft = NodeSceneTestTransaction::with_account(
                 &mut host,
@@ -78,7 +78,7 @@ fn source_bad_index_preserves_nonzero_primitive_and_corner_in_the_public_error()
             else {
                 panic!("an invalid source index must never produce a candidate Scene");
             };
-            let rejection = super::super::materialization::NodeSceneLaneRejection::from(rejection);
+            let rejection = super::super::SceneConstructionRejection::from(rejection);
             assert_eq!(
                 rejection.scene_validation_error(),
                 Some(crate::SceneValidationError::VertexIndexOutOfRange {
@@ -88,7 +88,7 @@ fn source_bad_index_preserves_nonzero_primitive_and_corner_in_the_public_error()
                     vertex_count: 3,
                 })
             );
-            rich_failure(
+            rejected_scene(
                 NodeSceneDraftBuild::Failure {
                     authoring_rejection: Some(rejection.into_inner()),
                     prepared,

@@ -6,7 +6,7 @@ use crate::authoring::{
     AnimationInterpolation, AnimationTargetAuthoring, AnimationTimeDomain, AuthoringRange,
 };
 use crate::dependency::DependencyOriginIssuer;
-use baozi_operation::__retained_store_integration::activation::StoreInvocationServices;
+use baozi_operation::__retained_store_integration::authority::StoreInvocationServices;
 
 fn with_execution<R>(
     owner: &mut ImportStoreSessionOwner<'_>,
@@ -74,7 +74,7 @@ fn staged_animation_descriptors_borrow_outer_payloads_before_complete_submission
         &mut invocation_root,
         ResourceLimits::default(),
         ImportOperationControl::default(),
-        SceneParseOutcome::Accepted,
+        ImportParserOutcome::Accepted,
         |owner, _account| {
             let issuer = DependencyOriginIssuer::new();
             let storage_phase = owner
@@ -198,7 +198,7 @@ fn staged_animation_descriptors_borrow_outer_payloads_before_complete_submission
             drop((times, values));
         },
     );
-    let terminal = prepared.unwrap().handoff();
+    let terminal = prepared.unwrap();
     let ImportStoreTerminalOutcome::Success { scene, .. } = &terminal else {
         panic!("the actual complete authoring batch must publish a canonical Scene")
     };

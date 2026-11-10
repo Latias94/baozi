@@ -15,7 +15,8 @@ evidence:
   - crates/baozi-operation/src/ledger.rs
   - crates/baozi-operation/src/ledger/work.rs
   - crates/baozi-operation/src/ledger/evidence.rs
-  - crates/baozi-operation/src/concrete_store/activation/preflight.rs
+  - crates/baozi-operation/src/concrete_store/execution/exclusive/actions/output.rs
+  - crates/baozi-operation/src/retained/typed_output.rs
   - docs/research/2026-11-02-typed-format-context-design.md
   - crates/baozi-import/src/scope.rs
   - crates/baozi-import/src/metered_storage.rs
@@ -273,10 +274,18 @@ keeping physical allocation ownership separate. Chosen.
 ### Ordinary Handle Work
 
 Ordinary retained-handle cloning and construction consume the operation's general work budget.
-Their envelope is independent of the number of record-store Scene members: resource acquisition,
-manifest ownership, and report ownership also share retained handles. Scene structural-work limits
-cover the actual record-store assembly and publication work. A typed-domain cutover can reduce that
-record count without reducing the work admitted for unrelated resource ownership.
+Their envelope is independent of the number of Scene publications: resource acquisition,
+manifest ownership, report ownership and inherited domain data also share retained handles. A
+changed import or edit commits one actual Scene output. A read-only operation commits zero Scene
+outputs. Outcome-evidence commitments count retained evidence members, never bytes. Logical
+initialized bytes, live allocation envelopes and process RSS remain distinct measurements.
+
+The typed-output terminal path uses the original numerical invocation and physical account. It
+checks the candidate's non-reused operation identity, real evidence closure, destination commitments,
+final control and account eligibility. It contains no Scene directory or count-mirror allocation and
+cannot classify a changed Scene as evidence-only success. Removing those records also removes their
+construction and validation work; it does not erase work for unrelated retained owners. The import
+catalog revision is 3 and the preparation action contract is `typed-scene-preparation-actions/v8`.
 
 ## Consequences
 

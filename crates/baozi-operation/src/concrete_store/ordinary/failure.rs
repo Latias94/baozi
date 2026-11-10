@@ -1,5 +1,8 @@
 use super::*;
+#[cfg(test)]
 use crate::retained::RetainedFailureWorkControl;
+#[cfg(test)]
+use crate::retained::{BlockEmplacer, BlockPlacement, RetainedAllocationPlan};
 
 pub(in crate::concrete_store) struct StoreFailureEvidenceLoan<'op, O, PP, U>
 where
@@ -37,6 +40,7 @@ where
         &mut self.publication
     }
 
+    #[cfg(test)]
     pub(in crate::concrete_store) fn try_retain_protected<Kind, Tag>(
         &mut self,
         allocation: RetainedAllocationPlan,

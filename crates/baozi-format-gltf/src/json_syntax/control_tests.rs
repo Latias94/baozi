@@ -140,7 +140,7 @@ fn check_key_hash_frontier(scalar_start: usize, cancel_after: usize) -> TestResu
         assert_eq!(ledger.current_live_bytes(), 0);
         assert_eq!(ledger.active_reservations(), 0);
         assert!(ledger.current_administrative_bytes() <= ledger.peak_administrative_bytes());
-        assert_eq!(ledger.committed_canonical_members(), 0);
+        assert_eq!(ledger.committed_scene_publications(), 0);
 
         // Reuse the existing admission-only format after removing the physical probe.
         let retry = plan

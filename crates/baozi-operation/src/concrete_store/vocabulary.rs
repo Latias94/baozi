@@ -592,51 +592,6 @@ impl RetainedStoreBatchLimits {
     }
 }
 
-/// Ledger placement for one concrete retained writer.
-///
-/// The role is stable for one session vocabulary. Request-specific capacities are bound only after
-/// a complete construction plan has derived its exact retained shape.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RetainedStoreWriterRole {
-    phase: StorePhaseKey,
-    capacity_dimension: StoreDimensionKey,
-    attribution_dimension: StoreDimensionKey,
-}
-
-impl RetainedStoreWriterRole {
-    /// Creates a writer role without entering the ledger or allocator.
-    pub const fn new(
-        phase: StorePhaseKey,
-        capacity_dimension: StoreDimensionKey,
-        attribution_dimension: StoreDimensionKey,
-    ) -> Self {
-        Self {
-            phase,
-            capacity_dimension,
-            attribution_dimension,
-        }
-    }
-
-    /// Binds one request-derived fixed-capacity envelope to this stable role.
-    pub(super) const fn bind(self, limits: RetainedStoreBatchLimits) -> RetainedStoreWriterPlan {
-        RetainedStoreWriterPlan {
-            phase: self.phase,
-            capacity_dimension: self.capacity_dimension,
-            attribution_dimension: self.attribution_dimension,
-            limits,
-        }
-    }
-
-    pub(super) const fn keys_for_publication_validation(
-        self,
-    ) -> (StorePhaseKey, [StoreDimensionKey; 2]) {
-        (
-            self.phase,
-            [self.capacity_dimension, self.attribution_dimension],
-        )
-    }
-}
-
 /// Ledger placement and fixed capacities for one concrete retained writer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetainedStoreWriterPlan {
@@ -654,7 +609,12 @@ impl RetainedStoreWriterPlan {
         attribution_dimension: StoreDimensionKey,
         limits: RetainedStoreBatchLimits,
     ) -> Self {
-        RetainedStoreWriterRole::new(phase, capacity_dimension, attribution_dimension).bind(limits)
+        Self {
+            phase,
+            capacity_dimension,
+            attribution_dimension,
+            limits,
+        }
     }
 
     pub(super) const fn into_raw(self) -> RetainedWriterPlan<StorePhaseKey, StoreDimensionKey> {
@@ -1023,15 +983,12 @@ impl RetainedStoreBlockTablePlan {
     ) -> (StorePhaseKey, [StoreDimensionKey; 2]) {
         self.writer.keys_for_publication_validation()
     }
-
-    pub(super) const fn writer(self) -> RetainedStoreWriterPlan {
-        self.writer
-    }
 }
 
 /// Independent canonical and outcome-evidence table plans.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetainedStorePublicationPlan {
+    typed_output: bool,
     canonical: Option<RetainedStoreBlockTablePlan>,
     outcome_evidence: RetainedStoreBlockTablePlan,
 }
@@ -1043,6 +1000,7 @@ impl RetainedStorePublicationPlan {
         outcome_evidence: RetainedStoreBlockTablePlan,
     ) -> Self {
         Self {
+            typed_output: false,
             canonical: Some(canonical),
             outcome_evidence,
         }
@@ -1051,13 +1009,27 @@ impl RetainedStorePublicationPlan {
     /// Creates an evidence-only publication plan.
     pub const fn rich_failure(outcome_evidence: RetainedStoreBlockTablePlan) -> Self {
         Self {
+            typed_output: false,
             canonical: None,
             outcome_evidence,
         }
     }
 
-    pub(super) const fn is_success_capable(&self) -> bool {
-        self.canonical.is_some()
+    pub(super) fn typed_output(
+        writer: RetainedStoreWriterPlan,
+        evidence_writer: RetainedStoreWriterPlan,
+        evidence: Option<RetainedStoreBlockTablePlan>,
+    ) -> Self {
+        let empty = |writer| RetainedStoreBlockTablePlan {
+            writer,
+            total_blocks: 0,
+            max_new_blocks: 0,
+        };
+        Self {
+            typed_output: true,
+            canonical: Some(empty(writer)),
+            outcome_evidence: evidence.unwrap_or_else(|| empty(evidence_writer)),
+        }
     }
 
     pub(super) const fn tables_for_validation(&self) -> [Option<RetainedStoreBlockTablePlan>; 2] {
@@ -1067,6 +1039,15 @@ impl RetainedStorePublicationPlan {
     pub(super) const fn into_raw(
         self,
     ) -> RetainedPublicationPlan<StorePhaseKey, StoreDimensionKey> {
+        if self.typed_output {
+            return RetainedPublicationPlan::typed_output(
+                match self.canonical {
+                    Some(plan) => plan.into_raw(),
+                    None => unreachable!(),
+                },
+                self.outcome_evidence.into_raw(),
+            );
+        }
         match self.canonical {
             Some(canonical) => RetainedPublicationPlan::success(
                 canonical.into_raw(),

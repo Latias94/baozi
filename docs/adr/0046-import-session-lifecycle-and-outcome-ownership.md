@@ -108,7 +108,7 @@ The session owns:
 - the dependency resolver and session resource state;
 - bounded diagnostics, loss, source-scope, and graph evidence;
 - the terminal-cause latch and outcome builder; and
-- one dormant, single-use canonical Scene activation authority.
+- one operation-bound, single-use Scene submission state and its private candidate.
 
 No parser, format adapter, core construction, or facade layer may create a second import operation,
 outcome builder, or finalizer.
@@ -164,7 +164,7 @@ sequenceDiagram
     Parse-->>Parser: ParseResult<()>
     Parser-->>Session: ParseResult<()>
     Session->>Core: reconciled parser outcome at freeze
-    Core-->>Session: matched generation/proof/root handoff or failure
+    Core-->>Session: original-operation-qualified generation and Scene handoff or failure
     Session-->>Plan: exactly one ImportReport or ImportFailure
     Plan-->>Caller: same terminal result
 ```
@@ -207,12 +207,15 @@ failure, parser error or panic, or registration poison, including a racing poiso
 submission latches failure while preserving the original pending owner for safe cleanup. Missing
 submission and caught errors cannot become successful publication.
 
-Scene activation consumes the session's dormant authority once. Core receives only the bounded
-construction lane required by ADR 0045, never the import outcome-evidence owner or a second ledger.
-The session supplies its reconciled `SceneParseOutcome` at the existing freeze boundary. Core retains
-construction-brand, validation-proof, generation-admission, and prepared-root/handoff checks;
-rejection cannot reserve a generation for the candidate. Success performs one no-fail publication
-pivot and pure handoff. Failure retains zero public Scene.
+Scene construction borrows the same numerical operation used by parser services. Core receives
+bounded work, storage and control capabilities; it creates no second import ledger or finalizer.
+The session retains the actual candidate separately from parser acceptance. A failed or missing
+submission, duplicate submission, parser failure or panic drops that candidate before the original
+operation prepares its fallback. Acceptance calls the candidate's concrete publication step only
+after parser storage and execution loans have ended. That step checks the original operation identity,
+qualifies destinations, observes final control, reserves a generation, and commits the real typed
+output. Fresh import retains its actual report and ledger, without a count-only success or rich-failure
+record. Failure exposes zero public Scene.
 
 ### Terminal Cause and Outcome
 
@@ -319,7 +322,7 @@ Negative:
 | Risk | Severity | Mitigation |
 | --- | --- | --- |
 | A parser catches a construction failure and returns success | Critical | latch construction failure in the session before control returns |
-| A candidate or proof from another construction publishes | Critical | keep candidates private and verify construction brand, core proof, and prepared-root/handoff pairing |
+| A candidate or proof from another construction publishes | Critical | keep tables and proof private and verify the candidate's original numerical operation |
 | Region borrows block storage growth or escape into submission | High | use disjoint execution views, independent session issuers, and a higher-ranked result boundary |
 | Early failures bypass the canonical terminal path | Critical | create the session owner before primary binding and detection |
 | Core starts a second import ledger | Critical | pass only a bounded construction lane from the session-owned operation |
@@ -334,7 +337,7 @@ Negative:
 | Import operation owners | exactly one per admitted session | session and ledger ownership tests |
 | Terminal results | exactly one normal report/failure, or one containment error | cancellation, panic, and finalization matrix |
 | Submission misuse | zero publication for missing/duplicate submission, caught failure, post-submission error/panic, or poison | malicious format and session tests |
-| Candidate pairing | zero publication for a mismatched construction brand, proof, or prepared root | core/import handoff tests |
+| Candidate pairing | zero publication for a candidate paired with another numerical operation | core/import handoff tests |
 | Region lifetime | work/control cannot escape; owned session-bound storage can leave a region before submission | compile-fail and custom-format compile-pass coverage |
 | Parser authority leakage | zero raw operation, retained store, finalizer, or publication type | rustdoc and packaged-consumer checks |
 | Phase correctness | every cancellation stage reports the last completed public milestone | stage-boundary tests |
@@ -353,7 +356,7 @@ Negative:
 - The ordinary admitted state slot has no whole-owner `RefCell` or parser-container host fallback.
 - Only outer context submission accepts a Scene; submission and parsing return `ParseResult<()>`.
 - Missing/duplicate submission, caught failure, post-submission error/panic, and poison cannot publish.
-- Core brand/proof/root pairing and generation admission remain mandatory at freeze/handoff.
+- The private candidate, original-operation pairing and generation admission remain mandatory at finalization.
 - Success returns one centrally validated Scene; failure returns no partial Scene.
 - Terminal class and code come from one ledger-evidence authority.
 - Postprocess uses a separate operation and lifecycle.

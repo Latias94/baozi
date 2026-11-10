@@ -412,7 +412,7 @@ fn removing_tangents_removes_only_their_schema_text_and_rebases_surviving_name_r
     let plan = plan(&source);
     assert_eq!(plan.name_bytes(), original_names.len());
     let mut build = Control::default();
-    let output = plan.materialize(&mut build).unwrap();
+    let output = plan.materialize(&mut build).unwrap().0;
     assert_eq!(build.completed, plan.work());
     assert_eq!(build.strings, original_names.len() as u64);
     assert_eq!(output.names, original_names);
@@ -530,7 +530,7 @@ fn removing_target_tangent_preserves_other_primitive_tangent_conventions_and_nam
     );
     assert_eq!(plan.name_bytes(), source.names.len() - removed_name_bytes);
     let mut build = Control::default();
-    let output = plan.materialize(&mut build).unwrap();
+    let output = plan.materialize(&mut build).unwrap().0;
     assert_eq!(build.completed, plan.work());
     assert_eq!(build.strings, expected_names.len() as u64);
     assert_eq!(output.names, expected_names);
@@ -627,7 +627,7 @@ fn replace_and_add_keep_canonical_order_preserve_payloads_and_compact_removed_ra
             )
             .unwrap();
             let mut build = Control::default();
-            let output = plan.materialize(&mut build).unwrap();
+            let output = plan.materialize(&mut build).unwrap().0;
             assert_eq!(build.completed, plan.work());
             assert_eq!(build.strings, plan.name_bytes() as u64);
             assert_eq!(plan.target_row(), 1);
@@ -890,7 +890,7 @@ fn generated_f64_normals_use_the_f64_pool_and_preserve_candidate_bits() {
             source.f64_values.len() + 18
         );
         let mut build = Control::default();
-        let output = plan.materialize(&mut build).unwrap();
+        let output = plan.materialize(&mut build).unwrap().0;
         assert_eq!(build.completed, plan.work());
         assert_eq!(output.f32_values.len(), expected_f32);
         let mut validation = Control::default();
@@ -1036,7 +1036,7 @@ fn sparse_f64_survives_normal_addition_and_replacement_with_exact_work() {
             Some(source_row as u32)
         );
         let mut build = Control::default();
-        let output = plan.materialize(&mut build).unwrap();
+        let output = plan.materialize(&mut build).unwrap().0;
         assert_eq!(build.completed, plan.work());
         let mut validation = Control::default();
         assert_eq!(
@@ -1098,7 +1098,7 @@ fn add_at_end_of_position_only_range_preserves_later_primitives_and_their_tangen
     assert_eq!(plan.source_attribute(1), None);
     assert_eq!(plan.output_attribute(1), Some(2));
     let mut build = Control::default();
-    let output = plan.materialize(&mut build).unwrap();
+    let output = plan.materialize(&mut build).unwrap().0;
     assert_eq!(build.completed, plan.work());
     assert!(output.primitives[0].indices.is_none());
     assert_eq!(output.primitives[1].attributes.start(), 2);

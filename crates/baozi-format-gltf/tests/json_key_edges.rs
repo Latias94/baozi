@@ -44,7 +44,7 @@ fn assert_unpublished_failure(failure: &ImportFailure) {
     assert!(failure.diagnostics().is_empty());
     assert!(failure.source_scope_record().is_none());
     assert!(failure.scene_validation_error().is_none());
-    assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     assert!(matches!(
         failure.ledger().terminal_cause(),
         ImportTerminalCause::Failure(_)
@@ -331,7 +331,7 @@ fn cancelled_wide_scan(document: &[u8], cancel_on: usize) -> TestResult<ImportFa
     }))));
     assert_eq!(polls.load(Ordering::SeqCst), cancel_on);
     assert_released_without_dependencies(failure.ledger());
-    assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     Ok(failure)
 }
 

@@ -47,40 +47,26 @@ mod validation_control;
 /// available; private fields, single-use values, central validation, and paired handoff enforce
 /// the protocol. Format plugins use `baozi_import::authoring` instead of this internal namespace.
 ///
-/// Parser acceptance grants no Scene publication capability:
-///
-/// ```compile_fail,E0599
-/// use baozi_core::__scene_integration::integration::SceneParseOutcome;
-/// fn publish(outcome: SceneParseOutcome) { let _ = outcome.handoff(); }
-/// ```
-///
-/// Construction keeps its branded execution request private:
+/// Construction descriptions keep their input private:
 ///
 /// ```compile_fail,E0616
 /// use baozi_core::__scene_integration::integration::SceneConstruction;
 /// fn extract(construction: SceneConstruction<'_>) { let _ = construction.0; }
 /// ```
 ///
-/// Semantic validation proofs remain unforgeable despite being nameable:
+/// A validated candidate keeps its actual table owners and proof inseparable:
 ///
 /// ```compile_fail,E0616
-/// use baozi_core::__scene_integration::integration::SceneValidationProof;
-/// fn extract(proof: SceneValidationProof) { let _ = proof.scene; }
+/// use baozi_core::__scene_integration::integration::SceneCandidate;
+/// fn extract(candidate: SceneCandidate) { let _ = candidate.candidate; }
 /// ```
 ///
-/// The prepared success keeps its proof and physical owner private:
-///
-/// ```compile_fail,E0616
-/// use baozi_core::__scene_integration::integration::PreparedSceneSuccess;
-/// fn extract(prepared: PreparedSceneSuccess) { let _ = prepared.store; }
-/// ```
-///
-/// The inseparable prepared success cannot publish twice:
+/// The candidate cannot publish twice:
 ///
 /// ```compile_fail,E0382
-/// use baozi_core::__scene_integration::integration::PreparedSceneSuccess;
-/// fn duplicate(prepared: PreparedSceneSuccess) -> (PreparedSceneSuccess, PreparedSceneSuccess) {
-///     (prepared, prepared)
+/// use baozi_core::__scene_integration::integration::SceneCandidate;
+/// fn duplicate(candidate: SceneCandidate) -> (SceneCandidate, SceneCandidate) {
+///     (candidate, candidate)
 /// }
 /// ```
 #[doc(hidden)]

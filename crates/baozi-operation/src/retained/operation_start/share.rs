@@ -33,6 +33,24 @@ impl<T, D> RetainedShareWorkCompletionFailure<T, D> {
 /// Static completion adapter for the single physical clone/typed-handle implementation.
 /// Each caller lends its existing numeric frame through the admitted borrowed work.
 pub(crate) trait AdmittedShareWork<D>: Sized {
+    fn try_share_storage<T>(
+        self,
+        source: &crate::retained::SharedRetainedStorage<T>,
+    ) -> Result<
+        crate::retained::SharedRetainedStorage<T>,
+        RetainedShareWorkCompletionFailure<crate::retained::SharedRetainedStorage<T>, D>,
+    > {
+        share_allocation_after_admitted_work(self, source.allocation())
+            .map(crate::retained::SharedRetainedStorage::from_allocation)
+            .map_err(|failure| {
+                let (owner, cause) = failure.into_parts();
+                RetainedShareWorkCompletionFailure {
+                    owner: crate::retained::SharedRetainedStorage::from_allocation(owner),
+                    cause,
+                }
+            })
+    }
+
     fn complete_reference_clone(&mut self) -> Result<(), crate::ledger::LedgerCause<D>>;
     fn complete_typed_handle(self) -> Result<(), crate::ledger::LedgerCause<D>>;
     fn finish_partial(self) -> Result<(), crate::ledger::LedgerCause<D>>;

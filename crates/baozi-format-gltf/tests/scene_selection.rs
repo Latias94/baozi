@@ -349,7 +349,6 @@ fn explicit_empty_scene_keeps_a_synthetic_root_without_importing_other_nodes() -
     );
     assert_eq!(report.scene().node_count(), 0);
     assert_eq!(report.scene().root_count(), 0);
-    assert!(report.scene().canonical_block_count() > 0);
     let root = generated_root(&report);
     assert_eq!(root.parents().len(), 2);
     assert!(root.parents().any(|parent| {

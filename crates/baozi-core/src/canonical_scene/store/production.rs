@@ -105,6 +105,5 @@ pub(super) use scene::{
     SceneAuthoringAggregateError, SceneAuthoringAggregateLimit, SceneInputEnvelopeError,
     animation_limits_after_deformation, appearance_limits_after_nodes,
     deformation_limits_after_geometry, geometry_limits_after_appearance, node_limits_after_spatial,
-    profile_limits_after_animation, scene_input_terminal_attribution_slots,
-    validate_scene_aggregate,
+    profile_limits_after_animation, validate_scene_aggregate, validate_scene_input_envelope,
 };

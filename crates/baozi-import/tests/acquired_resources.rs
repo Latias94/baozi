@@ -568,7 +568,7 @@ fn registered_and_explicit_resource_tables_cannot_be_mixed_or_renumbered() {
             matches!(failure.cause(), ImportCause::Scope(abort) if matches!(abort.cause(), ScopeAbortCause::DescriptorContract { code: "authoring-resource-tables-mixed" }))
         );
         assert_eq!(observation.submitted.load(Ordering::SeqCst), 0);
-        assert_eq!(failure.ledger().committed_canonical_members(), 0);
+        assert_eq!(failure.ledger().committed_scene_publications(), 0);
         assert_eq!(failure.ledger().current_live_bytes(), 0);
         assert_eq!(failure.ledger().active_reservations(), 0);
     }
@@ -587,7 +587,7 @@ fn default_sources_do_not_make_invalid_source_metadata_valid() {
     assert!(matches!(failure.cause(), ImportCause::SceneValidation(error) if *error == expected));
     assert_eq!(failure.cause().owner(), CauseOwner::Core);
     assert_eq!(observation.submitted.load(Ordering::SeqCst), 0);
-    assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     assert_eq!(failure.ledger().current_live_bytes(), 0);
     assert_eq!(failure.ledger().active_reservations(), 0);
 }
@@ -627,7 +627,7 @@ fn registered_resources_cannot_erase_failure_latches_or_publish_after_submit_fai
             observation.submitted.load(Ordering::SeqCst),
             usize::from(mode == Mode::SubmitThenFail)
         );
-        assert_eq!(failure.ledger().committed_canonical_members(), 0);
+        assert_eq!(failure.ledger().committed_scene_publications(), 0);
         assert_eq!(failure.ledger().current_live_bytes(), 0);
         assert_eq!(failure.ledger().active_reservations(), 0);
     }

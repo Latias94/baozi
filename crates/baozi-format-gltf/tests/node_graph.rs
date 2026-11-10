@@ -247,7 +247,6 @@ fn imports_valid_forest_once_without_a_declared_scene() -> TestResult<()> {
     )?;
 
     assert!(diagnostics.is_empty());
-    assert!(report.scene().canonical_block_count() > 0);
     assert_eq!(
         report
             .source_scope_record()
@@ -273,7 +272,6 @@ fn selects_the_only_scene_when_no_default_scene_is_declared() -> TestResult<()> 
     )?;
 
     assert!(diagnostics.is_empty());
-    assert!(report.scene().canonical_block_count() > 0);
     assert_eq!(
         report
             .source_scope_record()
@@ -290,14 +288,13 @@ fn allows_the_same_root_in_multiple_scenes() -> TestResult<()> {
         r#""scene": 1, "scenes": [{ "nodes": [0] }, { "nodes": [0] }],"#,
         r#"{ "name": "SharedRoot" }"#,
     );
-    let (report, diagnostics) = import_assets(
+    let (_report, diagnostics) = import_assets(
         "graph.gltf",
         [("graph.gltf", document)],
         GltfTestOptions::memory(),
     )?;
 
     assert!(diagnostics.is_empty());
-    assert!(report.scene().canonical_block_count() > 0);
     Ok(())
 }
 
@@ -309,14 +306,13 @@ fn preserves_selected_scene_root_and_child_order() -> TestResult<()> {
            { "name": "ChildA" },
            { "name": "RootB" }"#,
     );
-    let (report, diagnostics) = import_assets(
+    let (_report, diagnostics) = import_assets(
         "graph.gltf",
         [("graph.gltf", document)],
         GltfTestOptions::memory(),
     )?;
 
     assert!(diagnostics.is_empty());
-    assert!(report.scene().canonical_block_count() > 0);
     Ok(())
 }
 
@@ -475,7 +471,6 @@ fn builds_a_wide_fanout_without_duplicate_nodes() -> TestResult<()> {
     )?;
 
     assert!(diagnostics.is_empty());
-    assert!(report.scene().canonical_block_count() > 0);
     let graph_nodes = report
         .ledger()
         .dimension(ImportDimension::GraphNodes)
@@ -525,8 +520,7 @@ fn accepts_exact_graph_limits_within_canonical_import_stack_budget() -> TestResu
             options.limits.max_graph_depth = 4;
             options.limits.max_graph_work = 7;
 
-            let report = import_graph_result(document, options)??;
-            assert!(report.scene().canonical_block_count() > 0);
+            let _report = import_graph_result(document, options)??;
             Ok(())
         })?
         .join()

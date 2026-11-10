@@ -20,8 +20,7 @@ use super::super::scene::{
     SceneAuthoringAggregateError, SceneAuthoringAggregateLimit, SceneInputEnvelopeError,
     animation_limits_after_deformation, appearance_limits_after_nodes,
     deformation_limits_after_geometry, geometry_limits_after_appearance, node_limits_after_spatial,
-    profile_limits_after_animation, scene_input_terminal_attribution_slots,
-    validate_scene_aggregate,
+    profile_limits_after_animation, validate_scene_aggregate, validate_scene_input_envelope,
 };
 use super::super::{
     AnimationAuthoringBatch, AnimationChannelAuthoring, AnimationClipAuthoring,
@@ -137,32 +136,18 @@ fn generic_scene_preflight_releases_prior_domains_after_profile_rejection() {
 }
 
 #[test]
-fn scene_terminal_slots_cover_only_the_directory_and_terminal_for_empty_and_populated_inputs() {
+fn scene_envelope_accepts_empty_and_populated_inputs() {
     let empty_roots = [];
     let empty_nodes = [];
     let empty_input = empty_scene_input(Presence::Present(&empty_roots), &empty_nodes);
-    let empty = scene_input_terminal_attribution_slots(
-        empty_input.batch(),
-        SceneValidationLimits::default(),
-    )
-    .expect("the empty Scene shape is representable");
-    // The directory and terminal each occupy one attribution slot. Every typed owner has its
-    // own physical admission and contributes no record-store member.
-    assert_eq!(empty, 2);
-    assert_eq!(
-        crate::__scene_integration::integration::maximum_scene_canonical_blocks(),
-        1
-    );
+    validate_scene_input_envelope(empty_input.batch(), SceneValidationLimits::default())
+        .expect("the empty Scene shape is representable");
 
     let roots = [NodeLocalId::new(0)];
     let nodes = [trs(Presence::Absent)];
     let populated_input = empty_scene_input(Presence::Present(&roots), &nodes);
-    let populated_nodes = scene_input_terminal_attribution_slots(
-        populated_input.batch(),
-        SceneValidationLimits::default(),
-    )
-    .expect("the populated node shape is representable");
-    assert_eq!(populated_nodes, empty);
+    validate_scene_input_envelope(populated_input.batch(), SceneValidationLimits::default())
+        .expect("the populated node shape is representable");
 }
 
 #[test]
@@ -172,7 +157,7 @@ fn scene_envelope_rejects_top_level_input_limit_overflow() {
     let node_limit_input = empty_scene_input(Presence::Present(&roots), &nodes);
 
     assert!(matches!(
-        scene_input_terminal_attribution_slots(
+        validate_scene_input_envelope(
             node_limit_input.batch(),
             SceneValidationLimits::default().with_max_nodes(1),
         ),
@@ -184,7 +169,7 @@ fn scene_envelope_rejects_top_level_input_limit_overflow() {
     ));
     let entity_limit_input = empty_scene_input(Presence::Present(&roots), &nodes);
     assert!(matches!(
-        scene_input_terminal_attribution_slots(
+        validate_scene_input_envelope(
             entity_limit_input.batch(),
             SceneValidationLimits::default().with_max_entities(1),
         ),
@@ -239,10 +224,8 @@ fn scene_envelope_does_not_inspect_invalid_nested_animation() {
         .with_max_work(0)
         .with_max_scratch_bytes(0);
 
-    let slots = scene_input_terminal_attribution_slots(input, limits)
+    validate_scene_input_envelope(input, limits)
         .expect("the envelope must not inspect invalid nested animation semantics");
-
-    assert_eq!(slots, 2);
 }
 
 #[test]
@@ -302,16 +285,14 @@ fn scene_envelope_does_not_inspect_invalid_nested_appearance() {
         .with_max_work(0)
         .with_max_canonical_bytes(0)
         .with_max_scratch_bytes(0);
-    let slots = scene_input_terminal_attribution_slots(input, limits)
-        .expect("appearance envelope should be representable without deep validation");
-
     // The binding targets an absent texture. Controlled semantic validation owns that error;
-    // top-level planning cannot traverse it or reserve retired appearance payload blocks.
-    assert_eq!(slots, 2);
+    // the input envelope reads only top-level collection lengths.
+    validate_scene_input_envelope(input, limits)
+        .expect("appearance envelope should be representable without deep validation");
 }
 
 #[test]
-fn large_typed_tables_keep_exact_terminal_slots_without_traversal_or_allocation() {
+fn large_typed_tables_validate_envelope_without_traversal_or_allocation() {
     const ROWS: usize = 4_096;
     let nodes = vec![trs(Presence::Absent); ROWS];
     let images = vec![ImageAuthoring::encoded(&[], Presence::Absent); ROWS];
@@ -396,12 +377,9 @@ fn large_typed_tables_keep_exact_terminal_slots_without_traversal_or_allocation(
         .with_max_canonical_bytes(0)
         .with_max_scratch_bytes(0);
     let allocations = allocation_counter::measure(|| {
-        assert_eq!(
-            scene_input_terminal_attribution_slots(input, limits).unwrap(),
-            2
-        );
+        validate_scene_input_envelope(input, limits).unwrap();
         assert!(matches!(
-            scene_input_terminal_attribution_slots(input, limits.with_max_entities(entities - 1)),
+            validate_scene_input_envelope(input, limits.with_max_entities(entities - 1)),
             Err(SceneInputEnvelopeError::LimitExceeded { limit: "entity lower bound", actual, maximum })
                 if actual == entities && maximum == entities - 1
         ));
@@ -530,7 +508,6 @@ fn scene_aggregate_accepts_exact_limits_and_rejects_each_one_short() {
         profile_batch.validation_work(),
     ]);
     let canonical_bytes = checked_total([
-        crate::canonical_scene::store::schema::SCENE_DIRECTORY_CANONICAL_BYTES,
         spatial_batch.canonical_bytes(),
         node_batch.canonical_bytes(),
         appearance_batch.canonical_bytes(),

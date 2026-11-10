@@ -363,7 +363,7 @@ fn replacing_an_accounted_error_releases_its_detail_before_terminal_publication(
             drop(error);
             finish_request = Some(
                 store
-                    .request_finish(disposition, SceneParseOutcome::Rejected)
+                    .request_finish(disposition, ImportParserOutcome::Rejected)
                     .unwrap(),
             );
             retained_account = Some(started_account);
@@ -373,7 +373,6 @@ fn replacing_an_accounted_error_releases_its_detail_before_terminal_publication(
     let terminal = finish_scene(finish, finish_request.unwrap()).unwrap();
     let evidence = match &terminal {
         ImportStoreTerminalOutcome::Success { evidence, .. }
-        | ImportStoreTerminalOutcome::RichFailure { evidence, .. }
         | ImportStoreTerminalOutcome::MinimalFallback { evidence, .. } => evidence,
     };
     assert_eq!(evidence.current_live_bytes(), 0);
@@ -422,7 +421,7 @@ fn ambiguous_candidate_handle_retains_its_actual_storage_after_terminal_drop() {
             retained_candidates = Some(candidates);
             finish_request = Some(
                 store
-                    .request_finish(disposition, SceneParseOutcome::Rejected)
+                    .request_finish(disposition, ImportParserOutcome::Rejected)
                     .unwrap(),
             );
             account = Some(started_account);
@@ -721,7 +720,7 @@ fn candidate_format_failure_yields_to_freeze_first_control() {
             .dimension(ImportDimension::CanonicalOutputBytes)
             .unwrap();
         assert_eq!(output.committed(), 0);
-        assert_eq!(failure.ledger().committed_canonical_members(), 0);
+        assert_eq!(failure.ledger().committed_scene_publications(), 0);
         assert_eq!(failure.ledger().current_live_bytes(), 0);
         assert_eq!(failure.ledger().active_reservations(), 0);
         drop(failure);

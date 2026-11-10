@@ -495,7 +495,7 @@ fn metadata_obeys_the_attempted_work_budget() -> TestResult<()> {
         .expect("metadata work remains observable");
     assert!(work.attempted() >= required);
     assert!(work.consumed() <= work.attempted());
-    assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     assert_eq!(failure.ledger().current_live_bytes(), 0);
     assert_eq!(failure.ledger().active_reservations(), 0);
     Ok(())
@@ -542,7 +542,7 @@ fn metadata_ordering_cancellation_stops_between_admitted_comparison_batches() ->
         )?)?;
         assert_cancelled(&failure);
         assert_eq!(polls.load(Ordering::SeqCst), cancel_on);
-        assert_eq!(failure.ledger().committed_canonical_members(), 0);
+        assert_eq!(failure.ledger().committed_scene_publications(), 0);
         assert_eq!(failure.ledger().current_live_bytes(), 0);
         assert_eq!(failure.ledger().active_reservations(), 0);
         Ok(failure)

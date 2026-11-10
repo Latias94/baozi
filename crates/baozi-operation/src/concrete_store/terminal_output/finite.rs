@@ -5,7 +5,6 @@ use crate::ControlCause;
 use crate::ledger::finite::FiniteLedgerSnapshot;
 use crate::retained::{
     FiniteRetainedOutput, FiniteRetainedOutputPayload, PreparedFiniteRetainedPublication,
-    quarantine_coupled_cause_account,
 };
 
 type RawPreparedFiniteStore = PreparedFiniteRetainedPublication<
@@ -179,17 +178,6 @@ pub enum PreparedFiniteStoreFailureOutcome<EK, ET> {
     MinimalFallback(PreparedFiniteStoreFallback),
 }
 
-impl<EK, ET> PreparedFiniteStoreFailureOutcome<EK, ET> {
-    pub(in crate::concrete_store) fn quarantine_cause_drop_failure(self) {
-        let account = match &self {
-            Self::RichFailure(prepared) => prepared.outcome_evidence.account(),
-            Self::MinimalFallback(prepared) => &prepared.terminal_account,
-        };
-        quarantine_coupled_cause_account(account);
-        std::mem::forget(self);
-    }
-}
-
 /// Finite outcomes of a success request with no retained primary output.
 pub enum PreparedFiniteStoreEvidenceOnlyOutcome {
     /// The fixed facts committed after verified fallback destruction.
@@ -243,18 +231,6 @@ pub struct PreparedFiniteStoreFallback {
 }
 
 impl PreparedFiniteStoreFallback {
-    pub(in crate::concrete_store) fn attach_original_freeze_control(
-        &mut self,
-        control: Option<ControlCause>,
-    ) {
-        self.facts.attach_original_freeze_control(control);
-    }
-
-    pub(in crate::concrete_store) fn quarantine_cause_drop_failure(self) {
-        quarantine_coupled_cause_account(&self.terminal_account);
-        std::mem::forget(self);
-    }
-
     /// Moves the original fallback, facts and independent account without new admission.
     pub fn handoff(self) -> PublishedFiniteStoreFallbackParts {
         PublishedFiniteStoreFallbackParts {
@@ -330,6 +306,7 @@ pub(in crate::concrete_store) fn classify_success<CK, CT, EK, ET>(
 ) -> PreparedFiniteStoreSuccessOutcome<CK, CT, EK, ET> {
     let (payload, facts) = into_parts(raw, domain, None);
     match payload {
+        FinitePayload::TypedOutput { .. } => unreachable_store_state(),
         FinitePayload::Success {
             canonical,
             outcome_evidence,
@@ -365,33 +342,6 @@ pub(in crate::concrete_store) fn classify_success<CK, CT, EK, ET>(
     }
 }
 
-pub(in crate::concrete_store) fn classify_frozen_success<CK, CT, EK, ET>(
-    raw: RawPreparedFiniteStore,
-    canonical_root: CanonicalStoreRef<CK, CT>,
-    evidence_root: OutcomeEvidenceStoreRef<EK, ET>,
-    domain: StoreKeyDomain,
-) -> PreparedFiniteStoreSuccess<CK, CT, EK, ET> {
-    let (payload, facts) = into_parts(raw, domain, None);
-    let FinitePayload::Success {
-        canonical,
-        outcome_evidence,
-    } = payload
-    else {
-        unreachable_store_state()
-    };
-    PreparedFiniteStoreSuccess {
-        canonical: PublishedCanonicalStore {
-            raw: canonical,
-            root: canonical_root,
-        },
-        outcome_evidence: PublishedOutcomeEvidenceStore {
-            raw: outcome_evidence,
-            root: evidence_root,
-        },
-        facts,
-    }
-}
-
 pub(in crate::concrete_store) fn classify_failure<EK, ET>(
     raw: RawPreparedFiniteStore,
     evidence_root: OutcomeEvidenceStoreRef<EK, ET>,
@@ -400,6 +350,7 @@ pub(in crate::concrete_store) fn classify_failure<EK, ET>(
 ) -> PreparedFiniteStoreFailureOutcome<EK, ET> {
     let (payload, facts) = into_parts(raw, domain, original_freeze_control);
     match payload {
+        FinitePayload::TypedOutput { .. } => unreachable_store_state(),
         FinitePayload::RichFailure(raw) => {
             PreparedFiniteStoreFailureOutcome::RichFailure(PreparedFiniteStoreFailure {
                 outcome_evidence: PublishedRichFailureStore {
@@ -429,6 +380,7 @@ pub(in crate::concrete_store) fn classify_evidence_only(
 ) -> PreparedFiniteStoreEvidenceOnlyOutcome {
     let (payload, facts) = into_parts(raw, domain, None);
     match payload {
+        FinitePayload::TypedOutput { .. } => unreachable_store_state(),
         FinitePayload::EvidenceOnlySuccess { terminal_account } => {
             PreparedFiniteStoreEvidenceOnlyOutcome::Success(
                 PreparedFiniteStoreEvidenceOnlySuccess {
@@ -463,6 +415,7 @@ pub(in crate::concrete_store) fn classify_fallback_with_original_freeze_control(
 ) -> PreparedFiniteStoreFallback {
     let (payload, facts) = into_parts(raw, domain, original_freeze_control);
     match payload {
+        FinitePayload::TypedOutput { .. } => unreachable_store_state(),
         FinitePayload::MinimalFallback {
             fallback,
             terminal_account,

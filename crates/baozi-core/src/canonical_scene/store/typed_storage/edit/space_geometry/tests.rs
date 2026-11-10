@@ -462,7 +462,7 @@ fn default_only_integer_attributes_keep_values_without_validation_padding() {
     let plan =
         GeometrySpacePlan::try_new(&source, winding_only(), &mut Control::default()).unwrap();
     let mut build = Control::default();
-    let output = plan.materialize(&mut build).unwrap();
+    let output = plan.materialize(&mut build).unwrap().0;
     assert_eq!(build.completed, plan.work());
     assert_eq!(output.integer_attribute_scalar_count, 2);
     assert_eq!(output.attributes[1].element_count, 3);
@@ -523,7 +523,7 @@ fn precision_contract_space_conversion_transports_f64_builtins_without_narrowing
     let plan = GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default())
         .expect("F64 built-ins must use their declared-width spatial arithmetic");
     let mut built = Control::default();
-    let output = plan.materialize(&mut built).unwrap();
+    let output = plan.materialize(&mut built).unwrap().0;
     assert_eq!(built.completed, plan.work());
     assert_eq!(assert_valid(&output), plan.validation_work());
     assert!(output.f32_values.is_empty());
@@ -629,7 +629,7 @@ fn precision_contract_sparse_f64_conversion_remaps_explicit_values_and_transform
     assert_valid(&source);
     let plan = GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
     let mut built = Control::default();
-    let output = plan.materialize(&mut built).unwrap();
+    let output = plan.materialize(&mut built).unwrap().0;
     assert_eq!(built.completed, plan.work());
     assert_eq!(assert_valid(&output), plan.validation_work());
     let StoredAttributePayload::SparseF64 {
@@ -711,7 +711,7 @@ fn geometry_conversion_retains_each_tangent_declaration_and_its_schema_ranges() 
     assert_valid(&source);
     let plan =
         GeometrySpacePlan::try_new(&source, winding_only(), &mut Control::default()).unwrap();
-    let mut output = plan.materialize(&mut Control::default()).unwrap();
+    let mut output = plan.materialize(&mut Control::default()).unwrap().0;
     assert_valid(&output);
     assert_eq!(source.names, output.names);
     for (source, actual) in source.attributes.iter().zip(&output.attributes) {
@@ -745,7 +745,7 @@ fn indexed_and_nonindexed_reflection_preserve_vertex_identity_and_pair_all_corne
         let plan =
             GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
         let mut built = Control::default();
-        let output = plan.materialize(&mut built).unwrap();
+        let output = plan.materialize(&mut built).unwrap().0;
         assert_eq!(built.completed, plan.work());
         assert_eq!(assert_valid(&output), plan.validation_work());
         let mut compared = Control::default();
@@ -932,7 +932,7 @@ fn mixed_primitive_packing_places_synthesized_indices_before_later_primitive_str
     let plan =
         GeometrySpacePlan::try_new(&source, winding_only(), &mut Control::default()).unwrap();
     let mut built = Control::default();
-    let output = plan.materialize(&mut built).unwrap();
+    let output = plan.materialize(&mut built).unwrap().0;
     assert_eq!(
         output.u32_values.as_slice(),
         [1, 2, 20, 10, 30, 7, 13, 11, 0, 2, 1, 2, 0, 1]
@@ -961,7 +961,7 @@ fn reflection_with_opposite_target_winding_changes_tangent_w_without_corner_reor
     let conversion = conversion(Handedness::Left, 1.0, FrontFaceWinding::Clockwise);
     assert!(!conversion.reverse_winding());
     let plan = GeometrySpacePlan::try_new(&source, conversion, &mut Control::default()).unwrap();
-    let output = plan.materialize(&mut Control::default()).unwrap();
+    let output = plan.materialize(&mut Control::default()).unwrap().0;
     assert!(output.primitives[0].indices.is_none());
     assert_eq!(bits(dense_f32(&output, 5)), bits(dense_f32(&source, 5)));
     assert_eq!(&dense_f32(&output, 3)[..4], &[-2.0, 3.0, 5.0, -1.0]);
@@ -975,7 +975,7 @@ fn winding_only_converts_all_seven_opaque_shapes_and_retains_explicit_defaults_a
     let plan =
         GeometrySpacePlan::try_new(&source, winding_only(), &mut Control::default()).unwrap();
     let mut built = Control::default();
-    let output = plan.materialize(&mut built).unwrap();
+    let output = plan.materialize(&mut built).unwrap().0;
     assert_eq!(built.completed, plan.work());
     assert_eq!(assert_valid(&output), plan.validation_work());
     assert_eq!(
@@ -1090,7 +1090,7 @@ fn no_flip_preserves_strip_fan_polygon_and_linear_topologies_with_their_payloads
         let conversion = conversion(Handedness::Left, 0.5, FrontFaceWinding::Clockwise);
         let plan =
             GeometrySpacePlan::try_new(&source, conversion, &mut Control::default()).unwrap();
-        let output = plan.materialize(&mut Control::default()).unwrap();
+        let output = plan.materialize(&mut Control::default()).unwrap().0;
         assert_eq!(output.primitives[0].topology, topology);
         assert_eq!(
             output.primitives[0].polygon_boundaries,
@@ -1123,7 +1123,7 @@ fn reverse_winding_rejects_nonempty_unsupported_topologies_but_accepts_empty_and
         assert_valid(&source);
         let plan =
             GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
-        let output = plan.materialize(&mut Control::default()).unwrap();
+        let output = plan.materialize(&mut Control::default()).unwrap().0;
         assert_valid(&output);
         assert_eq!(
             plan.validate_correspondence(&output, &mut Control::default()),
@@ -1139,7 +1139,7 @@ fn reverse_winding_rejects_nonempty_unsupported_topologies_but_accepts_empty_and
         let source = topology_fixture(topology, false);
         let plan =
             GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
-        let output = plan.materialize(&mut Control::default()).unwrap();
+        let output = plan.materialize(&mut Control::default()).unwrap().0;
         assert_eq!(*output.u32_values, *source.u32_values);
         assert_eq!(bits(dense_f32(&output, 1)), bits(dense_f32(&source, 1)));
         assert_valid(&output);
@@ -1222,7 +1222,7 @@ fn planning_and_central_comparison_allocate_nothing_and_finish_at_exact_work() {
         source.u32_values.len() + 6
     );
     let mut built = Control::default();
-    let output = plan.materialize(&mut built).unwrap();
+    let output = plan.materialize(&mut built).unwrap().0;
     assert_eq!(built.completed, plan.work());
     let mut compared = Control::default();
     let allocations = allocation_counter::measure(|| {
@@ -1279,7 +1279,7 @@ fn central_correspondence_rejects_changed_bits_ranges_owner_fields_and_foreign_s
     let source = triangles(true);
     let plan = GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
     for fault in 0..10 {
-        let mut output = plan.materialize(&mut Control::default()).unwrap();
+        let mut output = plan.materialize(&mut Control::default()).unwrap().0;
         let mut f32_values = output.f32_values.to_vec();
         match fault {
             0 => f32_values[0] = -f32_values[0],
@@ -1321,7 +1321,7 @@ fn central_correspondence_rejects_changed_bits_ranges_owner_fields_and_foreign_s
     f32_values[0] = 23.0;
     foreign.f32_values = FiniteScalarPool::fixture(&f32_values);
     let other = GeometrySpacePlan::try_new(&foreign, reflected(), &mut Control::default()).unwrap();
-    let foreign_output = other.materialize(&mut Control::default()).unwrap();
+    let foreign_output = other.materialize(&mut Control::default()).unwrap().0;
     assert_valid(&foreign_output);
     assert_eq!(
         plan.validate_correspondence(&foreign_output, &mut Control::default()),
@@ -1355,7 +1355,7 @@ fn sparse_vertex_positions_scale_explicit_values_and_default_without_remapping_v
     assert_valid(&source);
     let plan = GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
     let mut built = Control::default();
-    let output = plan.materialize(&mut built).unwrap();
+    let output = plan.materialize(&mut built).unwrap().0;
     let StoredAttributePayload::SparseF32 {
         indices,
         values,
@@ -1393,7 +1393,7 @@ fn empty_geometry_and_zero_explicit_sparse_payloads_keep_presence_and_exact_work
     let source = empty();
     let plan = GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
     let mut built = Control::default();
-    let output = plan.materialize(&mut built).unwrap();
+    let output = plan.materialize(&mut built).unwrap().0;
     assert_eq!(plan.work(), 0);
     assert_eq!(plan.validation_work(), 0);
     assert_eq!(built.completed, 0);
@@ -1423,7 +1423,7 @@ fn empty_geometry_and_zero_explicit_sparse_payloads_keep_presence_and_exact_work
         None,
     );
     let plan = GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
-    let output = plan.materialize(&mut Control::default()).unwrap();
+    let output = plan.materialize(&mut Control::default()).unwrap().0;
     let StoredAttributePayload::SparseF32 {
         indices,
         values,

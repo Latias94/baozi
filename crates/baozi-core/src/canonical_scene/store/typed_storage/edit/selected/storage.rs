@@ -1,8 +1,9 @@
 //! Unique metered storage for one selection's immutable mapping rows.
 
 use super::{EditResult, LocalMapping, TypedStorageBuildControl, TypedStorageBuildError};
-use baozi_operation::__retained_store_integration::activation::StoreActionExecution;
-use baozi_operation::__retained_store_integration::authority::RetainedStoreReservation;
+use baozi_operation::__retained_store_integration::authority::{
+    RetainedStoreReservation, StoreActionExecution,
+};
 use baozi_operation::{
     CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey, StorePhaseKey,
     StoreRuntimeError,

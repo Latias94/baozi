@@ -1,14 +1,14 @@
 use std::num::NonZeroU64;
 
-use baozi_operation::__retained_store_integration::activation::{
-    CanonicalReservation, CanonicalValidationCheckpoint, CanonicalValidationPreparationError,
-    CanonicalValidationSession,
+use baozi_operation::__retained_store_integration::authority::{
+    RetainedStoreReservation, StoreOutputExecution,
 };
 use baozi_operation::{
     CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StorePlanError, StoreRuntimeError,
     StoreWorkError,
 };
 
+use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use crate::canonical_scene::store::validation::{
     AnimationMeteredCounts, AnimationValidationScratch, AnimationValidationScratchRequirements,
     AppearanceMeteredCounts, DeformationMeteredCounts, DeformationValidationScratch,
@@ -16,7 +16,7 @@ use crate::canonical_scene::store::validation::{
     ProfileMeteredScratch,
 };
 
-use super::{NODE_SCENE_STORAGE_REJECTION_CODE, SceneEvidenceCounts};
+use super::SceneEvidenceCounts;
 
 /// Complete central-validation authority derived from one sealed Scene construction plan.
 ///
@@ -336,11 +336,8 @@ impl NodeSceneValidationScratchPlan {
     }
 }
 
-/// Scoped validation scratch whose storage is reserved before the exact validation permit starts.
-pub(in crate::canonical_scene::store) struct ScopedNodeSceneValidationScratchOwner<'scope, O>
-where
-    O: OperationOwner,
-{
+/// Validation scratch whose storage is reserved before allocation and metered initialization.
+pub(in crate::canonical_scene::store) struct ScopedNodeSceneValidationScratchOwner<R> {
     // Storage must drop before the reservation that accounts for it.
     camera_placement_counts: Vec<u32>,
     light_placement_counts: Vec<u32>,
@@ -348,7 +345,7 @@ where
     deformation_uniqueness_marks: Vec<u64>,
     animation_target_marks: Vec<u32>,
     profile_provenance_depths: Vec<u32>,
-    _reservation: CanonicalReservation<'scope, O>,
+    _reservation: R,
 }
 
 pub(in crate::canonical_scene::store) struct NodeSceneMeteredValidationScratch<'scratch> {
@@ -359,33 +356,29 @@ pub(in crate::canonical_scene::store) struct NodeSceneMeteredValidationScratch<'
     pub(in crate::canonical_scene::store) profile: ProfileMeteredScratch<'scratch>,
 }
 
-impl<'scope, O> ScopedNodeSceneValidationScratchOwner<'scope, O>
+impl<O> ScopedNodeSceneValidationScratchOwner<RetainedStoreReservation<O>>
 where
     O: OperationOwner,
 {
     pub(in crate::canonical_scene::store) fn try_allocate<PP, U>(
-        checkpoint: &mut CanonicalValidationCheckpoint<'_, 'scope, '_, O, PP, U>,
+        execution: &mut StoreOutputExecution<'_, O, PP, U>,
         plan: NodeSceneValidationScratchPlan,
-    ) -> Result<Self, CanonicalValidationPreparationError>
+    ) -> Result<Self, StoreRuntimeError>
     where
         PP: ProgressPhase,
         U: ProgressUnit,
     {
-        let mut reservation = checkpoint.reserve(plan.envelope_bytes)?;
-        checkpoint.validate_live_owner(&reservation)?;
+        let mut reservation = execution.reserve(plan.envelope_bytes, 0)?;
+        execution.validate_live_owner(&reservation)?;
 
         let mut actual = 0_u64;
         macro_rules! allocate {
             ($field:ident) => {{
-                let values =
-                    allocate_scratch(plan.$field).map_err(validation_scratch_runtime_error)?;
-                let bytes = qualified_bytes(plan.$field, &values)
-                    .map_err(validation_scratch_runtime_error)?;
-                actual = actual.checked_add(bytes).ok_or_else(|| {
-                    validation_scratch_runtime_error(StoreRuntimeError::Plan(
-                        StorePlanError::SizeOverflow,
-                    ))
-                })?;
+                let values = allocate_scratch(plan.$field)?;
+                let bytes = qualified_bytes(plan.$field, &values)?;
+                actual = actual
+                    .checked_add(bytes)
+                    .ok_or(StoreRuntimeError::Plan(StorePlanError::SizeOverflow))?;
                 values
             }};
         }
@@ -395,7 +388,7 @@ where
         let deformation_uniqueness_marks = allocate!(deformation_uniqueness_marks);
         let animation_target_marks = allocate!(animation_target_marks);
         let profile_provenance_depths = allocate!(profile_provenance_depths);
-        checkpoint.resize(&mut reservation, actual)?;
+        execution.resize(&mut reservation, actual)?;
 
         Ok(Self {
             camera_placement_counts,
@@ -407,15 +400,16 @@ where
             _reservation: reservation,
         })
     }
+}
 
-    pub(in crate::canonical_scene::store) fn initialize<PP, U>(
+impl<R> ScopedNodeSceneValidationScratchOwner<R> {
+    pub(in crate::canonical_scene::store) fn initialize<C>(
         &mut self,
-        session: &mut CanonicalValidationSession<'_, '_, '_, '_, O, PP, U>,
+        session: &mut C,
         plan: NodeSceneValidationScratchPlan,
     ) -> Result<bool, StoreWorkError>
     where
-        PP: ProgressPhase,
-        U: ProgressUnit,
+        C: TypedStorageValidationControl<Error = StoreWorkError>,
     {
         macro_rules! initialize {
             ($field:ident, $value:expr) => {
@@ -484,12 +478,6 @@ fn scratch_capacity_plan<T>(count: usize) -> Result<ScratchCapacityPlan, StorePl
     })
 }
 
-fn validation_scratch_runtime_error(
-    cause: StoreRuntimeError,
-) -> CanonicalValidationPreparationError {
-    CanonicalValidationPreparationError::runtime(cause, NODE_SCENE_STORAGE_REJECTION_CODE)
-}
-
 fn allocate_scratch<T>(plan: ScratchCapacityPlan) -> Result<Vec<T>, StoreRuntimeError> {
     let plan = plan.capacity_plan::<T>()?;
     plan.verify_preflight(0, 0)
@@ -510,23 +498,21 @@ fn qualified_bytes<T>(
         .map_err(|_| StoreRuntimeError::Plan(StorePlanError::SizeOverflow))
 }
 
-fn initialize_scratch_values<O, PP, U, T>(
-    session: &mut CanonicalValidationSession<'_, '_, '_, '_, O, PP, U>,
+fn initialize_scratch_values<C, T>(
+    session: &mut C,
     values: &mut Vec<T>,
     plan: ScratchCapacityPlan,
     value: T,
 ) -> Result<bool, StoreWorkError>
 where
-    O: OperationOwner,
-    PP: ProgressPhase,
-    U: ProgressUnit,
+    C: TypedStorageValidationControl<Error = StoreWorkError>,
     T: Copy,
 {
     if !values.is_empty() || values.capacity() < plan.desired_capacity() {
         return Ok(false);
     }
     for _ in 0..plan.desired_capacity() {
-        let completed = session.run_validation_unit(|| values.push(value))?;
+        let completed = session.run_unit(|| values.push(value))?;
         if completed.is_none() {
             return Ok(false);
         }

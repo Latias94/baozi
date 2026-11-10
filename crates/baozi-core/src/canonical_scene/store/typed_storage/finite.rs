@@ -96,7 +96,7 @@ impl<T: FiniteScalar> FiniteScalarPool<T> {
     pub(in crate::canonical_scene::store) fn finish<E>(
         &self,
         plan: CapacityPlan,
-    ) -> BuildResult<(), E> {
+    ) -> BuildResult<(u64, u64), E> {
         finish(&self.values, plan)
     }
 

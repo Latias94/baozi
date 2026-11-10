@@ -3511,7 +3511,7 @@ fn validated_changed_success_ready_preserves_original_tables_set_and_keys_until_
     );
     assert!(matches!(physical.disposition,
         Some(TerminalDisposition::Success { canonical_root, evidence_root, set_id: actual_set })
-            if canonical_root == canonical.identity() && evidence_root == evidence.identity()
+            if canonical_root == Some(canonical.identity()) && evidence_root == Some(evidence.identity())
                 && actual_set == set_id));
     assert!(probe.is_available() && probe.is_terminal_qualified());
     let live_ready = (probe.current_live_bytes(), probe.active_reservations());

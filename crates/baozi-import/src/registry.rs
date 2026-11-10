@@ -807,11 +807,11 @@ mod tests {
         FormatOptionEnvelope, FormatOptionSchemaId, FormatOptionSchemaKey, NoFormatOptions,
         OptionCompileLimits,
     };
+    use crate::store::ImportParserOutcome;
     use crate::store::{
         ImportStoreBodyParts, ImportStoreHostError, ImportStoreInvocationRoot,
         ImportStoreSessionOwner, try_import_store_bootstrap,
     };
-    use baozi_core::__scene_integration::integration::SceneParseOutcome;
     use baozi_io::AssetPath;
     use baozi_operation::{
         LedgerCause, PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
@@ -1148,11 +1148,11 @@ mod tests {
                     .unwrap();
                 result = Some(outcome);
                 owner
-                    .request_finish(disposition, SceneParseOutcome::Rejected)
+                    .request_finish(disposition, ImportParserOutcome::Rejected)
                     .unwrap();
             })
             .unwrap();
-        let _finish = finish;
+        drop(finish);
         Ok(result.unwrap())
     }
 
@@ -1183,11 +1183,11 @@ mod tests {
                     .unwrap();
                 result = Some(code);
                 owner
-                    .request_finish(disposition, SceneParseOutcome::Rejected)
+                    .request_finish(disposition, ImportParserOutcome::Rejected)
                     .unwrap();
             })
             .unwrap();
-        let _finish = finish;
+        drop(finish);
         Ok(result.unwrap())
     }
 

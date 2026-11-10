@@ -57,7 +57,7 @@ use crate::scene_space::SceneSpace;
 
 use super::{
     NodeSceneConstructionRejection, assert_released, exhaust_profile_for_test, profile_fixture,
-    rich_failure, terminal_failure_class, terminal_failure_code, test_account, test_factory,
+    rejected_scene, terminal_failure_class, terminal_failure_code, test_account, test_factory,
     test_limits, test_limits_with_work,
 };
 
@@ -1613,8 +1613,7 @@ fn central_validation_rejects_corrupted_typed_appearance_before_generation() {
             GltfCapabilityMutation::Baseline,
             |input| {
                 let mut invocation_root_1 =
-                    crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new(
-                    );
+                    crate::canonical_scene::store::construction::SceneInvocationRoot::new();
                 let terminal = NodeSceneTestTransaction::with_account(
                     &mut invocation_root_1,
                     &account,
@@ -1629,7 +1628,7 @@ fn central_validation_rejects_corrupted_typed_appearance_before_generation() {
                     SceneGenerationId::reserve_from(&generation_source)
                 })
                 .expect("central appearance rejection must publish bounded evidence");
-                let failure = rich_failure(terminal);
+                let failure = rejected_scene(terminal);
                 assert_eq!(
                     generation_source.load(std::sync::atomic::Ordering::Relaxed),
                     0,
@@ -1673,8 +1672,7 @@ fn central_validation_rejects_corrupted_typed_deformation_before_generation() {
             GltfCapabilityMutation::Baseline,
             |input| {
                 let mut invocation_root_2 =
-                    crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new(
-                    );
+                    crate::canonical_scene::store::construction::SceneInvocationRoot::new();
                 let terminal = NodeSceneTestTransaction::with_account(
                     &mut invocation_root_2,
                     &account,
@@ -1689,7 +1687,7 @@ fn central_validation_rejects_corrupted_typed_deformation_before_generation() {
                     SceneGenerationId::reserve_from(&generation_source)
                 })
                 .expect("central deformation rejection must publish bounded evidence");
-                let failure = rich_failure(terminal);
+                let failure = rejected_scene(terminal);
                 assert_eq!(
                     generation_source.load(std::sync::atomic::Ordering::Relaxed),
                     0,
@@ -1733,8 +1731,7 @@ fn central_validation_rejects_corrupted_typed_animation_before_generation() {
             GltfCapabilityMutation::Baseline,
             |input| {
                 let mut invocation_root_3 =
-                    crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new(
-                    );
+                    crate::canonical_scene::store::construction::SceneInvocationRoot::new();
                 let terminal = NodeSceneTestTransaction::with_account(
                     &mut invocation_root_3,
                     &account,
@@ -1749,7 +1746,7 @@ fn central_validation_rejects_corrupted_typed_animation_before_generation() {
                     SceneGenerationId::reserve_from(&generation_source)
                 })
                 .expect("central animation rejection must publish bounded evidence");
-                let failure = rich_failure(terminal);
+                let failure = rejected_scene(terminal);
                 assert_eq!(
                     generation_source.load(std::sync::atomic::Ordering::Relaxed),
                     0,
@@ -1804,7 +1801,7 @@ fn build_gltf_scene_input_with_generation_source(
     reserve_generation: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
 ) -> NodeSceneSuccessParts {
     let mut invocation_root_4 =
-        crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new();
+        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let terminal = NodeSceneTestTransaction::with_account(
         &mut invocation_root_4,
         account,
@@ -1819,15 +1816,8 @@ fn build_gltf_scene_input_with_generation_source(
     .expect("selected normalized glTF shape publication");
     match terminal {
         NodeSceneConstructionTerminal::Success(parts) => parts,
-        NodeSceneConstructionTerminal::RichFailure(_) => {
-            panic!("{scope:?} glTF shape published rich failure")
-        }
-        NodeSceneConstructionTerminal::MinimalFallback(fallback) => {
-            panic!(
-                "{scope:?} glTF {mutation:?} shape published minimal fallback: class={:?}, code={}",
-                terminal_failure_class(fallback.ledger_evidence()),
-                terminal_failure_code(fallback.ledger_evidence()),
-            )
+        NodeSceneConstructionTerminal::Rejected(_) => {
+            panic!("{scope:?} glTF shape with {mutation:?} was rejected")
         }
     }
 }
@@ -3460,8 +3450,7 @@ fn reject_gltf_mutation(
 ) {
     let (prepared, rejection) =
         with_gltf_scene_input(GltfCapabilityScope::All, mutation, |input| {
-            let mut root =
-                crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new();
+            let mut root = crate::canonical_scene::store::construction::SceneInvocationRoot::new();
             match NodeSceneTestTransaction::with_account(
                 &mut root,
                 account,
@@ -3490,7 +3479,7 @@ fn reject_gltf_mutation(
     let terminal = prepared.handoff_for_test();
     assert!(matches!(
         &terminal,
-        NodeSceneConstructionTerminal::RichFailure(_)
+        NodeSceneConstructionTerminal::Rejected(_)
     ));
     drop(terminal);
     assert_eq!(account.snapshot().live_retained_bytes(), 0);
@@ -3573,7 +3562,7 @@ fn gltf_semantic_failures_are_attributed_to_the_owning_domain() {
 }
 
 #[test]
-fn gltf_construction_one_short_work_limit_publishes_only_rich_failure() {
+fn gltf_construction_one_short_work_limit_publishes_only_rejected_scene() {
     let factory = test_factory();
     let account = test_account(&factory, 512);
     let baseline = build_gltf_scene(&account, GltfCapabilityMutation::Baseline);
@@ -3602,7 +3591,7 @@ fn gltf_construction_one_short_work_limit_publishes_only_rich_failure() {
         GltfCapabilityMutation::Baseline,
         |input| {
             let mut invocation_root_5 =
-                crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new();
+                crate::canonical_scene::store::construction::SceneInvocationRoot::new();
             let build = NodeSceneTestTransaction::with_account(
                 &mut invocation_root_5,
                 &account,
@@ -3614,19 +3603,20 @@ fn gltf_construction_one_short_work_limit_publishes_only_rich_failure() {
             .finish_draft()
             .expect("one-short glTF construction must publish a terminal outcome");
 
-            let failure = rich_failure(
+            let failure = rejected_scene(
                 build
                     .publish_for_test()
-                    .expect("one-short glTF work limit must publish rich failure"),
+                    .expect("one-short glTF work limit must publish a numeric fallback"),
             );
             let work = failure
                 .ledger_evidence()
                 .dimension_by_semantic(STORE_DIMENSION)
                 .expect("failed glTF work evidence");
             assert_eq!(work.attempted(), successful_work);
-            assert!(
-                work.consumed() < work_limit,
-                "the unexecuted canonical-validation suffix must remain unconsumed"
+            assert_eq!(
+                work.consumed() + 2,
+                work.attempted(),
+                "the denied retained share atomically charges its clone and handle actions",
             );
             assert_eq!(
                 terminal_failure_class(failure.ledger_evidence()),
@@ -3639,7 +3629,7 @@ fn gltf_construction_one_short_work_limit_publishes_only_rich_failure() {
 }
 
 #[test]
-fn gltf_cancellation_after_validation_publishes_only_rich_failure() {
+fn gltf_cancellation_after_validation_publishes_only_rejected_scene() {
     let factory = test_factory();
     let account = test_account(&factory, 512);
     let cancellation = CancellationToken::new();
@@ -3649,7 +3639,7 @@ fn gltf_cancellation_after_validation_publishes_only_rich_failure() {
         GltfCapabilityMutation::Baseline,
         |input| {
             let mut invocation_root_6 =
-                crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new();
+                crate::canonical_scene::store::construction::SceneInvocationRoot::new();
             let failure = {
                 let build = NodeSceneTestTransaction::with_account_and_cancellation(
                     &mut invocation_root_6,
@@ -3670,13 +3660,13 @@ fn gltf_cancellation_after_validation_publishes_only_rich_failure() {
                 };
 
                 cancellation.cancel();
-                let failure = rich_failure(
+                let failure = rejected_scene(
                     owner
                         .prepare_with_generation_source(
                             SceneParseOutcome::Accepted,
                             SceneGenerationId::reserve,
                         )
-                        .expect("cancelled glTF construction must prepare rich failure")
+                        .expect("cancelled glTF construction must prepare a numeric fallback")
                         .handoff(),
                 );
                 assert_eq!(
@@ -3766,8 +3756,7 @@ fn full_gltf_physical_quotas_release_every_reachable_failure_until_first_success
                 let account = test_account(&factory, max_live_allocations);
                 let generation_source = AtomicU64::new(0);
                 let mut invocation_root_7 =
-                    crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new(
-                    );
+                    crate::canonical_scene::store::construction::SceneInvocationRoot::new();
                 let terminal = match NodeSceneTestTransaction::with_account(
                     &mut invocation_root_7,
                     &account,
@@ -3795,7 +3784,7 @@ fn full_gltf_physical_quotas_release_every_reachable_failure_until_first_success
                         drop(parts);
                         true
                     }
-                    Some(NodeSceneConstructionTerminal::RichFailure(failure)) => {
+                    Some(NodeSceneConstructionTerminal::Rejected(failure)) => {
                         started_rejections += 1;
                         assert_eq!(
                             failure
@@ -3809,20 +3798,7 @@ fn full_gltf_physical_quotas_release_every_reachable_failure_until_first_success
                         drop(failure);
                         false
                     }
-                    Some(NodeSceneConstructionTerminal::MinimalFallback(fallback)) => {
-                        started_rejections += 1;
-                        assert_eq!(
-                            fallback
-                                .ledger_evidence()
-                                .dimension_by_semantic(STORE_DIMENSION)
-                                .expect("physical quota fallback retains the Scene dimension")
-                                .committed_canonical_output(),
-                            0,
-                            "quota {max_live_allocations}",
-                        );
-                        drop(fallback);
-                        false
-                    }
+
                     None => false,
                 };
                 assert_eq!(

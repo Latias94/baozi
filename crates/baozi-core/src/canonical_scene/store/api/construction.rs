@@ -1,21 +1,20 @@
 //! Core-owned, authority-free canonical Scene construction.
 //!
 //! `SceneConstruction` is the only core value that may carry an authored Scene batch across the
-//! import seam before semantic preflight.  It owns the construction brand and bounded input
-//! envelope, but it never owns an operation, store key, physical account, or outcome authority.
+//! import seam before semantic preflight.  It owns the bounded input envelope, but it never owns an operation, store key, physical account, or outcome authority.
 //! The import session remains responsible for pairing it with its sole retained-store owner.
 
 use std::fmt;
 
 use super::super::construction::SceneConstructionStartError as CoreSceneConstructionStartError;
-use super::super::construction::node_scene::NodeSceneActivationRequest;
+use super::super::construction::node_scene::NodeSceneConstruction;
 use super::super::production::input::SceneAuthoringBatch;
 use crate::validation_control::SceneValidationLimits;
 
 /// One authority-free, single-use canonical Scene construction.
 ///
 /// The value is deliberately not `Clone`, `Copy`, or `Debug`: duplicating a construction would
-/// create a second fact source for the same authored batch and construction brand.  Callers must
+/// create a second fact source for the same authored batch.  Callers must
 /// consume it exactly once through the hidden import seam, where the session-owned outcome owner
 /// supplies the retained-store authority.
 ///
@@ -27,7 +26,7 @@ use crate::validation_control::SceneValidationLimits;
 /// }
 /// ```
 #[must_use = "a SceneConstruction must be submitted to one import session owner"]
-pub struct SceneConstruction<'input>(NodeSceneActivationRequest<'input>);
+pub struct SceneConstruction<'input>(NodeSceneConstruction<'input>);
 
 impl<'input> SceneConstruction<'input> {
     /// Admits a complete authoring batch without acquiring operation or storage authority.
@@ -39,15 +38,15 @@ impl<'input> SceneConstruction<'input> {
         input: SceneAuthoringBatch<'input>,
         validation_limits: SceneValidationLimits,
     ) -> Result<Self, SceneConstructionStartError> {
-        NodeSceneActivationRequest::try_new(input, validation_limits)
+        NodeSceneConstruction::try_new(input, validation_limits)
             .map(Self)
             .map_err(SceneConstructionStartError)
     }
 
-    /// Transfers the private request to the import-only lane adapter.
-    pub(in crate::canonical_scene::store) fn into_node_scene_request(
+    /// Transfers the description to the concrete construction session.
+    pub(in crate::canonical_scene::store) fn into_node_scene_construction(
         self,
-    ) -> NodeSceneActivationRequest<'input> {
+    ) -> NodeSceneConstruction<'input> {
         self.0
     }
 }
@@ -63,6 +62,7 @@ impl SceneConstructionStartError {
             CoreSceneConstructionStartError::InputEnvelope(cause) => {
                 super::validation::input_validation_error(cause)
             }
+            #[cfg(test)]
             _ => None,
         }
     }

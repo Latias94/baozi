@@ -4,8 +4,8 @@ use baozi_operation::{CapacityPlan, StorePlanError};
 
 use crate::canonical_scene::store::production::ValidatedProfileBatch;
 use crate::canonical_scene::store::typed_storage::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, capacity, count_work,
-    finish, push,
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_totals,
+    capacity, count_work, finish, push,
 };
 
 use super::super::*;
@@ -65,11 +65,12 @@ impl ProfileStatePlan {
         batch: &ValidatedProfileBatch<'_, R>,
         metadata: &MetadataPayloads,
         control: &mut C,
-    ) -> BuildResult<ProfileState, C::Error> {
+    ) -> BuildResult<(ProfileState, u64, u64), C::Error> {
         if segments.len() != 1 {
             return Err(TypedStorageBuildError::Invariant);
         }
-        let lineage_counts = self.initialize_segments(&mut segments, control)?;
+        let (lineage_counts, segment_bytes, segment_allocations) =
+            self.initialize_segments(&mut segments, control)?;
         let domain = segments[0]
             .domain(0)
             .ok_or(TypedStorageBuildError::Invariant)?;
@@ -119,24 +120,31 @@ impl ProfileStatePlan {
         if !metadata_cursor.matches(metadata) {
             return Err(TypedStorageBuildError::Invariant);
         }
-        finish(&owners, p[1])?;
-        finish(&attachments, p[2])?;
-        finish(&metadata_entries, p[3])?;
-        Ok(ProfileState {
-            segments,
-            owners,
-            attachments,
-            metadata_entries,
-            lineage_counts,
-        })
+        let (bytes, allocations) = backing_totals([
+            (segment_bytes, segment_allocations),
+            finish(&owners, p[1])?,
+            finish(&attachments, p[2])?,
+            finish(&metadata_entries, p[3])?,
+        ])?;
+        Ok((
+            ProfileState {
+                segments,
+                owners,
+                attachments,
+                metadata_entries,
+                lineage_counts,
+            },
+            bytes,
+            allocations,
+        ))
     }
 
     pub(in crate::canonical_scene::store) fn initialize_segments<C: TypedStorageBuildControl>(
         self,
         segments: &mut Vec<StoredProfileSegment>,
         control: &mut C,
-    ) -> BuildResult<LineageCounts, C::Error> {
-        finish(segments, self.capacities[0])?;
+    ) -> BuildResult<(LineageCounts, u64, u64), C::Error> {
+        let (bytes, allocations) = finish(segments, self.capacities[0])?;
         let mut totals = LineageCounts::default();
         for segment in segments {
             let prefixes = totals;
@@ -148,6 +156,6 @@ impl ProfileStatePlan {
                 .map_err(TypedStorageBuildError::Control)?
                 .ok_or(TypedStorageBuildError::Invariant)?;
         }
-        Ok(totals)
+        Ok((totals, bytes, allocations))
     }
 }

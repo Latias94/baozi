@@ -131,7 +131,7 @@ fn build_animation_scene_with_names(
     let deformation = DeformationAuthoringBatch::empty();
     let profile = profile_fixture(spatial, nodes, appearance, geometry, deformation, animation);
     let mut construction_root_1 =
-        crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new();
+        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let parts = successful_parts(
         NodeSceneTestTransaction::with_account(
             &mut construction_root_1,
@@ -449,7 +449,7 @@ fn animation_pipeline_preserves_finite_key_times_outside_declared_duration() {
     let deformation = DeformationAuthoringBatch::empty();
     let profile = profile_fixture(spatial, nodes, appearance, geometry, deformation, animation);
     let mut construction_root_2 =
-        crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new();
+        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let parts = successful_parts(
         NodeSceneTestTransaction::with_account(
             &mut construction_root_2,

@@ -134,7 +134,6 @@ use crate::ledger::{LedgerCause, LiveReservation};
 use crate::owner::OperationOwner;
 #[cfg(test)]
 use crate::retained::RetainedAllocationError;
-use crate::retained::{BlockEmplacer, BlockPlacement, BorrowedRetainedWorkPermission};
 use crate::retained::{
     CanonicalLeafInheritanceError, CanonicalRetainedLeafPolicy, CanonicalRetainedRewriteMap,
     CanonicalRetainedSlot, CanonicalSourceBindError, FinalizationContainmentError,
@@ -147,7 +146,6 @@ use crate::retained::{
     RetainedWorkControl, RetainedWriterError, ValidatedRetainedFailure, ValidatedRetainedSuccess,
 };
 use crate::retained::{RetainedProducerHost, RetainedProducerWorkStartError};
-use terminal_output::prepared_store_success_from_raw;
 use terminal_output::{
     classify_prepared_evidence_only, classify_prepared_failure, classify_prepared_fallback,
     classify_prepared_success, read_canonical_source_bytes, read_canonical_source_records,
@@ -158,28 +156,30 @@ use validation::{
     publication_error_requires_containment,
 };
 
-#[doc(hidden)]
-pub mod activation;
 mod batch;
 mod deferred;
-pub use deferred::TerminalStoreLineage;
+pub use deferred::DeferredUnattachedStore;
 mod execution;
 mod finite;
 mod ordinary;
+mod output;
 pub use execution::{
     StoreActionExecution, StoreExtensionResult, StoreFailureStorage, StoreImporterBoundary,
     StoreInvocation, StoreInvocationError, StoreInvocationLayout, StoreInvocationServices,
     StoreOrdinaryStorage,
 };
+pub use execution::{StoreOutputExecution, StoreOutputStorageBuildControl};
 pub use finite::{
-    FiniteRetainedStoreOperation, FiniteRetainedStorePublicationAssembly,
-    FiniteStoreControlledSuccessValidation, FiniteStoreExitCause, FiniteStoreExitError,
-    FiniteStoreFailureAssembly, FiniteStoreFailureValidation, FiniteStoreFallbackOnly,
-    FiniteStoreFinalizeCause, FiniteStoreInvocationRoot, FiniteStoreSuccessValidation,
+    FiniteBoundStoreOperation, FiniteRetainedStoreOperation,
+    FiniteRetainedStorePublicationAssembly, FiniteStoreControlledSuccessValidation,
+    FiniteStoreEntry, FiniteStoreExitCause, FiniteStoreExitError, FiniteStoreFailureAssembly,
+    FiniteStoreFailureValidation, FiniteStoreFallbackOnly, FiniteStoreFinalizeCause,
+    FiniteStoreInvocationRoot, FiniteStoreSuccessValidation, PendingFiniteStoreOperation,
     ValidatedFiniteStoreFailure, ValidatedFiniteStoreSuccess,
 };
 use ordinary::StoreFailureEvidenceLoan;
 pub use ordinary::StorePublicationLoan;
+pub use output::*;
 pub use vocabulary::finite::FiniteRetainedStoreStartPlan;
 mod terminal_output;
 mod transcript;
@@ -191,7 +191,6 @@ pub use batch::{
     CanonicalStoreRange, CanonicalUtf8Range, SequenceBatchItem, SequenceBatchPlan,
     StoreBatchRuntimeError, Utf8BatchItem, Utf8BatchPlan,
 };
-pub use vocabulary::RetainedStoreWriterRole;
 pub use vocabulary::{
     FiniteStoreLedgerPlan, FiniteStoreLedgerPlanError, RetainedStoreBatchLimits,
     RetainedStoreBlockTablePlan, RetainedStoreFailureTerminalWorkPlan,
@@ -1136,27 +1135,6 @@ pub struct CanonicalStoreRef<Kind, Tag> {
     marker: PhantomData<fn(Kind) -> Kind>,
 }
 
-fn canonical_source_slot_matches_kind<Kind, Tag>(
-    source: &PublishedCanonicalOutput<StoredBlock>,
-    source_ref: CanonicalStoreRef<Kind, Tag>,
-) -> bool
-where
-    Kind: ShareableStoreKind,
-    Tag: Copy + Send + Sync + 'static,
-{
-    let Some(member) = source.aggregate().lookup_member(source_ref.raw) else {
-        return false;
-    };
-    let (kind, is_bytes, is_utf8) = match member.block() {
-        StoredBlock::Sequence(storage) => (storage.kind(), false, false),
-        StoredBlock::Bytes(_) => (0, true, false),
-        StoredBlock::Utf8(_) => (0, false, true),
-        StoredBlock::Records(_) => (0, false, false),
-    };
-    member.schema_tag_matches()
-        && <Kind as sealed::ShareableStoreKind>::matches_block_kind(kind, is_bytes, is_utf8)
-}
-
 impl<Kind, Tag> Copy for CanonicalStoreRef<Kind, Tag> {}
 
 impl<Kind, Tag> Clone for CanonicalStoreRef<Kind, Tag> {
@@ -1513,6 +1491,29 @@ impl OutcomeEvidenceRecordWriter {
         Ok(())
     }
 
+    /// Writes one exact-width row while preserving the enclosing control failure on rollback.
+    pub fn write_row_controlled(
+        &mut self,
+        write: impl FnOnce(&mut OutcomeEvidenceRecordRowWriter<'_>) -> Result<(), StoreControlledError>,
+    ) -> Result<(), StoreControlledError> {
+        if !self.core.can_start_row() {
+            return Err(StoreBuildError::capacity_exceeded().into());
+        }
+        let start = self.core.storage.cells.len();
+        let mut row = OutcomeEvidenceRecordRowWriter {
+            cells: &mut self.core.storage.cells,
+            expected_fields: self.core.storage.fields,
+            start,
+        };
+        let result = write(&mut row);
+        let exact = row.cells.len().saturating_sub(start) == row.expected_fields;
+        if result.is_err() || !exact {
+            row.cells.truncate(start);
+            return result.and(Err(StoreBuildError::invalid_record_width().into()));
+        }
+        Ok(())
+    }
+
     /// Returns the complete rows written so far.
     pub fn rows(&self) -> usize {
         self.core.written_rows()
@@ -1773,8 +1774,6 @@ type RawStoreProducerHost<'a, O, PP, U> =
     RetainedProducerHost<'a, O, StorePhaseKey, PP, U, StoreDimensionKey>;
 type RawStoreWorkControl<'a, O, PP, U> =
     RetainedWorkControl<'a, O, StorePhaseKey, PP, U, StoreDimensionKey>;
-type RawStoreBorrowedWorkPermit<'borrow, 'operation, O, PP, U> =
-    BorrowedRetainedWorkPermission<'borrow, 'operation, O, StorePhaseKey, PP, U, StoreDimensionKey>;
 type RawStoreAssembly<'inv, O, PP, U> = RetainedPublicationAssembly<
     'inv,
     O,
@@ -1819,13 +1818,6 @@ type RawValidatedStoreSuccess<'inv, O, PP, U> = ValidatedRetainedSuccess<
     StoredBlock,
     StoredBlock,
 >;
-type StoreSuccessStorageParts<'inv, O, PP, U, CK, CT, EK, ET> = (
-    RawStoreAssembly<'inv, O, PP, U>,
-    crate::retained::RetainedSuccessClosureProof<StoredBlock, StoredBlock>,
-    CanonicalStoreRef<CK, CT>,
-    OutcomeEvidenceStoreRef<EK, ET>,
-    StoreDomainLoan<'inv>,
-);
 type RawValidatedStoreFailure<'inv, O, PP, U> = ValidatedRetainedFailure<
     'inv,
     O,
@@ -1910,7 +1902,7 @@ where
 /// ```
 /// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey};
 /// use baozi_operation::__retained_store_integration::authority::RetainedStoreOperation;
-/// use baozi_operation::__retained_store_integration::activation::StoreInvocationError;
+/// use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
 /// fn observe<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
 ///     operation: &mut RetainedStoreOperation<'_, O, P, U>, dimension: StoreDimensionKey,
 /// ) -> Result<u64, StoreInvocationError> {
@@ -1924,7 +1916,7 @@ where
 /// ```compile_fail
 /// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey};
 /// use baozi_operation::__retained_store_integration::authority::RetainedStoreOperation;
-/// use baozi_operation::__retained_store_integration::activation::StoreInvocationError;
+/// use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
 /// fn outlive<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
 ///     operation: &mut RetainedStoreOperation<'_, O, P, U>, dimension: StoreDimensionKey,
 /// ) {
@@ -1954,7 +1946,7 @@ where
 /// ```compile_fail
 /// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey};
 /// use baozi_operation::__retained_store_integration::authority::RetainedStoreOperation;
-/// use baozi_operation::__retained_store_integration::activation::StoreInvocationError;
+/// use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
 /// fn foreign_context<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
 ///     first: &mut RetainedStoreOperation<'_, O, P, U>,
 ///     second: &mut RetainedStoreOperation<'_, O, P, U>,
@@ -2108,7 +2100,7 @@ where
     terminal_only: bool,
 }
 
-/// Poll, work, and scratch capability lent to one controlled canonical builder or validator.
+/// Poll, work, and scratch capability lent to one controlled builder or validator.
 ///
 /// Work and reservation dimensions are validated and bound before the callback begins. This
 /// capability cannot report progress, mutate retained tables, or enter publication. Any rejected
@@ -2140,6 +2132,61 @@ where
     PP: ProgressPhase,
     U: ProgressUnit,
 {
+    /// Polls and admits one actual writer action, completing work only after it succeeds.
+    pub fn run_unit<R>(
+        &mut self,
+        action: impl FnOnce() -> Result<R, StoreBuildError>,
+    ) -> Result<R, StoreControlledError> {
+        use crate::retained::{
+            RetainedWorkConsumeError, RetainedWorkFinishError, RetainedWorkStartError,
+        };
+        use std::num::NonZeroU64;
+
+        if let Some(cause) = self.sticky.clone() {
+            return Err(cause.into());
+        }
+        let result = (|| {
+            let mut permission = self
+                .raw
+                .try_begin_borrowed(NonZeroU64::MIN)
+                .map_err(|cause| match cause {
+                    RetainedWorkStartError::Control(cause) => StoreWorkError::control(cause),
+                    RetainedWorkStartError::Ledger(cause) => StoreWorkError::ledger(cause),
+                    RetainedWorkStartError::Outstanding => {
+                        StoreWorkError::from_runtime(StoreRuntimeError::ObservedWorkOutstanding)
+                    }
+                })?;
+            let value = match action() {
+                Ok(value) => value,
+                Err(cause) => {
+                    permission.finish_partial();
+                    return Err(StoreControlledError::from(cause));
+                }
+            };
+            permission
+                .complete_units(NonZeroU64::MIN)
+                .map_err(|cause| match cause {
+                    RetainedWorkConsumeError::Ledger(cause) => StoreWorkError::ledger(cause),
+                    RetainedWorkConsumeError::ExceedsAttempted => {
+                        StoreWorkError::from_runtime(StoreRuntimeError::ObservedWorkExceedsAdmitted)
+                    }
+                })?;
+            permission.complete().map_err(|cause| match cause {
+                RetainedWorkFinishError::Ledger(cause) => StoreWorkError::ledger(cause),
+                RetainedWorkFinishError::Incomplete => {
+                    StoreWorkError::from_runtime(StoreRuntimeError::ObservedWorkIncomplete)
+                }
+            })?;
+            Ok(value)
+        })();
+        if let Err(cause) = &result
+            && let Err(cause) = cause.clone().into_build_or_work()
+        {
+            self.sticky.get_or_insert(cause);
+        }
+        result
+    }
+
     /// Polls cancellation and deadline state.
     pub fn poll(&mut self) -> Result<(), StoreWorkError> {
         if let Some(cause) = self.sticky.clone() {
@@ -2157,55 +2204,6 @@ where
         let result = self
             .raw
             .charge_observed(amount)
-            .map_err(StoreWorkError::ledger);
-        self.preserve(result)
-    }
-
-    fn record_product_graph_failure(&mut self, code: u32) {
-        self.raw.record_product_graph_failure(code);
-    }
-
-    fn reserve(
-        &mut self,
-        phase: StorePhaseKey,
-        bytes: u64,
-    ) -> Result<RetainedStoreReservation<O>, StoreWorkError> {
-        if let Some(cause) = self.sticky.clone() {
-            return Err(cause);
-        }
-        let result = self
-            .raw
-            .reserve(phase, bytes)
-            .map(RetainedStoreReservation::live)
-            .map_err(StoreWorkError::ledger);
-        self.preserve(result)
-    }
-
-    fn resize(
-        &mut self,
-        reservation: &mut RetainedStoreReservation<O>,
-        bytes: u64,
-    ) -> Result<(), StoreWorkError> {
-        if let Some(cause) = self.sticky.clone() {
-            return Err(cause);
-        }
-        let result = self
-            .raw
-            .resize(&mut reservation.raw, bytes)
-            .map_err(StoreWorkError::ledger);
-        self.preserve(result)
-    }
-
-    fn validate_live_owner(
-        &mut self,
-        reservation: &RetainedStoreReservation<O>,
-    ) -> Result<(), StoreWorkError> {
-        if let Some(cause) = self.sticky.clone() {
-            return Err(cause);
-        }
-        let result = self
-            .raw
-            .validate_live_owner(&reservation.raw)
             .map_err(StoreWorkError::ledger);
         self.preserve(result)
     }
@@ -2621,7 +2619,7 @@ where
 ///
 /// ```compile_fail,E0521
 /// use baozi_operation::__retained_store_integration::authority::BoundStoreOperation;
-/// use baozi_operation::__retained_store_integration::activation::StoreInvocationError;
+/// use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
 /// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
 /// fn escape<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
 ///     mut entry: BoundStoreOperation<'_, '_, O, P, U>,
@@ -2704,38 +2702,6 @@ where
     pub fn startup(&mut self) -> StoreInvocationStart<'_, O, PP, U> {
         self.into()
     }
-
-    pub(super) fn invocation_identity(&self) -> *const () {
-        self.raw.invocation_identity()
-    }
-
-    pub(super) fn contain_payload_failure(&mut self) -> Option<FinalizationContainmentError> {
-        self.raw.contain_payload_failure()
-    }
-
-    pub(super) fn record_payload_failure(&mut self, code: u32) {
-        self.raw.record_payload_failure(code);
-    }
-
-    pub(super) fn matches_terminal_catalog(
-        &self,
-        phases: &[StorePhaseSemanticId],
-        dimensions: &[StoreDimensionSemanticId],
-    ) -> bool {
-        self.raw.terminal_catalog().is_some_and(|ledger| {
-            ledger.catalog_shape_is_strictly_ordered(dimensions.len(), phases.len())
-                && phases.iter().enumerate().all(|(index, semantic)| {
-                    ledger
-                        .phase_at(index)
-                        .is_some_and(|key| key.semantic_id() == *semantic)
-                })
-                && dimensions.iter().enumerate().all(|(index, semantic)| {
-                    ledger
-                        .dimension_at(index)
-                        .is_some_and(|key| key.semantic_id() == *semantic)
-                })
-        })
-    }
 }
 
 impl<O, PP, U> Default for StoreInvocationRoot<O, PP, U>
@@ -2792,14 +2758,6 @@ where
                 })
             })
             .map_err(|cause| map_writer_error(&cause))
-    }
-
-    fn activation_terminal_cause(&self) -> Option<PreparationFailureCode> {
-        self.raw.loan().sticky_terminal_cause()
-    }
-
-    fn latch_activation_terminal_cause(&mut self, cause: PreparationFailureCode) {
-        self.raw.loan_mut().record_terminal_cause(cause);
     }
 
     /// Borrows the producer-facing control and budget checkpoint.
@@ -3040,6 +2998,28 @@ where
         self.raw
             .prepare_minimal_fallback(PreparationFailureCode::domain(cause))
             .map(|raw| classify_prepared_fallback(raw, domain.into_owned()))
+            .map_err(StorePrepareError::from_raw)
+    }
+
+    /// Runs original final control and terminal-cause precedence after body cleanup.
+    /// Returns detailed final control independently of the selected ledger cause.
+    pub fn prepare_minimal_fallback_with_progress(
+        self,
+        cause: u32,
+        final_progress: FinalProgress<PP, U>,
+    ) -> Result<(PreparedStoreFallback, Option<ControlCause>), StorePrepareError> {
+        let domain = self.domain;
+        self.raw
+            .prepare_minimal_fallback_with_progress(
+                PreparationFailureCode::domain(cause),
+                final_progress,
+            )
+            .map(|(raw, control)| {
+                (
+                    classify_prepared_fallback(raw, domain.into_owned()),
+                    control,
+                )
+            })
             .map_err(StorePrepareError::from_raw)
     }
 }
@@ -3558,16 +3538,6 @@ where
         }
     }
 
-    fn contain_activation_fault(self) -> FinalizationContainmentError {
-        let Self {
-            raw,
-            state: _,
-            domain: _,
-            lineage: _,
-        } = self;
-        raw.contain_activation_fault()
-    }
-
     /// Consumes the writable graph and validates exact success reachability.
     pub fn validate_success<CanonicalKind, CanonicalTag, EvidenceKind, EvidenceTag>(
         mut self,
@@ -3966,31 +3936,6 @@ pub struct ValidatedStoreSuccess<
     domain: StoreDomainLoan<'inv>,
 }
 
-pub(super) struct DeferredStoreSuccess<CanonicalKind, CanonicalTag, EvidenceKind, EvidenceTag> {
-    canonical_root: CanonicalStoreRef<CanonicalKind, CanonicalTag>,
-    evidence_root: OutcomeEvidenceStoreRef<EvidenceKind, EvidenceTag>,
-    domain: StoreDomainStamp,
-}
-
-impl<O, PP, U> StoreInvocationRoot<O, PP, U>
-where
-    O: OperationOwner,
-    PP: ProgressPhase,
-    U: ProgressUnit,
-{
-    pub(super) fn resume_deferred_success<CK, CT, EK, ET>(
-        &mut self,
-        pending: DeferredStoreSuccess<CK, CT, EK, ET>,
-    ) -> Option<ValidatedStoreSuccess<'_, O, PP, U, CK, CT, EK, ET>> {
-        Some(ValidatedStoreSuccess {
-            raw: self.raw.resume_deferred_success()?,
-            canonical_root: pending.canonical_root,
-            evidence_root: pending.evidence_root,
-            domain: StoreDomainLoan::resume(&mut self.domain, pending.domain)?,
-        })
-    }
-}
-
 impl<'inv, O, PP, U, CanonicalKind, CanonicalTag, EvidenceKind, EvidenceTag>
     ValidatedStoreSuccess<'inv, O, PP, U, CanonicalKind, CanonicalTag, EvidenceKind, EvidenceTag>
 where
@@ -3998,122 +3943,6 @@ where
     PP: ProgressPhase,
     U: ProgressUnit,
 {
-    fn into_storage_parts(
-        self,
-    ) -> StoreSuccessStorageParts<
-        'inv,
-        O,
-        PP,
-        U,
-        CanonicalKind,
-        CanonicalTag,
-        EvidenceKind,
-        EvidenceTag,
-    > {
-        let (assembly, proof) = self.raw.into_storage_parts();
-        (
-            assembly,
-            proof,
-            self.canonical_root,
-            self.evidence_root,
-            self.domain,
-        )
-    }
-
-    fn from_storage_parts(
-        assembly: RawStoreAssembly<'inv, O, PP, U>,
-        proof: crate::retained::RetainedSuccessClosureProof<StoredBlock, StoredBlock>,
-        canonical_root: CanonicalStoreRef<CanonicalKind, CanonicalTag>,
-        evidence_root: OutcomeEvidenceStoreRef<EvidenceKind, EvidenceTag>,
-        domain: StoreDomainLoan<'inv>,
-    ) -> Self {
-        Self {
-            raw: ValidatedRetainedSuccess::from_storage_parts(assembly, proof),
-            canonical_root,
-            evidence_root,
-            domain,
-        }
-    }
-
-    pub(super) fn terminal_observation(
-        &self,
-        dimension: StoreDimensionKey,
-    ) -> Option<crate::ledger::DimensionSnapshot> {
-        self.raw.terminal_observation(dimension)
-    }
-
-    pub(super) fn reject_frozen_generation(
-        self,
-        stable_code: u32,
-    ) -> Result<
-        StoreFailureAssembly<'inv, O, PP, U, EvidenceKind, EvidenceTag>,
-        FinalizationContainmentError,
-    > {
-        let (mut assembly, _proof, _canonical_root, evidence_root, domain) =
-            self.into_storage_parts();
-        let cause = PreparationFailureCode::domain(stable_code);
-        assembly
-            .loan_mut()
-            .try_discard_canonical_for_rejection(cause)?;
-        Ok(StoreFailureAssembly {
-            raw: assembly.bind_discarded_failure(cause),
-            state: StorePublicationState::default(),
-            forced_cause: Some(cause),
-            evidence_root,
-            domain,
-        })
-    }
-
-    pub(super) fn try_prepare_frozen(
-        self,
-    ) -> Result<
-        PreparedStoreSuccess<CanonicalKind, CanonicalTag, EvidenceKind, EvidenceTag>,
-        FinalizationContainmentError,
-    > {
-        let (assembly, proof, canonical_root, evidence_root, domain) = self.into_storage_parts();
-        let intent =
-            assembly
-                .try_form_frozen_success_intent(proof)
-                .map_err(|error| match error {
-                    RetainedPublicationPrepareError::FinalizationContainment(cause) => cause,
-                })?;
-        Ok(prepared_store_success_from_raw(
-            intent.qualify_and_commit_frozen_exact()?,
-            canonical_root,
-            evidence_root,
-            domain.into_owned(),
-        ))
-    }
-
-    pub(super) fn defer_until_body_cleanup(
-        self,
-    ) -> Result<DeferredStoreSuccess<CanonicalKind, CanonicalTag, EvidenceKind, EvidenceTag>, Self>
-    {
-        let Self {
-            raw,
-            canonical_root,
-            evidence_root,
-            domain,
-        } = self;
-        match raw.defer_until_body_cleanup() {
-            Ok(()) => Ok(DeferredStoreSuccess {
-                canonical_root,
-                evidence_root,
-                domain: domain.defer(),
-            }),
-            Err(raw) => Err(Self {
-                raw,
-                canonical_root,
-                evidence_root,
-                domain,
-            }),
-        }
-    }
-
-    pub(super) fn contain_activation_fault(self) -> FinalizationContainmentError {
-        self.raw.contain_activation_fault()
-    }
-
     /// Consumes a validated success after a later domain admission rejects canonical publication.
     ///
     /// The evidence root is preserved for bounded detail appends and rich-failure revalidation.
@@ -4190,10 +4019,6 @@ where
     PP: ProgressPhase,
     U: ProgressUnit,
 {
-    pub(super) fn contain_activation_fault(self) -> FinalizationContainmentError {
-        self.raw.contain_activation_fault()
-    }
-
     /// Returns the evidence root preserved across semantic or admission downgrade.
     pub const fn evidence_root(
         &self,
@@ -4493,10 +4318,6 @@ where
     PP: ProgressPhase,
     U: ProgressUnit,
 {
-    pub(super) fn contain_activation_fault(self) -> FinalizationContainmentError {
-        self.raw.contain_activation_fault()
-    }
-
     /// Freezes rich-failure evidence and its terminal cause.
     ///
     /// A verified control, ledger, or admission-downgrade cause carried by this linear owner takes
@@ -4521,36 +4342,6 @@ where
         .map_err(StorePrepareError::from_raw)
     }
 
-    pub(super) fn try_prepare_with_control(
-        self,
-        cause: u32,
-        final_progress: FinalProgress<PP, U>,
-    ) -> Result<
-        (
-            PreparedStoreFailureOutcome<EvidenceKind, EvidenceTag>,
-            Option<ControlCause>,
-        ),
-        StorePrepareError,
-    > {
-        let Self {
-            raw,
-            forced_cause,
-            evidence_root,
-            domain,
-        } = self;
-        raw.try_prepare_with_control(
-            forced_cause.unwrap_or(PreparationFailureCode::domain(cause)),
-            final_progress,
-        )
-        .map(|(raw, control_cause)| {
-            (
-                classify_prepared_failure(raw, evidence_root, domain.into_owned()),
-                control_cause,
-            )
-        })
-        .map_err(StorePrepareError::from_raw)
-    }
-
     /// Discards rich failure and prepares only minimal fallback.
     ///
     /// Any verified cause carried from the rejected success path remains the frozen fallback
@@ -4567,20 +4358,6 @@ where
             None => raw.prepare_minimal_fallback(),
         };
         raw.map(|raw| classify_prepared_fallback(raw, domain.into_owned()))
-            .map_err(StorePrepareError::from_raw)
-    }
-
-    pub(super) fn try_prepare_frozen(
-        self,
-    ) -> Result<PreparedStoreFailureOutcome<EvidenceKind, EvidenceTag>, StorePrepareError> {
-        let Self {
-            raw,
-            forced_cause,
-            evidence_root,
-            domain,
-        } = self;
-        raw.try_prepare_frozen(forced_cause.unwrap_or(PreparationFailureCode::domain(0)))
-            .map(|raw| classify_prepared_failure(raw, evidence_root, domain.into_owned()))
             .map_err(StorePrepareError::from_raw)
     }
 }
@@ -4617,14 +4394,6 @@ where
     PP: ProgressPhase,
     U: ProgressUnit,
 {
-    pub(super) fn contain_activation_fault(self) -> FinalizationContainmentError {
-        match self.state {
-            StoreFallbackState::Assembly { raw, cause: _ } => raw.contain_activation_fault(),
-            StoreFallbackState::FailureAssembly(raw) => raw.contain_activation_fault(),
-            StoreFallbackState::Validated(raw) => raw.contain_activation_fault(),
-        }
-    }
-
     /// Discards every candidate table and prepares the assembly-independent fallback.
     pub fn prepare_minimal_fallback(self) -> Result<PreparedStoreFallback, StorePrepareError> {
         let domain = self.domain;

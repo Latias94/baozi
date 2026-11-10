@@ -1,15 +1,14 @@
 use std::fmt;
 
-use baozi_operation::{FiniteStoreFacts, PhysicalStorageAccount, StoreDimensionSnapshot};
+use baozi_operation::{FiniteStoreFacts, StoreDimensionSnapshot};
 
 use super::runtime::{RuntimeDimension, dimension_semantic};
 
-/// Bounded resource facts owned independently of the invocation and its Host.
+/// Bounded resource facts owned independently of the invocation and its local runtime.
 ///
-/// Equality compares the public counters. Tableless evidence keeps its actual account alive.
+/// Frozen scalar facts remain usable after the original runtime and source are released.
 pub struct PostProcessResourceEvidence {
     counters: [u64; 11],
-    _terminal_account: Option<baozi_operation::PhysicalStorageAccount>,
 }
 
 impl PostProcessResourceEvidence {
@@ -21,17 +20,6 @@ impl PostProcessResourceEvidence {
     pub(crate) fn from_facts(facts: FiniteStoreFacts) -> Self {
         Self {
             counters: Self::project(&facts),
-            _terminal_account: None,
-        }
-    }
-
-    pub(crate) fn from_evidence_only(
-        facts: FiniteStoreFacts,
-        account: PhysicalStorageAccount,
-    ) -> Self {
-        Self {
-            counters: Self::project(&facts),
-            _terminal_account: Some(account),
         }
     }
 
@@ -51,10 +39,10 @@ impl PostProcessResourceEvidence {
             work.attempted() + terminal.attempted(),
             work.consumed() + terminal.consumed(),
             dimension(RuntimeDimension::ScratchBytes).peak_live_bytes(),
-            dimension(RuntimeDimension::CanonicalBytes).committed_canonical_output(),
+            dimension(RuntimeDimension::SceneOutput).committed_canonical_output(),
             header.current_administrative_bytes(),
             header.peak_administrative_bytes(),
-            dimension(RuntimeDimension::OutcomeEvidenceBytes).published_outcome_evidence(),
+            dimension(RuntimeDimension::OutcomeEvidence).published_outcome_evidence(),
             dimension(RuntimeDimension::TerminalEvidenceRecords).published_outcome_evidence(),
         ]
     }
@@ -74,7 +62,6 @@ impl PostProcessResourceEvidence {
                 0,
                 0,
             ],
-            _terminal_account: None,
         }
     }
 
@@ -126,8 +113,8 @@ impl PostProcessResourceEvidence {
         self.counters[5]
     }
 
-    /// Returns newly committed canonical capacity.
-    pub fn committed_canonical_bytes(&self) -> u64 {
+    /// Returns the number of committed Scene outputs: one for a changed success, otherwise zero.
+    pub fn committed_scene_outputs(&self) -> u64 {
         self.counters[6]
     }
 
@@ -141,12 +128,11 @@ impl PostProcessResourceEvidence {
         self.counters[8]
     }
 
-    /// Returns newly published domain outcome-evidence capacity, including retained remaps.
+    /// Returns the number of published domain evidence members, including retained remaps.
     ///
-    /// Publication transfers this capacity out of the operation's live reservations. The returned
-    /// value is the terminal publication total; it is not a counter that changes as owners drop.
-    /// Terminal ledger records and fallback envelopes are counted separately.
-    pub fn published_outcome_evidence_bytes(&self) -> u64 {
+    /// This terminal total counts the actual retained evidence graph, independently of its byte
+    /// capacity. Terminal ledger records and fallback envelopes are counted separately.
+    pub fn published_outcome_evidence_members(&self) -> u64 {
         self.counters[9]
     }
 

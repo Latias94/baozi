@@ -179,12 +179,26 @@ impl RetainedStorageLease {
 
     /// Qualifies unused backing-capacity headroom after the allocator's actual capacity is known.
     pub(crate) fn shrink_to(&mut self, bytes: u64) -> Result<(), RetainedAllocationError> {
-        let released = self
+        self.shrink_to_shape(bytes, self.charge.allocations)
+    }
+
+    /// Reconciles fixed actual backing facts before binding the admitted storage owner.
+    pub(crate) fn shrink_to_shape(
+        &mut self,
+        bytes: u64,
+        allocations: u64,
+    ) -> Result<(), RetainedAllocationError> {
+        let released_bytes = self
             .charge
             .bytes
             .checked_sub(bytes)
             .ok_or(RetainedAllocationError::ConstructionInvariantUnverified)?;
-        if released == 0 {
+        let released_allocations = self
+            .charge
+            .allocations
+            .checked_sub(allocations)
+            .ok_or(RetainedAllocationError::ConstructionInvariantUnverified)?;
+        if released_bytes == 0 && released_allocations == 0 {
             return Ok(());
         }
         let lease = self
@@ -194,10 +208,10 @@ impl RetainedStorageLease {
             .ok_or(RetainedAllocationError::ConstructionInvariantUnverified)?;
         lease
             .owner
-            .release_retained_charge(AdmissionCharge::new(released, 0))
+            .release_retained_charge(AdmissionCharge::new(released_bytes, released_allocations))
             .map_err(|_| RetainedAllocationError::ChargeReleaseUnverified)?;
-        self.charge.bytes = bytes;
-        lease.charge.bytes = bytes;
+        self.charge = AdmissionCharge::new(bytes, allocations);
+        lease.charge = self.charge;
         Ok(())
     }
     pub(in crate::retained) fn from_admission(

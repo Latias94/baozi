@@ -206,9 +206,6 @@ impl From<crate::scene_edit::EditSemanticFailure> for TriangulationFailure {
                 TriangulationCause::MorphDependency { semantic }
             }
             EditCause::SpaceIssue { issue } => TriangulationCause::Space { issue },
-            EditCause::CentralValidation { source } => {
-                TriangulationCause::CentralValidation { source }
-            }
             EditCause::Publication => TriangulationCause::Publication,
             EditCause::PublicationRejected { class, code } => {
                 TriangulationCause::PublicationRejected { class, code }

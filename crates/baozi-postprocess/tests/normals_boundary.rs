@@ -296,6 +296,6 @@ fn degenerate_and_cancelled_generation_return_the_original_scene() {
             panic!("normal error");
         };
         assert_eq!(failure.resources().unwrap().current_live_bytes(), 0);
-        assert_eq!(failure.resources().unwrap().committed_canonical_bytes(), 0);
+        assert_eq!(failure.resources().unwrap().committed_scene_outputs(), 0);
     }
 }

@@ -341,7 +341,7 @@ fn add_and_replace_preserve_sparse_payloads_and_exact_name_owner_layouts() {
         assert_eq!(allocation.count_total, 0);
         let plan = planned.unwrap();
         let mut build = Control::default();
-        let output = plan.materialize(&mut build).unwrap();
+        let output = plan.materialize(&mut build).unwrap().0;
         assert_eq!(build.completed, plan.work());
         assert_eq!(build.strings, plan.name_bytes() as u64);
         assert_eq!(output.validation_work(), Some(plan.validation_work()));
@@ -501,7 +501,7 @@ fn generated_f64_tangents_use_the_f64_pool_and_preserve_candidate_bits() {
             source.f64_values.len() + 24
         );
         let mut build = Control::default();
-        let output = plan.materialize(&mut build).unwrap();
+        let output = plan.materialize(&mut build).unwrap().0;
         assert_eq!(build.completed, plan.work());
         assert_eq!(output.f32_values.len(), expected_f32);
         let mut validation = Control::default();
@@ -637,7 +637,7 @@ fn sparse_f64_survives_tangent_addition_and_replacement_with_exact_work() {
             Some(source_row as u32)
         );
         let mut build = Control::default();
-        let output = plan.materialize(&mut build).unwrap();
+        let output = plan.materialize(&mut build).unwrap().0;
         assert_eq!(build.completed, plan.work());
         let mut validation = Control::default();
         assert_eq!(

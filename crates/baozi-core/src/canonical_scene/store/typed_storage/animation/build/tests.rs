@@ -310,7 +310,7 @@ fn build_owns_bits_names_domains_canonical_targets_and_key_major_payloads() {
         assert_eq!(plan.payload_counts(), [11, 36, 14, 14, 8]);
         assert_eq!(plan.work().unwrap(), 94);
         let mut control = Control::default();
-        let storage = plan.build(batch, &mut control).unwrap();
+        let storage = plan.build(batch, &mut control).unwrap().0;
         (storage, plan, control)
     });
     // All source buffers, validated plans, node/geometry/deformation catalogs, and
@@ -677,7 +677,7 @@ fn empty_owner_has_seven_empty_capacities_and_zero_materialization_actions() {
     );
     let mut control = Control::default();
     let allocations = allocation_counter::measure(|| {
-        let storage = plan.build(&batch, &mut control).unwrap();
+        let storage = plan.build(&batch, &mut control).unwrap().0;
         assert!(storage.clips.is_empty() && storage.channels.is_empty());
         assert!(storage.times.is_empty() && storage.values.is_empty());
         assert!(

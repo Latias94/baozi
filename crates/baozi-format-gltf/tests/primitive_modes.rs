@@ -784,7 +784,7 @@ fn fan_import_admits_exact_total_work_and_rejects_one_less_at_publication() -> T
         matches!(failure.cause(), ImportCause::OperationTerminal(terminal)
         if terminal.class() == ImportTerminalFailureClass::Ledger)
     );
-    assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     assert!(
         failure
             .ledger()

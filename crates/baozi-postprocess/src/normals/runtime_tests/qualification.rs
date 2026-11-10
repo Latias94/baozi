@@ -5,7 +5,6 @@
 
 use baozi_core::__scene_integration::integration::SceneVectorValues;
 use baozi_core::{AttributeData, AttributeDomain, ValidatedScene};
-use baozi_operation::__retained_store_integration::activation::FiniteCanonicalOperationPublication;
 use baozi_operation::__retained_store_integration::authority::PreparedFiniteStoreEvidenceOnlyOutcome;
 use baozi_operation::{
     CancellationOrigin, ControlCause, CounterClass, DimensionPolicy, FiniteStoreFacts, LedgerCause,
@@ -27,7 +26,7 @@ fn with_operation<T>(
     scene: &ValidatedScene,
     control: PostProcessControl,
     mut body: impl for<'inv> FnMut(&mut runtime::EditOperation<'inv>, runtime::RuntimeKeys) -> T,
-) -> (FiniteCanonicalOperationPublication, T) {
+) -> (PreparedFiniteStoreEvidenceOnlyOutcome, T) {
     runtime::with_test_operation(scene, control, move |operation, keys| {
         assert!(!operation.physical_storage_snapshot().poisoned());
         body(operation, keys)
@@ -58,15 +57,13 @@ fn live_storage(operation: &mut runtime::EditOperation) -> (u64, u64, bool) {
 }
 
 fn finish(
-    operation: FiniteCanonicalOperationPublication,
+    operation: PreparedFiniteStoreEvidenceOnlyOutcome,
     keys: runtime::RuntimeKeys,
     failure: Option<StorePreparationFailureClass>,
     attempted: u64,
     consumed: u64,
 ) {
-    let FiniteCanonicalOperationPublication::EvidenceOnly(prepared) = operation else {
-        panic!("resolved normal work must retain its unchanged request");
-    };
+    let prepared = operation;
     let (facts, _terminal_account): (FiniteStoreFacts, _) = match (prepared, failure) {
         (PreparedFiniteStoreEvidenceOnlyOutcome::Success(success), None) => {
             let handoff = success.handoff();
@@ -91,9 +88,9 @@ fn finish(
     assert_eq!(scratch.current_live_bytes(), 0);
     assert_eq!(scratch.pending_publication(), 0);
     assert_eq!(scratch.committed_canonical_output(), 0);
-    let canonical = facts.dimension(keys.canonical).unwrap();
-    assert_eq!(canonical.pending_publication(), 0);
-    assert_eq!(canonical.committed_canonical_output(), 0);
+    let output = facts.dimension(keys.scene_output).unwrap();
+    assert_eq!(output.pending_publication(), 0);
+    assert_eq!(output.committed_canonical_output(), 0);
 }
 
 fn assert_cancelled(result: Result<(), input::InputError>) {

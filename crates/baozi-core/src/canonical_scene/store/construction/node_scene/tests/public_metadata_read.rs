@@ -141,7 +141,7 @@ fn build_metadata_scene(account: &PhysicalStorageAccount) -> NodeSceneSuccessPar
         MetadataAuthoringBatch::new(&entries),
     );
     let mut construction_root_1 =
-        crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new();
+        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let parts = successful_parts(
         NodeSceneTestTransaction::with_account(
             &mut construction_root_1,

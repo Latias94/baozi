@@ -238,8 +238,8 @@ mod tests {
     use super::*;
     use crate::authoring::{Presence, StaticSceneBuilder};
     use crate::ledger::ImportOperationControl;
+    use crate::store::ImportParserOutcome;
     use crate::store::{ImportStoreInvocationRoot, try_import_store_bootstrap};
-    use baozi_core::__scene_integration::integration::SceneParseOutcome;
     use baozi_operation::{
         PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
         PhysicalStorageAccountLimits,
@@ -256,7 +256,7 @@ mod tests {
         let mut bootstrap = Some(try_import_store_bootstrap(&limits).unwrap());
         let mut action = Some(action);
         let mut root = ImportStoreInvocationRoot::new();
-        let _finish = root
+        let finish = root
             .run_body(|parts, disposition| {
                 let mut owner = ImportStoreSessionOwner::try_start_in_body(
                     parts,
@@ -267,10 +267,11 @@ mod tests {
                 .unwrap();
                 testing::with_context(&mut owner, action.take().unwrap());
                 owner
-                    .request_finish(disposition, SceneParseOutcome::Rejected)
+                    .request_finish(disposition, ImportParserOutcome::Rejected)
                     .unwrap();
             })
             .unwrap();
+        drop(finish);
         drop(root);
         let released = account.snapshot();
         assert_eq!(released.live_retained_bytes(), 0);

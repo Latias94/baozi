@@ -131,11 +131,11 @@ type PublicationReadySuccessResult<'inv, O, P, PP, U, D, F, CB, EB> = Result<
 struct BorrowedQualifiedSuccessPhysical<'inv, P, D, F, CanonicalBlock, EvidenceBlock> {
     fallback: TerminalPartLoan<'inv, F>,
     evidence: BorrowedFreezeReadyDetachedTerminalEvidence<'inv, P, D>,
-    canonical_table: TerminalTableLoan<'inv, CanonicalBlock>,
-    evidence_table: TerminalTableLoan<'inv, EvidenceBlock>,
+    canonical_table: Option<TerminalTableLoan<'inv, CanonicalBlock>>,
+    evidence_table: Option<TerminalTableLoan<'inv, EvidenceBlock>>,
     account: TerminalAccountLoan<'inv>,
-    canonical_root: RetainedSlotIdentity,
-    evidence_root: RetainedSlotIdentity,
+    canonical_root: Option<RetainedSlotIdentity>,
+    evidence_root: Option<RetainedSlotIdentity>,
 }
 
 struct PublicationReadySuccessGraph<'inv, O, P, PP, U, D, F, CanonicalBlock, EvidenceBlock>
@@ -263,12 +263,12 @@ struct SuccessJointCommitTestObservation<D> {
 }
 
 struct EligibilityReadySuccessPhysical<P, D, F, CanonicalBlock, EvidenceBlock> {
-    canonical_table: RetainedTableAllocation<CanonicalBlock>,
-    evidence_table: RetainedTableAllocation<EvidenceBlock>,
+    canonical_table: Option<RetainedTableAllocation<CanonicalBlock>>,
+    evidence_table: Option<RetainedTableAllocation<EvidenceBlock>>,
     account: PhysicalStorageAccount,
     evidence: DetachedRetainedPart<TerminalLedgerEvidence<P, D>>,
-    canonical_root: RetainedSlotIdentity,
-    evidence_root: RetainedSlotIdentity,
+    canonical_root: Option<RetainedSlotIdentity>,
+    evidence_root: Option<RetainedSlotIdentity>,
     set_id: RetainedSetId,
     fallback_type: PhantomData<fn() -> F>,
 }
@@ -512,8 +512,8 @@ impl<'inv, P, D, F, CanonicalBlock, EvidenceBlock>
         BorrowedTerminalPhysicalOwnershipManifest::new(
             fallback,
             evidence.into_unfrozen_owner(),
-            Some(canonical_table),
-            Some(evidence_table),
+            canonical_table,
+            evidence_table,
             Some(account),
         )
     }
@@ -681,8 +681,18 @@ where
                         .as_ref()
                         .is_some_and(DetachedRetainedPart::is_empty)
                     && physical.evidence.is_some()
-                    && physical.graph.canonical_table.is_some()
-                    && physical.graph.evidence_table.is_some()
+                    && match physical.disposition.as_ref() {
+                        Some(TerminalDisposition::Success {
+                            canonical_root,
+                            evidence_root,
+                            ..
+                        }) => {
+                            physical.graph.canonical_table.is_some() == canonical_root.is_some()
+                                && physical.graph.evidence_table.is_some()
+                                    == evidence_root.is_some()
+                        }
+                        _ => false,
+                    }
                     && physical.graph.account.is_some()
             });
         if !ready {
@@ -719,16 +729,8 @@ where
                         .unwrap_or_else(|| unreachable_final_owner_state()),
                     qualification,
                 ),
-                canonical_table: physical
-                    .graph
-                    .canonical_table
-                    .take()
-                    .unwrap_or_else(|| unreachable_final_owner_state()),
-                evidence_table: physical
-                    .graph
-                    .evidence_table
-                    .take()
-                    .unwrap_or_else(|| unreachable_final_owner_state()),
+                canonical_table: physical.graph.canonical_table.take(),
+                evidence_table: physical.graph.evidence_table.take(),
                 account: physical
                     .graph
                     .account
@@ -1074,8 +1076,8 @@ impl<P, D, F, CanonicalBlock, EvidenceBlock>
         TerminalPhysicalState::new(
             DetachedRetainedPart::<F>::empty(),
             evidence,
-            Some(canonical_table),
-            Some(evidence_table),
+            canonical_table,
+            evidence_table,
             Some(account),
         )
     }
@@ -1091,39 +1093,42 @@ impl<P, D, F, CanonicalBlock, EvidenceBlock>
             set_id,
             fallback_type: _,
         } = self;
-        PreparedRetainedPublication {
-            payload: RetainedPublicationPayload::Success {
-                canonical: PublishedCanonicalAggregate::from_table(canonical_table, set_id),
+        let payload = match canonical_root {
+            Some(canonical_root) => RetainedPublicationPayload::Success {
+                canonical: PublishedCanonicalAggregate::from_table(
+                    canonical_table.unwrap_or_else(|| unreachable_final_owner_state()),
+                    set_id,
+                ),
                 outcome_evidence: PublishedOutcomeEvidenceAggregate::from_table(
-                    evidence_table,
+                    evidence_table.unwrap_or_else(|| unreachable_final_owner_state()),
                     set_id,
                 ),
                 canonical_root,
-                outcome_evidence_root: evidence_root,
+                outcome_evidence_root: evidence_root
+                    .unwrap_or_else(|| unreachable_final_owner_state()),
                 account,
             },
+            None => RetainedPublicationPayload::TypedOutput {
+                lineage: StoreOutputLineage::from_committed(account, set_id),
+                outcome_evidence: evidence_table
+                    .map(|table| PublishedOutcomeEvidenceAggregate::from_table(table, set_id)),
+                outcome_evidence_root: evidence_root,
+            },
+        };
+        PreparedRetainedPublication {
+            payload,
             evidence: PublishedPart::from_exact_owner(evidence),
         }
     }
 
-    fn into_prepared_success(self) -> PreparedRetainedSuccess<CanonicalBlock, EvidenceBlock, P, D> {
-        let Self {
-            canonical_table,
-            evidence_table,
-            account,
-            evidence,
-            canonical_root,
-            evidence_root,
-            set_id,
-            fallback_type: _,
-        } = self;
-        PreparedRetainedSuccess {
-            canonical: PublishedCanonicalAggregate::from_table(canonical_table, set_id),
-            outcome_evidence: PublishedOutcomeEvidenceAggregate::from_table(evidence_table, set_id),
-            canonical_root,
-            outcome_evidence_root: evidence_root,
-            account,
-            evidence: PublishedPart::from_exact_owner(evidence),
+    fn into_prepared_success(self) -> PreparedRetainedSuccess<CanonicalBlock, EvidenceBlock, P, D>
+    where
+        P: TerminalEvidenceKey,
+        D: TerminalEvidenceKey,
+    {
+        match self.into_prepared().into_outcome() {
+            PreparedRetainedPublicationOutcome::Success(success) => success,
+            _ => unreachable_final_owner_state(),
         }
     }
 }
@@ -2233,13 +2238,60 @@ where
             .physical
             .take()
             .unwrap_or_else(|| unreachable_final_owner_state())
-            .finish_pre_discard_success(canonical_root, evidence_root);
+            .finish_pre_discard_success(Some(canonical_root), Some(evidence_root));
         let proof = self
             .attribution
             .take()
             .unwrap_or_else(|| unreachable_final_owner_state())
             .finish(true);
         TerminalSuccessFreezeGuard::new(proof, physical)
+    }
+
+    /// Uses the same primary ledger transition for directory-free typed owners.
+    /// The canonical destination still commits one actual domain output.
+    pub(super) fn prepare_typed_output(
+        mut self,
+        set_id: RetainedSetId,
+        evidence_root: Option<RetainedSlotIdentity>,
+    ) -> Result<DeferredAttachedTerminal, RetainedPublicationPrepareError> {
+        self = self.check_backend()?;
+        match self.try_bind_once(true) {
+            Err(payload) => return Err(self.contain_primary_binding_panic(payload)),
+            Ok(Err(_)) => {
+                return Err(RetainedPublicationPrepareError::FinalizationContainment(
+                    self.contain_new_fault(AccountPoisonReason::OwnershipGraphUnverified),
+                ));
+            }
+            Ok(Ok(())) => {}
+        }
+        let exact = self.physical().canonical_table.is_none()
+            && self.physical().evidence_table.is_some() == evidence_root.is_some()
+            && self.physical().account.is_some()
+            && self.physical().fallback.as_ref().is_some_and(|fallback| {
+                fallback.has_exact_owner()
+                    && self
+                        .physical()
+                        .terminal_account()
+                        .is_some_and(|account| fallback.account().is_same_account(account))
+            });
+        if !exact {
+            return Err(RetainedPublicationPrepareError::FinalizationContainment(
+                self.contain_new_fault(AccountPoisonReason::OwnershipGraphUnverified),
+            ));
+        }
+        let physical = self
+            .physical
+            .take()
+            .unwrap_or_else(|| unreachable_final_owner_state())
+            .finish_pre_discard_success(None, evidence_root);
+        let proof = self
+            .attribution
+            .take()
+            .unwrap_or_else(|| unreachable_final_owner_state())
+            .finish(true);
+        TerminalSuccessFreezeGuard::new(proof, physical)
+            .into_deferred(set_id)
+            .map_err(RetainedPublicationPrepareError::FinalizationContainment)
     }
 
     fn into_rich_freeze(
@@ -2904,11 +2956,11 @@ impl<'inv, P, D> Drop for BorrowedQualifiedDetachedTerminalEvidence<'inv, P, D> 
 struct QualifiedSuccessPhysical<P, D, F, CanonicalBlock, EvidenceBlock> {
     fallback: DetachedRetainedPart<F>,
     evidence: FreezeReadyDetachedTerminalEvidence<P, D>,
-    canonical_table: RetainedTableAllocation<CanonicalBlock>,
-    evidence_table: RetainedTableAllocation<EvidenceBlock>,
+    canonical_table: Option<RetainedTableAllocation<CanonicalBlock>>,
+    evidence_table: Option<RetainedTableAllocation<EvidenceBlock>>,
     account: PhysicalStorageAccount,
-    canonical_root: RetainedSlotIdentity,
-    evidence_root: RetainedSlotIdentity,
+    canonical_root: Option<RetainedSlotIdentity>,
+    evidence_root: Option<RetainedSlotIdentity>,
 }
 
 impl<P, D, F, CanonicalBlock, EvidenceBlock>
@@ -2927,8 +2979,8 @@ impl<P, D, F, CanonicalBlock, EvidenceBlock>
         TerminalPhysicalState::new(
             fallback,
             evidence.into_unfrozen_owner(),
-            Some(canonical_table),
-            Some(evidence_table),
+            canonical_table,
+            evidence_table,
             Some(account),
         )
     }

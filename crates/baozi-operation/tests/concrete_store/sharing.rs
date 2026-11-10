@@ -346,6 +346,10 @@ fn publish_rewritten_record_graph(
     }
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "controlled callbacks retain the exact runtime error inline on allocation failure"
+)]
 fn publish_rewritten_sequence_generation(source: &PublishedSource) -> PublishedSequenceGeneration {
     let mut invocation_root = TestInvocationRoot::new();
     let (operation, keys) = derived_operation(&mut invocation_root, &source.canonical);
@@ -714,6 +718,10 @@ fn canonical_sequence_rewrite_is_typed_accounted_and_retargets_records() {
 }
 
 #[test]
+#[expect(
+    clippy::result_large_err,
+    reason = "controlled callbacks retain the exact runtime error inline on allocation failure"
+)]
 fn controlled_sequence_rewrite_preserves_typed_source_lineage() {
     let factory = factory(1);
     let account = account(&factory);

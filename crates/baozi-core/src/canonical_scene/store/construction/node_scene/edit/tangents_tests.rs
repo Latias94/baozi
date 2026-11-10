@@ -1,10 +1,13 @@
 //! Tangent owner remapping and exact dependency ancestry against a retained source Scene.
 
 use super::*;
-use crate::attribute::{
-    AttributeSemantic, TangentBasisConvention, TangentConventions, TangentHandednessEncoding,
-};
+use crate::ValidatedScene;
+use crate::attribute::AttributeSemantic;
 use crate::canonical_scene::store::construction::node_scene::edit::plan::BoundPendingNodeSceneEdit;
+use crate::canonical_scene::store::construction::node_scene::edit::tests::publish_selected_edit;
+use crate::canonical_scene::store::construction::node_scene::edit::transaction::{
+    SceneGeometryPlanScratch, SceneGeometryReplacement,
+};
 use crate::canonical_scene::store::construction::node_scene::tests::{
     single_trs_batch, successful_parts, test_account, test_factory, test_limits,
 };
@@ -13,7 +16,7 @@ use crate::canonical_scene::store::construction::node_scene::{
 };
 use crate::canonical_scene::store::production::*;
 use crate::canonical_scene::store::typed_storage::edit::VectorValues;
-use crate::canonical_scene::store::typed_storage::edit::tangents::GeometryTangentsPlan;
+use crate::canonical_scene::store::typed_storage::edit::selected::GeometrySelectionPlan;
 use crate::extension::ExtensionValueRef;
 use crate::identity::SceneGenerationId;
 use crate::namespaced::NamespacedName;
@@ -22,14 +25,8 @@ use crate::scene_space::SceneSpace;
 use crate::{FormatId, SceneValidationLimits};
 use baozi_operation::PhysicalStorageAccount;
 use std::convert::Infallible;
-use std::sync::atomic::AtomicU64;
 
 const TANGENTS: [[f32; 4]; 6] = [[1.0, 0.0, 0.0, 1.0]; 6];
-const CONVENTIONS: TangentConventions = TangentConventions {
-    basis: TangentBasisConvention::TriangleUvDerivative,
-    encoding: TangentHandednessEncoding::SignInW,
-};
-
 #[derive(Default)]
 struct Control(u64);
 
@@ -190,7 +187,7 @@ fn source_scene(account: &PhysicalStorageAccount, had_tangent: bool) -> NodeScen
         profile,
     );
     let mut invocation_root_1 =
-        crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new();
+        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let draft = NodeSceneTestTransaction::with_account(
         &mut invocation_root_1,
         account,
@@ -203,9 +200,7 @@ fn source_scene(account: &PhysicalStorageAccount, had_tangent: bool) -> NodeScen
     .unwrap();
     successful_parts(
         draft
-            .publish_with_generation_source_for_test(|| {
-                SceneGenerationId::reserve_from(&AtomicU64::new(1))
-            })
+            .publish_with_generation_source_for_test(SceneGenerationId::reserve)
             .unwrap(),
     )
 }
@@ -216,23 +211,35 @@ fn retained_tangent_ancestry_uses_only_the_selected_domains_and_maps_all_owners(
         let factory = test_factory();
         let account = test_account(&factory, 1_024);
         let source = source_scene(&account, had_tangent);
-        let geometry = GeometryTangentsPlan::try_new(
-            source.scene.read_geometry(),
-            0,
-            VectorValues::F32(&TANGENTS),
-            had_tangent,
-            AttributeDomain::Vertex,
-            7,
-            AttributeDomain::Corner,
-            &CONVENTIONS,
+        let input = ValidatedScene::from_node_scene(source.scene);
+        let mut replacement = SceneGeometryReplacement::new(
+            input
+                .meshes()
+                .next()
+                .unwrap()
+                .primitives()
+                .next()
+                .unwrap()
+                .id(),
+        );
+        replacement.tangents = Some(VectorValues::F32(&TANGENTS));
+        replacement.normal_domain = AttributeDomain::Vertex;
+        replacement.uv_set = 7;
+        replacement.uv_domain = AttributeDomain::Corner;
+        let edits = [replacement];
+        let mut mappings = Vec::with_capacity(1);
+        let geometry = GeometrySelectionPlan::try_new(
+            input.as_node_scene().read_geometry(),
+            &edits,
+            SceneGeometryPlanScratch::for_test(&mut mappings),
             &mut Control::default(),
         )
         .unwrap();
-        let mapping = geometry.attribute_mapping();
-        let pending = BoundPendingNodeSceneEdit::try_tangents(
-            &source.scene,
+        let options = OptionsDigest::sha256([73; 32]);
+        let pending = BoundPendingNodeSceneEdit::try_selected_geometry(
+            input.as_node_scene(),
             geometry,
-            OptionsDigest::sha256([73; 32]),
+            options,
             &mut || Ok(()),
         )
         .unwrap();
@@ -240,17 +247,18 @@ fn retained_tangent_ancestry_uses_only_the_selected_domains_and_maps_all_owners(
         assert_eq!(plan.target_count.as_u32(), 2);
         assert_eq!(
             plan.output_counts.owner_count,
-            source.scene.proof.profile_counts().owner_count + u32::from(!had_tangent)
+            input.as_node_scene().proof.profile_counts().owner_count + u32::from(!had_tangent)
         );
         assert_eq!(
             plan.output_counts.metadata_entry_count,
-            source.scene.proof.profile_counts().metadata_entry_count
+            input
+                .as_node_scene()
+                .proof
+                .profile_counts()
+                .metadata_entry_count
         );
         assert!(!plan.metadata.rewrites_payloads());
-        let targets = ProfileEditTargets::Tangents {
-            primitive: 0,
-            attributes: mapping,
-        };
+        let targets = ProfileEditTargets::Selection(geometry);
         let mut dependency_owners = vec![
             CanonicalProfileOwner::Primitive(0),
             CanonicalProfileOwner::Attribute(0),
@@ -261,7 +269,7 @@ fn retained_tangent_ancestry_uses_only_the_selected_domains_and_maps_all_owners(
             dependency_owners.push(CanonicalProfileOwner::Attribute(3));
         }
         let mut expected = Vec::new();
-        let state = source.scene.tables.profile.state.as_ref();
+        let state = input.as_node_scene().tables.profile.state.as_ref();
         for owner in dependency_owners {
             let row = profile_owner(state, plan.source_layout, owner).unwrap();
             expected.extend_from_slice(row.attachments.get(&state.attachments).unwrap());
@@ -269,7 +277,7 @@ fn retained_tangent_ancestry_uses_only_the_selected_domains_and_maps_all_owners(
         expected.sort_unstable_by_key(|reference| (reference.segment(), reference.local()));
         expected.dedup();
         let parents = owner_parents(
-            &source.scene,
+            input.as_node_scene(),
             plan.source_layout,
             targets,
             CanonicalProfileOwner::Attribute(3),
@@ -278,9 +286,9 @@ fn retained_tangent_ancestry_uses_only_the_selected_domains_and_maps_all_owners(
         assert_eq!(parents.iter().collect::<Vec<_>>(), expected);
         assert_eq!(expected.len(), 4 + usize::from(had_tangent));
         let mut control = Control::default();
-        let lineage = plan
+        let (lineage, _, _) = plan
             .build_lineage(
-                &source.scene,
+                input.as_node_scene(),
                 &pending.operation,
                 issue_profile_segment_nonce().unwrap(),
                 &mut control,
@@ -301,8 +309,34 @@ fn retained_tangent_ancestry_uses_only_the_selected_domains_and_maps_all_owners(
             targets.source_owner(CanonicalProfileOwner::Attribute(3)),
             had_tangent.then_some(CanonicalProfileOwner::Attribute(3))
         );
-        assert_eq!(targets.deleted_owner(), None);
-        drop(source);
+        let output = publish_selected_edit(&input, &edits, options);
+        let output_lineage = output
+            .output()
+            .profile
+            .state
+            .as_ref()
+            .segments
+            .last()
+            .unwrap()
+            .lineage
+            .as_ref();
+        assert_eq!(
+            output_lineage.provenance[1]
+                .parents
+                .get(&output_lineage.parents),
+            Some(expected.as_slice())
+        );
+        assert_eq!(output_lineage.operations[1].options, options);
+        assert!(std::ptr::eq(
+            input.as_node_scene().tables.profile.metadata.as_ref(),
+            output.output().profile.metadata.as_ref()
+        ));
+        drop(input);
+        drop(source.report);
+        for parent in expected {
+            assert!(output.output().profile.resolve(parent).is_some());
+        }
+        drop(output);
         assert_eq!(account.snapshot().live_retained_bytes(), 0);
         assert_eq!(account.snapshot().live_retained_allocations(), 0);
     }

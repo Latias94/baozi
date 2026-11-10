@@ -95,7 +95,6 @@ fn sample<P: PositionSource>(label: &str, positions: P, indices: &[u32], groups:
     reason = "the diagnostic measures the real host with its inline accounting and control causes"
 )]
 fn observed_unit_protocol_with_empty_actions_preserves_exact_work_evidence() {
-    use baozi_operation::__retained_store_integration::activation::FiniteCanonicalOperationPublication;
     use baozi_operation::__retained_store_integration::authority::PreparedFiniteStoreEvidenceOnlyOutcome;
 
     use crate::operation::runtime;
@@ -139,9 +138,7 @@ fn observed_unit_protocol_with_empty_actions_preserves_exact_work_evidence() {
                 (keys, state, elapsed)
             },
         );
-        let FiniteCanonicalOperationPublication::EvidenceOnly(prepared) = publication else {
-            panic!("every observed unit resolved before its unchanged publication");
-        };
+        let prepared = publication;
         let PreparedFiniteStoreEvidenceOnlyOutcome::Success(prepared) = prepared else {
             panic!("the unchanged empty-action operation must publish success");
         };
@@ -159,6 +156,6 @@ fn observed_unit_protocol_with_empty_actions_preserves_exact_work_evidence() {
     drop(source_evidence);
     drop(scene);
     println!(
-        "{{\"schema\":\"baozi-observed-unit-diagnostic/v3\",\"actions\":{ACTIONS},\"action_count_basis\":\"historical-pre-P3-control-sites\",\"warmups\":3,\"samples_ns\":{samples:?},\"scope\":\"actual scene edit action host with empty actions; binding, entry, final checkpoint and publication outside timer; not geometric work or a replacement benchmark\"}}"
+        "{{\"schema\":\"baozi-observed-unit-diagnostic/v3\",\"actions\":{ACTIONS},\"action_count_basis\":\"historical-pre-P3-control-sites\",\"warmups\":3,\"samples_ns\":{samples:?},\"scope\":\"actual finite action executor with empty actions; binding, entry, final checkpoint and publication outside timer; not geometric work or a replacement benchmark\"}}"
     );
 }

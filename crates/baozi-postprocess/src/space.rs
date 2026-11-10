@@ -10,14 +10,17 @@ pub use error::{SpaceConversionCause, SpaceConversionFailure};
 pub use report::SpaceConversionReport;
 
 use baozi_core::__scene_integration::integration::{
-    SceneEditBootstrap, SceneEditEvidence, resolve_scene_space_conversion,
-    run_finite_scene_edit_body,
+    SceneEditEvidence, resolve_scene_space_conversion, scene_output_lineage,
 };
 use baozi_core::{TargetSpace, ValidatedScene};
+use baozi_operation::__retained_store_integration::authority::{
+    FiniteRetainedStoreStartPlan, FiniteStoreEntry, FiniteStoreLedgerPlan,
+};
 
 use crate::operation::runtime::{EditInvocationError, REJECTION_CODE, plan_runtime, run_unit};
 use crate::scene_edit::{
-    EditCanonicalSlots, EditCause, EditFailure, EditTerminal, PreparedEdit, validate_changed,
+    EditCause, EditFailure, EditTerminal, PreparedEdit, build_changed, finish_changed, finish_step,
+    reject_operation,
 };
 use crate::{PostProcessControl, PostProcessReport, PostProcessRunError};
 
@@ -61,108 +64,24 @@ pub fn convert_scene_space(
 ) -> Result<PostProcessReport, PostProcessRunError> {
     #[cfg(feature = "tracing")]
     let _span = tracing::info_span!("baozi.postprocess.convert_space").entered();
-    let bootstrap = match SceneEditBootstrap::try_new() {
-        Ok(value) => value,
-        Err(_) => {
-            return Err(PostProcessRunError::ResourcePolicyInitialization);
-        }
-    };
-    let (writer_limits, failure_requirements, admission) = bootstrap.into_parts();
+    let writer_limits = crate::operation::runtime::writer_limits()
+        .map_err(|_| PostProcessRunError::ResourcePolicyInitialization)?;
     let Some((keys, ledger, start)) = plan_runtime(writer_limits) else {
         return Err(PostProcessRunError::ResourcePolicyInitialization);
     };
     let source_generation = input.generation();
-    let (result, mut invocation_error, body_cause) = {
-        let mut invocation_host = crate::operation::runtime::EditHost::new();
-        let mut body_cause = None;
-        let did_attach = std::cell::Cell::new(false);
-        let source = &*input;
-        let local_cause = &mut body_cause;
-        let attached = &did_attach;
-        let mut activation = Some((admission, failure_requirements));
-        let body = run_finite_scene_edit_body(
-            &mut invocation_host,
-            source,
-            control.into_runtime(),
-            ledger,
-            start,
-            move |parts, disposition| {
-                let mut startup = parts.startup;
-                let resolved = match startup.with_action_execution(keys.work, |runtime| {
-                    run_unit(runtime, || {
-                        resolve_scene_space_conversion(
-                            source,
-                            options.target,
-                            options.source_assumptions,
-                        )
-                    })
-                }) {
-                    Ok(Ok(resolved)) => resolved,
-                    Ok(Err(source)) => {
-                        *local_cause = Some(SpaceConversionCause::Source { source });
-                        if let Err(source) = startup.request_failure(disposition, REJECTION_CODE) {
-                            *local_cause = Some(source.into());
-                        }
-                        return Ok(());
-                    }
-                    Err(source) => {
-                        *local_cause = Some(source.into());
-                        if let Err(source) = startup.request_failure(disposition, REJECTION_CODE) {
-                            *local_cause = Some(source.into());
-                        }
-                        return Ok(());
-                    }
-                };
-                if resolved.is_unchanged() {
-                    if let Err(source) = startup.request_unchanged(disposition) {
-                        *local_cause = Some(source.into());
-                    }
-                    return Ok(());
-                }
-                let operation = match startup.attach() {
-                    Ok(operation) => operation,
-                    Err(_source) => return Ok(()),
-                };
-                attached.set(true);
-                let (admission, failure_requirements) = activation
-                    .take()
-                    .expect("the retained edit body activates at most once");
-                let owner = match operation.into_session_outcome_owner(
-                    keys.session_policy(),
-                    writer_limits,
-                    failure_requirements,
-                ) {
-                    Ok(owner) => owner,
-                    Err(source) => {
-                        return Err(source);
-                    }
-                };
-                validate_changed(
-                    source,
-                    owner,
-                    EditCanonicalSlots {
-                        output: parts.output,
-                        proof: parts.proof,
-                        activation: parts.activation,
-                        validation: parts.validation,
-                    },
-                    admission,
-                    PreparedEdit::Space { resolved },
-                    disposition,
-                )
-            },
-        );
-        let mut invocation_error = None;
-        let result = match body {
-            Ok(finish) => crate::scene_edit::finish_bound_edit(
-                finish,
-                did_attach.get(),
-                &mut invocation_error,
-            ),
-            Err(error) => Err(EditFailure::invocation(error, &mut invocation_error)),
-        };
-        (result, invocation_error, body_cause)
-    };
+    let mut invocation_error = None;
+    let mut body_cause = None;
+    let result = execute_conversion(
+        input,
+        options,
+        control,
+        keys,
+        ledger,
+        start,
+        &mut invocation_error,
+        &mut body_cause,
+    );
     finish_conversion(
         input,
         options,
@@ -171,6 +90,84 @@ pub fn convert_scene_space(
         &mut invocation_error,
         body_cause,
     )
+}
+
+#[allow(clippy::too_many_arguments, clippy::result_large_err)]
+fn execute_conversion(
+    source: &ValidatedScene,
+    options: SpaceConversionOptions,
+    control: PostProcessControl,
+    keys: crate::operation::runtime::RuntimeKeys,
+    ledger: FiniteStoreLedgerPlan,
+    start: FiniteRetainedStoreStartPlan,
+    invocation_error: &mut Option<EditInvocationError>,
+    body_cause: &mut Option<SpaceConversionCause>,
+) -> Result<EditTerminal, EditFailure> {
+    let mut root = crate::operation::runtime::EditRoot::new();
+    let mut entry = FiniteStoreEntry::new(scene_output_lineage(source).account());
+    let mut startup = match root.bind_output(&mut entry, control.into_runtime(), ledger, start) {
+        Ok(startup) => startup,
+        Err(cause) => {
+            return Err(EditFailure::invocation(
+                root.capture_start_error(cause),
+                invocation_error,
+            ));
+        }
+    };
+    let resolved = startup.with_action_execution(keys.work, |runtime| {
+        run_unit(runtime, || {
+            resolve_scene_space_conversion(source, options.target, options.source_assumptions)
+        })
+    });
+    let resolved = match resolved {
+        Ok(Ok(resolved)) if !resolved.is_unchanged() => resolved,
+        result => {
+            let requested = match result {
+                Ok(Ok(_)) => None,
+                Ok(Err(source)) => {
+                    *body_cause = Some(SpaceConversionCause::Source { source });
+                    Some(REJECTION_CODE)
+                }
+                Err(source) => {
+                    *body_cause = Some(source.into());
+                    Some(REJECTION_CODE)
+                }
+            };
+            let pending = startup.defer_until_body_cleanup(requested);
+            let facts = finish_step(
+                || crate::operation::runtime::finish_unattached(&mut root, &mut entry, pending),
+                invocation_error,
+            )?;
+            return crate::scene_edit::finish_read_only(facts);
+        }
+    };
+    let operation = match startup.attach() {
+        Ok(operation) => operation,
+        Err(cause) => {
+            return Err(EditFailure::invocation(
+                root.capture_start_error(cause),
+                invocation_error,
+            ));
+        }
+    };
+    let evidence_plan = match keys.evidence_plan() {
+        Ok(plan) => plan,
+        Err(cause) => {
+            *body_cause = Some(baozi_operation::StoreRuntimeError::Plan(cause).into());
+            return reject_operation(operation, invocation_error);
+        }
+    };
+    let mut assembly = finish_step(
+        || operation.try_output_assembly(keys.output_policy(), Some(evidence_plan)),
+        invocation_error,
+    )?;
+    let candidate = build_changed(
+        source,
+        &mut assembly,
+        keys,
+        PreparedEdit::Space { resolved },
+    );
+    finish_changed(candidate, assembly, invocation_error)
 }
 
 // Build the public result after materialization releases its nested stack frames.

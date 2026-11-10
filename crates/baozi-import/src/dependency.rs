@@ -1712,11 +1712,11 @@ mod tests {
     use super::*;
     use crate::ledger::{ImportDimension, ImportLedgerPhase, ImportOperationControl};
     use crate::limits::ResourceLimits;
+    use crate::store::ImportParserOutcome;
     use crate::store::{
         ImportStoreBodyParts, ImportStoreInvocationRoot, ImportStoreSessionOwner,
         try_import_store_bootstrap,
     };
-    use baozi_core::__scene_integration::integration::SceneParseOutcome;
     use baozi_io::__semantic_identity::same_authority_resolver_v1;
     use baozi_io::{
         AssetOpenError, AssetOpenStage, AssetReadContractViolation, AssetReadError,
@@ -1802,12 +1802,12 @@ mod tests {
                     account: started_account,
                 } = store;
                 owner
-                    .request_finish(disposition, SceneParseOutcome::Rejected)
+                    .request_finish(disposition, ImportParserOutcome::Rejected)
                     .unwrap();
                 account = Some(started_account);
             })
             .expect("the inspected import body must record its actual disposition");
-        let _finish = finish;
+        drop(finish);
         drop(root);
         assert_store_released(account.unwrap());
     }

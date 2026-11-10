@@ -7,15 +7,10 @@ use crate::retained::operation::finite_root::{
     FinitePendingRetainedAttachment, FiniteRootTerminalRejection, FiniteRootUnattachedFailure,
 };
 
-#[cfg(test)]
-use super::activation::FiniteCanonicalInvocationHost;
-
 mod operation;
 pub use operation::FiniteRetainedStoreOperation;
-mod deferred;
 mod publication;
 pub(in crate::concrete_store) use publication::FinitePublicationTransition;
-pub(in crate::concrete_store) use publication::FiniteUnrootedStoreFailure;
 pub use publication::{
     FiniteRetainedStorePublicationAssembly, FiniteStoreControlledSuccessValidation,
     FiniteStoreFailureAssembly, FiniteStoreFailureValidation, FiniteStoreFallbackOnly,
@@ -86,10 +81,6 @@ impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> FiniteStoreInvocatio
         }
     }
 
-    pub(super) fn invocation_identity(&self) -> *const () {
-        self.raw.invocation_identity()
-    }
-
     pub(super) fn record_payload_failure(&mut self, code: u32) {
         self.raw.record_payload_failure(code);
     }
@@ -98,12 +89,6 @@ impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> FiniteStoreInvocatio
         &mut self,
     ) -> Option<FinalizationContainmentError> {
         self.raw.fields().contain_deferred_fault()
-    }
-
-    pub(super) fn startup_error(&self) -> Option<RetainedStoreStartError> {
-        self.startup
-            .as_ref()
-            .map(|failure| map_store_start_error_ref(&failure.cause))
     }
 
     pub(super) fn fields(&mut self) -> FiniteStoreFinalFields<'_, O, PP, U> {
@@ -260,9 +245,9 @@ pub(in crate::concrete_store) struct FiniteStoreFinalFields<
     PP: ProgressPhase,
     U: ProgressUnit,
 > {
-    raw: RawFiniteStoreFields<'inv, O, PP, U>,
-    domain: &'inv mut Option<StoreKeyDomain>,
-    startup: &'inv mut Option<StoreAttachmentFailure<O>>,
+    pub(in crate::concrete_store) raw: RawFiniteStoreFields<'inv, O, PP, U>,
+    pub(in crate::concrete_store) domain: &'inv mut Option<StoreKeyDomain>,
+    pub(in crate::concrete_store) startup: &'inv mut Option<StoreAttachmentFailure<O>>,
 }
 
 impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> FiniteStoreFinalFields<'_, O, PP, U> {
@@ -301,7 +286,6 @@ impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> FiniteStoreFinalFiel
 #[derive(Debug)]
 pub enum FiniteStoreExitCause {
     Start(RetainedStoreStartError),
-    Body(activation::CanonicalInvocationBodyError),
     Finalize(FiniteStoreFinalizeCause),
 }
 
@@ -333,7 +317,6 @@ impl fmt::Display for FiniteStoreExitCause {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Start(cause) => cause.fmt(formatter),
-            Self::Body(cause) => cause.fmt(formatter),
             Self::Finalize(cause) => cause.fmt(formatter),
         }
     }
@@ -376,17 +359,6 @@ pub struct FiniteStoreExitError<O: OperationOwner, PP: ProgressPhase, U: Progres
 }
 
 impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> FiniteStoreExitError<O, PP, U> {
-    pub(in crate::concrete_store) fn spent(cause: FiniteStoreExitCause) -> Self {
-        Self {
-            cause,
-            state: FiniteStoreExitState::Rooted {
-                root: None,
-                failure: None,
-            },
-            rejected_domain: None,
-            original_freeze_control: None,
-        }
-    }
     pub const fn cause(&self) -> &FiniteStoreExitCause {
         &self.cause
     }
@@ -426,18 +398,6 @@ impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> FiniteStoreExitError
     }
 
     #[cfg(test)]
-    pub(in crate::concrete_store) fn test_uncommitted_cover_observation(
-        &mut self,
-    ) -> Option<(u64, u64, u64, usize)> {
-        match &mut self.state {
-            FiniteStoreExitState::Terminal {
-                failure: operation::StoreTerminalFailure::Commit { proof, .. },
-                ..
-            } => proof.test_cover_observation(),
-            _ => None,
-        }
-    }
-
     pub(in crate::concrete_store) fn record_payload_failure(&mut self, code: u32) {
         if let FiniteStoreExitState::Rooted {
             root: Some(root), ..
@@ -447,6 +407,7 @@ impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> FiniteStoreExitError
         }
     }
 
+    #[cfg(test)]
     pub(in crate::concrete_store) fn contain_payload_failure(&mut self) {
         match &mut self.state {
             FiniteStoreExitState::Rooted {
@@ -460,14 +421,6 @@ impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> FiniteStoreExitError
             }
             FiniteStoreExitState::Rooted { root: None, .. } => {}
         }
-    }
-
-    pub(in crate::concrete_store) fn with_rejected_domain(
-        mut self,
-        domain: Option<StoreKeyDomain>,
-    ) -> Self {
-        self.rejected_domain = domain;
-        self
     }
 }
 
@@ -528,7 +481,7 @@ impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> Drop
     }
 }
 
-pub(super) struct FiniteBoundStoreOperation<'inv, 'account, O, PP, U, L = FreshStoreLineage>
+pub struct FiniteBoundStoreOperation<'inv, 'account, O, PP, U, L = FreshStoreLineage>
 where
     O: OperationOwner,
     PP: ProgressPhase,
@@ -591,10 +544,7 @@ where
     PP: ProgressPhase,
     U: ProgressUnit,
 {
-    pub(in crate::concrete_store) fn invocation_identity(&self) -> *const () {
-        self.raw.invocation_identity()
-    }
-    pub(super) fn with_exclusive_execution<R, E: From<StoreInvocationError>>(
+    pub fn with_exclusive_execution<R, E: From<StoreInvocationError>>(
         &mut self,
         body: impl for<'op> FnOnce(&mut StoreInvocation<'op, O, PP, U>) -> Result<R, E>,
     ) -> Result<R, E> {
@@ -609,7 +559,7 @@ where
         )
     }
 
-    pub(super) fn with_action_execution<R, E: From<StoreRuntimeError>>(
+    pub fn with_action_execution<R, E: From<StoreRuntimeError>>(
         &mut self,
         dimension: StoreDimensionKey,
         body: impl for<'op> FnOnce(&mut StoreActionExecution<'op, O, PP, U>) -> Result<R, E>,
@@ -635,7 +585,7 @@ where
             .map_err(|_| StoreRuntimeError::OwnershipUnverified)
     }
 
-    pub(super) fn attach(
+    pub fn attach(
         self,
     ) -> Result<FiniteRetainedStoreOperation<'inv, O, PP, U, L>, RetainedStoreStartError> {
         let Self {
@@ -665,3 +615,108 @@ where
 
 #[cfg(test)]
 pub(in crate::concrete_store) mod tests;
+
+/// Original startup admission lives beside the original finite root, never self-referentially.
+pub struct FiniteStoreEntry<'account> {
+    raw: FiniteEntryAdmission<'account>,
+}
+impl<'account> FiniteStoreEntry<'account> {
+    pub const fn new(account: &'account PhysicalStorageAccount) -> Self {
+        Self {
+            raw: FiniteEntryAdmission::new(account),
+        }
+    }
+}
+pub struct PendingFiniteStoreOperation {
+    raw: FiniteDeferredUnattachedBinding,
+}
+
+impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> FiniteStoreInvocationRoot<O, PP, U> {
+    pub fn bind_output<'inv, 'account>(
+        &'inv mut self,
+        entry: &'inv mut FiniteStoreEntry<'account>,
+        control: OperationControl<PP, U>,
+        ledger: FiniteStoreLedgerPlan,
+        plan: FiniteRetainedStoreStartPlan,
+    ) -> Result<FiniteBoundStoreOperation<'inv, 'account, O, PP, U>, RetainedStoreStartError> {
+        bind_finite_store(
+            self,
+            &mut entry.raw,
+            &mut Some(control),
+            ledger,
+            None,
+            plan,
+            FreshStoreLineage { _private: () },
+        )
+    }
+
+    /// Moves the original failed startup fields into the existing owned error.
+    pub fn capture_start_error(
+        &mut self,
+        cause: RetainedStoreStartError,
+    ) -> FiniteStoreExitError<O, PP, U> {
+        self.fields().into_error(FiniteStoreExitCause::Start(cause))
+    }
+
+    pub fn capture_body_error(
+        &mut self,
+        cause: StoreRuntimeError,
+    ) -> FiniteStoreExitError<O, PP, U> {
+        self.fields().into_error(FiniteStoreExitCause::Finalize(
+            FiniteStoreFinalizeCause::PublicationOpen(cause),
+        ))
+    }
+
+    pub fn finish_output_unattached(
+        &mut self,
+        pending: PendingFiniteStoreOperation,
+        entry: &mut FiniteStoreEntry<'_>,
+        progress: FinalProgress<PP, U>,
+    ) -> Result<FiniteStoreFacts, FiniteStoreExitError<O, PP, U>> {
+        match self.finish_unattached(pending.raw, &mut entry.raw, progress) {
+            Ok(facts) => Ok(facts),
+            Err(failure) => Err(self.fields().into_owned().into_unattached_error(failure)),
+        }
+    }
+
+    /// Runs only the original numerical root and startup admission, without payload/proof slots.
+    pub fn run_output_operation<R>(
+        control: OperationControl<PP, U>,
+        ledger: FiniteStoreLedgerPlan,
+        account: &PhysicalStorageAccount,
+        plan: FiniteRetainedStoreStartPlan,
+        body: impl for<'inv> FnOnce(FiniteRetainedStoreOperation<'inv, O, PP, U>) -> R,
+    ) -> Result<R, FiniteStoreExitError<O, PP, U>> {
+        let mut root = Self::new();
+        let mut entry = FiniteStoreEntry::new(account);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            root.bind_output(&mut entry, control, ledger, plan)?
+                .attach()
+                .map(body)
+        }));
+        match result {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(cause)) => Err(root.capture_start_error(cause)),
+            Err(payload) => {
+                root.record_payload_failure(0x544f_504e);
+                root.contain_payload_failure();
+                crate::control::discard_untrusted_panic_payload(payload);
+                Err(root.fields().into_error(FiniteStoreExitCause::Finalize(
+                    FiniteStoreFinalizeCause::PublicationOpen(StoreRuntimeError::BuilderPanicked),
+                )))
+            }
+        }
+    }
+}
+
+impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, L>
+    FiniteBoundStoreOperation<'_, '_, O, PP, U, L>
+{
+    pub fn defer_until_body_cleanup(
+        self,
+        requested: Option<u32>,
+    ) -> Result<PendingFiniteStoreOperation, StoreRuntimeError> {
+        self.defer_unattached(requested.map(PreparationFailureCode::domain))
+            .map(|raw| PendingFiniteStoreOperation { raw })
+    }
+}

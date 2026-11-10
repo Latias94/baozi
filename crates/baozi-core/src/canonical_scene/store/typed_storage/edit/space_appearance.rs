@@ -14,7 +14,8 @@ use crate::space_conversion::{NumericConversionError, SpaceConversion};
 use super::super::appearance::build::AppearanceStoragePlan;
 use super::super::appearance::{AppearanceRows, AppearanceStorage, StoredBinding, StoredMaterial};
 use super::super::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append, finish,
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append,
+    backing_totals, finish,
 };
 use super::super::validation::TypedStorageValidationControl;
 
@@ -94,7 +95,7 @@ impl<'a> AppearanceSpacePlan<'a> {
     pub(in crate::canonical_scene::store) fn materialize<C: TypedStorageBuildControl>(
         self,
         control: &mut C,
-    ) -> BuildResult<AppearanceRows, C::Error> {
+    ) -> BuildResult<(AppearanceRows, u64, u64), C::Error> {
         let capacities = self
             .capacities()
             .map_err(|_| TypedStorageBuildError::Invariant)?;
@@ -193,7 +194,7 @@ fn materialize_rows<C: TypedStorageBuildControl>(
     conversion: SpaceConversion,
     capacities: [CapacityPlan; 5],
     control: &mut C,
-) -> BuildResult<AppearanceRows, C::Error> {
+) -> BuildResult<(AppearanceRows, u64, u64), C::Error> {
     let mut output = AppearanceRows {
         images: allocate(capacities[0])?,
         samplers: allocate(capacities[1])?,
@@ -244,12 +245,14 @@ fn materialize_rows<C: TypedStorageBuildControl>(
             })
             .map_err(TypedStorageBuildError::Control)??;
     }
-    finish(&output.images, capacities[0])?;
-    finish(&output.samplers, capacities[1])?;
-    finish(&output.textures, capacities[2])?;
-    finish(&output.bindings, capacities[3])?;
-    finish(&output.materials, capacities[4])?;
-    Ok(output)
+    let (bytes, allocations) = backing_totals([
+        finish(&output.images, capacities[0])?,
+        finish(&output.samplers, capacities[1])?,
+        finish(&output.textures, capacities[2])?,
+        finish(&output.bindings, capacities[3])?,
+        finish(&output.materials, capacities[4])?,
+    ])?;
+    Ok((output, bytes, allocations))
 }
 
 fn validate_rows_correspondence<C: TypedStorageValidationControl>(

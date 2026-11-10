@@ -186,7 +186,7 @@ fn just_light(light: LightDefinition) -> SpatialStorage {
 fn reflection_permutation_and_units_convert_complete_definitions_in_source_order() {
     let source = fixture();
     let plan = SpatialSpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
-    let actual = plan.materialize(&mut Control::default()).unwrap();
+    let actual = plan.materialize(&mut Control::default()).unwrap().0;
     assert_eq!(actual.cameras.len(), 3);
     assert_eq!(actual.lights.len(), 5);
     let CameraProjection::Perspective(first) = actual.cameras[0] else {
@@ -422,7 +422,7 @@ fn nonzero_planes_that_round_to_the_same_f32_are_rejected_as_projection_errors()
         CameraProjection::perspective(LocalAxes::STANDARD, 1.0, None, near, None).unwrap(),
     );
     let plan = SpatialSpacePlan::try_new(&source, units(2.0), &mut Control::default()).unwrap();
-    let actual = plan.materialize(&mut Control::default()).unwrap();
+    let actual = plan.materialize(&mut Control::default()).unwrap().0;
     let CameraProjection::Perspective(actual) = actual.cameras[0] else {
         panic!("unbounded projection");
     };
@@ -443,7 +443,7 @@ fn orthographic_zero_near_and_representable_subnormal_extents_remain_valid() {
         .unwrap(),
     );
     let plan = SpatialSpacePlan::try_new(&source, units(2.0), &mut Control::default()).unwrap();
-    let actual = plan.materialize(&mut Control::default()).unwrap();
+    let actual = plan.materialize(&mut Control::default()).unwrap().0;
     let CameraProjection::Orthographic(actual) = actual.cameras[0] else {
         panic!("orthographic projection");
     };
@@ -494,7 +494,7 @@ fn light_range_failures_are_numeric_and_do_not_scale_photometric_intensity_or_co
         .unwrap();
         let owner = just_light(source);
         let plan = SpatialSpacePlan::try_new(&owner, units(0.5), &mut Control::default()).unwrap();
-        let actual = plan.materialize(&mut Control::default()).unwrap();
+        let actual = plan.materialize(&mut Control::default()).unwrap().0;
         assert!(same_light(source, actual.lights[0]));
     }
 }
@@ -521,7 +521,7 @@ fn preflight_counts_two_capacities_inline_space_and_every_row_without_allocating
     assert_eq!(plan.work(), 9);
     assert_eq!(plan.correspondence_work(), 9);
     let mut control = Control::default();
-    let actual = plan.materialize(&mut control).unwrap();
+    let actual = plan.materialize(&mut control).unwrap().0;
     assert_eq!(control.completed, 9);
     assert_eq!(control.strings, 0);
     let mut control = Control::default();
@@ -542,7 +542,7 @@ fn every_preflight_and_correspondence_action_preserves_control_failures() {
     let source = fixture();
     let conversion = reflected();
     let plan = SpatialSpacePlan::try_new(&source, conversion, &mut Control::default()).unwrap();
-    let actual = plan.materialize(&mut Control::default()).unwrap();
+    let actual = plan.materialize(&mut Control::default()).unwrap().0;
     for stop in 0..9 {
         let mut control = Control {
             stop: Some(stop),
@@ -641,7 +641,7 @@ fn a_materialized_owner_also_releases_both_buffers_on_later_host_unwind() {
     let plan = SpatialSpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
     let allocations = allocation_counter::measure(|| {
         let unwind = catch_unwind(AssertUnwindSafe(|| {
-            let actual = plan.materialize(&mut Control::default()).unwrap();
+            let actual = plan.materialize(&mut Control::default()).unwrap().0;
             std::hint::black_box(&actual);
             std::panic::resume_unwind(Box::new(1_u64));
         }));
@@ -713,7 +713,7 @@ fn correspondence_rejects_projection_variants_all_parameters_presence_and_row_or
     let source = fixture();
     let plan = SpatialSpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
     for fault in 0..7 {
-        let mut actual = plan.materialize(&mut Control::default()).unwrap();
+        let mut actual = plan.materialize(&mut Control::default()).unwrap().0;
         actual.cameras[0] = change_perspective(actual.cameras[0], fault);
         assert_eq!(
             plan.validate_correspondence(&actual, &mut Control::default()),
@@ -721,7 +721,7 @@ fn correspondence_rejects_projection_variants_all_parameters_presence_and_row_or
         );
     }
     for fault in 0..5 {
-        let mut actual = plan.materialize(&mut Control::default()).unwrap();
+        let mut actual = plan.materialize(&mut Control::default()).unwrap().0;
         actual.cameras[2] = change_orthographic(actual.cameras[2], fault);
         assert_eq!(
             plan.validate_correspondence(&actual, &mut Control::default()),
@@ -729,7 +729,7 @@ fn correspondence_rejects_projection_variants_all_parameters_presence_and_row_or
         );
     }
     for fault in 0..4 {
-        let mut actual = plan.materialize(&mut Control::default()).unwrap();
+        let mut actual = plan.materialize(&mut Control::default()).unwrap().0;
         match fault {
             0 => actual.cameras.swap(0, 1),
             1 => actual.cameras[0] = actual.cameras[2],
@@ -766,7 +766,7 @@ fn correspondence_rejects_light_kind_axes_ranges_cones_emission_bits_and_order()
     let source = fixture();
     let plan = SpatialSpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
     for fault in 0..12 {
-        let mut actual = plan.materialize(&mut Control::default()).unwrap();
+        let mut actual = plan.materialize(&mut Control::default()).unwrap().0;
         let spot = actual.lights[3];
         match fault {
             0 => {
@@ -860,7 +860,7 @@ fn correspondence_checks_all_space_facts_and_uv_origin() {
     let source = fixture();
     let plan = SpatialSpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
     for fault in 0..7 {
-        let mut actual = plan.materialize(&mut Control::default()).unwrap();
+        let mut actual = plan.materialize(&mut Control::default()).unwrap().0;
         match fault {
             0 => actual.space.handedness = Handedness::Right,
             1 => actual.space.up_axis = Axis::NegativeZ,
@@ -882,7 +882,7 @@ fn correspondence_rejects_changed_shape_and_same_shape_foreign_source_values() {
     let source = fixture();
     let plan = SpatialSpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
     for fault in 0..4 {
-        let mut actual = plan.materialize(&mut Control::default()).unwrap();
+        let mut actual = plan.materialize(&mut Control::default()).unwrap().0;
         match fault {
             0 => {
                 actual.cameras.pop();
@@ -907,7 +907,7 @@ fn correspondence_rejects_changed_shape_and_same_shape_foreign_source_values() {
     let mut foreign = fixture();
     foreign.lights[1] = light(LightKind::point(Some(16.0)).unwrap(), unusual_axes(), 7.0);
     let other = SpatialSpacePlan::try_new(&foreign, reflected(), &mut Control::default()).unwrap();
-    let actual = other.materialize(&mut Control::default()).unwrap();
+    let actual = other.materialize(&mut Control::default()).unwrap().0;
     assert_eq!(
         plan.validate_correspondence(&actual, &mut Control::default()),
         Ok(false)
@@ -977,7 +977,7 @@ fn declaration_only_and_empty_owners_keep_exact_work_and_preserve_uv_origin() {
     );
     let allocations = allocation_counter::measure(|| {
         let mut control = Control::default();
-        let actual = plan.materialize(&mut control).unwrap();
+        let actual = plan.materialize(&mut control).unwrap().0;
         assert_eq!(control.completed, 1);
         assert_eq!(control.strings, 0);
         assert_eq!(actual.space.uv_origin, UvOrigin::LowerLeft);

@@ -8,10 +8,9 @@ mod normals_tests;
 #[path = "tangents_tests.rs"]
 mod tangents_tests;
 
-use baozi_operation::__retained_store_integration::activation::{
-    CanonicalLane, CanonicalStorageBuildError,
+use baozi_operation::__retained_store_integration::authority::{
+    StoreOutputExecution, StoreOutputStorageBuildError,
 };
-use baozi_operation::__retained_store_integration::authority::CanonicalInheritanceSource;
 use baozi_operation::{
     CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StorePlanError, StoreRuntimeError,
 };
@@ -25,13 +24,9 @@ use crate::canonical_scene::store::profile_provenance::{
 };
 use crate::canonical_scene::store::typed_storage::TableRange;
 use crate::canonical_scene::store::typed_storage::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, capacity, count_work,
-    finish, push,
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_totals,
+    capacity, count_work, finish, push,
 };
-#[cfg(test)]
-use crate::canonical_scene::store::typed_storage::edit::normals::NormalAttributeMapping;
-#[cfg(test)]
-use crate::canonical_scene::store::typed_storage::edit::tangents::TangentAttributeMapping;
 use crate::canonical_scene::store::typed_storage::profile::build::ProfileStatePlan;
 use crate::canonical_scene::store::typed_storage::profile::edit_metadata::{
     MetadataEditCursor, MetadataEditPlan, MetadataOwnerDeletion,
@@ -55,23 +50,6 @@ use super::plan::{CheckedCount, NodeSceneEditPlanError};
     reason = "the source-bound plan is Copy and borrowed; boxing would add unmetered allocation"
 )]
 pub(super) enum ProfileEditTargets<'scene> {
-    #[cfg(test)]
-    Node(u32),
-    #[cfg(test)]
-    Triangulation {
-        primitive: usize,
-    },
-    #[cfg(test)]
-    Normals {
-        primitive: u32,
-        attributes: NormalAttributeMapping,
-        smooth: bool,
-    },
-    #[cfg(test)]
-    Tangents {
-        primitive: u32,
-        attributes: TangentAttributeMapping,
-    },
     Selection(
         crate::canonical_scene::store::typed_storage::edit::selected::GeometrySelectionPlan<'scene>,
     ),
@@ -196,47 +174,6 @@ impl ProfileEditTargets<'_> {
                             && primitive.corner_count != 0
                     })
             }
-            #[cfg(test)]
-            (Self::Node(target), CanonicalProfileOwner::Node(node)) => target == node,
-            #[cfg(test)]
-            (Self::Triangulation { primitive }, CanonicalProfileOwner::Primitive(index)) => {
-                primitive == index as usize
-            }
-            #[cfg(test)]
-            (Self::Triangulation { primitive }, CanonicalProfileOwner::Attribute(index)) => {
-                geometry
-                    .primitives
-                    .get(primitive)
-                    .and_then(|primitive| primitive.attributes.checked(geometry.attributes.len()))
-                    .is_some_and(|range| {
-                        range.contains(&(index as usize))
-                            && geometry
-                                .attributes
-                                .get(index as usize)
-                                .is_some_and(|attribute| {
-                                    matches!(
-                                        attribute.domain,
-                                        AttributeDomain::Corner | AttributeDomain::Face
-                                    )
-                                })
-                    })
-            }
-            #[cfg(test)]
-            (Self::Normals { primitive, .. }, CanonicalProfileOwner::Primitive(index)) => {
-                primitive == index
-            }
-            #[cfg(test)]
-            (Self::Normals { attributes, .. }, CanonicalProfileOwner::Attribute(index)) => {
-                index == attributes.normal_attribute()
-            }
-            #[cfg(test)]
-            (Self::Tangents { primitive, .. }, CanonicalProfileOwner::Primitive(index)) => {
-                primitive == index
-            }
-            #[cfg(test)]
-            (Self::Tangents { attributes, .. }, CanonicalProfileOwner::Attribute(index)) => {
-                index == attributes.tangent_attribute()
-            }
             (Self::Selection(plan), CanonicalProfileOwner::Primitive(index)) => plan.edit_for_primitive(index as usize).is_some(),
             (Self::Selection(plan), CanonicalProfileOwner::Attribute(index)) => {
                 let next = plan.mappings().partition_point(|m| m.output_start <= index as usize);
@@ -284,18 +221,6 @@ impl ProfileEditTargets<'_> {
 
     fn source_owner(self, output: CanonicalProfileOwner) -> Option<CanonicalProfileOwner> {
         match (self, output) {
-            #[cfg(test)]
-            (Self::Normals { attributes, .. }, CanonicalProfileOwner::Attribute(index)) => {
-                attributes
-                    .source_attribute(index)
-                    .map(CanonicalProfileOwner::Attribute)
-            }
-            #[cfg(test)]
-            (Self::Tangents { attributes, .. }, CanonicalProfileOwner::Attribute(index)) => {
-                attributes
-                    .source_attribute(index)
-                    .map(CanonicalProfileOwner::Attribute)
-            }
             (Self::Selection(plan), CanonicalProfileOwner::Attribute(index)) => plan
                 .source_attribute(index)
                 .map(CanonicalProfileOwner::Attribute),
@@ -305,33 +230,10 @@ impl ProfileEditTargets<'_> {
 
     fn output_owner(self, source: CanonicalProfileOwner) -> Option<CanonicalProfileOwner> {
         match (self, source) {
-            #[cfg(test)]
-            (Self::Normals { attributes, .. }, CanonicalProfileOwner::Attribute(index)) => {
-                attributes
-                    .output_attribute(index)
-                    .map(CanonicalProfileOwner::Attribute)
-            }
-            #[cfg(test)]
-            (Self::Tangents { attributes, .. }, CanonicalProfileOwner::Attribute(index)) => {
-                attributes
-                    .output_attribute(index)
-                    .map(CanonicalProfileOwner::Attribute)
-            }
             (Self::Selection(plan), CanonicalProfileOwner::Attribute(index)) => plan
                 .output_attribute(index)
                 .map(CanonicalProfileOwner::Attribute),
             _ => Some(source),
-        }
-    }
-
-    fn deleted_owner(self) -> Option<CanonicalProfileOwner> {
-        match self {
-            #[cfg(test)]
-            Self::Normals { attributes, .. } => attributes
-                .source_tangent()
-                .filter(|&index| attributes.output_attribute(index).is_none())
-                .map(CanonicalProfileOwner::Attribute),
-            _ => None,
         }
     }
 }
@@ -399,13 +301,7 @@ fn owner_parents<'a>(
 ) -> Option<OwnerParents<'a>> {
     let source = input.tables.profile.state.as_ref();
     let mut owners = [None; 6];
-    #[cfg(test)]
-    let reference = reference_parent_owners(targets, output_owner);
-    #[cfg(not(test))]
-    let reference: Option<[Option<CanonicalProfileOwner>; 6]> = None;
-    if let Some(reference) = reference {
-        owners = reference;
-    } else if let (ProfileEditTargets::Selection(plan), CanonicalProfileOwner::Attribute(index)) =
+    if let (ProfileEditTargets::Selection(plan), CanonicalProfileOwner::Attribute(index)) =
         (targets, output_owner)
     {
         let next = plan
@@ -473,8 +369,6 @@ pub(super) struct NodeSceneEditProfilePlan<'scene> {
     pub(super) target_count: CheckedCount,
     #[cfg(test)]
     pub(super) target_attachment_count: CheckedCount,
-    #[cfg(test)]
-    pub(super) output_attachment_count: CheckedCount,
     pub(super) output_counts: ProfileMeteredCounts,
     pub(super) maximum_depth: u32,
 }
@@ -605,8 +499,6 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
                 parents,
                 "changed owners' parents",
             )?,
-            #[cfg(test)]
-            output_attachment_count: CheckedCount::try_from_u32(attachments, "output attachments")?,
             output_counts: counts,
             maximum_depth,
         })
@@ -645,7 +537,7 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
         operation: &OperationIdentity,
         nonce: crate::canonical_scene::store::profile_provenance::ProfileSegmentNonce,
         control: &mut C,
-    ) -> BuildResult<LineageSegment, C::Error> {
+    ) -> BuildResult<(LineageSegment, u64, u64), C::Error> {
         let mut provenance = allocate(self.lineage[0])?;
         let mut operations = allocate(self.lineage[1])?;
         let mut parents = allocate(self.lineage[2])?;
@@ -703,25 +595,31 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
                 control,
             )?;
         }
-        finish(&provenance, self.lineage[0])?;
-        finish(&operations, self.lineage[1])?;
-        finish(&parents, self.lineage[2])?;
-        Ok(LineageSegment {
-            nonce,
-            resources: Vec::new(),
-            sources: Vec::new(),
-            provenance,
-            operations,
-            evidence: Vec::new(),
-            parents,
-            text: String::new(),
-            wide_value_count: 0,
-            digest_byte_count: self
-                .target_count
-                .as_usize()
-                .checked_mul(DIGEST_LEN)
-                .ok_or(TypedStorageBuildError::Invariant)?,
-        })
+        let (bytes, allocations) = backing_totals([
+            finish(&provenance, self.lineage[0])?,
+            finish(&operations, self.lineage[1])?,
+            finish(&parents, self.lineage[2])?,
+        ])?;
+        Ok((
+            LineageSegment {
+                nonce,
+                resources: Vec::new(),
+                sources: Vec::new(),
+                provenance,
+                operations,
+                evidence: Vec::new(),
+                parents,
+                text: String::new(),
+                wide_value_count: 0,
+                digest_byte_count: self
+                    .target_count
+                    .as_usize()
+                    .checked_mul(DIGEST_LEN)
+                    .ok_or(TypedStorageBuildError::Invariant)?,
+            },
+            bytes,
+            allocations,
+        ))
     }
 
     fn build_state<C: TypedStorageBuildControl>(
@@ -729,8 +627,9 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
         input: &SceneStorage,
         mut segments: Vec<StoredProfileSegment>,
         control: &mut C,
-    ) -> BuildResult<ProfileState, C::Error> {
-        let lineage_counts = self.state.initialize_segments(&mut segments, control)?;
+    ) -> BuildResult<(ProfileState, u64, u64), C::Error> {
+        let (lineage_counts, segment_bytes, segment_allocations) =
+            self.state.initialize_segments(&mut segments, control)?;
         let p = self.state.capacities();
         let mut owners = allocate(p[1])?;
         let mut attachments = allocate(p[2])?;
@@ -833,21 +732,28 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
                 push(&mut metadata_entries, p[3], entry, control)?;
             }
         }
-        finish(&owners, p[1])?;
-        finish(&attachments, p[2])?;
-        finish(&metadata_entries, p[3])?;
-        Ok(ProfileState {
-            segments,
-            owners,
-            attachments,
-            metadata_entries,
-            lineage_counts,
-        })
+        let (bytes, allocations) = backing_totals([
+            (segment_bytes, segment_allocations),
+            finish(&owners, p[1])?,
+            finish(&attachments, p[2])?,
+            finish(&metadata_entries, p[3])?,
+        ])?;
+        Ok((
+            ProfileState {
+                segments,
+                owners,
+                attachments,
+                metadata_entries,
+                lineage_counts,
+            },
+            bytes,
+            allocations,
+        ))
     }
 }
 
 pub(super) fn retain_edited_profile<O, PP, U>(
-    lane: &mut CanonicalLane<'_, '_, O, PP, U, CanonicalInheritanceSource>,
+    execution: &mut StoreOutputExecution<'_, O, PP, U>,
     input: &SceneStorage,
     plan: NodeSceneEditProfilePlan<'_>,
     operation: &OperationIdentity,
@@ -859,7 +765,7 @@ where
 {
     let nonce =
         issue_profile_segment_nonce().map_err(|_| StoreRuntimeError::MembershipExhausted)?;
-    let lineage = lane
+    let lineage = execution
         .try_retain_storage(
             plan.lineage,
             plan.lineage_work().map_err(StoreRuntimeError::Plan)?,
@@ -869,32 +775,33 @@ where
                     .map_err(map_storage_build)
             },
         )
-        .map_err(CanonicalStorageBuildError::into_runtime)?;
+        .map_err(StoreOutputStorageBuildError::into_runtime)?;
     let metadata = if plan.metadata.rewrites_payloads() {
-        lane.try_retain_storage(
-            plan.metadata.capacities(),
-            plan.metadata.work().map_err(StoreRuntimeError::Plan)?,
-            plan.metadata.text_bytes() as u64,
-            |control| {
-                plan.metadata
-                    .build_payloads(&input.tables.profile, control)
-                    .map_err(map_storage_build)
-            },
-        )
-        .map_err(CanonicalStorageBuildError::into_runtime)?
+        execution
+            .try_retain_storage(
+                plan.metadata.capacities(),
+                plan.metadata.work().map_err(StoreRuntimeError::Plan)?,
+                plan.metadata.text_bytes() as u64,
+                |control| {
+                    plan.metadata
+                        .build_payloads(&input.tables.profile, control)
+                        .map_err(map_storage_build)
+                },
+            )
+            .map_err(StoreOutputStorageBuildError::into_runtime)?
     } else {
-        lane.try_share_storage(&input.tables.profile.metadata)?
+        execution.try_share_storage(&input.tables.profile.metadata)?
     };
-    let state = lane
+    let state = execution
         .try_retain_storage_prepared(
             plan.state.capacities(),
             plan.state_work(input).map_err(StoreRuntimeError::Plan)?,
             0,
-            |lane| {
+            |execution| {
                 let mut segments = plan.state.allocate_segments().map_err(map_build)?;
                 for segment in &input.tables.profile.state.as_ref().segments {
                     segments.push(StoredProfileSegment {
-                        lineage: lane.try_share_storage(&segment.lineage)?,
+                        lineage: execution.try_share_storage(&segment.lineage)?,
                         prefixes: segment.prefixes,
                     });
                 }
@@ -909,7 +816,7 @@ where
                     .map_err(map_storage_build)
             },
         )
-        .map_err(CanonicalStorageBuildError::into_runtime)?;
+        .map_err(StoreOutputStorageBuildError::into_runtime)?;
     Ok(ProfileStorage { state, metadata })
 }
 
@@ -920,61 +827,7 @@ impl MetadataOwnerDeletion for ProfileEditTargets<'_> {
         };
         match self {
             Self::Selection(plan) => plan.output_attribute(index).is_none(),
-            _ => self.deleted_owner() == Some(CanonicalProfileOwner::Attribute(index)),
+            _ => false,
         }
     }
-}
-
-#[cfg(test)]
-fn reference_parent_owners(
-    targets: ProfileEditTargets<'_>,
-    output_owner: CanonicalProfileOwner,
-) -> Option<[Option<CanonicalProfileOwner>; 6]> {
-    let mut owners = [None; 6];
-    if let (
-        ProfileEditTargets::Normals {
-            primitive,
-            attributes,
-            smooth,
-        },
-        CanonicalProfileOwner::Attribute(index),
-    ) = (targets, output_owner)
-        && index == attributes.normal_attribute()
-    {
-        owners[0] = Some(CanonicalProfileOwner::Primitive(primitive));
-        owners[1] = Some(CanonicalProfileOwner::Attribute(
-            attributes.source_position(),
-        ));
-        owners[2] = attributes
-            .source_normal()
-            .map(CanonicalProfileOwner::Attribute);
-        owners[3] = if smooth {
-            attributes
-                .source_smoothing_group()
-                .map(CanonicalProfileOwner::Attribute)
-        } else {
-            None
-        };
-    } else if let (
-        ProfileEditTargets::Tangents {
-            primitive,
-            attributes,
-        },
-        CanonicalProfileOwner::Attribute(index),
-    ) = (targets, output_owner)
-        && index == attributes.tangent_attribute()
-    {
-        owners[0] = Some(CanonicalProfileOwner::Primitive(primitive));
-        owners[1] = Some(CanonicalProfileOwner::Attribute(
-            attributes.source_position(),
-        ));
-        owners[2] = Some(CanonicalProfileOwner::Attribute(attributes.source_normal()));
-        owners[3] = Some(CanonicalProfileOwner::Attribute(attributes.source_uv()));
-        owners[4] = attributes
-            .source_tangent()
-            .map(CanonicalProfileOwner::Attribute);
-    } else {
-        return None;
-    }
-    Some(owners)
 }

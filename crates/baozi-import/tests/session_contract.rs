@@ -3391,7 +3391,7 @@ fn format_failure_storage_survives_all_terminal_evidence_paths() {
         }
         assert_eq!(drops.load(Ordering::Acquire), 1);
         assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().committed_canonical_members(), 0);
+        assert_eq!(failure.ledger().committed_scene_publications(), 0);
     }
 }
 
@@ -3523,25 +3523,20 @@ fn format_failure_storage_is_admitted_before_trusted_callbacks() {
             assert_eq!(drops.load(Ordering::Acquire), 1);
             if submit_before_failure {
                 assert_eq!(rejected.last_completed().phase(), ImportPhase::Validated);
-                assert!(matches!(
-                    rejected.cause(),
-                    ImportCause::OperationTerminal(cause)
-                        if cause.class() == ImportTerminalFailureClass::Ledger
-                ));
-            } else {
-                assert!(matches!(
-                    rejected.cause(),
-                    ImportCause::Scope(abort)
-                        if matches!(abort.cause(), ScopeAbortCause::Ledger(LedgerCause::LimitExceeded { .. }))
-                ));
             }
+            // Submission keeps the original invocation and its detailed admission failure.
+            assert!(matches!(
+                rejected.cause(),
+                ImportCause::Scope(abort)
+                    if matches!(abort.cause(), ScopeAbortCause::Ledger(LedgerCause::LimitExceeded { .. }))
+            ));
             assert!(matches!(
                 rejected.ledger().terminal_cause(),
                 ImportTerminalCause::Failure(cause)
                     if cause.class() == ImportTerminalFailureClass::Ledger
             ));
             assert_eq!(rejected.ledger().current_live_bytes(), 0);
-            assert_eq!(rejected.ledger().committed_canonical_members(), 0);
+            assert_eq!(rejected.ledger().committed_scene_publications(), 0);
         }
     }
 }
@@ -3576,7 +3571,7 @@ fn terminal_format_failure_entry_disposes_the_producer_and_preserves_the_first_c
         assert_eq!(visits.load(Ordering::Acquire), 0);
         assert_eq!(drops.load(Ordering::Acquire), 1);
         assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().committed_canonical_members(), 0);
+        assert_eq!(failure.ledger().committed_scene_publications(), 0);
     }
 }
 
@@ -3614,7 +3609,7 @@ fn swallowed_format_failure_is_a_descriptor_contract_failure() {
         );
         assert_eq!(visits.load(Ordering::Acquire), 1);
         assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().committed_canonical_members(), 0);
+        assert_eq!(failure.ledger().committed_scene_publications(), 0);
     }
 }
 
@@ -3646,7 +3641,7 @@ fn post_parse_cancellation_releases_staged_format_failure_storage() {
         assert!(matches!(abort.cause(), ScopeAbortCause::Control(_)));
         assert_eq!(visits.load(Ordering::Acquire), 1);
         assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().committed_canonical_members(), 0);
+        assert_eq!(failure.ledger().committed_scene_publications(), 0);
     }
 }
 
@@ -4360,7 +4355,7 @@ fn final_observer_cancellation_rolls_back_publication_exactly_once() {
     assert_eq!(final_events.load(Ordering::Acquire), 1);
     assert_eq!(failure.last_completed().phase(), ImportPhase::Validated);
     assert_eq!(output.committed(), 0);
-    assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
@@ -4412,11 +4407,7 @@ fn complete_batch_activation_transitions_to_committed_output() {
 
     assert!(output.peak_live_bytes() > 0);
     assert_eq!(output.committed(), 0);
-    assert_eq!(
-        report.ledger().committed_canonical_members(),
-        u64::try_from(report.scene().canonical_block_count())
-            .expect("canonical block count fits the import ledger scalar")
-    );
+    assert_eq!(report.ledger().committed_scene_publications(), 1);
     assert_eq!(output.current_live_bytes(), 0);
     assert_eq!(
         (canonical_strings.attempted(), canonical_strings.consumed()),

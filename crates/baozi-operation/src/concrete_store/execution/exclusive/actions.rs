@@ -1,7 +1,10 @@
 //! Geometry action events over the invocation's unique numeric loan.
 
 use super::*;
+mod output;
 use crate::retained::ORDINARY_WORK_PERMIT_ABANDONED_CODE;
+pub(in crate::concrete_store) use output::execute_store_output_parts;
+pub use output::{StoreOutputExecution, StoreOutputStorageBuildControl};
 
 /// A borrowed action host for kernels that report separate begin and completion events.
 ///

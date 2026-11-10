@@ -47,7 +47,7 @@ use crate::{
     TangentHandednessEncoding,
 };
 
-use super::{profile_fixture, terminal_failure_class, terminal_failure_code, test_limits};
+use super::{profile_fixture, terminal_failure_code, test_limits};
 
 const OUT_OF_RANGE_PROFILE_PROVENANCE: [ProvenanceLocalId; 1] = [ProvenanceLocalId::new(1)];
 const PROFILE_CLOSURE_METADATA_BYTES: u64 = 170;
@@ -443,7 +443,7 @@ fn build_profile_closure_scene_variant(
 ) -> NodeSceneSuccessParts {
     with_profile_closure_input_variant(variant, |input| {
         let mut invocation_root_1 =
-            crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new();
+            crate::canonical_scene::store::construction::SceneInvocationRoot::new();
         let build = NodeSceneTestTransaction::with_account(
             &mut invocation_root_1,
             account,
@@ -461,15 +461,8 @@ fn build_profile_closure_scene_variant(
             .expect("profile-closure Scene publication");
         match terminal {
             NodeSceneConstructionTerminal::Success(parts) => parts,
-            NodeSceneConstructionTerminal::RichFailure(_) => {
-                panic!("profile-closure Scene published rich failure")
-            }
-            NodeSceneConstructionTerminal::MinimalFallback(fallback) => {
-                panic!(
-                    "profile-closure Scene published minimal fallback: class={:?}, code={}",
-                    terminal_failure_class(fallback.ledger_evidence()),
-                    terminal_failure_code(fallback.ledger_evidence()),
-                )
+            NodeSceneConstructionTerminal::Rejected(_) => {
+                panic!("profile-closure Scene was rejected")
             }
         }
     })
@@ -996,7 +989,7 @@ fn observe_profile_closure_negative_case(
         case.input_variant(),
         |input| {
             let mut invocation_root_2 =
-                crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new();
+                crate::canonical_scene::store::construction::SceneInvocationRoot::new();
             let operation = NodeSceneTestTransaction::with_account(
                 &mut invocation_root_2,
                 &account,
@@ -1032,11 +1025,11 @@ fn observe_profile_closure_negative_case(
     let preflight_disposition = disposition.report_name();
     let activation_eligibility_reached = disposition.activation_eligibility_reached();
     match disposition.handoff() {
-        NodeSceneConstructionTerminal::RichFailure(failure) => {
+        NodeSceneConstructionTerminal::Rejected(failure) => {
             assert_eq!(
                 terminal_failure_code(failure.ledger_evidence()),
                 failure_code,
-                "profile-closure rich failure must preserve the typed authoring rejection code"
+                "profile-closure fallback must preserve the typed authoring rejection code"
             );
             assert_eq!(
                 failure
@@ -1049,18 +1042,7 @@ fn observe_profile_closure_negative_case(
             );
             drop(failure);
         }
-        NodeSceneConstructionTerminal::MinimalFallback(fallback) => {
-            assert_eq!(
-                fallback
-                    .ledger_evidence()
-                    .dimension_by_semantic(STORE_DIMENSION)
-                    .expect("profile-closure fallback ordinary dimension")
-                    .committed_canonical_output(),
-                0,
-                "authoring fallback must not commit canonical output"
-            );
-            drop(fallback);
-        }
+
         NodeSceneConstructionTerminal::Success(parts) => {
             drop(parts);
             panic!(
@@ -1216,8 +1198,8 @@ fn profile_closure_round_trips_spatial_lineage_and_metadata() {
             .dimension_by_semantic(STORE_DIMENSION)
             .expect("profile-closure ordinary dimension")
             .committed_canonical_output(),
-        u64::try_from(parts.scene.canonical_block_count())
-            .expect("profile-closure canonical block count")
+        1,
+        "the typed Scene is one committed output",
     );
 
     drop(parts);

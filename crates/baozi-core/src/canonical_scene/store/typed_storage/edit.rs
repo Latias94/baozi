@@ -103,9 +103,6 @@ impl<'a> GeometryTriangulationPlan<'a> {
             fixture: fixture.seal(control)?,
         })
     }
-    pub(in crate::canonical_scene::store) const fn target_row(self) -> usize {
-        self.fixture.target
-    }
     pub(in crate::canonical_scene::store) const fn capacities(self) -> [CapacityPlan; 9] {
         self.fixture.capacities
     }
@@ -114,9 +111,6 @@ impl<'a> GeometryTriangulationPlan<'a> {
     }
     pub(in crate::canonical_scene::store) const fn validation_work(self) -> u64 {
         self.fixture.validation_work
-    }
-    pub(in crate::canonical_scene::store) const fn name_bytes(self) -> usize {
-        self.fixture.capacities[4].desired_capacity()
     }
     pub(in crate::canonical_scene::store) fn output_face_count(self) -> u32 {
         self.fixture.origins.unwrap().triangles.len() as u32
@@ -127,7 +121,7 @@ impl<'a> GeometryTriangulationPlan<'a> {
     pub(in crate::canonical_scene::store) fn materialize<C: TypedStorageBuildControl>(
         self,
         control: &mut C,
-    ) -> EditResult<GeometryStorage, C::Error> {
+    ) -> EditResult<(GeometryStorage, u64, u64), C::Error> {
         self.fixture.materialize(control)
     }
 }
@@ -356,7 +350,8 @@ mod tests {
         let mut build = Control::default();
         let output = plan
             .materialize(&mut build)
-            .expect("typed replacement must materialize");
+            .expect("typed replacement must materialize")
+            .0;
         assert_eq!(build.completed, plan.work());
         assert_eq!(build.strings, source.names.len() as u64);
         let mut validation = Control::default();
@@ -532,7 +527,7 @@ mod tests {
                 CORNER_ORIGINS.len() * 2 + expected_tuples.len() * 2 + 2
             );
             let mut build = Control::default();
-            let output = plan.materialize(&mut build).unwrap();
+            let output = plan.materialize(&mut build).unwrap().0;
             assert_eq!(build.completed, plan.work());
             let mut validation = Control::default();
             assert_eq!(
@@ -722,7 +717,7 @@ mod tests {
             &mut Control::default(),
         )
         .unwrap();
-        let output = plan.materialize(&mut Control::default()).unwrap();
+        let output = plan.materialize(&mut Control::default()).unwrap().0;
         assert_eq!(output.attributes[1].element_count, 6);
         assert_eq!(output.attributes[1].tangent_conventions, declarations);
         assert_eq!(output.names, source.names);

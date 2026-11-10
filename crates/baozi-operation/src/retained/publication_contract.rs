@@ -15,6 +15,7 @@ use super::{
 pub(crate) struct RetainedPublicationPlan<P, D> {
     pub(super) canonical: Option<RetainedBlockTablePlan<P, D>>,
     pub(super) outcome_evidence: RetainedBlockTablePlan<P, D>,
+    pub(super) typed_output: bool,
 }
 
 impl<P: Copy, D: Copy> RetainedPublicationPlan<P, D> {
@@ -26,6 +27,19 @@ impl<P: Copy, D: Copy> RetainedPublicationPlan<P, D> {
         Self {
             canonical: Some(canonical),
             outcome_evidence,
+            typed_output: false,
+        }
+    }
+
+    /// Publishes externally held typed owners with an optional real evidence graph.
+    pub(crate) const fn typed_output(
+        output: RetainedBlockTablePlan<P, D>,
+        outcome_evidence: RetainedBlockTablePlan<P, D>,
+    ) -> Self {
+        Self {
+            canonical: Some(output),
+            outcome_evidence,
+            typed_output: true,
         }
     }
 
@@ -34,6 +48,7 @@ impl<P: Copy, D: Copy> RetainedPublicationPlan<P, D> {
         Self {
             canonical: None,
             outcome_evidence,
+            typed_output: false,
         }
     }
 }
@@ -41,6 +56,7 @@ impl<P: Copy, D: Copy> RetainedPublicationPlan<P, D> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RetainedOutcomeMode {
     SuccessCapable,
+    TypedOutput,
     FailureOnly,
 }
 

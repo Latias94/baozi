@@ -8,8 +8,8 @@ use baozi_operation::{CapacityPlan, StorePlanError};
 
 use crate::canonical_scene::store::production::{CanonicalMetadataOwner, CanonicalProfileOwner};
 use crate::canonical_scene::store::typed_storage::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append, capacity,
-    count_work, finish,
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append,
+    backing_totals, capacity, count_work, finish,
 };
 
 use super::build::{allocate_text, finish_text, text};
@@ -168,7 +168,7 @@ impl<D: MetadataOwnerDeletion> MetadataEditPlan<D> {
         self,
         profile: &ProfileStorage,
         control: &mut C,
-    ) -> BuildResult<MetadataPayloads, C::Error> {
+    ) -> BuildResult<(MetadataPayloads, u64, u64), C::Error> {
         self.build_entries(
             &profile.state.as_ref().metadata_entries,
             profile.metadata.as_ref(),
@@ -181,7 +181,7 @@ impl<D: MetadataOwnerDeletion> MetadataEditPlan<D> {
         entries: &[StoredMetadataEntry],
         source: &MetadataPayloads,
         control: &mut C,
-    ) -> BuildResult<MetadataPayloads, C::Error> {
+    ) -> BuildResult<(MetadataPayloads, u64, u64), C::Error> {
         if u32::try_from(entries.len()).ok() != Some(self.input_entries) {
             return Err(TypedStorageBuildError::Invariant);
         }
@@ -212,14 +212,16 @@ impl<D: MetadataOwnerDeletion> MetadataEditPlan<D> {
         if kept != self.output_entries {
             return Err(TypedStorageBuildError::Invariant);
         }
-        finish_text(&output.text, p[0])?;
-        finish(&output.bytes, p[1])?;
-        finish(&output.bools, p[2])?;
-        finish(&output.i64s, p[3])?;
-        finish(&output.u64s, p[4])?;
-        finish(&output.f64s, p[5])?;
-        finish(&output.f32s, p[6])?;
-        Ok(output)
+        let (bytes, allocations) = backing_totals([
+            finish_text(&output.text, p[0])?,
+            finish(&output.bytes, p[1])?,
+            finish(&output.bools, p[2])?,
+            finish(&output.i64s, p[3])?,
+            finish(&output.u64s, p[4])?,
+            finish(&output.f64s, p[5])?,
+            finish(&output.f32s, p[6])?,
+        ])?;
+        Ok((output, bytes, allocations))
     }
 }
 

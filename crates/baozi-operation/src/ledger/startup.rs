@@ -64,8 +64,6 @@ fn test_startup_graph_storage_releases_at_ledger_lock() -> Option<usize> {
     STARTUP_GRAPH_STORAGE_RELEASES_AT_LEDGER_LOCK.with(std::cell::Cell::get)
 }
 
-pub(crate) const STARTUP_ACCOUNT_SHARE_STEP_COUNT: usize = 4;
-
 /// One retained allocation attribution that startup must be able to reserve.
 ///
 /// The phase is checked against the existing ledger's frozen catalogue together with the

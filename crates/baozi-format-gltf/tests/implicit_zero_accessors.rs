@@ -733,7 +733,7 @@ fn zero_materialization_obeys_live_storage_and_work_limits_and_releases_failure_
         if terminal.class() == ImportTerminalFailureClass::Ledger)
     );
     assert!(failure.ledger().peak_live_bytes() < peak);
-    assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     assert_failure_released(&failure);
 
     let mut exact_work = GltfTestOptions::memory();
@@ -759,7 +759,7 @@ fn zero_materialization_obeys_live_storage_and_work_limits_and_releases_failure_
             .attempted()
             >= work
     );
-    assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     assert_failure_released(&failure);
     Ok(())
 }

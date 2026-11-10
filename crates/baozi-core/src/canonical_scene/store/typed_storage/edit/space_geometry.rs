@@ -10,7 +10,8 @@ use crate::geometry::TopologyKind;
 use crate::space_conversion::{NumericConversionError, SpaceConversion};
 
 use super::super::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, finish, push,
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_totals,
+    finish, push,
 };
 use super::super::finite::{FiniteScalar, FiniteScalarPool};
 use super::super::indices::{GeometryU32Pool, PrimitiveIndices};
@@ -239,7 +240,7 @@ impl<'a> GeometrySpacePlan<'a> {
     pub(in crate::canonical_scene::store) fn materialize<C: TypedStorageBuildControl>(
         self,
         control: &mut C,
-    ) -> BuildResult<GeometryStorage, C::Error> {
+    ) -> BuildResult<(GeometryStorage, u64, u64), C::Error> {
         let c = self.capacities;
         let mut output = GeometryStorage {
             integer_attribute_scalar_count: self.source.integer_attribute_scalar_count,
@@ -316,16 +317,18 @@ impl<'a> GeometrySpacePlan<'a> {
                 .run_string_unit(|| output.names.push(byte))
                 .map_err(TypedStorageBuildError::Control)?;
         }
-        finish(&output.logical_meshes, c[0])?;
-        finish(&output.primitives, c[1])?;
-        finish(&output.attributes, c[2])?;
-        finish(&output.mesh_instances, c[3])?;
-        finish(&output.names, c[4])?;
-        output.f32_values.finish(c[5])?;
-        output.f64_values.finish(c[6])?;
-        finish(&output.u32_values, c[7])?;
-        finish(&output.i32_values, c[8])?;
-        Ok(output)
+        let (bytes, allocations) = backing_totals([
+            finish(&output.logical_meshes, c[0])?,
+            finish(&output.primitives, c[1])?,
+            finish(&output.attributes, c[2])?,
+            finish(&output.mesh_instances, c[3])?,
+            finish(&output.names, c[4])?,
+            output.f32_values.finish(c[5])?,
+            output.f64_values.finish(c[6])?,
+            finish(&output.u32_values, c[7])?,
+            finish(&output.i32_values, c[8])?,
+        ])?;
+        Ok((output, bytes, allocations))
     }
 
     fn copy_payload<C: TypedStorageBuildControl>(

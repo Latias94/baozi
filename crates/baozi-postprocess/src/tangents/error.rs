@@ -198,7 +198,6 @@ impl From<crate::scene_edit::EditSemanticFailure> for TangentFailure {
             EditCause::PrecisionLoss { semantic } => TangentCause::PrecisionLoss { semantic },
             EditCause::MorphDependency { semantic } => TangentCause::MorphDeltas { semantic },
             EditCause::SpaceIssue { issue } => TangentCause::Space { issue },
-            EditCause::CentralValidation { source } => TangentCause::CentralValidation { source },
             EditCause::Publication => TangentCause::Publication,
             EditCause::PublicationRejected { class, code } => {
                 TangentCause::PublicationRejected { class, code }

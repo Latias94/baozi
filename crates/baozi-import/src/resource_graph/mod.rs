@@ -2215,11 +2215,11 @@ mod tests {
     use super::*;
     use crate::dependency::shared_dependency_snapshot_allocation_bytes;
     use crate::ledger::ImportOperationControl;
+    use crate::store::ImportParserOutcome;
     use crate::store::{
         ImportStoreBodyParts, ImportStoreInvocationRoot, ImportStoreSessionOwner,
         try_import_store_bootstrap,
     };
-    use baozi_core::__scene_integration::integration::SceneParseOutcome;
     use baozi_operation::{
         DimensionPolicy, PhysicalStorageAccount, PhysicalStorageAccountFactory,
         PhysicalStorageAccountFactoryLimits, PhysicalStorageAccountLimits,
@@ -2275,12 +2275,12 @@ mod tests {
                     })
                     .unwrap();
                 owner
-                    .request_finish(disposition, SceneParseOutcome::Rejected)
+                    .request_finish(disposition, ImportParserOutcome::Rejected)
                     .unwrap();
                 account = Some(started_account);
             })
             .expect("the inspected import body must record its actual disposition");
-        let _finish = finish;
+        drop(finish);
         drop(root);
         assert_store_released(account.unwrap());
     }

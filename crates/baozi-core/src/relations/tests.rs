@@ -1,13 +1,8 @@
 use std::num::NonZeroU64;
 
-use baozi_operation::__retained_store_integration::activation::{
-    CanonicalActivationOutcome, CanonicalActivationSeal, CanonicalActivationSessionPolicy,
-    CanonicalBodyOperation, CanonicalBodyStart, CanonicalFreezePermitIssue,
-    CanonicalInvocationOutcome, CanonicalMaterializationRole, CanonicalValidationProgress,
-    CanonicalValidationRole, RetainedStoreSessionOutcomeOwner, RetainedStoreWriterRole,
-};
 use baozi_operation::__retained_store_integration::authority::{
-    RetainedStoreSharePlan, RetainedStoreStartPlan, RetainedStoreWriterPlan,
+    RetainedStoreOperation, RetainedStoreSharePlan, RetainedStoreStartPlan,
+    RetainedStoreWriterPlan, StoreInvocationRoot, StoreOutputPolicy,
 };
 use baozi_operation::{
     DimensionPolicy, FinalProgress, LedgerLimits, OperationControl, OperationOwner,
@@ -32,11 +27,7 @@ use crate::__scene_integration::authoring::{
     SourceIdentityAuthoring, SourceIdentityLocalId, SourceObjectKind, SourceObjectLocator,
     SpatialAuthoringBatch,
 };
-use crate::__scene_integration::integration::{
-    PreparedScenePublication, SceneConstruction, SceneOutcomeEvidenceTag, SceneParseOutcome,
-    SceneSessionActivationBootstrap, consume_scene_freeze_permit,
-    scene_failure_evidence_field_work, scene_failure_evidence_member_count,
-};
+use crate::__scene_integration::integration::SceneConstruction;
 use crate::SceneValidationLimits;
 
 const UNLIMITED: RelationsQueryLimits = RelationsQueryLimits::new(u64::MAX, u64::MAX);
@@ -82,9 +73,12 @@ impl ProgressUnit for Unit {
 // Store-local test helpers are private to that module. Use the existing integration rail here
 // so these fixtures still undergo central validation and retain real accounting owners.
 fn test_owner<'inv>(
-    root: CanonicalBodyStart<'inv, TestOwner, Phase, Unit>,
+    root: &'inv mut StoreInvocationRoot<TestOwner, Phase, Unit>,
     account: &PhysicalStorageAccount,
-) -> RetainedStoreSessionOutcomeOwner<'inv, TestOwner, Phase, Unit> {
+) -> (
+    RetainedStoreOperation<'inv, TestOwner, Phase, Unit>,
+    StoreOutputPolicy,
+) {
     let catalog = StoreSemanticCatalogId::new(*b"baozi-relations!", NonZeroU32::MIN);
     let domain = StoreKeyDomain::try_new(catalog).unwrap();
     let phase = domain
@@ -101,9 +95,9 @@ fn test_owner<'inv>(
         .unwrap();
     let failure_work = RetainedStoreFailureTerminalWorkPlan::with_evidence_work(
         terminal_dimension,
-        scene_failure_evidence_member_count(),
-        scene_failure_evidence_field_work(),
-        scene_failure_evidence_field_work(),
+        1,
+        0,
+        0,
         u64::MAX,
         u64::MAX,
     )
@@ -142,7 +136,7 @@ fn test_owner<'inv>(
         1,
         failure_work,
     );
-    let operation = CanonicalBodyOperation::<TestOwner, Phase, Unit>::try_start(
+    let operation = RetainedStoreOperation::<TestOwner, Phase, Unit>::try_start(
         root,
         OperationControl::default(),
         ledger,
@@ -150,21 +144,16 @@ fn test_owner<'inv>(
         start,
     )
     .unwrap();
-    let policy = CanonicalActivationSessionPolicy::new(
-        RetainedStoreWriterRole::new(phase, dimension, dimension),
-        RetainedStoreWriterRole::new(phase, dimension, dimension),
-        CanonicalMaterializationRole::new(dimension, dimension),
-        CanonicalValidationRole::new(phase, dimension, dimension),
-        dimension,
-        dimension,
-    )
-    .with_semantic_bytes_dimension(dimension);
-    let (evidence_limits, failure, _) = SceneSessionActivationBootstrap::try_new()
-        .unwrap()
-        .into_parts();
-    operation
-        .into_session_outcome_owner(policy, evidence_limits, failure)
-        .unwrap()
+    let policy = StoreOutputPolicy {
+        phase,
+        work_dimension: dimension,
+        scratch_dimension: dimension,
+        retained_dimension: dimension,
+        output_dimension: dimension,
+        evidence_dimension: dimension,
+        semantic_bytes_dimension: Some(dimension),
+    };
+    (operation, policy)
 }
 
 #[allow(
@@ -281,93 +270,26 @@ fn publish_scene(
         AnimationAuthoringBatch::empty(),
         profile,
     );
-    let transaction = SceneConstruction::try_new(batch, SceneValidationLimits::default())
-        .unwrap()
-        .into_transaction();
-    let mut transaction = Some(transaction);
-    let mut host =
-        baozi_operation::__retained_store_integration::activation::CanonicalInvocationHost::<
-            _,
-            _,
-            _,
-            _,
-            _,
-            _,
-            _,
-            _,
-            baozi_operation::RecordBlock,
-            crate::__scene_integration::integration::SceneCanonicalRootTag,
-            baozi_operation::RecordBlock,
-            SceneOutcomeEvidenceTag,
-        >::new();
-    let mut recipe = None;
-    let finish = host
-        .run_body(|parts, disposition| {
-            let mut transaction = transaction.take().unwrap();
-            let activation = test_owner(parts.startup, &account)
-                .plan_and_activate_scoped(parts.output, parts.activation, |mut planning| {
-                    let (plan, completion) = planning
-                        .with_semantic_work(|semantic| transaction.preflight(semantic))
-                        .unwrap();
-                    match planning.seal_activation(plan, completion) {
-                        CanonicalActivationSeal::Sealed(permit) => {
-                            permit.activate(|lane, plan| plan.materialize(lane))
-                        }
-                        CanonicalActivationSeal::Unsealed(failure) => failure.finish(),
-                    }
-                })
-                .unwrap();
-            let CanonicalActivationOutcome::Activated(activated) = activation else {
-                panic!("relations fixture activation failed");
-            };
-            let postflight = transaction.finish();
-            let evidence = postflight.candidate_evidence(activated.output());
-            let central = activated
-                .validate_centrally(
-                    parts.proof,
-                    parts.validation,
-                    CanonicalValidationProgress::new(Phase::Validate, Unit::Work),
-                    |lane, _| match lane.try_retain_records(
-                        evidence.record_plan(),
-                        SceneOutcomeEvidenceTag,
-                        |writer| writer.write_row(|row| evidence.write_row(row)),
-                    ) {
-                        Ok(root) => lane.complete(root),
-                        Err(_) => lane.abort(),
-                    },
-                    |planning, output| postflight.validate_candidate(planning, output),
-                )
-                .unwrap();
-            recipe = Some(evidence);
-            central.request_finish(disposition).unwrap();
+    let construction = SceneConstruction::try_new(batch, SceneValidationLimits::default()).unwrap();
+    let mut root = StoreInvocationRoot::new();
+    let (mut operation, policy) = test_owner(&mut root, &account);
+    let candidate = operation
+        .with_output_execution(policy, None, |execution| {
+            construction.materialize(execution, Phase::Validate, Unit::Work)
         })
         .unwrap();
-    let completion = finish.resume();
-    let CanonicalInvocationOutcome::Candidate(candidate) = completion.outcome else {
-        panic!("relations fixture central validation failed");
-    };
-    let CanonicalFreezePermitIssue::Ready(permit) = candidate
-        .try_issue_freeze_permit(
-            completion.generation.interruption,
-            FinalProgress::new(Phase::Publish, Unit::Scene, 1),
-        )
+    let assembly = operation
+        .try_output_assembly(policy, None)
+        .unwrap_or_else(|cause| {
+            panic!(
+                "relations fixture output admission failed: {}",
+                cause.cause()
+            )
+        });
+    let (scene, ledger) = candidate
+        .publish(assembly, FinalProgress::new(Phase::Publish, Unit::Scene, 1))
         .unwrap()
-    else {
-        panic!("relations fixture freeze failed");
-    };
-    let publication = consume_scene_freeze_permit(
-        permit,
-        completion.generation.rejection,
-        completion.failure_fallback,
-        recipe.unwrap(),
-        SceneParseOutcome::Accepted,
-    )
-    .unwrap();
-    let PreparedScenePublication::Success(prepared) = publication else {
-        panic!("relations fixture publication failed")
-    };
-    let (scene, evidence, ledger) = prepared.handoff().into_parts();
-    drop(evidence);
+        .into_parts();
     drop(ledger);
     (scene, account)
 }

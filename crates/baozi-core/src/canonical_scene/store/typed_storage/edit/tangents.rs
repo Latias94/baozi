@@ -158,10 +158,6 @@ impl<'a> GeometryTangentsPlan<'a> {
         };
         Ok(Self { fixture, mapping })
     }
-    pub(in crate::canonical_scene::store) const fn target_row(&self) -> usize {
-        self.fixture.target
-    }
-
     pub(in crate::canonical_scene::store) const fn capacities(&self) -> [CapacityPlan; 9] {
         self.fixture.capacities
     }
@@ -184,18 +180,10 @@ impl<'a> GeometryTangentsPlan<'a> {
         self.mapping
     }
 
-    pub(in crate::canonical_scene::store) const fn output_attribute_count(&self) -> u32 {
-        self.mapping.output_attributes
-    }
-
-    pub(in crate::canonical_scene::store) fn output_corner_count(&self) -> u32 {
-        self.fixture.tangents.expect("tangent fixture").len() as u32
-    }
-
     pub(in crate::canonical_scene::store) fn materialize<C: TypedStorageBuildControl>(
         &self,
         control: &mut C,
-    ) -> EditResult<GeometryStorage, C::Error> {
+    ) -> EditResult<(GeometryStorage, u64, u64), C::Error> {
         self.fixture.materialize(control)
     }
 }

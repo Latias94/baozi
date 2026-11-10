@@ -85,7 +85,7 @@ fn triangulate_generate_and_convert_preserves_vertex_identity_and_corner_pairing
     assert!(!import_evidence.matches_scene(&scene));
     assert_eq!(report.resources().current_live_bytes(), 0);
     assert_eq!(report.resources().active_reservations(), 0);
-    assert!(report.resources().committed_canonical_bytes() > 0);
+    assert_eq!(report.resources().committed_scene_outputs(), 1);
     let effects = report.space_conversion_effects().unwrap();
     assert_eq!(effects.input_generation(), input_generation);
     assert_eq!(effects.output_generation(), scene.generation());
@@ -189,10 +189,13 @@ fn declaring_unknown_source_facts_is_a_change_and_a_second_conversion_is_unchang
         PostProcessRunDisposition::Unchanged
     );
     assert!(unchanged.space_conversion_effects().is_none());
-    assert_eq!(unchanged.resources().committed_canonical_bytes(), 0);
+    assert_eq!(unchanged.resources().committed_scene_outputs(), 0);
     assert_eq!(unchanged.resources().current_live_bytes(), 0);
     assert_eq!(unchanged.resources().active_reservations(), 0);
-    assert_eq!(unchanged.resources().published_outcome_evidence_bytes(), 0);
+    assert_eq!(
+        unchanged.resources().published_outcome_evidence_members(),
+        0
+    );
     assert_eq!(
         unchanged.resources().published_terminal_evidence_records(),
         0
@@ -226,7 +229,7 @@ fn missing_source_facts_return_the_original_scene_and_typed_reason() {
             }
         }
     ));
-    assert_eq!(failure.resources().unwrap().committed_canonical_bytes(), 0);
+    assert_eq!(failure.resources().unwrap().committed_scene_outputs(), 0);
     assert_eq!(failure.resources().unwrap().current_live_bytes(), 0);
 }
 
@@ -264,7 +267,7 @@ fn source_assumptions_cannot_override_known_scene_facts() {
             }
         }
     ));
-    assert_eq!(failure.resources().unwrap().committed_canonical_bytes(), 0);
+    assert_eq!(failure.resources().unwrap().committed_scene_outputs(), 0);
     assert_eq!(failure.resources().unwrap().current_live_bytes(), 0);
     assert_eq!(failure.resources().unwrap().active_reservations(), 0);
     assert_eq!(
@@ -308,7 +311,7 @@ fn cancelled_and_expired_conversion_preserve_the_original_scene() {
                 }
             ));
         }
-        assert_eq!(failure.resources().unwrap().committed_canonical_bytes(), 0);
+        assert_eq!(failure.resources().unwrap().committed_scene_outputs(), 0);
         assert_eq!(failure.resources().unwrap().current_live_bytes(), 0);
     }
 }

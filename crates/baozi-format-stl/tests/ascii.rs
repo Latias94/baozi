@@ -482,17 +482,21 @@ fn live_byte_limit_is_exact_across_parse_and_scene_handoff() -> TestResult {
     excess.max_live_bytes = excess_limit;
     let failure = import_bytes_with_limits(source, bytes.as_bytes(), excess)
         .expect_err("one byte below the observed peak must fail");
-    let ImportCause::OperationTerminal(terminal) = failure.cause() else {
-        panic!(
-            "expected live-byte terminal rejection, got {:?}",
-            failure.cause()
-        )
+    assert!(
+        matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
+            abort.cause(),
+            ScopeAbortCause::Ledger(baozi_import::LedgerCause::LimitExceeded {
+                class: baozi_operation::CounterClass::Live,
+                value,
+                limit,
+                ..
+            }) if value == &exact_peak && limit == &excess_limit
+        ))
+    );
+    let ImportTerminalCause::Failure(terminal) = failure.ledger().terminal_cause() else {
+        panic!("the scope's exact live-byte failure must keep its terminal ledger");
     };
     assert_eq!(terminal.class(), ImportTerminalFailureClass::Ledger);
-    assert_eq!(
-        failure.ledger().terminal_cause(),
-        ImportTerminalCause::Failure(*terminal)
-    );
     assert_eq!(failure.ledger().current_live_bytes(), 0);
     Ok(())
 }

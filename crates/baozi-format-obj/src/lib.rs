@@ -233,6 +233,5 @@ mod tests {
             .expect("complete-batch OBJ import");
 
         assert!(report.diagnostics().is_empty());
-        assert!(report.scene().canonical_block_count() > 0);
     }
 }

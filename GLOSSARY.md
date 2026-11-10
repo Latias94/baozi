@@ -28,5 +28,8 @@ A bounded amount of source or semantic work admitted before the format processes
 **Host-observed work**:
 An action whose actual execution and completion the host can observe, such as reading a resource or constructing retained Scene data. Its completed work is distinct from parser admission.
 
+**Scene generation**:
+One immutable, validated state of a Scene. A successful edit produces a new generation; a failed edit preserves the source generation.
+
 **Publication**:
-The transfer of one complete owned Scene after the format returns successfully and final validation and control accept the result. Submitting a candidate alone does not publish it.
+The transfer of one complete owned Scene after its import or edit and final validation and control accept the result. One publication counts one Scene output; submitting a candidate alone does not publish it.

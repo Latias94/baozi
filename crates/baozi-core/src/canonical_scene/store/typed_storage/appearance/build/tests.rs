@@ -379,8 +379,23 @@ fn build_owns_resolved_images_and_compact_text_in_source_order_with_exact_work()
         );
         let mut rows_control = Control::default();
         let mut payload_control = Control::default();
-        let rows = plan.build_rows(batch, &mut rows_control).unwrap();
-        let payloads = plan.build_payloads(batch, &mut payload_control).unwrap();
+        let mut built = None;
+        let observed = allocation_counter::measure(|| {
+            built = Some((
+                plan.build_rows(batch, &mut rows_control).unwrap(),
+                plan.build_payloads(batch, &mut payload_control).unwrap(),
+            ));
+        });
+        let ((rows, row_bytes, row_allocations), (payloads, payload_bytes, payload_allocations)) =
+            built.unwrap();
+        assert_eq!(
+            row_bytes + payload_bytes,
+            u64::try_from(observed.bytes_current).unwrap(),
+        );
+        assert_eq!(
+            row_allocations + payload_allocations,
+            u64::try_from(observed.count_current).unwrap(),
+        );
         (
             BuiltAppearance { rows, payloads },
             plan,
@@ -634,7 +649,7 @@ fn each_payload_descriptor_byte_and_string_action_releases_buffers_on_error_and_
                 ..Control::default()
             };
             let allocations = allocation_counter::measure(|| {
-                let rows = plan.build_rows(batch, Control::default()).unwrap();
+                let rows = plan.build_rows(batch, Control::default()).unwrap().0;
                 assert!(matches!(plan.build_payloads(batch, &mut control),
                     Err(TypedStorageBuildError::Control(Interrupted(completed))) if completed == before));
                 drop(rows);
@@ -648,8 +663,8 @@ fn each_payload_descriptor_byte_and_string_action_releases_buffers_on_error_and_
             };
             let allocations = allocation_counter::measure(|| {
                 let result = catch_unwind(AssertUnwindSafe(|| {
-                    let rows = plan.build_rows(batch, Control::default()).unwrap();
-                    let payloads = plan.build_payloads(batch, &mut control).unwrap();
+                    let rows = plan.build_rows(batch, Control::default()).unwrap().0;
+                    let payloads = plan.build_payloads(batch, &mut control).unwrap().0;
                     BuiltAppearance { rows, payloads }
                 }));
                 assert!(result.is_err());
@@ -678,8 +693,8 @@ fn initialized_footprint_counts_inline_fields_once_and_excludes_spare_capacity()
             + 45) as u64;
         assert_eq!(plan.canonical_bytes().unwrap(), expected);
         let mut storage = BuiltAppearance {
-            rows: plan.build_rows(batch, Control::default()).unwrap(),
-            payloads: plan.build_payloads(batch, Control::default()).unwrap(),
+            rows: plan.build_rows(batch, Control::default()).unwrap().0,
+            payloads: plan.build_payloads(batch, Control::default()).unwrap().0,
         };
         storage.rows.images.reserve(100);
         storage.rows.materials.reserve(20);
@@ -737,8 +752,8 @@ fn empty_owners_have_separate_empty_capacities_and_zero_allocations_or_work() {
     let mut control = Control::default();
     let allocations = allocation_counter::measure(|| {
         let storage = BuiltAppearance {
-            rows: plan.build_rows(&batch, &mut control).unwrap(),
-            payloads: plan.build_payloads(&batch, &mut control).unwrap(),
+            rows: plan.build_rows(&batch, &mut control).unwrap().0,
+            payloads: plan.build_payloads(&batch, &mut control).unwrap().0,
         };
         assert!(
             storage.rows.images.is_empty()
@@ -778,7 +793,7 @@ fn absent_and_empty_names_still_require_payload_descriptor_actions_without_alloc
     assert_eq!(plan.work().unwrap(), 6);
     assert_eq!(plan.name_bytes(), 0);
     let mut rows_control = Control::default();
-    let rows = plan.build_rows(&batch, &mut rows_control).unwrap();
+    let rows = plan.build_rows(&batch, &mut rows_control).unwrap().0;
     assert_eq!(rows.materials[0].name, None);
     assert_eq!(
         rows.materials[1].name,
@@ -790,7 +805,7 @@ fn absent_and_empty_names_still_require_payload_descriptor_actions_without_alloc
 
     let mut payload_control = Control::default();
     let allocations = allocation_counter::measure(|| {
-        let payloads = plan.build_payloads(&batch, &mut payload_control).unwrap();
+        let payloads = plan.build_payloads(&batch, &mut payload_control).unwrap().0;
         assert!(payloads.image_bytes.is_empty());
         assert!(payloads.text.is_empty());
         assert_eq!(

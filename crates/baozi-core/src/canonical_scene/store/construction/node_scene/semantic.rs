@@ -172,7 +172,7 @@ impl<'scene> NodeSceneSemanticView<'scene> {
     fn try_new(scene: &'scene SceneStorage) -> NodeSceneSemanticResult<Self> {
         let proof = scene.read_proof();
         let nodes = scene.read_nodes();
-        if proof.directory().into_store() != scene.canonical.root_ref()
+        if proof.generation() != Some(scene.generation())
             || nodes.nodes.len()
                 != proof
                     .source_node_count()

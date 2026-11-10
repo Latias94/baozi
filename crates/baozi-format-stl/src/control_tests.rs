@@ -318,7 +318,7 @@ fn assert_signal_failure(failure: &ImportFailure, source: &AssetPath) {
         failure.ledger().current_administrative_bytes()
             <= failure.ledger().peak_administrative_bytes()
     );
-    assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     for dimension in [
         ImportDimension::Faces,
         ImportDimension::Vertices,
@@ -665,6 +665,6 @@ fn binary_geometry_budget_denial_precedes_the_next_facet_write() {
         assert_before_mesh_construction(&failure);
         assert_eq!(failure.ledger().current_live_bytes(), 0);
         assert_eq!(failure.ledger().active_reservations(), 0);
-        assert_eq!(failure.ledger().committed_canonical_members(), 0);
+        assert_eq!(failure.ledger().committed_scene_publications(), 0);
     }
 }

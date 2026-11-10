@@ -1065,7 +1065,7 @@ fn sparse_index_rejection_retains_the_validated_index_prefix() -> TestResult<()>
         assert_accessor_failure(&failure, 0)?;
         assert!(gltf_failure_reason(&failure)?.contains("strictly increase"));
 
-        assert_eq!(failure.ledger().committed_canonical_members(), 0);
+        assert_eq!(failure.ledger().committed_scene_publications(), 0);
         assert_eq!(failure.ledger().current_live_bytes(), 0);
         assert_eq!(failure.ledger().active_reservations(), 0);
     }

@@ -366,6 +366,37 @@ where
             .map_err(RetainedPublicationPrepareError::FinalizationContainment)
     }
 
+    #[expect(
+        clippy::type_complexity,
+        reason = "the original fallback and supplemental final control cause stay coupled inline"
+    )]
+    pub(in crate::retained) fn finish_minimal_with_progress(
+        mut self,
+        cause: PreparationFailureCode,
+        final_progress: FinalProgress<PP, U>,
+    ) -> Result<
+        (
+            PreparedRetainedPublication<CB, EB, F, P, D>,
+            Option<ControlCause>,
+        ),
+        RetainedPublicationPrepareError,
+    > {
+        let (prepared, control) = {
+            let mut operation = self.borrow_operation();
+            let control = operation.prepare_terminal_control(final_progress);
+            let disposal = operation.close_terminal_owners();
+            (
+                operation.prepare_minimal_fallback_deferred(cause)?,
+                control.or(disposal),
+            )
+        };
+        let stamp = self.install_terminal_preparation(prepared);
+        self.try_finish_minimal_terminal(stamp)
+            .unwrap_or_else(|_| unreachable_final_owner_state())
+            .map(|prepared| (prepared, control))
+            .map_err(RetainedPublicationPrepareError::FinalizationContainment)
+    }
+
     pub(in crate::retained) fn finish_evidence_only(
         mut self,
         final_progress: FinalProgress<PP, U>,
@@ -406,6 +437,38 @@ where
             .unwrap_or_else(|_| unreachable_final_owner_state())
             .map_err(RetainedPublicationPrepareError::FinalizationContainment)?;
         Ok((formation, control_cause))
+    }
+
+    pub(crate) fn finish_typed_output_fallback(
+        mut self,
+        cause: PreparationFailureCode,
+    ) -> Result<PreparedRetainedPublication<CB, EB, F, P, D>, RetainedPublicationPrepareError> {
+        self.borrow_assembly()
+            .discard_typed_output_for_fallback()
+            .map_err(RetainedPublicationPrepareError::FinalizationContainment)?;
+        self.finish_minimal(cause)
+    }
+
+    pub(crate) fn finish_typed_output(
+        mut self,
+        closure: super::super::super::RetainedTypedOutputClosure,
+    ) -> Result<PreparedRetainedPublication<CB, EB, F, P, D>, RetainedPublicationPrepareError> {
+        let prepared = self
+            .borrow_assembly()
+            .prepare_typed_output_deferred(closure)?;
+        let stamp = self.install_terminal_preparation(prepared);
+        match self
+            .try_finish_publication_terminal(stamp)
+            .unwrap_or_else(|_| unreachable_final_owner_state())
+            .map_err(RetainedPublicationPrepareError::FinalizationContainment)?
+        {
+            RetainedSuccessJointCommitFormation::Intent(intent) => intent
+                .qualify_and_commit()
+                .map_err(RetainedPublicationPrepareError::FinalizationContainment),
+            RetainedSuccessJointCommitFormation::PreparedFailure(_) => {
+                unreachable_final_owner_state()
+            }
+        }
     }
 
     fn contain_extraction_fault(&mut self) -> Option<FinalizationContainmentError> {

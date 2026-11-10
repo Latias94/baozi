@@ -13,11 +13,6 @@ use crate::retained::{
     RetainedEvidenceClosureSession, RetainedPublicationError, RetainedWriterError,
     retained_publication_error_requires_containment,
 };
-use crate::retained::{
-    RetainedCanonicalMemberVisit, RetainedEvidenceMemberVisit, RetainedOutcomeEvidenceMemberVisit,
-    RetainedPendingCanonicalMember, RetainedPendingEvidenceMember,
-    RetainedPendingOutcomeEvidenceMember,
-};
 
 pub(super) fn sequence_view<T: StoredScalar>(block: &StoredBlock) -> Option<SequenceView<'_, T>> {
     if !sequence_kind_matches::<T>(block) {
@@ -72,195 +67,7 @@ pub struct StoreValidationSession<'session, 'storage> {
     pub(super) raw: &'session mut RetainedClosureSession<'storage, StoredBlock, StoredBlock>,
 }
 
-pub(super) enum StoreCanonicalMemberVisit<'storage, View, Tag> {
-    Completed(View),
-    Pending {
-        view: View,
-        completion: StoreCanonicalMemberCompletion<'storage, Tag>,
-    },
-}
-
-pub(super) struct StoreCanonicalMemberCompletion<'storage, Tag> {
-    raw: RetainedPendingCanonicalMember<'storage, StoredBlock, Tag>,
-}
-
-pub(super) enum StoreOutcomeEvidenceMemberVisit<'storage, View, Tag> {
-    Completed(View),
-    Pending {
-        view: View,
-        completion: StoreOutcomeEvidenceMemberCompletion<'storage, Tag>,
-    },
-}
-
-pub(super) struct StoreOutcomeEvidenceMemberCompletion<'storage, Tag> {
-    raw: RetainedPendingOutcomeEvidenceMember<'storage, StoredBlock, Tag>,
-}
-
 impl<'storage> StoreValidationSession<'_, 'storage> {
-    fn project_canonical_visit<View, Tag>(
-        &mut self,
-        visit: RetainedCanonicalMemberVisit<'storage, StoredBlock, Tag>,
-        project: impl FnOnce(&'storage StoredBlock) -> Option<View>,
-    ) -> Option<StoreCanonicalMemberVisit<'storage, View, Tag>> {
-        match visit {
-            RetainedCanonicalMemberVisit::Completed(block) => {
-                let Some(view) = project(block) else {
-                    self.raw.invalidate();
-                    return None;
-                };
-                Some(StoreCanonicalMemberVisit::Completed(view))
-            }
-            RetainedCanonicalMemberVisit::Pending(raw) => {
-                let Some(view) = project(raw.block()) else {
-                    self.raw.invalidate();
-                    return None;
-                };
-                Some(StoreCanonicalMemberVisit::Pending {
-                    view,
-                    completion: StoreCanonicalMemberCompletion { raw },
-                })
-            }
-        }
-    }
-
-    fn project_outcome_evidence_visit<View, Tag>(
-        &mut self,
-        visit: RetainedOutcomeEvidenceMemberVisit<'storage, StoredBlock, Tag>,
-        project: impl FnOnce(&'storage StoredBlock) -> Option<View>,
-    ) -> Option<StoreOutcomeEvidenceMemberVisit<'storage, View, Tag>> {
-        match visit {
-            RetainedOutcomeEvidenceMemberVisit::Completed(block) => {
-                let Some(view) = project(block) else {
-                    self.raw.invalidate();
-                    return None;
-                };
-                Some(StoreOutcomeEvidenceMemberVisit::Completed(view))
-            }
-            RetainedOutcomeEvidenceMemberVisit::Pending(raw) => {
-                let Some(view) = project(raw.block()) else {
-                    self.raw.invalidate();
-                    return None;
-                };
-                Some(StoreOutcomeEvidenceMemberVisit::Pending {
-                    view,
-                    completion: StoreOutcomeEvidenceMemberCompletion { raw },
-                })
-            }
-        }
-    }
-
-    pub(super) fn peek_canonical_sequence<T: StoredScalar, Tag>(
-        &mut self,
-        slot: CanonicalSequenceRef<T, Tag>,
-    ) -> Option<StoreCanonicalMemberVisit<'storage, SequenceView<'storage, T>, Tag>>
-    where
-        Tag: Copy + Send + Sync + 'static,
-    {
-        let visit = self.raw.peek_canonical(slot.raw)?;
-        self.project_canonical_visit(visit, sequence_view::<T>)
-    }
-
-    pub(super) fn peek_canonical_bytes<Tag>(
-        &mut self,
-        slot: CanonicalBytesRef<Tag>,
-    ) -> Option<StoreCanonicalMemberVisit<'storage, &'storage [u8], Tag>>
-    where
-        Tag: Copy + Send + Sync + 'static,
-    {
-        let visit = self.raw.peek_canonical(slot.raw)?;
-        self.project_canonical_visit(visit, bytes_view)
-    }
-
-    pub(super) fn peek_canonical_utf8<Tag>(
-        &mut self,
-        slot: CanonicalUtf8Ref<Tag>,
-    ) -> Option<StoreCanonicalMemberVisit<'storage, &'storage str, Tag>>
-    where
-        Tag: Copy + Send + Sync + 'static,
-    {
-        let visit = self.raw.peek_canonical(slot.raw)?;
-        self.project_canonical_visit(visit, utf8_view)
-    }
-
-    pub(super) fn peek_canonical_records<Tag>(
-        &mut self,
-        slot: CanonicalRecordRef<Tag>,
-    ) -> Option<StoreCanonicalMemberVisit<'storage, CanonicalRecordView<'storage>, Tag>>
-    where
-        Tag: Copy + Send + Sync + 'static,
-    {
-        let visit = self.raw.peek_canonical(slot.raw)?;
-        self.project_canonical_visit(visit, canonical_record_view)
-    }
-
-    pub(super) fn peek_outcome_evidence_sequence<T: StoredScalar, Tag>(
-        &mut self,
-        slot: OutcomeEvidenceSequenceRef<T, Tag>,
-    ) -> Option<StoreOutcomeEvidenceMemberVisit<'storage, SequenceView<'storage, T>, Tag>>
-    where
-        Tag: Copy + Send + Sync + 'static,
-    {
-        let visit = self.raw.peek_outcome_evidence(slot.raw)?;
-        self.project_outcome_evidence_visit(visit, sequence_view::<T>)
-    }
-
-    pub(super) fn peek_outcome_evidence_bytes<Tag>(
-        &mut self,
-        slot: OutcomeEvidenceBytesRef<Tag>,
-    ) -> Option<StoreOutcomeEvidenceMemberVisit<'storage, &'storage [u8], Tag>>
-    where
-        Tag: Copy + Send + Sync + 'static,
-    {
-        let visit = self.raw.peek_outcome_evidence(slot.raw)?;
-        self.project_outcome_evidence_visit(visit, bytes_view)
-    }
-
-    pub(super) fn peek_outcome_evidence_utf8<Tag>(
-        &mut self,
-        slot: OutcomeEvidenceUtf8Ref<Tag>,
-    ) -> Option<StoreOutcomeEvidenceMemberVisit<'storage, &'storage str, Tag>>
-    where
-        Tag: Copy + Send + Sync + 'static,
-    {
-        let visit = self.raw.peek_outcome_evidence(slot.raw)?;
-        self.project_outcome_evidence_visit(visit, utf8_view)
-    }
-
-    pub(super) fn peek_outcome_evidence_records<Tag>(
-        &mut self,
-        slot: OutcomeEvidenceRecordRef<Tag>,
-    ) -> Option<StoreOutcomeEvidenceMemberVisit<'storage, OutcomeEvidenceRecordView<'storage>, Tag>>
-    where
-        Tag: Copy + Send + Sync + 'static,
-    {
-        let visit = self.raw.peek_outcome_evidence(slot.raw)?;
-        self.project_outcome_evidence_visit(visit, outcome_evidence_record_view)
-    }
-
-    pub(super) fn complete_canonical_member<Tag>(
-        &mut self,
-        completion: StoreCanonicalMemberCompletion<'storage, Tag>,
-    ) -> bool
-    where
-        Tag: Copy + Send + Sync + 'static,
-    {
-        self.raw.complete_canonical(completion.raw)
-    }
-
-    pub(super) fn complete_outcome_evidence_member<Tag>(
-        &mut self,
-        completion: StoreOutcomeEvidenceMemberCompletion<'storage, Tag>,
-    ) -> bool
-    where
-        Tag: Copy + Send + Sync + 'static,
-    {
-        self.raw.complete_outcome_evidence(completion.raw)
-    }
-
-    pub(super) fn invalidate(&mut self) {
-        self.raw.invalidate();
-    }
-
     /// Visits one canonical scalar sequence.
     pub fn canonical_sequence<T: StoredScalar, Tag>(
         &mut self,
@@ -349,104 +156,7 @@ pub struct StoreEvidenceValidationSession<'session, 'storage> {
     pub(super) raw: &'session mut RetainedEvidenceClosureSession<'storage, StoredBlock>,
 }
 
-pub(super) enum StoreEvidenceMemberVisit<'storage, View, Tag> {
-    Completed,
-    Pending {
-        view: View,
-        completion: StoreEvidenceMemberCompletion<'storage, Tag>,
-    },
-}
-
-pub(super) struct StoreEvidenceMemberCompletion<'storage, Tag> {
-    raw: RetainedPendingEvidenceMember<'storage, StoredBlock, Tag>,
-}
-
 impl<'storage> StoreEvidenceValidationSession<'_, 'storage> {
-    fn project_visit<View, Tag>(
-        &mut self,
-        visit: RetainedEvidenceMemberVisit<'storage, StoredBlock, Tag>,
-        project: impl FnOnce(&'storage StoredBlock) -> Option<View>,
-    ) -> Option<StoreEvidenceMemberVisit<'storage, View, Tag>> {
-        match visit {
-            RetainedEvidenceMemberVisit::Completed(block) => {
-                if project(block).is_none() {
-                    self.raw.invalidate();
-                    return None;
-                }
-                Some(StoreEvidenceMemberVisit::Completed)
-            }
-            RetainedEvidenceMemberVisit::Pending(raw) => {
-                let Some(view) = project(raw.block()) else {
-                    self.raw.invalidate();
-                    return None;
-                };
-                Some(StoreEvidenceMemberVisit::Pending {
-                    view,
-                    completion: StoreEvidenceMemberCompletion { raw },
-                })
-            }
-        }
-    }
-
-    /// Peeks at one typed scalar sequence without completing its retained member.
-    pub(super) fn peek_sequence<T: StoredScalar, Tag>(
-        &mut self,
-        slot: OutcomeEvidenceSequenceRef<T, Tag>,
-    ) -> Option<StoreEvidenceMemberVisit<'storage, SequenceView<'storage, T>, Tag>>
-    where
-        Tag: Copy + Send + Sync + 'static,
-    {
-        let visit = self.raw.peek_outcome_evidence(slot.raw)?;
-        self.project_visit(visit, sequence_view::<T>)
-    }
-
-    /// Peeks at one binary block without completing its retained member.
-    pub(super) fn peek_bytes<Tag>(
-        &mut self,
-        slot: OutcomeEvidenceBytesRef<Tag>,
-    ) -> Option<StoreEvidenceMemberVisit<'storage, &'storage [u8], Tag>>
-    where
-        Tag: Copy + Send + Sync + 'static,
-    {
-        let visit = self.raw.peek_outcome_evidence(slot.raw)?;
-        self.project_visit(visit, bytes_view)
-    }
-
-    /// Peeks at one UTF-8 block without completing its retained member.
-    pub(super) fn peek_utf8<Tag>(
-        &mut self,
-        slot: OutcomeEvidenceUtf8Ref<Tag>,
-    ) -> Option<StoreEvidenceMemberVisit<'storage, &'storage str, Tag>>
-    where
-        Tag: Copy + Send + Sync + 'static,
-    {
-        let visit = self.raw.peek_outcome_evidence(slot.raw)?;
-        self.project_visit(visit, utf8_view)
-    }
-
-    /// Peeks at one record block without completing its retained member.
-    pub(super) fn peek_records<Tag>(
-        &mut self,
-        slot: OutcomeEvidenceRecordRef<Tag>,
-    ) -> Option<StoreEvidenceMemberVisit<'storage, OutcomeEvidenceRecordView<'storage>, Tag>>
-    where
-        Tag: Copy + Send + Sync + 'static,
-    {
-        let visit = self.raw.peek_outcome_evidence(slot.raw)?;
-        self.project_visit(visit, outcome_evidence_record_view)
-    }
-
-    /// Completes one typed evidence member after its complete contents were validated.
-    pub(super) fn complete_member<Tag>(
-        &mut self,
-        completion: StoreEvidenceMemberCompletion<'storage, Tag>,
-    ) -> bool
-    where
-        Tag: Copy + Send + Sync + 'static,
-    {
-        self.raw.complete_outcome_evidence(completion.raw)
-    }
-
     /// Visits one outcome-evidence scalar sequence.
     pub fn sequence<T: StoredScalar, Tag>(
         &mut self,
@@ -493,12 +203,6 @@ pub enum StoreDestination {
     OutcomeEvidence,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum StoreWorkErrorCause {
-    Control(ControlCause),
-    Ledger(LedgerCause<StoreDimensionKey>),
-}
-
 /// Failure issued by one borrowed operation-work capability.
 ///
 /// Values of this type can be cloned for reporting, but a controlled callback accepts them as
@@ -507,55 +211,64 @@ enum StoreWorkErrorCause {
 /// evidence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreWorkError {
-    cause: StoreWorkErrorCause,
+    cause: StoreRuntimeError,
 }
 
 impl StoreWorkError {
+    pub(in crate::concrete_store) fn from_runtime(cause: StoreRuntimeError) -> Self {
+        Self { cause }
+    }
+
+    pub fn runtime_cause(&self) -> Option<&StoreRuntimeError> {
+        match &self.cause {
+            StoreRuntimeError::Control(_) | StoreRuntimeError::Ledger(_) => None,
+            cause => Some(cause),
+        }
+    }
+
     pub(super) const fn control(cause: ControlCause) -> Self {
         Self {
-            cause: StoreWorkErrorCause::Control(cause),
+            cause: StoreRuntimeError::Control(cause),
         }
     }
 
     pub(super) const fn ledger(cause: LedgerCause<StoreDimensionKey>) -> Self {
         Self {
-            cause: StoreWorkErrorCause::Ledger(cause),
+            cause: StoreRuntimeError::Ledger(cause),
         }
     }
 
     /// Returns the operation control failure, when polling observed a terminal state.
     pub const fn control_cause(&self) -> Option<&ControlCause> {
         match &self.cause {
-            StoreWorkErrorCause::Control(cause) => Some(cause),
-            StoreWorkErrorCause::Ledger(_) => None,
+            StoreRuntimeError::Control(cause) => Some(cause),
+            _ => None,
         }
     }
 
     /// Returns the work-ledger failure, when observed work could not be charged.
     pub const fn ledger_cause(&self) -> Option<&LedgerCause<StoreDimensionKey>> {
         match &self.cause {
-            StoreWorkErrorCause::Ledger(cause) => Some(cause),
-            StoreWorkErrorCause::Control(_) => None,
+            StoreRuntimeError::Ledger(cause) => Some(cause),
+            _ => None,
         }
     }
 
     pub(super) fn into_runtime(self) -> StoreRuntimeError {
-        match self.cause {
-            StoreWorkErrorCause::Control(cause) => StoreRuntimeError::Control(cause),
-            StoreWorkErrorCause::Ledger(cause) => StoreRuntimeError::Ledger(cause),
-        }
+        self.cause
     }
 }
 
 impl fmt::Display for StoreWorkError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.cause {
-            StoreWorkErrorCause::Control(cause) => {
+            StoreRuntimeError::Control(cause) => {
                 write!(formatter, "retained store control rejected work: {cause}")
             }
-            StoreWorkErrorCause::Ledger(cause) => {
+            StoreRuntimeError::Ledger(cause) => {
                 write!(formatter, "retained store ledger rejected work: {cause}")
             }
+            cause => cause.fmt(formatter),
         }
     }
 }
@@ -563,9 +276,16 @@ impl fmt::Display for StoreWorkError {
 impl std::error::Error for StoreWorkError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match &self.cause {
-            StoreWorkErrorCause::Control(cause) => Some(cause),
-            StoreWorkErrorCause::Ledger(cause) => Some(cause),
+            StoreRuntimeError::Control(cause) => Some(cause),
+            StoreRuntimeError::Ledger(cause) => Some(cause),
+            cause => Some(cause),
         }
+    }
+}
+
+impl From<StoreWorkError> for StoreRuntimeError {
+    fn from(cause: StoreWorkError) -> Self {
+        cause.into_runtime()
     }
 }
 

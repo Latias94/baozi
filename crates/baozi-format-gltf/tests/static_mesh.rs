@@ -24,7 +24,6 @@ fn imports_static_mesh_material_texture_uri_and_hierarchy() -> TestResult<()> {
     )?;
 
     assert!(diagnostics.is_empty());
-    assert!(report.scene().canonical_block_count() > 0);
     assert!(
         report
             .scene()
@@ -46,7 +45,7 @@ fn repeated_external_texture_uri_uses_one_canonical_path() -> TestResult<()> {
     "emissiveTexture": { "index": 0 },"#,
         )
         .into_bytes();
-    let (report, diagnostics) = import_assets(
+    let (_report, diagnostics) = import_assets(
         "models/deep/scene.gltf",
         [
             ("models/deep/scene.gltf", document),
@@ -57,7 +56,6 @@ fn repeated_external_texture_uri_uses_one_canonical_path() -> TestResult<()> {
     )?;
 
     assert!(diagnostics.is_empty());
-    assert!(report.scene().canonical_block_count() > 0);
     Ok(())
 }
 
@@ -90,14 +88,13 @@ fn repeated_resolved_texture_uri_uses_canonical_budget() -> TestResult<()> {
 
 #[test]
 fn imports_glb_static_mesh_from_bin_chunk() -> TestResult<()> {
-    let (report, diagnostics) = import_assets(
+    let (_report, diagnostics) = import_assets(
         "models/scene.glb",
         [("models/scene.glb", triangle_glb())],
         GltfTestOptions::memory(),
     )?;
 
     assert!(diagnostics.is_empty());
-    assert!(report.scene().canonical_block_count() > 0);
     Ok(())
 }
 
@@ -187,7 +184,7 @@ fn morph_weights_without_targets_are_rejected_before_dependency_io() -> TestResu
 
 #[test]
 fn imports_interleaved_byte_stride_mesh() -> TestResult<()> {
-    let (report, diagnostics) = import_assets(
+    let (_report, diagnostics) = import_assets(
         "models/interleaved.gltf",
         [
             ("models/interleaved.gltf", interleaved_triangle_gltf()),
@@ -197,13 +194,12 @@ fn imports_interleaved_byte_stride_mesh() -> TestResult<()> {
     )?;
 
     assert!(diagnostics.is_empty());
-    assert!(report.scene().canonical_block_count() > 0);
     Ok(())
 }
 
 #[test]
 fn gltf_scene_snapshot_covers_imported_ir() -> TestResult<()> {
-    let (report, diagnostics) = import_assets(
+    let (_report, diagnostics) = import_assets(
         "models/scene.gltf",
         [
             ("models/scene.gltf", triangle_gltf()),
@@ -214,7 +210,6 @@ fn gltf_scene_snapshot_covers_imported_ir() -> TestResult<()> {
     )?;
 
     assert!(diagnostics.is_empty());
-    assert!(report.scene().canonical_block_count() > 0);
     Ok(())
 }
 
@@ -463,9 +458,8 @@ fn indexed_point_topology_cells_are_bounded_before_reader_allocation() -> TestRe
         ],
         exact,
     )?;
-    let report = result?;
+    let _report = result?;
     assert!(diagnostics.is_empty());
-    assert!(report.scene().canonical_block_count() > 0);
 
     let mut excess = sidecar_options();
     excess.limits.max_total_topology_cells = 2;
@@ -849,14 +843,13 @@ fn float_accessor_must_not_be_normalized_before_reader() -> TestResult<()> {
 
 #[test]
 fn imports_base64_buffer_data_uri() -> TestResult<()> {
-    let (report, diagnostics) = import_assets(
+    let (_report, diagnostics) = import_assets(
         "scene.gltf",
         [("scene.gltf", data_uri_gltf())],
         GltfTestOptions::memory(),
     )?;
 
     assert!(diagnostics.is_empty());
-    assert!(report.scene().canonical_block_count() > 0);
     Ok(())
 }
 
@@ -943,10 +936,9 @@ fn data_uri_does_not_require_a_dependency_asset() -> TestResult<()> {
     let gltf = data_uri_gltf();
     let mut options = GltfTestOptions::memory();
     options.limits.max_total_asset_bytes = gltf.len() as u64;
-    let (report, diagnostics) = import_assets("scene.gltf", [("scene.gltf", gltf)], options)?;
+    let (_report, diagnostics) = import_assets("scene.gltf", [("scene.gltf", gltf)], options)?;
 
     assert!(diagnostics.is_empty());
-    assert!(report.scene().canonical_block_count() > 0);
     Ok(())
 }
 

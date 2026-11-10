@@ -100,7 +100,7 @@ fn source_scene(account: &PhysicalStorageAccount, polygon: bool) -> NodeSceneSuc
         MetadataAuthoringBatch::new(&metadata),
     );
     let mut construction_root_1 =
-        crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new();
+        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let parts = successful_parts(
         NodeSceneTestTransaction::with_account(
             &mut construction_root_1,
@@ -169,13 +169,17 @@ fn assert_source_payload(profile: &ProfileStorage, expected_entries: usize) {
 fn normal_deletion_keeps_same_index_source_metadata_and_exact_json_after_source_drop() {
     let factory = test_factory();
     let account = test_account(&factory, 1024);
-    let source = source_scene(&account, false);
+    let NodeSceneSuccessParts {
+        scene,
+        report: source_report,
+    } = source_scene(&account, false);
+    let input = ValidatedScene::from_node_scene(scene);
     assert_eq!(
-        source.scene.read_geometry().names.as_slice(),
+        input.as_node_scene().read_geometry().names.as_slice(),
         b"test:metadata-basistest:metadata-sign"
     );
     let geometry = GeometryNormalsPlan::try_new(
-        source.scene.read_geometry(),
+        input.as_node_scene().read_geometry(),
         0,
         VectorValues::F32(&GENERATED_NORMALS),
         NormalWritePolicy::Replace,
@@ -184,18 +188,23 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json_after_source_
     )
     .unwrap();
     assert_eq!(geometry.attribute_mapping().source_tangent(), Some(2));
-    let pending = BoundPendingNodeSceneEdit::try_normals(
-        &source.scene,
-        geometry,
-        false,
-        OptionsDigest::sha256([61; 32]),
-        &mut || Ok(()),
-    )
-    .unwrap();
-    let plan = pending.counts.profile;
-    let mut invocation_root_1 =
-        crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new();
-    let output = retain_edit(&mut invocation_root_1, pending);
+    let options = OptionsDigest::sha256([61; 32]);
+    let mut replacement = SceneGeometryReplacement::new(
+        input
+            .meshes()
+            .next()
+            .unwrap()
+            .primitives()
+            .next()
+            .unwrap()
+            .id(),
+    );
+    replacement.normals = Some(VectorValues::F32(&GENERATED_NORMALS));
+    replacement.remove_tangents = true;
+    let edits = [replacement];
+    let mut mappings = Vec::with_capacity(1);
+    let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings, options);
+    let output = publish_selected_edit(&input, &edits, options);
     let output_geometry = output.output().geometry.as_ref();
     assert!(output_geometry.names.is_empty());
     assert_eq!(output_geometry.attributes.len(), 2);
@@ -218,10 +227,10 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json_after_source_
             .any(|entry| entry.owner
                 == CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Attribute(2)))
     );
-    drop(source);
+    drop(input);
+    drop(source_report);
     assert_source_payload(&output.output().profile, 1);
     drop(output);
-    drop(invocation_root_1);
     assert_eq!(account.snapshot().live_retained_bytes(), 0);
 }
 
@@ -229,10 +238,14 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json_after_source_
 fn triangulation_shares_source_json_and_keeps_direct_lookup_past_empty_tail_segment() {
     let factory = test_factory();
     let account = test_account(&factory, 1024);
-    let source = source_scene(&account, true);
+    let NodeSceneSuccessParts {
+        scene,
+        report: source_report,
+    } = source_scene(&account, true);
+    let input = ValidatedScene::from_node_scene(scene);
     let triangles = [[0, 1, 2], [0, 2, 3]];
     let geometry = GeometryTriangulationPlan::try_new(
-        source.scene.read_geometry(),
+        input.as_node_scene().read_geometry(),
         0,
         TriangulationOrigins {
             triangles: &triangles,
@@ -241,26 +254,35 @@ fn triangulation_shares_source_json_and_keeps_direct_lookup_past_empty_tail_segm
         &mut Control::default(),
     )
     .unwrap();
-    let pending = BoundPendingNodeSceneEdit::try_triangulation(
-        &source.scene,
-        geometry,
-        OptionsDigest::sha256([62; 32]),
-        &mut || Ok(()),
-    )
-    .unwrap();
-    let plan = pending.counts.profile;
-    let mut invocation_root_2 =
-        crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new();
-    let output = retain_edit(&mut invocation_root_2, pending);
+    assert_eq!(geometry.output_corner_count(), 6);
+    let options = OptionsDigest::sha256([62; 32]);
+    let mut replacement = SceneGeometryReplacement::new(
+        input
+            .meshes()
+            .next()
+            .unwrap()
+            .primitives()
+            .next()
+            .unwrap()
+            .id(),
+    );
+    replacement.origins = Some(super::super::super::transaction::SceneTriangleOrigins {
+        triangles: &triangles,
+        face_offsets: &[0, 2],
+    });
+    let edits = [replacement];
+    let mut mappings = Vec::with_capacity(1);
+    let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings, options);
+    let output = publish_selected_edit(&input, &edits, options);
     assert_valid_profile(&output.output().profile, plan);
     assert!(std::ptr::eq(
-        source.scene.tables.profile.metadata.as_ref(),
+        input.as_node_scene().tables.profile.metadata.as_ref(),
         output.output().profile.metadata.as_ref()
     ));
-    drop(source);
+    drop(input);
+    drop(source_report);
     assert_source_payload(&output.output().profile, 2);
     drop(output);
-    drop(invocation_root_2);
     assert_eq!(account.snapshot().live_retained_bytes(), 0);
 }
 
@@ -268,7 +290,11 @@ fn triangulation_shares_source_json_and_keeps_direct_lookup_past_empty_tail_segm
 fn space_conversion_shares_exact_source_json_and_keeps_source_rows_independent_of_entities() {
     let factory = test_factory();
     let account = test_account(&factory, 1024);
-    let source = source_scene(&account, false);
+    let NodeSceneSuccessParts {
+        scene,
+        report: source_report,
+    } = source_scene(&account, false);
+    let input = ValidatedScene::from_node_scene(scene);
     let target = TargetSpace::try_new(
         crate::Handedness::Right,
         crate::Axis::PositiveY,
@@ -278,27 +304,33 @@ fn space_conversion_shares_exact_source_json_and_keeps_source_rows_independent_o
     )
     .unwrap();
     let conversion = SpaceConversion::try_new(&SceneSpace::STANDARD_TARGET, target, None).unwrap();
-    let space =
-        SceneSpacePlan::try_new(&source.scene.tables, conversion, &mut Control::default()).unwrap();
-    let pending = BoundPendingNodeSceneEdit::try_space_conversion(
-        &source.scene,
-        space,
-        OptionsDigest::sha256([63; 32]),
-        &mut || Ok(()),
+    let space = SceneSpacePlan::try_new(
+        &input.as_node_scene().tables,
+        conversion,
+        &mut Control::default(),
     )
     .unwrap();
-    let plan = pending.counts.profile;
-    let mut invocation_root_3 =
-        crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new();
-    let output = retain_edit(&mut invocation_root_3, pending);
+    let options = resolve_scene_space_conversion(&input, target, None)
+        .unwrap()
+        .options_digest();
+    let plan = BoundPendingNodeSceneEdit::try_space_conversion(
+        input.as_node_scene(),
+        space,
+        options,
+        &mut || Ok(()),
+    )
+    .unwrap()
+    .counts
+    .profile;
+    let output = publish_space_edit(&input, target, None);
     assert_valid_profile(&output.output().profile, plan);
     assert!(std::ptr::eq(
-        source.scene.tables.profile.metadata.as_ref(),
+        input.as_node_scene().tables.profile.metadata.as_ref(),
         output.output().profile.metadata.as_ref()
     ));
-    drop(source);
+    drop(input);
+    drop(source_report);
     assert_source_payload(&output.output().profile, 2);
     drop(output);
-    drop(invocation_root_3);
     assert_eq!(account.snapshot().live_retained_bytes(), 0);
 }

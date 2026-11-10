@@ -103,7 +103,7 @@ fn matrix_and_trs_preserve_authored_form_hierarchy_and_singular_scale() {
     let source = nodes();
     let plan = NodeSpacePlan::try_new(&source, conversion(), &mut Control::default()).unwrap();
     let mut build = Control::default();
-    let actual = plan.materialize(&mut build).unwrap();
+    let actual = plan.materialize(&mut build).unwrap().0;
     assert_eq!(build.work, plan.work());
     assert_eq!(actual.transform_scalar_count, 26);
     assert_eq!(actual.children, source.children);
@@ -145,7 +145,7 @@ fn matrix_and_trs_preserve_authored_form_hierarchy_and_singular_scale() {
 fn correspondence_rejects_changed_structure_or_authored_bits_and_requires_each_action() {
     let source = nodes();
     let plan = NodeSpacePlan::try_new(&source, conversion(), &mut Control::default()).unwrap();
-    let mut actual = plan.materialize(&mut Control::default()).unwrap();
+    let mut actual = plan.materialize(&mut Control::default()).unwrap().0;
     actual.nodes[1].camera = None;
     assert!(
         !plan
@@ -166,7 +166,7 @@ fn correspondence_rejects_changed_structure_or_authored_bits_and_requires_each_a
             .validate_correspondence(&actual, &mut Control::default())
             .unwrap()
     );
-    let actual = plan.materialize(&mut Control::default()).unwrap();
+    let actual = plan.materialize(&mut Control::default()).unwrap().0;
     let mut omitted = Control {
         omit: Some(plan.correspondence_work() - 1),
         ..Control::default()

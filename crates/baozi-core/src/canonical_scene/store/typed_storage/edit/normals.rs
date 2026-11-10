@@ -243,7 +243,7 @@ impl<'a> GeometryNormalsPlan<'a> {
     pub(in crate::canonical_scene::store) fn materialize<C: TypedStorageBuildControl>(
         &self,
         control: &mut C,
-    ) -> EditResult<GeometryStorage, C::Error> {
+    ) -> EditResult<(GeometryStorage, u64, u64), C::Error> {
         self.fixture.materialize(control)
     }
 }

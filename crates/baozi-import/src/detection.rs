@@ -231,11 +231,11 @@ mod tests {
     use crate::ledger::{ImportLedgerPhase, ImportOperationControl};
     use crate::limits::ResourceLimits;
     use crate::metered_storage::AccountedVec;
+    use crate::store::ImportParserOutcome;
     use crate::store::{
         ImportStoreBodyParts, ImportStoreInvocationRoot, ImportStoreSessionOwner,
         try_import_store_bootstrap,
     };
-    use baozi_core::__scene_integration::integration::SceneParseOutcome;
     use baozi_operation::{
         CancellationToken, ControlCause, PhysicalStorageAccountFactory,
         PhysicalStorageAccountFactoryLimits, PhysicalStorageAccountLimits,
@@ -317,11 +317,11 @@ mod tests {
                     })
                     .unwrap();
                 owner
-                    .request_finish(disposition, SceneParseOutcome::Rejected)
+                    .request_finish(disposition, ImportParserOutcome::Rejected)
                     .unwrap();
             })
             .unwrap();
-        let _finish = finish;
+        drop(finish);
     }
 
     // Reentry through the same scope is statically rejected by the paired public examples.
@@ -365,11 +365,11 @@ mod tests {
                         })
                         .unwrap();
                     owner
-                        .request_finish(disposition, SceneParseOutcome::Rejected)
+                        .request_finish(disposition, ImportParserOutcome::Rejected)
                         .unwrap();
                 })
                 .unwrap();
-            let _finish = finish;
+            drop(finish);
         }
     }
 
@@ -406,11 +406,11 @@ mod tests {
                     })
                     .unwrap();
                 owner
-                    .request_finish(disposition, SceneParseOutcome::Rejected)
+                    .request_finish(disposition, ImportParserOutcome::Rejected)
                     .unwrap();
             })
             .unwrap();
-        let _finish = finish;
+        drop(finish);
     }
 
     #[test]
@@ -438,10 +438,10 @@ mod tests {
                     })
                     .unwrap();
                 owner
-                    .request_finish(disposition, SceneParseOutcome::Rejected)
+                    .request_finish(disposition, ImportParserOutcome::Rejected)
                     .unwrap();
             })
             .unwrap();
-        let _finish = finish;
+        drop(finish);
     }
 }

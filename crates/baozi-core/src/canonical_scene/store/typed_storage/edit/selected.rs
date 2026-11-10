@@ -17,7 +17,7 @@ use crate::attribute::AttributeDomain;
 use crate::geometry::TopologyKind;
 use crate::identity::PrimitiveId;
 
-use super::super::build::finish;
+use super::super::build::{backing_totals, finish};
 use super::super::finite::FiniteScalarPool;
 use super::super::indices::GeometryU32Pool;
 use super::super::{
@@ -274,7 +274,7 @@ impl<'a> GeometrySelectionPlan<'a> {
     pub(in crate::canonical_scene::store) fn materialize<C: TypedStorageBuildControl>(
         self,
         control: &mut C,
-    ) -> EditResult<GeometryStorage, C::Error> {
+    ) -> EditResult<(GeometryStorage, u64, u64), C::Error> {
         let p = self.capacities;
         let mut output = GeometryStorage {
             integer_attribute_scalar_count: self.integer_attribute_scalar_count,
@@ -303,16 +303,18 @@ impl<'a> GeometrySelectionPlan<'a> {
                 return Err(TypedStorageBuildError::Invariant);
             }
         }
-        finish(&output.logical_meshes, p[0])?;
-        finish(&output.primitives, p[1])?;
-        finish(&output.attributes, p[2])?;
-        finish(&output.mesh_instances, p[3])?;
-        finish(&output.names, p[4])?;
-        output.f32_values.finish(p[5])?;
-        output.f64_values.finish(p[6])?;
-        finish(&output.u32_values, p[7])?;
-        finish(&output.i32_values, p[8])?;
-        Ok(output)
+        let (bytes, allocations) = backing_totals([
+            finish(&output.logical_meshes, p[0])?,
+            finish(&output.primitives, p[1])?,
+            finish(&output.attributes, p[2])?,
+            finish(&output.mesh_instances, p[3])?,
+            finish(&output.names, p[4])?,
+            output.f32_values.finish(p[5])?,
+            output.f64_values.finish(p[6])?,
+            finish(&output.u32_values, p[7])?,
+            finish(&output.i32_values, p[8])?,
+        ])?;
+        Ok((output, bytes, allocations))
     }
 
     pub(in crate::canonical_scene::store) fn edit_for_primitive(

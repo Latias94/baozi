@@ -619,7 +619,7 @@ fn malformed_attribute_and_index_values_keep_the_completed_geometry_leaves() -> 
             )?;
         }
 
-        assert_eq!(failure.ledger().committed_canonical_members(), 0);
+        assert_eq!(failure.ledger().committed_scene_publications(), 0);
         assert_eq!(failure.ledger().current_live_bytes(), 0);
         assert_eq!(failure.ledger().active_reservations(), 0);
         assert!(

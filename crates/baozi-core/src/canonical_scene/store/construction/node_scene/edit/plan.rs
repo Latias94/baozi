@@ -1,19 +1,11 @@
 use baozi_operation::StorePlanError;
 use thiserror::Error;
 
-#[cfg(test)]
-use crate::canonical_scene::store::schema::{CanonicalBlockRef, SceneDirectorySchema};
-#[cfg(test)]
-use crate::entity::AuthoredTransform;
-#[cfg(test)]
-use crate::identity::SceneGenerationId;
 use crate::provenance::{OperationIdentity, OperationKind};
 
 use super::super::scratch::NodeSceneCentralValidationPlan;
 use super::super::{SceneEvidenceCounts, SceneStorage};
 use super::profile::{NodeSceneEditProfilePlan, ProfileEditTargets};
-#[cfg(test)]
-use super::report::CanonicalInvalidations;
 use crate::canonical_scene::store::typed_storage::edit::space::SceneSpacePlan;
 
 /// A count proven to fit both retained-store plans and canonical `u32` fields.
@@ -57,41 +49,6 @@ impl CheckedCount {
     }
 }
 
-/// Logical target coordinates in the actual typed node table.
-///
-/// `canonical_row` is a logical node-table row, not a retained-store slot identity.
-#[cfg(test)]
-#[derive(Debug, Clone, Copy)]
-pub(super) struct NodeTransformEditTarget {
-    pub(super) source_index: CheckedCount,
-    pub(super) canonical_row: CheckedCount,
-}
-
-#[cfg(test)]
-impl NodeTransformEditTarget {
-    fn try_new(source_index: usize, canonical_row: usize) -> Result<Self, NodeSceneEditPlanError> {
-        let expected_row =
-            source_index
-                .checked_add(1)
-                .ok_or(NodeSceneEditPlanError::SizeOverflow {
-                    quantity: "target canonical node row",
-                })?;
-        if canonical_row != expected_row {
-            return Err(NodeSceneEditPlanError::InvalidSource {
-                reason: "target source index does not map to the next canonical row",
-            });
-        }
-
-        Ok(Self {
-            source_index: CheckedCount::try_from_usize(source_index, "target source node index")?,
-            canonical_row: CheckedCount::try_from_usize(
-                canonical_row,
-                "target canonical node row",
-            )?,
-        })
-    }
-}
-
 /// The exact authored mutation consumed by one retained node-Scene edit transaction.
 ///
 /// Keeping the program concrete and closed makes every new edit kind update planning,
@@ -99,84 +56,13 @@ impl NodeTransformEditTarget {
 /// a backend trait or an arbitrary payload.
 #[allow(
     clippy::large_enum_variant,
-    reason = "the source-bound geometry plan lives in an admitted execution cell; unbound transform edits retain only their small rewrite"
+    reason = "the closed source-bound program retains its typed plans inline"
 )]
 pub(super) enum NodeSceneEditProgram<'scene> {
-    #[cfg(test)]
-    NodeTransform(NodeTransformRewrite),
-    #[cfg(test)]
-    TriangulatePrimitive(
-        crate::canonical_scene::store::typed_storage::edit::GeometryTriangulationPlan<'scene>,
-    ),
-    #[cfg(test)]
-    GenerateNormals {
-        geometry: crate::canonical_scene::store::typed_storage::edit::normals::GeometryNormalsPlan<
-            'scene,
-        >,
-        smooth: bool,
-    },
-    #[cfg(test)]
-    GenerateTangents(
-        crate::canonical_scene::store::typed_storage::edit::tangents::GeometryTangentsPlan<'scene>,
-    ),
     SelectedGeometry(
         crate::canonical_scene::store::typed_storage::edit::selected::GeometrySelectionPlan<'scene>,
     ),
     ConvertSpace(SceneSpacePlan<'scene>),
-}
-
-#[cfg(test)]
-#[derive(Debug, Clone, Copy)]
-pub(super) struct NodeTransformRewrite {
-    target: NodeTransformEditTarget,
-    replacement: AuthoredTransform,
-}
-
-#[cfg(test)]
-impl NodeTransformRewrite {
-    pub(super) const fn new(
-        target: NodeTransformEditTarget,
-        replacement: AuthoredTransform,
-    ) -> Self {
-        Self {
-            target,
-            replacement,
-        }
-    }
-
-    pub(super) const fn target(self) -> NodeTransformEditTarget {
-        self.target
-    }
-
-    pub(super) const fn replacement(self) -> AuthoredTransform {
-        self.replacement
-    }
-}
-
-#[cfg(test)]
-impl NodeSceneEditProgram<'_> {
-    pub(super) const fn node_transform(
-        target: NodeTransformEditTarget,
-        replacement: AuthoredTransform,
-    ) -> Self {
-        Self::NodeTransform(NodeTransformRewrite::new(target, replacement))
-    }
-
-    pub(super) const fn operation_kind(&self) -> OperationKind {
-        match self {
-            Self::NodeTransform(_) => OperationKind::Transform,
-            Self::TriangulatePrimitive(_) => OperationKind::Split,
-            Self::SelectedGeometry(geometry) => {
-                if geometry.changes_fields() {
-                    OperationKind::Generated
-                } else {
-                    OperationKind::Split
-                }
-            }
-            Self::GenerateNormals { .. } | Self::GenerateTangents(_) => OperationKind::Generated,
-            Self::ConvertSpace(_) => OperationKind::Transform,
-        }
-    }
 }
 
 /// Every immutable cardinality needed to plan later operation-owned materialization.
@@ -187,39 +73,11 @@ impl NodeSceneEditProgram<'_> {
 pub(super) struct NodeSceneEditFixedCounts<'scene> {
     pub(super) evidence: SceneEvidenceCounts,
     pub(super) central_validation_plan: NodeSceneCentralValidationPlan,
-    pub(super) canonical_blocks: CheckedCount,
-    #[cfg(test)]
-    pub(super) canonical_attribution_slots: CheckedCount,
-    #[cfg(test)]
-    pub(super) outcome_evidence_attribution_slots: CheckedCount,
-    pub(super) canonical_node_rows: CheckedCount,
     pub(super) source_root_rows: CheckedCount,
-    pub(super) logical_meshes: CheckedCount,
-    pub(super) primitives: CheckedCount,
-    pub(super) attributes: CheckedCount,
-    pub(super) mesh_instances: CheckedCount,
     pub(super) profile: NodeSceneEditProfilePlan<'scene>,
 }
 
 impl<'scene> NodeSceneEditFixedCounts<'scene> {
-    #[cfg(test)]
-    fn try_new_node_transform(
-        input: &SceneStorage,
-        program: &NodeSceneEditProgram<'scene>,
-        source_node_rows: usize,
-        source_root_rows: usize,
-        source_edge_rows: usize,
-    ) -> Result<Self, NodeSceneEditPlanError> {
-        Self::try_new_for_program(
-            input,
-            program,
-            source_node_rows,
-            source_root_rows,
-            source_edge_rows,
-            &mut || Ok(()),
-        )
-    }
-
     fn try_new_for_program(
         input: &SceneStorage,
         program: &NodeSceneEditProgram<'scene>,
@@ -229,31 +87,6 @@ impl<'scene> NodeSceneEditFixedCounts<'scene> {
         poll: &mut impl FnMut() -> Result<(), NodeSceneEditPlanError>,
     ) -> Result<Self, NodeSceneEditPlanError> {
         let targets = match program {
-            #[cfg(test)]
-            NodeSceneEditProgram::NodeTransform(rewrite) => {
-                ProfileEditTargets::Node(rewrite.target().canonical_row.as_u32())
-            }
-            #[cfg(test)]
-            NodeSceneEditProgram::TriangulatePrimitive(geometry) => {
-                ProfileEditTargets::Triangulation {
-                    primitive: geometry.target_row(),
-                }
-            }
-            #[cfg(test)]
-            NodeSceneEditProgram::GenerateNormals { geometry, smooth } => {
-                ProfileEditTargets::Normals {
-                    primitive: u32::try_from(geometry.target_row())
-                        .map_err(|_| StorePlanError::SizeOverflow)?,
-                    attributes: geometry.attribute_mapping(),
-                    smooth: *smooth,
-                }
-            }
-            #[cfg(test)]
-            NodeSceneEditProgram::GenerateTangents(geometry) => ProfileEditTargets::Tangents {
-                primitive: u32::try_from(geometry.target_row())
-                    .map_err(|_| StorePlanError::SizeOverflow)?,
-                attributes: geometry.attribute_mapping(),
-            },
             NodeSceneEditProgram::SelectedGeometry(plan) => ProfileEditTargets::Selection(*plan),
             NodeSceneEditProgram::ConvertSpace(plan) => {
                 ProfileEditTargets::Space(plan.conversion())
@@ -262,17 +95,6 @@ impl<'scene> NodeSceneEditFixedCounts<'scene> {
         let source_evidence = input.proof.counts();
         // The concrete operation supplies the final domain counts before profile planning.
         let mut evidence = source_evidence;
-        match program {
-            #[cfg(test)]
-            NodeSceneEditProgram::GenerateNormals { geometry, .. } => {
-                evidence.attribute_count = geometry.output_attribute_count();
-            }
-            #[cfg(test)]
-            NodeSceneEditProgram::GenerateTangents(geometry) => {
-                evidence.attribute_count = geometry.output_attribute_count();
-            }
-            _ => {}
-        }
         if let NodeSceneEditProgram::SelectedGeometry(plan) = program {
             evidence.attribute_count = plan.output_attribute_count();
         }
@@ -292,47 +114,15 @@ impl<'scene> NodeSceneEditFixedCounts<'scene> {
             profile.maximum_depth,
         )?;
         let geometry_work = match program {
-            #[cfg(test)]
-            NodeSceneEditProgram::NodeTransform(_) => None,
-            #[cfg(test)]
-            NodeSceneEditProgram::TriangulatePrimitive(geometry) => {
-                Some(geometry.validation_work())
-            }
-            #[cfg(test)]
-            NodeSceneEditProgram::GenerateNormals { geometry, .. } => {
-                Some(geometry.validation_work())
-            }
-            #[cfg(test)]
-            NodeSceneEditProgram::GenerateTangents(geometry) => Some(geometry.validation_work()),
-            NodeSceneEditProgram::SelectedGeometry(plan) => Some(plan.validation_work()),
-            NodeSceneEditProgram::ConvertSpace(plan) => Some(plan.geometry().validation_work()),
+            NodeSceneEditProgram::SelectedGeometry(plan) => plan.validation_work(),
+            NodeSceneEditProgram::ConvertSpace(plan) => plan.geometry().validation_work(),
         };
-        if let Some(work) = geometry_work {
-            central_validation_plan = central_validation_plan.try_rebind_geometry(
-                input
-                    .read_geometry()
-                    .validation_work()
-                    .ok_or(StorePlanError::SizeOverflow)?,
-                work,
-            )?;
-        }
-
-        let source_canonical_blocks = CheckedCount::try_from_usize(
-            input.canonical_block_count(),
-            "canonical source block count",
-        )?;
-        let evidence_canonical_blocks = CheckedCount::try_from_u32(
-            source_evidence.canonical_block_count,
-            "source evidence canonical block count",
-        )?;
-        require_count(
-            source_canonical_blocks.as_usize(),
-            evidence_canonical_blocks.as_usize(),
-            "physical canonical block count disagrees with validation evidence",
-        )?;
-        let canonical_blocks = CheckedCount::try_from_u32(
-            evidence.canonical_block_count,
-            "canonical output block count",
+        central_validation_plan = central_validation_plan.try_rebind_geometry(
+            input
+                .read_geometry()
+                .validation_work()
+                .ok_or(StorePlanError::SizeOverflow)?,
+            geometry_work,
         )?;
 
         let source_node_rows =
@@ -365,68 +155,13 @@ impl<'scene> NodeSceneEditFixedCounts<'scene> {
             "source root and edge counts do not partition the source nodes",
         )?;
 
-        // The sole canonical record is the destination's new count directory.
-        // Semantic payload sharing is handled by the typed owners, never record leaves.
-        #[cfg(test)]
-        let canonical_attribution_slots = CheckedCount::try_from_usize(
-            canonical_blocks.as_usize().checked_add(1).ok_or(
-                NodeSceneEditPlanError::SizeOverflow {
-                    quantity: "canonical attribution slot count",
-                },
-            )?,
-            "canonical attribution slot count",
-        )?;
-
         Ok(Self {
             evidence,
             central_validation_plan,
-            canonical_blocks,
-            #[cfg(test)]
-            canonical_attribution_slots,
-            #[cfg(test)]
-            outcome_evidence_attribution_slots: CheckedCount::try_from_u32(
-                2,
-                "outcome-evidence attribution slot count",
-            )?,
-            canonical_node_rows,
             source_root_rows,
-            logical_meshes: CheckedCount::try_from_u32(
-                evidence.logical_mesh_count,
-                "logical mesh row count",
-            )?,
-            primitives: CheckedCount::try_from_u32(
-                evidence.primitive_count,
-                "primitive row count",
-            )?,
-            attributes: CheckedCount::try_from_u32(
-                evidence.attribute_count,
-                "attribute row count",
-            )?,
-            mesh_instances: CheckedCount::try_from_u32(
-                evidence.mesh_instance_count,
-                "mesh instance row count",
-            )?,
             profile,
         })
     }
-}
-
-/// A changed edit sealed against one exact input publication.
-///
-/// The plan deliberately does not borrow its source Scene. A post-process run can therefore own
-/// the input Scene and this plan side by side without self-reference. Execution must bind the plan
-/// back to that exact retained root before an operation, allocation, or provenance nonce is
-/// created. The generation remains diagnostic identity; the destination-qualified root is the
-/// storage identity.
-#[cfg(test)]
-#[must_use = "a changed node Scene edit must be materialized or deliberately dropped"]
-pub(in crate::canonical_scene::store) struct PendingNodeSceneEdit {
-    input_generation: SceneGenerationId,
-    input_root: CanonicalBlockRef<SceneDirectorySchema>,
-    rewrite: NodeTransformRewrite,
-    pub(super) operation: OperationIdentity,
-    pub(super) counts: NodeSceneEditFixedCounts<'static>,
-    pub(super) invalidations: CanonicalInvalidations,
 }
 
 /// Execution-local pairing of a sealed edit plan with its exact retained source.
@@ -436,80 +171,9 @@ pub(super) struct BoundPendingNodeSceneEdit<'scene> {
     pub(super) program: NodeSceneEditProgram<'scene>,
     pub(super) operation: OperationIdentity,
     pub(super) counts: NodeSceneEditFixedCounts<'scene>,
-    #[cfg(test)]
-    pub(super) invalidations: CanonicalInvalidations,
 }
 
 struct BoundSourceSeal;
-
-#[cfg(test)]
-impl PendingNodeSceneEdit {
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn try_new_node_transform(
-        input: &SceneStorage,
-        target_source_index: usize,
-        target_canonical_row: usize,
-        replacement: AuthoredTransform,
-        operation: OperationIdentity,
-        source_node_rows: usize,
-        source_root_rows: usize,
-        source_edge_rows: usize,
-    ) -> Result<Self, NodeSceneEditPlanError> {
-        let target = NodeTransformEditTarget::try_new(target_source_index, target_canonical_row)?;
-        let program = NodeSceneEditProgram::node_transform(target, replacement);
-        if program.operation_kind() != *operation.kind() {
-            return Err(NodeSceneEditPlanError::InvalidSource {
-                reason: "sealed edit program disagrees with its operation identity",
-            });
-        }
-        if target.source_index.as_usize() >= source_node_rows {
-            return Err(NodeSceneEditPlanError::InvalidSource {
-                reason: "target source node index exceeds the proof-qualified source rows",
-            });
-        }
-        let counts = NodeSceneEditFixedCounts::try_new_node_transform(
-            input,
-            &program,
-            source_node_rows,
-            source_root_rows,
-            source_edge_rows,
-        )?;
-
-        Ok(Self {
-            input_generation: input.generation(),
-            input_root: input.proof.directory(),
-            rewrite: NodeTransformRewrite::new(target, replacement),
-            operation,
-            counts,
-            invalidations: CanonicalInvalidations::scene_bounds_invalidated(),
-        })
-    }
-
-    pub(in crate::canonical_scene::store) const fn input_generation(&self) -> SceneGenerationId {
-        self.input_generation
-    }
-
-    pub(super) fn bind(
-        self,
-        input: &SceneStorage,
-    ) -> Result<BoundPendingNodeSceneEdit<'_>, NodeSceneEditPlanError> {
-        if input.generation() != self.input_generation || input.proof.directory() != self.input_root
-        {
-            return Err(NodeSceneEditPlanError::InputSourceMismatch {
-                expected: self.input_generation,
-                actual: input.generation(),
-            });
-        }
-        Ok(BoundPendingNodeSceneEdit {
-            _seal: BoundSourceSeal,
-            input,
-            program: NodeSceneEditProgram::NodeTransform(self.rewrite),
-            operation: self.operation,
-            counts: self.counts,
-            invalidations: self.invalidations,
-        })
-    }
-}
 
 impl<'scene> BoundPendingNodeSceneEdit<'scene> {
     pub(super) fn try_selected_geometry(
@@ -518,6 +182,11 @@ impl<'scene> BoundPendingNodeSceneEdit<'scene> {
         options: crate::provenance::OptionsDigest,
         poll: &mut impl FnMut() -> Result<(), NodeSceneEditPlanError>,
     ) -> Result<Self, NodeSceneEditPlanError> {
+        if !std::ptr::eq(geometry.source_geometry(), input.read_geometry()) {
+            return Err(NodeSceneEditPlanError::InvalidSource {
+                reason: "selected geometry plan belongs to another Scene publication",
+            });
+        }
         let kind = if geometry.changes_fields() {
             OperationKind::Generated
         } else {
@@ -539,36 +208,6 @@ impl<'scene> BoundPendingNodeSceneEdit<'scene> {
             program,
             operation: OperationIdentity::new(kind, options),
             counts,
-            #[cfg(test)]
-            invalidations: CanonicalInvalidations::scene_bounds_invalidated(),
-        })
-    }
-
-    #[cfg(test)]
-    pub(super) fn try_tangents(
-        input: &'scene SceneStorage,
-        geometry: crate::canonical_scene::store::typed_storage::edit::tangents::GeometryTangentsPlan<'scene>,
-        options: crate::provenance::OptionsDigest,
-        poll: &mut impl FnMut() -> Result<(), NodeSceneEditPlanError>,
-    ) -> Result<Self, NodeSceneEditPlanError> {
-        let program = NodeSceneEditProgram::GenerateTangents(geometry);
-        let proof = input.proof;
-        let counts = NodeSceneEditFixedCounts::try_new_for_program(
-            input,
-            &program,
-            proof.source_node_count(),
-            proof.source_root_count(),
-            proof.source_edge_count(),
-            poll,
-        )?;
-        Ok(Self {
-            _seal: BoundSourceSeal,
-            input,
-            program,
-            operation: OperationIdentity::new(OperationKind::Generated, options),
-            counts,
-            #[cfg(test)]
-            invalidations: CanonicalInvalidations::scene_bounds_invalidated(),
         })
     }
 
@@ -580,7 +219,7 @@ impl<'scene> BoundPendingNodeSceneEdit<'scene> {
     ) -> Result<Self, NodeSceneEditPlanError> {
         if !plan.matches_source(&input.tables) {
             return Err(NodeSceneEditPlanError::InvalidSource {
-                reason: "space conversion plan belongs to another Scene root",
+                reason: "space conversion plan belongs to another Scene publication",
             });
         }
         let program = NodeSceneEditProgram::ConvertSpace(plan);
@@ -599,85 +238,12 @@ impl<'scene> BoundPendingNodeSceneEdit<'scene> {
             program,
             operation: OperationIdentity::new(OperationKind::Transform, options),
             counts,
-            #[cfg(test)]
-            invalidations: CanonicalInvalidations::scene_bounds_invalidated(),
-        })
-    }
-
-    #[cfg(test)]
-    pub(super) fn try_normals(
-        input: &'scene SceneStorage,
-        geometry: crate::canonical_scene::store::typed_storage::edit::normals::GeometryNormalsPlan<
-            'scene,
-        >,
-        smooth: bool,
-        options: crate::provenance::OptionsDigest,
-        poll: &mut impl FnMut() -> Result<(), NodeSceneEditPlanError>,
-    ) -> Result<Self, NodeSceneEditPlanError> {
-        let program = NodeSceneEditProgram::GenerateNormals { geometry, smooth };
-        let proof = input.proof;
-        let counts = NodeSceneEditFixedCounts::try_new_for_program(
-            input,
-            &program,
-            proof.source_node_count(),
-            proof.source_root_count(),
-            proof.source_edge_count(),
-            poll,
-        )?;
-        Ok(Self {
-            _seal: BoundSourceSeal,
-            input,
-            program,
-            operation: OperationIdentity::new(OperationKind::Generated, options),
-            counts,
-            #[cfg(test)]
-            invalidations: CanonicalInvalidations::scene_bounds_invalidated(),
-        })
-    }
-}
-
-impl<'scene> BoundPendingNodeSceneEdit<'scene> {
-    #[cfg(test)]
-    pub(super) fn try_triangulation(
-        input: &'scene SceneStorage,
-        geometry: crate::canonical_scene::store::typed_storage::edit::GeometryTriangulationPlan<
-            'scene,
-        >,
-        options: crate::provenance::OptionsDigest,
-        poll: &mut impl FnMut() -> Result<(), NodeSceneEditPlanError>,
-    ) -> Result<Self, NodeSceneEditPlanError> {
-        let program = NodeSceneEditProgram::TriangulatePrimitive(geometry);
-        let proof = input.proof;
-        let counts = NodeSceneEditFixedCounts::try_new_for_program(
-            input,
-            &program,
-            proof.source_node_count(),
-            proof.source_root_count(),
-            proof.source_edge_count(),
-            poll,
-        )?;
-        Ok(Self {
-            _seal: BoundSourceSeal,
-            input,
-            program,
-            operation: OperationIdentity::new(OperationKind::Split, options),
-            counts,
-            #[cfg(test)]
-            invalidations: CanonicalInvalidations::scene_bounds_invalidated(),
         })
     }
 }
 
 #[derive(Debug, Error)]
 pub(in crate::canonical_scene::store) enum NodeSceneEditPlanError {
-    #[cfg(test)]
-    #[error(
-        "node Scene edit plan targets source generation {expected:?}, but execution received a different retained source at generation {actual:?}"
-    )]
-    InputSourceMismatch {
-        expected: SceneGenerationId,
-        actual: SceneGenerationId,
-    },
     #[error("validated node Scene cannot support the requested edit: {reason}")]
     InvalidSource { reason: &'static str },
     #[error("node Scene edit size overflowed while computing {quantity}")]
@@ -697,21 +263,5 @@ fn require_count(
         Ok(())
     } else {
         Err(NodeSceneEditPlanError::InvalidSource { reason })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{NodeSceneEditPlanError, NodeTransformEditTarget};
-
-    #[test]
-    fn target_coordinates_reject_a_non_synthetic_row_offset() {
-        let error = NodeTransformEditTarget::try_new(0, 0)
-            .expect_err("source index zero cannot address canonical row zero");
-
-        assert!(matches!(
-            error,
-            NodeSceneEditPlanError::InvalidSource { .. }
-        ));
     }
 }

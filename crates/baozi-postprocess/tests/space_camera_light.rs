@@ -528,7 +528,7 @@ fn assert_structure(scene: &ValidatedScene) {
 fn assert_finished(resources: &PostProcessResourceEvidence) {
     assert_eq!(resources.current_live_bytes(), 0);
     assert_eq!(resources.active_reservations(), 0);
-    assert!(resources.committed_canonical_bytes() > 0);
+    assert_eq!(resources.committed_scene_outputs(), 1);
 }
 
 fn assert_source(scene: &ValidatedScene, fixture: Fixture) {
@@ -723,7 +723,7 @@ fn repeated_inverse_conversions_restore_exact_frames_without_growing_the_hierarc
     .unwrap();
     assert_eq!(scene.generation(), generation);
     assert_eq!(report.disposition(), PostProcessRunDisposition::Unchanged);
-    assert_eq!(report.resources().committed_canonical_bytes(), 0);
+    assert_eq!(report.resources().committed_scene_outputs(), 0);
     assert_source(&scene, Fixture::Valid);
 }
 
@@ -814,7 +814,7 @@ fn unrepresentable_planes_extents_and_ranges_return_typed_errors_and_the_origina
             failure.cause()
         );
         let resources = failure.resources().unwrap();
-        assert_eq!(resources.committed_canonical_bytes(), 0);
+        assert_eq!(resources.committed_scene_outputs(), 0);
         assert_eq!(resources.current_live_bytes(), 0);
         assert_eq!(resources.active_reservations(), 0);
     }

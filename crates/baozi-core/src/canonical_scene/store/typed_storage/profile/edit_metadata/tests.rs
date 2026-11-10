@@ -321,7 +321,10 @@ fn deletion_compacts_every_pool_and_preserves_all_twenty_variants_and_bits() {
     assert_eq!(plan.removed_entries(), 7);
     assert_eq!(plan.output_entries(), 23);
     let mut copying = Control::default();
-    let output = plan.build_entries(&entries, &source, &mut copying).unwrap();
+    let output = plan
+        .build_entries(&entries, &source, &mut copying)
+        .unwrap()
+        .0;
     assert_eq!(copying.completed, plan.work().unwrap());
     assert_eq!(copying.string_bytes, output.text.len() as u64);
     assert_eq!(plan.text_bytes(), output.text.len());
@@ -417,7 +420,8 @@ fn output_counts_change_only_metadata_and_pure_reindex_keeps_existing_ranges() {
         .unwrap();
     let output = plan
         .build_entries(&entries, &p, &mut Control::default())
-        .unwrap();
+        .unwrap()
+        .0;
     let expected = source_counts(plan.output_entries() as usize, &output);
     assert_eq!(plan.output_counts(counts), expected);
 }
@@ -491,7 +495,7 @@ fn deleting_the_only_owner_leaves_no_unreferenced_payload() {
     assert_eq!(plan.work().unwrap(), 3);
     assert_eq!(plan.capacities().map(|p| p.desired_capacity()), [0; 7]);
     let mut copying = Control::default();
-    let output = plan.build_entries(&entries, &p, &mut copying).unwrap();
+    let output = plan.build_entries(&entries, &p, &mut copying).unwrap().0;
     assert_eq!(lengths(&output), [0; 7]);
     assert_eq!(copying.completed, 3);
     assert_eq!(copying.string_bytes, 0);
@@ -536,7 +540,8 @@ fn every_empty_array_keeps_its_type_when_prior_payload_is_deleted() {
         .unwrap();
     let output = plan
         .build_entries(&entries, &p, &mut Control::default())
-        .unwrap();
+        .unwrap()
+        .0;
     assert_eq!(lengths(&output), [9 * 6, 0, 0, 0, 0, 0, 0]);
     let mut cursor = MetadataEditCursor::new();
     for &before in entries

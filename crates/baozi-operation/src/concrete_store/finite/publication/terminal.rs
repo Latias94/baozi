@@ -3,26 +3,6 @@ use super::*;
 type SuccessPreparationResult<O, PP, U, CK, CT, EK, ET> =
     Result<PreparedFiniteStoreSuccessOutcome<CK, CT, EK, ET>, FiniteStoreExitError<O, PP, U>>;
 
-type FrozenSuccessPreparationResult<O, PP, U, CK, CT, EK, ET> =
-    Result<PreparedFiniteStoreSuccess<CK, CT, EK, ET>, FiniteStoreExitError<O, PP, U>>;
-
-type SuccessStorageParts<'inv, O, PP, U, CK, CT, EK, ET> = (
-    FiniteStoreFinalFields<'inv, O, PP, U>,
-    RetainedSuccessClosureProof<StoredBlock, StoredBlock>,
-    CanonicalStoreRef<CK, CT>,
-    OutcomeEvidenceStoreRef<EK, ET>,
-);
-
-type FailureAssemblyParts<'inv, O, PP, U, EK, ET> = (
-    FiniteStoreFinalFields<'inv, O, PP, U>,
-    StorePublicationState,
-    PreparationFailureCode,
-    Option<PreparationFailureCode>,
-    OutcomeEvidenceStoreRef<EK, ET>,
-    Option<StorePrepareError>,
-    Option<ControlCause>,
-);
-
 type FailurePreparationWithControlResult<O, PP, U, EK, ET> = Result<
     (
         PreparedFiniteStoreFailureOutcome<EK, ET>,
@@ -99,72 +79,6 @@ where
     PP: ProgressPhase,
     U: ProgressUnit,
 {
-    pub(in crate::concrete_store) fn from_bound_fields(
-        fields: FiniteStoreFinalFields<'inv, O, PP, U>,
-        proof: RetainedSuccessClosureProof<StoredBlock, StoredBlock>,
-        canonical_root: CanonicalStoreRef<CK, CT>,
-        evidence_root: OutcomeEvidenceStoreRef<EK, ET>,
-    ) -> Self {
-        Self {
-            fields,
-            proof,
-            canonical_root,
-            evidence_root,
-        }
-    }
-
-    pub(in crate::concrete_store) fn into_request_error(self) -> FiniteStoreExitError<O, PP, U> {
-        self.fields.into_request_error(None)
-    }
-
-    pub(in crate::concrete_store) fn into_storage_parts(
-        self,
-    ) -> SuccessStorageParts<'inv, O, PP, U, CK, CT, EK, ET> {
-        (
-            self.fields,
-            self.proof,
-            self.canonical_root,
-            self.evidence_root,
-        )
-    }
-
-    pub(in crate::concrete_store) fn roots_match(
-        &self,
-        canonical_root: CanonicalStoreRef<CK, CT>,
-        evidence_root: OutcomeEvidenceStoreRef<EK, ET>,
-    ) -> bool {
-        self.canonical_root == canonical_root && self.evidence_root == evidence_root
-    }
-
-    pub(in crate::concrete_store) fn ordinary_assembly(
-        &mut self,
-    ) -> RawStoreAssemblyBorrow<'_, O, PP, U> {
-        self.fields.assembly_borrow()
-    }
-
-    pub(in crate::concrete_store) fn try_prepare_frozen(
-        self,
-    ) -> FrozenSuccessPreparationResult<O, PP, U, CK, CT, EK, ET> {
-        let Self {
-            mut fields,
-            proof,
-            canonical_root,
-            evidence_root,
-        } = self;
-        match fields
-            .raw
-            .finish_assembly(RetainedTerminalRequest::FrozenSuccess { proof })
-        {
-            Ok((raw, _control)) => Ok(terminal_output::finite::classify_frozen_success(
-                raw,
-                canonical_root,
-                evidence_root,
-                fields.take_domain(),
-            )),
-            Err(failure) => Err(fields.terminal_error(failure)),
-        }
-    }
-
     /// Runs original terminal classification, control, detach and commit exactly once.
     pub fn try_prepare(
         self,
@@ -235,55 +149,6 @@ where
     PP: ProgressPhase,
     U: ProgressUnit,
 {
-    pub(in crate::concrete_store) fn into_failure_parts(
-        self,
-    ) -> FailureAssemblyParts<'inv, O, PP, U, PreservedKind, PreservedTag> {
-        (
-            self.fields,
-            self.state,
-            self.failure_cause,
-            self.forced_cause,
-            self.evidence_root,
-            self.error,
-            self.original_freeze_control,
-        )
-    }
-
-    pub(in crate::concrete_store) fn from_bound_fields(
-        fields: FiniteStoreFinalFields<'inv, O, PP, U>,
-        state: StorePublicationState,
-        failure_cause: PreparationFailureCode,
-        forced_cause: Option<PreparationFailureCode>,
-        evidence_root: OutcomeEvidenceStoreRef<PreservedKind, PreservedTag>,
-        error: Option<StorePrepareError>,
-    ) -> Self {
-        Self {
-            fields,
-            state,
-            failure_cause,
-            forced_cause,
-            evidence_root,
-            error,
-            original_freeze_control: None,
-        }
-    }
-
-    pub(in crate::concrete_store) fn with_original_freeze_control(
-        mut self,
-        control: Option<ControlCause>,
-    ) -> Self {
-        if self.original_freeze_control.is_none() {
-            self.original_freeze_control = control;
-        }
-        self
-    }
-
-    pub(in crate::concrete_store) fn into_request_error(self) -> FiniteStoreExitError<O, PP, U> {
-        let mut error = self.fields.into_request_error(self.error);
-        error.attach_original_freeze_control(self.original_freeze_control);
-        error
-    }
-
     pub(in crate::concrete_store) fn evidence_loan(
         &mut self,
     ) -> Result<ordinary::StoreFailureEvidenceLoan<'_, O, PP, U>, StoreRuntimeError> {
@@ -537,37 +402,6 @@ where
     PP: ProgressPhase,
     U: ProgressUnit,
 {
-    pub(in crate::concrete_store) fn from_bound_fields(
-        fields: FiniteStoreFinalFields<'inv, O, PP, U>,
-        proof: RetainedEvidenceClosureProof<StoredBlock>,
-        forced_cause: Option<PreparationFailureCode>,
-        evidence_root: OutcomeEvidenceStoreRef<EK, ET>,
-    ) -> Self {
-        Self {
-            fields,
-            proof,
-            forced_cause,
-            evidence_root,
-            original_freeze_control: None,
-        }
-    }
-
-    pub(in crate::concrete_store) fn with_original_freeze_control(
-        mut self,
-        control: Option<ControlCause>,
-    ) -> Self {
-        if self.original_freeze_control.is_none() {
-            self.original_freeze_control = control;
-        }
-        self
-    }
-
-    pub(in crate::concrete_store) fn into_request_error(self) -> FiniteStoreExitError<O, PP, U> {
-        let mut error = self.fields.into_request_error(None);
-        error.attach_original_freeze_control(self.original_freeze_control);
-        error
-    }
-
     /// Freezes rich-failure evidence through the original finite terminal preparation.
     pub fn try_prepare(
         self,
@@ -613,36 +447,6 @@ where
         }
     }
 
-    pub(in crate::concrete_store) fn try_prepare_frozen(
-        self,
-    ) -> Result<PreparedFiniteStoreFailureOutcome<EK, ET>, FiniteStoreExitError<O, PP, U>> {
-        let Self {
-            mut fields,
-            proof,
-            forced_cause,
-            evidence_root,
-            original_freeze_control,
-        } = self;
-        let request = RetainedTerminalRequest::FrozenRichFailure {
-            proof,
-            requested_cause: forced_cause.unwrap_or(PreparationFailureCode::domain(0)),
-        };
-        match fields.raw.finish_assembly(request) {
-            Ok((raw, _control)) => Ok(terminal_output::finite::classify_failure(
-                raw,
-                evidence_root,
-                fields.take_domain(),
-                original_freeze_control,
-            )),
-            Err(failure) => {
-                let mut error = fields.terminal_error(failure);
-                error.attach_original_freeze_control(original_freeze_control);
-                Err(error)
-            }
-        }
-    }
-
-    /// Discards rich-failure details while preserving any verified success-rejection cause.
     pub fn prepare_minimal_fallback(
         self,
     ) -> Result<PreparedFiniteStoreFallback, FiniteStoreExitError<O, PP, U>> {
@@ -662,37 +466,6 @@ where
     PP: ProgressPhase,
     U: ProgressUnit,
 {
-    pub(in crate::concrete_store) fn from_bound_fields(
-        fields: FiniteStoreFinalFields<'inv, O, PP, U>,
-        cause: PreparationFailureCode,
-        provenance: ordinary::StoreSuccessFallbackProvenance,
-        error: Option<StorePrepareError>,
-    ) -> Self {
-        Self {
-            fields,
-            cause,
-            provenance,
-            error,
-            original_freeze_control: None,
-        }
-    }
-
-    pub(in crate::concrete_store) fn with_original_freeze_control(
-        mut self,
-        control: Option<ControlCause>,
-    ) -> Self {
-        if self.original_freeze_control.is_none() {
-            self.original_freeze_control = control;
-        }
-        self
-    }
-
-    pub(in crate::concrete_store) fn into_request_error(self) -> FiniteStoreExitError<O, PP, U> {
-        let mut error = self.fields.into_request_error(self.error);
-        error.attach_original_freeze_control(self.original_freeze_control);
-        error
-    }
-
     /// Returns the original retained validation's activation-containment requirement.
     pub fn activation_containment_required(&self) -> bool {
         matches!(

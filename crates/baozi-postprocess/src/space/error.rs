@@ -154,9 +154,6 @@ impl From<crate::scene_edit::EditSemanticFailure> for SpaceConversionFailure {
                 SpaceConversionCause::MorphDependency { semantic }
             }
             EditCause::SpaceIssue { issue } => SpaceConversionCause::Issue { issue },
-            EditCause::CentralValidation { source } => {
-                SpaceConversionCause::CentralValidation { source }
-            }
             EditCause::Publication => SpaceConversionCause::Publication,
             EditCause::PublicationRejected { class, code } => {
                 SpaceConversionCause::PublicationRejected { class, code }

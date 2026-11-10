@@ -120,6 +120,7 @@ Publication, package uploads and a release decision remain outside this plan.
 - KTD8. **Use one lossless custom-key representation across import, storage, edits and readers.** Keep the namespace controlled while preserving case and punctuation of the source-local key under existing text limits. Do not relax unrelated qualified IDs. Preserve integer custom payloads and explicit F32/F64 width. Implements R2, R5, R6, R8.
 - KTD9. **Preserve known failure detail instead of reconstructing it later.** Public preparation errors retain known runtime/validation/publication causes and existing resource evidence. If the host has no finer cause, expose transaction rejection with detail unavailable. The CLI reports the correct operation and applicable budgets; it must not suggest raising import work for a postprocess denial. Implements R9.
 - KTD10. **Borrow the caller's Scene for direct postprocessing.** Each direct operation accepts `&mut ValidatedScene` and returns `Result<PostProcessReport, PostProcessRunError>`. Build and validate against the existing generation without changing its buffers; construct the complete report before the final root replacement. Every returned failure leaves the caller's Scene unchanged. Delete the success/failure wrappers that carried the Scene, including their unpacking/recovery paths. Keep the actual owned invocation failure and its evidence; this interface simplification does not assert that its remaining inline capacity is small or that it improves timing. This execution decision uses the authorized pre-release interface replacement and implements R9, R11.
+- KTD11. **Publish the actual typed Scene owners without a legacy record directory.** Replace the Scene-specific generic activation/root/count-mirror/publication graph with one concrete construction/edit session. Keep the existing numerical invocation, physical retained owners, actual central validation, real edit evidence, final control and generation admission. Carry the exact published source and shared account through an opaque inline operation-owned lineage receipt; no directory, count record or alternate owner registry is required. Fresh imports and both production edit programs must switch together. Remove their replaced implementation and protocol-only fixtures after migrating unique behavior tests. This implements KTD3/KTD5 and R8–R11; it is a distinct runtime hypothesis whose retention still requires ordinary measurements.
 
 ### High-Level Technical Design
 
@@ -359,6 +360,43 @@ Do not delete layered borrowed adapters merely because they are verbose: prove t
 **Goal:** The simplified public route works for another crate and the final four-format source meets the finite behavior/performance contract. Covers R1, R7–R11.
 
 **Dependencies:** U1–U8.
+
+**Runtime cutover under KTD11, with qualification still open:** The first complete 110-lane checkpoint after the
+borrowed API has successful semantics in every lane but 47 ratios above the target (18 preparation,
+12 extraction, nine import, eight pipeline). Fresh-child allocation attribution independently
+matches 164 requests for STL1 and 328 for GLB1. Replacing typed leaf factory callbacks alone did
+not improve the complete workflow and was withdrawn. The coordinated replacement covers the
+actual Scene publication path:
+
+1. Add a directory-free typed-output branch to the existing operation numerical/physical
+   foundation. It admits real storage, shares only the bound source's account, records actual work
+   and reserves final output/evidence commitments. Its final control, generation rejection,
+   terminal account eligibility and original owned finite failures remain truthful. A changed
+   Scene must never be mislabeled as read-only evidence-only success.
+2. Refactor core construction, central-validation adapters and selected/space edits into a
+   concrete session owning the checked plans, actual tables and validation result. Remove the
+   seven-cell directory and 34-cell count mirror, their slot/root equality checks and source-map
+   machinery. Keep the semantic shape and table/evidence correspondence checks that establish
+   different facts. Actual remaps, provenance and operation facts remain independently owned.
+3. Switch import acceptance/finalization and borrowed postprocessing to that path, then delete
+   the replaced Scene-only generic host/activation/freeze adapters. Migrate unique failure,
+   cancellation, lifetime and final-generation tests; retire fixtures that only assert removed
+   private transcripts. Do not retain a compatibility backend or add a new generic proof system.
+
+The source and failed experiments remain identified in the execution ledger. This is one
+coordinated vertical change across operation, core, import and postprocess, with disjoint worker
+write sets after the replacement interface is fixed. Correctness gates precede ordinary timing;
+fewer types, requests or source lines alone cannot qualify the runtime replacement.
+
+The concrete cutover now switches fresh imports and both production edit programs together. The
+replaced Scene directory, count mirror and activation/freeze graph are deleted; unique value,
+source-identity, cancellation, failure-owner and generation tests use the actual Selected/Space
+paths. Native attribution of its first ordinary large-OBJ regression identified per-scalar generic
+work admission inside typed factories. Those factories now admit one known Producer envelope,
+complete only normally returned actions and retain the invocation's shared cancellation debt.
+Builder-caught action panics remain permanently ineligible for publication. Ordinary measurements
+of this corrected candidate and the final external/package acceptance are still required; this
+implementation status does not close U9 or relax the 3x criteria.
 
 **Files:** New `tools/consumers/scene/fixtures/external-format/{Cargo.toml,src/lib.rs}` and original fixture bytes; `tools/consumers/scene/{Cargo.toml,Cargo.lock,src/custom_scene.rs,tests/contracts.rs}`; `scripts/check_packages.py`; `docs/contributing/{format-onboarding,package-consumer-checks}.md`, format/model/ADR documentation affected by U2–U8, `README.md`, `docs/roadmap.md`; new dated final comparison receipt and lane export under `docs/reviews/`.
 

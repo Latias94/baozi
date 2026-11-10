@@ -295,7 +295,7 @@ fn final_observer_cancellation_rolls_back_output_and_retains_recovery_evidence()
         .dimension(ImportDimension::CanonicalOutputBytes)
         .unwrap();
     assert_eq!(output.committed(), 0);
-    assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 

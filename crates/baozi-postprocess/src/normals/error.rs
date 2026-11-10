@@ -246,7 +246,6 @@ impl From<crate::scene_edit::EditSemanticFailure> for NormalFailure {
             EditCause::PrecisionLoss { semantic } => NormalCause::PrecisionLoss { semantic },
             EditCause::MorphDependency { semantic } => NormalCause::MorphDeltas { semantic },
             EditCause::SpaceIssue { issue } => NormalCause::Space { issue },
-            EditCause::CentralValidation { source } => NormalCause::CentralValidation { source },
             EditCause::Publication => NormalCause::Publication,
             EditCause::PublicationRejected { class, code } => {
                 NormalCause::PublicationRejected { class, code }

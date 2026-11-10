@@ -337,7 +337,7 @@ fn mixed_curves_have_hand_expected_values_derivatives_and_unchanged_time_and_row
         [5, 7, 12, 40, 24, 24, 6]
     );
     let mut build = Control::default();
-    let actual = plan.materialize(&mut build).unwrap();
+    let actual = plan.materialize(&mut build).unwrap().0;
     assert_eq!(build.completed, 118);
     assert_eq!(build.attempted, 118);
     assert_eq!(build.string_completed, 6);
@@ -492,7 +492,7 @@ fn reflection_maps_quaternion_values_and_arbitrary_vec4_derivatives_without_hemi
         FrontFaceWinding::CounterClockwise,
     );
     let plan = AnimationSpacePlan::try_new(&source, conversion, &mut Control::default()).unwrap();
-    let actual = plan.materialize(&mut Control::default()).unwrap();
+    let actual = plan.materialize(&mut Control::default()).unwrap().0;
     assert_eq!(
         bits(&actual.values),
         bits(&[0.5, -0.5, 0.5, 0.5, -0.5, 0.5, -0.5, -0.5,])
@@ -528,7 +528,7 @@ fn unchanged_storage_depends_on_actual_bits_and_identity_or_winding_only_preserv
         let plan =
             AnimationSpacePlan::try_new(&source, conversion, &mut Control::default()).unwrap();
         assert!(!plan.changes_storage());
-        let actual = plan.materialize(&mut Control::default()).unwrap();
+        let actual = plan.materialize(&mut Control::default()).unwrap().0;
         assert_eq!(bits(&actual.values), bits(&source.values));
         assert_eq!(bits(&actual.in_tangents), bits(&source.in_tangents));
         assert_eq!(bits(&actual.out_tangents), bits(&source.out_tangents));
@@ -581,7 +581,7 @@ fn unchanged_storage_depends_on_actual_bits_and_identity_or_winding_only_preserv
             AnimationSpacePlan::try_new(&source, units_conversion(1e-100), &mut Control::default())
                 .unwrap();
         assert!(!plan.changes_storage());
-        let actual = plan.materialize(&mut Control::default()).unwrap();
+        let actual = plan.materialize(&mut Control::default()).unwrap().0;
         assert_eq!(bits(&actual.values), bits(values));
     }
     let source = one_channel(
@@ -699,7 +699,7 @@ fn preflight_and_correspondence_allocate_nothing_and_shape_queries_are_fixed_siz
         }
     });
     assert_eq!(allocations.count_total, 0);
-    let actual = plan.materialize(&mut Control::default()).unwrap();
+    let actual = plan.materialize(&mut Control::default()).unwrap().0;
     let mut control = Control::default();
     let allocations = allocation_counter::measure(|| {
         assert_eq!(
@@ -758,7 +758,7 @@ fn every_preflight_and_correspondence_action_is_required_and_control_errors_keep
         assert_eq!(allocations.count_total, 0);
     }
     let plan = AnimationSpacePlan::try_new(&source, conversion, &mut Control::default()).unwrap();
-    let actual = plan.materialize(&mut Control::default()).unwrap();
+    let actual = plan.materialize(&mut Control::default()).unwrap().0;
     for stop in 0..118 {
         let mut control = Control {
             reject_before: Some(stop),
@@ -831,7 +831,7 @@ fn correspondence_rejects_each_unchanged_field_presence_range_and_bit_mutation()
     let plan =
         AnimationSpacePlan::try_new(&source, mixed_conversion(), &mut Control::default()).unwrap();
     for fault in 0..31 {
-        let mut actual = plan.materialize(&mut Control::default()).unwrap();
+        let mut actual = plan.materialize(&mut Control::default()).unwrap().0;
         match fault {
             0 => actual.clips[0].source_index += 1,
             1 => actual.clips[0].name = None,
@@ -875,7 +875,7 @@ fn correspondence_rejects_each_unchanged_field_presence_range_and_bit_mutation()
         );
     }
     for pool in 0..7 {
-        let mut actual = plan.materialize(&mut Control::default()).unwrap();
+        let mut actual = plan.materialize(&mut Control::default()).unwrap().0;
         match pool {
             0 => {
                 actual.clips.pop();
@@ -910,7 +910,7 @@ fn correspondence_rejects_each_unchanged_field_presence_range_and_bit_mutation()
     foreign.values[0] = 19.0;
     let other =
         AnimationSpacePlan::try_new(&foreign, mixed_conversion(), &mut Control::default()).unwrap();
-    let actual = other.materialize(&mut Control::default()).unwrap();
+    let actual = other.materialize(&mut Control::default()).unwrap().0;
     assert_eq!(
         plan.validate_correspondence(&actual, &mut Control::default()),
         Ok(false)
@@ -1081,7 +1081,7 @@ fn empty_and_channel_free_owners_preserve_presence_without_inventing_payload_wor
         [0; 7]
     );
     let allocations = allocation_counter::measure(|| {
-        let actual = plan.materialize(&mut control).unwrap();
+        let actual = plan.materialize(&mut control).unwrap().0;
         assert_eq!(
             plan.validate_correspondence(&actual, &mut control),
             Ok(true)
@@ -1104,7 +1104,7 @@ fn empty_and_channel_free_owners_preserve_presence_without_inventing_payload_wor
     assert!(!plan.changes_storage());
     assert_eq!(plan.work(), 6);
     let mut control = Control::default();
-    let actual = plan.materialize(&mut control).unwrap();
+    let actual = plan.materialize(&mut control).unwrap().0;
     assert_eq!(control.completed, 6);
     assert_eq!(control.string_completed, 5);
     assert_eq!(actual.clips[0].duration.to_bits(), (-0.0_f64).to_bits());

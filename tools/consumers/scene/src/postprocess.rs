@@ -22,6 +22,11 @@ pub fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Error>> {
     let report = triangulate_primitive(&mut scene, target, PostProcessControl::default())
         .expect("the independent public quad must triangulate");
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
+    assert_eq!(report.resources().committed_scene_outputs(), 1);
+    assert_eq!(
+        report.resources().work_action_contract(),
+        "typed-scene-preparation-actions/v8"
+    );
     assert_eq!(
         report.operation(),
         PostProcessOperation::Triangulate { target }
@@ -117,6 +122,11 @@ pub fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Error>> {
     );
     assert_eq!(scene.generation(), normal_target.generation());
     assert_eq!(preserved.output_generation(), scene.generation());
+    assert_eq!(preserved.resources().committed_scene_outputs(), 0);
+    assert_eq!(
+        preserved.resources().published_outcome_evidence_members(),
+        0
+    );
     assert!(preserved.matches_scene(&scene));
     let options = NormalOptions {
         existing: ExistingNormals::Replace,
@@ -131,6 +141,7 @@ pub fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Error>> {
     )
     .expect("explicit normal replacement must publish");
     assert_eq!(generated.disposition(), PostProcessRunDisposition::Changed);
+    assert_eq!(generated.resources().committed_scene_outputs(), 1);
     assert!(generated.matches_scene(&scene));
     assert_eq!(generated.resources().current_live_bytes(), 0);
     assert_eq!(generated.resources().active_reservations(), 0);
@@ -179,6 +190,7 @@ pub fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Error>> {
         PostProcessControl::default(),
     )
     .expect("the public static Scene must convert to an explicit space");
+    assert_eq!(conversion.resources().committed_scene_outputs(), 1);
     let effects = conversion.space_conversion_effects().unwrap();
     assert_eq!(effects.input_generation(), source_generation);
     assert_eq!(effects.output_generation(), scene.generation());

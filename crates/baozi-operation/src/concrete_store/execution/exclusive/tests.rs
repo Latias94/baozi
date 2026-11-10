@@ -550,6 +550,41 @@ fn ordinary_root_preserves_a_caught_extension_result_until_the_next_real_frontie
 }
 
 #[test]
+fn importer_return_settles_the_original_caught_unwind_without_polling() {
+    with_operation(|operation, key, polls| {
+        let boundary = StoreImporterBoundary::default();
+        assert!(boundary.begin());
+        operation.check_execution_running().unwrap();
+        assert_eq!(polls.load(Ordering::SeqCst), 0);
+        let panic = catch_unwind(AssertUnwindSafe(|| {
+            operation.with_root_execution::<_, StoreInvocationError>(
+                &boundary,
+                |context| -> Result<(), StoreInvocationError> {
+                    let layout = context.bind_group([key])?;
+                    context.run_observed_action(layout, [1], || {
+                        panic!("the importer catches the original numeric leaf unwind")
+                    })
+                },
+            )
+        }));
+        assert!(panic.is_err());
+        assert!(operation.raw.loan().sticky_terminal_cause().is_none());
+        boundary.finish_returned(false);
+        let before = polls.load(Ordering::SeqCst);
+        operation.settle_importer_return();
+        assert_eq!(
+            operation.raw.loan().sticky_terminal_cause(),
+            Some(PreparationFailureCode::product_graph(ABANDONED))
+        );
+        assert!(matches!(
+            operation.check_execution_running(),
+            Err(StoreRuntimeError::FallbackOnly)
+        ));
+        assert_eq!(polls.load(Ordering::SeqCst), before);
+    });
+}
+
+#[test]
 fn borrowed_storage_observations_follow_atomic_transitions_and_actual_token_release() {
     with_operation(|operation, _key, _polls| {
         operation

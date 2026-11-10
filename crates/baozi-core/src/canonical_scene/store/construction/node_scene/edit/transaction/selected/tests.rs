@@ -1,8 +1,14 @@
 //! Exercise shared request composition and dependency refusal through the real core transaction.
 
+use super::super::{
+    FiniteSceneEditPublication, SceneEditEvidence, build_finite_scene_edit,
+    publish_finite_scene_edit,
+};
 use super::*;
 use crate::attribute::{AttributeDomain, AttributeSemantic};
-use crate::canonical_scene::store::construction::node_scene::materialization::node_scene_activation_roles;
+use crate::canonical_scene::store::construction::node_scene::edit::tests::{
+    finite_output_policy, finite_scene_edit_plans,
+};
 use crate::canonical_scene::store::construction::node_scene::tests::{
     profile_fixture, single_trs_batch, successful_parts, test_account, test_factory, test_limits,
 };
@@ -10,18 +16,16 @@ use crate::canonical_scene::store::construction::node_scene::{
     NodeSceneSuccessParts, NodeSceneTestTransaction,
 };
 use crate::canonical_scene::store::construction::{
-    SceneConstructionPhase, SceneConstructionUnit, SceneFailureEvidenceWork, SceneStoreOperation,
-    final_progress, try_plan_scene_operation,
+    SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit, final_progress,
 };
 use crate::canonical_scene::store::production::*;
 use crate::deform::MorphDeltaSemantic;
 use crate::geometry::TopologyKind;
 use crate::identity::SceneGenerationId;
-use baozi_operation::__retained_store_integration::activation::{
-    CanonicalActivationOutcome, CanonicalActivationSeal, CanonicalCentralValidationOutcome,
-    CanonicalFreezePermitIssue, CanonicalSemanticWorkError, CanonicalValidationProgress,
-    StoreNeverActivatedCause,
+use baozi_operation::__retained_store_integration::authority::{
+    FiniteStoreInvocationRoot, RetainedStoreWriterPlan,
 };
+use baozi_operation::{OperationControl, RetainedStoreBatchLimits, RetainedStoreBlockTablePlan};
 
 fn source(
     account: &baozi_operation::PhysicalStorageAccount,
@@ -148,7 +152,7 @@ fn source(
         profile.batch(),
     );
     let mut invocation_root_1 =
-        crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new();
+        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let draft = NodeSceneTestTransaction::with_account(
         &mut invocation_root_1,
         account,
@@ -189,215 +193,230 @@ fn run(
     replan: bool,
     expected_rejection: Option<bool>,
 ) -> Option<(ValidatedScene, SceneEditEvidence)> {
-    let bootstrap = SceneEditBootstrap::try_new().unwrap();
-    let (writer, failure, admission) = bootstrap.into_parts();
-    let fields = SceneEditBootstrap::selected_evidence_field_work(
-        corner_count(edits) as u32,
-        face_count(edits) as u32,
-    )
-    .unwrap();
-    let start = try_plan_scene_operation(
-        test_limits(),
-        OperationControl::default(),
-        256,
-        SceneFailureEvidenceWork {
-            max_evidence_members: 4,
-            construction_work_limit: SceneEditBootstrap::failure_field_work(),
-            validation_work_limit: fields,
+    let (ledger, start, dimensions, phases) = finite_scene_edit_plans(false);
+    let policy = finite_output_policy(dimensions, phases);
+    FiniteStoreInvocationRoot::<SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit>::run_output_operation(
+        OperationControl::default(), ledger, scene.as_node_scene().lineage().account(), start,
+        |mut operation| {
+            let mut mappings = operation.with_action_execution(policy.work_dimension, |execution| {
+                SceneGeometryPlanStorage::try_new(execution, policy.phase, policy.scratch_dimension, edits.len())
+            }).unwrap();
+            let mut secondary = operation.with_action_execution(policy.work_dimension, |execution| {
+                SceneGeometryPlanStorage::try_new(execution, policy.phase, policy.scratch_dimension, usize::from(replan))
+            }).unwrap();
+            let mut rejected = operation.with_action_execution(policy.work_dimension, |execution| {
+                SceneGeometryPlanStorage::try_new(execution, policy.phase, policy.scratch_dimension, usize::from(replan))
+            }).unwrap();
+            let writer = RetainedStoreWriterPlan::new(policy.phase, policy.scratch_dimension, policy.retained_dimension, RetainedStoreBatchLimits::new(4, 4).unwrap());
+            let evidence = RetainedStoreBlockTablePlan::new(writer, 3, 3).unwrap();
+            let mut assembly = operation.try_output_assembly(policy, Some(evidence)).unwrap();
+            let transaction = SceneEditTransaction::geometry(scene, edits, mappings.scratch(), OptionsDigest::sha256([91;32]), SceneValidationLimits::default());
+            let candidate = match build_finite_scene_edit(transaction, &mut assembly, policy) {
+                Ok(candidate) => { assert!(expected_rejection.is_none()); candidate },
+                Err(cause) => {
+                    match expected_rejection {
+                        Some(false) => assert!(matches!(cause, SceneEditRejection::TangentDependency)),
+                        Some(true) => assert!(matches!(cause, SceneEditRejection::MorphDependency { semantic: MorphDeltaSemantic::Tangent })),
+                        None => panic!("unexpected selected rejection: {cause:?}"),
+                    }
+                    drop(mappings); drop(secondary); drop(rejected);
+                    drop(assembly.reject(cause.stable_code()).unwrap().handoff());
+                    return None;
+                }
+            };
+            if replan {
+                assembly.with_output_execution(policy, Some(scene.as_node_scene().lineage()), |execution| {
+                    let b = GeometrySelectionPlan::try_new(scene.as_node_scene().read_geometry(), &edits[1..2], secondary.scratch(), execution).unwrap();
+                    assert_eq!(target_words(b, 0)[11], 1);
+                    assert_eq!(target_words(b, 0)[12], 18);
+                    assert!(GeometrySelectionPlan::try_new(scene.as_node_scene().read_geometry(), &edits[1..2], rejected.scratch(), &mut FailAfter(5)).is_err());
+                    Ok::<_, StoreRuntimeError>(())
+                }).unwrap();
+            }
+            drop(mappings); drop(secondary); drop(rejected);
+            let FiniteSceneEditPublication::Success(published) = publish_finite_scene_edit(candidate, assembly, final_progress()).unwrap() else { panic!("selected publication") };
+            let (scene, evidence, _) = published.into_parts();
+            Some((scene, evidence))
         },
-    )
-    .unwrap();
-    let mut invocation_root_2 =
-        crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::<
-            SceneEditOutput,
-            SceneEditValidationProof,
-            SceneEditRejection,
-            SceneEditRejection,
-            super::super::SceneEditGenerationRejection,
-            super::super::SceneEditEvidenceTag,
+    ).unwrap()
+}
+
+#[test]
+fn evidence_writer_charges_real_fields_and_preserves_the_cancelled_origin_prefix() {
+    use super::super::evidence;
+    use baozi_operation::{
+        CancellationOrigin, CancellationSignal, ControlCause, StorePreparationFailureClass,
+        StoreTerminalCause,
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct Stop {
+        polls: Arc<AtomicUsize>,
+        at: Arc<AtomicUsize>,
+    }
+    impl CancellationSignal for Stop {
+        fn is_cancelled(&self) -> bool {
+            self.polls.fetch_add(1, Ordering::Relaxed) >= self.at.load(Ordering::Relaxed)
+        }
+    }
+
+    for cancelled in [false, true] {
+        let factory = test_factory();
+        let account = test_account(&factory, 2048);
+        let source = source(&account, false, false);
+        let input = ValidatedScene::from_node_scene(source.scene);
+        let baseline = account.snapshot();
+        let target = input
+            .meshes()
+            .next()
+            .unwrap()
+            .primitives()
+            .next()
+            .unwrap()
+            .id();
+        let edits = [SceneGeometryReplacement {
+            origins: Some(SceneTriangleOrigins {
+                triangles: &[[0, 1, 2], [1, 3, 2]],
+                face_offsets: &[0, 1, 2],
+            }),
+            ..SceneGeometryReplacement::new(target)
+        }];
+        let polls = Arc::new(AtomicUsize::new(0));
+        let at = Arc::new(AtomicUsize::new(usize::MAX));
+        let (ledger, start, dimensions, phases) = finite_scene_edit_plans(false);
+        // Keep scalar work separate from both fixture handle-share dimensions.
+        let policy = baozi_operation::__retained_store_integration::authority::StoreOutputPolicy {
+            work_dimension: dimensions[0],
+            ..finite_output_policy(dimensions, phases)
+        };
+        let mut root = FiniteStoreInvocationRoot::<
+            SceneConstructionOwner,
+            SceneConstructionPhase,
+            SceneConstructionUnit,
         >::new();
-    let mut inputs = Some((start, failure, admission));
-    let finish = invocation_root_2
-        .run_body(|parts, disposition| {
-            let (start, failure, admission) = inputs.take().unwrap();
-            let mut operation = SceneStoreOperation::try_start_derived(
-                parts.startup,
-                start.control,
-                start.ledger_plan,
-                &scene.as_node_scene().canonical,
-                start.start_plan,
+        let mut entry =
+            baozi_operation::__retained_store_integration::authority::FiniteStoreEntry::new(
+                &account,
+            );
+        let mut operation = root
+            .bind_output(
+                &mut entry,
+                OperationControl::default().with_cancellation(Stop {
+                    polls: Arc::clone(&polls),
+                    at: Arc::clone(&at),
+                }),
+                ledger,
+                start,
+            )
+            .unwrap()
+            .attach()
+            .unwrap();
+        let mut mappings = operation
+            .with_action_execution(policy.work_dimension, |execution| {
+                SceneGeometryPlanStorage::try_new(
+                    execution,
+                    policy.phase,
+                    policy.scratch_dimension,
+                    edits.len(),
+                )
+            })
+            .unwrap();
+        let built = operation
+            .with_output_execution(policy, Some(input.as_node_scene().lineage()), |execution| {
+                SceneEditTransaction::geometry(
+                    &input,
+                    &edits,
+                    mappings.scratch(),
+                    OptionsDigest::sha256([92; 32]),
+                    SceneValidationLimits::default(),
+                )
+                .build(execution)
+            })
+            .unwrap();
+        let before_work = operation
+            .with_action_execution::<_, StoreRuntimeError>(policy.work_dimension, |execution| {
+                execution.work_counters(policy.work_dimension)
+            })
+            .unwrap();
+        let writer = RetainedStoreWriterPlan::new(
+            policy.phase,
+            policy.scratch_dimension,
+            policy.retained_dimension,
+            RetainedStoreBatchLimits::new(4, 4).unwrap(),
+        );
+        let mut assembly = operation
+            .try_output_assembly(
+                policy,
+                Some(RetainedStoreBlockTablePlan::new(writer, 3, 3).unwrap()),
             )
             .unwrap();
-            let mut mappings = operation
-                .with_action_execution(start.keys.dimension, |runtime| {
-                    SceneGeometryPlanStorage::try_new(
-                        runtime,
-                        start.keys.phase,
-                        start.keys.dimension,
-                        edits.len(),
-                    )
-                })
-                .unwrap();
-            let mut secondary = operation
-                .with_action_execution(start.keys.dimension, |runtime| {
-                    SceneGeometryPlanStorage::try_new(
-                        runtime,
-                        start.keys.phase,
-                        start.keys.dimension,
-                        usize::from(replan),
-                    )
-                })
-                .unwrap();
-            let mut rejected = operation
-                .with_action_execution(start.keys.dimension, |runtime| {
-                    SceneGeometryPlanStorage::try_new(
-                        runtime,
-                        start.keys.phase,
-                        start.keys.dimension,
-                        usize::from(replan),
-                    )
-                })
-                .unwrap();
-            let owner = operation
-                .into_session_outcome_owner(
-                    node_scene_activation_roles(start.keys).session_policy(),
-                    writer,
-                    failure,
-                )
-                .unwrap();
-            let mut transaction = admission.into_geometry_transaction(
-                scene,
-                edits,
-                mappings.scratch(),
-                OptionsDigest::sha256([91; 32]),
-                SceneValidationLimits::default(),
-            );
-            let activated = owner
-                .plan_and_activate_scoped(parts.output, parts.activation, |mut planning| {
-                    let (sealed, completion) = match planning.with_semantic_work(|semantic| {
-                        let sealed = transaction.preflight(semantic)?;
-                        if replan {
-                            let EditStoragePlan::Selection(a) = transaction.storage.unwrap() else {
-                                panic!("selected A plan")
-                            };
-                            let before = [target_words(a, 0), target_words(a, 1)];
-                            let b = GeometrySelectionPlan::try_new(
-                                scene.as_node_scene().read_geometry(),
-                                &edits[1..2],
-                                secondary.scratch(),
-                                semantic,
-                            )
-                            .unwrap();
-                            assert_eq!(target_words(b, 0)[11], 1);
-                            assert_eq!(target_words(b, 0)[12], 18);
-                            // Initialization, row lookup, two triangles and the private mapping write complete;
-                            // the next writer action rejects while A retains its already sealed mapping.
-                            assert!(
-                                GeometrySelectionPlan::try_new(
-                                    scene.as_node_scene().read_geometry(),
-                                    &edits[1..2],
-                                    rejected.scratch(),
-                                    &mut FailAfter(5)
-                                )
-                                .is_err()
-                            );
-                            assert_eq!(target_words(a, 0), before[0]);
-                            assert_eq!(target_words(a, 1), before[1]);
-                            assert_eq!(before[1][11], 7);
-                            assert_eq!(before[1][12], 39);
-                        }
-                        Ok(sealed)
-                    }) {
-                        Ok(ready) => ready,
-                        Err(CanonicalSemanticWorkError::Rejected(cause)) => {
-                            return planning.reject(cause, 0x5534_0002);
-                        }
-                        Err(CanonicalSemanticWorkError::Runtime(cause)) => {
-                            panic!("selected semantic work failed: {cause:?}")
-                        }
-                    };
-                    match planning.seal_activation(sealed, completion) {
-                        CanonicalActivationSeal::Sealed(permit) => {
-                            permit.activate(|lane, plan| plan.materialize(lane))
-                        }
-                        CanonicalActivationSeal::Unsealed(failure) => failure.finish(),
-                    }
-                })
-                .unwrap();
-            let postflight = transaction.finish();
-            let activated = match activated {
-                CanonicalActivationOutcome::Activated(value) => {
-                    assert!(expected_rejection.is_none());
-                    value
-                }
-                CanonicalActivationOutcome::NeverActivated(value) => {
-                    let StoreNeverActivatedCause::Requested(cause) = value.cause() else {
-                        panic!("typed core rejection")
-                    };
-                    match expected_rejection {
-                        Some(false) => {
-                            assert!(matches!(cause, SceneEditRejection::TangentDependency))
-                        }
-                        Some(true) => assert!(matches!(
-                            cause,
-                            SceneEditRejection::MorphDependency {
-                                semantic: MorphDeltaSemantic::Tangent
-                            }
-                        )),
-                        None => panic!("unexpected rejection: {cause:?}"),
-                    }
-                    drop(mappings);
-                    drop(secondary);
-                    drop(rejected);
-                    value.request_finish(disposition).unwrap();
-                    return;
-                }
-                _ => panic!("selected core activation must resolve"),
-            };
-            let central = activated
-                .validate_centrally(
-                    parts.proof,
-                    parts.validation,
-                    CanonicalValidationProgress::new(
-                        SceneConstructionPhase::Validation,
-                        SceneConstructionUnit::WorkUnits,
-                    ),
-                    |lane, output| postflight.build_evidence(lane, output),
-                    |planning, output| postflight.validate_candidate(planning, output),
-                )
-                .unwrap();
-            drop(mappings);
-            drop(secondary);
-            drop(rejected);
-            let CanonicalCentralValidationOutcome::Candidate(candidate) = central else {
-                panic!("centrally validated selected candidate")
-            };
-            candidate.request_finish(disposition).unwrap();
-        })
-        .unwrap();
-    let completion = finish.resume();
-    let candidate = match completion.outcome {
-        baozi_operation::__retained_store_integration::activation::CanonicalInvocationOutcome::Candidate(candidate) => candidate,
-        baozi_operation::__retained_store_integration::activation::CanonicalInvocationOutcome::NeverActivated(rejected) => {
-            let (fallback, _) = rejected.prepare_minimal_fallback().unwrap().into_parts();
-            drop(fallback.handoff());
-            return None;
+        let recipe =
+            evidence::SceneEditEvidenceRecipe::new(built.facts, built.replacement).unwrap();
+        polls.store(0, Ordering::Relaxed);
+        if cancelled {
+            at.store(5, Ordering::Relaxed);
         }
-        _ => panic!("selected edit must restore its actual disposition"),
-    };
-    let CanonicalFreezePermitIssue::Ready(permit) = candidate
-        .try_issue_freeze_permit(completion.generation.interruption, final_progress())
-        .unwrap()
-    else {
-        panic!("selected freeze")
-    };
-    let SceneEditPublication::Success(published) =
-        consume_scene_edit_freeze_permit(permit, completion.generation.rejection).unwrap()
-    else {
-        panic!("selected success")
-    };
-    let published = published.into_parts();
-    Some((published.0, published.1))
+        let result = evidence::build_evidence(
+            &mut assembly.ordinary(),
+            &recipe,
+            built.storage,
+            policy.work_dimension,
+        );
+        if cancelled {
+            assert!(matches!(
+                result,
+                Err(StoreRuntimeError::Control(ControlCause::Cancelled {
+                    origin: CancellationOrigin::Signal
+                }))
+            ));
+            assert_eq!(assembly.ordinary().outcome_evidence_len(), 0);
+        } else {
+            let receipt = result.unwrap();
+            assert_eq!(receipt.origin_fields(), (7, 21));
+            assert_eq!(assembly.ordinary().outcome_evidence_len(), 3);
+        }
+        drop(built);
+        drop(mappings);
+        let failure = assembly.reject(0x5343_1201).unwrap().handoff();
+        drop(root);
+        let work = failure.facts.dimension(policy.work_dimension).unwrap();
+        let completed = work.consumed() - before_work.1;
+        if cancelled {
+            assert!(
+                completed > 0 && completed < 7,
+                "copied corner prefix: {completed}"
+            );
+            assert_eq!(work.attempted() - before_work.0, completed);
+            let StoreTerminalCause::Failure(cause) = failure.facts.header().terminal_cause() else {
+                panic!("the original control failure must survive cleanup")
+            };
+            assert_eq!(cause.class(), StorePreparationFailureClass::Control);
+        } else {
+            assert_eq!(completed, 7 + 21 + 24);
+            assert_eq!(work.attempted() - before_work.0, completed);
+        }
+        assert_eq!(failure.fallback.value().code(), 23);
+        drop(failure);
+        assert_eq!(
+            account.snapshot().live_retained_bytes(),
+            baseline.live_retained_bytes()
+        );
+        assert_eq!(
+            account.snapshot().live_retained_allocations(),
+            baseline.live_retained_allocations()
+        );
+        assert_eq!(
+            input.primitive(target).unwrap().topology(),
+            TopologyKind::TriangleStrip
+        );
+        drop(input);
+        drop(source.report);
+        assert_eq!(account.snapshot().live_retained_allocations(), 0);
+        assert!(!account.snapshot().poisoned());
+    }
 }
 
 #[test]
@@ -570,6 +589,69 @@ fn selected_unchanged_fan_and_empty_list_keep_source_lineage_and_final_identity(
     drop(evidence);
     drop(scene);
     drop(source.report);
+    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert!(!account.snapshot().poisoned());
+}
+
+#[test]
+fn selected_plan_rejects_an_equal_shape_foreign_geometry_before_profile_work() {
+    let factory = test_factory();
+    let account = test_account(&factory, 2048);
+    let first = source(&account, false, false);
+    let second = source(&account, false, false);
+    let input = ValidatedScene::from_node_scene(first.scene);
+    let foreign = ValidatedScene::from_node_scene(second.scene);
+    let target = input
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .next()
+        .unwrap()
+        .id();
+    let mut replacement = SceneGeometryReplacement::new(target);
+    replacement.origins = Some(SceneTriangleOrigins {
+        triangles: &[[0, 1, 2], [1, 3, 2]],
+        face_offsets: &[0, 1, 2],
+    });
+    let replacements = [replacement];
+    let mut mappings = Vec::with_capacity(1);
+    let geometry = GeometrySelectionPlan::try_new(
+        input.as_node_scene().read_geometry(),
+        &replacements,
+        SceneGeometryPlanScratch::for_test(&mut mappings),
+        &mut FailAfter(u64::MAX),
+    )
+    .unwrap();
+    let retained = account.snapshot();
+    let mut profile_polls = 0;
+    let result = BoundPendingNodeSceneEdit::try_selected_geometry(
+        foreign.as_node_scene(),
+        geometry,
+        OptionsDigest::sha256([91; 32]),
+        &mut || {
+            profile_polls += 1;
+            Ok(())
+        },
+    );
+    assert!(matches!(
+        result,
+        Err(NodeSceneEditPlanError::InvalidSource { .. })
+    ));
+    assert_eq!(profile_polls, 0);
+    assert_eq!(
+        account.snapshot().live_retained_bytes(),
+        retained.live_retained_bytes()
+    );
+    assert_eq!(
+        account.snapshot().live_retained_allocations(),
+        retained.live_retained_allocations()
+    );
+    drop(result);
+    drop(input);
+    drop(foreign);
+    drop(first.report);
+    drop(second.report);
     assert_eq!(account.snapshot().live_retained_bytes(), 0);
     assert!(!account.snapshot().poisoned());
 }

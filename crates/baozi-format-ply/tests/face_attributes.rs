@@ -296,7 +296,7 @@ fn unrepresented_face_lists_require_source_semantic_loss_once_per_schema() -> Te
                 failure.loss_evidence()[0].disposition(),
                 ImportLossDisposition::RejectedByLossPolicy
             );
-            assert_eq!(failure.ledger().committed_canonical_members(), 0);
+            assert_eq!(failure.ledger().committed_scene_publications(), 0);
         }
         let report = expected_report(import_bytes_result_with_loss_policy(
             "face-neighbors.ply",
@@ -329,7 +329,7 @@ fn face_stream_and_cell_limits_cover_all_domains_before_body_reads() -> TestResu
         }
         let failure = expected_error(import_bytes_result("face-limits.ply", &bytes, limits)?)?;
         assert_resource_limit(&failure, resource);
-        assert_eq!(failure.ledger().committed_canonical_members(), 0);
+        assert_eq!(failure.ledger().committed_scene_publications(), 0);
         assert_eq!(failure.ledger().current_live_bytes(), 0);
     }
     Ok(())

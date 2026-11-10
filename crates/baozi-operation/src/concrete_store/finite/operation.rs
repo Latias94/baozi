@@ -23,7 +23,7 @@ where
     PP: ProgressPhase,
     U: ProgressUnit,
 {
-    pub(super) fields: FiniteStoreFinalFields<'inv, O, PP, U>,
+    pub(in crate::concrete_store) fields: FiniteStoreFinalFields<'inv, O, PP, U>,
     pub(super) lineage: L,
 }
 
@@ -39,19 +39,6 @@ where
         self.fields.operation_loan()
     }
 
-    pub(in crate::concrete_store) fn into_activation_parts(
-        self,
-    ) -> (FiniteStoreFinalFields<'inv, O, PP, U>, L) {
-        (self.fields, self.lineage)
-    }
-
-    pub(in crate::concrete_store) fn from_activation_parts(
-        fields: FiniteStoreFinalFields<'inv, O, PP, U>,
-        lineage: L,
-    ) -> Self {
-        Self { fields, lineage }
-    }
-
     pub fn qualify_failure_validation_work(
         &mut self,
         ordinary_work_dimension: StoreDimensionKey,
@@ -63,40 +50,6 @@ where
             max_evidence_members,
             validation_work_limit,
         )
-    }
-
-    pub(in crate::concrete_store) fn contain_activation_fault(
-        self,
-    ) -> FinalizationContainmentError {
-        self.retire_activation(true)
-            .expect("a requested finite containment records its cause")
-    }
-
-    pub(in crate::concrete_store) fn retire_activation(
-        self,
-        contain: bool,
-    ) -> Option<FinalizationContainmentError> {
-        let (mut fields, lineage) = self.into_activation_parts();
-        let lineage_failed = activation::drop_scoped_value(lineage).is_err();
-        if contain || lineage_failed {
-            Some(fields.contain_publication_fault())
-        } else {
-            None
-        }
-    }
-
-    pub(in crate::concrete_store) fn into_request_error(self) -> FiniteStoreExitError<O, PP, U> {
-        let Self { fields, lineage } = self;
-        let _ = activation::drop_scoped_value(lineage);
-        fields.into_request_error(None)
-    }
-
-    pub(in crate::concrete_store) fn invocation_identity(&mut self) -> *const () {
-        self.fields
-            .raw
-            .loan()
-            .expect("finite operation retains its actual fields")
-            .invocation_identity()
     }
 
     pub fn with_exclusive_execution<R, E: From<StoreInvocationError>>(
@@ -245,25 +198,6 @@ where
             Err(cause) => Err(transition.into_open_error(cause)),
         }
     }
-
-    pub(in crate::concrete_store) fn defer_body(
-        self,
-        requested: Option<PreparationFailureCode>,
-    ) -> Result<(), StoreRuntimeError> {
-        let Self {
-            mut fields,
-            lineage,
-        } = self;
-        let mut loan = fields.raw.loan().ok_or(StoreRuntimeError::FallbackOnly)?;
-        if let Some(cause) = requested {
-            loan.record_terminal_cause(cause);
-        }
-        let result = loan
-            .defer_until_body_cleanup()
-            .map_err(|_| StoreRuntimeError::OwnershipUnverified);
-        drop(lineage);
-        result
-    }
 }
 
 impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> FiniteStoreFinalFields<'_, O, PP, U> {
@@ -274,45 +208,6 @@ impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> FiniteStoreFinalFiel
         Ok(ordinary::StoreOperationLoan::from_raw(
             raw,
             self.domain.as_ref().expect("original finite domain"),
-        ))
-    }
-
-    pub(in crate::concrete_store) fn ensure_unopened_activation(
-        &mut self,
-    ) -> Result<(), StoreRuntimeError> {
-        if self.raw.has_original_unopened_fields() {
-            Ok(())
-        } else {
-            Err(StoreRuntimeError::ConstructionInvariantUnverified)
-        }
-    }
-
-    pub(in crate::concrete_store) fn bind_scoped_open(
-        &mut self,
-        opened: ordinary::StorePublicationOpenDisposition,
-    ) -> Result<(), ordinary::StorePublicationOpenDisposition> {
-        use ordinary::StorePublicationOpenDisposition;
-        match opened {
-            StorePublicationOpenDisposition::Opened(opened) => self
-                .raw
-                .bind_opened_stamp(opened)
-                .map_err(StorePublicationOpenDisposition::Opened),
-            StorePublicationOpenDisposition::Failed(failure) => self
-                .raw
-                .bind_publication_failure(failure)
-                .map(|_| ())
-                .map_err(StorePublicationOpenDisposition::Failed),
-        }
-    }
-
-    pub(in crate::concrete_store) fn into_activation_error(
-        self,
-        cause: activation::StoreActivationContainment,
-    ) -> FiniteStoreExitError<O, PP, U> {
-        self.into_error(FiniteStoreExitCause::Finalize(
-            FiniteStoreFinalizeCause::Publication(StorePrepareError::FinalizationContainment(
-                cause.cause(),
-            )),
         ))
     }
 
@@ -368,5 +263,27 @@ impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> FiniteStoreFinalFiel
             },
         ));
         self.into_owned().into_terminal_error(cause, failure)
+    }
+}
+
+impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, L>
+    FiniteRetainedStoreOperation<'_, O, PP, U, L>
+{
+    pub fn prepare_evidence_only_success(
+        self,
+        progress: FinalProgress<PP, U>,
+    ) -> Result<PreparedFiniteStoreEvidenceOnlyOutcome, FiniteStoreExitError<O, PP, U>> {
+        let Self { fields, lineage } = self;
+        drop(lineage);
+        fields.prepare_evidence_only(progress)
+    }
+
+    pub fn prepare_minimal_fallback(
+        self,
+        code: u32,
+    ) -> Result<PreparedFiniteStoreFallback, FiniteStoreExitError<O, PP, U>> {
+        let Self { fields, lineage } = self;
+        drop(lineage);
+        fields.prepare_minimal(code)
     }
 }

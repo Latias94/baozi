@@ -1,7 +1,7 @@
 //! Retention of the actual typed profile owners through the single central storage admission.
 
-use baozi_operation::__retained_store_integration::activation::{
-    CanonicalLane, CanonicalStorageBuildError,
+use baozi_operation::__retained_store_integration::authority::{
+    StoreOutputExecution, StoreOutputStorageBuildError,
 };
 use baozi_operation::{
     OperationOwner, ProgressPhase, ProgressUnit, StorePlanError, StoreRuntimeError,
@@ -77,8 +77,8 @@ impl ProfileMaterializationPlans {
     }
 }
 
-pub(super) fn retain_profile<O, PP, U, L, R>(
-    lane: &mut CanonicalLane<'_, '_, O, PP, U, L>,
+pub(super) fn retain_profile<O, PP, U, R>(
+    execution: &mut StoreOutputExecution<'_, O, PP, U>,
     plans: &ProfileMaterializationPlans,
     batch: &ValidatedProfileBatch<'_, R>,
     #[cfg(test)] fault: &mut ProfileBuildFault,
@@ -92,24 +92,24 @@ where
         issue_profile_segment_nonce().map_err(|_| StoreRuntimeError::MembershipExhausted)?;
     #[cfg(test)]
     let selected_fault = std::mem::replace(fault, ProfileBuildFault::None);
-    let lineage = lane
+    let lineage = execution
         .try_retain_storage(
             plans.lineage.capacities(),
             plans.lineage.work().map_err(StoreRuntimeError::Plan)?,
             plans.lineage.text_bytes() as u64,
             |control| {
                 #[allow(unused_mut)]
-                let mut lineage = plans
+                let (mut lineage, backing_bytes, backing_allocations) = plans
                     .lineage
                     .build(batch, nonce, control)
                     .map_err(map_build)?;
                 #[cfg(test)]
                 selected_fault.alter_lineage(&mut lineage);
-                Ok(lineage)
+                Ok((lineage, backing_bytes, backing_allocations))
             },
         )
-        .map_err(CanonicalStorageBuildError::into_runtime)?;
-    let metadata = lane
+        .map_err(StoreOutputStorageBuildError::into_runtime)?;
+    let metadata = execution
         .try_retain_storage(
             plans.metadata.capacities(),
             plans.metadata.work().map_err(StoreRuntimeError::Plan)?,
@@ -121,8 +121,8 @@ where
                     .map_err(map_storage_build)
             },
         )
-        .map_err(CanonicalStorageBuildError::into_runtime)?;
-    let state = lane
+        .map_err(StoreOutputStorageBuildError::into_runtime)?;
+    let state = execution
         .try_retain_storage_prepared(
             plans.state.capacities(),
             plans.state.work().map_err(StoreRuntimeError::Plan)?,
@@ -137,16 +137,16 @@ where
             },
             |segments, control| {
                 #[allow(unused_mut)]
-                let mut state = plans
+                let (mut state, backing_bytes, backing_allocations) = plans
                     .state
                     .build_fresh(segments, batch, metadata.as_ref(), control)
                     .map_err(map_build)?;
                 #[cfg(test)]
                 selected_fault.alter_state(&mut state)?;
-                Ok(state)
+                Ok((state, backing_bytes, backing_allocations))
             },
         )
-        .map_err(CanonicalStorageBuildError::into_runtime)?;
+        .map_err(StoreOutputStorageBuildError::into_runtime)?;
     Ok(ProfileStorage { state, metadata })
 }
 

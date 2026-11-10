@@ -5,8 +5,8 @@ use super::*;
 
 pub(super) enum TerminalDisposition {
     Success {
-        canonical_root: RetainedSlotIdentity,
-        evidence_root: RetainedSlotIdentity,
+        canonical_root: Option<RetainedSlotIdentity>,
+        evidence_root: Option<RetainedSlotIdentity>,
         set_id: RetainedSetId,
     },
     RichFailure {

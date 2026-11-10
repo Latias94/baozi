@@ -31,7 +31,7 @@ pub(super) fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Erro
         failure.diagnostics(),
         ImportLossDisposition::RejectedByLossPolicy,
     );
-    assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     drop(failure);
 
     let request = ImportRequest::new().with_caller_layer(ImportRequestLayer::new(

@@ -298,7 +298,9 @@ fn reflected_conversion_scales_only_thickness_and_displacement_with_exact_row_wo
     );
     assert_eq!(shape.rows_work().unwrap(), FIXTURE_ROW_WORK);
     let mut build = Control::default();
-    let actual = materialize_rows(&source, conversion, capacities, &mut build).unwrap();
+    let actual = materialize_rows(&source, conversion, capacities, &mut build)
+        .unwrap()
+        .0;
     assert_eq!((build.completed, build.strings), (FIXTURE_ROW_WORK, 0));
     assert!(same_material(
         actual.materials[0],
@@ -573,7 +575,9 @@ fn correspondence_rejects_all_table_shapes_ranges_sampler_state_and_texture_refe
     for table in 0..5 {
         for extra in [false, true] {
             let mut actual =
-                materialize_rows(&source, units(0.5), capacities, &mut Control::default()).unwrap();
+                materialize_rows(&source, units(0.5), capacities, &mut Control::default())
+                    .unwrap()
+                    .0;
             match table {
                 0 if extra => actual.images.push(source.images[0]),
                 0 => {
@@ -605,8 +609,9 @@ fn correspondence_rejects_all_table_shapes_ranges_sampler_state_and_texture_refe
         }
     }
     for fault in 0..10 {
-        let mut actual =
-            materialize_rows(&source, units(0.5), capacities, &mut Control::default()).unwrap();
+        let mut actual = materialize_rows(&source, units(0.5), capacities, &mut Control::default())
+            .unwrap()
+            .0;
         match fault {
             0 => actual.images[0].payload = TableRange::new(1, 3),
             1 => actual.images[0].payload = TableRange::new(0, 2),
@@ -632,8 +637,9 @@ fn correspondence_rejects_binding_behavior_uv_ranges_and_signed_zero_changes() {
     let source = fixture();
     let capacities = shape(&source).rows_capacities().unwrap();
     for fault in 0..17 {
-        let mut actual =
-            materialize_rows(&source, units(0.5), capacities, &mut Control::default()).unwrap();
+        let mut actual = materialize_rows(&source, units(0.5), capacities, &mut Control::default())
+            .unwrap()
+            .0;
         let binding = &mut actual.bindings[0];
         match fault {
             0 => binding.texture = StoredTextureIndex(1),
@@ -676,8 +682,9 @@ fn correspondence_rejects_material_identity_presence_and_each_factor_groups_bits
     let source = fixture();
     let capacities = shape(&source).rows_capacities().unwrap();
     for fault in 0..20 {
-        let mut actual =
-            materialize_rows(&source, units(0.5), capacities, &mut Control::default()).unwrap();
+        let mut actual = materialize_rows(&source, units(0.5), capacities, &mut Control::default())
+            .unwrap()
+            .0;
         let material = &mut actual.materials[0];
         let factors = material.factors;
         let mut emissive = factors.emission().factor();
@@ -778,8 +785,9 @@ fn correspondence_rejects_material_identity_presence_and_each_factor_groups_bits
 fn every_correspondence_action_propagates_interruption_and_rejects_omitted_work() {
     let source = fixture();
     let capacities = shape(&source).rows_capacities().unwrap();
-    let actual =
-        materialize_rows(&source, units(0.5), capacities, &mut Control::default()).unwrap();
+    let actual = materialize_rows(&source, units(0.5), capacities, &mut Control::default())
+        .unwrap()
+        .0;
     for stop in 0..FIXTURE_ROW_WORK {
         let mut control = Control {
             stop: Some(stop),
@@ -858,7 +866,9 @@ fn every_materialization_action_releases_all_five_buffers_on_interruption_and_un
     };
     let allocations = allocation_counter::measure(|| {
         let unwind = catch_unwind(AssertUnwindSafe(|| {
-            let actual = materialize_rows(&source, units(0.5), capacities, &mut control).unwrap();
+            let actual = materialize_rows(&source, units(0.5), capacities, &mut control)
+                .unwrap()
+                .0;
             std::hint::black_box(&actual);
             std::panic::resume_unwind(Box::new(0_u64));
         }));

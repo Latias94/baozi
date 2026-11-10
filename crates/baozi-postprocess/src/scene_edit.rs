@@ -6,37 +6,25 @@
 )]
 
 use crate::direct_error::FailureOwner;
+use crate::operation::PostProcessOwner;
 use crate::operation::runtime::{
-    EditBoundFinish, EditCompletion, EditDisposition, EditInvocationError, REJECTION_CODE,
+    EditInvocationError, EditOperation, EditOutputAssembly, REJECTION_CODE, RuntimeKeys,
     final_progress,
 };
-use crate::operation::{PostProcessOwner, PostProcessProgressPhase, PostProcessProgressUnit};
 #[cfg(test)]
 use crate::prepare::cleanup_tests::{self, Branch, Event};
 use crate::{PostProcessControlCause, PostProcessResourceEvidence};
 use baozi_core::__scene_integration::integration::{
-    PreparedFiniteSceneEditPublication, ResolvedSceneSpaceConversion, SceneCanonicalRootTag,
-    SceneEditAdmission, SceneEditCompileError, SceneEditEvidence, SceneEditEvidenceTag,
-    SceneEditGenerationRejection, SceneEditOutput, SceneEditPostflight, SceneEditRejection,
-    SceneEditTransaction, SceneEditValidationProof, SceneSpaceConversionIssue,
-    consume_finite_scene_edit_freeze_permit,
+    FiniteSceneEditPublication, ResolvedSceneSpaceConversion, SceneEditCandidate,
+    SceneEditCompileError, SceneEditEvidence, SceneEditGenerationRejection, SceneEditRejection,
+    SceneEditTransaction, SceneSpaceConversionIssue, build_finite_scene_edit,
+    publish_finite_scene_edit,
 };
 use baozi_core::{SceneValidationLimits, ValidatedScene};
-use baozi_operation::__retained_store_integration::activation::{
-    CanonicalActivationSeal, CanonicalActivationSlots, CanonicalFinal, CanonicalFreezeInterruption,
-    CanonicalFreezeInterruptionClass, CanonicalGenerationSlots, CanonicalOutputSlot,
-    CanonicalProofSlot, CanonicalSemanticWorkError, CanonicalValidationProgress,
-    CanonicalValidationSlots, FiniteActivatedSession, FiniteCanonicalActivationOutcome,
-    FiniteCanonicalCentralValidationOutcome, FiniteCanonicalFreezePermitIssue,
-    FiniteCanonicalInvocationOutcome, FiniteCanonicalOperationPublication, FiniteCentralCandidate,
-    FiniteSessionOutcomeOwner, StoreCanonicalRejection, StoreNeverActivatedCause,
-};
-use baozi_operation::__retained_store_integration::authority::{
-    CanonicalInheritanceSource, PreparedFiniteStoreEvidenceOnlyOutcome, PreparedFiniteStoreFallback,
-};
+use baozi_operation::__retained_store_integration::authority::PreparedFiniteStoreFallback;
 use baozi_operation::{
-    PublishedFiniteStoreFallbackParts, RecordBlock, StorePreparationFailureClass,
-    StoreRuntimeError, StoreTerminalCause, StoreWorkError,
+    FiniteStoreFacts, PublishedFiniteStoreFallbackParts, StorePreparationFailureClass,
+    StoreRuntimeError, StoreTerminalCause,
 };
 
 #[allow(
@@ -62,7 +50,6 @@ impl PreparedEdit<'_> {
     fn transaction<'a>(
         &'a mut self,
         input: &'a ValidatedScene,
-        admission: SceneEditAdmission,
     ) -> baozi_core::__scene_integration::integration::SceneEditTransaction<'a> {
         match self {
             Self::Selection {
@@ -70,7 +57,7 @@ impl PreparedEdit<'_> {
                 mappings,
                 digest,
                 limits,
-            } => admission.into_geometry_transaction(
+            } => SceneEditTransaction::geometry(
                 input,
                 replacements,
                 mappings.scratch(),
@@ -78,7 +65,7 @@ impl PreparedEdit<'_> {
                 *limits,
             ),
             Self::Space { resolved } => {
-                admission.into_space_transaction(*resolved, SceneValidationLimits::default())
+                SceneEditTransaction::space(*resolved, SceneValidationLimits::default())
             }
         }
     }
@@ -112,9 +99,6 @@ pub(crate) enum EditCause {
     },
     SpaceIssue {
         issue: SceneSpaceConversionIssue,
-    },
-    CentralValidation {
-        source: StoreWorkError,
     },
     Publication,
     PublicationRejected {
@@ -157,7 +141,7 @@ pub(crate) struct EditSemanticFailure {
     pub(crate) owner: FailureOwner,
 }
 impl EditFailure {
-    // Finalization borrows this entry-owned slot only after Host body teardown has completed.
+    // Finalization stores the original owner only after preparation buffers have been released.
     pub(crate) fn invocation(
         error: EditInvocationError,
         destination: &mut Option<EditInvocationError>,
@@ -201,7 +185,7 @@ pub(crate) enum EditTerminal {
 type EditResult = Result<EditTerminal, EditFailure>;
 
 // Construct an owning Operation result in this frame, then leave its error in the entry.
-fn finish_step<T>(
+pub(crate) fn finish_step<T>(
     complete: impl FnOnce() -> Result<T, EditInvocationError>,
     invocation_error: &mut Option<EditInvocationError>,
 ) -> Result<T, EditFailure> {
@@ -211,113 +195,65 @@ fn finish_step<T>(
     }
 }
 
-type EditOwner<'inv> = FiniteSessionOutcomeOwner<
-    'inv,
-    PostProcessOwner,
-    PostProcessProgressPhase,
-    PostProcessProgressUnit,
-    CanonicalInheritanceSource,
->;
-type EditActivation<'inv> = FiniteCanonicalActivationOutcome<
-    'inv,
-    PostProcessOwner,
-    PostProcessProgressPhase,
-    PostProcessProgressUnit,
-    SceneEditOutput,
-    SceneEditRejection,
-    RecordBlock,
-    SceneCanonicalRootTag,
-    CanonicalInheritanceSource,
->;
-type ActivatedEdit<'inv> = FiniteActivatedSession<
-    'inv,
-    PostProcessOwner,
-    PostProcessProgressPhase,
-    PostProcessProgressUnit,
-    SceneEditOutput,
-    RecordBlock,
-    SceneCanonicalRootTag,
-    CanonicalInheritanceSource,
->;
-type CentralEdit<'inv> = FiniteCanonicalCentralValidationOutcome<
-    'inv,
-    PostProcessOwner,
-    PostProcessProgressPhase,
-    PostProcessProgressUnit,
-    SceneEditOutput,
-    SceneEditValidationProof,
-    SceneEditRejection,
-    RecordBlock,
-    SceneCanonicalRootTag,
-    RecordBlock,
-    SceneEditEvidenceTag,
->;
-type EditCandidate<'inv> = FiniteCentralCandidate<
-    'inv,
-    PostProcessOwner,
-    PostProcessProgressPhase,
-    PostProcessProgressUnit,
-    SceneEditOutput,
-    SceneEditValidationProof,
-    RecordBlock,
-    SceneCanonicalRootTag,
-    RecordBlock,
-    SceneEditEvidenceTag,
->;
-
-pub(crate) struct EditCanonicalSlots<'inv> {
-    pub(crate) output: CanonicalOutputSlot<'inv, SceneEditOutput>,
-    pub(crate) proof: CanonicalProofSlot<'inv, SceneEditValidationProof>,
-    pub(crate) activation: CanonicalActivationSlots<'inv, SceneEditRejection>,
-    pub(crate) validation: CanonicalValidationSlots<'inv, SceneEditRejection>,
-}
-
-pub(crate) fn validate_changed<'inv>(
+pub(crate) fn build_changed(
     input: &ValidatedScene,
-    owner: EditOwner<'inv>,
-    slots: EditCanonicalSlots<'inv>,
-    admission: SceneEditAdmission,
+    assembly: &mut EditOutputAssembly<'_>,
+    keys: RuntimeKeys,
     mut data: PreparedEdit<'_>,
-    disposition: EditDisposition<'inv>,
-) -> Result<(), EditInvocationError> {
-    let mut transaction = data.transaction(input, admission);
-    let activated = activate_edit(owner, slots.output, slots.activation, &mut transaction)?;
-    let postflight = transaction.finish();
-    let activated = match activated {
-        FiniteCanonicalActivationOutcome::Activated(activated) => activated,
-        FiniteCanonicalActivationOutcome::Rejected(rejected) => {
-            drop(data);
-            #[cfg(test)]
-            cleanup_tests::record(Event::PreparedEditDropped);
-            return rejected.request_finish(disposition);
-        }
-        FiniteCanonicalActivationOutcome::NeverActivated(rejected) => {
-            drop(data);
-            #[cfg(test)]
-            cleanup_tests::record(Event::PreparedEditDropped);
-            return rejected.request_finish(disposition);
-        }
-    };
-    let central = validate_edit(activated, slots.proof, slots.validation, postflight)?;
+) -> Result<SceneEditCandidate, SceneEditRejection> {
+    #[cfg(test)]
+    cleanup_tests::record(Event::BuildStarted);
+    let candidate =
+        build_finite_scene_edit(data.transaction(input), assembly, keys.output_policy());
     drop(data);
     #[cfg(test)]
     cleanup_tests::record(Event::PreparedEditDropped);
-    central.request_finish(disposition)
+    candidate
 }
 
-pub(crate) fn finish_bound_edit(
-    finish: EditBoundFinish<'_, '_>,
-    did_attach: bool,
+pub(crate) fn finish_changed(
+    candidate: Result<SceneEditCandidate, SceneEditRejection>,
+    assembly: EditOutputAssembly<'_>,
     invocation_error: &mut Option<EditInvocationError>,
 ) -> EditResult {
-    if did_attach {
-        let completion = finish_step(|| finish.resume(), invocation_error)?;
-        return finish_edit(completion, invocation_error);
-    }
-    let facts = finish_step(
-        || finish.finish_unattached(final_progress()),
+    let candidate = match candidate {
+        Ok(candidate) => candidate,
+        Err(rejection) => {
+            let cause = core_requested(&rejection);
+            #[cfg(test)]
+            cleanup_tests::record(Event::Preparing(Branch::Rejected));
+            return match finish_step(|| assembly.reject(REJECTION_CODE), invocation_error) {
+                Ok(prepared) => Err(publish_fallback(prepared, cause)),
+                Err(error) => Err(error),
+            };
+        }
+    };
+    #[cfg(test)]
+    cleanup_tests::record(Event::Preparing(Branch::Candidate));
+    match finish_step(
+        || publish_finite_scene_edit(candidate, assembly, final_progress()),
         invocation_error,
-    )?;
+    )? {
+        FiniteSceneEditPublication::Success(published) => {
+            let (scene, evidence, facts) = published.into_parts();
+            #[cfg(test)]
+            cleanup_tests::record(Event::Frozen(facts.header().terminal_cause()));
+            Ok(EditTerminal::Changed {
+                scene,
+                evidence,
+                resources: PostProcessResourceEvidence::from_facts(facts),
+            })
+        }
+        FiniteSceneEditPublication::MinimalFallback { store } => Err(publish_fallback(
+            store,
+            EditCause::GenerationExhausted {
+                code: SceneEditGenerationRejection.stable_code(),
+            },
+        )),
+    }
+}
+
+pub(crate) fn finish_read_only(facts: FiniteStoreFacts) -> EditResult {
     let cause = facts.header().terminal_cause();
     let resources = PostProcessResourceEvidence::from_facts(facts);
     match cause {
@@ -337,227 +273,15 @@ pub(crate) fn finish_bound_edit(
     }
 }
 
-fn finish_edit(
-    completion: EditCompletion<'_>,
+pub(crate) fn reject_operation(
+    operation: EditOperation<'_>,
     invocation_error: &mut Option<EditInvocationError>,
 ) -> EditResult {
-    match completion.outcome {
-        FiniteCanonicalInvocationOutcome::Operation(operation) => {
-            let publication = finish_step(|| operation.finish(final_progress()), invocation_error)?;
-            match publication {
-                FiniteCanonicalOperationPublication::EvidenceOnly(
-                    PreparedFiniteStoreEvidenceOnlyOutcome::Success(prepared),
-                ) => Ok(EditTerminal::Unchanged {
-                    resources: {
-                        let parts = prepared.handoff();
-                        PostProcessResourceEvidence::from_evidence_only(
-                            parts.facts,
-                            parts.terminal_account,
-                        )
-                    },
-                }),
-                FiniteCanonicalOperationPublication::EvidenceOnly(
-                    PreparedFiniteStoreEvidenceOnlyOutcome::MinimalFallback(prepared),
-                )
-                | FiniteCanonicalOperationPublication::MinimalFallback(prepared) => {
-                    Err(publish_fallback(prepared, EditCause::Publication))
-                }
-            }
-        }
-        FiniteCanonicalInvocationOutcome::Candidate(candidate) => {
-            #[cfg(test)]
-            cleanup_tests::record(Event::Preparing(Branch::Candidate));
-            publish_candidate(candidate, completion.generation, invocation_error)
-        }
-        FiniteCanonicalInvocationOutcome::Rejected(rejected) => {
-            let cause = core_rejection(rejected.cause());
-            #[cfg(test)]
-            cleanup_tests::record(Event::Preparing(Branch::Rejected));
-            Err(resolve_fallback(
-                || rejected.prepare_minimal_fallback(),
-                cause,
-                invocation_error,
-            ))
-        }
-        FiniteCanonicalInvocationOutcome::NeverActivated(rejected) => {
-            let cause = match rejected.cause() {
-                StoreNeverActivatedCause::Runtime(cause) => cause.clone().into(),
-                StoreNeverActivatedCause::Requested(cause) => core_requested(cause),
-            };
-            #[cfg(test)]
-            cleanup_tests::record(Event::Preparing(Branch::NeverActivated));
-            Err(resolve_fallback(
-                || rejected.prepare_minimal_fallback(),
-                cause,
-                invocation_error,
-            ))
-        }
-        FiniteCanonicalInvocationOutcome::CentralRejected(rejected) => {
-            let cause = core_rejection(rejected.cause());
-            #[cfg(test)]
-            cleanup_tests::record(Event::Preparing(Branch::CentralRejected));
-            Err(resolve_fallback(
-                || rejected.prepare_minimal_fallback(),
-                cause,
-                invocation_error,
-            ))
-        }
-        FiniteCanonicalInvocationOutcome::Interrupted(interrupted) => {
-            let source = interrupted.cause();
-            let cause = match source.control_cause() {
-                Some(control) => EditCause::control(control.clone()),
-                None => EditCause::CentralValidation {
-                    source: source.clone(),
-                },
-            };
-            #[cfg(test)]
-            cleanup_tests::record(Event::Preparing(Branch::Interrupted));
-            Err(resolve_fallback(
-                || interrupted.prepare_minimal_fallback(),
-                cause,
-                invocation_error,
-            ))
-        }
-        FiniteCanonicalInvocationOutcome::Fallback(fallback) => {
-            let cause = fallback.cause().clone().into();
-            #[cfg(test)]
-            cleanup_tests::record(Event::Preparing(Branch::MinimalFallback));
-            Err(resolve_fallback(
-                || fallback.prepare_minimal_fallback(),
-                cause,
-                invocation_error,
-            ))
-        }
-    }
-}
-
-#[inline(never)]
-fn activate_edit<'inv>(
-    owner: EditOwner<'inv>,
-    output_slot: CanonicalOutputSlot<'inv, SceneEditOutput>,
-    activation_slots: CanonicalActivationSlots<'inv, SceneEditRejection>,
-    transaction: &mut SceneEditTransaction<'_>,
-) -> Result<EditActivation<'inv>, EditInvocationError> {
-    owner.plan_and_activate_scoped(output_slot, activation_slots, |mut planning| {
-        let ready = planning
-            .with_semantic_work(|semantic| transaction.preflight(semantic))
-            .map_err(|cause| match cause {
-                CanonicalSemanticWorkError::Runtime(cause) => SceneEditRejection::Runtime(cause),
-                CanonicalSemanticWorkError::Rejected(cause) => cause,
-            });
-        let (plan, completion) = match ready {
-            Ok(ready) => ready,
-            Err(cause) => return planning.reject(cause, REJECTION_CODE),
-        };
-        #[cfg(test)]
-        cleanup_tests::record(Event::Planned);
-        match planning.seal_activation(plan, completion) {
-            CanonicalActivationSeal::Sealed(permit) => permit.activate(|lane, plan| {
-                #[cfg(test)]
-                cleanup_tests::record(Event::Materializing);
-                plan.materialize(lane)
-            }),
-            CanonicalActivationSeal::Unsealed(failure) => failure.finish(),
-        }
-    })
-}
-
-#[inline(never)]
-fn validate_edit<'inv>(
-    activated: ActivatedEdit<'inv>,
-    proof_slot: CanonicalProofSlot<'inv, SceneEditValidationProof>,
-    validation_slots: CanonicalValidationSlots<'inv, SceneEditRejection>,
-    postflight: SceneEditPostflight<'_>,
-) -> Result<CentralEdit<'inv>, EditInvocationError> {
-    activated.validate_centrally(
-        proof_slot,
-        validation_slots,
-        CanonicalValidationProgress::new(
-            PostProcessProgressPhase::Validation,
-            PostProcessProgressUnit::WorkItems,
-        ),
-        |lane, output| {
-            #[cfg(test)]
-            cleanup_tests::record(Event::BuildingEvidence);
-            postflight.build_evidence(lane, output)
-        },
-        |planning, output| {
-            #[cfg(test)]
-            cleanup_tests::record(Event::Validating);
-            postflight.validate_candidate(planning, output)
-        },
-    )
-}
-
-#[inline(never)]
-fn publish_candidate<'inv>(
-    candidate: CanonicalFinal<EditCandidate<'inv>>,
-    generation_slots: CanonicalGenerationSlots<'inv, SceneEditGenerationRejection>,
-    invocation_error: &mut Option<EditInvocationError>,
-) -> EditResult {
-    let freeze = finish_step(
-        || candidate.try_issue_freeze_permit(generation_slots.interruption, final_progress()),
-        invocation_error,
-    )?;
-    let permit = match freeze {
-        FiniteCanonicalFreezePermitIssue::Ready(permit) => permit,
-        FiniteCanonicalFreezePermitIssue::Interrupted(rooted) => {
-            let cause = publication_interruption(rooted.cause());
-            return Err(resolve_fallback(
-                || rooted.prepare_minimal_fallback(),
-                cause,
-                invocation_error,
-            ));
-        }
-        FiniteCanonicalFreezePermitIssue::DestinationRejected(rooted) => {
-            let cause = publication_interruption(rooted.cause());
-            return Err(resolve_fallback(
-                || rooted.prepare_minimal_fallback(),
-                cause,
-                invocation_error,
-            ));
-        }
-    };
     let prepared = finish_step(
-        || consume_finite_scene_edit_freeze_permit(permit, generation_slots.rejection),
+        || operation.prepare_minimal_fallback(REJECTION_CODE),
         invocation_error,
     )?;
-    match prepared {
-        PreparedFiniteSceneEditPublication::Success(prepared) => {
-            let (scene, evidence, facts) = prepared.handoff().into_parts();
-            #[cfg(test)]
-            cleanup_tests::record(Event::Frozen(facts.header().terminal_cause()));
-            let resources = PostProcessResourceEvidence::from_facts(facts);
-            Ok(EditTerminal::Changed {
-                scene,
-                evidence,
-                resources,
-            })
-        }
-        PreparedFiniteSceneEditPublication::MinimalFallback { store } => Err(publish_fallback(
-            store,
-            EditCause::GenerationExhausted {
-                code: SceneEditGenerationRejection.stable_code(),
-            },
-        )),
-    }
-}
-
-fn publication_interruption(cause: &CanonicalFreezeInterruption) -> EditCause {
-    if let Some(control) = cause.control_cause() {
-        return EditCause::control(control.clone());
-    }
-    let class = match cause.class() {
-        CanonicalFreezeInterruptionClass::Control => StorePreparationFailureClass::Control,
-        CanonicalFreezeInterruptionClass::ProductGraph => {
-            StorePreparationFailureClass::ProductGraph
-        }
-        CanonicalFreezeInterruptionClass::Ledger => StorePreparationFailureClass::Ledger,
-    };
-    EditCause::PublicationRejected {
-        class,
-        code: cause.stable_code(),
-    }
+    Err(publish_fallback(prepared, EditCause::Publication))
 }
 
 fn core_requested(cause: &SceneEditRejection) -> EditCause {
@@ -588,33 +312,6 @@ fn core_requested(cause: &SceneEditRejection) -> EditCause {
         SceneEditRejection::MorphDependency { semantic } => EditCause::MorphDependency {
             semantic: *semantic,
         },
-    }
-}
-
-fn core_rejection(cause: &StoreCanonicalRejection<SceneEditRejection>) -> EditCause {
-    match cause {
-        StoreCanonicalRejection::Runtime(cause) => cause.clone().into(),
-        StoreCanonicalRejection::Requested(cause) => core_requested(cause),
-    }
-}
-
-fn resolve_fallback<C>(
-    prepare: impl FnOnce() -> Result<
-        baozi_operation::__retained_store_integration::activation::VerifiedMinimalFallback<
-            C,
-            PreparedFiniteStoreFallback,
-        >,
-        EditInvocationError,
-    >,
-    cause: EditCause,
-    invocation_error: &mut Option<EditInvocationError>,
-) -> EditFailure {
-    match prepare() {
-        Ok(fallback) => {
-            let (prepared, _) = fallback.into_parts();
-            publish_fallback(prepared, cause)
-        }
-        Err(source) => EditFailure::invocation(source, invocation_error),
     }
 }
 

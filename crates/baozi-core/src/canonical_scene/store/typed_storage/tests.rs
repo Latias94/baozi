@@ -1,4 +1,3 @@
-use super::build::{NodeStoragePlan, TypedStorageBuildControl, TypedStorageBuildError};
 use super::finite::FiniteScalarPool;
 use super::validation::TypedStorageValidationControl;
 use super::*;
@@ -19,18 +18,6 @@ impl TypedStorageValidationControl for Control {
         let value = action();
         self.completed += 1;
         Ok(Some(value))
-    }
-}
-
-impl TypedStorageBuildControl for &mut Control {
-    type Error = ();
-
-    fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, ()> {
-        TypedStorageValidationControl::run_unit(*self, action)?.ok_or(())
-    }
-
-    fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, ()> {
-        TypedStorageBuildControl::run_unit(self, action)
     }
 }
 
@@ -552,82 +539,4 @@ fn ordered_typed_children_and_authored_transform_variants_remain_explicit() {
         storage.validate(&mut Control::default(), 3, 2, 0, &mut [], &mut []),
         Ok(false)
     );
-}
-
-struct BuildControl;
-impl TypedStorageBuildControl for BuildControl {
-    type Error = ();
-    fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, ()> {
-        Ok(action())
-    }
-    fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, ()> {
-        Ok(action())
-    }
-}
-
-#[test]
-fn matrix_trs_replacement_reuses_one_node_layout_and_retains_name_and_child_ranges() {
-    let source = NodeStorage {
-        transform_scalar_count: 16,
-        nodes: vec![
-            StoredNode {
-                children: TableRange::new(0, 1),
-                transform: StoredTransform::Synthetic,
-                name: None,
-                camera: None,
-                light: None,
-            },
-            StoredNode {
-                children: TableRange::new(1, 0),
-                transform: StoredTransform::Matrix(Mat4::IDENTITY),
-                name: Some(TextRange(TableRange::new(0, 4))),
-                camera: None,
-                light: None,
-            },
-        ],
-        children: vec![StoredNodeIndex(1)],
-        names: b"name".to_vec(),
-    };
-    let replacement = AuthoredTransform::identity_trs();
-    let plan = NodeStoragePlan::for_storage(&source).unwrap();
-    let rewritten = plan.rewrite(&source, 1, replacement, BuildControl).unwrap();
-    assert_eq!(rewritten.transform_scalar_count, 10);
-    assert!(
-        rewritten.nodes[1]
-            .transform
-            .authored()
-            .unwrap()
-            .has_same_authored_bits(replacement)
-    );
-    assert!(matches!(
-        source.nodes[1].transform,
-        StoredTransform::Matrix(_)
-    ));
-    assert_eq!(
-        rewritten.nodes[1].name.unwrap().get(&rewritten.names),
-        Some("name")
-    );
-    assert_eq!(rewritten.roots(), source.roots());
-    assert_eq!(
-        rewritten.validate(&mut Control::default(), 2, 1, 4, &mut [], &mut []),
-        Ok(true)
-    );
-
-    // Interrupt every row, child, and UTF-8 copy action. Partially built vectors must
-    // be released even when the central control refuses the next action.
-    for reject_before in 0..usize::try_from(plan.work().unwrap()).unwrap() {
-        let mut control = Control {
-            completed: 0,
-            reject_before: Some(reject_before),
-        };
-        let allocations = allocation_counter::measure(|| {
-            assert!(matches!(
-                plan.rewrite(&source, 1, replacement, &mut control),
-                Err(TypedStorageBuildError::Control(())),
-            ));
-        });
-        assert_eq!(control.completed, reject_before);
-        assert_eq!(allocations.count_current, 0);
-        assert_eq!(allocations.bytes_current, 0);
-    }
 }

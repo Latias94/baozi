@@ -930,7 +930,9 @@ fn import_validation_cancellation_preserves_draft_stage_and_releases_validation_
                 ImportProgressPhase,
                 ImportProgressUnit,
             >| {
-                if event.phase() == ImportProgressPhase::Validate {
+                if event.phase() == ImportProgressPhase::Validate
+                    && event.unit() == ImportProgressUnit::WorkUnits
+                {
                     observed_validation_events.fetch_add(1, Ordering::AcqRel);
                     observer_state.armed.store(true, Ordering::Release);
                 }
@@ -966,7 +968,49 @@ fn import_validation_cancellation_preserves_draft_stage_and_releases_validation_
         .dimension(ImportDimension::CanonicalOutputBytes)
         .expect("canonical output evidence");
     assert_eq!(output.committed(), 0);
-    assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
+}
+
+#[test]
+fn validation_observer_cancellation_preserves_the_materialized_draft_boundary() {
+    let validation_events = Arc::new(AtomicUsize::new(0));
+    let observed_validation_events = Arc::clone(&validation_events);
+    let control = ImportOperationControl::default().with_progress_observer(
+        move |event: baozi_operation::ProgressEvent<ImportProgressPhase, ImportProgressUnit>| {
+            if event.phase() == ImportProgressPhase::Validate
+                && event.unit() == ImportProgressUnit::WorkUnits
+            {
+                observed_validation_events.fetch_add(1, Ordering::AcqRel);
+                ProgressDecision::Cancel
+            } else {
+                ProgressDecision::Continue
+            }
+        },
+    );
+    let request = request_for(DeepSceneImporter);
+
+    let failure = read_bytes(
+        &request,
+        AssetPath::new("asset.validation-cancel").expect("valid validation cancellation source"),
+        b"primary",
+        control,
+    )
+    .expect_err("the validation observer must reject before central validation and publication");
+
+    let ImportCause::Scope(abort) = failure.cause() else {
+        panic!("expected observer cancellation through an operation scope")
+    };
+    assert!(matches!(
+        abort.cause(),
+        ScopeAbortCause::Control(ControlCause::Cancelled {
+            origin: CancellationOrigin::Observer,
+        })
+    ));
+    assert_eq!(validation_events.load(Ordering::Acquire), 1);
+    assert_eq!(failure.last_completed().phase(), ImportPhase::DraftBuilt);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
+    assert_eq!(failure.ledger().current_live_bytes(), 0);
+    assert_eq!(failure.ledger().active_reservations(), 0);
 }
 
 #[test]
@@ -1008,5 +1052,5 @@ fn final_progress_can_trigger_signal_cancellation_at_the_last_publication_checkp
         .dimension(ImportDimension::CanonicalOutputBytes)
         .expect("canonical output evidence");
     assert_eq!(output.committed(), 0);
-    assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
 }

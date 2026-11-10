@@ -28,6 +28,7 @@ use crate::scope::{
     FailureEvidenceStorage, ParseContext, ParseContextParts, ParseFailureKind, read_opened_asset,
 };
 use crate::source_scope::{LiveSourceScopeRecord, SourceScopeRecord};
+use crate::store::ImportParserOutcome;
 #[cfg(test)]
 use crate::store::ImportStoreBodyParts;
 use crate::store::{
@@ -37,13 +38,11 @@ use crate::store::{
     ImportStoreSessionOwner, ImportStoreTerminalEvidence, ImportStoreTerminalOutcome, finish_scene,
     try_import_store_bootstrap,
 };
-use baozi_core::__scene_integration::integration::SceneParseOutcome;
 use baozi_core::FormatId;
 use baozi_io::{
     __semantic_identity::same_authority_resolver_v1, AssetIo, AssetOpenError, AssetOpenErrorKind,
     AssetOpenStage, AssetPath, AuthorityDomain, OpenedAsset,
 };
-use baozi_operation::__retained_store_integration::activation::CanonicalBoundBodyError;
 use baozi_operation::{ControlCause, LedgerLimitsError, PhysicalStorageAccount};
 use std::cell::RefCell;
 use std::marker::PhantomData;
@@ -178,74 +177,35 @@ fn run_import_session(
     let (account, bootstrap) =
         prepare_import_entry(request, bootstrap).map_err(ImportRunError::initialization)?;
     let (ledger_plan, start_plan, bootstrap) = bootstrap.into_bound_parts();
-    let mut host = ImportStoreInvocationRoot::new();
-    let mut source = Some(source);
-    let mut bootstrap = Some(bootstrap);
-    let mut startup_error = None;
-    let mut data = None;
-    let mut finish_request = None;
-    let body = {
-        let source = &mut source;
-        let bootstrap = &mut bootstrap;
-        let startup_error = &mut startup_error;
-        let data = &mut data;
-        let finish_request = &mut finish_request;
-        host.run_bound_body(
+    let mut root = ImportStoreInvocationRoot::new();
+    let bound =
+        baozi_operation::__retained_store_integration::authority::RetainedStoreOperation::bind(
+            root.startup(),
             control,
             ledger_plan,
             &account,
             start_plan,
-            move |parts, disposition| {
-                let bootstrap = bootstrap
-                    .take()
-                    .expect("the retained import body starts once");
-                let store = match ImportStoreSessionOwner::try_attach_in_body(parts, bootstrap) {
-                    Ok(store) => store,
-                    Err(_cause) => {
-                        *startup_error = Some(ImportRunError::retained_store_initialization(
-                            "retained-store-start-rejected",
-                        ));
-                        return;
-                    }
-                };
-                #[cfg(feature = "tracing")]
-                let _span = tracing::info_span!("baozi.import").entered();
-                let data = data.insert(ImportSessionData::new(
-                    request,
-                    source
-                        .take()
-                        .expect("the outer frame retains the import source"),
-                ));
-                let mut session = ImportSession::new(request, primary_io, resolver, data, store);
-                let execution = match bytes {
-                    Some(bytes) => session.execute_bytes(bytes, SessionCreatedProof::new()),
-                    None => session.execute(SessionCreatedProof::new()),
-                };
-                let (store, outcome) = session.stage(execution);
-                *finish_request = Some(store.request_finish(disposition, outcome));
-            },
         )
+        .map_err(|_| {
+            ImportRunError::retained_store_initialization("retained-store-start-rejected")
+        })?;
+    let store = ImportStoreSessionOwner::try_attach_in_body(bound, bootstrap).map_err(|_| {
+        ImportRunError::retained_store_initialization("retained-store-start-rejected")
+    })?;
+    let mut data = ImportSessionData::new(request, source);
+    let (finish, finish_request) = {
+        #[cfg(feature = "tracing")]
+        let _span = tracing::info_span!("baozi.import").entered();
+        let mut session = ImportSession::new(request, primary_io, resolver, &mut data, store);
+        let execution = match bytes {
+            Some(bytes) => session.execute_bytes(bytes, SessionCreatedProof::new()),
+            None => session.execute(SessionCreatedProof::new()),
+        };
+        let (store, outcome) = session.stage(execution);
+        store
+            .into_finish(outcome)
+            .map_err(|_| data.finalization_error())?
     };
-    if let Some(cause) = startup_error {
-        return Err(cause);
-    }
-    let body = match body {
-        Err(CanonicalBoundBodyError::Start(_cause)) => {
-            return Err(ImportRunError::retained_store_initialization(
-                "retained-store-start-rejected",
-            ));
-        }
-        body => body,
-    };
-    let data = data
-        .ok_or_else(|| ImportRunError::finalization("canonical-failure-finalization-contained"))?;
-    let finish_request = finish_request
-        .ok_or_else(|| data.finalization_error())?
-        .map_err(|_cause| data.finalization_error())?;
-    let finish = body
-        .map_err(|_| data.finalization_error())?
-        .into_attached()
-        .map_err(|_| data.finalization_error())?;
     data.finish(finish, finish_request)
 }
 
@@ -394,7 +354,7 @@ impl<'a, 'session, 'inv> ImportSession<'a, 'session, 'inv> {
     fn stage(
         self,
         execution: Result<(), ImportCause>,
-    ) -> (ImportStoreSessionOwner<'inv>, SceneParseOutcome) {
+    ) -> (ImportStoreSessionOwner<'inv>, ImportParserOutcome) {
         let outcome = self.data.stage_execution(execution);
         (self.store, outcome)
     }
@@ -1104,7 +1064,7 @@ impl<'a, 'session, 'inv> ImportSession<'a, 'session, 'inv> {
 }
 
 impl ImportSessionData {
-    fn stage_execution(&mut self, execution: Result<(), ImportCause>) -> SceneParseOutcome {
+    fn stage_execution(&mut self, execution: Result<(), ImportCause>) -> ImportParserOutcome {
         let staging = match execution.and_then(|()| self.stage_success()) {
             Ok(staging) => staging,
             Err(cause) => ImportSessionStaging::Failure {
@@ -1116,8 +1076,8 @@ impl ImportSessionData {
             },
         };
         let outcome = match &staging {
-            ImportSessionStaging::Success { .. } => SceneParseOutcome::Accepted,
-            ImportSessionStaging::Failure { .. } => SceneParseOutcome::Rejected,
+            ImportSessionStaging::Success { .. } => ImportParserOutcome::Accepted,
+            ImportSessionStaging::Failure { .. } => ImportParserOutcome::Rejected,
         };
         self.staging = Some(staging);
         let report = self.take_report_staging();
@@ -1210,11 +1170,7 @@ impl ImportSessionData {
         let source = self.source;
         let mut last_completed = self.last_completed;
         match terminal {
-            ImportStoreTerminalOutcome::Success {
-                scene,
-                report,
-                evidence,
-            } => {
+            ImportStoreTerminalOutcome::Success { scene, evidence } => {
                 last_completed = ImportPhaseEvidence::new(ImportPhase::Validated);
                 let TerminalReportEvidence {
                     detection,
@@ -1226,7 +1182,6 @@ impl ImportSessionData {
                 } = staging;
                 Ok(ImportReport::from_parts(ImportReportParts {
                     scene,
-                    scene_report: report,
                     source,
                     format,
                     detection,
@@ -1240,49 +1195,31 @@ impl ImportSessionData {
                     last_completed,
                 }))
             }
-            ImportStoreTerminalOutcome::RichFailure {
-                failure,
-                evidence,
-                control_cause,
-                cause_authority: _,
-            } => {
-                let cause = control_cause.map_or_else(
-                    || operation_terminal_cause(&evidence),
-                    |cause| ImportCause::Scope(ScopeAbort::new(ScopeAbortCause::Control(cause))),
-                );
-                Err(ImportRunError::operation(terminal_failure(
-                    TerminalFailureCause {
-                        context: AccountedErrorContext::new(cause, None),
-                        terminal_control_cause: None,
-                    },
-                    source,
-                    Some(format.id().clone()),
-                    staging,
-                    crate::ImportLedgerSnapshot::from_store(evidence),
-                    ImportFailureStoreOwner::Rich { _owner: failure },
-                    last_completed,
-                )))
-            }
             ImportStoreTerminalOutcome::MinimalFallback {
                 fallback,
                 evidence,
                 control_cause,
-                cause_authority: _,
+                cause_authority,
             } => {
-                let cause = control_cause.map_or_else(
-                    || operation_terminal_cause(&evidence),
-                    |cause| ImportCause::Scope(ScopeAbort::new(ScopeAbortCause::Control(cause))),
-                );
-                Err(ImportRunError::operation(terminal_failure(
+                let cause = select_terminal_failure_cause(
                     TerminalFailureCause {
-                        context: AccountedErrorContext::new(cause, None),
+                        context: AccountedErrorContext::new(
+                            operation_terminal_cause(&evidence),
+                            None,
+                        ),
                         terminal_control_cause: None,
                     },
+                    &evidence,
+                    control_cause,
+                    cause_authority,
+                );
+                Err(ImportRunError::operation(terminal_failure(
+                    cause,
                     source,
                     Some(format.id().clone()),
                     staging,
                     crate::ImportLedgerSnapshot::from_store(evidence),
-                    ImportFailureStoreOwner::Minimal { _owner: fallback },
+                    ImportFailureStoreOwner { _owner: fallback },
                     last_completed,
                 )))
             }
@@ -1310,24 +1247,6 @@ impl ImportSessionData {
                     "failed-import-produced-canonical-success",
                 ));
             }
-            ImportStoreTerminalOutcome::RichFailure {
-                failure,
-                evidence,
-                control_cause,
-                cause_authority,
-            } => {
-                let cause =
-                    select_terminal_failure_cause(cause, &evidence, control_cause, cause_authority);
-                terminal_failure(
-                    cause,
-                    source,
-                    selected_format,
-                    staging,
-                    crate::ImportLedgerSnapshot::from_store(evidence),
-                    ImportFailureStoreOwner::Rich { _owner: failure },
-                    last_completed,
-                )
-            }
             ImportStoreTerminalOutcome::MinimalFallback {
                 fallback,
                 evidence,
@@ -1342,7 +1261,7 @@ impl ImportSessionData {
                     selected_format,
                     staging,
                     crate::ImportLedgerSnapshot::from_store(evidence),
-                    ImportFailureStoreOwner::Minimal { _owner: fallback },
+                    ImportFailureStoreOwner { _owner: fallback },
                     last_completed,
                 )
             }
@@ -1870,10 +1789,10 @@ mod tests {
                 );
                 session
                     .store
-                    .request_finish(disposition, SceneParseOutcome::Rejected)
+                    .request_finish(disposition, ImportParserOutcome::Rejected)
                     .unwrap();
             })
             .unwrap();
-        let _finish = finish;
+        drop(finish);
     }
 }

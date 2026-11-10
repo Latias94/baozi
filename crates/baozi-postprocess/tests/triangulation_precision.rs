@@ -322,7 +322,7 @@ fn precision_contract_sparse_f64_large_logical_domain_keeps_work_and_storage_bou
     });
     let resources = outcome.resources();
     assert!(resources.peak_staging_bytes() < 64 * 1024);
-    assert!(resources.committed_canonical_bytes() < 64 * 1024);
+    assert_eq!(resources.committed_scene_outputs(), 1);
     assert!(resources.attempted_work_actions() < 100_000);
 }
 
@@ -367,6 +367,6 @@ fn precision_contract_degenerate_f64_polygon_returns_numeric_cause_and_original_
         let resources = failure.resources().unwrap();
         assert_eq!(resources.current_live_bytes(), 0);
         assert_eq!(resources.active_reservations(), 0);
-        assert_eq!(resources.committed_canonical_bytes(), 0);
+        assert_eq!(resources.committed_scene_outputs(), 0);
     }
 }

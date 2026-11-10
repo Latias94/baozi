@@ -16,28 +16,6 @@ pub use crate::canonical_scene::store::typed_storage::edit::selected::{
 
 pub(super) const TARGET_WORDS: usize = 18;
 
-impl SceneEditAdmission {
-    pub fn into_geometry_transaction<'a>(
-        self,
-        input: &'a ValidatedScene,
-        replacements: &'a [SceneGeometryReplacement<'a>],
-        scratch: SceneGeometryPlanScratch<'a>,
-        digest: OptionsDigest,
-        limits: SceneValidationLimits,
-    ) -> SceneEditTransaction<'a> {
-        let mut transaction = self.transaction(
-            input,
-            EditRequest::Selection {
-                replacements,
-                digest,
-            },
-            limits,
-        );
-        transaction.selection_scratch = Some(scratch);
-        transaction
-    }
-}
-
 pub(super) fn plan<'a, C: TypedStorageBuildControl<Error = StoreRuntimeError>>(
     input: &'a ValidatedScene,
     replacements: &'a [SceneGeometryReplacement<'a>],
@@ -48,8 +26,7 @@ pub(super) fn plan<'a, C: TypedStorageBuildControl<Error = StoreRuntimeError>>(
     if replacements.is_empty() {
         return Err(SceneEditCompileError::InvalidTarget.into());
     }
-    let (corners, faces) =
-        checked_counts(replacements).ok_or(SceneEditCompileError::SizeOverflow)?;
+    let (corners, faces) = checked_counts(replacements, control)?;
     u32::try_from(
         corners
             .checked_add(schema::SELECTION_CORNER_PREFIX_FIELDS)
@@ -172,27 +149,48 @@ pub(super) fn plan<'a, C: TypedStorageBuildControl<Error = StoreRuntimeError>>(
     Ok((EditStoragePlan::Selection(geometry), pending))
 }
 
-fn checked_counts(replacements: &[SceneGeometryReplacement<'_>]) -> Option<(usize, usize)> {
-    replacements.iter().try_fold(
-        (0_usize, replacements.len().checked_mul(TARGET_WORDS)?),
-        |(corners, faces), replacement| match replacement.origins {
-            Some(origins) => Some((
-                corners.checked_add(origins.triangles.len().checked_mul(3)?)?,
-                faces.checked_add(origins.face_offsets.len())?,
-            )),
-            None => Some((corners, faces)),
-        },
-    )
+fn checked_counts<C: TypedStorageBuildControl<Error = StoreRuntimeError>>(
+    replacements: &[SceneGeometryReplacement<'_>],
+    control: &mut C,
+) -> Result<(usize, usize), SceneEditRejection> {
+    let mut counts = (
+        0_usize,
+        replacements
+            .len()
+            .checked_mul(TARGET_WORDS)
+            .ok_or(SceneEditCompileError::SizeOverflow)?,
+    );
+    for replacement in replacements {
+        counts = control
+            .run_unit(|| match replacement.origins {
+                Some(origins) => Some((
+                    counts
+                        .0
+                        .checked_add(origins.triangles.len().checked_mul(3)?)?,
+                    counts.1.checked_add(origins.face_offsets.len())?,
+                )),
+                None => Some(counts),
+            })?
+            .ok_or(SceneEditCompileError::SizeOverflow)?;
+    }
+    Ok(counts)
 }
-pub(super) fn corner_count(replacements: &[SceneGeometryReplacement<'_>]) -> usize {
-    checked_counts(replacements)
-        .expect("sealed selected evidence cardinalities")
-        .0
-}
-pub(super) fn face_count(replacements: &[SceneGeometryReplacement<'_>]) -> usize {
-    checked_counts(replacements)
-        .expect("sealed selected evidence cardinalities")
-        .1
+
+/// The final sealed mapping carries the prefix totals, so facts do not rescan the selection.
+pub(super) fn evidence_counts(plan: GeometrySelectionPlan<'_>) -> Option<(usize, usize)> {
+    let last = plan.edits().len().checked_sub(1)?;
+    let mapping = plan.mapping(last);
+    let origins = plan.edits()[last].origins;
+    let corner_tail = origins.map_or(Some(0), |origins| origins.triangles.len().checked_mul(3))?;
+    let face_tail = origins.map_or(0, |origins| origins.face_offsets.len());
+    Some((
+        mapping.corner_offset.checked_add(corner_tail)?,
+        plan.edits()
+            .len()
+            .checked_mul(TARGET_WORDS)?
+            .checked_add(mapping.face_offset)?
+            .checked_add(face_tail)?,
+    ))
 }
 
 pub(super) fn target_words(plan: GeometrySelectionPlan<'_>, index: usize) -> [u32; TARGET_WORDS] {

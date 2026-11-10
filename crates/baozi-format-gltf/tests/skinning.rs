@@ -28,7 +28,7 @@ fn skinned_triangle_with_unselected_joint() -> String {
 
 #[test]
 fn imports_skinned_triangle_with_node_level_binding() -> TestResult<()> {
-    let (report, diagnostics) = import_assets(
+    let (_report, diagnostics) = import_assets(
         "models/skin.gltf",
         [
             ("models/skin.gltf", skinned_triangle_gltf()),
@@ -38,7 +38,6 @@ fn imports_skinned_triangle_with_node_level_binding() -> TestResult<()> {
     )?;
 
     assert!(diagnostics.is_empty());
-    assert!(report.scene().canonical_block_count() > 0);
     Ok(())
 }
 
@@ -130,7 +129,7 @@ fn imports_only_the_selected_scenes_referenced_skin() -> TestResult<()> {
   ]"#,
     )
     .into_bytes();
-    let (report, diagnostics) = import_assets(
+    let (_report, diagnostics) = import_assets(
         "models/skin.gltf",
         [
             ("models/skin.gltf", gltf),
@@ -140,7 +139,6 @@ fn imports_only_the_selected_scenes_referenced_skin() -> TestResult<()> {
     )?;
 
     assert!(diagnostics.is_empty());
-    assert!(report.scene().canonical_block_count() > 0);
     Ok(())
 }
 
@@ -280,7 +278,7 @@ fn higher_influence_set_requires_its_weight_partner_before_dependency_io() -> Te
 
 #[test]
 fn skin_without_inverse_bind_matrices_uses_identity_defaults() -> TestResult<()> {
-    let (report, diagnostics) = import_assets(
+    let (_report, diagnostics) = import_assets(
         "models/skin.gltf",
         [
             (
@@ -293,7 +291,6 @@ fn skin_without_inverse_bind_matrices_uses_identity_defaults() -> TestResult<()>
     )?;
 
     assert!(diagnostics.is_empty());
-    assert!(report.scene().canonical_block_count() > 0);
     Ok(())
 }
 

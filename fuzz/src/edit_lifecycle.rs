@@ -259,8 +259,13 @@ fn finish_edit(
             assert!(report.matches_scene(scene));
             assert_eq!(report.resources().current_live_bytes(), 0);
             assert_eq!(report.resources().active_reservations(), 0);
+            assert_eq!(
+                report.resources().work_action_contract(),
+                "typed-scene-preparation-actions/v8"
+            );
             match report.disposition() {
                 PostProcessRunDisposition::Changed => {
+                    assert_eq!(report.resources().committed_scene_outputs(), 1);
                     assert_ne!(scene.generation(), before.generation);
                     if let Some(stale) = before.target {
                         assert!(matches!(
@@ -270,7 +275,11 @@ fn finish_edit(
                     }
                     read_digest(scene);
                 }
-                PostProcessRunDisposition::Unchanged => before.assert_unchanged(scene),
+                PostProcessRunDisposition::Unchanged => {
+                    assert_eq!(report.resources().committed_scene_outputs(), 0);
+                    assert_eq!(report.resources().published_outcome_evidence_members(), 0);
+                    before.assert_unchanged(scene);
+                }
                 other => panic!("unhandled successful disposition: {other:?}"),
             }
             Ok(report)

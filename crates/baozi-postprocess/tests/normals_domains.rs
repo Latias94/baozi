@@ -167,6 +167,6 @@ fn valid_multiple_attribute_domains_fail_with_a_capability_error_before_replacem
         let resources = failure.resources().unwrap();
         assert_eq!(resources.current_live_bytes(), 0);
         assert_eq!(resources.active_reservations(), 0);
-        assert_eq!(resources.committed_canonical_bytes(), 0);
+        assert_eq!(resources.committed_scene_outputs(), 0);
     }
 }

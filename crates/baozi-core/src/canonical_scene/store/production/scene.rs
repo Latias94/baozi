@@ -1,9 +1,6 @@
 use thiserror::Error;
 
 use crate::SceneValidationLimits;
-use crate::canonical_scene::store::schema::{
-    SCENE_DIRECTORY_BLOCK_COUNT, SCENE_DIRECTORY_CANONICAL_BYTES,
-};
 
 use super::input::{Presence, SceneAuthoringBatch};
 use super::{
@@ -11,16 +8,14 @@ use super::{
     ValidatedDeformationBatch, ValidatedNodeBatch, ValidatedProfileBatch, ValidatedSpatialBatch,
 };
 
-/// Checks top-level count domains and limits, then returns the terminal attribution capacity.
+/// Checks top-level count domains and input-envelope limits.
 ///
-/// A fresh Scene has only its directory record plus one terminal evidence record in the store.
-/// Typed domain owners use independent retention admission and never add record-store slots.
 /// Nested shape, scratch, references, and semantics remain the responsibility of the controlled
 /// domain validators. Only top-level lengths are read here, with no input-sized traversal.
-pub(in crate::canonical_scene::store) fn scene_input_terminal_attribution_slots(
+pub(in crate::canonical_scene::store) fn validate_scene_input_envelope(
     input: SceneAuthoringBatch<'_>,
     limits: SceneValidationLimits,
-) -> Result<usize, SceneInputEnvelopeError> {
+) -> Result<(), SceneInputEnvelopeError> {
     let shape = SceneTopLevelShape::from_input(input);
     shape.require_top_level_count_domains()?;
 
@@ -37,7 +32,7 @@ pub(in crate::canonical_scene::store) fn scene_input_terminal_attribution_slots(
         limits.max_metadata_entries(),
     )?;
 
-    Ok(SCENE_DIRECTORY_BLOCK_COUNT as usize + 1)
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -246,13 +241,7 @@ pub(in crate::canonical_scene::store) fn node_limits_after_spatial<R>(
     spatial: &ValidatedSpatialBatch<'_, R>,
     limits: SceneValidationLimits,
 ) -> Result<SceneValidationLimits, SceneAuthoringAggregateError> {
-    let remaining_limits = remaining_limits_after(spatial_metrics(spatial), limits)?;
-    // The root record belongs to Scene, independently of every typed domain.
-    Ok(remaining_limits.with_max_canonical_bytes(remaining(
-        SceneAuthoringAggregateLimit::CanonicalBytes,
-        remaining_limits.max_canonical_bytes(),
-        SCENE_DIRECTORY_CANONICAL_BYTES,
-    )?))
+    remaining_limits_after(spatial_metrics(spatial), limits)
 }
 
 pub(in crate::canonical_scene::store) fn appearance_limits_after_nodes<R>(
@@ -337,10 +326,7 @@ pub(in crate::canonical_scene::store) fn validate_scene_aggregate<SR, NR, AR, GR
     )?;
     require_total(
         SceneAuthoringAggregateLimit::CanonicalBytes,
-        metrics
-            .into_iter()
-            .map(|domain| domain.canonical_bytes)
-            .chain(std::iter::once(SCENE_DIRECTORY_CANONICAL_BYTES)),
+        metrics.map(|domain| domain.canonical_bytes),
         limits.max_canonical_bytes(),
     )?;
     require_total(

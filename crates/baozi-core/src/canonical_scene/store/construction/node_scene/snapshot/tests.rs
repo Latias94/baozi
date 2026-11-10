@@ -1,6 +1,6 @@
 use crate::canonical_scene::store::production::CanonicalMetadataOwner;
 use baozi_operation::{
-    CancellationToken, OperationControl, PhysicalStorageAccount, PhysicalStorageAccountFactory,
+    CancellationToken, PhysicalStorageAccount, PhysicalStorageAccountFactory,
     PhysicalStorageAccountFactoryLimits, PhysicalStorageAccountLimits,
 };
 
@@ -40,27 +40,24 @@ use crate::entity::{
 use crate::extension::{
     ExtensionArrayRef, ExtensionMediaType, ExtensionSchemaId, ExtensionValueRef,
 };
-use crate::identity::NodeId;
 use crate::math::{Color, Mat4, Quat, Vec2, Vec3, Vec4};
 use crate::namespaced::NamespacedName;
-use crate::provenance::{
-    OperationKind, OptionsDigest, ResourceIdentity, SourceObjectKind, SourceObjectLocator,
-};
+use crate::provenance::{OperationKind, ResourceIdentity, SourceObjectKind, SourceObjectLocator};
 use crate::scene_space::{Axis, FrontFaceWinding, Handedness, SceneSpace, UvOrigin};
 use crate::{
     LocalAxes, SceneValidationLimits, TangentBasisConvention, TangentConventions,
     TangentHandednessEncoding,
 };
 
-use super::super::edit::{
-    NodeSceneEditTerminal, NodeTransformEditStart, try_begin_node_transform_edit,
-};
+use super::super::edit::transaction::resolve_scene_space_conversion;
+use super::super::test_support::publish_space_edit_for_test;
 use super::super::tests::profile_fixture;
 use super::{
     MAX_COLLECTION_ITEMS, MAX_PREVIEW_BYTES, MAX_WORK, NodeSceneSnapshot,
     NodeSceneSnapshotAlgorithm, NodeSceneSnapshotError, NodeSceneSnapshotLimit,
     NodeSceneSnapshotLimits, SnapshotWorkMeter, capture_node_scene_with_test_transcript,
 };
+use crate::space_conversion::TargetSpace;
 
 // Draft v1 retains independent material strength/lobe presence and forty factor slots.
 // SceneSpace ends after UV origin; camera/light right/up/forward axes retain their
@@ -545,7 +542,7 @@ fn publish_scene_input(
     input: SceneAuthoringBatch<'_>,
 ) -> NodeSceneSuccessParts {
     let mut invocation_root_1 =
-        crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new();
+        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let build = NodeSceneTestTransaction::with_account(
         &mut invocation_root_1,
         account,
@@ -561,11 +558,8 @@ fn publish_scene_input(
         .expect("snapshot Scene must publish");
     match terminal {
         NodeSceneConstructionTerminal::Success(parts) => parts,
-        NodeSceneConstructionTerminal::RichFailure(_) => {
-            panic!("valid snapshot Scene published rich failure")
-        }
-        NodeSceneConstructionTerminal::MinimalFallback(_) => {
-            panic!("valid snapshot Scene published minimal fallback")
+        NodeSceneConstructionTerminal::Rejected(_) => {
+            panic!("valid snapshot Scene was rejected")
         }
     }
 }
@@ -1713,51 +1707,27 @@ pub(in crate::canonical_scene::store) fn collect_segment_partition_snapshot_obse
         &format,
         &locator,
     )];
-    let operation_kind = OperationKind::Transform;
-    let options_digest = OptionsDigest::sha256([0x5a; 32]);
-    let operation =
-        ProvenanceOperationAuthoring::new(&operation_kind, options_digest, &SOURCE_PROVENANCE, &[]);
     let source_only = [ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(
         0,
     ))];
-    let source_then_operation = [
-        ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(0)),
-        ProvenanceNodeAuthoring::operation(operation),
-    ];
     let source_owners = [
         OwnerProvenanceAuthoring::new(ProfileOwner::Scene, &SOURCE_PROVENANCE),
         OwnerProvenanceAuthoring::new(ProfileOwner::SyntheticRoot, &SOURCE_PROVENANCE),
         OwnerProvenanceAuthoring::new(ProfileOwner::Node(NodeLocalId::new(0)), &SOURCE_PROVENANCE),
     ];
-    let final_owners = [
-        OwnerProvenanceAuthoring::new(ProfileOwner::Scene, &SOURCE_PROVENANCE),
-        OwnerProvenanceAuthoring::new(ProfileOwner::SyntheticRoot, &SOURCE_PROVENANCE),
-        OwnerProvenanceAuthoring::new(
-            ProfileOwner::Node(NodeLocalId::new(0)),
-            &OPERATION_PROVENANCE,
-        ),
-    ];
     let roots = [NodeLocalId::new(0)];
-    let initial_nodes = [NodeAuthoringNode::new(
+    let nodes = [NodeAuthoringNode::new(
         Presence::Absent,
         AuthoredTransform::identity_trs(),
         Presence::Absent,
         Presence::Absent,
     )];
-    let final_transform = trs(23.0);
-    let final_nodes = [NodeAuthoringNode::new(
-        Presence::Absent,
-        final_transform,
-        Presence::Absent,
-        Presence::Absent,
-    )];
-
     let base_input = SceneAuthoringBatch::new(
         SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
-        NodeAuthoringBatch::new(Presence::Present(&roots), &initial_nodes),
+        NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
         AppearanceAuthoringBatch::empty(),
         GeometryAuthoringBatch::empty(),
-        DeformationAuthoringBatch::new(&[], &[], &[], &[], &[]),
+        DeformationAuthoringBatch::empty(),
         AnimationAuthoringBatch::empty(),
         ProfileAuthoringBatch::new(
             LineageAuthoringBatch::new(&resources, &sources, &source_only, &source_owners),
@@ -1765,33 +1735,41 @@ pub(in crate::canonical_scene::store) fn collect_segment_partition_snapshot_obse
         ),
     );
     let base = publish_scene_input(&account, base_input);
-    let node = NodeId::new(base.scene.generation(), 0);
-    let NodeTransformEditStart::Changed(pending) =
-        try_begin_node_transform_edit(&base.scene, node, final_transform, options_digest)
-            .expect("segment-partitioning transform edit must start")
-    else {
-        panic!("different authored transform must require a SceneEdit");
-    };
-    let mut edit_root_1 =
-        crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new();
-    let prepared = pending
-        .prepare(
-            &mut edit_root_1,
-            &base.scene,
-            operation_limits(),
-            OperationControl::default(),
-        )
-        .expect("segment-partitioning transform edit must prepare");
-    let NodeSceneEditTerminal::Success(edited) = prepared.handoff() else {
-        panic!("segment-partitioning transform edit must publish");
-    };
+    let input = crate::ValidatedScene::from_node_scene(base.scene);
+    let resolved =
+        resolve_scene_space_conversion(&input, TargetSpace::STANDARD, Some(TargetSpace::STANDARD))
+            .expect("space declaration source resolution");
+    assert!(!resolved.changes_coordinates());
+    let options_digest = resolved.options_digest();
+    let edited =
+        publish_space_edit_for_test(&input, TargetSpace::STANDARD, Some(TargetSpace::STANDARD));
 
+    let operation_kind = OperationKind::Transform;
+    let operation =
+        ProvenanceOperationAuthoring::new(&operation_kind, options_digest, &SOURCE_PROVENANCE, &[]);
+    let source_then_operation = [
+        ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(0)),
+        ProvenanceNodeAuthoring::operation(operation),
+    ];
+    let final_owners = [
+        OwnerProvenanceAuthoring::new(ProfileOwner::Scene, &OPERATION_PROVENANCE),
+        OwnerProvenanceAuthoring::new(ProfileOwner::SyntheticRoot, &SOURCE_PROVENANCE),
+        OwnerProvenanceAuthoring::new(ProfileOwner::Node(NodeLocalId::new(0)), &SOURCE_PROVENANCE),
+    ];
+    let final_space = SceneSpace {
+        handedness: Handedness::Right,
+        up_axis: Axis::PositiveY,
+        front_axis: Axis::NegativeZ,
+        unit_scale_to_meters: Some(1.0),
+        front_face_winding: FrontFaceWinding::CounterClockwise,
+        ..SceneSpace::UNKNOWN
+    };
     let direct_input = SceneAuthoringBatch::new(
-        SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
-        NodeAuthoringBatch::new(Presence::Present(&roots), &final_nodes),
+        SpatialAuthoringBatch::new(&final_space, &[], &[]),
+        NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
         AppearanceAuthoringBatch::empty(),
         GeometryAuthoringBatch::empty(),
-        DeformationAuthoringBatch::new(&[], &[], &[], &[], &[]),
+        DeformationAuthoringBatch::empty(),
         AnimationAuthoringBatch::empty(),
         ProfileAuthoringBatch::new(
             LineageAuthoringBatch::new(&resources, &sources, &source_then_operation, &final_owners),
@@ -1801,7 +1779,15 @@ pub(in crate::canonical_scene::store) fn collect_segment_partition_snapshot_obse
     let direct = publish_scene_input(&account, direct_input);
 
     let direct_segment_count = direct.scene.tables.profile.state.as_ref().segments.len();
-    let edited_segment_count = edited.scene.tables.profile.state.as_ref().segments.len();
+    let edited_segment_count = edited
+        .scene
+        .as_node_scene()
+        .tables
+        .profile
+        .state
+        .as_ref()
+        .segments
+        .len();
     assert_eq!(direct_segment_count, 1);
     assert_eq!(edited_segment_count, 2);
     let limits = snapshot_limits(MAX_PREVIEW_BYTES, MAX_COLLECTION_ITEMS);
@@ -1809,7 +1795,7 @@ pub(in crate::canonical_scene::store) fn collect_segment_partition_snapshot_obse
         capture_node_scene_with_test_transcript(&direct.scene, limits, None)
             .expect("single-segment semantic snapshot");
     let (edited_snapshot, edited_transcript) =
-        capture_node_scene_with_test_transcript(&edited.scene, limits, None)
+        capture_node_scene_with_test_transcript(edited.scene.as_node_scene(), limits, None)
             .expect("two-segment semantic snapshot");
 
     assert!(direct_transcript.complete);
@@ -1854,8 +1840,8 @@ pub(in crate::canonical_scene::store) fn collect_segment_partition_snapshot_obse
 
     drop(direct);
     drop(edited);
-    drop(base);
-    drop(edit_root_1);
+    drop(input);
+    drop(base.report);
     assert_eq!(account.snapshot().live_retained_bytes(), 0);
     assert_eq!(account.snapshot().live_retained_allocations(), 0);
 
@@ -2076,34 +2062,27 @@ fn profile_steps_bound_empty_segments_without_replaying_prior_domains() {
 
     let factory = factory();
     let account = account(&factory);
-    let NodeSceneSuccessParts { mut scene, report } =
+    let NodeSceneSuccessParts { scene, report } =
         single_root_scene(&account, AuthoredTransform::identity_trs());
+    let mut scene = crate::ValidatedScene::from_node_scene(scene);
     drop(report);
 
     for ordinal in 0..EDIT_COUNT {
-        let node = NodeId::new(scene.generation(), 0);
-        let NodeTransformEditStart::Changed(pending) = try_begin_node_transform_edit(
-            &scene,
-            node,
-            trs(ordinal as f32 + 1.0),
-            OptionsDigest::sha256([u8::try_from(ordinal).expect("bounded edit ordinal"); 32]),
+        let winding = if ordinal % 2 == 0 {
+            FrontFaceWinding::Clockwise
+        } else {
+            FrontFaceWinding::CounterClockwise
+        };
+        let target = TargetSpace::try_new(
+            Handedness::Right,
+            Axis::PositiveY,
+            Axis::NegativeZ,
+            1.0,
+            winding,
         )
-        .expect("bounded profile edit start") else {
-            panic!("each transform edit must append one profile segment");
-        };
-        let mut edit_root_2 =
-            crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new();
-        let prepared = pending
-            .prepare(
-                &mut edit_root_2,
-                &scene,
-                operation_limits(),
-                OperationControl::default(),
-            )
-            .expect("bounded profile edit preparation");
-        let NodeSceneEditTerminal::Success(edited) = prepared.handoff() else {
-            panic!("bounded profile edit must publish");
-        };
+        .expect("alternating winding target");
+        let assumptions = (ordinal == 0).then_some(TargetSpace::STANDARD);
+        let edited = publish_space_edit_for_test(&scene, target, assumptions);
         let previous = scene;
         scene = edited.scene;
         drop(edited.report);
@@ -2111,7 +2090,7 @@ fn profile_steps_bound_empty_segments_without_replaying_prior_domains() {
     }
 
     let full = capture_node_scene(
-        &scene,
+        scene.as_node_scene(),
         snapshot_limits(MAX_PREVIEW_BYTES, MAX_COLLECTION_ITEMS),
         None,
     )
@@ -2122,7 +2101,8 @@ fn profile_steps_bound_empty_segments_without_replaying_prior_domains() {
         full.totals.work_units,
     )
     .expect("exact multi-segment snapshot work");
-    capture_node_scene(&scene, exact, None).expect("exact profile checkpoint budget");
+    capture_node_scene(scene.as_node_scene(), exact, None)
+        .expect("exact profile checkpoint budget");
     let one_short = NodeSceneSnapshotLimits::try_new(
         MAX_PREVIEW_BYTES,
         MAX_COLLECTION_ITEMS,
@@ -2133,11 +2113,14 @@ fn profile_steps_bound_empty_segments_without_replaying_prior_domains() {
     )
     .expect("one-short multi-segment snapshot work");
     assert!(matches!(
-        capture_node_scene(&scene, one_short, None),
+        capture_node_scene(scene.as_node_scene(), one_short, None),
         Err(NodeSceneSnapshotError::WorkBudgetExceeded { .. })
     ));
 
-    let view = scene.semantic_view().expect("multi-segment semantic view");
+    let view = scene
+        .as_node_scene()
+        .semantic_view()
+        .expect("multi-segment semantic view");
     let mut cursor = view.into_cursor().expect("multi-segment semantic cursor");
     let mut roots = cursor.take_roots().expect("multi-segment roots");
     assert_eq!(roots.next().expect("multi-segment root"), Some(0));
@@ -2282,38 +2265,18 @@ fn changed_scene_edit_appends_snapshot_visible_profile_lineage() {
     let factory = factory();
     let account = account(&factory);
     let source = single_root_scene(&account, AuthoredTransform::identity_trs());
+    let input = crate::ValidatedScene::from_node_scene(source.scene);
     let source_snapshot = capture_node_scene(
-        &source.scene,
+        input.as_node_scene(),
         snapshot_limits(MAX_PREVIEW_BYTES, MAX_COLLECTION_ITEMS),
         None,
     )
     .expect("source profile snapshot");
-    let node = NodeId::new(source.scene.generation(), 0);
-    let NodeTransformEditStart::Changed(pending) = try_begin_node_transform_edit(
-        &source.scene,
-        node,
-        trs(9.0),
-        OptionsDigest::sha256([0x5a; 32]),
-    )
-    .expect("changed transform profile edit") else {
-        panic!("changed transform must append profile lineage");
-    };
-    let mut edit_root_3 =
-        crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new();
-    let prepared = pending
-        .prepare(
-            &mut edit_root_3,
-            &source.scene,
-            operation_limits(),
-            OperationControl::default(),
-        )
-        .expect("changed transform profile preparation");
-    let NodeSceneEditTerminal::Success(edited) = prepared.handoff() else {
-        panic!("valid changed transform must publish an edited Scene");
-    };
+    let edited =
+        publish_space_edit_for_test(&input, TargetSpace::STANDARD, Some(TargetSpace::STANDARD));
 
     let snapshot = capture_node_scene(
-        &edited.scene,
+        edited.scene.as_node_scene(),
         snapshot_limits(MAX_PREVIEW_BYTES, MAX_COLLECTION_ITEMS),
         None,
     )
@@ -2332,8 +2295,8 @@ fn changed_scene_edit_appends_snapshot_visible_profile_lineage() {
     assert!(snapshot.preview.text.contains("profile_provenance[1]"));
 
     drop(edited);
-    drop(source);
-    drop(edit_root_3);
+    drop(input);
+    drop(source.report);
     assert_eq!(account.snapshot().live_retained_bytes(), 0);
     assert_eq!(account.snapshot().live_retained_allocations(), 0);
 }

@@ -151,7 +151,7 @@ fn authoring_seals_actual_typed_footprint_and_borrows_original_semantics() {
         assert_eq!(batch.row_counts(), [2, 1, 2, 3, 3]);
         assert_eq!(batch.payload_counts(), [6, 24]);
         assert_eq!(batch.image_payload_byte_count(), 6);
-        assert_eq!(batch.text_byte_count(), 24);
+        assert_eq!(batch.payload_counts()[1], 24);
         assert_eq!(batch.entity_count(), 11);
         assert_eq!(batch.edge_count(), 10);
         assert_eq!(batch.reference_count(), 10);

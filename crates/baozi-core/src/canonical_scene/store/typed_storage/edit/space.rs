@@ -40,7 +40,6 @@ pub(in crate::canonical_scene::store) struct SceneSpacePlan<'a> {
     spatial: SpatialSpacePlan<'a>,
     appearance: AppearanceSpacePlan<'a>,
     correspondence: u64,
-    name_bytes: usize,
 }
 
 impl<'a> SceneSpacePlan<'a> {
@@ -71,31 +70,6 @@ impl<'a> SceneSpacePlan<'a> {
             .and_then(|work| work.checked_add(spatial.correspondence_work()))
             .and_then(|work| work.checked_add(appearance.correspondence_work()))
             .ok_or_else(overflow)?;
-        let name_bytes = (if conversion.changes_coordinates() {
-            nodes.name_bytes()
-        } else {
-            0
-        })
-        .checked_add(if conversion.is_identity() {
-            0
-        } else {
-            geometry.name_bytes()
-        })
-        .and_then(|bytes| {
-            bytes.checked_add(if deformation.changes_storage() {
-                deformation.name_bytes()
-            } else {
-                0
-            })
-        })
-        .and_then(|bytes| {
-            bytes.checked_add(if animation.changes_storage() {
-                animation.name_bytes()
-            } else {
-                0
-            })
-        })
-        .ok_or_else(overflow)?;
         Ok(Self {
             source,
             conversion,
@@ -106,7 +80,6 @@ impl<'a> SceneSpacePlan<'a> {
             spatial,
             appearance,
             correspondence,
-            name_bytes,
         })
     }
 
@@ -144,10 +117,6 @@ impl<'a> SceneSpacePlan<'a> {
 
     pub(in crate::canonical_scene::store) const fn correspondence_work(self) -> u64 {
         self.correspondence
-    }
-
-    pub(in crate::canonical_scene::store) const fn name_bytes(self) -> usize {
-        self.name_bytes
     }
 
     /// Includes unchanged shared domains: valid storage alone cannot prove a conversion.

@@ -1,23 +1,22 @@
 use std::marker::PhantomData;
 
 use super::{
-    BUILD_CODE_DOMAIN, BlockEmplacer, BlockPlacement, BytesPlan, BytesWriter,
-    CONTAINMENT_FALLBACK_CODE, CanonicalBytesRef, CanonicalInheritanceSource,
-    CanonicalLeafInheritanceError, CanonicalRecordRef, CanonicalRecordWriter, CanonicalSequenceRef,
-    CanonicalSourceBindError, CanonicalStoreRef, CanonicalUtf8Ref, FreshStoreLineage,
-    OutcomeEvidenceBytesRef, OutcomeEvidenceRecordRef, OutcomeEvidenceRecordWriter,
-    OutcomeEvidenceSequenceRef, OutcomeEvidenceStoreRef, OutcomeEvidenceUtf8Ref,
-    PreparationFailureCode, PublishedCanonicalOutput, PublishedCanonicalStore,
-    PublishedOutcomeEvidenceStore, RawStoreAssemblyBorrow, RecordPlan, RecordWriterCore,
-    RetainedAllocationPlan, RetainedBuildFailureCode, RetainedPublicationError,
-    RetainedStoreControlCheckpoint, RetainedStoreWorkControl, RetainedWorkControl,
-    RetainedWriterError, SequencePlan, SequenceWriter, ShareableStoreKind,
-    StoreBuildCallbackFailure, StoreBuildError, StoreControlledError, StoreDimensionKey,
-    StoreKeyDomain, StorePhaseKey, StorePublicationState, StoreRuntimeError, StoreWorkError,
-    StoredBlock, StoredScalar, UNVERIFIED_CONTROLLED_CAUSE_FALLBACK_CODE, Utf8Plan, Utf8Writer,
-    canonical_source_slot_matches_kind, checked_source_record, finish_scoped_writer,
-    map_publication_error, mapped_canonical_record_cell, publication_error_requires_containment,
-    read_canonical_source_records, read_canonical_source_sequence, sealed, work_failure_code,
+    BUILD_CODE_DOMAIN, BytesPlan, BytesWriter, CONTAINMENT_FALLBACK_CODE, CanonicalBytesRef,
+    CanonicalInheritanceSource, CanonicalLeafInheritanceError, CanonicalRecordRef,
+    CanonicalRecordWriter, CanonicalSequenceRef, CanonicalSourceBindError, CanonicalStoreRef,
+    CanonicalUtf8Ref, FreshStoreLineage, OutcomeEvidenceBytesRef, OutcomeEvidenceRecordRef,
+    OutcomeEvidenceRecordWriter, OutcomeEvidenceSequenceRef, OutcomeEvidenceStoreRef,
+    OutcomeEvidenceUtf8Ref, PreparationFailureCode, PublishedCanonicalOutput,
+    PublishedCanonicalStore, PublishedOutcomeEvidenceStore, RawStoreAssemblyBorrow, RecordPlan,
+    RecordWriterCore, RetainedBuildFailureCode, RetainedPublicationError,
+    RetainedStoreControlCheckpoint, RetainedStoreWorkControl, RetainedWriterError, SequencePlan,
+    SequenceWriter, ShareableStoreKind, StoreBuildCallbackFailure, StoreBuildError,
+    StoreControlledError, StoreDimensionKey, StoreKeyDomain, StorePhaseKey, StorePublicationState,
+    StoreRuntimeError, StoreWorkError, StoredBlock, StoredScalar,
+    UNVERIFIED_CONTROLLED_CAUSE_FALLBACK_CODE, Utf8Plan, Utf8Writer, checked_source_record,
+    finish_scoped_writer, map_publication_error, mapped_canonical_record_cell,
+    publication_error_requires_containment, read_canonical_source_records,
+    read_canonical_source_sequence, sealed, work_failure_code,
 };
 use crate::control::{ProgressPhase, ProgressUnit};
 use crate::owner::OperationOwner;
@@ -25,9 +24,7 @@ use crate::owner::OperationOwner;
 mod failure;
 pub(super) use failure::StoreFailureEvidenceLoan;
 mod open;
-pub(super) use open::{
-    StoreOperationLoan, StorePublicationOpenDecision, StorePublicationOpenDisposition,
-};
+pub(super) use open::{StoreOperationLoan, StorePublicationOpenDisposition};
 mod validation;
 pub(super) use validation::{
     StoreClosureDecision, StoreSuccessFallbackProvenance, StoreSuccessResolution,
@@ -55,18 +52,6 @@ where
     PP: ProgressPhase,
     U: ProgressUnit,
 {
-    pub(super) fn report_progress(
-        &mut self,
-        phase: PP,
-        unit: U,
-        completed: u64,
-        total: Option<u64>,
-    ) {
-        self.raw
-            .loan_mut()
-            .report_progress(phase, unit, completed, total);
-    }
-
     /// Borrows transient storage and control authority from the operation owned by this assembly.
     ///
     /// The checkpoint cannot inspect or mutate either publication table. Callers must release every
@@ -105,16 +90,6 @@ where
         self.raw.loan().canonical_commitment_len()
     }
 
-    pub(super) fn contains_activation_canonical_root<Kind, Tag>(
-        &self,
-        root: CanonicalStoreRef<Kind, Tag>,
-    ) -> bool
-    where
-        Tag: Copy + Send + Sync + 'static,
-    {
-        self.raw.loan().contains_canonical_member(root.raw)
-    }
-
     /// Returns the number of outcome-evidence table members.
     pub fn outcome_evidence_len(&self) -> usize {
         self.raw.loan().outcome_evidence_len()
@@ -130,16 +105,6 @@ where
 
     pub(super) fn is_fallback_only(&self) -> bool {
         self.state.fallback_cause.is_some()
-    }
-
-    pub(super) fn latch_activation_terminal_cause(&mut self, cause: PreparationFailureCode) {
-        self.raw.loan_mut().record_terminal_cause(cause);
-    }
-
-    pub(super) fn reject_failure_terminal_work_envelope(&mut self, code: u32) {
-        self.raw
-            .loan_mut()
-            .reject_failure_terminal_work_envelope(code);
     }
 
     pub(super) fn ensure_writable(&self) -> Result<(), StoreRuntimeError> {
@@ -199,33 +164,6 @@ where
                 Err(map_publication_error(&error))
             }
         }
-    }
-
-    pub(super) fn try_retain_success_outcome_evidence_controlled<Kind, Tag>(
-        &mut self,
-        work_dimension: StoreDimensionKey,
-        allocation: RetainedAllocationPlan,
-        build: impl for<'placement, 'control> FnOnce(
-            BlockEmplacer<'placement, StoredBlock>,
-            RetainedWorkControl<'control, O, StorePhaseKey, PP, U, StoreDimensionKey>,
-        ) -> Result<
-            BlockPlacement<'placement, StoredBlock, Tag>,
-            RetainedBuildFailureCode,
-        >,
-    ) -> Result<OutcomeEvidenceStoreRef<Kind, Tag>, StoreRuntimeError>
-    where
-        Tag: Copy + Send + Sync + 'static,
-    {
-        self.ensure_evidence_writable()?;
-        self.validate_dimension(work_dimension)?;
-        let result = self
-            .raw
-            .loan_mut()
-            .try_retain_success_outcome_evidence_controlled(work_dimension, allocation, build);
-        self.map_action(result).map(|raw| OutcomeEvidenceStoreRef {
-            raw,
-            marker: PhantomData,
-        })
     }
 
     pub(super) fn map_pure_preflight<T>(
@@ -351,23 +289,6 @@ where
             .loan_mut()
             .require_canonical_source(source.aggregate());
         self.map_pure_preflight(result)
-    }
-
-    pub(super) fn validate_canonical_share_source_from<SlotKind, SlotTag>(
-        &mut self,
-        source: &PublishedCanonicalOutput<StoredBlock>,
-        source_ref: CanonicalStoreRef<SlotKind, SlotTag>,
-    ) -> Result<(), StoreRuntimeError>
-    where
-        SlotKind: ShareableStoreKind,
-        SlotTag: Copy + Send + Sync + 'static,
-    {
-        self.require_canonical_source_from(source)?;
-        if canonical_source_slot_matches_kind(source, source_ref) {
-            Ok(())
-        } else {
-            Err(StoreRuntimeError::InvalidSourceSlot)
-        }
     }
 
     /// Inherits every eligible immutable leaf from the exact bound canonical source.
@@ -576,6 +497,50 @@ where
             raw,
             marker: PhantomData,
         })
+    }
+
+    /// Builds success-path evidence with the original ordinary work and control authority.
+    pub fn try_retain_outcome_evidence_sequence_controlled<T, Tag>(
+        &mut self,
+        plan: SequencePlan<T>,
+        work_dimension: StoreDimensionKey,
+        tag: Tag,
+        build: impl for<'control> FnOnce(
+            &mut SequenceWriter<T>,
+            &mut RetainedStoreWorkControl<'control, O, PP, U>,
+        ) -> Result<(), StoreControlledError>,
+    ) -> Result<OutcomeEvidenceSequenceRef<T, Tag>, StoreRuntimeError>
+    where
+        T: StoredScalar,
+        Tag: Copy + Send + Sync + 'static,
+    {
+        self.ensure_writable()?;
+        self.validate_dimension(work_dimension)?;
+        let allocation = plan.allocation_plan().map_err(StoreRuntimeError::Plan)?;
+        let mut callback_cause = None;
+        let result = self
+            .raw
+            .loan_mut()
+            .try_retain_success_outcome_evidence_controlled(
+                work_dimension,
+                allocation,
+                |emplacer, raw| {
+                    let mut writer =
+                        <T as sealed::StoredScalar>::new_writer(plan.capacity, plan.len)?;
+                    let mut control = RetainedStoreWorkControl { raw, sticky: None };
+                    let callback = build(&mut writer, &mut control);
+                    if let Err(cause) = control.finish_build(callback) {
+                        callback_cause = Some(cause);
+                        return Err(RetainedBuildFailureCode::new(BUILD_CODE_DOMAIN));
+                    }
+                    Ok(emplacer.place(writer.finish()?, tag))
+                },
+            );
+        self.map_controlled_action(result, callback_cause)
+            .map(|raw| OutcomeEvidenceStoreRef {
+                raw,
+                marker: PhantomData,
+            })
     }
 
     /// Retains one exact canonical binary block.
@@ -1001,6 +966,48 @@ where
             raw,
             marker: PhantomData,
         })
+    }
+
+    /// Builds success-path evidence records under the original controlled rollback boundary.
+    pub fn try_retain_outcome_evidence_records_controlled<Tag>(
+        &mut self,
+        plan: RecordPlan,
+        work_dimension: StoreDimensionKey,
+        tag: Tag,
+        build: impl for<'control> FnOnce(
+            &mut OutcomeEvidenceRecordWriter,
+            &mut RetainedStoreWorkControl<'control, O, PP, U>,
+        ) -> Result<(), StoreControlledError>,
+    ) -> Result<OutcomeEvidenceRecordRef<Tag>, StoreRuntimeError>
+    where
+        Tag: Copy + Send + Sync + 'static,
+    {
+        self.ensure_writable()?;
+        self.validate_dimension(work_dimension)?;
+        let allocation = plan.allocation_plan().map_err(StoreRuntimeError::Plan)?;
+        let mut callback_cause = None;
+        let result = self
+            .raw
+            .loan_mut()
+            .try_retain_success_outcome_evidence_controlled(
+                work_dimension,
+                allocation,
+                |emplacer, raw| {
+                    let mut writer = OutcomeEvidenceRecordWriter::new(plan)?;
+                    let mut control = RetainedStoreWorkControl { raw, sticky: None };
+                    let callback = build(&mut writer, &mut control);
+                    if let Err(cause) = control.finish_build(callback) {
+                        callback_cause = Some(cause);
+                        return Err(RetainedBuildFailureCode::new(BUILD_CODE_DOMAIN));
+                    }
+                    Ok(emplacer.place(writer.finish()?, tag))
+                },
+            );
+        self.map_controlled_action(result, callback_cause)
+            .map(|raw| OutcomeEvidenceStoreRef {
+                raw,
+                marker: PhantomData,
+            })
     }
 
     /// Shares one canonical same-account block and returns a fresh destination reference.

@@ -247,6 +247,41 @@ where
         self.finish_deferred(prepared)
     }
 
+    pub(crate) fn finish_typed_output_fallback(
+        &mut self,
+        cause: PreparationFailureCode,
+    ) -> PreparedResult<O, P, PP, U, D, F, CB, EB> {
+        let Some(mut assembly) = self.assembly_loan() else {
+            return Err(FiniteRootTerminalFailure::Rejected(
+                self.ownership_failure(),
+            ));
+        };
+        assembly
+            .discard_typed_output_for_fallback()
+            .map_err(|cause| {
+                FiniteRootTerminalFailure::preparation(
+                    RetainedPublicationPrepareError::FinalizationContainment(cause),
+                )
+            })?;
+        drop(assembly);
+        self.finish_minimal(cause)
+    }
+
+    pub(crate) fn finish_typed_output(
+        &mut self,
+        closure: crate::retained::RetainedTypedOutputClosure,
+    ) -> PreparedResult<O, P, PP, U, D, F, CB, EB> {
+        let Some(assembly) = self.assembly_loan() else {
+            return Err(FiniteRootTerminalFailure::Rejected(
+                self.ownership_failure(),
+            ));
+        };
+        let prepared = assembly
+            .prepare_typed_output_deferred(closure)
+            .map_err(FiniteRootTerminalFailure::preparation)?;
+        self.finish_deferred(prepared)
+    }
+
     pub(crate) fn finish_minimal(
         &mut self,
         cause: PreparationFailureCode,

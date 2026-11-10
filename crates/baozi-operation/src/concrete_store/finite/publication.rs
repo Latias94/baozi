@@ -53,37 +53,6 @@ where
         }
     }
 
-    pub(in crate::concrete_store) fn from_bound_fields(
-        fields: FiniteStoreFinalFields<'inv, O, PP, U>,
-        state: StorePublicationState,
-        lineage: L,
-    ) -> Self {
-        Self {
-            fields,
-            state,
-            lineage,
-        }
-    }
-
-    pub(in crate::concrete_store) fn contain_activation_fault(
-        self,
-    ) -> FinalizationContainmentError {
-        self.retire_activation(true)
-            .expect("a requested finite containment records its cause")
-    }
-
-    pub(in crate::concrete_store) fn retire_activation(
-        self,
-        contain: bool,
-    ) -> Option<FinalizationContainmentError> {
-        let mut transition = FinitePublicationTransition::from_assembly(self);
-        if contain {
-            transition.contain();
-        }
-        let (_, _, error) = transition.finish();
-        error.map(|StorePrepareError::FinalizationContainment(cause)| cause)
-    }
-
     /// Consumes the writable candidate and validates its exact success closure.
     pub fn validate_success<CK, CT, EK, ET>(
         self,
@@ -322,20 +291,10 @@ where
         error
     }
 
-    pub(in crate::concrete_store) fn record_containment(&mut self, original: StorePrepareError) {
-        if self.containment.is_none() {
-            self.containment = Some(original);
-        }
-    }
-
     pub(in crate::concrete_store) fn retire_lineage(&mut self) {
-        if activation::drop_scoped_value(self.lineage.take()).is_err() {
+        if crate::control::try_discard_extension(self.lineage.take()).is_err() {
             self.contain();
         }
-    }
-
-    pub(in crate::concrete_store) fn take_lineage(&mut self) -> Option<L> {
-        self.lineage.take()
     }
 
     pub(super) fn into_assembly(
@@ -404,22 +363,6 @@ where
 }
 
 impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> FiniteStoreFinalFields<'_, O, PP, U> {
-    pub(in crate::concrete_store) fn failure_decision_loan<'op>(
-        &'op mut self,
-        state: &'op mut StorePublicationState,
-    ) -> ordinary::StoreFailureEvidenceLoan<'op, O, PP, U> {
-        let raw = RetainedPublicationAssemblyBorrow::from_loan(
-            self.raw
-                .assembly_loan()
-                .expect("the original finite assembly remains installed"),
-        );
-        ordinary::StoreFailureEvidenceLoan::new(
-            raw,
-            self.domain.as_ref().expect("original finite domain"),
-            state,
-        )
-    }
-
     pub(in crate::concrete_store) fn assembly_borrow(
         &mut self,
     ) -> RawStoreAssemblyBorrow<'_, O, PP, U> {
@@ -441,72 +384,5 @@ impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> FiniteStoreFinalFiel
             .loan()
             .expect("the original attached finite operation remains installed")
             .contain_activation_fault()
-    }
-}
-
-pub(in crate::concrete_store) struct FiniteUnrootedStoreFailure<'inv, O, PP, U>
-where
-    O: OperationOwner,
-    PP: ProgressPhase,
-    U: ProgressUnit,
-{
-    pub(super) fields: FiniteStoreFinalFields<'inv, O, PP, U>,
-    pub(super) state: StorePublicationState,
-    pub(super) failure_cause: PreparationFailureCode,
-}
-
-impl<'inv, O, PP, U> FiniteStoreFinalFields<'inv, O, PP, U>
-where
-    O: OperationOwner,
-    PP: ProgressPhase,
-    U: ProgressUnit,
-{
-    pub(in crate::concrete_store) fn bind_unrooted_failure(
-        mut self,
-        state: StorePublicationState,
-        cause: PreparationFailureCode,
-    ) -> Result<FiniteUnrootedStoreFailure<'inv, O, PP, U>, FiniteStoreExitError<O, PP, U>> {
-        let result = if let Some(raw) = self.raw.assembly_loan() {
-            let mut assembly = RetainedPublicationAssemblyBorrow::from_loan(raw);
-            assembly.loan_mut().verify_failure_only(cause)
-        } else {
-            Err(self.contain_publication_fault())
-        };
-        match result {
-            Ok(()) => Ok(FiniteUnrootedStoreFailure {
-                fields: self,
-                state,
-                failure_cause: cause,
-            }),
-            Err(cause) => Err(self
-                .into_activation_error(activation::StoreActivationContainment::from_cause(cause))),
-        }
-    }
-}
-
-impl<'inv, O, PP, U> FiniteUnrootedStoreFailure<'inv, O, PP, U>
-where
-    O: OperationOwner,
-    PP: ProgressPhase,
-    U: ProgressUnit,
-{
-    pub(in crate::concrete_store) fn into_failure_parts(
-        self,
-    ) -> (
-        FiniteStoreFinalFields<'inv, O, PP, U>,
-        StorePublicationState,
-        PreparationFailureCode,
-    ) {
-        (self.fields, self.state, self.failure_cause)
-    }
-
-    pub(in crate::concrete_store) fn contain_activation_fault(
-        mut self,
-    ) -> FinalizationContainmentError {
-        self.fields.contain_publication_fault()
-    }
-
-    pub(in crate::concrete_store) fn into_request_error(self) -> FiniteStoreExitError<O, PP, U> {
-        self.fields.into_request_error(None)
     }
 }

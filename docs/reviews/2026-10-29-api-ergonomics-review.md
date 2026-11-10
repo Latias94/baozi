@@ -69,8 +69,11 @@ plugin more trustworthy when several batches merely restate counts already prese
 
 ### E1: snapshots are the only ordinary observation path
 
-[ValidatedScene](../../crates/baozi-core/src/canonical_scene/store/api/scene.rs#L12) exposes
-`generation`, `canonical_block_count`, and `capture_snapshot`. The facade
+At review intake,
+[ValidatedScene](../../crates/baozi-core/src/canonical_scene/store/api/scene.rs#L12) exposed
+`generation`, `canonical_block_count`, and `capture_snapshot`. The block-count method described
+only the legacy seven-cell directory, not semantic entity counts, and has since been removed
+from the public API. The facade
 [import_bytes example](../../crates/baozi/examples/import_bytes.rs) imports successfully and then
 requests a snapshot merely to print mesh/index totals. At review intake the README called the
 unavailable `scene().meshes()` API; A4 has since corrected the quick start to use a snapshot.
@@ -628,8 +631,8 @@ It does not fix E2 by itself: a format-owned message cannot substitute for struc
 
 ## E5: complete and narrow the vocabulary deliberately
 
-The facade currently re-exports a large evidence vocabulary while the only Scene metric exposed
-directly is physical block count. Meanwhile, the custom importer in
+At review intake, the facade re-exported a large evidence vocabulary while the only Scene metric
+exposed directly was physical block count. Meanwhile, the custom importer in
 [importer_api.rs](../../crates/baozi/tests/importer_api.rs) needs `baozi-import` for `ParseScope`,
 `SceneDraft`, detection types, and failure producers even though `FormatImporter` is visible at the
 facade. This can be an intentional extension tier, but examples must state it.
@@ -666,9 +669,10 @@ replace this with another per-stage public typestate chain, and do not remove re
 merely to shorten the advanced controlled-import call. Detection, option codecs, and structured
 failure producers remain opt-in plugin capabilities rather than prerequisites for application reads.
 
-Make `ValidatedScene::canonical_block_count` private/integration/test-only and remove its uses from
-public examples and postprocess Debug output. Keep semantic counts and resource evidence as
-separate concepts. `ImportReport::into_parts()` already separates the unique Scene owner from its
+Remove `ValidatedScene::canonical_block_count` and its uses in public examples, external tests,
+and postprocess Debug output. Its legacy seven-cell directory count is not a semantic Scene quantity.
+Keep semantic counts and resource evidence as separate concepts. `ImportReport::into_parts()`
+already separates the unique Scene owner from its
 import evidence and is useful for F; preserve that capability. Re-export `ImportEvidence` and loss
 evidence/value types where facade users must name them, rather than inventing new report wrappers.
 Do not add another generic report/telemetry layer for basic application use.
@@ -735,8 +739,8 @@ Do not add glTF admission, a complete D migration, an owning builder, or new dep
   Do not reach `semantic_view().into_cursor()` for a getter and do not allocate a read cache.
   If including `parent()`, retain its compact validated index at construction; otherwise exercise
   hierarchy through roots/children and add reverse lookup with D1.
-- Remove `canonical_block_count` from the supported public surface; update its postprocess Debug
-  callers and any external tests rather than adding an alias metric.
+- Remove `canonical_block_count` from the supported public surface; delete callers that only assert
+  the legacy seven-cell directory count, and preserve semantic and resource evidence assertions.
 - Update `baozi/examples/import_bytes.rs` and `import_memory_sidecars.rs` to assert typed values and
   relationships; retain snapshots only in examples/tests specifically about snapshots.
 

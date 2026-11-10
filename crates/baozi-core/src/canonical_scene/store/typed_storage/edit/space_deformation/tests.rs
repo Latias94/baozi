@@ -347,7 +347,13 @@ fn reflection_units_and_axis_exchange_preserve_all_seventeen_buffers_and_exact_w
         [2, 2, 2, 3, 4, 5, 4, 2, 2, 6, 5, 3, 3, 3, 4, 21, 1],
     );
     let mut build = Control::default();
-    let output = plan.materialize(&mut build).unwrap();
+    let mut built = None;
+    let observed = allocation_counter::measure(|| {
+        built = Some(plan.materialize(&mut build).unwrap());
+    });
+    let (output, bytes, allocations) = built.unwrap();
+    assert_eq!(bytes, u64::try_from(observed.bytes_current).unwrap());
+    assert_eq!(allocations, u64::try_from(observed.count_current).unwrap());
     assert_eq!(build.completed, 72);
     assert_eq!(build.strings, 6);
     assert_matrix_bits(output.inverse_bind_matrices[0], singular_expected());
@@ -460,7 +466,7 @@ fn a_singular_inline_correction_is_converted_without_decomposition_or_inversion(
     source.skins[0].matrix_spaces = correction(singular());
     let plan =
         DeformationSpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
-    let output = plan.materialize(&mut Control::default()).unwrap();
+    let output = plan.materialize(&mut Control::default()).unwrap().0;
     let matrix = output.skins[0].matrix_spaces.correction().unwrap().matrix();
     assert!(matrix.is_finite() && matrix.is_affine());
     assert_matrix_bits(matrix, singular_expected());
@@ -502,7 +508,7 @@ fn identity_and_winding_only_are_bit_exact_and_planning_allocates_no_cache() {
             plan.validate_correspondence(&source, &mut Control::default())
                 .unwrap()
         );
-        let output = plan.materialize(&mut Control::default()).unwrap();
+        let output = plan.materialize(&mut Control::default()).unwrap().0;
         assert!(
             plan.validate_correspondence(&output, &mut Control::default())
                 .unwrap()
@@ -572,7 +578,7 @@ fn normal_and_three_lane_tangent_ignore_units_and_keep_authored_magnitudes() {
         }
         let plan =
             DeformationSpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
-        let output = plan.materialize(&mut Control::default()).unwrap();
+        let output = plan.materialize(&mut Control::default()).unwrap().0;
         assert_float_bits(&output.morph_values, &[-f32::MAX, 0.0, f32::from_bits(1)]);
         assert_float_bits(&output.morph_weights, &[-2.0]);
     }
@@ -584,7 +590,7 @@ fn change_detection_includes_signed_zero_but_not_empty_or_unaffected_payloads() 
     let plan =
         DeformationSpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
     assert!(plan.changes_storage());
-    let output = plan.materialize(&mut Control::default()).unwrap();
+    let output = plan.materialize(&mut Control::default()).unwrap().0;
     assert_float_bits(&output.morph_values, &[-0.0, -0.0, 0.0]);
 
     let mut source = vectors(MorphDeltaSemantic::Position, Vec::new());
@@ -596,7 +602,7 @@ fn change_detection_includes_signed_zero_but_not_empty_or_unaffected_payloads() 
     let plan =
         DeformationSpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
     assert!(!plan.changes_storage());
-    let output = plan.materialize(&mut Control::default()).unwrap();
+    let output = plan.materialize(&mut Control::default()).unwrap().0;
     assert!(matches!(
         output.morph_deltas[0].payload,
         StoredMorphDeltaPayload::Sparse { .. }
@@ -844,7 +850,7 @@ fn correspondence_rejects_changed_bits_descriptors_preserved_pools_and_foreign_s
     let plan =
         DeformationSpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
     for &(name, mutate) in cases {
-        let mut actual = plan.materialize(&mut Control::default()).unwrap();
+        let mut actual = plan.materialize(&mut Control::default()).unwrap().0;
         mutate(&mut actual);
         assert!(
             !plan
@@ -857,7 +863,7 @@ fn correspondence_rejects_changed_bits_descriptors_preserved_pools_and_foreign_s
     foreign.morph_weights[2] = 2.5;
     let foreign_plan =
         DeformationSpacePlan::try_new(&foreign, reflected(), &mut Control::default()).unwrap();
-    let actual = foreign_plan.materialize(&mut Control::default()).unwrap();
+    let actual = foreign_plan.materialize(&mut Control::default()).unwrap().0;
     assert!(
         !plan
             .validate_correspondence(&actual, &mut Control::default())
@@ -881,7 +887,7 @@ fn every_preflight_and_correspondence_action_is_interruptible_and_cannot_be_omit
         ));
         assert_eq!(control.completed, before);
     }
-    let actual = plan.materialize(&mut Control::default()).unwrap();
+    let actual = plan.materialize(&mut Control::default()).unwrap().0;
     for before in 0..plan.correspondence_work() {
         let mut control = Control {
             stop: Some(before),
@@ -950,13 +956,13 @@ fn successful_build_owns_exactly_the_seventeen_nonempty_buffers_and_comparison_a
     let plan =
         DeformationSpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
     let allocations = allocation_counter::measure(|| {
-        let output = plan.materialize(&mut Control::default()).unwrap();
+        let output = plan.materialize(&mut Control::default()).unwrap().0;
         drop(output);
     });
     assert_eq!(allocations.count_total, 17);
     assert_eq!(allocations.count_current, 0);
     assert_eq!(allocations.bytes_current, 0);
-    let actual = plan.materialize(&mut Control::default()).unwrap();
+    let actual = plan.materialize(&mut Control::default()).unwrap().0;
     let allocations = allocation_counter::measure(|| {
         assert!(
             plan.validate_correspondence(&actual, &mut Control::default())
@@ -984,7 +990,7 @@ fn empty_storage_needs_no_work_or_allocations_and_can_be_shared() {
     assert_eq!(plan.name_bytes(), 0);
     assert!(!plan.changes_storage());
     let allocations = allocation_counter::measure(|| {
-        let output = plan.materialize(&mut control).unwrap();
+        let output = plan.materialize(&mut control).unwrap().0;
         assert!(plan.validate_correspondence(&output, &mut control).unwrap());
         drop(output);
     });

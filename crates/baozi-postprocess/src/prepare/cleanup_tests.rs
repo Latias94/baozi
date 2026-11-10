@@ -18,19 +18,11 @@ use std::cell::RefCell;
 pub(crate) enum Branch {
     Candidate,
     Rejected,
-    NeverActivated,
-    CentralRejected,
-    Interrupted,
-    MinimalFallback,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Event {
-    Planned,
-    Materializing,
-    BuildingEvidence,
-    Validating,
-    ValidationProgress,
+    BuildStarted,
     PublicationProgress,
     PreparedEditDropped,
     ScratchDropped {
@@ -63,7 +55,7 @@ enum Frontier {
     BackfillAppend,
     PreparationReturn,
     FinalProgress,
-    InvocationDisposition,
+    OutputPolicy,
 }
 
 struct Buffer {
@@ -246,11 +238,11 @@ pub(super) fn preparation_returned(prepared: &input::PreparedSelection) {
     });
 }
 
-pub(super) fn omit_prepared_disposition() -> bool {
+pub(super) fn use_foreign_output_policy() -> bool {
     TRACE.with_borrow(|trace| {
         trace
             .as_ref()
-            .is_some_and(|trace| trace.frontier == Some(Frontier::InvocationDisposition))
+            .is_some_and(|trace| trace.frontier == Some(Frontier::OutputPolicy))
     })
 }
 
@@ -356,19 +348,11 @@ impl baozi_operation::CancellationSignal for CancelAt {
     }
 }
 
-fn progress(
-    cancel_validation: bool,
-) -> impl baozi_operation::ProgressObserver<PostProcessProgressPhase, PostProcessProgressUnit> {
-    move |event: ProgressEvent<PostProcessProgressPhase, PostProcessProgressUnit>| {
-        match event.phase() {
-            PostProcessProgressPhase::Validation => {
-                record(Event::ValidationProgress);
-                if cancel_validation {
-                    return ProgressDecision::Cancel;
-                }
-            }
-            PostProcessProgressPhase::Publication => record(Event::PublicationProgress),
-        }
+fn progress()
+-> impl baozi_operation::ProgressObserver<PostProcessProgressPhase, PostProcessProgressUnit> {
+    |event: ProgressEvent<PostProcessProgressPhase, PostProcessProgressUnit>| {
+        assert_eq!(event.phase(), PostProcessProgressPhase::Publication);
+        record(Event::PublicationProgress);
         ProgressDecision::Continue
     }
 }
@@ -461,10 +445,9 @@ impl Trace {
             1
         );
         let mapping_dropped = self.at(Event::PreparedEditDropped);
-        // Planned follows successful selected preflight: core initialized the nonempty mapping
-        // rows. PreparedEdit::Selection owns that real C storage; its Drop releases the mapping
-        // Vec and reservation before the immediately following PreparedEditDropped observation.
-        assert!(self.at(Event::Planned) < mapping_dropped);
+        // PreparedEdit owns the actual mapping allocation; its Drop releases the storage and
+        // reservation before the observation below, independently of the core build outcome.
+        assert!(self.at(Event::BuildStarted) < mapping_dropped);
         let replacements = self.dropped("replacements");
         let prepared = self.dropped("prepared");
         assert!(mapping_dropped < replacements);
@@ -509,7 +492,7 @@ fn changed_selection_drops_real_scratch_before_candidate_publication_and_freeze(
         &mut scene,
         &[input_target],
         options(),
-        PostProcessControl::default().with_progress_observer(progress(false)),
+        PostProcessControl::default().with_progress_observer(progress()),
     )
     .unwrap();
     let trace = recording.finish();
@@ -517,7 +500,6 @@ fn changed_selection_drops_real_scratch_before_candidate_publication_and_freeze(
         trace.assert_cleanup(Branch::Candidate),
         StoreTerminalCause::Success
     );
-    assert!(trace.at(Event::ValidationProgress) < trace.at(Event::PreparedEditDropped));
     assert!(trace.at(Event::Preparing(Branch::Candidate)) < trace.at(Event::PublicationProgress));
     assert!(
         trace.at(Event::PublicationProgress) < trace.at(Event::Frozen(StoreTerminalCause::Success))
@@ -564,18 +546,18 @@ fn changed_selection_drops_real_scratch_before_candidate_publication_and_freeze(
             trace.corner_origins
         );
         assert_eq!(selected.source_face_triangle_offsets().unwrap(), &[0, 2]);
-        assert!(report.resources().published_outcome_evidence_bytes() > 0);
+        assert!(report.resources().published_outcome_evidence_members() > 0);
     })
     .join()
     .unwrap();
 }
 
 #[test]
-fn changed_invocation_failure_keeps_original_owner_and_preparation_after_input_is_released() {
+fn foreign_output_policy_keeps_original_owner_and_preparation_after_input_is_released() {
     let (mut scene, import) = crate::test_fixtures::canonical_quad_import().into_parts();
     let input_target = target(&scene);
     let original = primitive_snapshots(&scene);
-    let recording = Recording::start_at(Frontier::InvocationDisposition);
+    let recording = Recording::start_at(Frontier::OutputPolicy);
     let failure = prepare_triangles(
         &mut scene,
         &[input_target],
@@ -597,7 +579,7 @@ fn changed_invocation_failure_keeps_original_owner_and_preparation_after_input_i
     drop(import);
 
     let PostProcessRunError::Invocation { failure } = error else {
-        panic!("the real finite body must reject its missing disposition: {error:?}");
+        panic!("the original finite output policy must reject its foreign domain: {error:?}");
     };
     let original = std::error::Error::source(&failure)
         .unwrap()
@@ -605,7 +587,7 @@ fn changed_invocation_failure_keeps_original_owner_and_preparation_after_input_i
         .expect("the public failure retains the original finite error owner");
     assert!(matches!(
         original.cause(),
-        baozi_operation::__retained_store_integration::authority::FiniteStoreExitCause::Body(_)
+        baozi_operation::__retained_store_integration::authority::FiniteStoreExitCause::Finalize(_)
     ));
     assert!(std::ptr::eq(failure.cause(), original.cause()));
     assert!(failure.domain().is_some());
@@ -624,153 +606,117 @@ fn changed_invocation_failure_keeps_original_owner_and_preparation_after_input_i
     assert_eq!(preparation.active_reservations(), 0);
     assert_eq!(preparation.peak_staging_bytes(), 0);
     assert_eq!(preparation.peak_administrative_bytes(), 0);
-    assert_eq!(preparation.committed_canonical_bytes(), 0);
-    assert_eq!(preparation.published_outcome_evidence_bytes(), 0);
+    assert_eq!(preparation.committed_scene_outputs(), 0);
+    assert_eq!(preparation.published_outcome_evidence_members(), 0);
     assert_eq!(preparation.published_terminal_evidence_records(), 0);
 }
 
-enum ExpectedFailure {
-    Explicit(crate::PostProcessCancellationOrigin),
-    FinalControl,
-}
-
-fn assert_failure(control: PostProcessControl, branch: Branch, expected: ExpectedFailure) -> Trace {
+#[test]
+fn changed_selection_drops_real_scratch_before_rejected_build_publication() {
     let (mut scene, import) = crate::test_fixtures::canonical_quad_import().into_parts();
     let input_target = target(&scene);
-    let input_bits = bits(scene.primitive(input_target).unwrap().positions().unwrap());
-    let input_indices = scene
-        .primitive(input_target)
-        .unwrap()
-        .indices()
-        .unwrap()
-        .to_vec();
+    let original = primitive_snapshots(&scene);
     let recording = Recording::start();
-    let failure = prepare_triangles(&mut scene, &[input_target], options(), control).unwrap_err();
+    let error = prepare_triangles(
+        &mut scene,
+        &[input_target],
+        options(),
+        PostProcessControl::default().with_cancellation_signal(CancelAt(Event::BuildStarted)),
+    )
+    .unwrap_err();
     let trace = recording.finish();
-    let StoreTerminalCause::Failure(terminal) = trace.assert_cleanup(branch) else {
-        panic!("a failure must freeze failure evidence")
+    let StoreTerminalCause::Failure(terminal) = trace.assert_cleanup(Branch::Rejected) else {
+        panic!("a failed build must freeze its actual failure evidence")
     };
     assert_eq!(
         terminal.class(),
         baozi_operation::StorePreparationFailureClass::Control
     );
-    // The production terminal vocabulary assigns code 1 to cancellation (both origins).
     assert_eq!(terminal.code(), 1);
     assert!(!trace.events.contains(&Event::PublicationProgress));
-    assert_eq!(scene.generation(), input_target.generation());
+    assert_eq!(primitive_snapshots(&scene), original);
     assert!(import.matches_scene(&scene));
-    let primitive = scene.primitive(input_target).unwrap();
-    assert_eq!(bits(primitive.positions().unwrap()), input_bits);
-    assert_eq!(primitive.indices().unwrap(), input_indices);
-    assert!(primitive.normals(AttributeDomain::Corner).is_none());
-    let error = failure;
-    let input = scene;
-    drop(input);
+    drop(scene);
     drop(import);
     let PostProcessRunError::Preparation { failure } = error else {
         panic!("typed preparation failure")
     };
-    match expected {
-        ExpectedFailure::Explicit(origin) => assert!(
-            matches!(failure.cause(), PreparationCause::Control(crate::PostProcessControlCause::Cancelled { origin: selected }) if *selected == origin),
-            "expected explicit {origin:?} cancellation, got {:?}",
-            failure.cause()
-        ),
-        ExpectedFailure::FinalControl => {
-            assert_eq!(branch, Branch::CentralRejected);
-            // Observer cancellation precedes validator entry, so no callback carries an explicit
-            // Control cause. The existing terminal projection uses the frozen Control header.
-            assert!(
-                matches!(failure.cause(), PreparationCause::FinalControl),
-                "expected FinalControl for pre-validator observer cancellation, got {:?}",
-                failure.cause()
-            );
-        }
-    }
+    assert!(matches!(
+        failure.cause(),
+        PreparationCause::Control(crate::PostProcessControlCause::Cancelled {
+            origin: crate::PostProcessCancellationOrigin::Signal,
+        })
+    ));
     assert!(matches!(&failure.owner, FailureOwner::Fallback { .. }));
     let resources = failure
         .resources()
-        .expect("the real fallback retains its ledger");
-    assert_eq!(resources.committed_canonical_bytes(), 0);
-    assert_eq!(resources.published_outcome_evidence_bytes(), 0);
-    // Finite publication owns one admitted fallback part; facts do not allocate another record.
+        .expect("the actual fallback retains its ledger");
+    assert_eq!(resources.committed_scene_outputs(), 0);
+    assert_eq!(resources.published_outcome_evidence_members(), 0);
     assert_eq!(resources.published_terminal_evidence_records(), 1);
     assert_eq!(resources.current_live_bytes(), 0);
     assert_eq!(resources.active_reservations(), 0);
-    trace
 }
 
 #[test]
-fn changed_selection_drops_real_scratch_before_activation_rejection_preparation() {
-    let trace = assert_failure(
-        PostProcessControl::default()
-            .with_cancellation_signal(CancelAt(Event::Materializing))
-            .with_progress_observer(progress(false)),
-        Branch::Rejected,
-        ExpectedFailure::Explicit(crate::PostProcessCancellationOrigin::Signal),
+fn final_publication_cancellation_retains_original_error_after_scratch_and_source_cleanup() {
+    let (mut scene, import) = crate::test_fixtures::canonical_quad_import().into_parts();
+    let input_target = target(&scene);
+    let original = primitive_snapshots(&scene);
+    let recording = Recording::start();
+    let error = prepare_triangles(
+        &mut scene,
+        &[input_target],
+        options(),
+        PostProcessControl::default().with_progress_observer(
+            |event: ProgressEvent<PostProcessProgressPhase, PostProcessProgressUnit>| {
+                assert_eq!(event.phase(), PostProcessProgressPhase::Publication);
+                record(Event::PublicationProgress);
+                ProgressDecision::Cancel
+            },
+        ),
+    )
+    .unwrap_err();
+    let trace = recording.finish();
+    let preparing = trace.at(Event::Preparing(Branch::Candidate));
+    assert!(trace.at(Event::PreparedEditDropped) < trace.dropped("replacements"));
+    for name in [
+        "replacements",
+        "triangles",
+        "face_offsets",
+        "normals",
+        "prepared",
+    ] {
+        assert!(trace.dropped(name) < preparing);
+    }
+    assert!(preparing < trace.at(Event::PublicationProgress));
+    assert_eq!(primitive_snapshots(&scene), original);
+    assert!(import.matches_scene(&scene));
+    drop(scene);
+    drop(import);
+    let PostProcessRunError::Invocation { failure } = error else {
+        panic!("the finite finalization error must retain its original owner: {error:?}")
+    };
+    let original = std::error::Error::source(&failure)
+        .unwrap()
+        .downcast_ref::<crate::operation::runtime::EditInvocationError>()
+        .unwrap();
+    assert!(std::ptr::eq(failure.cause(), original.cause()));
+    assert!(matches!(
+        failure.original_freeze_control(),
+        Some(baozi_operation::ControlCause::Cancelled {
+            origin: baozi_operation::CancellationOrigin::Observer,
+        })
+    ));
+    assert!(failure.domain().is_some());
+    assert!(failure.has_residue());
+    assert_eq!(failure.has_residue(), original.has_residue());
+    let prefix = failure.preparation_resources().unwrap();
+    assert_eq!(
+        prefix.attempted_work_actions(),
+        trace.preparation_prefix().0
     );
-    trace.at(Event::Materializing);
-    assert!(!trace.events.contains(&Event::BuildingEvidence));
-    assert!(!trace.events.contains(&Event::ValidationProgress));
-}
-
-#[test]
-fn changed_selection_drops_real_scratch_before_never_activated_preparation() {
-    let trace = assert_failure(
-        PostProcessControl::default()
-            .with_cancellation_signal(CancelAt(Event::Planned))
-            .with_progress_observer(progress(false)),
-        Branch::NeverActivated,
-        ExpectedFailure::Explicit(crate::PostProcessCancellationOrigin::Signal),
-    );
-    assert!(!trace.events.contains(&Event::Materializing));
-    assert!(!trace.events.contains(&Event::BuildingEvidence));
-    assert!(!trace.events.contains(&Event::ValidationProgress));
-}
-
-#[test]
-fn changed_selection_drops_real_scratch_before_central_rejection_preparation() {
-    let trace = assert_failure(
-        PostProcessControl::default().with_progress_observer(progress(true)),
-        Branch::CentralRejected,
-        ExpectedFailure::FinalControl,
-    );
-    assert!(trace.at(Event::BuildingEvidence) < trace.at(Event::ValidationProgress));
-    assert!(trace.at(Event::ValidationProgress) < trace.at(Event::PreparedEditDropped));
-    assert!(
-        !trace.events.contains(&Event::Validating),
-        "observer cancellation must reject before the validation callback"
-    );
-}
-
-#[test]
-fn changed_selection_drops_real_scratch_before_central_interruption_preparation() {
-    let trace = assert_failure(
-        PostProcessControl::default()
-            .with_cancellation_signal(CancelAt(Event::Validating))
-            .with_progress_observer(progress(false)),
-        Branch::Interrupted,
-        ExpectedFailure::Explicit(crate::PostProcessCancellationOrigin::Signal),
-    );
-    assert!(trace.at(Event::BuildingEvidence) < trace.at(Event::ValidationProgress));
-    assert!(trace.at(Event::ValidationProgress) < trace.at(Event::Validating));
-    assert!(trace.at(Event::Validating) < trace.at(Event::PreparedEditDropped));
-}
-
-#[test]
-fn changed_selection_drops_real_scratch_before_pending_minimal_fallback_preparation() {
-    let trace = assert_failure(
-        PostProcessControl::default()
-            .with_cancellation_signal(CancelAt(Event::BuildingEvidence))
-            .with_progress_observer(progress(false)),
-        Branch::MinimalFallback,
-        ExpectedFailure::Explicit(crate::PostProcessCancellationOrigin::Signal),
-    );
-    assert!(trace.at(Event::Materializing) < trace.at(Event::BuildingEvidence));
-    assert!(
-        !trace.events.contains(&Event::ValidationProgress),
-        "evidence failure returns genuine PendingMinimalFallback before central validation"
-    );
+    assert_eq!(prefix.consumed_work_actions(), trace.preparation_prefix().1);
 }
 
 fn delayed_output_fixture() -> baozi_import::ImportReport {
@@ -838,8 +784,8 @@ fn unattached_failure_after_source_drop(
     let resources = failure.resources().expect("the original unattached ledger");
     assert_eq!(resources.current_live_bytes(), 0);
     assert_eq!(resources.active_reservations(), 0);
-    assert_eq!(resources.committed_canonical_bytes(), 0);
-    assert_eq!(resources.published_outcome_evidence_bytes(), 0);
+    assert_eq!(resources.committed_scene_outputs(), 0);
+    assert_eq!(resources.published_outcome_evidence_members(), 0);
     assert_eq!(resources.published_terminal_evidence_records(), 0);
     assert_eq!(resources.peak_staging_bytes() > 0, expect_staging);
     failure
@@ -854,11 +800,7 @@ impl Trace {
     fn assert_unattached(&self) {
         assert!(!self.events.iter().any(|event| matches!(
             event,
-            Event::Planned
-                | Event::Materializing
-                | Event::BuildingEvidence
-                | Event::Validating
-                | Event::ValidationProgress
+            Event::BuildStarted
                 | Event::PublicationProgress
                 | Event::PreparedEditDropped
                 | Event::Preparing(_)

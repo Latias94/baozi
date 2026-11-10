@@ -3,9 +3,9 @@
 use super::*;
 use crate::authoring::{Presence, StaticSceneBuilder};
 use crate::ledger::ImportOperationControl;
+use crate::store::ImportParserOutcome;
 use crate::store::{ImportStoreBodyParts, ImportStoreInvocationRoot, try_import_store_bootstrap};
 use crate::{SourceScopeDisposition, TextInputOptions};
-use baozi_core::__scene_integration::integration::SceneParseOutcome;
 use baozi_operation::{
     PhysicalStorageAccount, PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
     PhysicalStorageAccountLimits,
@@ -55,19 +55,19 @@ fn with_sessions(
                         action.take().unwrap(),
                     );
                     second_owner
-                        .request_finish(second_disposition, SceneParseOutcome::Rejected)
+                        .request_finish(second_disposition, ImportParserOutcome::Rejected)
                         .unwrap();
                     accounts.push(second_account);
                 })
                 .unwrap();
-            let _second_finish = second_finish;
+            drop(second_finish);
             first_owner
-                .request_finish(first_disposition, SceneParseOutcome::Rejected)
+                .request_finish(first_disposition, ImportParserOutcome::Rejected)
                 .unwrap();
             accounts.push(first_account);
         })
         .unwrap();
-    let _first_finish = first_finish;
+    drop(first_finish);
     drop(first_root);
     drop(second_root);
     for account in accounts {
@@ -328,7 +328,7 @@ fn a_foreign_failure_cannot_publish_or_supply_the_receiving_sessions_cause() {
             abort.cause(), ScopeAbortCause::DescriptorContract { code: "scope-failure-without-terminal-cause" }
         ))
     );
-    assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     assert_eq!(failure.ledger().current_live_bytes(), 0);
     assert!(failure.diagnostics().is_empty());
 }

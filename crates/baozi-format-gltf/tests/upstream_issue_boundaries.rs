@@ -100,7 +100,7 @@ fn forbidden_reader_shapes_reject_before_missing_sidecars_can_mask_them() -> Tes
                     .attempted(),
                 0
             );
-            assert_eq!(failure.ledger().committed_canonical_members(), 0);
+            assert_eq!(failure.ledger().committed_scene_publications(), 0);
             assert_eq!(failure.ledger().current_live_bytes(), 0);
             assert_eq!(failure.ledger().active_reservations(), 0);
         }
@@ -143,7 +143,7 @@ fn aligned_near_u64_max_accessor_offset_rejects_with_checked_range_arithmetic() 
                 .attempted(),
             0
         );
-        assert_eq!(failure.ledger().committed_canonical_members(), 0);
+        assert_eq!(failure.ledger().committed_scene_publications(), 0);
         assert_eq!(failure.ledger().current_live_bytes(), 0);
         assert_eq!(failure.ledger().active_reservations(), 0);
     }

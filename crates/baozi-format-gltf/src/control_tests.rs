@@ -109,7 +109,7 @@ fn assert_review_signal(failure: &ImportFailure) {
     );
     assert_eq!(failure.ledger().current_live_bytes(), 0);
     assert_eq!(failure.ledger().active_reservations(), 0);
-    assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
 }
 
 fn assert_format_code(failure: &ImportFailure, code: crate::GltfFailureCode) {
@@ -476,7 +476,7 @@ fn assert_success(report: &ImportReport, container: Container) {
         Container::Glb => 0,
     };
     assert_eq!(dependency.consumed(), expected_bytes);
-    assert!(ledger.committed_canonical_members() > 0);
+    assert_eq!(ledger.committed_scene_publications(), 1);
     assert_eq!(ledger.terminal_cause(), ImportTerminalCause::Success);
     assert_eq!(ledger.current_live_bytes(), 0);
     assert_eq!(ledger.active_reservations(), 0);
@@ -512,7 +512,7 @@ fn assert_cancelled(failure: &ImportFailure, completed_rows: usize) {
     assert!(cells.attempted() >= physically_written);
     assert!(cells.attempted() <= physically_written + 3 * MAX_FURTHER_ROWS as u64);
     assert!(cells.attempted() < MORPH_CELLS);
-    assert_eq!(ledger.committed_canonical_members(), 0);
+    assert_eq!(ledger.committed_scene_publications(), 0);
     assert_eq!(ledger.current_live_bytes(), 0);
     assert_eq!(ledger.active_reservations(), 0);
     assert!(ledger.current_administrative_bytes() <= ledger.peak_administrative_bytes());

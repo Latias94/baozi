@@ -126,7 +126,7 @@ fn planning_admits_span_sizes_without_consuming_future_scalar_writes() {
         [1, 1, 2, 0, 0, 0, 9 + CORNERS * 3, CORNERS, 0]
     );
     let mut build = Control::default();
-    let output = plan.materialize(&mut build).unwrap();
+    let output = plan.materialize(&mut build).unwrap().0;
     // Inherited indices use at most 32 values; generated fields use at most eight vectors.
     assert_eq!(
         build.completed,
@@ -169,7 +169,7 @@ fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
         assert_eq!(allocation.count_total, 0);
         let plan = plan.unwrap();
         let mut build = Control::default();
-        let output = plan.materialize(&mut build).unwrap();
+        let output = plan.materialize(&mut build).unwrap().0;
         assert_eq!(build.completed, plan.work());
         let mut validation = Control::default();
         assert_eq!(
@@ -226,7 +226,7 @@ fn lowering_checks_exact_strip_parity_and_fan_origin_rotation() {
             &mut Control::default(),
         )
         .unwrap();
-        let output = plan.materialize(&mut Control::default()).unwrap();
+        let output = plan.materialize(&mut Control::default()).unwrap().0;
         assert_eq!(
             output.primitives[0]
                 .indices
@@ -281,7 +281,7 @@ fn indexed_lowering_uses_source_vertex_indices_and_rejects_an_invalid_writer_val
             // The fixture bypasses construction; remapped indices still check their vertex domain.
             assert!(matches!(output, Err(TypedStorageBuildError::Invariant)));
         } else {
-            let output = output.unwrap();
+            let output = output.unwrap().0;
             assert_eq!(
                 output.primitives[0]
                     .indices
@@ -364,7 +364,7 @@ fn generated_field_batches_check_invalid_rows_across_the_short_tail() {
             } else {
                 let plan = result.unwrap();
                 let mut build = Control::default();
-                let output = plan.materialize(&mut build).unwrap();
+                let output = plan.materialize(&mut build).unwrap().0;
                 assert_eq!(build.completed, plan.work());
                 assert_eq!(output.u32_values.as_slice(), &[0, 1, 2, 0, 1, 2, 0, 1, 2]);
                 let Payload::DenseF64(range) = output.attributes[2].payload else {
@@ -443,7 +443,7 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
         .unwrap();
         assert_eq!(plan.mapping(0).normal, Some(normal));
         assert_eq!(plan.output_attribute(normal), Some(normal));
-        let output = plan.materialize(&mut Control::default()).unwrap();
+        let output = plan.materialize(&mut Control::default()).unwrap().0;
         assert_eq!(
             output.validate(&mut Control::default(), [1, 1, 6, 0], 1, 0),
             Ok(true)

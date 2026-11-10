@@ -6,6 +6,10 @@ use crate::retained::{
     RetainedAssemblyDecision, RetainedClosureValidation, RetainedSuccessClosureProof,
 };
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the original runtime failure stays inline without allocating on rejection"
+)]
 pub(in crate::concrete_store) enum StoreClosureDecision {
     FallbackOnly {
         cause: PreparationFailureCode,
@@ -47,12 +51,6 @@ where
     PP: ProgressPhase,
     U: ProgressUnit,
 {
-    pub(in crate::concrete_store) fn try_discard_canonical_after_resolution(
-        &mut self,
-    ) -> Result<(), crate::retained::FinalizationContainmentError> {
-        self.raw.loan_mut().try_discard_canonical_ownership()
-    }
-
     pub(in crate::concrete_store) fn validate_success_decision<CK, CT, EK, ET>(
         &mut self,
         canonical: CanonicalStoreRef<CK, CT>,

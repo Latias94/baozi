@@ -5,7 +5,7 @@
     reason = "import failures preserve exact inline ledger and control evidence"
 )]
 
-use baozi_operation::__retained_store_integration::activation::{
+use baozi_operation::__retained_store_integration::authority::{
     StoreFailureStorage, StoreInvocation, StoreInvocationError, StoreInvocationServices,
     StoreOrdinaryStorage,
 };
@@ -281,13 +281,13 @@ impl ImportStoreSessionOwner<'_> {
         &mut self,
         charges: [(ImportDimension, u64); N],
     ) -> Result<(), ImportStoreHostError> {
+        self.check_execution_running()?;
         let ImportStoreSessionData {
-            state, vocabulary, ..
+            operation,
+            vocabulary,
+            ..
         } = &mut self.storage[0];
-        let ImportStoreSessionState::Dormant(owner) = state else {
-            return Err(inactive_store_state_error(state));
-        };
-        owner
+        operation
             .admit_service_work(
                 charges.map(|(dimension, _)| vocabulary.dimension(dimension)),
                 charges.map(|(_, amount)| amount),
@@ -299,17 +299,15 @@ impl ImportStoreSessionOwner<'_> {
         &mut self,
         action: impl for<'op> FnOnce(&mut super::ImportRootExecution<'_, 'op>) -> Result<R, E>,
     ) -> Result<R, E> {
+        self.check_execution_running().map_err(E::from)?;
         let data = &mut self.storage[0];
         let ImportStoreSessionData {
-            state,
+            operation,
             vocabulary,
             importer_boundary,
             ..
         } = data;
-        let ImportStoreSessionState::Dormant(owner) = state else {
-            return Err(inactive_store_state_error(state).into());
-        };
-        owner
+        operation
             .with_root_execution(importer_boundary, |numeric| {
                 action(&mut super::ImportRootExecution::new(numeric, vocabulary))
                     .map_err(ImportExecutionFailure::Owned)
@@ -339,19 +337,23 @@ impl ImportStoreSessionOwner<'_> {
             &ImportStoreVocabulary,
         ) -> Result<R, ImportExecutionFailure<E>>,
     ) -> Result<R, ImportExecutionFailure<E>> {
+        if !matches!(
+            self.storage[0].pending,
+            scene_activation::ImportPendingScene::Unsubmitted
+        ) {
+            self.storage[0].submission_rejected.set(true);
+            return Err(ImportExecutionFailure::Runtime(
+                baozi_operation::StoreRuntimeError::FallbackOnly,
+            ));
+        }
         let data = &mut self.storage[0];
         let ImportStoreSessionData {
-            state,
+            operation,
             vocabulary,
             importer_boundary,
             ..
         } = data;
-        let ImportStoreSessionState::Dormant(owner) = state else {
-            return Err(ImportExecutionFailure::Runtime(
-                baozi_operation::StoreRuntimeError::FallbackOnly,
-            ));
-        };
-        owner.with_service_execution(importer_boundary, |numeric| action(numeric, vocabulary))
+        operation.with_service_execution(importer_boundary, |numeric| action(numeric, vocabulary))
     }
 
     pub(crate) fn with_failure_storage<R>(
@@ -368,22 +370,13 @@ impl ImportStoreSessionOwner<'_> {
         ) -> R,
     ) -> Result<R, StoreInvocationError> {
         let ImportStoreSessionData {
-            state,
+            operation,
             vocabulary,
             importer_boundary,
             ..
         } = &mut self.storage[0];
-        match state {
-            ImportStoreSessionState::Dormant(owner) => owner
-                .with_service_execution(importer_boundary, |numeric| {
-                    Ok(action(numeric.failure_storage(), vocabulary))
-                }),
-            ImportStoreSessionState::Pending(scene_activation::ImportPendingScene::Candidate {
-                owner,
-                ..
-            }) => owner
-                .with_failure_storage(importer_boundary, |storage| Ok(action(storage, vocabulary))),
-            _ => Err(baozi_operation::StoreRuntimeError::FallbackOnly),
-        }
+        operation.with_service_execution(importer_boundary, |numeric| {
+            Ok(action(numeric.failure_storage(), vocabulary))
+        })
     }
 }

@@ -207,7 +207,7 @@ fn malformed_uv_cardinality_is_named_and_never_publishes_a_scene() -> TestResult
                     ply_string_detail(envelope, "context"),
                     Some("face.texcoord")
                 );
-                assert_eq!(failure.ledger().committed_canonical_members(), 0);
+                assert_eq!(failure.ledger().committed_scene_publications(), 0);
                 assert_eq!(failure.ledger().current_live_bytes(), 0);
             }
         }
@@ -247,7 +247,7 @@ fn corner_uv_cells_are_admitted_before_growth_and_numeric_decode() -> TestResult
             let failure =
                 expected_error(import_bytes_result("corner-uv-limit.ply", &bytes, limits)?)?;
             assert_resource_limit(&failure, "max_total_vertex_attribute_cells");
-            assert_eq!(failure.ledger().committed_canonical_members(), 0);
+            assert_eq!(failure.ledger().committed_scene_publications(), 0);
             assert_eq!(failure.ledger().current_live_bytes(), 0);
             let failure = expected_error(import_bytes_result(
                 "corner-uv-nan.ply",
@@ -295,7 +295,7 @@ fn face_texcoord_profile_rejects_duplicate_lists_and_nonfloating_items() -> Test
                 ply_string_detail(envelope, "context"),
                 Some("face.texcoord")
             );
-            assert_eq!(failure.ledger().committed_canonical_members(), 0);
+            assert_eq!(failure.ledger().committed_scene_publications(), 0);
         }
     }
     Ok(())

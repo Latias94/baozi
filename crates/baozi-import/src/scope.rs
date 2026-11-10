@@ -522,8 +522,7 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
                     crate::store::ImportStoreActivationError::MaterializationFailed => {
                         "canonical-scene-materialization-failed"
                     }
-                    crate::store::ImportStoreActivationError::Containment(_)
-                    | crate::store::ImportStoreActivationError::Preparation(_) => {
+                    crate::store::ImportStoreActivationError::Preparation(_) => {
                         "canonical-scene-activation-contained"
                     }
                 };
@@ -4169,11 +4168,11 @@ mod ownership_tests;
 mod tests {
     use super::*;
     use crate::ledger::ImportOperationControl;
+    use crate::store::ImportParserOutcome;
     use crate::store::{
         ImportRootExecution, ImportStoreBodyParts, ImportStoreHostError, ImportStoreInvocationRoot,
         ImportStoreSessionOwner, try_import_store_bootstrap,
     };
-    use baozi_core::__scene_integration::integration::SceneParseOutcome;
     use baozi_io::AssetPath;
     use baozi_io::{AssetLength, AuthorityDomain};
     use baozi_operation::{
@@ -4236,12 +4235,12 @@ mod tests {
                     account: started_account,
                 } = store;
                 owner
-                    .request_finish(disposition, SceneParseOutcome::Rejected)
+                    .request_finish(disposition, ImportParserOutcome::Rejected)
                     .unwrap();
                 account = Some(started_account);
             })
             .expect("the inspected import body must record its actual disposition");
-        let _finish = finish;
+        drop(finish);
         drop(root);
         assert_store_released(account.unwrap());
     }

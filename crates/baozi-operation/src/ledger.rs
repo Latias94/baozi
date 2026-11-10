@@ -60,9 +60,9 @@ use snapshot::{
 )]
 pub(crate) use startup::{
     FiniteFallbackBatchBaseline, FiniteStartupAttributionGraph, FiniteStartupLedgerPlanParts,
-    STARTUP_ACCOUNT_SHARE_STEP_COUNT, StartupAccountShareEnvelope, StartupAccountShareStep,
-    StartupAttributionBatchPlans, StartupAttributionGraph, StartupLedgerGraphSeal,
-    StartupLedgerPlanParts, StartupRetainedAttribution,
+    StartupAccountShareEnvelope, StartupAccountShareStep, StartupAttributionBatchPlans,
+    StartupAttributionGraph, StartupLedgerGraphSeal, StartupLedgerPlanParts,
+    StartupRetainedAttribution,
 };
 
 #[cfg(test)]

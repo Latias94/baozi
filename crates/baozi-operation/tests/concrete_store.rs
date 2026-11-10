@@ -2,16 +2,12 @@ use std::hash::{Hash, Hasher};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::{Arc, OnceLock};
 
-use baozi_operation::__retained_store_integration::activation::{
-    CanonicalBodyOperation, CanonicalBodyStart,
-};
 use baozi_operation::__retained_store_integration::authority::{
-    CanonicalInheritanceSource, DerivedRetainedStoreOperation, PreparedStoreFailureOutcome,
-    PreparedStoreSuccessOutcome, RetainedStoreOperation, RetainedStorePublicationPlan,
-    RetainedStoreSharePlan, RetainedStoreStartError, RetainedStoreStartPlan,
-    RetainedStoreWriterPlan, StoreInvocationRoot, StoreInvocationStart,
+    DerivedRetainedStoreOperation, PreparedStoreFailureOutcome, PreparedStoreSuccessOutcome,
+    RetainedStoreOperation, RetainedStorePublicationPlan, RetainedStoreSharePlan,
+    RetainedStoreStartError, RetainedStoreStartPlan, RetainedStoreWriterPlan, StoreInvocationRoot,
+    StoreInvocationStart,
 };
-use baozi_operation::StoreBuildError;
 use baozi_operation::{
     AccountPoisonReason, BytesPlan, CancellationToken, CanonicalSequenceRef, DimensionPolicy,
     FinalProgress, LedgerCause, LedgerLimits, OperationControl, OperationOwner,
@@ -296,7 +292,6 @@ struct ScalarTag<const INDEX: u8>;
 type TestInvocationRoot = StoreInvocationRoot<TestOwner, TestProgress, TestUnit>;
 type TestInvocationStart<'inv> = StoreInvocationStart<'inv, TestOwner, TestProgress, TestUnit>;
 type TestOperation<'inv> = RetainedStoreOperation<'inv, TestOwner, TestProgress, TestUnit>;
-type TestBodyOperation<'inv> = CanonicalBodyOperation<'inv, TestOwner, TestProgress, TestUnit>;
 
 trait TestOperationStart<'inv> {
     type Operation;
@@ -342,21 +337,6 @@ impl<'inv> TestOperationStart<'inv> for &'inv mut TestInvocationRoot {
     }
 }
 
-impl<'inv> TestOperationStart<'inv>
-    for CanonicalBodyStart<'inv, TestOwner, TestProgress, TestUnit>
-{
-    type Operation = TestBodyOperation<'inv>;
-
-    fn start(
-        self,
-        control: OperationControl<TestProgress, TestUnit>,
-        ledger: StoreLedgerPlan,
-        account: &PhysicalStorageAccount,
-        plan: RetainedStoreStartPlan,
-    ) -> Result<Self::Operation, RetainedStoreStartError> {
-        TestBodyOperation::try_start(self, control, ledger, account, plan)
-    }
-}
 type SourceCanonical =
     baozi_operation::PublishedCanonicalStore<baozi_operation::RecordBlock, CanonicalRootTag>;
 type SourceEvidence =
@@ -433,21 +413,6 @@ fn operation_with_evidence_limit<'inv, S: TestOperationStart<'inv>>(
     )
 }
 
-fn operation_with_commit_limit<'inv, S: TestOperationStart<'inv>>(
-    root: S,
-    account: &PhysicalStorageAccount,
-    committed_limit: u64,
-) -> (S::Operation, TestKeys) {
-    operation_with_catalog_and_limits(
-        root,
-        account,
-        OperationControl::default(),
-        test_catalog(),
-        u64::MAX,
-        committed_limit,
-    )
-}
-
 fn operation_with_control_and_evidence_limit<'inv, S: TestOperationStart<'inv>>(
     root: S,
     account: &PhysicalStorageAccount,
@@ -495,23 +460,6 @@ fn operation_with_catalog_and_limits<'inv, S: TestOperationStart<'inv>>(
     )
 }
 
-fn operation_with_failure_work_limits<'inv, S: TestOperationStart<'inv>>(
-    root: S,
-    account: &PhysicalStorageAccount,
-    construction_work_limit: u64,
-    validation_work_limit: u64,
-) -> (S::Operation, TestKeys) {
-    operation_with_catalog_limits_and_failure_work(
-        root,
-        account,
-        OperationControl::default(),
-        test_catalog(),
-        u64::MAX,
-        u64::MAX,
-        (construction_work_limit, validation_work_limit),
-    )
-}
-
 fn operation_with_catalog_limits_and_failure_work<'inv, S: TestOperationStart<'inv>>(
     root: S,
     account: &PhysicalStorageAccount,
@@ -532,24 +480,6 @@ fn operation_with_catalog_limits_and_failure_work<'inv, S: TestOperationStart<'i
         construction_work_limit,
         validation_work_limit,
         TEST_TERMINAL_ATTRIBUTION_SLOTS,
-    )
-}
-
-fn operation_with_terminal_attribution_slots<'inv, S: TestOperationStart<'inv>>(
-    root: S,
-    account: &PhysicalStorageAccount,
-    terminal_attribution_slots: usize,
-) -> (S::Operation, TestKeys) {
-    operation_with_catalog_limits_failure_work_and_terminal_attributions(
-        root,
-        account,
-        OperationControl::default(),
-        test_catalog(),
-        u64::MAX,
-        u64::MAX,
-        TEST_FAILURE_EVIDENCE_CONSTRUCTION_WORK_LIMIT,
-        TEST_FAILURE_EVIDENCE_VALIDATION_WORK_LIMIT,
-        terminal_attribution_slots,
     )
 }
 
@@ -809,8 +739,6 @@ fn publish_sequence_source(account: &PhysicalStorageAccount) -> PublishedSource 
     }
 }
 
-#[path = "concrete_store/activation.rs"]
-mod activation;
 #[path = "concrete_store/binding.rs"]
 mod binding;
 #[path = "concrete_store/binding_derived.rs"]

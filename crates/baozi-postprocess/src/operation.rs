@@ -15,8 +15,8 @@ pub use resource::PostProcessResourceEvidence;
 
 /// Owns the original finite invocation error and any retained failure residue.
 ///
-/// Its diagnostics borrow the original error, including after the invocation's host
-/// and source have been released. An optional preparation prefix records only the
+/// Its diagnostics borrow the original error, including after the invocation's local runtime
+/// and source scopes have ended. An optional preparation prefix records only the
 /// read-only discovery that completed before this finite invocation began.
 /// The original owner can move between threads. It is not shared between threads:
 /// retained invocation state includes local cells and Send-only control extensions.
@@ -51,7 +51,7 @@ impl PostProcessInvocationFailure {
 
     /// Borrows actual read-only preparation counters from before finite invocation startup.
     ///
-    /// These counters exclude canonical runtime work and are not whole-invocation totals.
+    /// These counters exclude typed Scene runtime work and are not whole-invocation totals.
     /// They remain owned by this failure after the original input Scene is released.
     pub const fn preparation_resources(&self) -> Option<&PostProcessResourceEvidence> {
         self.preparation_resources.as_ref()
@@ -99,7 +99,6 @@ impl OperationOwner for PostProcessOwner {}
 /// Progress phases for direct post-process operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum PostProcessProgressPhase {
-    Validation,
     Publication,
 }
 
@@ -110,7 +109,6 @@ impl ProgressPhase for PostProcessProgressPhase {
 
     fn stable_id(self) -> &'static str {
         match self {
-            Self::Validation => "postprocess-validation",
             Self::Publication => "postprocess-publication",
         }
     }
@@ -119,14 +117,12 @@ impl ProgressPhase for PostProcessProgressPhase {
 /// Stable post-process progress units.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum PostProcessProgressUnit {
-    WorkItems,
     Scene,
 }
 
 impl ProgressUnit for PostProcessProgressUnit {
     fn stable_id(self) -> &'static str {
         match self {
-            Self::WorkItems => "work_items",
             Self::Scene => "scene",
         }
     }

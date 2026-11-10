@@ -9,12 +9,12 @@ use std::collections::HashSet;
 use std::mem::{size_of, size_of_val};
 
 use allocation_counter::AllocationInfo;
-use baozi_operation::{OperationControl, PhysicalStorageAccount, StoreLedgerEvidence};
+use baozi_operation::{PhysicalStorageAccount, StoreLedgerEvidence};
 
 use super::*;
 use crate::canonical_scene::store::construction::node_scene::NodeSceneSuccessParts;
-use crate::canonical_scene::store::construction::node_scene::edit::{
-    NodeSceneEditTerminal, NodeTransformEditStart, try_begin_node_transform_edit,
+use crate::canonical_scene::store::construction::node_scene::test_support::{
+    SceneSpaceEditTestParts, SceneSpaceEditTestReport, publish_space_edit_for_test,
 };
 use crate::canonical_scene::store::production::{
     GeometryMeshInstanceAuthoring, ImageAuthoring, InfluenceAuthoring, InfluenceRowsAuthoring,
@@ -23,8 +23,7 @@ use crate::canonical_scene::store::production::{
 use crate::deform::SkinMatrixSpaces;
 use crate::extension::ExtensionMediaType;
 use crate::geometry::TopologyKind;
-use crate::identity::NodeId;
-use crate::provenance::OptionsDigest;
+use crate::space_conversion::TargetSpace;
 use crate::{AttributeData, ValidatedScene};
 
 const MIB: usize = 1024 * 1024;
@@ -52,7 +51,7 @@ fn measured_scene(
     let mut result = None;
     let allocations = allocation_counter::measure(|| {
         let mut invocation_root_1 =
-            crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new();
+            crate::canonical_scene::store::construction::SceneInvocationRoot::new();
         let build = NodeSceneTestTransaction::with_account(
             &mut invocation_root_1,
             account,
@@ -88,36 +87,16 @@ fn measured_scene(
     (parts, allocations)
 }
 
-fn measured_edit(
-    source: &ValidatedScene,
-    node_index: u32,
-) -> (NodeSceneEditTerminal, AllocationInfo) {
+fn measured_edit(source: &ValidatedScene) -> (SceneSpaceEditTestParts, AllocationInfo) {
     let mut result = None;
     let allocations = allocation_counter::measure(|| {
-        let NodeTransformEditStart::Changed(pending) = try_begin_node_transform_edit(
-            source.as_node_scene(),
-            NodeId::new(source.generation(), node_index),
-            trs_transform(42.0),
-            OptionsDigest::sha256([0xd1; 32]),
-        )
-        .expect("scale transform edit planning") else {
-            panic!("the replacement transform must differ from the input");
-        };
-        let mut root =
-            crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new();
-        result = Some(
-            pending
-                .prepare(
-                    &mut root,
-                    source.as_node_scene(),
-                    test_limits(),
-                    OperationControl::default(),
-                )
-                .expect("scale edit materialization and central validation")
-                .handoff(),
-        );
+        result = Some(publish_space_edit_for_test(
+            source,
+            TargetSpace::STANDARD,
+            Some(TargetSpace::STANDARD),
+        ));
     });
-    (result.expect("measured edit output"), allocations)
+    (result.expect("measured finite space output"), allocations)
 }
 
 fn record_measurement(
@@ -151,6 +130,44 @@ fn record_measurement(
         work.attempted(),
         work.consumed(),
         work.committed_canonical_output(),
+        physical.live_retained_bytes(),
+        physical.live_retained_allocations(),
+    );
+    work.consumed()
+}
+
+fn record_edit_measurement(
+    label: &str,
+    report: &SceneSpaceEditTestReport,
+    allocations: AllocationInfo,
+    account: &PhysicalStorageAccount,
+) -> u64 {
+    let facts = &report.facts;
+    assert_eq!(facts.header().terminal_cause(), StoreTerminalCause::Success);
+    let work = facts
+        .dimension(report.work_dimension)
+        .expect("finite scale work dimension");
+    let output = facts
+        .dimension(report.output_dimension)
+        .expect("finite scale output dimension");
+    assert!(work.attempted() >= work.consumed());
+    assert!(work.consumed() > 0);
+    assert_eq!(output.committed_canonical_output(), 1);
+    assert_eq!(output.pending_publication(), 0);
+    assert!(allocations.count_total > 0);
+    let physical = account.snapshot();
+    eprintln!(
+        "{label}: requested_allocations={}, requested_bytes_total={}, requested_bytes_peak={}, \
+         requested_bytes_net={}, ledger_peak_bytes={}, attempted_work={}, consumed_work={}, \
+         committed_output={}, physical_live_bytes={}, physical_live_allocations={}",
+        allocations.count_total,
+        allocations.bytes_total,
+        allocations.bytes_max,
+        allocations.bytes_current,
+        facts.header().peak_live_bytes(),
+        work.attempted(),
+        work.consumed(),
+        output.committed_canonical_output(),
         physical.live_retained_bytes(),
         physical.live_retained_allocations(),
     );
@@ -237,7 +254,7 @@ fn storage_scale_pipeline_preserves_admission_budget_and_cancellation() {
     );
 
     let mut invocation_root_2 =
-        crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new();
+        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let denied = NodeSceneTestTransaction::with_account(
         &mut invocation_root_2,
         &account,
@@ -256,7 +273,7 @@ fn storage_scale_pipeline_preserves_admission_budget_and_cancellation() {
     assert_account_released(&account);
 
     let mut invocation_root_3 =
-        crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new();
+        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let build = NodeSceneTestTransaction::with_account(
         &mut invocation_root_3,
         &account,
@@ -267,7 +284,7 @@ fn storage_scale_pipeline_preserves_admission_budget_and_cancellation() {
     .expect("bounded scale input admission")
     .finish_draft()
     .expect("work rejection must retain an exact outcome");
-    let failure = rich_failure(
+    let failure = rejected_scene(
         build
             .publish_for_test()
             .expect("budget failure publication"),
@@ -289,7 +306,7 @@ fn storage_scale_pipeline_preserves_admission_budget_and_cancellation() {
     let cancellation = CancelOnSignalPoll::new();
     cancellation.cancel_after_additional_polls(1);
     let mut invocation_root_4 =
-        crate::canonical_scene::store::construction::SceneCanonicalInvocationHost::new();
+        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let build = NodeSceneTestTransaction::with_account_and_cancellation(
         &mut invocation_root_4,
         &account,
@@ -301,7 +318,7 @@ fn storage_scale_pipeline_preserves_admission_budget_and_cancellation() {
     .expect("cancellable scale input admission")
     .finish_draft()
     .expect("cancellation must retain an exact outcome");
-    let failure = rich_failure(build.publish_for_test().expect("cancellation publication"));
+    let failure = rejected_scene(build.publish_for_test().expect("cancellation publication"));
     assert_eq!(
         terminal_failure_class(failure.ledger_evidence()),
         StorePreparationFailureClass::Control
@@ -459,17 +476,13 @@ fn deep_and_wide_node_pipeline_work_scales_linearly() {
                     .with_name(names[local].as_str())
                 })
                 .collect();
-            let inspect = |scene: &ValidatedScene, changed: bool| {
+            let inspect = |scene: &ValidatedScene| {
                 assert_eq!(scene.node_count(), count);
                 assert_eq!(scene.root_count(), 1);
                 let root = scene.roots().next().unwrap();
                 let check_node = |node: crate::NodeRef<'_>, local: usize| {
                     assert_eq!(node.name(), Some(names[local].as_str()));
-                    let expected = if changed && local == 0 {
-                        trs_transform(42.0)
-                    } else {
-                        AuthoredTransform::identity_trs()
-                    };
+                    let expected = AuthoredTransform::identity_trs();
                     assert!(node.authored_transform().has_same_authored_bits(expected));
                 };
                 let mut edges = 0;
@@ -520,26 +533,23 @@ fn deep_and_wide_node_pipeline_work_scales_linearly() {
             );
             let source = ValidatedScene::from_node_scene(parts.scene);
             // Follow published children to obtain the actual ID after canonical reordering.
-            let target = inspect(&source, false);
-            let (terminal, allocations) = measured_edit(&source, target.index());
-            let NodeSceneEditTerminal::Success(edited) = terminal else {
-                panic!("{shape}/{count}: node transform edit must publish");
-            };
-            let edit_work = record_measurement(
-                &format!("nodes-{shape}/{count}/edit"),
-                edited.report.ledger_evidence(),
+            inspect(&source);
+            let (edited, allocations) = measured_edit(&source);
+            let edit_work = record_edit_measurement(
+                &format!("nodes-{shape}/{count}/space-edit"),
+                &edited.report,
                 allocations,
                 &account,
             );
-            let destination = ValidatedScene::from_node_scene(edited.scene);
+            let destination = edited.scene;
             assert_ne!(source.generation(), destination.generation());
-            inspect(&source, false);
-            inspect(&destination, true);
+            inspect(&source);
+            inspect(&destination);
 
             drop(source);
             drop(parts.report);
             // Read the complete edited hierarchy after releasing the source generation first.
-            inspect(&destination, true);
+            inspect(&destination);
             assert!(!account.snapshot().poisoned());
             drop(destination);
             drop(edited.report);
@@ -569,7 +579,7 @@ fn deep_and_wide_node_pipeline_work_scales_linearly() {
 }
 
 #[test]
-#[ignore = "manual 8 MiB shared-payload node-transform allocation pilot"]
+#[ignore = "manual 8 MiB shared-payload space-declaration allocation pilot"]
 fn shared_eight_mib_points_payload_node_edit_scale() {
     // Three F32 coordinates and one U32 index per point: exactly 8 MiB total.
     const VERTICES: usize = 8 * MIB / (3 * size_of::<f32>() + size_of::<u32>());
@@ -643,18 +653,14 @@ fn shared_eight_mib_points_payload_node_edit_scale() {
             &account,
         );
         let source = ValidatedScene::from_node_scene(parts.scene);
-        let target = u32::try_from(count / 2).unwrap();
-        let (terminal, allocations) = measured_edit(&source, target);
-        let NodeSceneEditTerminal::Success(edited) = terminal else {
-            panic!("scale node edit must publish");
-        };
-        record_measurement(
+        let (edited, allocations) = measured_edit(&source);
+        record_edit_measurement(
             &format!("shared-points/{count}/edit"),
-            edited.report.ledger_evidence(),
+            &edited.report,
             allocations,
             &account,
         );
-        let destination = ValidatedScene::from_node_scene(edited.scene);
+        let destination = edited.scene;
         assert_ne!(source.generation(), destination.generation());
         let source_primitive = source.meshes().next().unwrap().primitives().next().unwrap();
         let destination_primitive = destination
@@ -674,18 +680,18 @@ fn shared_eight_mib_points_payload_node_edit_scale() {
                 source.as_node_scene().read_geometry(),
                 destination.as_node_scene().read_geometry()
             ),
-            "a node edit must share the actual geometry table owner, not rebuild its rows"
+            "a space declaration edit must share the actual geometry table owner, not rebuild its rows"
         );
         assert!(
             std::ptr::eq(positions(&source), positions(&destination)),
-            "editing a node must share the full position payload"
+            "resolving spatial conventions must share the full position payload"
         );
         assert!(
             std::ptr::eq(
                 source_primitive.indices().unwrap(),
                 destination_primitive.indices().unwrap()
             ),
-            "editing a node must share the full index payload"
+            "resolving spatial conventions must share the full index payload"
         );
         for (index, point) in positions(&destination)
             .as_chunks::<3>()
@@ -733,12 +739,7 @@ fn shared_eight_mib_points_payload_node_edit_scale() {
                     panic!("expected shared POSITION");
                 };
                 assert!(std::ptr::eq(values, shared_positions));
-                let expected = if scene.generation() == destination.generation() && index == target
-                {
-                    trs_transform(42.0)
-                } else {
-                    AuthoredTransform::identity_trs()
-                };
+                let expected = AuthoredTransform::identity_trs();
                 assert!(
                     instance
                         .node()
@@ -758,8 +759,8 @@ fn shared_eight_mib_points_payload_node_edit_scale() {
 }
 
 #[test]
-#[ignore = "manual 1/8 MiB shared-appearance node-transform allocation pilot"]
-fn shared_encoded_image_payload_node_edit_scale() {
+#[ignore = "manual 1/8 MiB shared-appearance space-declaration allocation pilot"]
+fn shared_encoded_image_payload_space_edit_scale() {
     let mut first_edit_peak = None;
     let mut first_edit_work = None;
     for image_size in [MIB, 8 * MIB] {
@@ -789,10 +790,7 @@ fn shared_encoded_image_payload_node_edit_scale() {
             &account,
         );
         let source = ValidatedScene::from_node_scene(parts.scene);
-        let (terminal, allocations) = measured_edit(&source, 0);
-        let NodeSceneEditTerminal::Success(edited) = terminal else {
-            panic!("shared-appearance node edit must publish without decoding the image");
-        };
+        let (edited, allocations) = measured_edit(&source);
         assert!(
             allocations.bytes_max < u64::try_from(image_size).unwrap(),
             "shared appearance validation allocated an image-sized temporary: peak={}, payload={image_size}",
@@ -801,14 +799,14 @@ fn shared_encoded_image_payload_node_edit_scale() {
         if let Some(expected) = first_edit_peak {
             assert_eq!(
                 allocations.bytes_max, expected,
-                "node-edit allocation peak must not grow with encoded image payloads",
+                "space-edit allocation peak must not grow with encoded image payloads",
             );
         } else {
             first_edit_peak = Some(allocations.bytes_max);
         }
-        let edit_work = record_measurement(
+        let edit_work = record_edit_measurement(
             &format!("shared-image/{image_size}/edit"),
-            edited.report.ledger_evidence(),
+            &edited.report,
             allocations,
             &account,
         );
@@ -820,14 +818,14 @@ fn shared_encoded_image_payload_node_edit_scale() {
         } else {
             first_edit_work = Some(edit_work);
         }
-        let destination = ValidatedScene::from_node_scene(edited.scene);
+        let destination = edited.scene;
         assert_ne!(source.generation(), destination.generation());
         assert!(
             std::ptr::eq(
                 source.as_node_scene().read_appearance().rows.as_ref(),
                 destination.as_node_scene().read_appearance().rows.as_ref(),
             ),
-            "a node edit must share the appearance rows",
+            "a space declaration edit must share the appearance rows",
         );
         assert!(std::ptr::eq(
             source.as_node_scene().read_appearance().payloads.as_ref(),
@@ -839,7 +837,7 @@ fn shared_encoded_image_payload_node_edit_scale() {
         ));
         for (scene, transform) in [
             (&source, AuthoredTransform::identity_trs()),
-            (&destination, trs_transform(42.0)),
+            (&destination, AuthoredTransform::identity_trs()),
         ] {
             assert_eq!(scene.node_count(), 1);
             assert_eq!(scene.image_count(), 1);
@@ -990,10 +988,7 @@ fn influence_and_metadata_validation_scale() {
                 &account,
             );
             let source = ValidatedScene::from_node_scene(parts.scene);
-            let (terminal, allocations) = measured_edit(&source, 3);
-            let NodeSceneEditTerminal::Success(edited) = terminal else {
-                panic!("influence/metadata node edit must publish");
-            };
+            let (edited, allocations) = measured_edit(&source);
             // This edit shares both retained owners. Validation borrows the actual
             // deformation rows and initializes only the required algorithm marks.
             assert!(
@@ -1004,18 +999,18 @@ fn influence_and_metadata_validation_scale() {
             if let Some(expected) = first_edit_peak {
                 assert_eq!(
                     allocations.bytes_max, expected,
-                    "node-edit allocation peak must not grow with influence or metadata payloads",
+                    "space-edit allocation peak must not grow with influence or metadata payloads",
                 );
             } else {
                 first_edit_peak = Some(allocations.bytes_max);
             }
-            record_measurement(
+            record_edit_measurement(
                 &format!("influences/{vertices}/metadata/{metadata_size}/edit"),
-                edited.report.ledger_evidence(),
+                &edited.report,
                 allocations,
                 &account,
             );
-            let destination = ValidatedScene::from_node_scene(edited.scene);
+            let destination = edited.scene;
             assert!(std::ptr::eq(
                 source.as_node_scene().read_deformation(),
                 destination.as_node_scene().read_deformation(),
@@ -1104,7 +1099,7 @@ fn influence_and_metadata_validation_scale() {
                     .nth(3)
                     .unwrap()
                     .authored_transform()
-                    .has_same_authored_bits(trs_transform(42.0))
+                    .has_same_authored_bits(AuthoredTransform::identity_trs())
             );
             drop(source);
             drop(parts.report);

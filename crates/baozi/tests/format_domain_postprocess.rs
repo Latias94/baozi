@@ -457,5 +457,5 @@ fn ply_rejection_on_the_second_polygon_recovers_the_original_scene_and_all_domai
     let resources = failure.resources().unwrap();
     assert_eq!(resources.current_live_bytes(), 0);
     assert_eq!(resources.active_reservations(), 0);
-    assert_eq!(resources.committed_canonical_bytes(), 0);
+    assert_eq!(resources.committed_scene_outputs(), 0);
 }

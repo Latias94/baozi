@@ -431,13 +431,12 @@ impl ImportLedgerSnapshot {
         ImportTerminalCause::from_store(self.evidence.cause())
     }
 
-    /// Returns the logical canonical members committed by the successful joint publication.
+    /// Returns the number of canonical Scene outputs committed by this operation.
     ///
-    /// This is terminal attribution, not physical byte ownership. The producer-visible
-    /// [`ImportDimension::CanonicalOutputBytes`] row therefore remains a live-storage view and
-    /// does not duplicate this committed destination count.
-    pub fn committed_canonical_members(&self) -> u64 {
-        self.evidence.committed_canonical_members()
+    /// A successful import commits one actual typed Scene. The producer-visible
+    /// [`ImportDimension::CanonicalOutputBytes`] row records the physical storage attribution.
+    pub fn committed_scene_publications(&self) -> u64 {
+        self.evidence.committed_scene_publications()
     }
 
     pub fn dimension(&self, dimension: ImportDimension) -> Option<ImportDimensionSnapshot> {

@@ -6,8 +6,8 @@ use crate::canonical_scene::store::production::{
     ProvenanceLocalId, ProvenanceNodeAuthoring, ResourceIdentityStability, ValidatedProfileBatch,
 };
 use crate::canonical_scene::store::typed_storage::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, capacity, count_work,
-    finish, push,
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_totals,
+    capacity, count_work, finish, push,
 };
 use crate::provenance::{OperationKind, SourceObjectLocator};
 
@@ -64,7 +64,7 @@ impl LineageStoragePlan {
         batch: &ValidatedProfileBatch<'_, R>,
         nonce: ProfileSegmentNonce,
         control: &mut C,
-    ) -> BuildResult<LineageSegment, C::Error> {
+    ) -> BuildResult<(LineageSegment, u64, u64), C::Error> {
         let p = self.capacities;
         let mut storage = LineageSegment {
             nonce,
@@ -213,14 +213,16 @@ impl LineageStoragePlan {
                 control,
             )?;
         }
-        finish(&storage.resources, p[0])?;
-        finish(&storage.sources, p[1])?;
-        finish(&storage.provenance, p[2])?;
-        finish(&storage.operations, p[3])?;
-        finish(&storage.evidence, p[4])?;
-        finish(&storage.parents, p[5])?;
-        finish_text(&storage.text, p[6])?;
-        Ok(storage)
+        let (bytes, allocations) = backing_totals([
+            finish(&storage.resources, p[0])?,
+            finish(&storage.sources, p[1])?,
+            finish(&storage.provenance, p[2])?,
+            finish(&storage.operations, p[3])?,
+            finish(&storage.evidence, p[4])?,
+            finish(&storage.parents, p[5])?,
+            finish_text(&storage.text, p[6])?,
+        ])?;
+        Ok((storage, bytes, allocations))
     }
 }
 
@@ -286,11 +288,12 @@ pub(super) fn allocate_text<E>(plan: CapacityPlan) -> BuildResult<String, E> {
     Ok(value)
 }
 
-pub(super) fn finish_text<E>(value: &String, plan: CapacityPlan) -> BuildResult<(), E> {
+pub(super) fn finish_text<E>(value: &String, plan: CapacityPlan) -> BuildResult<(u64, u64), E> {
     if value.len() != plan.desired_capacity() {
         return Err(TypedStorageBuildError::Invariant);
     }
-    plan.finish(0, value.capacity())
+    let bytes = plan
+        .finish(0, value.capacity())
         .map_err(TypedStorageBuildError::Capacity)?;
-    Ok(())
+    Ok((bytes, u64::from(bytes != 0)))
 }

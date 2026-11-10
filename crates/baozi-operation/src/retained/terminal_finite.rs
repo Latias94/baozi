@@ -27,6 +27,10 @@ pub(crate) enum FiniteRetainedOutputPayload<CB, EB, F> {
         canonical: PublishedCanonicalOutput<CB>,
         outcome_evidence: PublishedOutcomeEvidenceOutput<EB>,
     },
+    TypedOutput {
+        lineage: StoreOutputLineage,
+        outcome_evidence: Option<PublishedOutcomeEvidenceOutput<EB>>,
+    },
     RichFailure(PublishedRichFailureOutput<EB>),
     MinimalFallback {
         fallback: PublishedFallbackOutput<F>,
@@ -73,6 +77,22 @@ impl<CB, EB, F, P, D> PreparedFiniteRetainedPublication<CB, EB, F, P, D> {
                 },
             },
             FiniteRetainedPublicationPayload::Publication(
+                RetainedPublicationPayload::TypedOutput {
+                    lineage,
+                    outcome_evidence,
+                    outcome_evidence_root,
+                },
+            ) => FiniteRetainedOutputPayload::TypedOutput {
+                lineage,
+                outcome_evidence: outcome_evidence.map(|aggregate| {
+                    PublishedOutcomeEvidenceOutput {
+                        aggregate,
+                        root: outcome_evidence_root
+                            .unwrap_or_else(|| unreachable_final_owner_state()),
+                    }
+                }),
+            },
+            FiniteRetainedPublicationPayload::Publication(
                 RetainedPublicationPayload::RichFailure {
                     outcome_evidence,
                     outcome_evidence_root,
@@ -114,13 +134,17 @@ impl<F, CB, EB> FiniteTerminalPhysicalState<F, CB, EB> {
             return false;
         }
         match self.disposition {
-            Some(TerminalDisposition::Success { .. }) => {
+            Some(TerminalDisposition::Success {
+                canonical_root,
+                evidence_root,
+                ..
+            }) => {
                 graph
                     .fallback
                     .as_ref()
                     .is_some_and(DetachedRetainedPart::is_empty)
-                    && graph.canonical_table.is_some()
-                    && graph.evidence_table.is_some()
+                    && graph.canonical_table.is_some() == canonical_root.is_some()
+                    && graph.evidence_table.is_some() == evidence_root.is_some()
             }
             Some(TerminalDisposition::RichFailure { .. }) => {
                 graph
@@ -168,9 +192,9 @@ impl<F, CB, EB> FiniteTerminalPhysicalState<F, CB, EB> {
                 canonical_root,
                 evidence_root,
                 set_id,
-            } => (
-                FiniteRetainedPublicationPayload::Publication(
-                    RetainedPublicationPayload::Success {
+            } => {
+                let payload = match canonical_root {
+                    Some(canonical_root) => RetainedPublicationPayload::Success {
                         canonical: PublishedCanonicalAggregate::from_table(
                             self.graph
                                 .canonical_table
@@ -186,13 +210,24 @@ impl<F, CB, EB> FiniteTerminalPhysicalState<F, CB, EB> {
                             set_id,
                         ),
                         canonical_root,
-                        outcome_evidence_root: evidence_root,
+                        outcome_evidence_root: evidence_root
+                            .unwrap_or_else(|| unreachable_final_owner_state()),
                         account,
                     },
-                ),
-                TerminalEvidenceCause::Success,
-                None,
-            ),
+                    None => RetainedPublicationPayload::TypedOutput {
+                        lineage: StoreOutputLineage::from_committed(account, set_id),
+                        outcome_evidence: self.graph.evidence_table.take().map(|table| {
+                            PublishedOutcomeEvidenceAggregate::from_table(table, set_id)
+                        }),
+                        outcome_evidence_root: evidence_root,
+                    },
+                };
+                (
+                    FiniteRetainedPublicationPayload::Publication(payload),
+                    TerminalEvidenceCause::Success,
+                    None,
+                )
+            }
             TerminalDisposition::RichFailure {
                 evidence_root,
                 set_id,

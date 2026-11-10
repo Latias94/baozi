@@ -45,16 +45,35 @@ fn cancellation_during_work_and_publication_returns_an_usable_original_scene() {
         if stop == usize::MAX {
             drop(result.expect("the baseline must complete"));
         } else {
-            let (mut scene, failure) = result
-                .expect_err("the selected poll must cancel")
-                .into_parts();
+            let failure = result.expect_err("the selected poll must cancel");
             assert_eq!(scene.generation(), generation);
             assert!(evidence.matches_scene(&scene));
             assert_eq!(
                 scene.primitive(target).unwrap().topology(),
                 baozi_core::TopologyKind::Polygons
             );
-            let PostProcessRunError::Triangulation { failure } = failure else {
+            let PostProcessRunError::Triangulation { failure } = &failure else {
+                if let PostProcessRunError::Invocation { failure } = &failure {
+                    use baozi_operation::__retained_store_integration::authority::{
+                        FiniteStoreExitCause, FiniteStoreFinalizeCause, RetainedStoreStartError,
+                    };
+                    assert!(
+                        matches!(
+                            failure.cause(),
+                            FiniteStoreExitCause::Start(RetainedStoreStartError::Runtime(
+                                baozi_operation::StoreRuntimeError::Control(_)
+                            )) | FiniteStoreExitCause::Finalize(
+                                FiniteStoreFinalizeCause::PublicationOpen(
+                                    baozi_operation::StoreRuntimeError::Control(_)
+                                )
+                            )
+                        ),
+                        "{failure:?}"
+                    );
+                    assert!(failure.domain().is_some());
+                    assert!(failure.has_residue());
+                    return polls.load(Ordering::Relaxed);
+                }
                 panic!("a started operation must retain its triangulation cause");
             };
             assert!(
@@ -69,14 +88,14 @@ fn cancellation_during_work_and_publication_returns_an_usable_original_scene() {
                 .expect("ordinary cancellation must keep evidence");
             assert_eq!(resources.current_live_bytes(), 0);
             assert_eq!(resources.active_reservations(), 0);
-            assert_eq!(resources.committed_canonical_bytes(), 0);
+            assert_eq!(resources.committed_scene_outputs(), 0);
         }
         polls.load(Ordering::Relaxed)
     };
 
     let polls = run(usize::MAX);
     assert!(polls > 8);
-    // Early scratch/kernel work, activation, central validation, and final publication.
+    // Early scratch/kernel work, typed table validation, and final publication.
     for stop in [3, polls / 4, polls / 2, polls - 1] {
         let allocations = allocation_counter::measure(|| {
             run(stop);

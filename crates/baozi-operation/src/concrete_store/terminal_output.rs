@@ -199,25 +199,6 @@ pub(super) fn classify_prepared_success<CanonicalKind, CanonicalTag, EvidenceKin
     }
 }
 
-pub(super) fn prepared_store_success_from_raw<
-    CanonicalKind,
-    CanonicalTag,
-    EvidenceKind,
-    EvidenceTag,
->(
-    raw: RawPreparedStoreSuccess,
-    canonical_root: CanonicalStoreRef<CanonicalKind, CanonicalTag>,
-    evidence_root: OutcomeEvidenceStoreRef<EvidenceKind, EvidenceTag>,
-    domain: StoreKeyDomain,
-) -> PreparedStoreSuccess<CanonicalKind, CanonicalTag, EvidenceKind, EvidenceTag> {
-    PreparedStoreSuccess {
-        raw,
-        canonical_root,
-        evidence_root,
-        domain,
-    }
-}
-
 pub(super) fn classify_prepared_failure<EvidenceKind, EvidenceTag>(
     raw: RawPreparedStore,
     evidence_root: OutcomeEvidenceStoreRef<EvidenceKind, EvidenceTag>,
@@ -285,15 +266,6 @@ pub enum PreparedStoreSuccessOutcome<CanonicalKind, CanonicalTag, EvidenceKind, 
 pub enum PreparedStoreFailureOutcome<EvidenceKind, EvidenceTag> {
     RichFailure(PreparedStoreFailure<EvidenceKind, EvidenceTag>),
     MinimalFallback(PreparedStoreFallback),
-}
-
-impl<EvidenceKind, EvidenceTag> PreparedStoreFailureOutcome<EvidenceKind, EvidenceTag> {
-    pub(super) fn quarantine_cause_drop_failure(self) {
-        match self {
-            Self::RichFailure(prepared) => prepared.raw.quarantine_cause_drop_failure(),
-            Self::MinimalFallback(prepared) => prepared.quarantine_cause_drop_failure(),
-        }
-    }
 }
 
 /// Exact preparation outcome for a success that publishes no retained primary output.
@@ -364,10 +336,6 @@ pub struct PreparedStoreFallback {
 }
 
 impl PreparedStoreFallback {
-    pub(super) fn quarantine_cause_drop_failure(self) {
-        self.raw.quarantine_cause_drop_failure();
-    }
-
     /// Performs the allocation-free handoff directly into exact fallback owners.
     pub fn handoff(self) -> PublishedStoreFallbackParts {
         let raw = self.raw.handoff();
@@ -539,8 +507,8 @@ where
 
 /// Outcome-evidence owning half with a typed, non-owning root reference.
 pub struct PublishedOutcomeEvidenceStore<Kind, Tag> {
-    raw: PublishedOutcomeEvidenceOutput<StoredBlock>,
-    root: OutcomeEvidenceStoreRef<Kind, Tag>,
+    pub(super) raw: PublishedOutcomeEvidenceOutput<StoredBlock>,
+    pub(super) root: OutcomeEvidenceStoreRef<Kind, Tag>,
 }
 
 impl<Kind, Tag> PublishedOutcomeEvidenceStore<Kind, Tag> {
@@ -815,7 +783,7 @@ enum StoreLedgerEvidenceStorage {
 }
 
 impl StoreLedgerEvidence {
-    const fn from_raw(
+    pub(super) const fn from_raw(
         raw: PublishedLedgerEvidence<StorePhaseKey, StoreDimensionKey>,
         domain: StoreKeyDomain,
     ) -> Self {
@@ -1278,9 +1246,7 @@ mod unattached_domain_tests {
                         .unwrap()
                 })
             };
-            let pending = binding
-                .defer_unattached(Some(PreparationFailureCode::domain(41)))
-                .unwrap();
+            let pending = binding.defer_unattached(Some(41)).unwrap();
             let evidence = root
                 .prepare_deferred_unattached(
                     pending,

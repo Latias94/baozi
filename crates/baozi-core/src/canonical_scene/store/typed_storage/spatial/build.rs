@@ -2,8 +2,8 @@ use baozi_operation::{CapacityPlan, StorePlanError};
 
 use crate::canonical_scene::store::production::ValidatedSpatialBatch;
 use crate::canonical_scene::store::typed_storage::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, capacity, count_work,
-    finish, push,
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_totals,
+    capacity, count_work, finish, push,
 };
 
 use super::*;
@@ -94,7 +94,7 @@ impl SpatialStoragePlan {
         self,
         batch: &ValidatedSpatialBatch<'_, R>,
         mut control: C,
-    ) -> BuildResult<SpatialStorage, C::Error> {
+    ) -> BuildResult<(SpatialStorage, u64, u64), C::Error> {
         let source = batch.scene_space();
         let mut cameras = allocate(self.cameras)?;
         let mut lights = allocate(self.lights)?;
@@ -107,12 +107,18 @@ impl SpatialStoragePlan {
         for &light in batch.lights() {
             push(&mut lights, self.lights, light, &mut control)?;
         }
-        finish(&cameras, self.cameras)?;
-        finish(&lights, self.lights)?;
-        Ok(SpatialStorage {
-            space,
-            cameras,
-            lights,
-        })
+        let (bytes, allocations) = backing_totals([
+            finish(&cameras, self.cameras)?,
+            finish(&lights, self.lights)?,
+        ])?;
+        Ok((
+            SpatialStorage {
+                space,
+                cameras,
+                lights,
+            },
+            bytes,
+            allocations,
+        ))
     }
 }

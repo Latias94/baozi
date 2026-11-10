@@ -7,7 +7,7 @@ use crate::canonical_scene::store::production::{
 };
 use crate::canonical_scene::store::typed_storage::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append, append_name,
-    capacity, finish, push,
+    backing_totals, capacity, finish, push,
 };
 
 use super::*;
@@ -158,7 +158,7 @@ impl AnimationStoragePlan {
         self,
         batch: &ValidatedAnimationBatch<'_, R>,
         mut control: C,
-    ) -> BuildResult<AnimationStorage, C::Error> {
+    ) -> BuildResult<(AnimationStorage, u64, u64), C::Error> {
         if Self::new(batch).map_err(|_| TypedStorageBuildError::Invariant)? != self {
             return Err(TypedStorageBuildError::Invariant);
         }
@@ -281,14 +281,16 @@ impl AnimationStoragePlan {
                 &mut control,
             )?;
         }
-        finish(&storage.clips, capacities[CLIPS])?;
-        finish(&storage.channels, capacities[CHANNELS])?;
-        finish(&storage.times, capacities[TIMES])?;
-        finish(&storage.values, capacities[VALUES])?;
-        finish(&storage.in_tangents, capacities[IN_TANGENTS])?;
-        finish(&storage.out_tangents, capacities[OUT_TANGENTS])?;
-        finish(&storage.names, capacities[NAMES])?;
-        Ok(storage)
+        let (bytes, allocations) = backing_totals([
+            finish(&storage.clips, capacities[CLIPS])?,
+            finish(&storage.channels, capacities[CHANNELS])?,
+            finish(&storage.times, capacities[TIMES])?,
+            finish(&storage.values, capacities[VALUES])?,
+            finish(&storage.in_tangents, capacities[IN_TANGENTS])?,
+            finish(&storage.out_tangents, capacities[OUT_TANGENTS])?,
+            finish(&storage.names, capacities[NAMES])?,
+        ])?;
+        Ok((storage, bytes, allocations))
     }
 }
 

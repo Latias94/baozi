@@ -15,6 +15,11 @@ pub(super) enum RetainedPublicationPayload<CanonicalBlock, EvidenceBlock, F> {
         outcome_evidence_root: RetainedSlotIdentity,
         account: PhysicalStorageAccount,
     },
+    TypedOutput {
+        lineage: super::StoreOutputLineage,
+        outcome_evidence: Option<PublishedOutcomeEvidenceAggregate<EvidenceBlock>>,
+        outcome_evidence_root: Option<RetainedSlotIdentity>,
+    },
     RichFailure {
         outcome_evidence: PublishedOutcomeEvidenceAggregate<EvidenceBlock>,
         outcome_evidence_root: RetainedSlotIdentity,
@@ -90,6 +95,9 @@ where
     ) -> PreparedRetainedPublicationOutcome<CanonicalBlock, EvidenceBlock, F, P, D> {
         let Self { payload, evidence } = self;
         match payload {
+            RetainedPublicationPayload::TypedOutput { .. } => {
+                unreachable!("typed output uses its concrete publication handoff")
+            }
             RetainedPublicationPayload::Success {
                 canonical,
                 outcome_evidence,

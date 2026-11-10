@@ -4,8 +4,8 @@ use baozi_operation::{CapacityPlan, StorePlanError};
 
 use crate::canonical_scene::store::production::{CanonicalMetadataOwner, ValidatedProfileBatch};
 use crate::canonical_scene::store::typed_storage::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append, capacity,
-    count_work, finish, push,
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append,
+    backing_totals, capacity, count_work, finish, push,
 };
 use crate::extension::{ExtensionArrayRef, ExtensionValueRef};
 
@@ -57,7 +57,7 @@ impl MetadataStoragePlan {
         self,
         batch: &ValidatedProfileBatch<'_, R>,
         control: &mut C,
-    ) -> BuildResult<MetadataPayloads, C::Error> {
+    ) -> BuildResult<(MetadataPayloads, u64, u64), C::Error> {
         let p = self.capacities;
         let mut pools = MetadataPayloads {
             text: allocate_text(p[0])?,
@@ -76,14 +76,16 @@ impl MetadataStoragePlan {
             text(&mut pools.text, p[0], entry.key().as_str(), control)?;
             copy_value(&mut pools, p, entry.value(), control)?;
         }
-        finish_text(&pools.text, p[0])?;
-        finish(&pools.bytes, p[1])?;
-        finish(&pools.bools, p[2])?;
-        finish(&pools.i64s, p[3])?;
-        finish(&pools.u64s, p[4])?;
-        finish(&pools.f64s, p[5])?;
-        finish(&pools.f32s, p[6])?;
-        Ok(pools)
+        let (bytes, allocations) = backing_totals([
+            finish_text(&pools.text, p[0])?,
+            finish(&pools.bytes, p[1])?,
+            finish(&pools.bools, p[2])?,
+            finish(&pools.i64s, p[3])?,
+            finish(&pools.u64s, p[4])?,
+            finish(&pools.f64s, p[5])?,
+            finish(&pools.f32s, p[6])?,
+        ])?;
+        Ok((pools, bytes, allocations))
     }
 }
 

@@ -248,10 +248,6 @@ impl<'input, R> ValidatedAppearanceBatch<'input, R> {
         self.compiled.payloads[0]
     }
 
-    pub(in crate::canonical_scene::store) const fn text_byte_count(&self) -> u64 {
-        self.compiled.payloads[1]
-    }
-
     pub(in crate::canonical_scene::store) const fn entity_count(&self) -> u64 {
         self.compiled.entity_count
     }

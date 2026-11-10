@@ -5,7 +5,7 @@ use baozi_operation::{CapacityPlan, StorePlanError};
 use crate::canonical_scene::store::production::{Presence, ValidatedAppearanceBatch};
 use crate::canonical_scene::store::typed_storage::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append, append_name,
-    capacity, finish, push,
+    backing_totals, capacity, finish, push,
 };
 
 use super::*;
@@ -184,7 +184,7 @@ impl AppearanceStoragePlan {
         self,
         batch: &ValidatedAppearanceBatch<'_, R>,
         mut control: C,
-    ) -> BuildResult<AppearanceRows, C::Error> {
+    ) -> BuildResult<(AppearanceRows, u64, u64), C::Error> {
         if Self::new(batch).map_err(|_| TypedStorageBuildError::Invariant)? != self {
             return Err(TypedStorageBuildError::Invariant);
         }
@@ -280,15 +280,17 @@ impl AppearanceStoragePlan {
                 &mut control,
             )?;
         }
-        finish(&storage.images, capacities[IMAGES])?;
-        finish(&storage.samplers, capacities[SAMPLERS])?;
-        finish(&storage.textures, capacities[TEXTURES])?;
-        finish(&storage.bindings, capacities[BINDINGS])?;
-        finish(&storage.materials, capacities[MATERIALS])?;
+        let (bytes, allocations) = backing_totals([
+            finish(&storage.images, capacities[IMAGES])?,
+            finish(&storage.samplers, capacities[SAMPLERS])?,
+            finish(&storage.textures, capacities[TEXTURES])?,
+            finish(&storage.bindings, capacities[BINDINGS])?,
+            finish(&storage.materials, capacities[MATERIALS])?,
+        ])?;
         if [image_cursor, text_cursor] != self.payloads {
             return Err(TypedStorageBuildError::Invariant);
         }
-        Ok(storage)
+        Ok((storage, bytes, allocations))
     }
 
     /// Admit the payload owner and its two capacities before entry. Resolved images
@@ -297,7 +299,7 @@ impl AppearanceStoragePlan {
         self,
         batch: &ValidatedAppearanceBatch<'_, R>,
         mut control: C,
-    ) -> BuildResult<AppearancePayloads, C::Error> {
+    ) -> BuildResult<(AppearancePayloads, u64, u64), C::Error> {
         if Self::new(batch).map_err(|_| TypedStorageBuildError::Invariant)? != self {
             return Err(TypedStorageBuildError::Invariant);
         }
@@ -343,9 +345,11 @@ impl AppearanceStoragePlan {
                 .map_err(TypedStorageBuildError::Control)?;
             append_name(&mut storage.text, capacities[TEXT], name, &mut control)?;
         }
-        finish(&storage.image_bytes, capacities[IMAGE_BYTES])?;
-        finish(&storage.text, capacities[TEXT])?;
-        Ok(storage)
+        let (bytes, allocations) = backing_totals([
+            finish(&storage.image_bytes, capacities[IMAGE_BYTES])?,
+            finish(&storage.text, capacities[TEXT])?,
+        ])?;
+        Ok((storage, bytes, allocations))
     }
 }
 

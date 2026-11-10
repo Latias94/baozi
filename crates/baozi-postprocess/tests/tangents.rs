@@ -173,7 +173,7 @@ fn assert_rejected(
         .expect("ordinary terminal rejection evidence");
     assert_eq!(resources.current_live_bytes(), 0);
     assert_eq!(resources.active_reservations(), 0);
-    assert_eq!(resources.committed_canonical_bytes(), 0);
+    assert_eq!(resources.committed_scene_outputs(), 0);
     let error = failure;
     drop(error);
     assert_eq!(snapshot(&scene).digest(), before.digest());
@@ -227,7 +227,7 @@ fn ordinary_and_mirrored_uvs_publish_corner_tangents_and_detached_evidence() {
         );
         assert_eq!(report.resources().current_live_bytes(), 0);
         assert_eq!(report.resources().active_reservations(), 0);
-        assert!(report.resources().committed_canonical_bytes() > 0);
+        assert_eq!(report.resources().committed_scene_outputs(), 1);
         let output = evidence.output_target();
         drop(scene);
         drop(import_evidence);
@@ -635,7 +635,7 @@ fn precancelled_generation_returns_the_input_and_releases_resources() {
 fn tight_selected_work_budget_rejects_indexed_generation_before_output_allocation() {
     // Keep the original protected failure work, then admit only a short tangent-read
     // prefix after inline singleton selection, before a corner-sized output exists.
-    let protected = baozi_core::__scene_integration::integration::SceneEditBootstrap::
+    let protected = baozi_core::__scene_integration::integration::SceneEditTransaction::
         failure_terminal_work_requirement()
         .unwrap();
     // Lean discovery reads the target/header and three attribute descriptors plus the end.
@@ -714,7 +714,7 @@ fn tight_selected_work_budget_rejects_indexed_generation_before_output_allocatio
     assert!(resources.peak_staging_bytes() < 909_093 * std::mem::size_of::<[f32; 4]>() as u64);
     assert_eq!(resources.current_live_bytes(), 0);
     assert_eq!(resources.active_reservations(), 0);
-    assert_eq!(resources.committed_canonical_bytes(), 0);
+    assert_eq!(resources.committed_scene_outputs(), 0);
     let error = failure;
     drop(error);
     assert_eq!(
@@ -1224,7 +1224,7 @@ fn default_preserve_keeps_one_or_multiple_authored_streams_and_their_declaration
         assert_eq!(snapshot(&scene).digest(), before.digest());
         assert_eq!(snapshot(&scene).preview(), before.preview());
         assert_eq!(report.resources().current_live_bytes(), 0);
-        assert_eq!(report.resources().committed_canonical_bytes(), 0);
+        assert_eq!(report.resources().committed_scene_outputs(), 0);
         let tangent = primitive(&scene)
             .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Vertex)
             .unwrap();

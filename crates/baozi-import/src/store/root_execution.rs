@@ -1,6 +1,6 @@
 //! Root-only IO/cache/graph work over a short loan of the actual numeric invocation.
 use super::*;
-use baozi_operation::__retained_store_integration::activation::{
+use baozi_operation::__retained_store_integration::authority::{
     StoreInvocation, StoreInvocationError, StoreInvocationLayout,
 };
 

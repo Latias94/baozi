@@ -316,7 +316,7 @@ fn build_owns_exact_source_bits_presence_order_and_seventeen_compact_buffers() {
         assert_eq!(plan.payload_counts(), [2, 2, 9, 5, 3, 3, 3, 4, 12, 1]);
         assert_eq!(plan.work().unwrap(), 66);
         let mut control = Control::default();
-        let storage = plan.build(batch, nodes, &mut control).unwrap();
+        let storage = plan.build(batch, nodes, &mut control).unwrap().0;
         (storage, plan, control)
     });
     // Authoring buffers and their compiled plans have left scope. All following slices
@@ -564,7 +564,7 @@ fn affine_bind_and_inline_correction_preserve_shear_reflection_and_singular_bits
     assert_eq!(batch.canonical_bytes(), plan.canonical_bytes().unwrap());
     assert_eq!(batch.f32_scalar_count(), 32);
     let mut control = Control::default();
-    let storage = plan.build(&batch, &nodes, &mut control).unwrap();
+    let storage = plan.build(&batch, &nodes, &mut control).unwrap().0;
     assert_eq!(control.completed, 3);
     assert_eq!(control.string_completed, 0);
     assert_eq!(storage.skins[0].name.unwrap().get(&storage.names), Some(""));
@@ -631,7 +631,7 @@ fn empty_deformation_has_seventeen_empty_capacities_and_only_its_initialized_hea
         std::mem::size_of::<DeformationStorage>() as u64
     );
     let mut control = Control::default();
-    let storage = plan.build(&batch, &nodes, &mut control).unwrap();
+    let storage = plan.build(&batch, &nodes, &mut control).unwrap().0;
     assert_eq!(control.completed, 0);
     assert_eq!(DeformationStoragePlan::for_storage(&storage).unwrap(), plan);
 }

@@ -326,11 +326,11 @@ pub(super) struct BorrowedTerminalPhysicalOwnershipManifest<
 pub(super) struct BorrowedExactPreDiscardSuccess<'inv, P, D, F, CanonicalBlock, EvidenceBlock> {
     pub(super) fallback: TerminalPartLoan<'inv, F>,
     pub(super) evidence: BorrowedTerminalEvidence<'inv, P, D>,
-    pub(super) canonical_table: TerminalTableLoan<'inv, CanonicalBlock>,
-    pub(super) evidence_table: TerminalTableLoan<'inv, EvidenceBlock>,
+    pub(super) canonical_table: Option<TerminalTableLoan<'inv, CanonicalBlock>>,
+    pub(super) evidence_table: Option<TerminalTableLoan<'inv, EvidenceBlock>>,
     pub(super) account: TerminalAccountLoan<'inv>,
-    pub(super) canonical_root: RetainedSlotIdentity,
-    pub(super) evidence_root: RetainedSlotIdentity,
+    pub(super) canonical_root: Option<RetainedSlotIdentity>,
+    pub(super) evidence_root: Option<RetainedSlotIdentity>,
 }
 
 type BorrowedTerminalPhysicalParts<'inv, P, D, F, CanonicalBlock, EvidenceBlock> = (
@@ -551,7 +551,7 @@ impl<'inv, P, D, F, CanonicalBlock, EvidenceBlock>
         };
         self.canonical_table.is_some() == expect_canonical
             && self.evidence_table.is_some() == expect_evidence
-            && self.account.is_some() == (table_expected || evidence.is_finite())
+            && (self.account.is_some() || (!table_expected && !evidence.is_finite()))
             && fallback.has_exact_owner()
             && evidence.qualifies_for_account(account)
             && fallback.account().is_same_account(account)
@@ -570,8 +570,8 @@ impl<'inv, P, D, F, CanonicalBlock, EvidenceBlock>
 
     pub(super) fn finish_pre_discard_success(
         mut self,
-        canonical_root: RetainedSlotIdentity,
-        evidence_root: RetainedSlotIdentity,
+        canonical_root: Option<RetainedSlotIdentity>,
+        evidence_root: Option<RetainedSlotIdentity>,
     ) -> BorrowedExactPreDiscardSuccess<'inv, P, D, F, CanonicalBlock, EvidenceBlock> {
         BorrowedExactPreDiscardSuccess {
             fallback: self
@@ -582,14 +582,8 @@ impl<'inv, P, D, F, CanonicalBlock, EvidenceBlock>
                 .evidence
                 .take()
                 .unwrap_or_else(|| unreachable_final_owner_state()),
-            canonical_table: self
-                .canonical_table
-                .take()
-                .unwrap_or_else(|| unreachable_final_owner_state()),
-            evidence_table: self
-                .evidence_table
-                .take()
-                .unwrap_or_else(|| unreachable_final_owner_state()),
+            canonical_table: self.canonical_table.take(),
+            evidence_table: self.evidence_table.take(),
             account: self
                 .account
                 .take()
@@ -627,8 +621,8 @@ impl<'inv, P, D, F, CanonicalBlock, EvidenceBlock>
         BorrowedTerminalPhysicalOwnershipManifest::new(
             self.fallback,
             self.evidence,
-            Some(self.canonical_table),
-            Some(self.evidence_table),
+            self.canonical_table,
+            self.evidence_table,
             Some(self.account),
         )
     }

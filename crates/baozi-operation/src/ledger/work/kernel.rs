@@ -528,11 +528,6 @@ impl<D> ReservedProducerRow<'_, D> {
         self.row.state.pending_consumed -= 1;
         *self.remaining -= 1;
     }
-
-    #[cfg(test)]
-    pub(crate) fn test_remaining_mut(&mut self) -> &mut u64 {
-        self.remaining
-    }
 }
 
 impl<const N: usize> WorkFrame<N> {

@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-08-19
-updated: 2026-11-02
+updated: 2026-11-10
 authors:
   - Codex
 decision_type: architecture
@@ -79,7 +79,7 @@ The same sealed description determines:
 
 - semantic work admission;
 - retained and temporary storage requirements;
-- canonical record and payload shape;
+- the closed typed-table layout and initialized payload sizes;
 - validation inputs; and
 - materialization execution.
 
@@ -97,29 +97,38 @@ flowchart TB
     Materialize --> Validate[Mandatory central validation]
     Validate -->|valid| Candidate[Session-private validated candidate]
     Candidate --> Accept{Parser and session accepted?}
-    Accept -->|yes| Generation[Reserve one generation at freeze]
-    Generation --> Pair[Match prepared root and core handoff token]
-    Pair --> Publish[Publish ValidatedScene]
+    Accept -->|yes| Origin[Match the original numerical operation]
+    Origin --> FinalControl[Qualify destinations and observe final control]
+    FinalControl --> Generation[Reserve one generation]
+    Generation --> Commit[Check account eligibility and commit]
+    Commit --> Publish[Publish ValidatedScene]
     Preflight -->|reject or contain| Failure[No published Scene]
     Materialize -->|reject or contain| Failure
     Validate -->|reject or contain| Failure
     Accept -->|no| Failure
     Generation -->|reject or contain| Failure
-    Pair -->|mismatch| Failure
+    Origin -->|mismatch| Failure
+    FinalControl -->|reject| Failure
+    Commit -->|reject or contain| Failure
 ```
 
-Preflight is authority-free with respect to publication. Materialization cannot expose a public
-Scene. Central validation is non-bypassable and uses the materialized canonical root plus the sealed
-description's exact evidence. Submission retains the validated candidate privately; parser success
-is a separate fact reconciled by ADR 0046. Generation reservation occurs only after validation and
-session acceptance succeed, at the existing freeze boundary. The core token must match the prepared
-canonical root before the infallible public result handoff.
+Preflight is authority-free with respect to publication. Materialization builds the actual private
+tables; mandatory central validation checks those same owners against their sealed shape, domain
+semantics, source roots, coverage, and cross-domain references. The concrete candidate keeps its
+tables and validation result inseparable. It carries an opaque origin from the original numerical
+operation, whose identity is never reused. An unrelated operation cannot publish that candidate,
+even with the same physical account and identical table counts.
 
-Construction must work on the caller's normal platform stack in debug and release builds. Large
-execution plans belong in fallible, metered preflight storage and are borrowed by materialization;
-they must not be copied through each activation wrapper. This storage is released before its live
-reservation and before the operation verifies that scoped planning work has ended. No terminal
-transition needs to allocate a replacement plan or require a larger host stack.
+The import session retains the candidate until parser acceptance and complete body/storage cleanup.
+Only then may finalization qualify the real output destinations and observe original final control.
+Core reserves one generation after that succeeds. Operation still checks account eligibility and
+commits the terminal state. The final move binds the proof to that generation and performs no new
+allocation, control callback, or semantic validation.
+
+Construction must work on the caller's normal platform stack in debug and release builds. Necessary
+large preparation buffers use fallible, metered storage. Concrete sessions borrow those buffers
+through their actual work and release storage before its reservation. No publication transition
+allocates a replacement plan or copies it through generic activation wrappers.
 
 ### Submission and Pending Owner Separation
 
@@ -131,9 +140,9 @@ Execution regions end before submission consumes the dormant construction author
 storage may remain alive to supply borrowed authoring input and is released before terminal freeze.
 
 Submission and parser acceptance remain independent. Missing or repeated submission, a latched
-failure, parser error or panic after submission, and extension poison cannot publish. The core
-construction brand, sealed request identity, central validation proof, generation admission, and
-prepared-root/handoff pairing remain mandatory inside the existing integration seam. Removing the
+failure, parser error or panic after submission, and extension poison cannot publish. The concrete
+candidate, original-operation identity, central validation result, and generation admission remain
+mandatory inside the integration seam. Removing the
 parser descriptor round trip creates no alternative validation or publication path.
 
 Cross-crate construction and edit adapters use one unconditional, documentation-hidden
@@ -143,8 +152,8 @@ use `baozi_import::authoring`. The former `_scene-integration` Cargo feature and
 are removed. Feature union is not a visibility or authority mechanism, and core no longer needs
 two compilation modes to decide whether its adapters can name the same transaction.
 
-Private fields prevent extraction or forgery of construction requests and semantic validation
-proofs. The handoff token owns the actual tables and remains single-use; parser acceptance alone
+Private fields prevent extraction or forgery of construction inputs and semantic validation
+proofs. The candidate owns the actual tables and remains single-use; parser acceptance alone
 carries none of those owners. External API coverage must exercise the hidden integration namespace
 in a default core build, and compile-fail coverage must exercise actual field privacy and moved
 ownership through that available namespace. An absent-module import failure is not evidence for
@@ -222,9 +231,9 @@ Core must not create an independent allocator, lease, or ledger protocol.
 Canonical-byte admission for migrated domains counts their initialized typed storage header, rows,
 and used scalar/name elements under the target ABI. Matrix and TRS variants occupy the same node
 row width; sparse payloads count their retained indices, explicit values, and defaults. Inline
-extension names and digests are included once. The remaining Scene record directory contributes
-its current encoding once, independently of node and geometry. Retired record/reference/transform
-leaf formulas and an empty-geometry-directory placeholder have no role in typed domain limits.
+extension names and digests are included once. There is no Scene record directory or serialized
+count mirror to add to these contributions. Retired record/reference/transform leaf formulas and an
+empty-geometry-directory placeholder have no role in typed domain limits.
 Unused backing capacity and additional physical shared-header infrastructure remain in operation's
 separate physical admission. Inline retained handles included in a domain's header formula retain
 their full target-ABI size in canonical bytes.
@@ -289,7 +298,7 @@ Runtime, resource, control or structural rejection can precede an ordinary inval
 has not been observed. Once a cause is observed, existing first-cause and cleanup ownership
 rules apply. Unpublished historical prevalidation ordering does not require another float pass.
 
-Import catalog `baozi-import-led` revision 2 counts each nonempty source-check chunk of at most
+Import catalog `baozi-import-led` revision 3 retains each nonempty source-check chunk of at most
 32 original primitive indices, projected F32 source scalars, or projection indices as one work
 action. Chunk boundaries restart for each source slice: a successful slice of length `n` contributes
 `n / 32 + (n % 32 != 0)` actions, with no action for an empty slice. Each Copy action searches
@@ -302,7 +311,7 @@ its actual length as a conservative scalar/comparison cost. Both geometry prepar
 operation's global executor poll before admitting a chunk that would exceed 256 outstanding
 control-cost credits, and retain the due post-action poll at exactly 256. This preserves the
 256-credit cancellation bound while changing source work admission and evidence. The selected-edit
-`bounded-preparation-actions/v7` contract is unchanged.
+`typed-scene-preparation-actions/v8` contract describes the concrete construction, validation and publication actions.
 
 A node-transform edit replaces its node table and shares the unchanged geometry, spatial,
 deformation, and animation owners and both appearance children.
@@ -331,14 +340,23 @@ remains shared by another generation. A refused build action drops partially ini
 before the central admission is released. Each retained owner keeps its buffers and physical lease
 inseparable; public code cannot detach rows, pools, or accounting authority.
 
-All semantic domains use these typed owners under the same Scene root. The private draft revision-1
-record directory contains seven scalar revision/count fields and no domain-store references. It is
-the sole canonical record block; there are no record-store payload or shareable-leaf blocks. Each
-completed cutover deletes its replaced record schema and conversion/validation projection in the
-same change. The draft revision-1 semantic snapshot uses the single core-owned encoder consumed
-through `ValidatedScene`, retaining assignment presence, current material groups and emission
-strength, lights and attribute-owned tangent conventions. The direct UV index keeps the existing
-kind-zero/set-value encoding.
+All semantic domains use these typed owners under the same Scene root. The root retains one inline
+operation-owned publication-lineage receipt for its account and exact source identity. It contains
+no record directory, serialized count mirror, canonical slot map, or second owner registry. Sharing
+uses that receipt together with the sealed source borrow and the actual closed table fields. Account
+equality alone does not authorize a different source generation.
+
+Successful construction commits one actual Scene output. Real edit evidence retains its operation
+facts and Corner/Face origin relations separately; fresh import does not create an evidence record
+that merely repeats Scene counts. Changed output uses operation's typed-output terminal branch;
+read-only evidence-only success remains available only when there is no changed Scene. The existing
+numerical roots, work controls, physical owners, final eligibility checks, and owned finite failures
+remain responsible for accounting and cleanup.
+
+The draft revision-1 semantic snapshot continues to use the core-owned encoder consumed through
+`ValidatedScene`, retaining assignment presence, current material groups and emission strength,
+lights and attribute-owned tangent conventions. The direct UV index keeps the existing kind-zero
+and set-value encoding. Removing the private record directory does not change snapshot semantics.
 
 Profile state owns the current typed owner/attachment table, immutable lineage segment handles,
 and owner-bearing metadata descriptors. Each lineage segment and the metadata payload pools have
@@ -397,7 +415,7 @@ Positive:
 - no producer can publish partially validated canonical state;
 - one description owns work, shape, validation, and execution facts;
 - storage layout can evolve without changing the public Scene contract;
-- failure cannot mint a generation or expose a partial Scene; and
+- failure cannot expose a partial Scene or a published generation; and
 - edit transactions preserve immutable source generations.
 
 Negative:
@@ -424,7 +442,7 @@ Negative:
 | Production Scene rails | exactly one canonical construction/publication path | workspace source and package-surface review |
 | Validation bypass | zero public path from authoring input to `ValidatedScene` without central validation | construction and negative API tests |
 | Candidate acceptance | missing or duplicate submission, latched failure, post-submission parser failure, and poison publish zero Scenes | import contract tests |
-| Candidate pairing | mismatched construction brand, proof, or prepared root publishes zero Scenes | core construction and handoff tests |
+| Candidate pairing | a candidate from another numerical operation publishes zero Scenes | core construction and handoff tests |
 | Failure generation use | ordinary pre-publication failures commit zero generations | generation and terminal evidence tests |
 | Raw storage exposure | zero public retained-block or mutable-table type | rustdoc and packaged-consumer checks |
 | Drop correctness | all retained live storage reaches zero after final owner drop | account and multi-generation lifetime tests |
@@ -435,7 +453,7 @@ Negative:
 - Only outer `ParseContext` submission accepts parser authoring input; it returns `ParseResult<()>`
   and retains the candidate privately without a public `SceneDraft` descriptor.
 - Central validation and session acceptance are mandatory and precede generation reservation.
-- Construction brand, proof, and prepared-root/handoff pairing cannot be bypassed by parser success.
+- The private candidate, original-operation identity, and generation admission cannot be bypassed by parser success.
 - `ValidatedScene` is immutable, owns one generation, and exposes no raw retained storage.
 - Failure or containment exposes no partial Scene and cannot be relabeled as success.
 - Edits publish a new generation transactionally and never mutate the source generation.
@@ -467,3 +485,14 @@ the exact source-closure and vector-set identity required for draft evidence.
   This amendment records no compiler, runtime, performance, or release acceptance result.
 - Rationale: core still owns the same single-use construction and validated generation; import still
   owns its sole outcome. Removing a redundant parser descriptor preserves that ownership decision.
+
+### 2026-11-10: Publish concrete typed Scene owners
+
+KTD11 replaces the remaining private directory, count mirror, and Scene-specific generic
+activation/slot/root-pairing protocol with concrete construction and selected/space edit sessions.
+A candidate carries its actual tables, central validation result, and original numerical operation
+identity. Published roots retain only their actual owners, generation, proof and inline account/source
+lineage receipt. Output commitments count Scene publications; edit evidence retains real facts and
+origin relations. This amendment specifies the replacement architecture. Its correctness and
+performance qualification are recorded separately in the format-depth execution evidence; this ADR
+does not claim that either gate has passed.

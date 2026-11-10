@@ -1,6 +1,6 @@
 //! Central validation over the actual retained tables, without immutable row projections.
 
-use baozi_operation::__retained_store_integration::activation::CanonicalValidationSession;
+use baozi_operation::__retained_store_integration::authority::StoreOutputExecution;
 use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreWorkError};
 
 use crate::attribute::validate_custom_attribute_name;
@@ -14,8 +14,7 @@ pub(in crate::canonical_scene::store) trait TypedStorageValidationControl {
     fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<Option<R>, Self::Error>;
 }
 
-impl<O, PP, U> TypedStorageValidationControl
-    for CanonicalValidationSession<'_, '_, '_, '_, O, PP, U>
+impl<O, PP, U> TypedStorageValidationControl for StoreOutputExecution<'_, O, PP, U>
 where
     O: OperationOwner,
     PP: ProgressPhase,
@@ -24,7 +23,7 @@ where
     type Error = StoreWorkError;
 
     fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<Option<R>, Self::Error> {
-        self.run_validation_unit(action)
+        StoreOutputExecution::run_unit(self, action).map(Some)
     }
 }
 

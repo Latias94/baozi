@@ -155,7 +155,7 @@ fn cancellation_after_a_real_obj_face_preserves_the_exact_prefix() {
         failure.ledger().current_administrative_bytes()
             <= failure.ledger().peak_administrative_bytes()
     );
-    assert_eq!(failure.ledger().committed_canonical_members(), 0);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     let resumed = plan
         .read_bytes(source, &bytes, ImportOperationControl::default())
         .expect("ordinary cancellation must not poison the registration");

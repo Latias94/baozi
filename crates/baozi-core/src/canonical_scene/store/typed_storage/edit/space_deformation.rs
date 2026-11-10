@@ -21,7 +21,8 @@ use crate::space_conversion::{NumericConversionError, SpaceConversion};
 
 use super::super::TableRange;
 use super::super::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append, finish, push,
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append,
+    backing_totals, finish, push,
 };
 use super::super::deformation::build::DeformationStoragePlan;
 use super::super::deformation::{DeformationStorage, StoredMorphDeltaPayload, StoredSkin};
@@ -190,7 +191,7 @@ impl<'a> DeformationSpacePlan<'a> {
     pub(in crate::canonical_scene::store) fn materialize<C: TypedStorageBuildControl>(
         self,
         control: &mut C,
-    ) -> BuildResult<DeformationStorage, C::Error> {
+    ) -> BuildResult<(DeformationStorage, u64, u64), C::Error> {
         let p = self
             .capacities()
             .map_err(|_| TypedStorageBuildError::Invariant)?;
@@ -215,10 +216,11 @@ impl<'a> DeformationSpacePlan<'a> {
             morph_values: allocate(p[15])?,
             morph_sparse_indices: allocate(p[16])?,
         };
+        let mut backing = [(0_u64, 0_u64); 17];
         macro_rules! copy {
             ($field:ident, $index:literal) => {
                 append(&mut output.$field, p[$index], &self.source.$field, control)?;
-                finish(&output.$field, p[$index])?;
+                backing[$index] = finish(&output.$field, p[$index])?;
             };
         }
         for &skin in &self.source.skins {
@@ -226,7 +228,7 @@ impl<'a> DeformationSpacePlan<'a> {
                 convert_skin(self.conversion, skin).map_err(|_| TypedStorageBuildError::Invariant)
             })?;
         }
-        finish(&output.skins, p[0])?;
+        backing[0] = finish(&output.skins, p[0])?;
         copy!(logical_morphs, 1);
         copy!(morph_definitions, 2);
         copy!(primitives, 3);
@@ -245,8 +247,8 @@ impl<'a> DeformationSpacePlan<'a> {
                 }
             }
         }
-        finish(&output.morph_deltas, p[5])?;
-        finish(&output.morph_values, p[15])?;
+        backing[5] = finish(&output.morph_deltas, p[5])?;
+        backing[15] = finish(&output.morph_values, p[15])?;
         copy!(mesh_instances, 6);
         copy!(joints, 7);
         for &matrix in &self.source.inverse_bind_matrices {
@@ -256,7 +258,7 @@ impl<'a> DeformationSpacePlan<'a> {
                     .map_err(|_| TypedStorageBuildError::Invariant)
             })?;
         }
-        finish(&output.inverse_bind_matrices, p[8])?;
+        backing[8] = finish(&output.inverse_bind_matrices, p[8])?;
         for &byte in &self.source.names {
             if output.names.len() >= p[9].desired_capacity()
                 || output.names.len() == output.names.capacity()
@@ -267,14 +269,15 @@ impl<'a> DeformationSpacePlan<'a> {
                 .run_string_unit(|| output.names.push(byte))
                 .map_err(TypedStorageBuildError::Control)?;
         }
-        finish(&output.names, p[9])?;
+        backing[9] = finish(&output.names, p[9])?;
         copy!(influence_vertex_offsets, 10);
         copy!(influence_joints, 11);
         copy!(influence_weights, 12);
         copy!(influence_source_orders, 13);
         copy!(morph_weights, 14);
         copy!(morph_sparse_indices, 16);
-        Ok(output)
+        let (bytes, allocations) = backing_totals(backing)?;
+        Ok((output, bytes, allocations))
     }
 
     pub(in crate::canonical_scene::store) fn validate_correspondence<

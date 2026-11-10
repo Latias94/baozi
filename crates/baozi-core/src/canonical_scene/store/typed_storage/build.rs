@@ -121,62 +121,6 @@ impl NodeStoragePlan {
         })
     }
 
-    #[cfg(test)]
-    pub(in crate::canonical_scene::store) fn rewrite<C: TypedStorageBuildControl>(
-        self,
-        source: &NodeStorage,
-        target_row: usize,
-        replacement: AuthoredTransform,
-        mut control: C,
-    ) -> BuildResult<NodeStorage, C::Error> {
-        let mut nodes = allocate(self.nodes)?;
-        let mut children = allocate(self.children)?;
-        let mut names = allocate(self.names)?;
-        let target = source
-            .nodes
-            .get(target_row)
-            .ok_or(TypedStorageBuildError::Invariant)?;
-        if target_row == 0 {
-            return Err(TypedStorageBuildError::Invariant);
-        }
-        let replacement =
-            StoredTransform::from_authored(replacement).ok_or(TypedStorageBuildError::Invariant)?;
-        let transform_scalar_count = source
-            .transform_scalar_count
-            .checked_sub(target.transform.scalar_count())
-            .and_then(|count| count.checked_add(replacement.scalar_count()))
-            .ok_or(TypedStorageBuildError::Invariant)?;
-        for (index, row) in source.nodes.iter().copied().enumerate() {
-            let row = if index == target_row {
-                StoredNode {
-                    transform: replacement,
-                    ..row
-                }
-            } else {
-                row
-            };
-            push(&mut nodes, self.nodes, row, &mut control)?;
-        }
-        append(&mut children, self.children, &source.children, &mut control)?;
-        for &byte in &source.names {
-            if names.len() >= self.names.desired_capacity() || names.len() == names.capacity() {
-                return Err(TypedStorageBuildError::Invariant);
-            }
-            control
-                .run_string_unit(|| names.push(byte))
-                .map_err(TypedStorageBuildError::Control)?;
-        }
-        finish(&nodes, self.nodes)?;
-        finish(&children, self.children)?;
-        finish(&names, self.names)?;
-        Ok(NodeStorage {
-            transform_scalar_count,
-            nodes,
-            children,
-            names,
-        })
-    }
-
     pub(in crate::canonical_scene::store) fn new<R>(
         batch: &ValidatedNodeBatch<'_, R>,
     ) -> Result<Self, StorePlanError> {
@@ -212,7 +156,7 @@ impl NodeStoragePlan {
         self,
         batch: &ValidatedNodeBatch<'_, R>,
         mut unit: C,
-    ) -> BuildResult<NodeStorage, C::Error> {
+    ) -> BuildResult<(NodeStorage, u64, u64), C::Error> {
         let mut storage = NodeStorage {
             transform_scalar_count: usize::try_from(
                 batch
@@ -283,10 +227,12 @@ impl NodeStoragePlan {
         if child_offset != storage.children.len() {
             return Err(TypedStorageBuildError::Invariant);
         }
-        finish(&storage.nodes, self.nodes)?;
-        finish(&storage.children, self.children)?;
-        finish(&storage.names, self.names)?;
-        Ok(storage)
+        let (bytes, allocations) = backing_totals([
+            finish(&storage.nodes, self.nodes)?,
+            finish(&storage.children, self.children)?,
+            finish(&storage.names, self.names)?,
+        ])?;
+        Ok((storage, bytes, allocations))
     }
 }
 
@@ -425,7 +371,7 @@ impl GeometryStoragePlan {
         batch: &PreparedGeometryBatch<'_, R>,
         nodes: &ValidatedNodeBatch<'_, NR>,
         mut unit: C,
-    ) -> Result<GeometryStorage, GeometryStorageBuildError<C::Error>> {
+    ) -> Result<(GeometryStorage, u64, u64), GeometryStorageBuildError<C::Error>> {
         let mut storage = GeometryStorage {
             integer_attribute_scalar_count: batch.integer_attribute_scalar_count(),
             logical_meshes: allocate(self.logical_meshes)?,
@@ -543,16 +489,18 @@ impl GeometryStoragePlan {
                 &mut unit,
             )?;
         }
-        finish(&storage.logical_meshes, self.logical_meshes)?;
-        finish(&storage.primitives, self.primitives)?;
-        finish(&storage.attributes, self.attributes)?;
-        finish(&storage.mesh_instances, self.mesh_instances)?;
-        finish(&storage.names, self.names)?;
-        storage.f32_values.finish(self.f32_values)?;
-        storage.f64_values.finish(self.f64_values)?;
-        finish(&storage.u32_values, self.u32_values)?;
-        finish(&storage.i32_values, self.i32_values)?;
-        Ok(storage)
+        let (bytes, allocations) = backing_totals([
+            finish(&storage.logical_meshes, self.logical_meshes)?,
+            finish(&storage.primitives, self.primitives)?,
+            finish(&storage.attributes, self.attributes)?,
+            finish(&storage.mesh_instances, self.mesh_instances)?,
+            finish(&storage.names, self.names)?,
+            storage.f32_values.finish(self.f32_values)?,
+            storage.f64_values.finish(self.f64_values)?,
+            finish(&storage.u32_values, self.u32_values)?,
+            finish(&storage.i32_values, self.i32_values)?,
+        ])?;
+        Ok((storage, bytes, allocations))
     }
 
     fn append_payload<C: TypedStorageBuildControl>(
@@ -876,13 +824,33 @@ pub(super) fn append_name<C: TypedStorageBuildControl>(
 pub(in crate::canonical_scene::store) fn finish<T, E>(
     values: &Vec<T>,
     plan: CapacityPlan,
-) -> BuildResult<(), E> {
+) -> BuildResult<(u64, u64), E> {
     if values.len() != plan.desired_capacity() {
         return Err(TypedStorageBuildError::Invariant);
     }
-    plan.finish(0, values.capacity())
+    let bytes = plan
+        .finish(0, values.capacity())
         .map_err(TypedStorageBuildError::Capacity)?;
-    Ok(())
+    Ok((bytes, u64::from(bytes != 0)))
+}
+
+/// Sums already-qualified backing allocations; shared-owner overhead is admitted by operation.
+pub(in crate::canonical_scene::store) fn backing_totals<E, const N: usize>(
+    capacities: [(u64, u64); N],
+) -> BuildResult<(u64, u64), E> {
+    capacities.into_iter().try_fold(
+        (0_u64, 0_u64),
+        |(bytes, allocations), (next_bytes, next_allocations)| {
+            Ok((
+                bytes
+                    .checked_add(next_bytes)
+                    .ok_or(TypedStorageBuildError::Invariant)?,
+                allocations
+                    .checked_add(next_allocations)
+                    .ok_or(TypedStorageBuildError::Invariant)?,
+            ))
+        },
+    )
 }
 
 #[cfg(test)]

@@ -58,11 +58,11 @@ mod borrowed_work;
 pub(crate) mod finite_root;
 mod invocation;
 mod publication_open;
+#[cfg(test)]
+pub(crate) use borrowed_work::RetainedFailureWorkStartError;
 pub(crate) use borrowed_work::{
-    BorrowedRetainedWorkPermission, RetainedFailureWorkBinding, RetainedFailureWorkConsumeError,
-    RetainedFailureWorkControl, RetainedFailureWorkFinishError, RetainedFailureWorkPermission,
-    RetainedFailureWorkStartError, RetainedWorkBinding, RetainedWorkConsumeError,
-    RetainedWorkControl, RetainedWorkFinishError, RetainedWorkPermission, RetainedWorkRoot,
+    RetainedFailureWorkBinding, RetainedFailureWorkControl, RetainedWorkBinding,
+    RetainedWorkConsumeError, RetainedWorkControl, RetainedWorkFinishError, RetainedWorkRoot,
     RetainedWorkStartError,
 };
 use invocation::InvocationLifecycle;
@@ -397,6 +397,16 @@ where
             return Err(ExecutionError::Stopped);
         }
         common.borrow_exclusive_parts(
+            self.admission.account(),
+            self.plan.terminal_account_share_work,
+        )
+    }
+
+    pub(crate) fn service_parts(
+        &mut self,
+    ) -> Result<ExclusiveOperationParts<'_, O, P, PP, U, D>, ExecutionError<D>> {
+        let common = self.root.common.as_mut().ok_or(ExecutionError::Stopped)?;
+        common.view().into_service_parts(
             self.admission.account(),
             self.plan.terminal_account_share_work,
         )
@@ -1900,6 +1910,25 @@ where
     > {
         DynamicTerminalRootFields::from_operation(self).finish_minimal(cause)
     }
+
+    #[expect(
+        clippy::type_complexity,
+        reason = "the original fallback and independent final control cause stay coupled inline"
+    )]
+    pub(crate) fn prepare_minimal_fallback_with_progress(
+        self,
+        cause: PreparationFailureCode,
+        final_progress: FinalProgress<PP, U>,
+    ) -> Result<
+        (
+            PreparedRetainedPublication<CanonicalBlock, EvidenceBlock, F, P, D>,
+            Option<ControlCause>,
+        ),
+        RetainedPublicationPrepareError,
+    > {
+        DynamicTerminalRootFields::from_operation(self)
+            .finish_minimal_with_progress(cause, final_progress)
+    }
 }
 
 /// Short permission over the invocation and its actual retained state.
@@ -3322,6 +3351,7 @@ where
         EvidenceBlock: Send + Sync + 'static,
     {
         let failure_only = plan.canonical.is_none();
+        let typed_output = plan.typed_output;
         let writer_is_admitted = |writer: RetainedWriterPlan<P, D>| {
             self.contains_phase(writer.phase)
                 && self.contains_dimension(writer.capacity_dimension)
@@ -3368,6 +3398,7 @@ where
             plan.outcome_evidence,
             terminal_limits,
             RetainedMembershipDestination::OutcomeEvidence,
+            typed_output,
         ) {
             Ok(qualified) => qualified,
             Err(cause) => {
@@ -3386,6 +3417,7 @@ where
                 canonical,
                 canonical_assembly_limits,
                 RetainedMembershipDestination::Canonical,
+                typed_output,
             ) {
                 Ok(qualified) => Some(qualified),
                 Err(cause) => {
@@ -3503,7 +3535,7 @@ where
                 return Err(self.into_publication_open_error(map_batch_error(error), true));
             }
         };
-        let canonical_table = if let Some(storage) = canonical_storage {
+        let canonical_table = if !typed_output && let Some(storage) = canonical_storage {
             let batch = match canonical_batch.as_mut() {
                 Some(batch) => batch,
                 None => unreachable_final_owner_state(),
@@ -3530,28 +3562,37 @@ where
         } else {
             None
         };
-        let evidence_table = match try_create_retained_block_table(
-            &mut self.internal_work_root(),
-            &account,
-            open_handle_share_work,
-            &mut evidence_batch,
-            evidence_storage,
-            set_id,
-            RetainedMembershipDestination::OutcomeEvidence,
-        ) {
-            Ok(table) => table,
-            Err(cause) => {
-                let canonical_cleanup = match canonical_table {
-                    Some(table) => drop_retained_table_with_account_anchor(table, &account),
-                    None => RetainedStorageDropOutcome::Clean,
-                };
-                let cause =
-                    finish_pre_attribution_batch_cleanup(canonical_batch, canonical_cleanup, cause);
-                drop(evidence_batch);
-                drop(account);
-                let rollback_safe = retained_open_failure_is_rollback_safe(&cause);
-                return Err(self.into_publication_open_error(cause, rollback_safe));
-            }
+        let evidence_table = if typed_output && evidence_plan.total_blocks() == 0 {
+            None
+        } else {
+            Some(
+                match try_create_retained_block_table(
+                    &mut self.internal_work_root(),
+                    &account,
+                    open_handle_share_work,
+                    &mut evidence_batch,
+                    evidence_storage,
+                    set_id,
+                    RetainedMembershipDestination::OutcomeEvidence,
+                ) {
+                    Ok(table) => table,
+                    Err(cause) => {
+                        let canonical_cleanup = match canonical_table {
+                            Some(table) => drop_retained_table_with_account_anchor(table, &account),
+                            None => RetainedStorageDropOutcome::Clean,
+                        };
+                        let cause = finish_pre_attribution_batch_cleanup(
+                            canonical_batch,
+                            canonical_cleanup,
+                            cause,
+                        );
+                        drop(evidence_batch);
+                        drop(account);
+                        let rollback_safe = retained_open_failure_is_rollback_safe(&cause);
+                        return Err(self.into_publication_open_error(cause, rollback_safe));
+                    }
+                },
+            )
         };
         let canonical_lineage = self.common.lifecycle().canonical_lineage;
         let fields = self
@@ -3560,7 +3601,7 @@ where
             .expect("an unopened permission retains its assembly slot")
             .insert(super::PublicationAssemblyFields {
                 canonical_table,
-                evidence_table: Some(evidence_table),
+                evidence_table,
                 canonical_batch,
                 evidence_batch: Some(evidence_batch),
                 account: Some(account),
@@ -3572,7 +3613,9 @@ where
                 failure_evidence_handle_share_work,
                 failure_terminal_work_state,
                 success_outcome_rejected: failure_only,
-                mode: if canonical_plan.is_some() {
+                mode: if typed_output {
+                    RetainedOutcomeMode::TypedOutput
+                } else if canonical_plan.is_some() {
                     RetainedOutcomeMode::SuccessCapable
                 } else {
                     RetainedOutcomeMode::FailureOnly

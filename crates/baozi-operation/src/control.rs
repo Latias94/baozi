@@ -502,7 +502,7 @@ pub(crate) fn discard_extension<T>(extension: T) {
     let _ = try_discard_extension(extension);
 }
 
-fn try_discard_extension<T>(extension: T) -> Result<(), ()> {
+pub(crate) fn try_discard_extension<T>(extension: T) -> Result<(), ()> {
     if let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(extension))) {
         discard_untrusted_panic_payload(payload);
         Err(())

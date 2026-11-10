@@ -5,7 +5,8 @@ use baozi_operation::{CapacityPlan, StorePlanError};
 use crate::space_conversion::{NumericConversionError, SpaceConversion};
 
 use super::super::build::{
-    NodeStoragePlan, TypedStorageBuildControl, TypedStorageBuildError, allocate, append, finish,
+    NodeStoragePlan, TypedStorageBuildControl, TypedStorageBuildError, allocate, append,
+    backing_totals, finish,
 };
 use super::super::validation::TypedStorageValidationControl;
 use super::super::{NodeStorage, StoredNode, StoredTransform};
@@ -90,7 +91,7 @@ impl<'a> NodeSpacePlan<'a> {
     pub(in crate::canonical_scene::store) fn materialize<C: TypedStorageBuildControl>(
         self,
         control: &mut C,
-    ) -> Result<NodeStorage, TypedStorageBuildError<C::Error>> {
+    ) -> Result<(NodeStorage, u64, u64), TypedStorageBuildError<C::Error>> {
         let [node_capacity, child_capacity, name_capacity] = self.capacities();
         let mut nodes = allocate(node_capacity)?;
         let mut children = allocate(child_capacity)?;
@@ -137,15 +138,21 @@ impl<'a> NodeSpacePlan<'a> {
                 .run_string_unit(|| names.push(byte))
                 .map_err(TypedStorageBuildError::Control)?;
         }
-        finish(&nodes, node_capacity)?;
-        finish(&children, child_capacity)?;
-        finish(&names, name_capacity)?;
-        Ok(NodeStorage {
-            transform_scalar_count: self.source.transform_scalar_count,
-            nodes,
-            children,
-            names,
-        })
+        let (bytes, allocations) = backing_totals([
+            finish(&nodes, node_capacity)?,
+            finish(&children, child_capacity)?,
+            finish(&names, name_capacity)?,
+        ])?;
+        Ok((
+            NodeStorage {
+                transform_scalar_count: self.source.transform_scalar_count,
+                nodes,
+                children,
+                names,
+            },
+            bytes,
+            allocations,
+        ))
     }
 
     pub(in crate::canonical_scene::store) fn validate_correspondence<

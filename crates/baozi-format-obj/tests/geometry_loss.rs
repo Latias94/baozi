@@ -64,7 +64,7 @@ fn only_the_incomplete_line_element_requires_texcoord_loss_authority() -> TestRe
                 failure.loss_evidence()[0].code().as_str(),
                 "obj.partial_texcoord_channel"
             );
-            assert_eq!(failure.ledger().committed_canonical_members(), 0);
+            assert_eq!(failure.ledger().committed_scene_publications(), 0);
         }
     }
     Ok(())
@@ -111,7 +111,7 @@ fn malformed_point_or_line_records_remain_format_errors() -> TestResult<()> {
                 "{statement}"
             );
             assert!(failure.loss_evidence().is_empty(), "{statement}");
-            assert_eq!(failure.ledger().committed_canonical_members(), 0);
+            assert_eq!(failure.ledger().committed_scene_publications(), 0);
         }
     }
     Ok(())

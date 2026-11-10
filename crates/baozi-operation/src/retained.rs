@@ -15,8 +15,6 @@ pub(crate) fn fail_next_canonical_joint_evidence_qualification() {
     evidence::fail_next_terminal_evidence_qualification();
 }
 
-#[cfg(test)]
-pub(crate) use terminal::panic_next_canonical_primary_bind;
 mod final_owner;
 pub(crate) mod operation;
 mod operation_start;
@@ -25,8 +23,6 @@ pub(crate) use operation::{RetainedAssemblyOpened, RetainedPublicationBorrowFail
 pub(crate) use ordinary::{RetainedAssemblyDecision, RetainedPublicationAssemblyBorrow};
 mod ownership;
 mod physical;
-#[cfg(test)]
-pub(crate) use physical::reject_next_account_bound_commit;
 mod publication_contract;
 mod range;
 mod startup;
@@ -39,6 +35,10 @@ pub(crate) use terminal_finite::{
 mod terminal_loan;
 mod terminal_output;
 mod terminal_owned;
+mod typed_output;
+use terminal_output::RetainedPublicationPayload;
+pub use typed_output::StoreOutputLineage;
+pub(crate) use typed_output::{RetainedTypedOutputClosure, RetainedTypedOutputFreezeDecision};
 mod terminal_physical;
 pub(crate) use terminal_owned::DeferredAttachedTerminal;
 use terminal_owned::{DynamicTerminalCapsule, TerminalDisposition};
@@ -172,11 +172,6 @@ use block_table::{
     try_qualify_retained_block_table_plan, try_retain_block, try_retain_rewritten_canonical_block,
     try_rewrite_canonical_block_controlled, try_share_retained_block,
 };
-pub(crate) use block_table::{
-    RetainedCanonicalMemberVisit, RetainedEvidenceMemberVisit, RetainedOutcomeEvidenceMemberVisit,
-    RetainedPendingCanonicalMember, RetainedPendingEvidenceMember,
-    RetainedPendingOutcomeEvidenceMember,
-};
 pub(crate) use evidence::{
     FallbackHeaderSnapshot, PreparationFailureClass, PreparationFailureCode,
     TERMINAL_LEDGER_EVIDENCE_SCHEMA_REVISION, TerminalEvidenceCause, TerminalEvidenceKey,
@@ -236,7 +231,6 @@ use terminal_loan::{
     BorrowedExactPreDiscardSuccess, BorrowedTerminalPhysicalOwnershipManifest, TerminalAccountLoan,
     TerminalPartLoan, TerminalTableLoan,
 };
-use terminal_output::RetainedPublicationPayload;
 #[allow(
     unused_imports,
     reason = "the retained root preserves crate-private paths while canonical consumers migrate"
@@ -253,20 +247,17 @@ use terminal_physical::{FiniteTerminalPhysicalState, TerminalPhysicalState};
 use triomphe::{Arc, UniqueArc};
 
 #[cfg(test)]
-pub(crate) use operation::panic_next_publication_account_open;
+pub(crate) use operation::RetainedFailureWorkStartError;
 pub(crate) use operation::{
-    BorrowedRetainedWorkPermission, ExclusiveOperationParts, ExecutionError,
-    ExecutionOrdinaryStorage, ORDINARY_WORK_PERMIT_ABANDONED_CODE, RetainedFailureWorkConsumeError,
-    RetainedFailureWorkFinishError, RetainedFailureWorkPermission, RetainedFailureWorkStartError,
-    RetainedPlanningBaseline, RetainedPlanningContainmentAnchor, RetainedProducerHost,
-    RetainedProducerWorkStartError, RetainedWorkConsumeError, RetainedWorkFinishError,
-    RetainedWorkPermission, RetainedWorkStartError, StoreExecutionState, check_execution_state,
-    check_service_state, checked_action_debt, poll_execution,
-    record_terminal_cause_with_precedence,
+    ExclusiveOperationParts, ExecutionError, ExecutionOrdinaryStorage,
+    ORDINARY_WORK_PERMIT_ABANDONED_CODE, RetainedProducerHost, RetainedProducerWorkStartError,
+    StoreExecutionState, check_execution_state, check_service_state, checked_action_debt,
+    poll_execution, record_terminal_cause_with_precedence,
 };
 pub(crate) use operation::{
     RetainedControlCheckpoint, RetainedFailureWorkControl, RetainedOperation,
-    RetainedOperationLoan, RetainedWorkBinding, RetainedWorkControl, RetainedWorkRoot,
+    RetainedOperationLoan, RetainedWorkBinding, RetainedWorkConsumeError, RetainedWorkControl,
+    RetainedWorkFinishError, RetainedWorkRoot, RetainedWorkStartError,
 };
 pub(crate) use operation_start::AdmittedShareWork;
 #[cfg(test)]
@@ -308,6 +299,9 @@ pub(crate) use terminal::panic_next_evidence_only_primary_bind;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CanonicalLineageAuthority {
     Fresh,
+    TypedDerived {
+        source_set: RetainedSetId,
+    },
     Derived {
         source_set: RetainedSetId,
         source_len: usize,
@@ -328,7 +322,7 @@ impl CanonicalLineageAuthority {
 
     pub(super) const fn source_mapping_capacity(self) -> Option<usize> {
         match self {
-            Self::Fresh => None,
+            Self::Fresh | Self::TypedDerived { .. } => None,
             Self::Derived { source_len, .. } => Some(source_len),
         }
     }
@@ -354,7 +348,9 @@ impl CanonicalLineageAuthority {
                 }
                 Ok(())
             }
-            Self::Fresh | Self::Derived { .. } => Err(RetainedPublicationError::InvalidSourceSlot),
+            Self::Fresh | Self::TypedDerived { .. } | Self::Derived { .. } => {
+                Err(RetainedPublicationError::InvalidSourceSlot)
+            }
         }
     }
 }
@@ -469,7 +465,7 @@ where
     }
 
     fn has_deferred_storage(&self) -> bool {
-        self.evidence_table.is_some()
+        (self.evidence_table.is_some() || self.mode == RetainedOutcomeMode::TypedOutput)
             && self.evidence_batch.is_some()
             && self.account.is_some()
             && match self.mode {
@@ -477,6 +473,11 @@ where
                     self.canonical_table.is_some()
                         && self.canonical_batch.is_some()
                         && self.canonical_plan.is_some()
+                }
+                RetainedOutcomeMode::TypedOutput => {
+                    self.canonical_table.is_none()
+                        && self.canonical_batch.is_some()
+                        && (self.evidence_table.is_some() || self.evidence_plan.total_blocks() == 0)
                 }
                 RetainedOutcomeMode::FailureOnly => {
                     self.canonical_table.is_none()
@@ -2781,7 +2782,16 @@ where
         if self.fields.containment != AssemblyContainmentProvenance::Healthy {
             return Err(RetainedPublicationError::Poisoned);
         }
-        self.ensure_canonical_work_available()?;
+        self.activate_failure_terminal_work_after_recorded_cause();
+        if !matches!(
+            self.fields.mode,
+            RetainedOutcomeMode::SuccessCapable | RetainedOutcomeMode::TypedOutput
+        ) {
+            return Err(RetainedPublicationError::WrongOutcomeMode);
+        }
+        if self.fields.success_outcome_rejected {
+            return Err(RetainedPublicationError::SuccessOutcomeRejected);
+        }
         let (control, mut root) = self
             .operation
             .as_mut()
@@ -3747,6 +3757,30 @@ where
         if self.fields.containment != AssemblyContainmentProvenance::Healthy {
             return false;
         }
+        if self.fields.mode == RetainedOutcomeMode::TypedOutput {
+            let (Some(account), Some(canonical), Some(evidence)) = (
+                self.fields.account.as_ref(),
+                self.fields.canonical_batch.as_ref(),
+                self.fields.evidence_batch.as_ref(),
+            ) else {
+                return false;
+            };
+            return self.fields.canonical_table.is_none()
+                && canonical.attribution_len() == 0
+                && match self.fields.evidence_table.as_ref() {
+                    Some(table) => retained_block_table_is_exact(
+                        table,
+                        evidence,
+                        account,
+                        self.fields.set_id,
+                        RetainedMembershipDestination::OutcomeEvidence,
+                    ),
+                    None => {
+                        self.fields.evidence_plan.total_blocks() == 0
+                            && evidence.attribution_len() == 0
+                    }
+                };
+        }
         let (Some(evidence), Some(evidence_batch), Some(account)) = (
             self.fields.evidence_table.as_ref(),
             self.fields.evidence_batch.as_ref(),
@@ -3777,6 +3811,7 @@ where
                     _ => false,
                 }
             }
+            RetainedOutcomeMode::TypedOutput => unreachable_final_owner_state(),
             RetainedOutcomeMode::FailureOnly => {
                 self.fields.canonical_table.is_none() && self.fields.canonical_batch.is_none()
             }
@@ -3911,6 +3946,11 @@ where
         };
         let evidence = match fields.evidence_table.take() {
             Some(evidence) => drop_retained_table_with_account_anchor(evidence, account),
+            None if fields.mode == RetainedOutcomeMode::TypedOutput
+                && fields.evidence_plan.total_blocks() == 0 =>
+            {
+                RetainedStorageDropOutcome::Clean
+            }
             None => RetainedStorageDropOutcome::ForeignOwnershipFault(record_account_poison_event(
                 account,
                 AccountPoisonReason::OwnershipGraphUnverified,

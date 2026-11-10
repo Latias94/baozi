@@ -196,7 +196,7 @@ pub(in crate::retained) struct InvocationLifecycle<P> {
     pub(super) sticky_terminal_cause: Cell<Option<PreparationFailureCode>>,
     pub(super) control_action_debt: Cell<u16>,
     pub(super) execution_state: Cell<StoreExecutionState>,
-    pub(super) canonical_lineage: CanonicalLineageAuthority,
+    pub(in crate::retained) canonical_lineage: CanonicalLineageAuthority,
     pub(super) terminal_outstanding: bool,
     terminal_seal: Option<InvocationTerminalSeal<P>>,
 }

@@ -5,10 +5,10 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use baozi_operation::__retained_store_integration::activation::{
+use baozi_operation::__retained_store_integration::authority::PreparedStoreEvidenceOnlyOutcome;
+use baozi_operation::__retained_store_integration::authority::{
     StoreActionExecution, StoreInvocationError,
 };
-use baozi_operation::__retained_store_integration::authority::PreparedStoreEvidenceOnlyOutcome;
 use baozi_operation::{
     CancellationOrigin, CancellationSignal, CapacityPlan, ControlCause, CounterClass,
     ProgressDecision, ProgressEvent,
