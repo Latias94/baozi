@@ -122,6 +122,7 @@ Publication, package uploads and a release decision remain outside this plan.
 - KTD10. **Borrow the caller's Scene for direct postprocessing.** Each direct operation accepts `&mut ValidatedScene` and returns `Result<PostProcessReport, PostProcessRunError>`. Build and validate against the existing generation without changing its buffers; construct the complete report before the final root replacement. Every returned failure leaves the caller's Scene unchanged. Delete the success/failure wrappers that carried the Scene, including their unpacking/recovery paths. Keep the actual owned invocation failure and its evidence; this interface simplification does not assert that its remaining inline capacity is small or that it improves timing. This execution decision uses the authorized pre-release interface replacement and implements R9, R11.
 - KTD11. **Publish the actual typed Scene owners without a legacy record directory.** Replace the Scene-specific generic activation/root/count-mirror/publication graph with one concrete construction/edit session. Keep the existing numerical invocation, physical retained owners, actual central validation, real edit evidence, final control and generation admission. Carry the exact published source and shared account through an opaque inline operation-owned lineage receipt; no directory, count record or alternate owner registry is required. Fresh imports and both production edit programs must switch together. Remove their replaced implementation and protocol-only fixtures after migrating unique behavior tests. This implements KTD3/KTD5 and R8–R11; it is a distinct runtime hypothesis whose retention still requires ordinary measurements.
 - KTD12. **Keep the finite numerical layout in the real shared owner.** For the existing six-dimension/three-phase edit operation, replace conversion into three dynamic row vectors with one Fixed/Dynamic backing over the existing storage/work kernels. Keep the actual fixed rows through both sharing triggers, reservation, weak rollback, snapshots, terminal recovery and commit; reuse only the invocation's actual immutable role bindings across action, output, evidence and terminal regions. Work remains local and exclusive. Remove replaced conversion/forwarding rather than retaining another runtime or mutable mirror. Import may remain Dynamic in the same owner and must pass regression lanes. This is an unqualified performance experiment: current-source stage/locality evidence motivates it but does not prove a speedup.
+- KTD13. **Remove empty typed-output terminal transport.** Keep the original operation's assembly and terminal transaction, but replace its additional empty canonical source batch and absent-evidence source batch with one inline, invocation-bound destination commitment pair. Stage the pair only after the existing complete destination preflight; bind it transactionally into the admitted baseline after final control and generation. Retain actual edit evidence, retained-output coverage, zero-evidence policy checks, original fallback and error precedence, exact account/source lineage and final physical eligibility. Delete the fake table plans, empty batch admission/covers, absorption and shell retirement together. This candidate changes no numerical backing, snapshot algorithm, parser API or physical release mechanism; latency benefit remains unknown until ordinary comparisons.
 
 ### High-Level Technical Design
 
@@ -399,7 +400,7 @@ Builder-caught action panics remain permanently ineligible for publication. Ordi
 of this corrected candidate and the final external/package acceptance are still required; this
 implementation status does not close U9 or relax the 3x criteria.
 
-**Next bounded runtime experiment under KTD12:**
+**Completed, rejected runtime experiment under KTD12:**
 [Current-source stage attribution](../reviews/2026-11-11-runtime-stage-attribution.md) measures
 one-face OBJ preparation at about 151 us, with only 3.3 us in the actual normal numeric kernel.
 Independent repeated-operation diagnostics reduce about 155 us on first use to 18 us on subsequent
@@ -413,6 +414,23 @@ source lineage and late account eligibility. Include Dynamic import and unchange
 lanes because the common backing can change payload sizes and code layout. Retain or reject only
 after correct behavior and two ordinary affected comparisons; do not use warm-loop timings for
 the fresh-child target.
+
+KTD12 was implemented and correctness-qualified, then rejected after two contemporaneous ordinary
+comparisons. No latency gain exceeded both endpoint IQRs in both rounds; one-face preparation stayed
+near 146 us. Its owned source was removed precisely, with the complete candidate and evidence
+retained. The [experiment receipt](../reviews/2026-11-11-fixed-numerical-backing-experiment.md)
+records the comparison and its limits. It does not close U9 or establish that all fixed overhead is
+irreducible.
+
+KTD13 is the next bounded candidate. Source tracing confirms that fresh typed Scene publication
+creates two additional generic batches and four nonzero vector reserve requests even though it has
+no canonical block table or domain evidence table. Their attribution vectors remain empty; the one
+Scene and zero domain-evidence commitments still have real destination meaning. Represent those
+commitments directly in the original assembly slot, preserve pre-generation qualification and
+post-generation transactional binding, and absorb only real evidence. Keep the existing terminal
+proof, original fallback, final account-eligibility transaction and physical owner lifetime. Do not
+replace the empty transport with zero-capacity batch shells, restore KTD12, or generalize another
+publication framework. Source-level reserve removal is not a measured allocation or latency result.
 
 **Files:** New `tools/consumers/scene/fixtures/external-format/{Cargo.toml,src/lib.rs}` and original fixture bytes; `tools/consumers/scene/{Cargo.toml,Cargo.lock,src/custom_scene.rs,tests/contracts.rs}`; `scripts/check_packages.py`; `docs/contributing/{format-onboarding,package-consumer-checks}.md`, format/model/ADR documentation affected by U2–U8, `README.md`, `docs/roadmap.md`; new dated final comparison receipt and lane export under `docs/reviews/`.
 
