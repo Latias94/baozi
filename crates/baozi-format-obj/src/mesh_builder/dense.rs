@@ -132,7 +132,18 @@ impl<'session> SourceRemap<'session> {
             })
     }
 
-    fn sort(&mut self, context: &mut ParseContext<'session, '_>) -> ParseResult<()> {
+    fn sort(
+        &mut self,
+        context: &mut ParseContext<'session, '_>,
+        resource: &'static str,
+    ) -> ParseResult<()> {
+        if self.sources.len() == self.indices.len() {
+            // Observation admits each in-range source once, so full coverage sorts to 0..N.
+            return for_rows(context, self.sources.len(), resource, |_, cursor| {
+                self.sources.as_mut_slice()[cursor] = cursor;
+                Ok(())
+            });
+        }
         mtl::interruptible_sort_by(context, &mut self.sources, |work, left, right| {
             mtl::compare(work, || left.cmp(right))
         })
@@ -224,7 +235,7 @@ pub(super) fn materialize<'session>(
                 Ok(())
             },
         )?;
-        remap.sort(context)?;
+        remap.sort(context, "obj-dense-texcoord-order-work")?;
         Some(remap)
     } else {
         None
@@ -258,7 +269,7 @@ pub(super) fn materialize<'session>(
                 Ok(())
             },
         )?;
-        remap.sort(context)?;
+        remap.sort(context, "obj-dense-normal-order-work")?;
         Some(remap)
     } else {
         None

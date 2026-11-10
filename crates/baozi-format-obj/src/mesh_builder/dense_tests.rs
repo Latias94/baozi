@@ -9,13 +9,15 @@ use baozi_io::AssetPath;
 use baozi_operation::{CancellationToken, ControlCause};
 use std::{cell::RefCell, marker::PhantomData, rc::Rc};
 
-const PASSES: [&str; 11] = [
+const PASSES: [&str; 13] = [
     "obj-dense-position-init-work",
     "obj-dense-position-discovery-work",
     "obj-dense-texcoord-init-work",
     "obj-dense-texcoord-discovery-work",
     "obj-dense-normal-init-work",
     "obj-dense-normal-discovery-work",
+    "obj-dense-texcoord-order-work",
+    "obj-dense-normal-order-work",
     "obj-dense-texcoord-projection-work",
     "obj-dense-texcoord-indices-work",
     "obj-dense-normal-projection-work",
@@ -333,6 +335,34 @@ fn dense_staging_preserves_source_identity_order_and_signed_zero() {
         .unwrap();
     assert_eq!(primitive.vertex_count(), 3);
     assert_eq!(primitive.indices(), Some(built.indices.as_slice()));
+    let (scene, evidence) = report.into_parts();
+    assert!(evidence.matches_scene(&scene));
+}
+
+#[test]
+fn complete_source_coverage_orders_attributes_without_reordering_positions() {
+    let token = CancellationToken::new();
+    let guard = ProbeGuard::install("", None, token.clone());
+    let report = read(wide_document(130).as_bytes(), None, token).unwrap();
+    let probe = guard.finish();
+    let built = &probe.captured[0];
+    let ascending: Vec<usize> = (0..130).collect();
+    let descending: Vec<usize> = ascending.iter().copied().rev().collect();
+    assert_eq!(built.position_sources, descending);
+    assert_eq!(
+        built.texcoord_sources.as_deref(),
+        Some(ascending.as_slice())
+    );
+    assert_eq!(built.normal_sources.as_deref(), Some(ascending.as_slice()));
+    let reversed_indices: Vec<u32> = (0..130).rev().collect();
+    assert_eq!(
+        built.texcoord_indices.as_deref(),
+        Some(reversed_indices.as_slice())
+    );
+    assert_eq!(
+        built.normal_indices.as_deref(),
+        Some(reversed_indices.as_slice())
+    );
     let (scene, evidence) = report.into_parts();
     assert!(evidence.matches_scene(&scene));
 }
