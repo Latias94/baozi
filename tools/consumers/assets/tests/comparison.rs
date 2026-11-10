@@ -309,6 +309,77 @@ fn shared_output_keeps_every_uv_tuple_matrix_and_draw_reference() {
 }
 
 #[test]
+fn nonuniform_mesh_draw_ranges_keep_instance_order_after_native_teardown() {
+    use baozi_asset_consumer::comparison::{Options, Stage, measure_file};
+
+    let corpus = Corpus::new();
+    let triangle = serde_json::json!({"attributes": {"POSITION": 0}});
+    let document = serde_json::json!({
+        "asset": {"version": "2.0"},
+        "buffers": [{
+            "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA",
+            "byteLength": 36
+        }],
+        "bufferViews": [{"buffer": 0, "byteLength": 36}],
+        "accessors": [{
+            "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+            "min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 0.0]
+        }],
+        "meshes": [
+            {"primitives": [triangle.clone(), triangle.clone()]},
+            {"primitives": [triangle]}
+        ],
+        "nodes": [
+            {"mesh": 1, "translation": [3.0, 0.0, 0.0]},
+            {"mesh": 0, "translation": [1.0, 0.0, 0.0]},
+            {"mesh": 1, "translation": [-4.0, 0.0, 0.0]}
+        ],
+        "scenes": [{"nodes": [0, 1, 2]}],
+        "scene": 0
+    });
+    std::fs::write(corpus.0.join("nonuniform.gltf"), document.to_string()).unwrap();
+    let output = measure_file(
+        &corpus.0,
+        "nonuniform.gltf",
+        Options {
+            stage: Stage::Extract,
+            ..Options::default()
+        },
+    )
+    .unwrap()
+    .output
+    .unwrap();
+    drop(corpus);
+
+    assert_eq!(output.draws.len(), 3);
+    for draw in &output.draws {
+        assert_eq!(draw.source_scalar_bytes, 4);
+        assert_eq!(
+            draw.positions,
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+        );
+    }
+    assert_eq!(output.placements.len(), 4);
+    for (placement, (draw, x)) in
+        output
+            .placements
+            .iter()
+            .zip([(2, 3.0), (0, 1.0), (1, 1.0), (2, -4.0)])
+    {
+        assert_eq!(placement.draw, draw);
+        assert_eq!(
+            placement.world,
+            [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [x, 0.0, 0.0, 1.0],
+            ]
+        );
+    }
+}
+
+#[test]
 fn invalid_cli_policy_still_returns_one_failure_object() {
     let output = Command::new(env!("CARGO_BIN_EXE_baozi-asset-consumer"))
         .args([

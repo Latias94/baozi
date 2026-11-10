@@ -8,8 +8,8 @@ use baozi::{
     OptionCompileLimits, PrimitiveRef, ResourceLimitsOverlay, SpatialQueryLimits, TopologyKind,
     ValidatedScene,
     postprocess::{
-        NormalOptions, PostProcessControl, TriangleLowering, TrianglePreparationOptions,
-        list_vertices, prepare_triangles,
+        ListAttribute, ListVertices, NormalOptions, PostProcessControl, TriangleLowering,
+        TrianglePreparationOptions, list_vertices, prepare_triangles,
     },
 };
 use baozi_native_io_candidate::{FileSystemAssetIo, NativeDirectoryCapability};
@@ -371,138 +371,188 @@ fn uniform_width(widths: impl IntoIterator<Item = Result<usize>>) -> Result<usiz
     width.ok_or_else(|| Unsupported("empty geometry has no scalar lane").into())
 }
 
-fn domain(
-    primitive: PrimitiveRef<'_>,
-    semantic: AttributeSemanticRef<'_>,
-) -> Result<Option<AttributeDomain>> {
-    let mut domains = primitive
-        .attributes()
-        .filter(|attribute| attribute.semantic() == semantic)
-        .map(|attribute| attribute.domain());
-    let domain = domains.next();
-    if domains.next().is_some() {
-        return Err(Unsupported("ambiguous simultaneous field domains").into());
-    }
-    Ok(domain)
-}
-
 fn numeric<const N: usize>(element: AttributeElement<'_>) -> Result<[f64; N]> {
     super::buffers::numeric(element)
+}
+
+struct DrawReader<'scene> {
+    tuples: ListVertices<'scene>,
+    fields: Fields,
+    position: Option<ListAttribute<'scene>>,
+    normal: Option<ListAttribute<'scene>>,
+    uv: Option<ListAttribute<'scene>>,
+    ambiguous: bool,
+}
+
+impl<'scene> DrawReader<'scene> {
+    fn new(primitive: PrimitiveRef<'scene>, fields: Fields) -> Result<Self> {
+        if !matches!(
+            primitive.topology(),
+            TopologyKind::TriangleList | TopologyKind::Points
+        ) {
+            return Err(Unsupported("comparison admits only triangle lists and points").into());
+        }
+        let tuples = list_vertices(primitive)?;
+        let mut reader = Self {
+            tuples,
+            fields,
+            position: None,
+            normal: None,
+            uv: None,
+            ambiguous: false,
+        };
+        for stream in tuples.attributes() {
+            match stream.attribute().semantic() {
+                AttributeSemanticRef::Position
+                    if stream.attribute().domain() == AttributeDomain::Vertex =>
+                {
+                    reader.position = Some(stream);
+                    if fields == Fields::Position {
+                        break;
+                    }
+                }
+                AttributeSemanticRef::Normal if fields != Fields::Position => {
+                    reader.ambiguous |= reader.normal.replace(stream).is_some();
+                }
+                AttributeSemanticRef::Texcoord(0) if fields == Fields::PositionNormalUv0 => {
+                    reader.ambiguous |= reader.uv.replace(stream).is_some();
+                }
+                _ => {}
+            }
+        }
+        Ok(reader)
+    }
+
+    fn source_scalar_bytes(&self) -> Result<usize> {
+        match self
+            .position
+            .as_ref()
+            .ok_or(Unsupported("missing vertex positions"))?
+            .attribute()
+            .data()
+        {
+            AttributeData::DenseF32 { .. } | AttributeData::SparseF32 { .. } => Ok(4),
+            AttributeData::DenseF64 { .. } | AttributeData::SparseF64 { .. } => Ok(8),
+            _ => Err(Unsupported("nonfloating positions").into()),
+        }
+    }
+
+    fn visit(
+        &self,
+        allow_missing: bool,
+        mut visit: impl FnMut([f64; 3], Option<[f64; 3]>, Option<[f64; 2]>) -> Result<()>,
+    ) -> Result<()> {
+        if self.ambiguous {
+            return Err(Unsupported("ambiguous simultaneous field domains").into());
+        }
+        if !allow_missing
+            && ((self.fields != Fields::Position && self.normal.is_none())
+                || (self.fields == Fields::PositionNormalUv0 && self.uv.is_none()))
+        {
+            return Err(Unsupported("requested field is missing").into());
+        }
+        for index in 0..self.tuples.len() {
+            let position = numeric(
+                self.position
+                    .as_ref()
+                    .and_then(|stream| stream.element(index))
+                    .ok_or(Unsupported("position tuple is missing"))?,
+            )?;
+            let normal = self
+                .normal
+                .as_ref()
+                .map(|stream| {
+                    numeric(
+                        stream
+                            .element(index)
+                            .ok_or(Unsupported("normal tuple is missing"))?,
+                    )
+                })
+                .transpose()?;
+            let uv = self
+                .uv
+                .as_ref()
+                .map(|stream| {
+                    numeric(
+                        stream
+                            .element(index)
+                            .ok_or(Unsupported("UV tuple is missing"))?,
+                    )
+                })
+                .transpose()?;
+            visit(position, normal, uv)?;
+        }
+        Ok(())
+    }
 }
 
 fn visit_draw(
     primitive: PrimitiveRef<'_>,
     fields: Fields,
     allow_missing: bool,
-    mut visit: impl FnMut([f64; 3], Option<[f64; 3]>, Option<[f64; 2]>) -> Result<()>,
+    visit: impl FnMut([f64; 3], Option<[f64; 3]>, Option<[f64; 2]>) -> Result<()>,
 ) -> Result<()> {
-    if !matches!(
-        primitive.topology(),
-        TopologyKind::TriangleList | TopologyKind::Points
-    ) {
-        return Err(Unsupported("comparison admits only triangle lists and points").into());
-    }
-    let normal = if fields != Fields::Position {
-        domain(primitive, AttributeSemanticRef::Normal)?
-    } else {
-        None
-    };
-    let uv = if fields == Fields::PositionNormalUv0 {
-        domain(primitive, AttributeSemanticRef::Texcoord(0))?
-    } else {
-        None
-    };
-    if !allow_missing
-        && ((fields != Fields::Position && normal.is_none())
-            || (fields == Fields::PositionNormalUv0 && uv.is_none()))
-    {
-        return Err(Unsupported("requested field is missing").into());
-    }
-    let tuples = list_vertices(primitive)?;
-    let positions = tuples.attribute(AttributeSemanticRef::Position, AttributeDomain::Vertex);
-    let normal_stream =
-        normal.and_then(|domain| tuples.attribute(AttributeSemanticRef::Normal, domain));
-    let uv_stream =
-        uv.and_then(|domain| tuples.attribute(AttributeSemanticRef::Texcoord(0), domain));
-    for index in 0..tuples.len() {
-        let position = numeric(
-            positions
-                .as_ref()
-                .and_then(|stream| stream.element(index))
-                .ok_or(Unsupported("position tuple is missing"))?,
-        )?;
-        let normal = normal
-            .map(|_| {
-                numeric(
-                    normal_stream
-                        .as_ref()
-                        .and_then(|stream| stream.element(index))
-                        .ok_or(Unsupported("normal tuple is missing"))?,
-                )
-            })
-            .transpose()?;
-        let uv = uv
-            .map(|_| {
-                numeric(
-                    uv_stream
-                        .as_ref()
-                        .and_then(|stream| stream.element(index))
-                        .ok_or(Unsupported("UV tuple is missing"))?,
-                )
-            })
-            .transpose()?;
-        visit(position, normal, uv)?;
-    }
-    Ok(())
+    DrawReader::new(primitive, fields)?.visit(allow_missing, visit)
 }
 
 fn extract(scene: &ValidatedScene, fields: Fields) -> Result<Output> {
     let mut draws = Vec::new();
     draws.try_reserve_exact(scene.primitive_count())?;
-    for primitive in scene.meshes().flat_map(|mesh| mesh.primitives()) {
-        let count = list_vertices(primitive)?.len();
-        let mut draw = Draw {
-            topology: primitive.topology(),
-            source_scalar_bytes: position_width(primitive)?,
-            positions: reserved(count)?,
-            normals: (fields != Fields::Position)
-                .then(|| reserved(count))
-                .transpose()?,
-            uv0: (fields == Fields::PositionNormalUv0)
-                .then(|| reserved(count))
-                .transpose()?,
-        };
-        visit_draw(primitive, fields, false, |position, normal, uv| {
-            draw.positions.push(position);
-            if let Some(values) = &mut draw.normals {
-                values.push(normal.ok_or("missing selected normal")?);
-            }
-            if let Some(values) = &mut draw.uv0 {
-                values.push(uv.ok_or("missing selected UV")?);
-            }
-            Ok(())
-        })?;
-        draws.push(draw);
+    // A single mesh needs no identity lookup; multiple meshes retain their opaque public IDs.
+    let mut first_draw = (scene.mesh_count() > 1).then(HashMap::new);
+    if let Some(first_draw) = &mut first_draw {
+        first_draw.try_reserve(scene.mesh_count())?;
+    }
+    for mesh in scene.meshes() {
+        if let Some(first_draw) = &mut first_draw {
+            first_draw.insert(mesh.id(), draws.len()..draws.len() + mesh.primitive_count());
+        }
+        for primitive in mesh.primitives() {
+            let reader = DrawReader::new(primitive, fields)?;
+            let count = reader.tuples.len();
+            let mut draw = Draw {
+                topology: reader.tuples.topology(),
+                source_scalar_bytes: reader.source_scalar_bytes()?,
+                positions: reserved(count)?,
+                normals: (fields != Fields::Position)
+                    .then(|| reserved(count))
+                    .transpose()?,
+                uv0: (fields == Fields::PositionNormalUv0)
+                    .then(|| reserved(count))
+                    .transpose()?,
+            };
+            reader.visit(false, |position, normal, uv| {
+                draw.positions.push(position);
+                if let Some(values) = &mut draw.normals {
+                    values.push(normal.ok_or("missing selected normal")?);
+                }
+                if let Some(values) = &mut draw.uv0 {
+                    values.push(uv.ok_or("missing selected UV")?);
+                }
+                Ok(())
+            })?;
+            draws.push(draw);
+        }
     }
     let transforms =
         scene.base_pose_world_transforms(SpatialQueryLimits::new(200_000_000, 256 << 20), None)?;
     let mut placements = Vec::new();
-    let placement_count = scene
-        .mesh_instances()
-        .map(|instance| instance.mesh().primitive_count())
-        .sum();
+    let placement_count = if let Some(first_draw) = &first_draw {
+        scene
+            .mesh_instances()
+            .map(|instance| first_draw[&instance.mesh().id()].len())
+            .sum()
+    } else {
+        draws.len() * scene.mesh_instance_count()
+    };
     placements.try_reserve_exact(placement_count)?;
-    let mut first_draw = HashMap::new();
-    first_draw.try_reserve(scene.mesh_count())?;
-    let mut offset = 0;
-    for mesh in scene.meshes() {
-        first_draw.insert(mesh.id(), offset);
-        offset += mesh.primitive_count();
-    }
     for instance in scene.mesh_instances() {
         let world = transforms.node_transform(instance.node().id())?;
-        let first = first_draw[&instance.mesh().id()];
-        for draw in first..first + instance.mesh().primitive_count() {
+        let range = first_draw.as_ref().map_or_else(
+            || 0..draws.len(),
+            |first_draw| first_draw[&instance.mesh().id()].clone(),
+        );
+        for draw in range {
             placements.push(Placement { draw, world });
         }
     }

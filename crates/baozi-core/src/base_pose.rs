@@ -366,28 +366,26 @@ impl ValidatedScene {
             query.step()?;
             transforms.push(IDENTITY);
         }
-        for root in self.roots() {
+        for root in self.base_pose_children(None) {
             query.step()?;
-            transforms[root.id().index() as usize] = checked_local(root.authored_transform())
-                .map_err(|source| SpatialQueryError::TransformNumeric {
-                    node: root.id(),
-                    source,
-                })?;
+            transforms[root.index() as usize] =
+                checked_local(self.base_pose_transform(root.index() as usize))
+                    .map_err(|source| SpatialQueryError::TransformNumeric { node: root, source })?;
         }
         // Central node validation guarantees canonical parent-before-child order. This is an
         // internal retained-table invariant, independent of authoring IDs and public order policy.
         for node in self.nodes() {
             query.poll()?;
             let parent = transforms[node.id().index() as usize];
-            for child in node.children() {
+            for child in self.base_pose_children(Some(node.id().index() as usize)) {
                 query.step()?;
-                let world = checked_local(child.authored_transform())
+                let world = checked_local(self.base_pose_transform(child.index() as usize))
                     .and_then(|local| compose(parent, local))
                     .map_err(|source| SpatialQueryError::TransformNumeric {
-                        node: child.id(),
+                        node: child,
                         source,
                     })?;
-                transforms[child.id().index() as usize] = world;
+                transforms[child.index() as usize] = world;
             }
         }
         query.poll()?;

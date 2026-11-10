@@ -108,6 +108,28 @@ impl ExactSizeIterator for NodeChildren<'_> {}
 impl FusedIterator for NodeChildren<'_> {}
 
 impl ValidatedScene {
+    /// Borrows the validated forest's source indices without resolving unrelated Scene domains.
+    pub(crate) fn base_pose_children(
+        &self,
+        parent: Option<usize>,
+    ) -> impl ExactSizeIterator<Item = NodeId> + '_ {
+        let nodes = self.as_node_scene().read_nodes();
+        let generation = self.generation();
+        nodes.nodes[parent.map_or(0, |index| index + 1)]
+            .children
+            .get(&nodes.children)
+            .expect("validated node child range")
+            .iter()
+            .map(move |child| NodeId::new(generation, child.0 - 1))
+    }
+
+    pub(crate) fn base_pose_transform(&self, node: usize) -> AuthoredTransform {
+        self.as_node_scene().read_nodes().nodes[node + 1]
+            .transform
+            .authored()
+            .expect("validated source node retains an authored transform")
+    }
+
     /// Returns the source node count, excluding the internal synthetic root.
     pub fn node_count(&self) -> usize {
         self.as_node_scene().read_proof().source_node_count()
