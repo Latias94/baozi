@@ -1,6 +1,8 @@
 mod common;
 
-use baozi_core::{DigestAlgorithm, ProvenanceKindRef, ProvenanceOperationKindRef, ProvenanceRef};
+use baozi_core::{
+    DigestAlgorithm, ProvenanceKindRef, ProvenanceOperationKindRef, ProvenanceRef, SourceObjectKind,
+};
 use baozi_format_gltf::{
     FORMAT_ID, GltfFailureCode, GltfImportOptions, GltfImporter, GltfSceneSelection,
 };
@@ -10,14 +12,14 @@ use baozi_import::{
     ImportDimension, ImportFailure, ImportLossDisposition, ImportLossKind, ImportLossSubject,
     ImportOperationControl, ImportReport, ImportRequest, ImportRequestLayer, ImportResult,
     LossPolicy, OptionCompileLimits, RegistryBuildLimits, RegistryBuilder, ResourceLimits,
-    ResourceLimitsOverlay, ScopeAbortCause, SourceObjectLocatorRef, SourceScopeDetailState,
-    SourceScopeDisposition, SourceScopeEntityKind, SourceScopeSelectionOutcome,
-    SourceScopeSelectionRequest,
+    ResourceLimitsOverlay, ScopeAbortCause, SourceScopeDetailState, SourceScopeDisposition,
+    SourceScopeEntityKind, SourceScopeSelectionOutcome, SourceScopeSelectionRequest,
 };
 use baozi_io::{AssetPath, MemoryAssetIo};
 use common::{
     TestResult, assert_gltf_failure, expected_error, glb_with_json, gltf_failure,
-    skinned_triangle_bin, skinned_triangle_gltf, triangle_png,
+    skinned_triangle_bin, skinned_triangle_gltf, source_coordinates, structural_locator,
+    triangle_png,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -353,8 +355,8 @@ fn explicit_empty_scene_keeps_a_synthetic_root_without_importing_other_nodes() -
     assert_eq!(root.parents().len(), 2);
     assert!(root.parents().any(|parent| {
         matches!(parent.kind(), ProvenanceKindRef::Source(source)
-            if matches!(source.locator(), SourceObjectLocatorRef::Namespaced { value, .. }
-                if value.starts_with("kind=scene;parent=-;index=1;")))
+            if structural_locator(source.locator()).map(source_coordinates)
+                == Some((SourceObjectKind::Scene, None, 1)))
     }));
     Ok(())
 }
@@ -887,14 +889,13 @@ fn allowed_mixed_animation_preserves_duration_order_and_source_identities() -> T
         assert_eq!(channel.target(), expected_target);
         assert_eq!(channel.key_times(), &[0.0, 1.0]);
         assert_eq!(channel.values(), &[0.0, 0.0, 0.0, 1.0, 2.0, 3.0]);
-        let prefix = format!("kind=animation-channel;parent=1;index={};", index + 1);
         assert!(
             scene
                 .owner_provenance(channel.metadata_owner())?
                 .any(|node| {
                     matches!(node.kind(), ProvenanceKindRef::Source(source)
-                if matches!(source.locator(), SourceObjectLocatorRef::Namespaced { value, .. }
-                    if value.starts_with(&prefix)))
+                        if structural_locator(source.locator()).map(source_coordinates)
+                            == Some((SourceObjectKind::AnimationChannel, Some(1), index as u64 + 1)))
                 })
         );
     }
@@ -937,21 +938,14 @@ fn channel_owners_use_global_rows_when_source_ordinals_repeat_across_clips() -> 
             let locators = scene
                 .owner_provenance(channel.metadata_owner())?
                 .filter_map(|node| match node.kind() {
-                    ProvenanceKindRef::Source(source) => match source.locator() {
-                        SourceObjectLocatorRef::Namespaced { value, .. }
-                            if value.starts_with("kind=animation-channel;") =>
-                        {
-                            Some(value)
-                        }
-                        _ => None,
-                    },
+                    ProvenanceKindRef::Source(source) => structural_locator(source.locator())
+                        .filter(|locator| locator.kind() == SourceObjectKind::AnimationChannel),
                     ProvenanceKindRef::Operation(_) => None,
                 })
                 .collect::<Vec<_>>();
             assert_eq!(locators.len(), 1);
-            assert!(
-                locators[0].starts_with(&format!("kind=animation-channel;parent={index};index=0;"))
-            );
+            assert_eq!(locators[0].parent_index(), Some(index as u64));
+            assert_eq!(locators[0].index(), 0);
         }
     }
     assert!(report.diagnostics().is_empty());
@@ -1019,8 +1013,8 @@ fn requested_mode_changes_root_options_digest_but_keeps_actual_source_parents() 
         assert_eq!(parents.len(), 2);
         assert!(parents.iter().all(|(resource, _)| *resource == SOURCE));
         assert!(parents.iter().any(|(_, locator)| {
-            matches!(locator, SourceObjectLocatorRef::Namespaced { value, .. }
-                if value.starts_with("kind=scene;parent=-;index=1;"))
+            structural_locator(*locator).map(source_coordinates)
+                == Some((SourceObjectKind::Scene, None, 1))
         }));
         parent_sets.push(parents);
         let ProvenanceKindRef::Operation(operation) = root.kind() else {

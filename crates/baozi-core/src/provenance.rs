@@ -311,6 +311,76 @@ pub enum SourceObjectKind {
     Statement,
     Segment,
     Buffer,
+    BufferView,
+    Accessor,
+    AnimationSampler,
+}
+
+/// The original ordinal and byte range of a declaration in its source resource.
+///
+/// Ordinals are format-local coordinates. A parent ordinal denotes a containing declaration,
+/// not a retained Scene row. The byte range addresses the resource bytes before decoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StructuralSourceObjectLocator {
+    kind: SourceObjectKind,
+    parent_index: Option<u64>,
+    index: u64,
+    byte_offset: u64,
+    byte_length: NonZeroU64,
+}
+
+impl StructuralSourceObjectLocator {
+    /// Returns `None` for an empty range or an exclusive end that does not fit in `u64`.
+    /// The author must bound the range against the bytes of the declaring resource.
+    pub const fn new(
+        kind: SourceObjectKind,
+        parent_index: Option<u64>,
+        index: u64,
+        byte_offset: u64,
+        byte_length: u64,
+    ) -> Option<Self> {
+        let Some(byte_length) = NonZeroU64::new(byte_length) else {
+            return None;
+        };
+        if byte_offset.checked_add(byte_length.get()).is_none() {
+            return None;
+        }
+        Some(Self {
+            kind,
+            parent_index,
+            index,
+            byte_offset,
+            byte_length,
+        })
+    }
+
+    pub const fn kind(self) -> SourceObjectKind {
+        self.kind
+    }
+
+    pub const fn parent_index(self) -> Option<u64> {
+        self.parent_index
+    }
+
+    pub const fn index(self) -> u64 {
+        self.index
+    }
+
+    pub const fn byte_offset(self) -> u64 {
+        self.byte_offset
+    }
+
+    pub const fn byte_length(self) -> u64 {
+        self.byte_length.get()
+    }
+
+    pub const fn byte_range(self) -> std::ops::Range<u64> {
+        self.byte_offset..self.byte_offset + self.byte_length.get()
+    }
+
+    pub(crate) const fn wide_value_count(self) -> u32 {
+        if self.parent_index.is_some() { 4 } else { 3 }
+    }
 }
 
 /// A bounded format-defined locator payload.
@@ -459,6 +529,8 @@ pub enum SourceObjectLocator {
     Indexed { kind: SourceObjectKind, index: u64 },
     /// A format-owned extension locator with a validated kind and payload.
     Namespaced(NamespacedSourceObjectLocator),
+    /// A standard category, source ordinals, and an exact range in the resource bytes.
+    Structural(StructuralSourceObjectLocator),
 }
 
 impl SourceObjectLocator {
@@ -478,7 +550,7 @@ impl SourceObjectLocator {
     /// Returns the schema for a format-owned locator, when present.
     pub const fn schema_id(&self) -> Option<&ExtensionSchemaId> {
         match self {
-            Self::Indexed { .. } => None,
+            Self::Indexed { .. } | Self::Structural(_) => None,
             Self::Namespaced(locator) => Some(locator.schema_id()),
         }
     }
@@ -486,7 +558,7 @@ impl SourceObjectLocator {
     /// Returns the bounded payload for a format-owned locator, when present.
     pub const fn namespaced_value(&self) -> Option<&SourceLocatorValue> {
         match self {
-            Self::Indexed { .. } => None,
+            Self::Indexed { .. } | Self::Structural(_) => None,
             Self::Namespaced(locator) => Some(locator.value()),
         }
     }
@@ -499,8 +571,24 @@ impl SourceObjectLocator {
                 index: *index,
             }),
             Self::Namespaced(locator) => locator.try_clone().map(Self::Namespaced),
+            Self::Structural(locator) => Ok(Self::Structural(*locator)),
         }
     }
+}
+
+/// One retained source locator. Namespaced text borrows the Scene.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceObjectLocatorRef<'s> {
+    Indexed {
+        kind: SourceObjectKind,
+        index: u64,
+    },
+    Namespaced {
+        schema: &'s str,
+        schema_version: u32,
+        value: &'s str,
+    },
+    Structural(StructuralSourceObjectLocator),
 }
 
 /// The cryptographic algorithm attached to a fixed-size digest.
@@ -677,6 +765,25 @@ impl OperationIdentity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn structural_source_range_rejects_empty_and_overflowing_spans() {
+        let locate = |offset, length| {
+            StructuralSourceObjectLocator::new(
+                SourceObjectKind::Primitive,
+                Some(u64::MAX),
+                u64::MAX,
+                offset,
+                length,
+            )
+        };
+        assert!(locate(0, 0).is_none());
+        assert!(locate(u64::MAX, 1).is_none());
+        let location = locate(u64::MAX - 1, 1).expect("last representable byte range");
+        assert_eq!(location.byte_range(), u64::MAX - 1..u64::MAX);
+        assert_eq!(location.parent_index(), Some(u64::MAX));
+        assert_eq!(location.index(), u64::MAX);
+    }
 
     #[test]
     fn resource_identity_rejects_host_specific_forms_without_echoing_input() {

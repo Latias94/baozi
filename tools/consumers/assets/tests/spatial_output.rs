@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use baozi::{
     AssetPath, Axis, CameraProjection, FrontFaceWinding, Handedness, Importer, LightKindCategory,
-    LocalAxes, MemoryAssetIo, SceneSpaceRef, TargetSpace, UvOrigin,
+    LocalAxes, MemoryAssetIo, SceneSpaceRef, SourceObjectKind, TargetSpace, UvOrigin,
     postprocess::{PostProcessControl, SpaceConversionOptions, convert_scene_space},
 };
 use baozi_asset_consumer::{
@@ -111,6 +111,24 @@ fn copy_document(
     drop(importer);
     drop(io);
     Ok(asset)
+}
+
+fn assert_light_source_extras(asset: &ApplicationAsset) -> Result<()> {
+    let extras = asset
+        .source_json_metadata
+        .iter()
+        .find(|entry| {
+            entry.key == "org.baozi.gltf:extras"
+                && entry.locator.kind() == SourceObjectKind::Light
+                && entry.locator.index() == 3
+        })
+        .ok_or("missing selected source light extras")?;
+    assert_eq!(extras.locator.parent_index(), None);
+    assert_eq!(extras.resource, "spatial.gltf");
+    assert_eq!(extras.format, "org.baozi.gltf");
+    assert_eq!(extras.media_type, "application/json");
+    assert_eq!(extras.payload, br#"{"tag":"spot"}"#);
+    Ok(())
 }
 
 fn node_index(asset: &ApplicationAsset, name: &str) -> usize {
@@ -305,18 +323,7 @@ fn camera_and_light_only_output_owns_selected_definitions_names_and_metadata() -
     for camera in &asset.cameras {
         assert_eq!(camera.projection.axes(), LocalAxes::STANDARD);
     }
-    let extras = asset
-        .source_json_metadata
-        .iter()
-        .find(|entry| {
-            entry.key == "org.baozi.gltf:extras"
-                && entry.locator.contains("kind=light;parent=-;index=3;")
-        })
-        .ok_or("missing selected source light extras")?;
-    assert_eq!(extras.resource, "spatial.gltf");
-    assert_eq!(extras.format, "org.baozi.gltf");
-    assert_eq!(extras.media_type, "application/json");
-    assert_eq!(extras.payload, br#"{"tag":"spot"}"#);
+    assert_light_source_extras(&asset)?;
     let evaluated = evaluate(&asset, None, SampleTime::Declared(0.0), position_request())?;
     assert!(evaluated.draws.is_empty());
     assert_eq!(
@@ -417,15 +424,7 @@ fn converted_spatial_output_owns_reflected_frames_and_centimeter_distances() -> 
     );
     assert_eq!(asset.instances.len(), 2);
     assert_eq!(evaluated.draws.len(), 2);
-    let extras = asset
-        .source_json_metadata
-        .iter()
-        .find(|entry| {
-            entry.key == "org.baozi.gltf:extras"
-                && entry.locator.contains("kind=light;parent=-;index=3;")
-        })
-        .ok_or("missing converted source light extras")?;
-    assert_eq!(extras.payload, br#"{"tag":"spot"}"#);
+    assert_light_source_extras(&asset)?;
     Ok(())
 }
 

@@ -61,7 +61,7 @@ pub use crate::provenance::{
     ContentDigest, DIGEST_LEN, DigestAlgorithm, EvidenceDigest, MAX_RESOURCE_IDENTITY_LEN,
     OperationEvidenceSummary, OperationKind, OptionsDigest, ResourceIdentity,
     ResourceIdentityError, SourceDisplayName, SourceLocatorValue, SourceObjectKind,
-    SourceObjectLocator,
+    SourceObjectLocator, StructuralSourceObjectLocator,
 };
 pub use crate::scene_space::{Axis, FrontFaceWinding, Handedness, SceneSpace, UvOrigin};
 pub use crate::{FormatId, LocalAxes, LocalAxesError, LocalAxis};

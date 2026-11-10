@@ -4,7 +4,7 @@ use baozi::{
     AssetPath, GltfImportOptions, GltfSceneSelection, ImmutableMemoryAssetIo, ImportCause,
     ImportConfigOverlay, ImportDimension, ImportEvidence, ImportOperationControl, ImportPlan,
     ImportPreset, ImportRequest, ImportRequestLayer, Importer, OptionCompileLimits,
-    SourceScopeDisposition, SourceScopeEntityKind, SourceScopeSelectionOutcome,
+    SourceObjectKind, SourceScopeDisposition, SourceScopeEntityKind, SourceScopeSelectionOutcome,
     SourceScopeSelectionRequest, TopologyKind,
 };
 use baozi_asset_consumer::{ApplicationAsset, Result};
@@ -256,19 +256,23 @@ fn assert_owned_projection(asset: &ApplicationAsset, scene_index: usize) -> Resu
     }
 
     assert_eq!(asset.source_json_metadata.len(), 3);
-    for (prefix, key, value) in [
+    let scene_index = u64::try_from(scene_index)?;
+    for (kind, index, key, value) in [
         (
-            "kind=document;parent=-;index=0;".to_owned(),
+            SourceObjectKind::Document,
+            0,
             "org.baozi.gltf:asset-extras",
             json!({"fixture": "scene-selection-consumer"}),
         ),
         (
-            format!("kind=scene;parent=-;index={scene_index};"),
+            SourceObjectKind::Scene,
+            scene_index,
             "org.baozi.gltf:extras",
             json!({"scene": branch}),
         ),
         (
-            format!("kind=node;parent=-;index={};", scene_index * 3),
+            SourceObjectKind::Node,
+            scene_index * 3,
             "org.baozi.gltf:extras",
             json!({"projection": branch}),
         ),
@@ -276,12 +280,11 @@ fn assert_owned_projection(asset: &ApplicationAsset, scene_index: usize) -> Resu
         let metadata = asset
             .source_json_metadata
             .iter()
-            .find(|metadata| metadata.locator.starts_with(&prefix))
+            .find(|metadata| metadata.locator.kind() == kind && metadata.locator.index() == index)
             .ok_or("missing owned selected-source metadata")?;
         assert_eq!(metadata.resource, SOURCE);
         assert_eq!(metadata.format, "org.baozi.gltf");
-        assert_eq!(metadata.locator_schema, "org.baozi.gltf:source-object");
-        assert_eq!(metadata.locator_schema_version, 1);
+        assert_eq!(metadata.locator.parent_index(), None);
         assert_eq!(metadata.key, key);
         assert_eq!(metadata.media_type, "application/json");
         assert_eq!(

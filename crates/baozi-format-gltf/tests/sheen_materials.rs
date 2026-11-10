@@ -2,8 +2,7 @@ mod common;
 
 use baozi_core::{
     ColorInterpretation, MetadataOwnerRef, MetadataValueRef, ProvenanceKindRef,
-    SceneSnapshotLimits, SourceObjectLocatorRef, TextureBlendOperation, TextureChannel,
-    TextureRole,
+    SceneSnapshotLimits, SourceObjectKind, TextureBlendOperation, TextureChannel, TextureRole,
 };
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
@@ -11,7 +10,8 @@ use baozi_import::{
 };
 use common::{
     TestResult, assert_gltf_failure, expected_error, glb_with_json, import_assets,
-    import_assets_result, sidecar_options, triangle_bin, triangle_gltf, triangle_png,
+    import_assets_result, sidecar_options, source_coordinates, structural_locator, triangle_bin,
+    triangle_gltf, triangle_png,
 };
 use serde_json::{Value, json};
 
@@ -396,11 +396,14 @@ fn sparse_selected_material_ranges_preserve_all_ten_slots_and_shared_resources()
     assert_eq!(first.image().encoded_bytes(), triangle_png());
     for (material, source_index, texture_index) in [(materials[0], 0, 0), (materials[2], 3, 1)] {
         for binding in material.bindings() {
-            for prefix in [
-                format!("kind=material;parent=-;index={source_index};"),
-                format!("kind=texture;parent=-;index={texture_index};"),
+            for (kind, index) in [
+                (SourceObjectKind::Material, source_index),
+                (SourceObjectKind::Texture, texture_index),
             ] {
-                assert!(scene.owner_provenance(binding.metadata_owner())?.any(|node| matches!(node.kind(), ProvenanceKindRef::Source(source) if matches!(source.locator(), SourceObjectLocatorRef::Namespaced { value, .. } if value.starts_with(&prefix)))));
+                assert!(scene.owner_provenance(binding.metadata_owner())?.any(|node| {
+                    matches!(node.kind(), ProvenanceKindRef::Source(source)
+                        if structural_locator(source.locator()).map(source_coordinates) == Some((kind, None, index)))
+                }));
             }
         }
     }
@@ -807,20 +810,23 @@ fn exact_sheen_texture_and_transform_extras_keep_provenance_in_json_and_glb() ->
             json.clone()
         })?;
         let scene = report.scene();
-        let source = scene.source_identities().find(|source| matches!(source.locator(), SourceObjectLocatorRef::Namespaced { value, .. } if value.starts_with("kind=material;"))).unwrap();
-        let locator = format!(
-            "kind=material;parent=-;index=0;offset={};length={}",
-            offset + if glb { 20 } else { 0 },
-            material.len()
-        );
+        let source = scene
+            .source_identities()
+            .find(|source| {
+                structural_locator(source.locator())
+                    .is_some_and(|locator| locator.kind() == SourceObjectKind::Material)
+            })
+            .unwrap();
+        let locator = structural_locator(source.locator()).unwrap();
+        let offset = offset + if glb { 20 } else { 0 };
         assert_eq!(source.resource().identity(), SOURCE);
         assert_eq!(
-            source.locator(),
-            SourceObjectLocatorRef::Namespaced {
-                schema: "org.baozi.gltf:source-object",
-                schema_version: 1,
-                value: &locator
-            }
+            source_coordinates(locator),
+            (SourceObjectKind::Material, None, 0)
+        );
+        assert_eq!(
+            locator.byte_range(),
+            offset as u64..(offset + material.len()) as u64
         );
         let entries = source.metadata_entries().collect::<Vec<_>>();
         assert_eq!(entries.len(), 6);

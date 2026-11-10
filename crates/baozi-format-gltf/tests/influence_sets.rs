@@ -4,12 +4,13 @@ use baozi_core::ProvenanceKindRef;
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
     DiagnosticSeverity, ImportCause, ImportDimension, ImportFailure, ImportReport,
-    SceneValidationError, ScopeAbortCause, SourceObjectLocatorRef, SourceScopeDisposition,
+    SceneValidationError, ScopeAbortCause, SourceObjectKind, SourceScopeDisposition,
     SourceScopeEntityKind,
 };
 use common::{
     TestResult, assert_gltf_failure, assert_resource_limit, expected_error, import_assets,
     import_assets_result, sidecar_options, skinned_triangle_bin, skinned_triangle_gltf,
+    source_coordinates, structural_locator,
 };
 use serde_json::{Value, json};
 
@@ -478,27 +479,27 @@ fn sparse_normalized_later_sets_retain_values_and_complete_typed_provenance() ->
             }
             pending.extend(node.parents());
         }
-        for prefix in [
-            "kind=primitive;parent=0;index=0;",
-            "kind=accessor;parent=-;index=4;",
-            "kind=accessor;parent=-;index=5;",
-            "kind=buffer-view;parent=-;index=6;",
-            "kind=buffer-view;parent=-;index=7;",
-            "kind=buffer-view;parent=-;index=8;",
-            "kind=buffer;parent=-;index=1;",
-            "kind=buffer;parent=-;index=2;",
+        for coordinates in [
+            (SourceObjectKind::Primitive, Some(0), 0),
+            (SourceObjectKind::Accessor, None, 4),
+            (SourceObjectKind::Accessor, None, 5),
+            (SourceObjectKind::BufferView, None, 6),
+            (SourceObjectKind::BufferView, None, 7),
+            (SourceObjectKind::BufferView, None, 8),
+            (SourceObjectKind::Buffer, None, 1),
+            (SourceObjectKind::Buffer, None, 2),
         ] {
             let source = scene
                 .source_identities()
                 .find(|source| {
-                    matches!(source.locator(), SourceObjectLocatorRef::Namespaced { value, .. }
-                    if value.starts_with(prefix))
+                    structural_locator(source.locator()).map(source_coordinates)
+                        == Some(coordinates)
                 })
-                .unwrap_or_else(|| panic!("missing higher-set source {prefix}"));
+                .unwrap_or_else(|| panic!("missing higher-set source {coordinates:?}"));
             assert_eq!(source.resource().identity(), SOURCE);
             assert!(
                 sources.contains(&source),
-                "primitive lost ancestry for {prefix}"
+                "primitive lost ancestry for {coordinates:?}"
             );
         }
         for resource in [SOURCE, BASE, INDICES, VALUES] {

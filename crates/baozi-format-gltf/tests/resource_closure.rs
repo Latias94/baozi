@@ -2,15 +2,16 @@ mod common;
 
 use baozi_import::{
     ImportCause, ImportDiagnostic, ImportDimension, ImportReport, ImportResult,
-    ManifestResourceIdentityStability, SceneSnapshotLimits, ScopeAbortCause,
-    SourceScopeDisposition, SourceScopeEntityKind,
+    ManifestResourceIdentityStability, SceneSnapshotLimits, ScopeAbortCause, SourceObjectKind,
+    SourceObjectLocatorRef, SourceScopeDisposition, SourceScopeEntityKind,
 };
 use baozi_io::{AssetIo, AssetPath, MemoryAssetIo};
 use baozi_operation::{CancellationOrigin, ControlCause};
 use base64::Engine as _;
 use common::{
     TestResult, controlled_import, expected_error, import_assets, import_assets_result,
-    import_assets_result_with_control, sidecar_options, triangle_bin, triangle_gltf, triangle_png,
+    import_assets_result_with_control, sidecar_options, source_coordinates, structural_locator,
+    triangle_bin, triangle_gltf, triangle_png,
 };
 use std::sync::atomic::Ordering;
 
@@ -279,9 +280,27 @@ fn selected_scene_does_not_acquire_omitted_resource_closure() -> TestResult<()> 
         ));
     }
 
-    let snapshot = report
-        .scene()
-        .capture_snapshot(SceneSnapshotLimits::try_new(32 * 1024, 256, 1_000_000)?)?;
+    let scene = report.scene();
+    for (kind, identity) in [
+        (SourceObjectKind::Buffer, "models/triangle.bin"),
+        (SourceObjectKind::Image, "models/textures/base.png"),
+    ] {
+        let resource_source = scene
+            .source_identities()
+            .find(|source| source.resource().identity() == identity)
+            .expect("selected dependency has a source identity");
+        assert_eq!(
+            resource_source.locator(),
+            SourceObjectLocatorRef::Indexed { kind, index: 0 }
+        );
+        assert!(scene.source_identities().any(|source| {
+            source.resource().identity() == "models/scene.gltf"
+                && structural_locator(source.locator()).map(source_coordinates)
+                    == Some((kind, None, 0))
+        }));
+    }
+    let snapshot =
+        scene.capture_snapshot(SceneSnapshotLimits::try_new(32 * 1024, 256, 1_000_000)?)?;
     assert_eq!(snapshot.profile_resource_count(), 3);
     let expected_selected_inventory = [
         (SourceScopeEntityKind::Scene, 1),

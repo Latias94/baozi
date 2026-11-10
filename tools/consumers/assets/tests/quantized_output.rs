@@ -3,8 +3,8 @@ use std::sync::Arc;
 use baozi::{
     AssetPath, AttributeElement, Axis, FrontFaceWinding, Handedness, ImportOperationControl,
     ImportRequest, Importer, MaterialAssignment, MemoryAssetIo, MorphDeltaSemantic,
-    OptionCompileLimits, ProvenanceKindRef, SourceObjectLocatorRef, SourceScopeEntityKind,
-    TargetSpace, TextureRole,
+    OptionCompileLimits, ProvenanceKindRef, SourceObjectKind, SourceObjectLocatorRef,
+    SourceScopeEntityKind, TargetSpace, TextureRole,
     postprocess::{PostProcessControl, SpaceConversionOptions, convert_scene_space},
 };
 use baozi_asset_consumer::{
@@ -323,8 +323,7 @@ fn detached_static_controls_keep_decode_leaf_mesh_sharing_and_selected_source_cl
             .owner_provenance(positions.metadata_owner())?
             .collect::<Vec<_>>();
         let mut visited = Vec::new();
-        let mut reached_accessor = false;
-        let mut reached_buffer = false;
+        let mut sources = Vec::new();
         while let Some(node) = pending.pop() {
             if visited.contains(&node.id()) {
                 continue;
@@ -333,14 +332,32 @@ fn detached_static_controls_keep_decode_leaf_mesh_sharing_and_selected_source_cl
             visited.push(node.id());
             assert!(visited.len() <= scene.provenance_node_count());
             if let ProvenanceKindRef::Source(source) = node.kind() {
-                reached_buffer |= source.resource().identity() == BINARY;
-                if let SourceObjectLocatorRef::Namespaced { value, .. } = source.locator() {
-                    reached_accessor |= value.starts_with("kind=accessor;parent=-;index=0;");
-                }
+                sources.push(source);
             }
             pending.extend(node.parents());
         }
-        assert!(reached_accessor && reached_buffer);
+        for kind in [
+            SourceObjectKind::Accessor,
+            SourceObjectKind::BufferView,
+            SourceObjectKind::Buffer,
+        ] {
+            assert!(
+                sources.iter().any(|source| {
+                    source.resource().identity() == SOURCE
+                        && matches!(source.locator(), SourceObjectLocatorRef::Structural(locator)
+                            if (locator.kind(), locator.parent_index(), locator.index()) == (kind, None, 0))
+                }),
+                "missing primary {kind:?} for {representation}"
+            );
+        }
+        assert!(sources.iter().any(|source| {
+            source.resource().identity() == BINARY
+                && source.locator()
+                    == SourceObjectLocatorRef::Indexed {
+                        kind: SourceObjectKind::Buffer,
+                        index: 0,
+                    }
+        }));
         let asset = ApplicationAsset::from_scene(&scene)?;
         drop(scene);
         drop(request);

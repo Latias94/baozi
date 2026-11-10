@@ -7,7 +7,7 @@ use baozi_import::{
     DetectionOutcome, DetectionResult, DetectionScope, Format, FormatDescriptor, FormatSelection,
     ImportConfigOverlay, ImportOperationControl, ImportRequest, ImportRequestLayer,
     OptionCompileLimits, ParseResult, Probe, ReadConfidence, ReadHint, RegistryBuildLimits,
-    RegistryBuilder,
+    RegistryBuilder, SourceObjectLocatorRef,
 };
 use baozi_io::{AssetPath, MemoryAssetIo};
 use std::sync::Arc;
@@ -350,11 +350,13 @@ fn hand_built_light_reaches_spatial_authoring_and_root_definition_provenance()
     let offset = std::str::from_utf8(primary)?
         .find(r#"{"fixture":true}]}}"#)
         .unwrap();
-    let expected = format!("kind=light;parent=-;index=0;offset={offset};length=16");
     assert!(scene.owner_provenance(light.metadata_owner())?.any(|node| {
         matches!(node.kind(), baozi_core::ProvenanceKindRef::Source(source)
-            if matches!(source.locator(), baozi_import::SourceObjectLocatorRef::Namespaced { value, .. }
-                if value == expected))
+            if matches!(source.locator(), SourceObjectLocatorRef::Structural(locator)
+                if locator.kind() == SourceObjectKind::Light
+                    && locator.parent_index().is_none()
+                    && locator.index() == 0
+                    && locator.byte_range() == (offset as u64..offset as u64 + 16)))
     }));
     Ok(())
 }
@@ -459,25 +461,41 @@ fn inspect_source_inventory(
         0
     };
     let document = sources.required(scope, DOCUMENT)?;
-    assert_eq!(document.entity.range.byte_offset, raw_base);
-    assert_eq!(
-        document.locator.schema_id().unwrap().name().as_str(),
-        "org.baozi.gltf:source-object"
-    );
-    assert_eq!(document.locator.schema_id().unwrap().version().get(), 1);
+    let SourceObjectLocator::Structural(document) = &document.locator else {
+        panic!("glTF document must have a structural locator");
+    };
+    assert_eq!(document.kind(), SourceObjectKind::Document);
+    assert_eq!(document.parent_index(), None);
+    assert_eq!(document.index(), 0);
+    assert_eq!(document.byte_offset(), raw_base);
 
-    for kind in [
-        SourceEntityKind::Primitive,
-        SourceEntityKind::AnimationChannel,
-        SourceEntityKind::AnimationSampler,
+    for (entity_kind, object_kind) in [
+        (SourceEntityKind::Primitive, SourceObjectKind::Primitive),
+        (
+            SourceEntityKind::AnimationChannel,
+            SourceObjectKind::AnimationChannel,
+        ),
+        (
+            SourceEntityKind::AnimationSampler,
+            SourceObjectKind::AnimationSampler,
+        ),
     ] {
-        let left = sources.required(scope, entity(kind, Some(0), 0))?;
-        let right = sources.required(scope, entity(kind, Some(1), 0))?;
-        let left_value = left.locator.namespaced_value().unwrap().as_str();
-        let right_value = right.locator.namespaced_value().unwrap().as_str();
-        assert!(left_value.contains(";parent=0;index=0;"), "{left_value}");
-        assert!(right_value.contains(";parent=1;index=0;"), "{right_value}");
-        assert_ne!(left_value, right_value);
+        let left = sources.required(scope, entity(entity_kind, Some(0), 0))?;
+        let right = sources.required(scope, entity(entity_kind, Some(1), 0))?;
+        let (SourceObjectLocator::Structural(left), SourceObjectLocator::Structural(right)) =
+            (&left.locator, &right.locator)
+        else {
+            panic!("nested glTF declarations must have structural locators");
+        };
+        assert_eq!(
+            (left.kind(), left.parent_index(), left.index()),
+            (object_kind, Some(0), 0)
+        );
+        assert_eq!(
+            (right.kind(), right.parent_index(), right.index()),
+            (object_kind, Some(1), 0)
+        );
+        assert_ne!(left, right);
     }
     let node_zero = entity(SourceEntityKind::Node, None, 0);
     let node_one = entity(SourceEntityKind::Node, None, 1);
@@ -497,17 +515,15 @@ fn inspect_source_inventory(
             .unwrap();
     for (source, offset) in [(node_zero, first_node), (node_one, second_node)] {
         let selected = sources.required(scope, source)?;
-        assert_eq!(selected.entity.range.byte_offset, raw_base + offset as u64);
-        assert_eq!(selected.entity.range.byte_length, node_text.len() as u64);
-        let label = selected.locator.namespaced_value().unwrap().as_str();
+        let SourceObjectLocator::Structural(locator) = &selected.locator else {
+            panic!("selected glTF node must have a structural locator");
+        };
+        assert_eq!(locator.kind(), SourceObjectKind::Node);
+        assert_eq!(locator.parent_index(), None);
+        assert_eq!(locator.index(), source.source_index as u64);
         assert_eq!(
-            label,
-            format!(
-                "kind=node;parent=-;index={};offset={};length={}",
-                source.source_index,
-                raw_base + offset as u64,
-                node_text.len()
-            )
+            locator.byte_range(),
+            raw_base + offset as u64..raw_base + (offset + node_text.len()) as u64
         );
     }
     let mut run = OwnerSourceRun::new(scope)?;
@@ -522,7 +538,7 @@ fn inspect_source_inventory(
     sources.finish(scope, &run, &suspended)?;
     assert_eq!(sources.link_count(), 2);
     let ordinal = sources.for_owner(scope, owner)?[0];
-    assert_eq!(sources.source(scope, ordinal)?.entity.id, node_zero);
+    assert_eq!(sources.source(scope, ordinal)?.id, node_zero);
     assert_ne!(
         sources.source_index(scope, 1, node_zero)?,
         sources.source_index(scope, 1, node_one)?

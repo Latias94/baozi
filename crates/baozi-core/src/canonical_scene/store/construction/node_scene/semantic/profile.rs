@@ -7,7 +7,7 @@ use crate::canonical_scene::store::typed_storage::profile::{
     StoredProvenanceKind, StoredResource, StoredResourceStability, StoredSource,
     StoredSourceLocator,
 };
-use crate::provenance::{DigestAlgorithm, SourceObjectKind};
+use crate::provenance::{DigestAlgorithm, SourceObjectLocatorRef};
 
 use super::{NodeSceneSemanticResult, invariant};
 
@@ -639,19 +639,6 @@ impl<'scene> NodeSceneProfileResource<'scene> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::canonical_scene::store) enum NodeSceneProfileSourceLocator<'scene> {
-    Indexed {
-        kind: SourceObjectKind,
-        index: u64,
-    },
-    Namespaced {
-        schema: &'scene str,
-        schema_version: u32,
-        value: &'scene str,
-    },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::canonical_scene::store) struct NodeSceneProfileDigest<'scene> {
     algorithm: DigestAlgorithm,
     bytes: &'scene [u8],
@@ -672,7 +659,7 @@ pub(in crate::canonical_scene::store) struct NodeSceneProfileSource<'scene> {
     index: usize,
     resource: usize,
     format: &'scene str,
-    locator: NodeSceneProfileSourceLocator<'scene>,
+    locator: SourceObjectLocatorRef<'scene>,
     display_name: Option<&'scene str>,
     content_digest: Option<NodeSceneProfileDigest<'scene>>,
 }
@@ -690,9 +677,7 @@ impl<'scene> NodeSceneProfileSource<'scene> {
         self.format
     }
 
-    pub(in crate::canonical_scene::store) const fn locator(
-        self,
-    ) -> NodeSceneProfileSourceLocator<'scene> {
+    pub(in crate::canonical_scene::store) const fn locator(self) -> SourceObjectLocatorRef<'scene> {
         self.locator
     }
 
@@ -867,13 +852,14 @@ fn read_source<'scene>(
     let text = lineage.text.as_str();
     let locator = match source.locator {
         StoredSourceLocator::Indexed { kind, index } => {
-            NodeSceneProfileSourceLocator::Indexed { kind, index }
+            SourceObjectLocatorRef::Indexed { kind, index }
         }
+        StoredSourceLocator::Structural(locator) => SourceObjectLocatorRef::Structural(locator),
         StoredSourceLocator::Namespaced {
             schema,
             version,
             value,
-        } => NodeSceneProfileSourceLocator::Namespaced {
+        } => SourceObjectLocatorRef::Namespaced {
             schema: read_text(text, schema)?,
             schema_version: version.get(),
             value: read_text(text, value)?,

@@ -30,8 +30,7 @@ pub(in crate::canonical_scene::store) use profile::{
     NodeSceneProfileMetadataEntry, NodeSceneProfileMetadataValue, NodeSceneProfileOperation,
     NodeSceneProfileOperationKind, NodeSceneProfileOwner, NodeSceneProfileProvenance,
     NodeSceneProfileProvenanceIndices, NodeSceneProfileProvenanceKind, NodeSceneProfileResource,
-    NodeSceneProfileResourceStability, NodeSceneProfileSource, NodeSceneProfileSourceLocator,
-    NodeSceneProfileStep,
+    NodeSceneProfileResourceStability, NodeSceneProfileSource, NodeSceneProfileStep,
 };
 pub(in crate::canonical_scene::store) use spatial::{
     NodeSceneSpatialCamera, NodeSceneSpatialLight, NodeSceneSpatialSceneSpace,

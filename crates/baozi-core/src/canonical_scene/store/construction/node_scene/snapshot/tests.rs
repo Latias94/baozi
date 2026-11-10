@@ -42,7 +42,10 @@ use crate::extension::{
 };
 use crate::math::{Color, Mat4, Quat, Vec2, Vec3, Vec4};
 use crate::namespaced::NamespacedName;
-use crate::provenance::{OperationKind, ResourceIdentity, SourceObjectKind, SourceObjectLocator};
+use crate::provenance::{
+    OperationKind, ResourceIdentity, SourceObjectKind, SourceObjectLocator, SourceObjectLocatorRef,
+    StructuralSourceObjectLocator,
+};
 use crate::scene_space::{Axis, FrontFaceWinding, Handedness, SceneSpace, UvOrigin};
 use crate::{
     LocalAxes, SceneValidationLimits, TangentBasisConvention, TangentConventions,
@@ -561,6 +564,94 @@ fn publish_scene_input(
         NodeSceneConstructionTerminal::Rejected(_) => {
             panic!("valid snapshot Scene was rejected")
         }
+    }
+}
+
+#[test]
+fn structural_source_snapshot_encodes_original_location_and_parent_presence() {
+    let factory = factory();
+    let account = account(&factory);
+    let resource = ResourceIdentity::new("fixtures/source.glb").expect("resource identity");
+    let format = FormatId::new("org.baozi.fixture").expect("format identity");
+    let resources = [ObservedResourceAuthoring::session_opaque(
+        &resource,
+        SessionOpaqueReason::CallerLabel,
+    )];
+    let provenance = [ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(
+        0,
+    ))];
+    let parents = [ProvenanceLocalId::new(0)];
+    let owners = [
+        OwnerProvenanceAuthoring::new(ProfileOwner::Scene, &parents),
+        OwnerProvenanceAuthoring::new(ProfileOwner::SyntheticRoot, &parents),
+    ];
+    let mut previous_digest = None;
+    for (parent, offset, wide, vector) in [
+        // Locator kind 2, AnimationSampler kind 23, original index, absent parent, range.
+        (
+            None,
+            20,
+            3,
+            "cb02d002cb03d017cb04d20807060504030201cb0ace00cb0bd21400000000000000cb0cd21100000000000000",
+        ),
+        (
+            Some(0),
+            20,
+            4,
+            "cb02d002cb03d017cb04d20807060504030201cb0ace01d20000000000000000cb0bd21400000000000000cb0cd21100000000000000",
+        ),
+        (
+            Some(0),
+            21,
+            4,
+            "cb02d002cb03d017cb04d20807060504030201cb0ace01d20000000000000000cb0bd21500000000000000cb0cd21100000000000000",
+        ),
+    ] {
+        let location = StructuralSourceObjectLocator::new(
+            SourceObjectKind::AnimationSampler,
+            parent,
+            0x0102_0304_0506_0708,
+            offset,
+            17,
+        )
+        .expect("source location");
+        let locator = SourceObjectLocator::Structural(location);
+        let sources = [SourceIdentityAuthoring::new(
+            ResourceIdentityLocalId::new(0),
+            &format,
+            &locator,
+        )];
+        let parts = publish_scene_input(
+            &account,
+            SceneAuthoringBatch::new(
+                SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
+                NodeAuthoringBatch::new(Presence::Present(&[]), &[]),
+                AppearanceAuthoringBatch::empty(),
+                GeometryAuthoringBatch::empty(),
+                DeformationAuthoringBatch::empty(),
+                AnimationAuthoringBatch::empty(),
+                ProfileAuthoringBatch::new(
+                    LineageAuthoringBatch::new(&resources, &sources, &provenance, &owners),
+                    MetadataAuthoringBatch::empty(),
+                ),
+            ),
+        );
+        let (snapshot, transcript) =
+            capture_node_scene_with_test_transcript(&parts.scene, snapshot_limits(4096, 64), None)
+                .expect("structural source snapshot");
+        assert_eq!(snapshot.totals.profile_wide_value_count, wide);
+        assert_eq!(snapshot.totals.profile_lineage_text_bytes, 36);
+        assert!(transcript.complete);
+        assert!(encode_hex(&transcript.bytes).contains(vector));
+        assert_ne!(Some(snapshot.digest), previous_digest);
+        previous_digest = Some(snapshot.digest);
+        let scene = crate::ValidatedScene::from_node_scene(parts.scene);
+        let source = scene.source_identities().next().expect("retained source");
+        assert_eq!(
+            source.locator(),
+            SourceObjectLocatorRef::Structural(location)
+        );
+        assert_eq!(source.resource().identity(), "fixtures/source.glb");
     }
 }
 

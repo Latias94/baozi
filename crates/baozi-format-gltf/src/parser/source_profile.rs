@@ -3,7 +3,7 @@ use baozi_import::ParseContext;
 
 use super::{
     ContentError, GltfFailure, PreparedDocument, Result, authoring_u32, extras::SourceExtras,
-    gltf_parse_error, model::NormalizedGltf,
+    gltf_parse_error, model::NormalizedGltf, to_u64,
 };
 use crate::document::schema as json;
 use crate::source_map::{
@@ -11,11 +11,11 @@ use crate::source_map::{
 };
 use baozi_import::ImportWorkClass;
 use baozi_import::authoring::{
-    AttributeSemantic, ExtensionSchemaId, ProfileOwner, SourceLocatorValue, SourceObjectLocator,
+    AttributeSemantic, ProfileOwner, SourceObjectKind, SourceObjectLocator,
+    StructuralSourceObjectLocator,
 };
-use baozi_import::{CapacityPlan, MeteredOpaqueAllowance, MeteredVec, ParseResult};
+use baozi_import::{MeteredVec, ParseResult};
 
-const SOURCE_SCHEMA: &str = "org.baozi.gltf:source-object";
 const COMPARISONS_BETWEEN_POLLS: u64 = 64;
 
 #[cfg(test)]
@@ -50,15 +50,10 @@ impl<'ctx, 'session, 'inv: 'session> ProfileComparisonWork<'ctx, 'session, 'inv>
     }
 }
 
-/// Schema v1 has five ordered fields: `kind;parent;index;offset;length`.
-/// Fields are labelled, decimal integers use no leading zeroes, and `-` means no parent.
-/// Offsets include the GLB JSON chunk's raw base, so every range addresses primary bytes.
-/// Object identities never contain names or canonical compact ordinals.
-pub(super) struct SelectedSource<'scope> {
-    pub(super) entity: SourceEntity,
+/// The lookup key uses the original glTF ordinals; the locator holds the primary byte range.
+pub(super) struct SelectedSource {
+    pub(super) id: SourceEntityId,
     pub(super) locator: SourceObjectLocator,
-    // The locator's String drops before the allowance for its actual capacity.
-    _storage: MeteredOpaqueAllowance<'scope>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -185,9 +180,9 @@ impl<'scope> OwnerSourceRun<'scope> {
 }
 
 /// Only selected declarations survive normalization. The session owns the primary snapshot;
-/// this inventory owns the locators and their admitted allocations until authoring completes.
+/// this inventory owns the metered rows until authoring completes.
 pub(super) struct SelectedSourceProfile<'scope> {
-    entries: MeteredVec<'scope, SelectedSource<'scope>>,
+    entries: MeteredVec<'scope, SelectedSource>,
     ordinals: MeteredVec<'scope, SelectedEntryOrdinal>,
     owners: MeteredVec<'scope, OwnerSourceRange>,
     directory: Option<OwnerDirectory<'scope>>,
@@ -217,6 +212,7 @@ impl<'scope> SelectedSourceProfile<'scope> {
     ) -> Result<Self> {
         let mut entries = ctx.vec("gltf-selected-source-identities");
         let mut extras = ctx.vec("gltf-selected-source-extras");
+        let primary_len = to_u64(ctx.primary_bytes().len());
 
         for &source in map.entities() {
             let selected_source = {
@@ -224,10 +220,15 @@ impl<'scope> SelectedSourceProfile<'scope> {
                 selected(source.id)
             };
             if selected_source {
-                {
-                    let value = source_locator(ctx, source)?;
-                    ctx.push(&mut entries, value)
-                }?;
+                let locator = source_locator(source, primary_len)?;
+                ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                ctx.push(
+                    &mut entries,
+                    SelectedSource {
+                        id: source.id,
+                        locator,
+                    },
+                )?;
                 let payloads = {
                     let argument_0 = ctx.primary_bytes().len();
                     lookup(ctx, argument_0, 2, || map.payloads_for(source.id))
@@ -274,7 +275,7 @@ impl<'scope> SelectedSourceProfile<'scope> {
         Ok(profile)
     }
 
-    pub(super) fn entries(&self) -> &[SelectedSource<'scope>] {
+    pub(super) fn entries(&self) -> &[SelectedSource] {
         self.entries.as_slice()
     }
 
@@ -290,7 +291,7 @@ impl<'scope> SelectedSourceProfile<'scope> {
         &self,
         ctx: &mut ParseContext<'_, '_>,
         id: SourceEntityId,
-    ) -> Result<&SelectedSource<'scope>> {
+    ) -> Result<&SelectedSource> {
         let ordinal = self.required_ordinal(ctx, id)?;
         self.source(ctx, ordinal)
     }
@@ -303,7 +304,7 @@ impl<'scope> SelectedSourceProfile<'scope> {
         lookup(ctx, self.entries.len(), 1, || {
             self.entries
                 .as_slice()
-                .binary_search_by_key(&id, |source| source.entity.id)
+                .binary_search_by_key(&id, |source| source.id)
                 .ok()
                 .map(SelectedEntryOrdinal)
         })
@@ -601,7 +602,7 @@ impl<'scope> SelectedSourceProfile<'scope> {
         &self,
         ctx: &mut ParseContext<'_, '_>,
         ordinal: SelectedEntryOrdinal,
-    ) -> Result<&SelectedSource<'scope>> {
+    ) -> Result<&SelectedSource> {
         ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
         {
             self.entries
@@ -671,76 +672,40 @@ fn lookup<T>(
     }
 }
 
-fn source_locator<'scope>(
-    ctx: &mut ParseContext<'scope, '_>,
-    source: SourceEntity,
-) -> Result<SelectedSource<'scope>> {
-    let end = source
-        .range
-        .byte_offset
-        .checked_add(source.range.byte_length);
-    if source.range.byte_length == 0
-        || end.is_none_or(|end| end > super::to_u64(ctx.primary_bytes().len()))
-    {
-        return Err(gltf_parse_error(
-            "selected glTF source range is outside primary bytes",
-        ));
-    }
+fn source_locator(source: SourceEntity, primary_len: u64) -> Result<SourceObjectLocator> {
     let kind = match source.id.kind {
-        SourceEntityKind::Document => "document",
-        SourceEntityKind::Scene => "scene",
-        SourceEntityKind::Node => "node",
-        SourceEntityKind::Mesh => "mesh",
-        SourceEntityKind::Primitive => "primitive",
-        SourceEntityKind::Material => "material",
-        SourceEntityKind::Texture => "texture",
-        SourceEntityKind::Image => "image",
-        SourceEntityKind::Sampler => "sampler",
-        SourceEntityKind::Skin => "skin",
-        SourceEntityKind::Buffer => "buffer",
-        SourceEntityKind::BufferView => "buffer-view",
-        SourceEntityKind::Accessor => "accessor",
-        SourceEntityKind::Animation => "animation",
-        SourceEntityKind::AnimationChannel => "animation-channel",
-        SourceEntityKind::AnimationSampler => "animation-sampler",
-        SourceEntityKind::Camera => "camera",
-        SourceEntityKind::Light => "light",
+        SourceEntityKind::Document => SourceObjectKind::Document,
+        SourceEntityKind::Scene => SourceObjectKind::Scene,
+        SourceEntityKind::Node => SourceObjectKind::Node,
+        SourceEntityKind::Mesh => SourceObjectKind::Mesh,
+        SourceEntityKind::Primitive => SourceObjectKind::Primitive,
+        SourceEntityKind::Material => SourceObjectKind::Material,
+        SourceEntityKind::Texture => SourceObjectKind::Texture,
+        SourceEntityKind::Image => SourceObjectKind::Image,
+        SourceEntityKind::Sampler => SourceObjectKind::Sampler,
+        SourceEntityKind::Skin => SourceObjectKind::Skin,
+        SourceEntityKind::Buffer => SourceObjectKind::Buffer,
+        SourceEntityKind::BufferView => SourceObjectKind::BufferView,
+        SourceEntityKind::Accessor => SourceObjectKind::Accessor,
+        SourceEntityKind::Animation => SourceObjectKind::Animation,
+        SourceEntityKind::AnimationChannel => SourceObjectKind::AnimationChannel,
+        SourceEntityKind::AnimationSampler => SourceObjectKind::AnimationSampler,
+        SourceEntityKind::Camera => SourceObjectKind::Camera,
+        SourceEntityKind::Light => SourceObjectKind::Light,
     };
-    let mut label = ctx.string("gltf-source-object-locator-label");
-    ctx.write_fmt(&mut label, format_args!("kind={kind};parent="))?;
-    match source.id.parent_index {
-        Some(index) => ctx.write_fmt(&mut label, format_args!("{index}"))?,
-        None => ctx.append(&mut label, "-")?,
-    }
-    ctx.write_fmt(
-        &mut label,
-        format_args!(
-            ";index={};offset={};length={}",
-            source.id.source_index, source.range.byte_offset, source.range.byte_length,
-        ),
-    )?;
-    let plan = CapacityPlan::for_type::<u8>(0, 0, label.len())
-        .map_err(|_| ctx.allocation_failure("gltf-source-object-locator"))?;
-    let envelope = plan
-        .envelope_delta_bytes()
-        .map_err(|_| ctx.allocation_failure("gltf-source-object-locator"))?;
-    let storage = ctx.backend_allowance(envelope)?;
-    let value = SourceLocatorValue::new(label.as_str())
-        .map_err(|_| ctx.allocation_failure("gltf-source-object-locator"))?;
-    plan.finish(0, value.capacity_bytes()).map_err(|_| {
-        ctx.format_failure(GltfFailure::internal(
-            "gltf-source-object-locator-capacity-envelope",
-        ))
-    })?;
-    let schema = ExtensionSchemaId::new(SOURCE_SCHEMA, 1)
-        .map_err(|_| gltf_parse_error("static glTF source locator schema is invalid"))?;
-    let locator = SourceObjectLocator::try_namespaced(Some(schema), value)
-        .map_err(|_| gltf_parse_error("static glTF source locator schema is missing"))?;
-    Ok(SelectedSource {
-        entity: source,
-        locator,
-        _storage: storage,
-    })
+    let ordinal = |index| {
+        u64::try_from(index).map_err(|_| GltfFailure::internal("glTF source ordinal exceeds u64"))
+    };
+    let locator = StructuralSourceObjectLocator::new(
+        kind,
+        source.id.parent_index.map(ordinal).transpose()?,
+        ordinal(source.id.source_index)?,
+        source.range.byte_offset,
+        source.range.byte_length,
+    )
+    .filter(|locator| locator.byte_range().end <= primary_len)
+    .ok_or_else(|| gltf_parse_error("selected glTF source range is outside primary bytes"))?;
+    Ok(SourceObjectLocator::Structural(locator))
 }
 
 /// Called before decoder teardown. Only source ordinals, raw ranges, and canonical local owner

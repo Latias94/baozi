@@ -117,6 +117,9 @@ impl LineageStoragePlan {
                     kind: *kind,
                     index: *index,
                 },
+                SourceObjectLocator::Structural(locator) => {
+                    StoredSourceLocator::Structural(*locator)
+                }
                 SourceObjectLocator::Namespaced(locator) => StoredSourceLocator::Namespaced {
                     schema: text(
                         &mut storage.text,

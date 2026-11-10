@@ -409,7 +409,7 @@ fn relation(profile: &SelectedSourceProfile<'_>) -> Vec<(ProfileOwner, SourceEnt
         .flat_map(|range| {
             profile.ordinals.as_slice()[range.start..range.start + range.length]
                 .iter()
-                .map(move |ordinal| (range.owner, profile.entries()[ordinal.0].entity.id))
+                .map(move |ordinal| (range.owner, profile.entries()[ordinal.0].id))
         })
         .collect()
 }
@@ -422,7 +422,7 @@ fn owner_identities(
     profile
         .for_owner(ctx, owner)?
         .iter()
-        .map(|&ordinal| profile.source(ctx, ordinal).map(|source| source.entity.id))
+        .map(|&ordinal| profile.source(ctx, ordinal).map(|source| source.id))
         .collect()
 }
 
@@ -933,9 +933,9 @@ fn pending_nodes<'session>(
     for source in selected
         .entries()
         .iter()
-        .filter(|source| source.entity.id != DOCUMENT)
+        .filter(|source| source.id != DOCUMENT)
     {
-        selected.link(ctx, &mut pending, ProfileOwner::Scene, source.entity.id)?;
+        selected.link(ctx, &mut pending, ProfileOwner::Scene, source.id)?;
     }
     Ok((selected, pending))
 }
@@ -1181,7 +1181,7 @@ fn completed_nodes<'session>(
     let mut ordinary = OwnerSourceRun::new(ctx)?;
     let suspended = OwnerSourceRun::new(ctx)?;
     for index in (1..selected.entries.len()).rev() {
-        let source = selected.entries()[index].entity.id;
+        let source = selected.entries()[index].id;
         let owner = ProfileOwner::Node(baozi_import::authoring::NodeLocalId::new(
             source.source_index as u32,
         ));
@@ -1813,26 +1813,30 @@ fn actual_extras_sort_retains_literal_source_keys_ranges_bytes_and_resource_indi
                     selected
                         .entries()
                         .iter()
-                        .map(|source| source.entity.id)
+                        .map(|source| source.id)
                         .collect::<Vec<_>>(),
                     ids
                 );
-                for (index, raw) in [PROFILE_JSON, SCENE_ROW, NODE_ROW, CAMERA_ROW]
-                    .into_iter()
-                    .enumerate()
+                for (index, (kind, raw)) in [
+                    (SourceObjectKind::Document, PROFILE_JSON),
+                    (SourceObjectKind::Scene, SCENE_ROW),
+                    (SourceObjectKind::Node, NODE_ROW),
+                    (SourceObjectKind::Camera, CAMERA_ROW),
+                ]
+                .into_iter()
+                .enumerate()
                 {
                     let offset = base + PROFILE_JSON.find(raw).unwrap();
-                    let source = &selected.entries()[index];
-                    assert_eq!(source.entity.range.byte_offset, offset as u64);
-                    assert_eq!(source.entity.range.byte_length, raw.len() as u64);
-                    let kind = ["document", "scene", "node", "camera"][index];
-                    assert_eq!(
-                        source.locator.namespaced_value().unwrap().as_str(),
-                        format!(
-                            "kind={kind};parent=-;index=0;offset={offset};length={}",
-                            raw.len()
-                        )
-                    );
+                    let SourceObjectLocator::Structural(locator) =
+                        &selected.entries()[index].locator
+                    else {
+                        panic!("selected glTF declaration must have a structural locator");
+                    };
+                    assert_eq!(locator.kind(), kind);
+                    assert_eq!(locator.parent_index(), None);
+                    assert_eq!(locator.index(), 0);
+                    assert_eq!(locator.byte_offset(), offset as u64);
+                    assert_eq!(locator.byte_length(), raw.len() as u64);
                     assert_eq!(
                         selected.source_index(ctx, 3, ids[index])?,
                         if index == 0 { 0 } else { index as u32 + 2 }
@@ -1915,21 +1919,21 @@ fn public_import_preserves_literal_profiles_and_extras_after_report_drop_for_jso
         assert_eq!(snapshot.profile_metadata_entry_count(), 6);
         let sources = scene.source_identities().collect::<Vec<_>>();
         for (source, (kind, raw)) in sources.iter().zip([
-            ("document", PROFILE_JSON),
-            ("scene", SCENE_ROW),
-            ("node", NODE_ROW),
-            ("camera", CAMERA_ROW),
+            (SourceObjectKind::Document, PROFILE_JSON),
+            (SourceObjectKind::Scene, SCENE_ROW),
+            (SourceObjectKind::Node, NODE_ROW),
+            (SourceObjectKind::Camera, CAMERA_ROW),
         ]) {
-            let SourceObjectLocatorRef::Namespaced { value, .. } = source.locator() else {
-                panic!("selected glTF source schema");
+            let SourceObjectLocatorRef::Structural(locator) = source.locator() else {
+                panic!("selected glTF declaration must have a structural locator");
             };
             let offset = base + PROFILE_JSON.find(raw).unwrap();
+            assert_eq!(locator.kind(), kind);
+            assert_eq!(locator.parent_index(), None);
+            assert_eq!(locator.index(), 0);
             assert_eq!(
-                value,
-                format!(
-                    "kind={kind};parent=-;index=0;offset={offset};length={}",
-                    raw.len()
-                )
+                locator.byte_range(),
+                offset as u64..(offset + raw.len()) as u64
             );
         }
         let detached = scene

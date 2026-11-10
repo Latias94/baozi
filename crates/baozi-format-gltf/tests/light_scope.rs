@@ -1,6 +1,6 @@
 mod common;
 
-use baozi_core::{MetadataOwnerRef, MetadataValueRef, ProvenanceKindRef, SourceObjectLocatorRef};
+use baozi_core::{MetadataOwnerRef, MetadataValueRef, ProvenanceKindRef, SourceObjectKind};
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
     FormatFailureDetailValue, ImportCause, ImportDimension, ImportLossKind, LossPolicy,
@@ -9,7 +9,8 @@ use baozi_import::{
 use common::{
     GltfTestOptions, TestResult, assert_gltf_failure, controlled_import, expected_error,
     glb_with_json, gltf_failure, import_assets, import_assets_result,
-    import_assets_result_with_control, sidecar_options, triangle_gltf,
+    import_assets_result_with_control, sidecar_options, source_coordinates, structural_locator,
+    triangle_gltf,
 };
 use serde_json::{Value, json};
 
@@ -62,8 +63,8 @@ fn root_inventory_is_selected_by_attachments_and_shared_definitions_keep_source_
     for (light, index, name) in [(lights[0], 0, ""), (lights[1], 2, "Shared")] {
         assert!(scene.owner_provenance(light.metadata_owner())?.any(|node| {
             matches!(node.kind(), ProvenanceKindRef::Source(source)
-                if matches!(source.locator(), SourceObjectLocatorRef::Namespaced { value, .. }
-                    if value.starts_with(&format!("kind=light;parent=-;index={index};"))))
+                if structural_locator(source.locator()).map(source_coordinates)
+                    == Some((SourceObjectKind::Light, None, index)))
         }));
         assert!(scene.metadata_entries().any(|entry| entry.owner()
             == MetadataOwnerRef::Entity(light.metadata_owner())
@@ -107,7 +108,10 @@ fn empty_selected_scene_does_not_interpret_or_orphan_declared_lights() -> TestRe
             .omitted(),
         3
     );
-    assert!(!report.scene().source_identities().any(|source| matches!(source.locator(), SourceObjectLocatorRef::Namespaced { value, .. } if value.starts_with("kind=light;"))));
+    assert!(!report.scene().source_identities().any(|source| {
+        structural_locator(source.locator())
+            .is_some_and(|locator| locator.kind() == SourceObjectKind::Light)
+    }));
     Ok(())
 }
 
@@ -240,14 +244,22 @@ fn escaped_keys_exact_extras_and_original_definition_ranges_in_json_and_glb() ->
             (
                 "org.baozi.gltf:extras",
                 r#"{"definition":1.2300e+04}"#,
-                "light",
+                SourceObjectKind::Light,
             ),
-            ("org.baozi.gltf:spot-extras", "null", "light"),
-            ("org.baozi.gltf:punctual-light-extras", "[ 1, 2 ]", "node"),
+            (
+                "org.baozi.gltf:spot-extras",
+                "null",
+                SourceObjectKind::Light,
+            ),
+            (
+                "org.baozi.gltf:punctual-light-extras",
+                "[ 1, 2 ]",
+                SourceObjectKind::Node,
+            ),
             (
                 "org.baozi.gltf:punctual-lights-extras",
                 r#"{ "root" : true }"#,
-                "document",
+                SourceObjectKind::Document,
             ),
         ] {
             let entry = scene
@@ -258,18 +270,19 @@ fn escaped_keys_exact_extras_and_original_definition_ranges_in_json_and_glb() ->
                 panic!("source extras owner");
             };
             assert!(
-                matches!(source.locator(), SourceObjectLocatorRef::Namespaced { value, .. } if value.starts_with(&format!("kind={kind};")))
+                structural_locator(source.locator()).is_some_and(|locator| locator.kind() == kind)
             );
             assert!(
                 matches!(entry.value(), MetadataValueRef::Bytes { media_type: "application/json", payload } if payload == raw.as_bytes())
             );
         }
-        let expected = format!(
-            "kind=light;parent=-;index=0;offset={};length={}",
-            json.find(light).unwrap() + if glb { 20 } else { 0 },
-            light.len()
-        );
-        assert!(scene.source_identities().any(|source| matches!(source.locator(), SourceObjectLocatorRef::Namespaced { value, .. } if value == expected)));
+        let offset = json.find(light).unwrap() + if glb { 20 } else { 0 };
+        assert!(scene.source_identities().any(|source| {
+            structural_locator(source.locator()).is_some_and(|locator| {
+                source_coordinates(locator) == (SourceObjectKind::Light, None, 0)
+                    && locator.byte_range() == (offset as u64..(offset + light.len()) as u64)
+            })
+        }));
     }
     Ok(())
 }

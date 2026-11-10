@@ -4,12 +4,13 @@ use baozi_format_gltf::GltfFailureCode;
 use baozi_import::authoring::{AttributeDomain, MorphDeltaSemantic, Vec3};
 use baozi_import::{
     ImportCause, ImportDimension, ImportFailure, ImportReport, ImportTerminalFailureClass,
-    MetadataOwnerRef, MetadataValueRef, SourceIdentityRef, SourceObjectLocatorRef,
-    SourceScopeDisposition, SourceScopeEntityKind,
+    MetadataOwnerRef, MetadataValueRef, SourceObjectKind, SourceScopeDisposition,
+    SourceScopeEntityKind,
 };
 use common::{
     GltfTestOptions, TestResult, assert_gltf_failure, assert_resource_limit, expected_error,
-    glb_with_json, import_assets, import_assets_result, sidecar_options,
+    glb_with_json, import_assets, import_assets_result, sidecar_options, source_coordinates,
+    structural_locator,
 };
 use serde_json::{Value, json};
 
@@ -424,21 +425,6 @@ fn face_and_topology_limits_admit_exact_counts_and_reject_one_cell_less_before_i
     Ok(())
 }
 
-fn source_locator(source: SourceIdentityRef<'_>) -> Option<&str> {
-    match source.locator() {
-        SourceObjectLocatorRef::Namespaced {
-            schema,
-            schema_version,
-            value,
-        } => {
-            assert_eq!(schema, "org.baozi.gltf:source-object");
-            assert_eq!(schema_version, 1);
-            Some(value)
-        }
-        SourceObjectLocatorRef::Indexed { .. } => None,
-    }
-}
-
 #[test]
 fn mixed_modes_keep_order_shared_accessors_deformation_and_source_owned_extras() -> TestResult<()> {
     let (mut document, mut buffer) = fixture(4, 6, Some((&INDICES, 5123)));
@@ -584,15 +570,15 @@ fn mixed_modes_keep_order_shared_accessors_deformation_and_source_owned_extras()
         let position_source = scene
             .source_identities()
             .find(|source| {
-                source_locator(*source)
-                    .is_some_and(|value| value.starts_with("kind=accessor;parent=-;index=0;"))
+                structural_locator(source.locator()).map(source_coordinates)
+                    == Some((SourceObjectKind::Accessor, None, 0))
             })
             .unwrap();
         let delta_source = scene
             .source_identities()
             .find(|source| {
-                source_locator(*source)
-                    .is_some_and(|value| value.starts_with("kind=accessor;parent=-;index=5;"))
+                structural_locator(source.locator()).map(source_coordinates)
+                    == Some((SourceObjectKind::Accessor, None, 5))
             })
             .unwrap();
         let mesh = scene.meshes().next().unwrap();
@@ -670,11 +656,12 @@ fn mixed_modes_keep_order_shared_accessors_deformation_and_source_owned_extras()
                 assert_eq!(id.generation(), scene.generation());
                 assert_eq!(scene.provenance(id)?.id(), id);
             }
-            let prefix = format!("kind=primitive;parent=1;index={slot};");
+            let coordinates = (SourceObjectKind::Primitive, Some(1), slot as u64);
             let source = scene
                 .source_identities()
                 .find(|source| {
-                    source_locator(*source).is_some_and(|value| value.starts_with(&prefix))
+                    structural_locator(source.locator()).map(source_coordinates)
+                        == Some(coordinates)
                 })
                 .unwrap();
             assert_eq!(source.generation(), scene.generation());
@@ -687,11 +674,8 @@ fn mixed_modes_keep_order_shared_accessors_deformation_and_source_owned_extras()
                 .unwrap()
                 + if is_glb { 20 } else { 0 };
             assert_eq!(
-                source_locator(source).unwrap(),
-                format!(
-                    "kind=primitive;parent=1;index={slot};offset={offset};length={}",
-                    original.len()
-                )
+                structural_locator(source.locator()).unwrap().byte_range(),
+                offset as u64..(offset + original.len()) as u64
             );
             let extras = source.metadata_entries().next().unwrap();
             assert_eq!(extras.owner(), MetadataOwnerRef::SourceObject(source));

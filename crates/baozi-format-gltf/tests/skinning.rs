@@ -4,12 +4,13 @@ use baozi_core::ProvenanceKindRef;
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
     ImportDimension, ImportTerminalCause, ImportTerminalFailureClass, SceneValidationError,
-    SourceObjectLocatorRef,
+    SourceObjectKind,
 };
 use common::{
     TestResult, assert_gltf_failure, expected_error, import_assets, import_assets_result,
     sidecar_options, skinned_triangle_bin, skinned_triangle_bin_with_joint_index,
-    skinned_triangle_gltf, skinned_triangle_without_inverse_bind_matrices_gltf,
+    skinned_triangle_gltf, skinned_triangle_without_inverse_bind_matrices_gltf, source_coordinates,
+    structural_locator,
 };
 
 fn replace_fixture_fragment(source: String, from: &str, to: &str) -> String {
@@ -88,19 +89,19 @@ fn skin_source_relations_order_joint_identities_and_deduplicate_the_skeleton() -
         );
         assert_eq!(sources[0].resource().identity(), "models/skin.gltf");
         assert_eq!(sources[1].resource().identity(), "models/skin.bin");
-        for (source, identity) in sources[2..].iter().zip([
-            "kind=node;parent=-;index=1;",
-            "kind=node;parent=-;index=3;",
-            "kind=skin;parent=-;index=0;",
-            "kind=buffer;parent=-;index=0;",
-            "kind=buffer-view;parent=-;index=4;",
-            "kind=accessor;parent=-;index=4;",
+        for (source, (kind, index)) in sources[2..].iter().zip([
+            (SourceObjectKind::Node, 1),
+            (SourceObjectKind::Node, 3),
+            (SourceObjectKind::Skin, 0),
+            (SourceObjectKind::Buffer, 0),
+            (SourceObjectKind::BufferView, 4),
+            (SourceObjectKind::Accessor, 4),
         ]) {
             assert_eq!(source.resource().identity(), "models/skin.gltf");
-            let SourceObjectLocatorRef::Namespaced { value, .. } = source.locator() else {
-                panic!("declaration source retains its original glTF identity");
-            };
-            assert!(value.starts_with(identity));
+            assert_eq!(
+                structural_locator(source.locator()).map(source_coordinates),
+                Some((kind, None, index))
+            );
         }
     }
     Ok(())

@@ -8,6 +8,7 @@ use baozi_import::{
     ImportFailure, ImportOperationControl, ImportPlan, ImportProgressPhase, ImportProgressUnit,
     ImportReport, ImportRequest, ImportRequestLayer, ImportResult, LossPolicy, OptionCompileLimits,
     RegistryBuildLimits, RegistryBuilder, ResourceLimits, ResourceLimitsOverlay, ScopeAbortCause,
+    SourceObjectKind, SourceObjectLocatorRef, StructuralSourceObjectLocator,
 };
 use baozi_io::{AssetPath, MemoryAssetIo};
 use baozi_operation::{CancellationSignal, ProgressDecision, ProgressEvent};
@@ -20,6 +21,21 @@ use std::sync::{
 };
 
 pub type TestResult<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
+
+pub type SourceCoordinates = (SourceObjectKind, Option<u64>, u64);
+
+pub fn structural_locator(
+    locator: SourceObjectLocatorRef<'_>,
+) -> Option<StructuralSourceObjectLocator> {
+    match locator {
+        SourceObjectLocatorRef::Structural(locator) => Some(locator),
+        _ => None,
+    }
+}
+
+pub fn source_coordinates(locator: StructuralSourceObjectLocator) -> SourceCoordinates {
+    (locator.kind(), locator.parent_index(), locator.index())
+}
 
 #[derive(Clone)]
 struct ArmedPollCancellation {

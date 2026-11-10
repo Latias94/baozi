@@ -2,8 +2,8 @@ use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 
 use baozi::{
     AnimationInterpolation, AssetPath, AttributeSemanticRef, FormatFailureDetailValue,
-    FrontFaceWinding, ImportCause, Importer, MemoryAssetIo, MorphDeltaSemantic, TangentBasisRef,
-    TangentEncodingRef, TargetSpace, UvOrigin,
+    FrontFaceWinding, ImportCause, Importer, MemoryAssetIo, MorphDeltaSemantic, SourceObjectKind,
+    TangentBasisRef, TangentEncodingRef, TargetSpace, UvOrigin,
     postprocess::{
         NormalOptions, PostProcessControl, SpaceConversionOptions, TangentPolicy,
         convert_scene_space,
@@ -438,13 +438,11 @@ fn unchanged_morph_primitives_keep_source_json_after_edits_and_scene_drop() -> R
         let metadata = &asset.source_json_metadata[0];
         assert_eq!(metadata.resource, model("MorphPrimitivesTest"));
         assert_eq!(metadata.format, "org.baozi.gltf");
-        assert_eq!(metadata.locator_schema, "org.baozi.gltf:source-object");
-        assert_eq!(metadata.locator_schema_version, 1);
+        assert_eq!(metadata.locator.kind(), SourceObjectKind::Document);
+        assert_eq!(metadata.locator.parent_index(), None);
+        assert_eq!(metadata.locator.index(), 0);
         // The upstream resource is 5,610 bytes; its final newline is outside the root value.
-        assert_eq!(
-            metadata.locator,
-            "kind=document;parent=-;index=0;offset=0;length=5609"
-        );
+        assert_eq!(metadata.locator.byte_range(), 0..5609);
         assert_eq!(metadata.key, "org.baozi.gltf:asset-extras");
         assert_eq!(metadata.media_type, "application/json");
         assert_eq!(metadata.payload, primary[98..245]);

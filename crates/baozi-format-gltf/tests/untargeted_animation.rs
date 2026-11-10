@@ -4,15 +4,15 @@ use baozi_core::{ProvenanceKindRef, ProvenanceOperationKindRef};
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
     AnimationTarget, ImportCause, ImportDimension, ImportFailure, ImportLossKind, ImportReport,
-    LossPolicy, SceneSnapshotLimits, ScopeAbortCause, SourceObjectLocatorRef,
-    SourceScopeDisposition, SourceScopeEntityKind,
+    LossPolicy, SceneSnapshotLimits, ScopeAbortCause, SourceObjectKind, SourceScopeDisposition,
+    SourceScopeEntityKind,
 };
 use baozi_operation::{CancellationOrigin, ControlCause};
 use base64::Engine as _;
 use common::{
     GltfTestOptions, TestResult, append_glb_chunk, assert_gltf_failure, assert_resource_limit,
     controlled_import, expected_error, glb_with_json, import_assets, import_assets_result,
-    import_assets_result_with_control, sidecar_options,
+    import_assets_result_with_control, sidecar_options, structural_locator,
 };
 use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
@@ -145,23 +145,17 @@ fn assert_retained_channel(report: &ImportReport, source_index: usize) -> TestRe
     assert_eq!(channel.values(), &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
     assert_eq!(channel.in_tangents(), None);
     assert_eq!(channel.out_tangents(), None);
-    let prefix = format!("kind=animation-channel;parent=0;index={source_index};");
     let sources = scene
         .owner_provenance(channel.metadata_owner())?
         .filter_map(|node| match node.kind() {
-            ProvenanceKindRef::Source(source) => match source.locator() {
-                SourceObjectLocatorRef::Namespaced { value, .. }
-                    if value.starts_with("kind=animation-channel;") =>
-                {
-                    Some(value)
-                }
-                _ => None,
-            },
+            ProvenanceKindRef::Source(source) => structural_locator(source.locator())
+                .filter(|locator| locator.kind() == SourceObjectKind::AnimationChannel),
             ProvenanceKindRef::Operation(_) => None,
         })
         .collect::<Vec<_>>();
     assert_eq!(sources.len(), 1);
-    assert!(sources[0].starts_with(&prefix));
+    assert_eq!(sources[0].parent_index(), Some(0));
+    assert_eq!(sources[0].index(), source_index as u64);
     let snapshot =
         scene.capture_snapshot(SceneSnapshotLimits::try_new(64 * 1024, 4_096, 4_000_000)?)?;
     assert!(!snapshot.preview_bytes_truncated());
@@ -247,19 +241,14 @@ fn ignored_clip_then_shared_sampler_keeps_later_clip_and_channel_source_identity
         let locators = scene
             .owner_provenance(channel.metadata_owner())?
             .filter_map(|provenance| match provenance.kind() {
-                ProvenanceKindRef::Source(source) => match source.locator() {
-                    SourceObjectLocatorRef::Namespaced { value, .. }
-                        if value.starts_with("kind=animation-channel;") =>
-                    {
-                        Some(value)
-                    }
-                    _ => None,
-                },
+                ProvenanceKindRef::Source(source) => structural_locator(source.locator())
+                    .filter(|locator| locator.kind() == SourceObjectKind::AnimationChannel),
                 ProvenanceKindRef::Operation(_) => None,
             })
             .collect::<Vec<_>>();
         assert_eq!(locators.len(), 1);
-        assert!(locators[0].starts_with("kind=animation-channel;parent=1;index=1;"));
+        assert_eq!(locators[0].parent_index(), Some(1));
+        assert_eq!(locators[0].index(), 1);
         let snapshot =
             scene.capture_snapshot(SceneSnapshotLimits::try_new(64 * 1024, 4_096, 4_000_000)?)?;
         assert!(!snapshot.preview_bytes_truncated());

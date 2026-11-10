@@ -13,7 +13,9 @@ use crate::canonical_scene::store::production::{
 use crate::canonical_scene::store::profile_provenance::{
     ProfileProvenanceRef, ProfileSegmentAddressDomain, ProfileSegmentNonce,
 };
-use crate::provenance::{ContentDigest, EvidenceDigest, OptionsDigest, SourceObjectKind};
+use crate::provenance::{
+    ContentDigest, EvidenceDigest, OptionsDigest, SourceObjectKind, StructuralSourceObjectLocator,
+};
 
 use super::{TableRange, TextRange};
 
@@ -125,6 +127,7 @@ pub(in crate::canonical_scene::store) enum StoredSourceLocator {
         version: NonZeroU32,
         value: TextRange,
     },
+    Structural(StructuralSourceObjectLocator),
 }
 
 #[derive(Debug, Clone, Copy)]

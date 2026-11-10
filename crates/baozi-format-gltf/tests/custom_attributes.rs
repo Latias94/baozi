@@ -1,8 +1,8 @@
 mod common;
 
 use baozi_core::{AttributeElement, AttributeSemanticRef, ProvenanceKindRef};
-use baozi_import::{EntityMetadataOwner, SourceObjectLocatorRef, ValidatedScene};
-use common::{TestResult, import_assets, sidecar_options};
+use baozi_import::{EntityMetadataOwner, SourceIdentityRef, SourceObjectKind, ValidatedScene};
+use common::{TestResult, import_assets, sidecar_options, source_coordinates, structural_locator};
 use serde_json::{Value, json};
 
 const SOURCE: &str = "models/custom.gltf";
@@ -165,7 +165,7 @@ fn exact_custom_keys_types_and_bits_outlive_document_and_scene_owners() -> TestR
 fn attribute_sources(
     scene: &ValidatedScene,
     owner: EntityMetadataOwner,
-) -> TestResult<Vec<(String, String)>> {
+) -> TestResult<Vec<SourceIdentityRef<'_>>> {
     let mut pending = scene.owner_provenance(owner)?.collect::<Vec<_>>();
     let mut visited = Vec::new();
     let mut sources = Vec::new();
@@ -177,11 +177,7 @@ fn attribute_sources(
         assert_eq!(node.id().generation(), scene.generation());
         if let ProvenanceKindRef::Source(source) = node.kind() {
             assert_eq!(source.generation(), scene.generation());
-            let locator = match source.locator() {
-                SourceObjectLocatorRef::Namespaced { value, .. } => value,
-                _ => "",
-            };
-            sources.push((source.resource().identity().to_owned(), locator.to_owned()));
+            sources.push(source);
         }
         pending.extend(node.parents());
     }
@@ -338,30 +334,35 @@ fn selected_dense_and_sparse_custom_fields_keep_values_and_accessor_sources() ->
                 }
             }
             let ancestry = attribute_sources(scene, sparse.metadata_owner())?;
-            for index in [2, 3, 4] {
-                let (kind, index) = if index == 2 {
-                    ("accessor", index)
-                } else {
-                    ("buffer-view", index)
-                };
-                assert!(ancestry.iter().any(|(resource, locator)| resource == SOURCE
-                    && locator.starts_with(&format!("kind={kind};parent=-;index={index};"))));
-            }
-            for resource in [INDICES, VALUES] {
-                assert!(ancestry.iter().any(|(identity, _)| identity == resource));
-            }
-            assert!(
-                !ancestry
-                    .iter()
-                    .any(|(_, locator)| locator.starts_with("kind=accessor;parent=-;index=1;"))
-            );
-            if with_base {
+            for (kind, index) in [
+                (SourceObjectKind::Accessor, 2),
+                (SourceObjectKind::BufferView, 3),
+                (SourceObjectKind::BufferView, 4),
+            ] {
                 assert!(
                     ancestry
                         .iter()
-                        .any(|(_, locator)| locator
-                            .starts_with("kind=buffer-view;parent=-;index=2;"))
+                        .any(|source| source.resource().identity() == SOURCE
+                            && structural_locator(source.locator()).map(source_coordinates)
+                                == Some((kind, None, index)))
                 );
+            }
+            for resource in [INDICES, VALUES] {
+                assert!(
+                    ancestry
+                        .iter()
+                        .any(|source| source.resource().identity() == resource)
+                );
+            }
+            assert!(!ancestry.iter().any(|source| {
+                structural_locator(source.locator()).map(source_coordinates)
+                    == Some((SourceObjectKind::Accessor, None, 1))
+            }));
+            if with_base {
+                assert!(ancestry.iter().any(|source| {
+                    structural_locator(source.locator()).map(source_coordinates)
+                        == Some((SourceObjectKind::BufferView, None, 2))
+                }));
             }
         }
     }

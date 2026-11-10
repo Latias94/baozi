@@ -5,7 +5,7 @@ use baozi::{
     DiagnosticSeverity, ImmutableMemoryAssetIo, ImportCause, ImportConfigOverlay, ImportDimension,
     ImportLossKind, ImportOperationControl, ImportRequest, ImportRequestLayer, Importer,
     LossPolicy, MaterialAssignment, OptionCompileLimits, ScopeAbortCause, ShadingModel,
-    SourceScopeEntityKind, TextureRole, TextureTransform, ValidatedScene,
+    SourceObjectKind, SourceScopeEntityKind, TextureRole, TextureTransform, ValidatedScene,
     postprocess::{
         PostProcessControl, PostProcessRunDisposition, SpaceConversionOptions, convert_scene_space,
     },
@@ -321,19 +321,18 @@ fn optional_and_required_unlit_survive_conversion_and_source_owner_destruction()
         }
         assert_eq!(asset.source_json_metadata.len(), NAMES.len());
         for (index, name) in NAMES.into_iter().enumerate() {
+            let index = u64::try_from(index)?;
             let metadata = asset
                 .source_json_metadata
                 .iter()
                 .find(|entry| {
-                    entry
-                        .locator
-                        .starts_with(&format!("kind=material;parent=-;index={index};"))
+                    entry.locator.kind() == SourceObjectKind::Material
+                        && entry.locator.index() == index
                 })
                 .ok_or("missing owned material source metadata")?;
             assert_eq!(metadata.resource, SOURCE);
             assert_eq!(metadata.format, "org.baozi.gltf");
-            assert_eq!(metadata.locator_schema, "org.baozi.gltf:source-object");
-            assert_eq!(metadata.locator_schema_version, 1);
+            assert_eq!(metadata.locator.parent_index(), None);
             assert_eq!(metadata.key, "org.baozi.gltf:extras");
             assert_eq!(metadata.media_type, "application/json");
             assert_eq!(

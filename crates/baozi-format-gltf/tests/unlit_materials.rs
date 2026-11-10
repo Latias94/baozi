@@ -2,17 +2,18 @@ mod common;
 
 use baozi_core::{
     AlphaMode, AttributeDomain, AttributeElement, AttributeSemanticRef, ColorInterpretation,
-    MaterialAssignment, PbrMetallicRoughnessFactors, ProvenanceKindRef, ShadingModel, TextureRole,
+    MaterialAssignment, PbrMetallicRoughnessFactors, ProvenanceKindRef, ShadingModel,
+    SourceObjectKind, TextureRole,
 };
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
     ImportDimension, ImportFailure, ImportLossKind, ImportReport, LossPolicy, MetadataOwnerRef,
-    MetadataValueRef, SceneSnapshotLimits, SourceObjectLocatorRef, SourceScopeEntityKind,
+    MetadataValueRef, SceneSnapshotLimits, SourceScopeEntityKind,
 };
 use common::{
     TestResult, assert_gltf_failure, assert_resource_limit, expected_error, glb_with_json,
-    gltf_failure, import_assets, import_assets_result, sidecar_options, triangle_bin,
-    triangle_gltf, triangle_png,
+    gltf_failure, import_assets, import_assets_result, sidecar_options, source_coordinates,
+    structural_locator, triangle_bin, triangle_gltf, triangle_png,
 };
 use serde_json::{Value, json};
 
@@ -745,8 +746,8 @@ fn omitted_invalid_unlit_payloads_do_not_load_their_material_resource_closure() 
                 .all(|class| { !class.identity().value().as_str().contains("not-selected") })
         );
         assert!(report.scene().source_identities().all(|source| {
-            !matches!(source.locator(), SourceObjectLocatorRef::Namespaced { value, .. }
-                if value.starts_with("kind=material;parent=-;index=1;"))
+            structural_locator(source.locator()).map(source_coordinates)
+                != Some((SourceObjectKind::Material, None, 1))
         }));
     }
     Ok(())
@@ -779,8 +780,8 @@ fn escaped_unlit_keys_preserve_exact_extras_on_the_existing_material_source() ->
             let sources = scene
                 .source_identities()
                 .filter(|source| {
-                    matches!(source.locator(), SourceObjectLocatorRef::Namespaced { value, .. }
-                        if value.starts_with("kind=material;"))
+                    structural_locator(source.locator())
+                        .is_some_and(|locator| locator.kind() == SourceObjectKind::Material)
                 })
                 .collect::<Vec<_>>();
             assert_eq!(sources.len(), 1);
@@ -788,18 +789,15 @@ fn escaped_unlit_keys_preserve_exact_extras_on_the_existing_material_source() ->
             assert_eq!(source.generation(), scene.generation());
             assert_eq!(source.format(), "org.baozi.gltf");
             assert_eq!(source.resource().identity(), SOURCE);
-            let expected_locator = format!(
-                "kind=material;parent=-;index=0;offset={};length={}",
-                offset + if is_glb { 20 } else { 0 },
-                material_length,
+            let locator = structural_locator(source.locator()).unwrap();
+            let offset = offset + if is_glb { 20 } else { 0 };
+            assert_eq!(
+                source_coordinates(locator),
+                (SourceObjectKind::Material, None, 0)
             );
             assert_eq!(
-                source.locator(),
-                SourceObjectLocatorRef::Namespaced {
-                    schema: "org.baozi.gltf:source-object",
-                    schema_version: 1,
-                    value: &expected_locator,
-                },
+                locator.byte_range(),
+                offset as u64..(offset + material_length) as u64
             );
             let metadata = source.metadata_entries().collect::<Vec<_>>();
             assert_eq!(metadata.len(), 3);
@@ -868,11 +866,10 @@ fn unlit_extras_key_limit_fails_before_scope_publication_and_dependency_io() -> 
     };
     assert_eq!(source.format(), "org.baozi.gltf");
     assert_eq!(source.resource().identity(), SOURCE);
-    assert!(matches!(
-        source.locator(),
-        SourceObjectLocatorRef::Namespaced { value, .. }
-            if value.starts_with("kind=material;parent=-;index=0;")
-    ));
+    assert_eq!(
+        structural_locator(source.locator()).map(source_coordinates),
+        Some((SourceObjectKind::Material, None, 0))
+    );
     let MetadataValueRef::Bytes {
         media_type,
         payload,

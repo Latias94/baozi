@@ -10,8 +10,7 @@ use crate::canonical_scene::store::construction::node_scene::semantic::geometry:
 };
 use crate::canonical_scene::store::construction::node_scene::semantic::{
     NodeSceneProfileMetadataValue, NodeSceneProfileProvenanceKind,
-    NodeSceneProfileResourceStability, NodeSceneProfileSourceLocator, NodeSceneProfileStep,
-    NodeSceneSemanticError,
+    NodeSceneProfileResourceStability, NodeSceneProfileStep, NodeSceneSemanticError,
 };
 use crate::canonical_scene::store::construction::node_scene::snapshot::{
     NodeSceneSnapshot, NodeSceneSnapshotLimits,
@@ -41,6 +40,7 @@ use crate::identity::SceneGenerationId;
 use crate::math::Color;
 use crate::namespaced::NamespacedName;
 use crate::provenance::SourceObjectKind;
+use crate::provenance::SourceObjectLocatorRef;
 use crate::scene_space::{Axis, FrontFaceWinding, Handedness, SceneSpace, UvOrigin};
 use crate::{
     LocalAxes, SceneValidationLimits, TangentBasisConvention, TangentConventions,
@@ -770,7 +770,7 @@ pub(in crate::canonical_scene::store) fn inspect_profile_closure_semantics_for_p
     assert_eq!(source.format(), "org.baozi.fixture");
     assert_eq!(
         source.locator(),
-        NodeSceneProfileSourceLocator::Indexed {
+        SourceObjectLocatorRef::Indexed {
             kind: SourceObjectKind::Document,
             index: 0,
         }

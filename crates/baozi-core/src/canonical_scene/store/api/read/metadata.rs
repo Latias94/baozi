@@ -4,7 +4,7 @@ use super::{ValidatedScene, expect_validated};
 use crate::canonical_scene::store::api::validation::SceneProfileOwner;
 use crate::canonical_scene::store::construction::node_scene::semantic::profile::{
     NodeSceneProfileResource, NodeSceneProfileResourceStability, NodeSceneProfileSource,
-    NodeSceneProfileSourceLocator, NodeSceneProfileTables,
+    NodeSceneProfileTables,
 };
 pub use crate::canonical_scene::store::production::input::lineage::SessionOpaqueReason as ProfileSessionOpaqueReason;
 use crate::canonical_scene::store::production::{CanonicalMetadataOwner, CanonicalProfileOwner};
@@ -13,7 +13,8 @@ use crate::canonical_scene::store::typed_storage::profile::{
     MetadataPayloads, StoredMetadataValue,
 };
 use crate::identity::SceneGenerationId;
-use crate::provenance::{DigestAlgorithm, SourceObjectKind};
+use crate::provenance::DigestAlgorithm;
+pub use crate::provenance::SourceObjectLocatorRef;
 
 pub(super) fn tables(scene: &ValidatedScene) -> NodeSceneProfileTables<'_> {
     expect_validated(NodeSceneProfileTables::try_new(
@@ -64,20 +65,6 @@ impl EntityMetadataOwner {
 pub enum MetadataOwnerRef<'s> {
     Entity(EntityMetadataOwner),
     SourceObject(SourceIdentityRef<'s>),
-}
-
-/// One source object's retained, format-defined locator. Namespaced text borrows the Scene.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SourceObjectLocatorRef<'s> {
-    Indexed {
-        kind: SourceObjectKind,
-        index: u64,
-    },
-    Namespaced {
-        schema: &'s str,
-        schema_version: u32,
-        value: &'s str,
-    },
 }
 
 /// The replay-stability evidence belonging to a retained public resource identity.
@@ -157,21 +144,8 @@ impl<'s> SourceIdentityRef<'s> {
     pub const fn display_name(self) -> Option<&'s str> {
         self.source.display_name()
     }
-    pub fn locator(self) -> SourceObjectLocatorRef<'s> {
-        match self.source.locator() {
-            NodeSceneProfileSourceLocator::Indexed { kind, index } => {
-                SourceObjectLocatorRef::Indexed { kind, index }
-            }
-            NodeSceneProfileSourceLocator::Namespaced {
-                schema,
-                schema_version,
-                value,
-            } => SourceObjectLocatorRef::Namespaced {
-                schema,
-                schema_version,
-                value,
-            },
-        }
+    pub const fn locator(self) -> SourceObjectLocatorRef<'s> {
+        self.source.locator()
     }
     pub fn resource(self) -> ProfileResourceRef<'s> {
         ProfileResourceRef {

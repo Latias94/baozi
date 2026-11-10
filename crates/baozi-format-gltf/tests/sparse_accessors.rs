@@ -5,13 +5,14 @@ use baozi_format_gltf::GltfFailureCode;
 use baozi_import::authoring::{AttributeDomain, Mat4, MorphDeltaSemantic, Vec3};
 use baozi_import::{
     AnimationTarget, EntityMetadataOwner, FormatFailureDetailValue, ImportDimension, ImportFailure,
-    ImportReport, SourceIdentityRef, SourceObjectLocatorRef, SourceScopeDisposition,
-    SourceScopeEntityKind,
+    ImportReport, SourceIdentityRef, SourceObjectKind, SourceObjectLocatorRef,
+    SourceScopeDisposition, SourceScopeEntityKind,
 };
 use common::{
-    TestResult, assert_gltf_failure, assert_resource_limit, expected_error, gltf_failure,
-    gltf_failure_reason, import_assets, import_assets_result, sidecar_options,
-    skinned_triangle_bin, skinned_triangle_gltf, triangle_bin, triangle_gltf_with_buffer_uri,
+    SourceCoordinates, TestResult, assert_gltf_failure, assert_resource_limit, expected_error,
+    gltf_failure, gltf_failure_reason, import_assets, import_assets_result, sidecar_options,
+    skinned_triangle_bin, skinned_triangle_gltf, source_coordinates, structural_locator,
+    triangle_bin, triangle_gltf_with_buffer_uri,
 };
 use serde_json::{Value, json};
 
@@ -167,18 +168,10 @@ fn assert_geometry_equivalent(actual: &ImportReport, expected: &ImportReport) {
     }
 }
 
-fn source_locator(source: SourceIdentityRef<'_>) -> Option<&str> {
-    match source.locator() {
-        SourceObjectLocatorRef::Namespaced { value, .. } => Some(value),
-        _ => None,
-    }
-}
-
 fn assert_source_ancestry(
     report: &ImportReport,
     owner: EntityMetadataOwner,
-    prefixes: &[&str],
-    resources: &[&str],
+    declarations: &[SourceCoordinates],
 ) -> TestResult<()> {
     let scene = report.scene();
     let mut pending = scene.owner_provenance(owner)?.collect::<Vec<_>>();
@@ -209,20 +202,36 @@ fn assert_source_ancestry(
         assert_eq!(source.generation(), scene.generation());
         assert_eq!(source.resource().generation(), scene.generation());
     };
-    for prefix in prefixes {
+    for &coordinates in declarations {
         let source = scene
             .source_identities()
-            .find(|source| source_locator(*source).is_some_and(|value| value.starts_with(prefix)))
-            .unwrap_or_else(|| panic!("missing source locator {prefix}"));
+            .find(|source| {
+                structural_locator(source.locator()).map(source_coordinates) == Some(coordinates)
+            })
+            .unwrap_or_else(|| panic!("missing source locator {coordinates:?}"));
         assert_eq!(source.format(), "org.baozi.gltf");
         assert_eq!(source.resource().identity(), SOURCE);
         assert_reached(source);
     }
-    for resource in resources {
+    for (resource, buffer_index) in [
+        (SOURCE, None),
+        (BASE, Some(0)),
+        (INDICES, Some(1)),
+        (VALUES, Some(2)),
+    ] {
         let source = scene
             .source_identities()
-            .find(|source| source.resource().identity() == *resource)
+            .find(|source| source.resource().identity() == resource)
             .unwrap_or_else(|| panic!("missing source resource {resource}"));
+        if let Some(index) = buffer_index {
+            assert_eq!(
+                source.locator(),
+                SourceObjectLocatorRef::Indexed {
+                    kind: SourceObjectKind::Buffer,
+                    index
+                }
+            );
+        }
         assert_reached(source);
     }
     Ok(())
@@ -768,22 +777,21 @@ fn shared_sparse_attribute_owners_reach_all_three_external_resources_and_declara
     assert_eq!(resources, expected_resources);
     let mesh = report.scene().meshes().next().unwrap();
     for (index, primitive) in mesh.primitives().enumerate() {
-        let primitive_prefix = format!("kind=primitive;parent=0;index={index};");
-        let prefixes = [
-            primitive_prefix.as_str(),
-            "kind=accessor;parent=-;index=0;",
-            "kind=buffer-view;parent=-;index=0;",
-            "kind=buffer-view;parent=-;index=4;",
-            "kind=buffer-view;parent=-;index=5;",
-            "kind=buffer;parent=-;index=0;",
-            "kind=buffer;parent=-;index=1;",
-            "kind=buffer;parent=-;index=2;",
+        let declarations = [
+            (SourceObjectKind::Primitive, Some(0), index as u64),
+            (SourceObjectKind::Accessor, None, 0),
+            (SourceObjectKind::BufferView, None, 0),
+            (SourceObjectKind::BufferView, None, 4),
+            (SourceObjectKind::BufferView, None, 5),
+            (SourceObjectKind::Buffer, None, 0),
+            (SourceObjectKind::Buffer, None, 1),
+            (SourceObjectKind::Buffer, None, 2),
         ];
         for owner in [
             primitive.metadata_owner(),
             primitive.positions().unwrap().metadata_owner(),
         ] {
-            assert_source_ancestry(&report, owner, &prefixes, &[SOURCE, BASE, INDICES, VALUES])?;
+            assert_source_ancestry(&report, owner, &declarations)?;
         }
     }
     Ok(())

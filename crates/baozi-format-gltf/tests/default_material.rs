@@ -2,13 +2,13 @@ mod common;
 
 use baozi_core::{
     AlphaMode, MaterialAssignment, MaterialRef, MetadataOwnerRef, ProvenanceKindRef,
-    ProvenanceOperationKindRef, SceneSnapshotLimits, ShadingModel, SourceObjectLocatorRef,
+    ProvenanceOperationKindRef, SceneSnapshotLimits, ShadingModel, SourceObjectKind,
     ValidatedScene,
 };
 use baozi_import::{ImportDimension, SourceScopeEntityKind};
 use common::{
     GltfTestOptions, TestResult, assert_resource_limit, expected_error, glb_with_json,
-    import_assets, import_assets_result,
+    import_assets, import_assets_result, source_coordinates, structural_locator,
 };
 use serde_json::{Value, json};
 
@@ -65,8 +65,8 @@ fn assert_generated_default(
         panic!("the generated default must be parented by the source document");
     };
     assert!(
-        matches!(source.locator(), SourceObjectLocatorRef::Namespaced { value, .. }
-        if value.starts_with("kind=document;"))
+        structural_locator(source.locator())
+            .is_some_and(|locator| locator.kind() == SourceObjectKind::Document)
     );
     assert_eq!(parent.parents().len(), 0);
     Ok(operation.options_digest().1.to_vec())
@@ -122,8 +122,8 @@ fn missing_bindings_share_one_default_only_within_selected_geometry() -> TestRes
                 assert_eq!(counts.selected(), 0);
                 assert_eq!(counts.omitted(), u64::from(omitted_material));
                 assert!(!scene.source_identities().any(|source| {
-                    matches!(source.locator(), SourceObjectLocatorRef::Namespaced { value, .. }
-                        if value.starts_with("kind=material;"))
+                    structural_locator(source.locator())
+                        .is_some_and(|locator| locator.kind() == SourceObjectKind::Material)
                 }));
                 if selected {
                     let default = scene.materials().next().unwrap();
@@ -213,8 +213,8 @@ fn authored_empty_materials_keep_source_order_and_stay_distinct_from_the_default
             let source_materials: Vec<_> = scene
                 .source_identities()
                 .filter(|source| {
-                    matches!(source.locator(), SourceObjectLocatorRef::Namespaced { value, .. }
-                    if value.starts_with("kind=material;"))
+                    structural_locator(source.locator())
+                        .is_some_and(|locator| locator.kind() == SourceObjectKind::Material)
                 })
                 .collect();
             assert_eq!(source_materials.len(), 2);
@@ -222,8 +222,8 @@ fn authored_empty_materials_keep_source_order_and_stay_distinct_from_the_default
                 let lineage: Vec<_> = scene.owner_provenance(material.metadata_owner())?.collect();
                 assert!(lineage.iter().any(|node| {
                     matches!(node.kind(), ProvenanceKindRef::Source(source)
-                        if matches!(source.locator(), SourceObjectLocatorRef::Namespaced { value, .. }
-                            if value.starts_with(&format!("kind=material;parent=-;index={index};"))))
+                        if structural_locator(source.locator()).map(source_coordinates)
+                            == Some((SourceObjectKind::Material, None, index)))
                 }));
             }
             let primitives: Vec<_> = scene.meshes().next().unwrap().primitives().collect();

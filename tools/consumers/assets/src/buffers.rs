@@ -7,9 +7,9 @@ use baozi::{
     ColorInterpretation, LightDefinition, Mat4, MaterialAssignment, MaterialFactors,
     MetadataOwnerRef, MetadataValueRef, MorphDeltaSemantic, PrimitiveId, SamplerState,
     SceneProfileOwner, SceneSpaceRef, SkinMatrixSpaces, SourceObjectLocatorRef, SpatialQueryError,
-    SpatialQueryLimits, TangentBasisRef, TangentEncodingRef, TextureBlendOperation,
-    TextureChannelSwizzle, TextureRole, TextureStrength, TextureTransform, TopologyKind,
-    ValidatedScene,
+    SpatialQueryLimits, StructuralSourceObjectLocator, TangentBasisRef, TangentEncodingRef,
+    TextureBlendOperation, TextureChannelSwizzle, TextureRole, TextureStrength, TextureTransform,
+    TopologyKind, ValidatedScene,
     postprocess::{ListAttribute, ListVertices, PrimitiveVertex, list_vertices},
 };
 
@@ -368,14 +368,11 @@ pub struct Material {
 }
 
 /// The application's owned subset of glTF source-object JSON metadata.
-/// Locator text remains qualified by the format-owned schema and version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceJsonMetadata {
     pub resource: String,
     pub format: String,
-    pub locator_schema: String,
-    pub locator_schema_version: u32,
-    pub locator: String,
+    pub locator: StructuralSourceObjectLocator,
     pub key: String,
     pub media_type: String,
     pub payload: Vec<u8>,
@@ -819,21 +816,14 @@ impl ApplicationAsset {
             if source.format() != "org.baozi.gltf" || media_type != "application/json" {
                 continue;
             }
-            let SourceObjectLocatorRef::Namespaced {
-                schema,
-                schema_version,
-                value,
-            } = source.locator()
-            else {
+            let SourceObjectLocatorRef::Structural(locator) = source.locator() else {
                 continue;
             };
             source_json_metadata.try_reserve(1)?;
             source_json_metadata.push(SourceJsonMetadata {
                 resource: copy_text(source.resource().identity())?,
                 format: copy_text(source.format())?,
-                locator_schema: copy_text(schema)?,
-                locator_schema_version: schema_version,
-                locator: copy_text(value)?,
+                locator,
                 key: copy_text(entry.key())?,
                 media_type: copy_text(media_type)?,
                 payload: copy_slice(payload)?,

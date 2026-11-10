@@ -368,8 +368,11 @@ is removed when its actual owner is deleted.
 
 `scene.source_identities()` and `profile_resources()` expose the retained source and resource
 inventories. `SourceIdentityRef` follows its sanitized `resource()`, format, optional display name,
-locator, and optional content digest. A locator is either typed/indexed or qualified by its
-namespaced schema and version. `ProfileResourceRef::stability()` keeps replay evidence separate
+locator, and optional content digest. A locator may be `Indexed`, `Structural`, or `Namespaced`.
+The `Structural` value carries an original ordinal, optional parent ordinal, and a half-open byte
+range in that resource. The ordinals are source coordinates. GLB ranges are relative to the start
+of the container. `Namespaced` carries a schema, version, and borrowed value.
+`ProfileResourceRef::stability()` keeps replay evidence separate
 from the resource's identity text; a public identity grants no IO access. Source/resource lookup
 uses a segment range search in O(log segment count); getters then borrow the resolved rows.
 Numeric inventory indices are local to a Scene generation and are not persistence keys.

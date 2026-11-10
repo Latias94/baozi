@@ -165,7 +165,7 @@ pub use namespaced::{NamespacedName, NamespacedNameError};
 pub use ordered_map::{
     OrderedMap, OrderedMapCapacityPlan, OrderedMapError, OrderedMapIter, PreparedOrderedMapCapacity,
 };
-pub use provenance::{DigestAlgorithm, SourceObjectKind};
+pub use provenance::{DigestAlgorithm, SourceObjectKind, StructuralSourceObjectLocator};
 pub use relations::{
     RelationsQueryError, RelationsQueryLimit, RelationsQueryLimits, SceneRelations,
 };

@@ -2,7 +2,7 @@ mod common;
 
 use baozi_core::{
     ColorInterpretation, MaterialAssignment, MetadataOwnerRef, MetadataValueRef, ProvenanceKindRef,
-    ShadingModel, SourceObjectLocatorRef, TextureRole,
+    ShadingModel, SourceObjectKind, TextureRole,
 };
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
@@ -11,7 +11,8 @@ use baozi_import::{
 };
 use common::{
     TestResult, assert_gltf_failure, expected_error, glb_with_json, gltf_failure, import_assets,
-    import_assets_result, sidecar_options, triangle_bin, triangle_gltf, triangle_png,
+    import_assets_result, sidecar_options, source_coordinates, structural_locator, triangle_bin,
+    triangle_gltf, triangle_png,
 };
 use serde_json::{Value, json};
 
@@ -532,25 +533,22 @@ fn escaped_long_keys_keep_exact_extras_and_material_source_ranges_in_gltf_and_gl
             let sources = scene
                 .source_identities()
                 .filter(|source| {
-                    matches!(source.locator(), SourceObjectLocatorRef::Namespaced { value, .. }
-                    if value.starts_with("kind=material;"))
+                    structural_locator(source.locator())
+                        .is_some_and(|locator| locator.kind() == SourceObjectKind::Material)
                 })
                 .collect::<Vec<_>>();
             assert_eq!(sources.len(), 1);
             let source = sources[0];
             assert_eq!(source.resource().identity(), SOURCE);
-            let locator = format!(
-                "kind=material;parent=-;index=0;offset={};length={}",
-                offset + if is_glb { 20 } else { 0 },
-                material.len(),
+            let locator = structural_locator(source.locator()).unwrap();
+            let offset = offset + if is_glb { 20 } else { 0 };
+            assert_eq!(
+                source_coordinates(locator),
+                (SourceObjectKind::Material, None, 0)
             );
             assert_eq!(
-                source.locator(),
-                SourceObjectLocatorRef::Namespaced {
-                    schema: "org.baozi.gltf:source-object",
-                    schema_version: 1,
-                    value: &locator,
-                }
+                locator.byte_range(),
+                offset as u64..(offset + material.len()) as u64
             );
             let entries = source.metadata_entries().collect::<Vec<_>>();
             assert_eq!(entries.len(), 2);

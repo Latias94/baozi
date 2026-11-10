@@ -5,9 +5,9 @@ use baozi::{
     AttributeSemanticRef, Axis, DiagnosticSeverity, EntityMetadataOwner, FrontFaceWinding,
     GltfImportOptions, GltfSceneSelection, Handedness, ImportConfigOverlay, ImportDimension,
     ImportOperationControl, ImportRequest, ImportRequestLayer, Importer, Mat4, MaterialAssignment,
-    MemoryAssetIo, MorphDeltaSemantic, OptionCompileLimits, ProvenanceKindRef,
-    SourceObjectLocatorRef, SourceScopeSelectionOutcome, SourceScopeSelectionRequest, TargetSpace,
-    TopologyKind, ValidatedScene,
+    MemoryAssetIo, MorphDeltaSemantic, OptionCompileLimits, ProvenanceKindRef, SourceIdentityRef,
+    SourceObjectKind, SourceObjectLocatorRef, SourceScopeSelectionOutcome,
+    SourceScopeSelectionRequest, TargetSpace, TopologyKind, ValidatedScene,
     postprocess::{
         NormalMode, NormalOptions, NormalOrientation, PostProcessControl, PostProcessRunError,
         SpaceConversionOptions, TangentPolicy, TrianglePreparationOptions, convert_scene_space,
@@ -522,10 +522,10 @@ fn selected_depth_io() -> Result<MemoryAssetIo> {
 fn selected_depth_sources(
     scene: &ValidatedScene,
     owner: EntityMetadataOwner,
-) -> Result<Vec<String>> {
+) -> Result<Vec<SourceIdentityRef<'_>>> {
     let mut pending = scene.owner_provenance(owner)?.collect::<Vec<_>>();
     let mut visited = Vec::new();
-    let mut locators = Vec::new();
+    let mut sources = Vec::new();
     while let Some(node) = pending.pop() {
         if visited.contains(&node.id()) {
             continue;
@@ -534,13 +534,28 @@ fn selected_depth_sources(
         assert_eq!(node.id().generation(), scene.generation());
         if let ProvenanceKindRef::Source(source) = node.kind() {
             assert_eq!(source.generation(), scene.generation());
-            if let SourceObjectLocatorRef::Namespaced { value, .. } = source.locator() {
-                locators.push(value.to_owned());
-            }
+            sources.push(source);
         }
         pending.extend(node.parents());
     }
-    Ok(locators)
+    Ok(sources)
+}
+
+fn assert_primary_source(
+    sources: &[SourceIdentityRef<'_>],
+    kind: SourceObjectKind,
+    parent_index: Option<u64>,
+    index: u64,
+) {
+    let source = sources
+        .iter()
+        .find(|source| {
+            matches!(source.locator(), SourceObjectLocatorRef::Structural(locator)
+                if (locator.kind(), locator.parent_index(), locator.index()) == (kind, parent_index, index))
+        })
+        .unwrap_or_else(|| panic!("missing primary {kind:?} {index} under {parent_index:?}"));
+    assert_eq!(source.resource().identity(), "bound-seams.gltf");
+    assert_eq!(source.format(), "org.baozi.gltf");
 }
 
 #[test]
@@ -622,17 +637,19 @@ fn selected_gltf_depth_survives_topology_only_preparation_and_detached_buffers()
             .authored_material()
             .ok_or("missing selected material")?;
         assert_eq!(material.id().generation(), scene.generation());
-        assert!(
-            selected_depth_sources(&scene, material.metadata_owner())?
-                .iter()
-                .any(|source| source.starts_with("kind=material;parent=-;index=1;"))
+        assert_primary_source(
+            &selected_depth_sources(&scene, material.metadata_owner())?,
+            SourceObjectKind::Material,
+            None,
+            1,
         );
         assert!(primitive.normals(AttributeDomain::Vertex).is_none());
         assert!(primitive.normals(AttributeDomain::Corner).is_none());
-        assert!(
-            selected_depth_sources(&scene, primitive.metadata_owner())?
-                .iter()
-                .any(|source| source.starts_with("kind=primitive;parent=1;index=0;"))
+        assert_primary_source(
+            &selected_depth_sources(&scene, primitive.metadata_owner())?,
+            SourceObjectKind::Primitive,
+            Some(1),
+            0,
         );
         let first = scene
             .mesh_instances()
@@ -657,26 +674,37 @@ fn selected_gltf_depth_survives_topology_only_preparation_and_detached_buffers()
                 assert_eq!(joint.generation(), scene.generation());
                 assert_eq!(scene.node(joint)?.name(), Some(name));
             }
-            assert!(
-                selected_depth_sources(&scene, skin.metadata_owner())?
-                    .iter()
-                    .any(|source| source
-                        .starts_with(&format!("kind=skin;parent=-;index={source_skin};")))
+            assert_primary_source(
+                &selected_depth_sources(&scene, skin.metadata_owner())?,
+                SourceObjectKind::Skin,
+                None,
+                source_skin,
             );
         }
         let morph = primitive.morph_targets().next().unwrap();
         assert_eq!(morph.id().generation(), scene.generation());
         let delta = morph.deltas().next().unwrap();
         let morph_sources = selected_depth_sources(&scene, delta.metadata_owner())?;
-        for prefix in [
-            "kind=accessor;parent=-;index=3;",
-            "kind=buffer;parent=-;index=2;",
-            "kind=buffer;parent=-;index=3;",
+        for (kind, index) in [
+            (SourceObjectKind::Accessor, 3),
+            (SourceObjectKind::BufferView, 9),
+            (SourceObjectKind::BufferView, 10),
+            (SourceObjectKind::Buffer, 2),
+            (SourceObjectKind::Buffer, 3),
         ] {
+            assert_primary_source(&morph_sources, kind, None, index);
+        }
+        for (index, resource) in [(2, "depth-indices.bin"), (3, "depth-values.bin")] {
             assert!(
-                morph_sources
-                    .iter()
-                    .any(|source| source.starts_with(prefix))
+                morph_sources.iter().any(|source| {
+                    source.resource().identity() == resource
+                        && source.locator()
+                            == SourceObjectLocatorRef::Indexed {
+                                kind: SourceObjectKind::Buffer,
+                                index,
+                            }
+                }),
+                "missing external buffer {resource}"
             );
         }
         let clip = scene.animation_clips().next().unwrap();
@@ -693,13 +721,19 @@ fn selected_gltf_depth_survives_topology_only_preparation_and_detached_buffers()
                 ][index]
             );
             assert_eq!(channel.key_times(), [0.0, 2.0]);
-            assert!(
-                selected_depth_sources(&scene, channel.metadata_owner())?
-                    .iter()
-                    .any(|source| source.starts_with(&format!(
-                        "kind=animation-channel;parent=1;index={};",
-                        index + 1
-                    )))
+            let sources = selected_depth_sources(&scene, channel.metadata_owner())?;
+            let source_index = u64::try_from(index)? + 1;
+            assert_primary_source(
+                &sources,
+                SourceObjectKind::AnimationChannel,
+                Some(1),
+                source_index,
+            );
+            assert_primary_source(
+                &sources,
+                SourceObjectKind::AnimationSampler,
+                Some(1),
+                source_index,
             );
         }
         // Copy application-selected custom fields from the same public draw view used by the
@@ -715,10 +749,11 @@ fn selected_gltf_depth_survives_topology_only_preparation_and_detached_buffers()
                 stream.attribute().semantic().local_name(),
                 name.strip_prefix("gltf:")
             );
-            assert!(
-                selected_depth_sources(&scene, stream.attribute().metadata_owner())?
-                    .iter()
-                    .any(|source| source.starts_with("kind=accessor;parent=-;index=12;"))
+            assert_primary_source(
+                &selected_depth_sources(&scene, stream.attribute().metadata_owner())?,
+                SourceObjectKind::Accessor,
+                None,
+                12,
             );
             let values = stream
                 .elements()

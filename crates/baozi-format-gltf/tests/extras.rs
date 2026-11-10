@@ -1,13 +1,17 @@
 mod common;
 
-use baozi_import::{MetadataOwnerRef, MetadataValueRef, SourceObjectLocatorRef, ValidatedScene};
+use baozi_import::{
+    MetadataOwnerRef, MetadataValueRef, SourceObjectKind, SourceObjectLocatorRef,
+    StructuralSourceObjectLocator, ValidatedScene,
+};
 use common::{
-    GltfTestOptions, TestResult, expected_error, glb_with_json, import_assets, import_assets_result,
+    GltfTestOptions, TestResult, expected_error, glb_with_json, import_assets,
+    import_assets_result, source_coordinates,
 };
 
 #[derive(Debug, PartialEq, Eq)]
 struct SourceJson {
-    locator: String,
+    locator: StructuralSourceObjectLocator,
     key: String,
     bytes: Vec<u8>,
 }
@@ -21,8 +25,8 @@ fn source_json(scene: &ValidatedScene) -> Vec<SourceJson> {
             };
             assert_eq!(source.generation(), scene.generation());
             assert_eq!(source.format(), "org.baozi.gltf");
-            let SourceObjectLocatorRef::Namespaced { value, .. } = source.locator() else {
-                panic!("glTF source locators must retain their declared schema");
+            let SourceObjectLocatorRef::Structural(locator) = source.locator() else {
+                panic!("glTF extras must belong to a structural declaration source");
             };
             let MetadataValueRef::Bytes {
                 media_type,
@@ -33,7 +37,7 @@ fn source_json(scene: &ValidatedScene) -> Vec<SourceJson> {
             };
             assert_eq!(media_type, "application/json");
             Some(SourceJson {
-                locator: value.to_owned(),
+                locator,
                 key: entry.key().to_owned(),
                 bytes: payload.to_vec(),
             })
@@ -74,12 +78,14 @@ fn json_values_preserve_raw_spelling_presence_and_glb_offsets() -> TestResult<()
             assert_eq!(output.len(), 1);
             assert_eq!(output[0].key, "org.baozi.gltf:extras");
             let offset = json.find(&node).unwrap() + if is_glb { 20 } else { 0 };
+            let locator = output[0].locator;
             assert_eq!(
-                output[0].locator,
-                format!(
-                    "kind=node;parent=-;index=0;offset={offset};length={}",
-                    node.len()
-                )
+                source_coordinates(locator),
+                (SourceObjectKind::Node, None, 0)
+            );
+            assert_eq!(
+                locator.byte_range(),
+                offset as u64..(offset + node.len()) as u64
             );
             drop(report);
             assert_eq!(output[0].bytes, raw.as_bytes());
@@ -113,13 +119,17 @@ fn asset_document_scene_and_nested_camera_keep_distinct_source_sites() -> TestRe
     let values = source_json(report.scene());
     assert_eq!(values.len(), 6);
     for (kind, key, raw) in [
-        ("document", "org.baozi.gltf:extras", "{}"),
-        ("document", "org.baozi.gltf:asset-extras", "null"),
-        ("scene", "org.baozi.gltf:extras", "[]"),
-        ("node", "org.baozi.gltf:extras", "false"),
-        ("camera", "org.baozi.gltf:extras", "true"),
+        (SourceObjectKind::Document, "org.baozi.gltf:extras", "{}"),
         (
-            "camera",
+            SourceObjectKind::Document,
+            "org.baozi.gltf:asset-extras",
+            "null",
+        ),
+        (SourceObjectKind::Scene, "org.baozi.gltf:extras", "[]"),
+        (SourceObjectKind::Node, "org.baozi.gltf:extras", "false"),
+        (SourceObjectKind::Camera, "org.baozi.gltf:extras", "true"),
+        (
+            SourceObjectKind::Camera,
             "org.baozi.gltf:perspective-extras",
             r#"{"nested":1}"#,
         ),
@@ -127,10 +137,8 @@ fn asset_document_scene_and_nested_camera_keep_distinct_source_sites() -> TestRe
         assert!(
             values
                 .iter()
-                .any(|v| v.locator.starts_with(&format!("kind={kind};"))
-                    && v.key == key
-                    && v.bytes == raw.as_bytes()),
-            "{kind}/{key}"
+                .any(|v| v.locator.kind() == kind && v.key == key && v.bytes == raw.as_bytes()),
+            "{kind:?}/{key}"
         );
     }
     Ok(())
@@ -177,18 +185,16 @@ fn accessor_view_buffer_and_nested_primitives_have_one_source_owner_each() -> Te
     let report = import_triangle(serde_json::to_vec(&json)?)?;
     let values = source_json(report.scene());
     assert_eq!(values.len(), 5);
-    for (prefix, raw) in [
-        ("kind=buffer;parent=-;index=0;", "10"),
-        ("kind=buffer-view;parent=-;index=0;", "20"),
-        ("kind=accessor;parent=-;index=0;", "30"),
-        ("kind=primitive;parent=0;index=0;", "40"),
-        ("kind=primitive;parent=1;index=0;", "50"),
+    for (kind, parent, raw) in [
+        (SourceObjectKind::Buffer, None, "10"),
+        (SourceObjectKind::BufferView, None, "20"),
+        (SourceObjectKind::Accessor, None, "30"),
+        (SourceObjectKind::Primitive, Some(0), "40"),
+        (SourceObjectKind::Primitive, Some(1), "50"),
     ] {
-        assert!(
-            values
-                .iter()
-                .any(|v| v.locator.starts_with(prefix) && v.bytes == raw.as_bytes())
-        );
+        assert!(values.iter().any(
+            |v| source_coordinates(v.locator) == (kind, parent, 0) && v.bytes == raw.as_bytes()
+        ));
     }
     Ok(())
 }
@@ -280,42 +286,44 @@ fn shared_animation_sampler_and_channel_target_keep_source_ownership() -> TestRe
     );
     let values = source_json(report.scene());
     assert_eq!(values.len(), 6);
-    for (prefix, key, raw) in [
+    for (coordinates, key, raw) in [
         (
-            "kind=animation;parent=-;index=0;",
+            (SourceObjectKind::Animation, None, 0),
             "org.baozi.gltf:extras",
             "{}",
         ),
         (
-            "kind=animation-sampler;parent=0;index=0;",
+            (SourceObjectKind::AnimationSampler, Some(0), 0),
             "org.baozi.gltf:extras",
             "null",
         ),
         (
-            "kind=animation-channel;parent=0;index=0;",
+            (SourceObjectKind::AnimationChannel, Some(0), 0),
             "org.baozi.gltf:extras",
             "false",
         ),
         (
-            "kind=animation-channel;parent=0;index=0;",
+            (SourceObjectKind::AnimationChannel, Some(0), 0),
             "org.baozi.gltf:target-extras",
             "0",
         ),
         (
-            "kind=animation-channel;parent=0;index=1;",
+            (SourceObjectKind::AnimationChannel, Some(0), 1),
             "org.baozi.gltf:extras",
             "true",
         ),
         (
-            "kind=animation-channel;parent=0;index=1;",
+            (SourceObjectKind::AnimationChannel, Some(0), 1),
             "org.baozi.gltf:target-extras",
             "1",
         ),
     ] {
         assert!(
-            values.iter().any(|v| v.locator.starts_with(prefix)
-                && v.key == key
-                && v.bytes == raw.as_bytes())
+            values
+                .iter()
+                .any(|v| source_coordinates(v.locator) == coordinates
+                    && v.key == key
+                    && v.bytes == raw.as_bytes())
         );
     }
     Ok(())
@@ -323,8 +331,8 @@ fn shared_animation_sampler_and_channel_target_keep_source_ownership() -> TestRe
 
 #[test]
 fn metadata_bytes_admit_the_exact_boundary_and_reject_one_byte_over() -> TestResult<()> {
-    // This limit also caps other canonical strings. Let the byte payload dominate those
-    // small source/operation labels so the exact boundary isolates metadata admission.
+    // This limit also caps other canonical strings. Let the byte payload dominate the
+    // identity and operation strings so the exact boundary isolates metadata admission.
     let raw = format!(r#"{{ "label" : "{}" }}"#, "x".repeat(4096));
     let json = format!(r#"{{"asset":{{"version":"2.0","extras":{raw}}}}}"#).into_bytes();
     let limit = "org.baozi.gltf:asset-extras".len() + "application/json".len() + raw.len();

@@ -309,6 +309,11 @@ fn validate_lineage<C: TypedStorageValidationControl>(
                 StoredSourceLocator::Indexed { .. } => {
                     cursors.wide = cursors.wide.checked_add(1)?;
                 }
+                StoredSourceLocator::Structural(locator) => {
+                    cursors.wide = cursors
+                        .wide
+                        .checked_add(locator.wide_value_count() as usize)?;
+                }
                 StoredSourceLocator::Namespaced { schema, value, .. } => {
                     let schema = consume_text(schema, &lineage.text, &mut cursors.text)?;
                     validate_namespaced_name(schema).ok()?;

@@ -3,7 +3,7 @@ mod common;
 use baozi_core::{
     AttributeElement, AttributeSemanticRef, ColorInterpretation, MaterialAssignment,
     MetadataOwnerRef, MetadataValueRef, ProvenanceKindRef, SceneSnapshotLimits, ShadingModel,
-    SourceObjectLocatorRef, TextureBlendOperation, TextureChannel, TextureRole,
+    SourceObjectKind, TextureBlendOperation, TextureChannel, TextureRole,
 };
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
@@ -11,7 +11,8 @@ use baozi_import::{
 };
 use common::{
     TestResult, assert_gltf_failure, expected_error, glb_with_json, import_assets,
-    import_assets_result, sidecar_options, triangle_bin, triangle_gltf, triangle_png,
+    import_assets_result, sidecar_options, source_coordinates, structural_locator, triangle_bin,
+    triangle_gltf, triangle_png,
 };
 use serde_json::{Value, json};
 
@@ -662,20 +663,23 @@ fn exact_layer_texture_and_transform_extras_keep_material_provenance_in_json_and
             json.clone()
         })?;
         let scene = report.scene();
-        let source = scene.source_identities().find(|source| matches!(source.locator(), SourceObjectLocatorRef::Namespaced { value, .. } if value.starts_with("kind=material;"))).unwrap();
-        let locator = format!(
-            "kind=material;parent=-;index=0;offset={};length={}",
-            offset + if glb { 20 } else { 0 },
-            material.len()
-        );
+        let source = scene
+            .source_identities()
+            .find(|source| {
+                structural_locator(source.locator())
+                    .is_some_and(|locator| locator.kind() == SourceObjectKind::Material)
+            })
+            .unwrap();
+        let locator = structural_locator(source.locator()).unwrap();
+        let offset = offset + if glb { 20 } else { 0 };
         assert_eq!(source.resource().identity(), SOURCE);
         assert_eq!(
-            source.locator(),
-            SourceObjectLocatorRef::Namespaced {
-                schema: "org.baozi.gltf:source-object",
-                schema_version: 1,
-                value: &locator
-            }
+            source_coordinates(locator),
+            (SourceObjectKind::Material, None, 0)
+        );
+        assert_eq!(
+            locator.byte_range(),
+            offset as u64..(offset + material.len()) as u64
         );
         let entries = source.metadata_entries().collect::<Vec<_>>();
         assert_eq!(entries.len(), 8);
@@ -712,7 +716,10 @@ fn exact_layer_texture_and_transform_extras_keep_material_provenance_in_json_and
         }
         for binding in scene.materials().next().unwrap().bindings() {
             assert!(scene.owner_provenance(binding.metadata_owner())?.any(|node| matches!(node.kind(), ProvenanceKindRef::Source(candidate) if candidate == source)));
-            assert!(scene.owner_provenance(binding.metadata_owner())?.any(|node| matches!(node.kind(), ProvenanceKindRef::Source(candidate) if matches!(candidate.locator(), SourceObjectLocatorRef::Namespaced { value, .. } if value.starts_with("kind=texture;")))));
+            assert!(scene.owner_provenance(binding.metadata_owner())?.any(|node| {
+                matches!(node.kind(), ProvenanceKindRef::Source(candidate)
+                    if structural_locator(candidate.locator()).is_some_and(|locator| locator.kind() == SourceObjectKind::Texture))
+            }));
         }
     }
     Ok(())

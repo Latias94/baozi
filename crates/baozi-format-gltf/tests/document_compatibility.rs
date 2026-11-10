@@ -5,11 +5,11 @@ use baozi_format_gltf::GltfFailureCode;
 use baozi_import::authoring::{Quat, Vec3};
 use baozi_import::{
     ImportDimension, ImportFailure, ImportLedgerSnapshot, ImportReport, ImportTerminalCause,
-    SourceObjectLocatorRef,
+    SourceObjectKind,
 };
 use common::{
     GltfTestOptions, TestResult, append_glb_chunk, assert_gltf_failure, expected_error,
-    glb_with_json, import_assets, import_assets_result,
+    glb_with_json, import_assets, import_assets_result, source_coordinates, structural_locator,
 };
 use serde_json::{Value, json};
 
@@ -243,15 +243,20 @@ fn sparse_mat4_replaces_only_the_second_bind_and_preserves_every_lane_bit() -> T
         }]}]
     });
     const SOURCE: &str = "sparse-binds.glb";
-    let bytes = append_glb_chunk(
-        glb_with_json(&serde_json::to_vec(&document)?),
-        b"BIN\0",
-        &binary,
-    );
+    let json = serde_json::to_vec(&document)?;
+    let bytes = append_glb_chunk(glb_with_json(&json), b"BIN\0", &binary);
     let (report, diagnostics) =
         import_assets(SOURCE, [(SOURCE, bytes)], GltfTestOptions::memory())?;
     assert!(diagnostics.is_empty());
     let scene = report.scene();
+    let source = scene.source_identities().next().unwrap();
+    assert_eq!(source.resource().identity(), SOURCE);
+    let locator = structural_locator(source.locator()).unwrap();
+    assert_eq!(
+        source_coordinates(locator),
+        (SourceObjectKind::Document, None, 0)
+    );
+    assert_eq!(locator.byte_range(), 20..(20 + json.len()) as u64);
     let skin = scene.skins().next().expect("selected skin");
     assert_eq!(skin.joint_count(), 2);
     let matrices = skin.inverse_bind_matrices().collect::<Vec<_>>();
@@ -280,17 +285,20 @@ fn sparse_mat4_replaces_only_the_second_bind_and_preserves_every_lane_bit() -> T
             }
             pending.extend(node.parents());
         }
-        for selector in [
-            "kind=accessor;parent=-;index=3;",
-            "kind=buffer-view;parent=-;index=3;",
-            "kind=buffer-view;parent=-;index=4;",
-            "kind=buffer-view;parent=-;index=5;",
+        for (kind, index) in [
+            (SourceObjectKind::Accessor, 3),
+            (SourceObjectKind::BufferView, 3),
+            (SourceObjectKind::BufferView, 4),
+            (SourceObjectKind::BufferView, 5),
         ] {
-            assert!(sources.iter().any(|source| {
-                source.resource().identity() == SOURCE
-                    && matches!(source.locator(), SourceObjectLocatorRef::Namespaced { value, .. }
-                        if value.starts_with(selector))
-            }), "skin must own the base, sparse selector and replacement sources: {selector}");
+            assert!(
+                sources.iter().any(|source| {
+                    source.resource().identity() == SOURCE
+                        && structural_locator(source.locator()).map(source_coordinates)
+                            == Some((kind, None, index))
+                }),
+                "skin must own the base, sparse selector and replacement sources: {kind:?} {index}"
+            );
         }
     }
     assert_released_without_dependencies(report.ledger());

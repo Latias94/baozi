@@ -58,6 +58,13 @@ pub(super) fn account_source_retention(
         SourceObjectLocator::Indexed { .. } => {
             checked_add(&mut metrics.wide_count, 1, "profile wide values")?;
         }
+        SourceObjectLocator::Structural(locator) => {
+            checked_add(
+                &mut metrics.wide_count,
+                u64::from(locator.wide_value_count()),
+                "profile wide values",
+            )?;
+        }
         SourceObjectLocator::Namespaced(locator) => {
             checked_add(
                 &mut metrics.lineage_text_bytes,
@@ -155,6 +162,10 @@ fn source_locator_cells(
     // These counts do not describe the inline StoredSourceLocator layout or physical cell visits.
     match locator {
         SourceObjectLocator::Indexed { .. } => Ok(9),
+        // Category and parent presence, followed by the present u64 fields.
+        SourceObjectLocator::Structural(locator) => {
+            Ok(2 + 8 * u64::from(locator.wide_value_count()))
+        }
         SourceObjectLocator::Namespaced(locator) => {
             let schema = usize_to_u64(
                 locator.schema_id().name().as_str().len(),

@@ -1069,7 +1069,7 @@ pub(super) fn submit_parts<'session>(
                 "glTF synthetic root has no unique projection",
             ));
         };
-        let projection = selected_sources.source(ctx, *projection)?.entity.id;
+        let projection = selected_sources.source(ctx, *projection)?.id;
         let projection_tag = match projection.kind {
             crate::source_map::SourceEntityKind::Document => 0_u8,
             crate::source_map::SourceEntityKind::Scene => 1_u8,

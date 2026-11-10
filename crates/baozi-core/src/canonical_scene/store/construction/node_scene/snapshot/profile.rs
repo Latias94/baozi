@@ -1,7 +1,7 @@
 use crate::canonical_scene::store::production::{
     CanonicalMetadataOwner, CanonicalProfileOwner, SessionOpaqueReason,
 };
-use crate::provenance::{DigestAlgorithm, SourceObjectKind};
+use crate::provenance::{DigestAlgorithm, SourceObjectKind, SourceObjectLocatorRef};
 
 use super::super::semantic::{
     NodeSceneProfileCursor, NodeSceneProfileDigest, NodeSceneProfileEvidence,
@@ -9,8 +9,8 @@ use super::super::semantic::{
     NodeSceneProfileMetadataEntry, NodeSceneProfileMetadataValue, NodeSceneProfileOperation,
     NodeSceneProfileOperationKind, NodeSceneProfileOwner, NodeSceneProfileProvenance,
     NodeSceneProfileProvenanceIndices, NodeSceneProfileProvenanceKind, NodeSceneProfileResource,
-    NodeSceneProfileResourceStability, NodeSceneProfileSource, NodeSceneProfileSourceLocator,
-    NodeSceneProfileStep, NodeSceneSemanticResult,
+    NodeSceneProfileResourceStability, NodeSceneProfileSource, NodeSceneProfileStep,
+    NodeSceneSemanticResult,
 };
 use super::{
     CanonicalDigestEncoder, NodeSceneSnapshotError, PRESENCE_ABSENT, PRESENCE_PRESENT, PreviewSink,
@@ -67,6 +67,9 @@ const SOURCE_LOCATOR_SCHEMA_VERSION: u8 = 6;
 const SOURCE_LOCATOR_VALUE: u8 = 7;
 const SOURCE_DISPLAY_NAME: u8 = 8;
 const SOURCE_CONTENT_DIGEST: u8 = 9;
+const SOURCE_OBJECT_PARENT_INDEX: u8 = 10;
+const SOURCE_OBJECT_BYTE_OFFSET: u8 = 11;
+const SOURCE_OBJECT_BYTE_LENGTH: u8 = 12;
 
 const PROVENANCE_DEPTH: u8 = 0;
 const PROVENANCE_PARENT_OFFSET: u8 = 1;
@@ -383,7 +386,7 @@ fn write_source(
     write_usize_field(transcript, work, SOURCE_RESOURCE, source.resource())?;
     write_bytes_field(transcript, work, SOURCE_FORMAT, source.format().as_bytes())?;
     match source.locator() {
-        NodeSceneProfileSourceLocator::Indexed { kind, index } => {
+        SourceObjectLocatorRef::Indexed { kind, index } => {
             write_u8_field(transcript, work, SOURCE_LOCATOR_KIND, 0)?;
             write_u8_field(
                 transcript,
@@ -393,7 +396,7 @@ fn write_source(
             )?;
             write_u64_field(transcript, work, SOURCE_OBJECT_INDEX, index)?;
         }
-        NodeSceneProfileSourceLocator::Namespaced {
+        SourceObjectLocatorRef::Namespaced {
             schema,
             schema_version,
             value,
@@ -407,6 +410,35 @@ fn write_source(
                 schema_version,
             )?;
             write_bytes_field(transcript, work, SOURCE_LOCATOR_VALUE, value.as_bytes())?;
+        }
+        SourceObjectLocatorRef::Structural(locator) => {
+            write_u8_field(transcript, work, SOURCE_LOCATOR_KIND, 2)?;
+            write_u8_field(
+                transcript,
+                work,
+                SOURCE_OBJECT_KIND,
+                encode_source_object_kind(locator.kind()),
+            )?;
+            write_u64_field(transcript, work, SOURCE_OBJECT_INDEX, locator.index())?;
+            write_field_header(transcript, work, SOURCE_OBJECT_PARENT_INDEX)?;
+            if let Some(parent) = locator.parent_index() {
+                transcript.tagged_u8(TAG_PRESENCE, PRESENCE_PRESENT)?;
+                transcript.tagged_u64(TAG_U64, parent)?;
+            } else {
+                transcript.tagged_u8(TAG_PRESENCE, PRESENCE_ABSENT)?;
+            }
+            write_u64_field(
+                transcript,
+                work,
+                SOURCE_OBJECT_BYTE_OFFSET,
+                locator.byte_offset(),
+            )?;
+            write_u64_field(
+                transcript,
+                work,
+                SOURCE_OBJECT_BYTE_LENGTH,
+                locator.byte_length(),
+            )?;
         }
     }
     write_optional_bytes_field(
@@ -1258,6 +1290,9 @@ const fn encode_source_object_kind(kind: SourceObjectKind) -> u8 {
         SourceObjectKind::Statement => 18,
         SourceObjectKind::Segment => 19,
         SourceObjectKind::Buffer => 20,
+        SourceObjectKind::BufferView => 21,
+        SourceObjectKind::Accessor => 22,
+        SourceObjectKind::AnimationSampler => 23,
     }
 }
 

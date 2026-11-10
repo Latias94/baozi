@@ -113,11 +113,13 @@ produce `models/textures/albedo.png` from origin `models/scene.obj` and referenc
 static same-authority resolver profile may issue this schema; custom resolvers remain
 `SessionOpaque(UnregisteredResolverIdentity)`.
 
-A source object locator is format-defined, deterministic, and typed: for example a glTF document
-index plus object kind, an OBJ statement/segment identity, or a PLY element row. Names may be
-included for display but are never the sole identity when a stable source index exists. A content
-digest can disambiguate changed resources; identity alone does not promise that two imports saw the
-same bytes.
+A source object locator is format-defined, deterministic, and typed. `Indexed` identifies a
+standard object by kind and original ordinal, such as an OBJ object or a PLY element row.
+`Structural` also retains the declaration's byte range in the original resource and an optional
+parent ordinal for nested arrays. In glTF, a primitive's parent ordinal identifies its mesh in the
+source JSON. A GLB declaration range includes the JSON chunk's offset in the primary resource.
+An external resource has its own source identity and never carries a range from the primary JSON.
+Names are display text; the separate content digest can disambiguate changed resources.
 
 `SourceIdentity` persists across scene generations and is expected to be stable across repeated
 imports while the resolver identity, format, and format object locator retain their meaning. Source

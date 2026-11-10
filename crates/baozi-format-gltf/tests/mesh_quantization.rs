@@ -8,14 +8,14 @@ use baozi_core::{
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::authoring::{AttributeDomain, MorphDeltaSemantic, Vec3};
 use baozi_import::{
-    FormatFailureDetailValue, ImportCause, ImportDimension, ScopeAbortCause,
-    SourceObjectLocatorRef, SourceScopeDisposition, SourceScopeEntityKind,
+    FormatFailureDetailValue, ImportCause, ImportDimension, ScopeAbortCause, SourceObjectKind,
+    SourceScopeDisposition, SourceScopeEntityKind,
 };
 use baozi_operation::{CancellationOrigin, ControlCause};
 use common::{
     TestResult, assert_gltf_failure, assert_resource_limit, controlled_import, expected_error,
     glb_with_json, gltf_failure, gltf_failure_reason, import_assets, import_assets_result,
-    import_assets_result_with_control, sidecar_options,
+    import_assets_result_with_control, sidecar_options, source_coordinates, structural_locator,
 };
 use serde_json::{Value, json};
 
@@ -625,33 +625,22 @@ fn every_added_tuple_retains_f32_values_in_dense_zero_base_and_sparse_overlay() 
                     if let ProvenanceKindRef::Source(source) = node.kind() {
                         assert_eq!(source.generation(), scene.generation());
                         resources.push(source.resource().identity());
-                        if let SourceObjectLocatorRef::Namespaced { value, .. } = source.locator() {
-                            locators.push(value);
+                        if let Some(locator) = structural_locator(source.locator()) {
+                            locators.push(source_coordinates(locator));
                         }
                     }
                     pending.extend(node.parents());
                 }
-                assert!(
-                    locators
-                        .iter()
-                        .any(|value| value.starts_with("kind=accessor;parent=-;index=4;"))
-                );
+                assert!(locators.contains(&(SourceObjectKind::Accessor, None, 4)));
                 assert!(resources.contains(&BINARY));
                 if storage != "zero-base" {
-                    assert!(
-                        locators
-                            .iter()
-                            .any(|value| value.starts_with("kind=buffer-view;parent=-;index=4;"))
-                    );
+                    assert!(locators.contains(&(SourceObjectKind::BufferView, None, 4)));
                 }
                 if storage != "dense" {
-                    for prefix in [
-                        "kind=buffer-view;parent=-;index=5;",
-                        "kind=buffer-view;parent=-;index=6;",
-                    ] {
+                    for index in [5, 6] {
                         assert!(
-                            locators.iter().any(|value| value.starts_with(prefix)),
-                            "{prefix}"
+                            locators.contains(&(SourceObjectKind::BufferView, None, index)),
+                            "missing buffer view {index}"
                         );
                     }
                 }
