@@ -237,10 +237,8 @@ fn copy_identity<'session>(
 mod tests {
     use super::*;
     use crate::authoring::{Presence, StaticSceneBuilder};
-    use crate::ledger::{ImportOperationControl, import_ledger_limits};
-    use crate::store::{
-        ImportStoreBootstrapRequirements, ImportStoreInvocationRoot, try_import_store_bootstrap,
-    };
+    use crate::ledger::ImportOperationControl;
+    use crate::store::{ImportStoreInvocationRoot, try_import_store_bootstrap};
     use baozi_core::__scene_integration::integration::SceneParseOutcome;
     use baozi_operation::{
         PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
@@ -255,9 +253,7 @@ mod tests {
         let account = factory
             .try_create_account(PhysicalStorageAccountLimits::new(u64::MAX, u64::MAX).unwrap())
             .unwrap();
-        let limits = import_ledger_limits(&limits).unwrap();
-        let requirements = ImportStoreBootstrapRequirements::for_node_scene(&limits).unwrap();
-        let mut bootstrap = Some(try_import_store_bootstrap(limits, requirements).unwrap());
+        let mut bootstrap = Some(try_import_store_bootstrap(&limits).unwrap());
         let mut action = Some(action);
         let mut root = ImportStoreInvocationRoot::new();
         let _finish = root

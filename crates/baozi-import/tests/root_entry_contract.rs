@@ -215,6 +215,28 @@ fn primary_byte_limit_preserves_original_ledger_failure_and_attempted_prefix() {
         0
     );
     assert_stopped_before_parser(&failure, &parse_calls);
+
+    let next = operation_failure(request.clone().read_bytes(
+        AssetPath::new("second.root-entry").expect("valid second primary path"),
+        b"12345",
+        ImportOperationControl::default(),
+    ));
+    assert!(matches!(
+        next.cause(),
+        ImportCause::Scope(abort)
+            if matches!(
+                abort.cause(),
+                ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
+                    class: CounterClass::Attempted,
+                    dimension: ImportDimension::PrimaryBytes,
+                    value: 5,
+                    limit: 3,
+                })
+            )
+    ));
+    assert_counters(&next, ImportDimension::PrimaryBytes, 5, 0);
+    assert_stopped_before_parser(&next, &parse_calls);
+    assert_counters(&failure, ImportDimension::PrimaryBytes, 9, 0);
 }
 
 #[test]

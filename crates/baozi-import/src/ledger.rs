@@ -4,8 +4,7 @@ use crate::store::{
     ImportStoreTerminalFailureClass,
 };
 use baozi_operation::{
-    DimensionPolicy, LedgerLimits, LedgerLimitsError, OperationControl, OperationOwner,
-    ProgressPhase, ProgressUnit,
+    DimensionPolicy, OperationControl, OperationOwner, ProgressPhase, ProgressUnit,
 };
 
 #[derive(Debug)]
@@ -278,7 +277,7 @@ impl ImportDimension {
         Self::DependencyAcquisitionWork,
     ];
 
-    fn policy(self, limits: &ResourceLimits) -> DimensionPolicy {
+    pub(crate) fn policy(self, limits: &ResourceLimits) -> DimensionPolicy {
         let counter = |limit| DimensionPolicy::counter(limit, limit, 0);
         let committed_counter = |limit| DimensionPolicy::counter(limit, limit, limit);
         let bytes = |limit| DimensionPolicy::reservable_bytes(limit, limit, 0, limit);
@@ -389,15 +388,6 @@ impl ImportDimension {
 
 const _: () =
     assert!(ImportDimension::ALL.len() == ImportDimension::DependencyAcquisitionWork as usize + 1);
-
-pub(crate) fn import_ledger_limits(
-    limits: &ResourceLimits,
-) -> Result<LedgerLimits<ImportDimension>, LedgerLimitsError<ImportDimension>> {
-    LedgerLimits::new(
-        limits.max_live_bytes,
-        ImportDimension::ALL.map(|dimension| (dimension, dimension.policy(limits))),
-    )
-}
 
 pub type ImportOperationControl = OperationControl<ImportProgressPhase, ImportProgressUnit>;
 /// Immutable owner of the unique retained terminal ledger, queried without copying its tables.
@@ -576,13 +566,8 @@ mod tests {
             ..ResourceLimits::default()
         };
 
-        let ledger = import_ledger_limits(&limits).expect("valid import ledger limits");
-        let count = ledger
-            .dimension(ImportDimension::DiagnosticCount)
-            .expect("diagnostic count is exhaustive");
-        let bytes = ledger
-            .dimension(ImportDimension::DiagnosticBytes)
-            .expect("diagnostic bytes are exhaustive");
+        let count = ImportDimension::DiagnosticCount.policy(&limits);
+        let bytes = ImportDimension::DiagnosticBytes.policy(&limits);
 
         assert_eq!(count.attempted_limit(), 2);
         assert_eq!(count.consumed_limit(), 2);

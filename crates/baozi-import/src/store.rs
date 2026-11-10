@@ -43,12 +43,12 @@ use baozi_operation::{
 };
 
 use crate::error::ScopeAbortCause;
+#[cfg(test)]
+use crate::ledger::ImportOperationControl;
 use crate::ledger::{
     ImportDimension, ImportLedgerPhase, ImportOperationOwner, ImportProgressPhase,
     ImportProgressUnit,
 };
-#[cfg(test)]
-use crate::ledger::{ImportOperationControl, import_ledger_limits};
 use crate::limits::ResourceLimits;
 use crate::metered_storage::AccountedVec;
 
@@ -724,7 +724,7 @@ const CANONICAL_STRUCTURAL_WORK_SEMANTIC: StoreDimensionSemanticId = StoreDimens
 /// plan owns those facts; bootstrap receives only the operation-native terminal capacities that
 /// must exist before any import work begins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ImportStoreBootstrapRequirements {
+struct ImportStoreBootstrapRequirements {
     terminal_writer_limits: RetainedStoreBatchLimits,
     max_failure_evidence_members: usize,
     work: ImportStoreWorkBudget,
@@ -733,12 +733,9 @@ pub(crate) struct ImportStoreBootstrapRequirements {
     published_outcome_evidence_limit: u64,
 }
 
-/// Caller-owned total work cap and its protected rich-failure subdivision.
-///
-/// The attempted and consumed totals include the protected terminal allowance. Bootstrap rejects
-/// unless every ordinary import dimension exactly fills the checked remainder.
+/// Total work cap and its protected rich-failure subdivision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ImportStoreWorkBudget {
+struct ImportStoreWorkBudget {
     total_attempted_work_limit: u64,
     total_consumed_work_limit: u64,
     failure_construction_work_limit: u64,
@@ -746,7 +743,7 @@ pub(crate) struct ImportStoreWorkBudget {
 }
 
 impl ImportStoreWorkBudget {
-    pub(crate) const fn new(
+    const fn new(
         total_attempted_work_limit: u64,
         total_consumed_work_limit: u64,
         failure_construction_work_limit: u64,
@@ -762,7 +759,7 @@ impl ImportStoreWorkBudget {
 }
 
 impl ImportStoreBootstrapRequirements {
-    pub(crate) fn new(
+    fn new(
         terminal_attribution_slots: usize,
         terminal_commitment_slots: usize,
         max_failure_evidence_members: usize,
@@ -813,9 +810,7 @@ impl ImportStoreBootstrapRequirements {
         )
     }
 
-    pub(crate) fn for_node_scene(
-        import_limits: &LedgerLimits<ImportDimension>,
-    ) -> Result<Self, ImportStoreBootstrapError> {
+    fn for_node_scene(ordinary_work_limits: (u64, u64)) -> Result<Self, ImportStoreBootstrapError> {
         let terminal_attribution_slots = scene_failure_evidence_member_count()
             .checked_add(1)
             .ok_or(StorePlanError::SizeOverflow)?;
@@ -823,22 +818,7 @@ impl ImportStoreBootstrapRequirements {
             .map_err(|_| StorePlanError::SizeOverflow)?;
         let canonical_structural_work_limit =
             maximum_scene_structural_work().ok_or(StorePlanError::SizeOverflow)?;
-        let (ordinary_attempted, ordinary_consumed) = ImportDimension::ALL.into_iter().try_fold(
-            (0_u64, 0_u64),
-            |(attempted, consumed), dimension| {
-                let policy = import_limits
-                    .dimension(dimension)
-                    .ok_or(ImportStoreBootstrapError::MissingImportDimensionPolicy { dimension })?;
-                Ok::<_, ImportStoreBootstrapError>((
-                    attempted
-                        .checked_add(policy.attempted_limit())
-                        .ok_or(StorePlanError::SizeOverflow)?,
-                    consumed
-                        .checked_add(policy.consumed_limit())
-                        .ok_or(StorePlanError::SizeOverflow)?,
-                ))
-            },
-        )?;
+        let (ordinary_attempted, ordinary_consumed) = ordinary_work_limits;
         let protected = scene_failure_terminal_work_requirement()?;
         let evidence_work = scene_failure_evidence_field_work();
         let work = ImportStoreWorkBudget::new(
@@ -1584,9 +1564,23 @@ fn project_store_ledger_cause(
 }
 
 pub(crate) fn try_import_store_bootstrap(
-    import_limits: LedgerLimits<ImportDimension>,
-    requirements: ImportStoreBootstrapRequirements,
+    limits: &ResourceLimits,
 ) -> Result<ImportStoreBootstrap, ImportStoreBootstrapError> {
+    let policies = ImportDimension::ALL.map(|dimension| dimension.policy(limits));
+    let ordinary_work_limits =
+        policies
+            .iter()
+            .try_fold((0_u64, 0_u64), |(attempted, consumed), policy| {
+                Ok::<_, StorePlanError>((
+                    attempted
+                        .checked_add(policy.attempted_limit())
+                        .ok_or(StorePlanError::SizeOverflow)?,
+                    consumed
+                        .checked_add(policy.consumed_limit())
+                        .ok_or(StorePlanError::SizeOverflow)?,
+                ))
+            })?;
+    let requirements = ImportStoreBootstrapRequirements::for_node_scene(ordinary_work_limits)?;
     let domain = StoreKeyDomain::try_new(IMPORT_STORE_CATALOG)
         .map_err(ImportStoreBootstrapError::KeyDomain)?;
     let vocabulary = ImportStoreVocabulary::try_admit(&domain)?;
@@ -1594,32 +1588,8 @@ pub(crate) fn try_import_store_bootstrap(
     let canonical_retained_member_policy = requirements.canonical_retained_member_policy();
     let canonical_structural_work_policy = requirements.canonical_structural_work_policy();
     let startup_outcome_evidence_policy =
-        DimensionPolicy::reservable_bytes(0, 0, 0, import_limits.operation_live_byte_limit())
+        DimensionPolicy::reservable_bytes(0, 0, 0, limits.max_live_bytes)
             .with_published_outcome_evidence_limit(requirements.published_outcome_evidence_limit);
-    let (ordinary_attempted_work_limit, ordinary_consumed_work_limit) = vocabulary
-        .dimensions
-        .iter()
-        .try_fold((0_u64, 0_u64), |(attempted, consumed), (dimension, _)| {
-            let policy = import_limits.dimension(*dimension).ok_or(
-                ImportStoreBootstrapError::MissingImportDimensionPolicy {
-                    dimension: *dimension,
-                },
-            )?;
-            Ok::<_, ImportStoreBootstrapError>((
-                attempted
-                    .checked_add(policy.attempted_limit())
-                    .ok_or(StorePlanError::SizeOverflow)?,
-                consumed
-                    .checked_add(policy.consumed_limit())
-                    .ok_or(StorePlanError::SizeOverflow)?,
-            ))
-        })?;
-    let ordinary_attempted_work_limit = ordinary_attempted_work_limit
-        .checked_add(requirements.canonical_structural_work_limit.get())
-        .ok_or(StorePlanError::SizeOverflow)?;
-    let ordinary_consumed_work_limit = ordinary_consumed_work_limit
-        .checked_add(requirements.canonical_structural_work_limit.get())
-        .ok_or(StorePlanError::SizeOverflow)?;
     let failure_terminal_work = RetainedStoreFailureTerminalWorkPlan::with_evidence_work(
         vocabulary.failure_terminal_work,
         requirements.max_failure_evidence_members,
@@ -1628,30 +1598,14 @@ pub(crate) fn try_import_store_bootstrap(
         requirements.work.total_attempted_work_limit,
         requirements.work.total_consumed_work_limit,
     )?;
-    if ordinary_attempted_work_limit != failure_terminal_work.ordinary_attempted_work_limit()
-        || ordinary_consumed_work_limit != failure_terminal_work.ordinary_consumed_work_limit()
-    {
-        return Err(ImportStoreBootstrapError::OrdinaryWorkPartitionMismatch {
-            actual_attempted: ordinary_attempted_work_limit,
-            expected_attempted: failure_terminal_work.ordinary_attempted_work_limit(),
-            actual_consumed: ordinary_consumed_work_limit,
-            expected_consumed: failure_terminal_work.ordinary_consumed_work_limit(),
-        });
-    }
     let failure_terminal_policy = failure_terminal_work.requirement().dimension_policy();
-    let store_limits = LedgerLimits::with_evidence_byte_limit(
-        import_limits.operation_live_byte_limit(),
-        import_limits.evidence_byte_limit(),
+    let store_limits = LedgerLimits::new(
+        limits.max_live_bytes,
         vocabulary
             .dimensions
             .iter()
-            .copied()
-            .map(|(dimension, key)| {
-                let policy = import_limits
-                    .dimension(dimension)
-                    .expect("the complete import policy was validated before store mapping");
-                (key, policy)
-            })
+            .zip(policies)
+            .map(|((_, key), policy)| (*key, policy))
             .chain([
                 (
                     vocabulary.startup_outcome_evidence,
@@ -1761,23 +1715,8 @@ const fn phase_index(phase: ImportLedgerPhase) -> usize {
 pub(crate) enum ImportStoreBootstrapError {
     KeyDomain(StoreKeyDomainCreateError),
     KeyAdmissionInvariant,
-    MissingImportDimensionPolicy {
-        dimension: ImportDimension,
-    },
-    OrdinaryWorkPartitionMismatch {
-        actual_attempted: u64,
-        expected_attempted: u64,
-        actual_consumed: u64,
-        expected_consumed: u64,
-    },
-    PublishedOutcomeEvidenceLimitTooSmall {
-        limit: u64,
-        required: u64,
-    },
-    PublishedCanonicalRetainedMemberLimitTooSmall {
-        limit: u64,
-        required: u64,
-    },
+    PublishedOutcomeEvidenceLimitTooSmall { limit: u64, required: u64 },
+    PublishedCanonicalRetainedMemberLimitTooSmall { limit: u64, required: u64 },
     StoreLedgerLimits(LedgerLimitsError<StoreDimensionKey>),
     LedgerPlan(StoreLedgerPlanError),
     StorePlan(StorePlanError),
@@ -1798,19 +1737,6 @@ impl fmt::Display for ImportStoreBootstrapError {
             Self::KeyAdmissionInvariant => {
                 formatter.write_str("cannot admit the normalized import store vocabulary")
             }
-            Self::MissingImportDimensionPolicy { dimension } => write!(
-                formatter,
-                "import store vocabulary has no policy for {dimension:?}"
-            ),
-            Self::OrdinaryWorkPartitionMismatch {
-                actual_attempted,
-                expected_attempted,
-                actual_consumed,
-                expected_consumed,
-            } => write!(
-                formatter,
-                "import ordinary work policy is {actual_attempted}/{actual_consumed}, expected the caller-owned protected remainder {expected_attempted}/{expected_consumed}"
-            ),
             Self::PublishedOutcomeEvidenceLimitTooSmall { limit, required } => write!(
                 formatter,
                 "import outcome-evidence publication limit {limit} is below the startup requirement {required}"
@@ -1849,8 +1775,6 @@ impl std::error::Error for ImportStoreBootstrapError {
             Self::LedgerPlan(cause) => Some(cause),
             Self::StorePlan(cause) => Some(cause),
             Self::KeyAdmissionInvariant
-            | Self::MissingImportDimensionPolicy { .. }
-            | Self::OrdinaryWorkPartitionMismatch { .. }
             | Self::PublishedOutcomeEvidenceLimitTooSmall { .. }
             | Self::PublishedCanonicalRetainedMemberLimitTooSmall { .. } => None,
         }
@@ -1900,28 +1824,6 @@ mod tests {
         assert!(size_of::<ImportStoreSessionOwner<'_>>() <= MAX_INLINE_SESSION_HANDLE_BYTES);
     }
 
-    fn ordinary_work_limits(import_limits: &LedgerLimits<ImportDimension>) -> (u64, u64) {
-        ImportDimension::ALL
-            .into_iter()
-            .try_fold((0_u64, 0_u64), |(attempted, consumed), dimension| {
-                let policy = import_limits
-                    .dimension(dimension)
-                    .expect("the admitted import dimension has a policy");
-                Some((
-                    attempted.checked_add(policy.attempted_limit())?,
-                    consumed.checked_add(policy.consumed_limit())?,
-                ))
-            })
-            .expect("default import aggregate work fits u64")
-    }
-
-    fn requirements_for(
-        import_limits: &LedgerLimits<ImportDimension>,
-    ) -> ImportStoreBootstrapRequirements {
-        ImportStoreBootstrapRequirements::for_node_scene(import_limits)
-            .expect("test retained-store requirements are valid")
-    }
-
     #[test]
     fn source_graph_limits_do_not_shrink_canonical_relation_envelopes() {
         let limits = ResourceLimits {
@@ -1945,10 +1847,8 @@ mod tests {
         limits: ResourceLimits,
         control: ImportOperationControl,
     ) -> (ImportStoreSessionOwner<'inv>, PhysicalStorageAccount) {
-        let import_limits = import_ledger_limits(&limits).expect("test import policy is valid");
-        let requirements = requirements_for(&import_limits);
-        let bootstrap = try_import_store_bootstrap(import_limits, requirements)
-            .expect("test import store bootstrap must be valid");
+        let bootstrap =
+            try_import_store_bootstrap(&limits).expect("test import store bootstrap must be valid");
         let factory = PhysicalStorageAccountFactory::try_new(
             PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1)
                 .expect("test factory limits are valid"),
@@ -2185,10 +2085,7 @@ mod tests {
 
     #[test]
     fn bootstrap_maps_the_complete_import_vocabulary_into_one_store_domain() {
-        let import_limits =
-            import_ledger_limits(&ResourceLimits::default()).expect("test import policy is valid");
-        let requirements = requirements_for(&import_limits);
-        let bootstrap = try_import_store_bootstrap(import_limits, requirements)
+        let bootstrap = try_import_store_bootstrap(&ResourceLimits::default())
             .expect("default import store bootstrap must be valid");
         let ImportStoreBootstrap {
             vocabulary,
@@ -2205,7 +2102,10 @@ mod tests {
         for (phase, key) in vocabulary.phases {
             assert_eq!(key.semantic_id(), import_phase_semantic_id(phase));
         }
-        for (dimension, key) in vocabulary.dimensions {
+        for ((dimension, key), expected) in
+            vocabulary.dimensions.into_iter().zip(ImportDimension::ALL)
+        {
+            assert_eq!(dimension, expected);
             assert_eq!(key.semantic_id(), import_dimension_semantic_id(dimension));
         }
         assert_eq!(
@@ -2228,10 +2128,7 @@ mod tests {
 
     #[test]
     fn bootstrap_starts_and_resolves_one_session_outcome_owner() {
-        let import_limits =
-            import_ledger_limits(&ResourceLimits::default()).expect("test import policy is valid");
-        let requirements = requirements_for(&import_limits);
-        let bootstrap = try_import_store_bootstrap(import_limits, requirements)
+        let bootstrap = try_import_store_bootstrap(&ResourceLimits::default())
             .expect("default import store bootstrap must be valid");
         let factory = PhysicalStorageAccountFactory::try_new(
             PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1)
@@ -3566,136 +3463,11 @@ mod tests {
             max_work_units: u64::MAX,
             ..ResourceLimits::default()
         };
-        let requirements = ImportStoreBootstrapRequirements::new(
-            2,
-            2,
-            1,
-            ImportStoreWorkBudget::new(u64::MAX, u64::MAX, 1, 1),
-            1,
-            4,
-            4,
-        )
-        .expect("the startup envelope is structurally valid");
-
-        let import_limits = import_ledger_limits(&limits).expect("test import policy is valid");
         assert!(matches!(
-            ImportStoreBootstrapRequirements::for_node_scene(&import_limits),
+            try_import_store_bootstrap(&limits),
             Err(ImportStoreBootstrapError::StorePlan(
                 StorePlanError::SizeOverflow
             ))
-        ));
-        assert!(matches!(
-            try_import_store_bootstrap(import_limits, requirements),
-            Err(ImportStoreBootstrapError::StorePlan(
-                StorePlanError::SizeOverflow
-            ))
-        ));
-    }
-
-    #[test]
-    fn requirements_and_bootstrap_reject_an_incomplete_supplied_import_policy() {
-        let complete =
-            import_ledger_limits(&ResourceLimits::default()).expect("test import policy is valid");
-        let requirements = requirements_for(&complete);
-        let missing = ImportDimension::DependencyAcquisitionWork;
-        let incomplete = LedgerLimits::with_evidence_byte_limit(
-            complete.operation_live_byte_limit(),
-            complete.evidence_byte_limit(),
-            ImportDimension::ALL
-                .into_iter()
-                .filter(|dimension| *dimension != missing)
-                .map(|dimension| {
-                    (
-                        dimension,
-                        complete
-                            .dimension(dimension)
-                            .expect("the complete import policy contains every dimension"),
-                    )
-                }),
-        )
-        .expect("individual policies remain valid without the omitted import dimension");
-        assert!(matches!(
-            ImportStoreBootstrapRequirements::for_node_scene(&incomplete),
-            Err(ImportStoreBootstrapError::MissingImportDimensionPolicy { dimension })
-                if dimension == missing
-        ));
-        assert!(matches!(
-            try_import_store_bootstrap(incomplete, requirements),
-            Err(ImportStoreBootstrapError::MissingImportDimensionPolicy { dimension })
-                if dimension == missing
-        ));
-    }
-
-    #[test]
-    fn bootstrap_rejects_a_total_that_does_not_leave_the_exact_ordinary_remainder() {
-        let limits = ResourceLimits::default();
-        let import_limits = import_ledger_limits(&limits).expect("test import policy is valid");
-        let (ordinary_attempted, ordinary_consumed) = ordinary_work_limits(&import_limits);
-        let structural_work = 4;
-        let protected =
-            RetainedStoreFailureTerminalWorkPlan::requirement_for_evidence_work(1, 1, 1)
-                .expect("test protected terminal work is valid");
-        let work = ImportStoreWorkBudget::new(
-            ordinary_attempted + structural_work + protected.attempted_work_limit() - 1,
-            ordinary_consumed + structural_work + protected.consumed_work_limit(),
-            1,
-            1,
-        );
-        let requirements =
-            ImportStoreBootstrapRequirements::new(2, 2, 1, work, structural_work, 4, 4)
-                .expect("the writer and publication envelope is valid");
-
-        assert!(matches!(
-            try_import_store_bootstrap(import_limits, requirements),
-            Err(ImportStoreBootstrapError::OrdinaryWorkPartitionMismatch {
-                actual_attempted,
-                expected_attempted,
-                actual_consumed,
-                expected_consumed,
-            }) if actual_attempted == ordinary_attempted + structural_work
-                && expected_attempted == ordinary_attempted + structural_work - 1
-                && actual_consumed == ordinary_consumed + structural_work
-                && expected_consumed == ordinary_consumed + structural_work
-        ));
-    }
-
-    #[test]
-    fn bootstrap_rejects_a_consumed_total_below_the_exact_ordinary_remainder() {
-        let limits = ResourceLimits::default();
-        let import_limits = import_ledger_limits(&limits).expect("test import policy is valid");
-        let (ordinary_attempted, ordinary_consumed) = ordinary_work_limits(&import_limits);
-        let structural_work = 4;
-        let protected =
-            RetainedStoreFailureTerminalWorkPlan::requirement_for_evidence_work(1, 1, 1)
-                .expect("test protected terminal work is valid");
-        let work = ImportStoreWorkBudget::new(
-            ordinary_attempted + structural_work + protected.attempted_work_limit(),
-            ordinary_consumed + structural_work + protected.consumed_work_limit() - 1,
-            1,
-            1,
-        );
-        let requirements = ImportStoreBootstrapRequirements::new(
-            2,
-            2,
-            1,
-            work,
-            structural_work,
-            4,
-            STARTUP_OUTCOME_EVIDENCE_TOTAL,
-        )
-        .expect("the writer and publication envelope is valid");
-
-        assert!(matches!(
-            try_import_store_bootstrap(import_limits, requirements),
-            Err(ImportStoreBootstrapError::OrdinaryWorkPartitionMismatch {
-                actual_attempted,
-                expected_attempted,
-                actual_consumed,
-                expected_consumed,
-            }) if actual_attempted == ordinary_attempted + structural_work
-                && expected_attempted == ordinary_attempted + structural_work
-                && actual_consumed == ordinary_consumed + structural_work
-                && expected_consumed == ordinary_consumed + structural_work - 1
         ));
     }
 

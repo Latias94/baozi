@@ -11,7 +11,7 @@ use crate::error::{
 use crate::format::{DetectionOutcome, Probe, ReadConfidence, discard_untrusted_panic_payload};
 use crate::ledger::{
     ImportDimension, ImportLedgerPhase, ImportOperationControl, ImportProgressPhase,
-    ImportProgressUnit, ImportTerminalCause, import_ledger_limits, tighten_selected_format_limits,
+    ImportProgressUnit, ImportTerminalCause, tighten_selected_format_limits,
 };
 use crate::limits::ResourceLimits;
 use crate::loss::ImportLossEvidence;
@@ -31,7 +31,7 @@ use crate::source_scope::{LiveSourceScopeRecord, SourceScopeRecord};
 #[cfg(test)]
 use crate::store::ImportStoreBodyParts;
 use crate::store::{
-    ImportRootExecution, ImportStoreBootstrap, ImportStoreBootstrapRequirements,
+    ImportRootExecution, ImportStoreBootstrap, ImportStoreBootstrapError,
     ImportStoreFailureCauseAuthority, ImportStoreFinish, ImportStoreFinishRequest,
     ImportStoreInvocationRoot, ImportStoreReservation, ImportStoreSceneBoundary,
     ImportStoreSessionOwner, ImportStoreTerminalEvidence, ImportStoreTerminalOutcome, finish_scene,
@@ -44,7 +44,7 @@ use baozi_io::{
     AssetOpenStage, AssetPath, AuthorityDomain, OpenedAsset,
 };
 use baozi_operation::__retained_store_integration::activation::CanonicalBoundBodyError;
-use baozi_operation::{ControlCause, LedgerLimits, LedgerLimitsError, PhysicalStorageAccount};
+use baozi_operation::{ControlCause, LedgerLimitsError, PhysicalStorageAccount};
 use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -82,13 +82,14 @@ pub fn import_asset(
     source: AssetPath,
     control: ImportOperationControl,
 ) -> ImportResult<ImportReport> {
-    import_asset_with_resolver_and_ledger_limits(
+    run_import_session(
         request,
         io,
         source,
         ResolverBinding::registered(same_authority_resolver_v1()),
+        None,
         control,
-        import_ledger_limits(request.limits()),
+        try_import_store_bootstrap(request.limits()),
     )
 }
 
@@ -104,29 +105,15 @@ pub fn import_asset_with_resolver(
     resolver: &dyn DependencyResolver,
     control: ImportOperationControl,
 ) -> ImportResult<ImportReport> {
-    import_asset_with_resolver_and_ledger_limits(
+    run_import_session(
         request,
         io,
         source,
         ResolverBinding::custom(resolver),
+        None,
         control,
-        import_ledger_limits(request.limits()),
+        try_import_store_bootstrap(request.limits()),
     )
-}
-
-#[allow(
-    clippy::result_large_err,
-    reason = "terminal import failures retain complete bounded session evidence without heap indirection"
-)]
-fn import_asset_with_resolver_and_ledger_limits<'a>(
-    request: &ImportPlan,
-    io: &dyn AssetIo,
-    source: AssetPath,
-    resolver: ResolverBinding<'a>,
-    control: ImportOperationControl,
-    ledger_limits: Result<LedgerLimits<ImportDimension>, LedgerLimitsError<ImportDimension>>,
-) -> ImportResult<ImportReport> {
-    run_import_session(request, io, source, resolver, None, control, ledger_limits)
 }
 
 /// Imports an immutable caller-owned byte slice through one directly admitted primary snapshot.
@@ -144,7 +131,7 @@ pub fn import_bytes(
     bytes: &[u8],
     control: ImportOperationControl,
 ) -> ImportResult<ImportReport> {
-    let ledger_limits = import_ledger_limits(request.limits());
+    let bootstrap = try_import_store_bootstrap(request.limits());
     let primary_io = DirectBytesAuthority::new();
     run_import_session(
         request,
@@ -153,7 +140,7 @@ pub fn import_bytes(
         ResolverBinding::custom(&DenyDependencies),
         Some(bytes),
         control,
-        ledger_limits,
+        bootstrap,
     )
 }
 
@@ -161,18 +148,17 @@ pub fn import_bytes(
 // have no session evidence and do not need the complete operation-failure owner.
 fn prepare_import_entry(
     request: &ImportPlan,
-    ledger_limits: Result<LedgerLimits<ImportDimension>, LedgerLimitsError<ImportDimension>>,
+    bootstrap: Result<ImportStoreBootstrap, ImportStoreBootstrapError>,
 ) -> Result<(PhysicalStorageAccount, ImportStoreBootstrap), ImportInitializationError> {
-    let import_limits = ledger_limits.map_err(ImportInitializationError::ledger_limits)?;
+    let bootstrap = bootstrap.map_err(|cause| match cause {
+        ImportStoreBootstrapError::StoreLedgerLimits(LedgerLimitsError::Evidence { cause }) => {
+            ImportInitializationError::ledger_limits(LedgerLimitsError::Evidence { cause })
+        }
+        _ => ImportInitializationError::retained_store("retained-store-plan-rejected"),
+    })?;
     let account = request.try_create_storage_account().map_err(|_| {
         ImportInitializationError::retained_store("physical-storage-account-unavailable")
     })?;
-    let requirements =
-        ImportStoreBootstrapRequirements::for_node_scene(&import_limits).map_err(|_| {
-            ImportInitializationError::retained_store("retained-store-bootstrap-rejected")
-        })?;
-    let bootstrap = try_import_store_bootstrap(import_limits, requirements)
-        .map_err(|_| ImportInitializationError::retained_store("retained-store-plan-rejected"))?;
     Ok((account, bootstrap))
 }
 
@@ -187,10 +173,10 @@ fn run_import_session(
     resolver: ResolverBinding<'_>,
     bytes: Option<&[u8]>,
     control: ImportOperationControl,
-    ledger_limits: Result<LedgerLimits<ImportDimension>, LedgerLimitsError<ImportDimension>>,
+    bootstrap: Result<ImportStoreBootstrap, ImportStoreBootstrapError>,
 ) -> ImportResult<ImportReport> {
     let (account, bootstrap) =
-        prepare_import_entry(request, ledger_limits).map_err(ImportRunError::initialization)?;
+        prepare_import_entry(request, bootstrap).map_err(ImportRunError::initialization)?;
     let (ledger_plan, start_plan, bootstrap) = bootstrap.into_bound_parts();
     let mut host = ImportStoreInvocationRoot::new();
     let mut source = Some(source);
@@ -272,10 +258,10 @@ fn try_start_store<'inv>(
     parts: ImportStoreBodyParts<'inv>,
     request: &ImportPlan,
     control: ImportOperationControl,
-    ledger_limits: Result<LedgerLimits<ImportDimension>, LedgerLimitsError<ImportDimension>>,
+    bootstrap: Result<ImportStoreBootstrap, ImportStoreBootstrapError>,
 ) -> Result<ImportStoreSessionOwner<'inv>, ImportRunError> {
     let (account, bootstrap) =
-        prepare_import_entry(request, ledger_limits).map_err(ImportRunError::initialization)?;
+        prepare_import_entry(request, bootstrap).map_err(ImportRunError::initialization)?;
     ImportStoreSessionOwner::try_start_in_body(parts, control, &account, bootstrap).map_err(
         |_cause| ImportRunError::retained_store_initialization("retained-store-start-rejected"),
     )
@@ -1753,11 +1739,9 @@ mod tests {
             observed_calls.fetch_add(1, Ordering::SeqCst);
             ProgressDecision::Continue
         });
-        let injected = LedgerLimitsError::Evidence {
-            cause: LedgerEvidenceError::AllocationFailed {
-                purpose: LedgerEvidencePurpose::Dimensions,
-                requested_bytes: 128,
-            },
+        let injected = LedgerEvidenceError::AllocationFailed {
+            purpose: LedgerEvidencePurpose::Dimensions,
+            requested_bytes: 128,
         };
         let source = AssetPath::new("asset.init").expect("valid test path");
 
@@ -1770,37 +1754,44 @@ mod tests {
             },
             || {
                 catch_unwind(AssertUnwindSafe(|| {
-                    import_asset_with_resolver_and_ledger_limits(
+                    run_import_session(
                         &request,
                         &io,
                         source,
                         ResolverBinding::custom(&DenyDependencies),
+                        None,
                         control,
-                        Err(injected.clone()),
+                        Err(ImportStoreBootstrapError::StoreLedgerLimits(
+                            LedgerLimitsError::Evidence { cause: injected },
+                        )),
                     )
                 }))
             },
         );
         #[cfg(not(feature = "tracing"))]
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            import_asset_with_resolver_and_ledger_limits(
+            run_import_session(
                 &request,
                 &io,
                 source,
                 ResolverBinding::custom(&DenyDependencies),
+                None,
                 control,
-                Err(injected.clone()),
+                Err(ImportStoreBootstrapError::StoreLedgerLimits(
+                    LedgerLimitsError::Evidence { cause: injected },
+                )),
             )
         }));
         let error = outcome
             .expect("ledger initialization failure must not unwind")
             .expect_err("injected ledger initialization must fail");
+        let expected = LedgerLimitsError::Evidence { cause: injected };
 
         assert!(matches!(
             &error,
             ImportRunError::Initialization {
                 source: ImportInitializationError::LedgerLimits { source }
-            } if source == &injected
+            } if source == &expected
         ));
         assert!(error.operation_failure().is_none());
         let initialization_source = Error::source(&error)
@@ -1809,7 +1800,7 @@ mod tests {
         let limits_source = Error::source(initialization_source)
             .and_then(|source| source.downcast_ref::<LedgerLimitsError<ImportDimension>>())
             .expect("run error must retain the typed limits source");
-        assert_eq!(limits_source, &injected);
+        assert_eq!(limits_source, &expected);
         assert!(
             Error::source(limits_source)
                 .and_then(|source| source.downcast_ref::<LedgerEvidenceError>())
@@ -1846,7 +1837,7 @@ mod tests {
                     parts,
                     &request,
                     ImportOperationControl::default(),
-                    import_ledger_limits(request.limits()),
+                    try_import_store_bootstrap(request.limits()),
                 )
                 .expect("the retained import store must start");
                 let mut data = ImportSessionData::new(

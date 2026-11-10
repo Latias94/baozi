@@ -2,11 +2,8 @@
 
 use super::*;
 use crate::authoring::{Presence, StaticSceneBuilder};
-use crate::ledger::{ImportOperationControl, import_ledger_limits};
-use crate::store::{
-    ImportStoreBodyParts, ImportStoreBootstrapRequirements, ImportStoreInvocationRoot,
-    try_import_store_bootstrap,
-};
+use crate::ledger::ImportOperationControl;
+use crate::store::{ImportStoreBodyParts, ImportStoreInvocationRoot, try_import_store_bootstrap};
 use crate::{SourceScopeDisposition, TextInputOptions};
 use baozi_core::__scene_integration::integration::SceneParseOutcome;
 use baozi_operation::{
@@ -25,9 +22,7 @@ fn start_store<'inv>(
     let account = factory
         .try_create_account(PhysicalStorageAccountLimits::new(u64::MAX, u64::MAX).unwrap())
         .unwrap();
-    let import_limits = import_ledger_limits(&limits).expect("test import limits are valid");
-    let requirements = ImportStoreBootstrapRequirements::for_node_scene(&import_limits).unwrap();
-    let bootstrap = try_import_store_bootstrap(import_limits, requirements).unwrap();
+    let bootstrap = try_import_store_bootstrap(&limits).unwrap();
     let owner = ImportStoreSessionOwner::try_start_in_body(
         parts,
         ImportOperationControl::default(),

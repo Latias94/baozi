@@ -415,9 +415,23 @@ fn selected_text_profile_freezes_per_dimension_minima_without_raising_request_li
             LossPolicy::preserve_or_fail(),
         );
 
-        read_bytes(&request, SOURCE_BYTES).expect("input is below every effective text limit");
+        let first =
+            read_bytes(&request, SOURCE_BYTES).expect("input is below every effective text limit");
+        let second = read_bytes(&request.clone(), SOURCE_BYTES)
+            .expect("a cloned plan must start a fresh ledger before selected-limit tightening");
 
-        assert_eq!(parse_calls.load(Ordering::Acquire), 1);
+        assert_eq!(parse_calls.load(Ordering::Acquire), 2);
+        let first_primary = first
+            .ledger()
+            .dimension(ImportDimension::PrimaryBytes)
+            .expect("first primary byte dimension");
+        let second_primary = second
+            .ledger()
+            .dimension(ImportDimension::PrimaryBytes)
+            .expect("second primary byte dimension");
+        assert_eq!(first_primary.attempted(), SOURCE_BYTES.len() as u64);
+        assert_eq!(second_primary.attempted(), first_primary.attempted());
+        assert_eq!(second_primary.consumed(), first_primary.consumed());
         let effective = captured_limits
             .lock()
             .expect("captured-limit mutex must remain available")
