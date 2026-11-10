@@ -123,6 +123,30 @@ first-touch state and allocation initialization. They do not isolate one of thos
 the complete remaining root cause. Subsequent-call times never replace the required fresh-child
 performance qualification.
 
+## Remaining read-only preparation and extraction
+
+The same 43-span capture already contains coarse read-only attribution; no new target execution is
+needed to recover it. These are medians in microseconds from that existing diagnostic source.
+
+| Stage | STL1 | GLB1 | OBJ grid2 |
+| --- | ---: | ---: | ---: |
+| Read-only preparation endpoint | 3.146 | 3.105 | 3.125 |
+| Effect discovery inside preparation | 1.063 | 1.063 | 1.063 |
+| Preparation outside that child | 2.084 | 2.021 | 2.021 |
+| Extraction endpoint | 2.021 | 2.688 | 2.917 |
+| World-transform construction inside extraction | 0.480 | 0.563 | 0.458 |
+| Placement output inside extraction | 0.146 | 0.188 | 0.146 |
+| Extraction outside those children | 1.459 | 1.688 | 2.022 |
+
+Preparation outside effect discovery includes caller target collection, control finalization,
+report construction and release. The capture does not separate those costs, so it cannot identify
+one as the dominant remaining cause. Extraction outside world transforms and placements contains
+the actual draw readers, scalar copies and owned output allocation. For repeated OBJ1024 this
+remainder grows to 20.292 us, while world transforms and placements remain 0.646 / 0.208 us.
+Optimizing transform construction alone cannot be assumed to fix extraction generally. The small
+endpoints are close enough to marker and timer overhead that narrower attribution needs an
+explicit uncertainty check before another implementation experiment.
+
 ## Established cause and next decision
 
 The large-OBJ regression has a stronger causal result: native samples located generic per-scalar
