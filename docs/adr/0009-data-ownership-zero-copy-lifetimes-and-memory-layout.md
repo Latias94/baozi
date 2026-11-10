@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-09
-updated: 2026-08-19
+updated: 2026-11-11
 authors:
   - Codex
 decision_type: architecture
@@ -232,12 +232,19 @@ Parsers must avoid unbounded growth patterns on large assets:
 Canonical public flow:
 
 ```text
-core SceneConstruction -> non-owning SceneDraft descriptor -> central validation -> ValidatedScene
-ValidatedScene -> SceneEdit -> central validation -> new ValidatedScene
+authoring submission -> core-owned typed tables -> central validation -> private candidate
+private candidate -> originating operation acceptance and final publication -> ValidatedScene
+ValidatedScene -> private edit transaction -> central validation -> candidate -> new ValidatedScene
 ```
 
-`SceneEdit` is the only canonical mutation transaction. It shares unchanged owned storage, builds
-affected replacements privately, and publishes a new generation only after central validation.
+The parser returns `ParseResult<()>`; the session retains the actual validated candidate and its
+originating operation identity. No public draft descriptor or detachable validation proof crosses
+the format boundary. Final publication retains the original operation's control, destination and
+generation obligations.
+
+The core edit transaction is the only canonical mutation boundary. It shares unchanged owned
+storage, builds affected replacements privately, and publishes a new generation only after central
+validation.
 Postprocess and user-authored changes use this same boundary; neither mutates a `ValidatedScene` in
 place. This ADR supplies the lower-level ownership and representation boundary consumed by ADR 0032;
 exact remap, rollback, and derived-data rules remain authoritative there. The reference is not a

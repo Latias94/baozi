@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-09
-updated: 2026-11-01
+updated: 2026-11-11
 authors:
   - Codex
 decision_type: architecture
@@ -48,7 +48,7 @@ authorities:
 
 | Contract | Authority |
 | --- | --- |
-| `SceneConstruction`, `SceneDraft`, `ValidatedScene`, and `SceneEdit` states | ADR 0045 |
+| Authority-free construction, private validated candidates, published `ValidatedScene`, and edit transactions | ADR 0045 |
 | scene-space and numeric conventions | ADR 0008 |
 | primitive topology and Vertex/Corner/Face/Instance domains | ADR 0030 |
 | operation descriptors, read/write sets, remaps, loss records, invalidation, and `SceneEdit` transaction/commit/rollback | ADR 0032 |

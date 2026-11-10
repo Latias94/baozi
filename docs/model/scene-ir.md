@@ -29,26 +29,30 @@ stateDiagram-v2
     SceneConstruction --> PendingCandidate: outer context submits bounded authoring
     PendingCandidate --> ValidatedSceneG: successful parse, validation and finalization
     PendingCandidate --> [*]: parse, validation or control fails
-    ValidatedSceneG --> SceneEdit: begin edit
-    SceneEdit --> PrivateCandidate: apply declared effects
-    PrivateCandidate --> SceneEdit: local checks pass
-    SceneEdit --> ValidatedSceneNext: full central validation and commit
-    SceneEdit --> ValidatedSceneG: cancel or fail; input unchanged
+    ValidatedSceneG --> SceneEditTransaction: borrow input and declared replacements
+    SceneEditTransaction --> SceneEditCandidate: build actual tables and centrally validate
+    SceneEditCandidate --> ValidatedSceneNext: final control, generation and commit
+    SceneEditTransaction --> ValidatedSceneG: cancel or fail; input unchanged
+    SceneEditCandidate --> ValidatedSceneG: cancel or fail; input unchanged
 ```
 
-- The opaque core-owned `SceneConstruction` continuation owns unvalidated construction state. An
-  import session retains the sole outcome owner and lends a selected parser one `ParseContext`.
-  Short execution regions borrow its work, storage and control without retaining the context in
-  containers or authoring values.
+- The opaque core-owned `SceneConstruction` description carries a bounded authoring batch without
+  operation or publication authority. An import session retains the sole operation and outcome
+  owner and lends a selected parser one `ParseContext`. Short execution regions borrow its work,
+  storage and control without retaining the context in containers or authoring values.
 - A format stages authoring values, submits them through the outer context and returns
-  `ParseResult<()>`. The pending candidate remains private to its session, coupled to its exact
-  construction brand. An error, panic or cancellation after submission prevents publication.
-- The central validator in `baozi-core` is the only constructor of `ValidatedScene`. Import sessions,
-  postprocess code, and downstream producers may call it, but cannot forge its proof.
+  `ParseResult<()>`. Submission builds and centrally validates the actual typed table owners. The
+  pending candidate retains those owners and the exact originating operation identity. An error,
+  panic or cancellation after submission prevents publication. Validation interruption preserves
+  the completed draft boundary without issuing a proof or committing an output.
+- Only `baozi-core` can establish the central validation proof. Publication also requires acceptance
+  by the originating operation, final control and destination eligibility before a fresh generation
+  is committed as one `ValidatedScene`.
 - `ValidatedScene` exposes read-only views and typed iterators. Its collections are not publicly
   mutable.
-- `SceneEdit` isolates replacements and scratch state from its input. A successful commit publishes a
-  fresh generation after full validation; failure and cancellation publish nothing.
+- `SceneEditTransaction` borrows its input and prepared replacements until construction completes.
+  Its `SceneEditCandidate` then owns the actual validated tables and separate edit evidence. A
+  successful commit publishes a fresh generation; failure and cancellation leave the input intact.
 
 The common import-and-inspect workflow therefore uses `ImportReport::scene()` without exposing proof
 internals. Mutation is an explicit opt-in operation rather than a property of ordinary scene access.
