@@ -276,6 +276,7 @@ impl PostProcessRunOutcome {
     }
 
     /// Consumes the success into the Scene owner and invocation report.
+    #[inline(always)]
     pub fn into_parts(self) -> (ValidatedScene, PostProcessReport) {
         (self.scene, self.report)
     }

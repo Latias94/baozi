@@ -40,6 +40,7 @@ impl Drop for Selection<'_> {
 }
 
 impl Host {
+    #[inline(always)]
     pub(super) fn new(control: RuntimePostProcessControl, maximum: u64) -> Self {
         Self {
             control,
@@ -51,6 +52,7 @@ impl Host {
         }
     }
 
+    #[inline(always)]
     fn unit<T>(&mut self, action: impl FnOnce() -> T) -> Result<T, PreparationCause> {
         if usize::from(self.debt) == MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS {
             self.control
@@ -78,6 +80,7 @@ impl Host {
         Ok(value)
     }
 
+    #[inline(always)]
     pub(super) fn inspect(
         &mut self,
         scene: &ValidatedScene,
@@ -152,6 +155,7 @@ impl Host {
         }
     }
 
+    #[inline(always)]
     fn needs_edit(
         &mut self,
         primitive: PrimitiveRef<'_>,
@@ -245,6 +249,7 @@ impl Host {
         Ok(())
     }
 
+    #[inline(always)]
     pub(super) fn into_parts(self) -> (RuntimePostProcessControl, PostProcessResourceEvidence) {
         (
             self.control,

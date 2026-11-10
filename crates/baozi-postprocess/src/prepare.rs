@@ -66,6 +66,7 @@ impl SelectionEvidenceWork {
 /// duplicate-target or topology checks. Successfully resolved targets are processed in canonical
 /// Scene mesh/primitive order, independently of the caller's order.
 #[allow(clippy::result_large_err)]
+#[inline(always)]
 pub fn prepare_triangles(
     input: ValidatedScene,
     targets: &[PrimitiveId],
@@ -246,6 +247,7 @@ impl From<crate::scene_edit::EditSemanticFailure> for PreparationFailure {
 }
 
 #[allow(clippy::result_large_err)]
+#[inline(always)]
 pub(crate) fn run(
     input: ValidatedScene,
     targets: &[PrimitiveId],
@@ -716,6 +718,7 @@ fn finish_preparation(
     }
 }
 
+#[inline(always)]
 fn report_for(
     invocation: Invocation,
     options: TrianglePreparationOptions,
