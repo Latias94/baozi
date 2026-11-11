@@ -149,7 +149,7 @@ Publication, package uploads and a release decision remain outside this plan.
 - KTD37. **Inspect actual owner-source repetition before another format candidate.** The [verified corpus shape](../reviews/2026-11-11-owner-source-duplicate-shape.md) has Primitive runs 13 input/10 unique and Attribute runs 4/4. GLB32 therefore has only 96 redundant temporary Primitive appends and none in its 96 Attribute runs. No directory/cache-free local algorithm with less total work is established; no candidate is promoted. Preserve actual source relations, deterministic order and large-run complexity. Old admission/projection/directory variants stay closed.
 - KTD38. **Test only the sealed Primitive topology field.** The [one-field current-source contrast](../reviews/2026-11-11-basic-topology-experiment.md) removes two full primitive reads from the preparation caller and passes 1,029 focused tests plus strict lint. Both ordinary 55-memory-lane A/B rounds pass semantics but show no repeated gain or regression beyond both IQRs. Reject the candidate, restore its single owned isolated geometry file and verify all 1,666 accepted hashes. No broader getter, handle or validation migration follows from static deletion alone; the historical broad-getter negative result remains separate.
 - KTD39. **Remove the unfused public Attribute representation bridge.** The [single-file checked conversion](../reviews/2026-11-11-direct-attribute-view-experiment.md) deletes the actual two-call semantic/public bridge while preserving all eight payloads, range checks and owned-Scene boundaries. It passes 1,029 focused tests, strict lint and independent review. Both ordinary 55-lane comparisons pass semantics but show no repeated gain or regression beyond both IQRs. Reject and restore its one isolated file, verifying all 1,666 accepted hashes. No reader-wide migration follows.
-- KTD40. **Compare standard parallel code generation with the current ThinLTO profile.** In isolation at the same source path, change only the root and both consumer release profiles from one to 16 codegen units; retain opt-level 3, ThinLTO, System, unwind behavior and the accepted runtime. This tests a different compile/layout boundary from the rejected full-LTO change. The first-touch evidence motivates the controlled contrast but predicts neither smaller code nor faster endpoints. Use the full existing 55-memory-lane ordinary A/B, retain both small and large controls, and reject any repeated unexplained regression. No runtime algorithm, dependency, prewarm, clock or workload change is included.
+- KTD40. **Compare standard parallel code generation with the current ThinLTO profile.** The same-path [16-unit ThinLTO contrast](../reviews/2026-11-11-thin-cgu16-experiment.md) changes only the root and both consumer release profiles, retaining opt-level 3, System, unwind behavior and the accepted runtime. Instructions grow by 1,186,268 bytes; two ordinary 55-memory-lane rounds pass semantics but have zero repeated gains and 29 repeated regressions. Reject and restore all three owned isolated profiles, verifying all 1,666 accepted input hashes. Keep the single-unit profile; no runtime algorithm, dependency, prewarm, clock or workload changes.
 
 ### High-Level Technical Design
 
@@ -778,6 +778,14 @@ KTD30's [complete-link contrast](../reviews/2026-11-11-full-lto-experiment.md) t
 ten read-only preparation lanes but regresses 13 extraction/pipeline lanes. It is rejected
 with all isolated profile bytes restored. KTD31 is a bounded linked-code follow-up to the
 new preparation evidence, not another runtime rewrite or a change to the completion gate.
+
+**Closed configuration contrast.** KTD40's
+[same-path ThinLTO code-generation comparison](../reviews/2026-11-11-thin-cgu16-experiment.md)
+has zero repeated gains and 29 repeated regressions across two complete 55-memory-lane
+rounds. All three isolated profiles are restored and all 1,666 accepted input hashes
+match. Keep `ec1ab0e` and its one-unit release profile. The complete 41/41 timing
+breaches remain; locate actual remaining import or geometry work before another
+production experiment.
 
 **Files:** New `tools/consumers/scene/fixtures/external-format/{Cargo.toml,src/lib.rs}` and original fixture bytes; `tools/consumers/scene/{Cargo.toml,Cargo.lock,src/custom_scene.rs,tests/contracts.rs}`; `scripts/check_packages.py`; `docs/contributing/{format-onboarding,package-consumer-checks}.md`, format/model/ADR documentation affected by U2–U8, `README.md`, `docs/roadmap.md`; new dated final comparison receipt and lane export under `docs/reviews/`.
 
