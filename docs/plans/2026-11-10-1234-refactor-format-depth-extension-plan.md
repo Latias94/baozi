@@ -20,6 +20,15 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or declare performance completion from instruction counts alone. A failed performance criterion remains unfinished work; it is not silently converted into a passing average.
 
+**Active architectural follow-up, 2026-11-11:** The user delegates deciding which ordinary session,
+account, record, preflight, validation and terminal-evidence responsibilities should remain, including
+breaking replacement. The [ordinary Scene session plan](2026-11-11-1800-refactor-ordinary-scene-session-plan.md)
+owns the next execution order under U9: remove the general retained-publication protocol from
+ordinary imports, simplify that same ledger, and replace repeated semantic preparation with checked
+construction plus actual final relations. It supersedes the earlier small-experiment-only direction,
+not R1–R11, the Assimp pin, terminal-cause precedence, or the absolute performance/memory criteria.
+Its architecture is chosen; implementation and qualification remain outstanding.
+
 ---
 
 ## Product Contract

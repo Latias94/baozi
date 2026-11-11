@@ -1,0 +1,311 @@
+---
+title: "Replace ordinary Scene execution and repeated validation"
+type: refactor
+date: 2026-11-11
+execution: code
+parent_plan: docs/plans/2026-11-10-1234-refactor-format-depth-extension-plan.md
+baseline: c5b7a2433f3e0e8d76117269f47e8017f2e0fad8
+assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
+---
+
+# Replace ordinary Scene execution and repeated validation
+
+## Decision and authority
+
+Ordinary model import will own one concrete session. That session directly owns control, the
+resource budget, the physical account, the pending Scene, and the eventual report or error.
+Remove ordinary import's general Store bind/attach, detached publication assembly, empty-evidence
+closure, and separately published numerical fallback/evidence product. Keep the numerical and
+physical ownership mechanisms that enforce real limits and lifetimes.
+
+Construction will measure required storage, validate local data while writing actual tables, and
+close the remaining relations against those tables once. Retire the seven-domain validated-batch
+pipeline and the second production proof of writer-generated layout. A parser's identity never
+grants permission to bypass input checks.
+
+The user explicitly delegated this responsibility decision on 2026-11-11, including breaking
+interfaces and deletion. This is the next architectural work under the parent U9, not a new
+performance goal. It replaces the previous policy of considering only small changes that preserve
+all internal Store protocols and failure schedules. Historical experiments retain their results;
+their scope restrictions do not prohibit this newly authorized replacement.
+
+The decision is adopted; the runtime replacement is not yet implemented or performance-qualified.
+Until each affected route switches, its current ADR describes the current implementation. Amend
+ADRs 0044–0047 and the format onboarding material with the corresponding implementation change;
+do not present a plan as already implemented architecture.
+
+## Evidence and limits
+
+The accepted measured runtime is `f3bc310`; later source maintenance deletes inaccessible helpers.
+Two full comparisons still breach 3x in the same 41 of 110 lanes. All five prescribed Darwin RSS
+comparisons pass. The [complete lane export](../reviews/2026-11-11-domain-local-key-complete-lanes.csv)
+contains the actual medians and dispersion. Representative memory results are:
+
+| Endpoint | Baozi R1 / R2, us | Assimp R1 / R2, us |
+| --- | ---: | ---: |
+| One-facet STL import | 220.750 / 238.500 | 17.063 / 16.959 |
+| One-face OBJ import | 283.875 / 282.146 | 930.750 / 886.813 |
+| Shared GLB32 import | 755.604 / 734.417 | 144.959 / 143.584 |
+| One-face OBJ normal preparation | 138.021 / 137.167 | 5.771 / 5.833 |
+
+These are different execution paths, not a language comparison. The
+[current stage capture](../reviews/2026-11-11-post-key-import-attribution.md) locates fixed startup,
+selection, source qualification, table construction, validation and terminal work. Its inclusive
+parents are not removable-time estimates. Earlier first-touch intervention also identifies real
+code working-set costs; prewarming remains ineligible as a product optimization.
+
+Read-only source review identifies three concrete responsibilities introduced by the general Store:
+runtime schema registration for a fixed import enum; independently pairable candidate/policy/
+assembly/closure values; and a second retained product used to publish immutable terminal numbers.
+Core separately prepares seven validated batches, derives storage and validation plans, writes
+tables, and rechecks local facts and layout. These are deletion opportunities, not a speedup promise.
+
+The local Assimp 6.0.6 checkout and maintained comparator show synchronous sequential import and
+relevant preparation for all four admitted formats. No internal Assimp worker scheduling explains
+these lanes. Async does not accelerate resident CPU work. Independent files already can use
+separate Baozi sessions with one immutable plan; that changes throughput, not this latency target.
+
+## Responsibility decisions
+
+| Responsibility | Keep | Replace or remove |
+| --- | --- | --- |
+| Session | One owner; one terminal latch; parser rejection/panic cannot publish a candidate | Bind/attach and retry/open protocol for a separate publication product |
+| Physical account | Actual capacity admission, last-owner release, shared output lifetime, late-poison containment | Repeated immutable role/label association checks after their owning construction |
+| Resource budget | Aggregate work/live ceilings, non-refundable attempts, actual completed prefixes, bounded final error resources | Dynamic import schema registration and protocol-only header/share/evidence micro-unit charges |
+| Detection | Bounded order-independent selection, forced-format contradiction, ambiguity and selected-format detail | A second materialized candidate directory; retain no bookkeeping merely to replay the old selection protocol |
+| Source and dependency records | Actual declaring origin, authorized target, shared immutable snapshots, truthful source identity, complete-content digests and losses | Canonical graph quotient/transcript/hash, negative replay proofs, and their general publication proof |
+| Source preflight | Count/overflow/capacity safety, necessary graph normalization, facts lost by projection | Full semantic passes that repeat unchanged facts at the writer or final closure |
+| Actual tables | Typed contiguous storage; checked writes; allocation reconciliation | Row-sized prepared descriptor mirrors and temporary absent-domain tables |
+| Final validation | Actual deferred cross-table, graph and provenance relations; a real cancellable Validate phase | Repeated scalar/text scans and production re-proving of private writer layout |
+| Terminal evidence | Move truthful immutable facts and actual error storage into the result | Retained fallback graph, atomic write-once numerical evidence cells, and empty evidence commitments |
+| Concurrency | Independent-file concurrency; future bounded kernels where work is large enough | Runtime/scheduler insertion as a proposed fix for tiny single-file latency |
+
+This is one ordinary route for built-ins and independent formats. Do not add fast/trusted modes,
+validation switches, a second budget state, shadow counters, a compatibility facade, or an old-route
+retry after new-route failure. Keep a real check at each necessary trust or mutable-state boundary;
+do not multiply it across independently movable proof objects.
+
+## Behavior that survives
+
+- Admit allocations and growth before their actual effects. Reconcile real capacity and simultaneous
+  old/new backing. Moving numerical facts never releases a still-owned physical allocation.
+- Preserve configured aggregate and per-resource limits. Attempts do not refund; consumption
+  describes actions that actually returned. Grouping and work totals describe the new real work.
+- Preserve bounded polling, deadline/observer cancellation, and final control before publication.
+  The existing provisional Requested/trusted cause rule is unchanged by this work.
+- Reject bad indices, nonfinite data and invalid source references with typed original coordinates.
+  A projected-away NaN or source reference is still an input obligation. A default row must not
+  make an invalid explicit producer ID valid.
+- After real tables exist, emit Validate before performing actual remaining relation work. Entry
+  cancellation and cancellation during that work return DraftBuilt, zero published Scenes, and
+  released validation scratch. Failure before complete tables cannot claim DraftBuilt.
+- Preserve declared scalar widths, exact source names/domains, authored/default distinctions,
+  dependency origin, actual source coverage, immutable result lifetime and explicit postprocessing.
+- Keep one accepted Scene and one generation. Duplicate submission, parser failure after submit,
+  caught terminal failures, generation rejection and final cancellation publish no Scene.
+- A failed edit preserves the caller's original Scene. Successful edits retain real transformation
+  correspondence, remaps and physical sharing; general output validity alone is insufficient.
+
+Internal ABI, exact removed-operation counts, multi-error traversal ordering, prepared-batch types,
+independent count mirrors and artificial corruption/fault schedules are not compatibility promises.
+Do not change terminal-cause precedence or remove unique input/lifetime coverage under that label.
+
+## Execution order
+
+S1 is the first delivery. S4's independent resource-record reduction follows it before the larger
+S3 construction migration; S2 changes the same numerical owner without waiting for S3. No unit
+requires a second ordinary import route during this sequence.
+
+### S1. Complete ordinary imports without the retained publication protocol
+
+This is the first independently deliverable vertical slice. Keep the existing numerical ledger
+representation initially. Separate its execution and physical-allocation capabilities from the
+fallback baseline that currently supplies account/share roles. The old actual Store callers and
+the direct session borrow the same mechanism; they do not maintain different accounting states.
+
+Replace the lifecycle shared by all four formats in `baozi-import`. The direct owner holds its
+one coordinator, account, candidate and failure state. Core uses the same table materializer and
+central validator during this slice. Change the import-facing integration seam so construction
+and completion are bound to that owner; do not leave `candidate.publish(arbitrary_assembly)` as
+the new ordinary interface with its comparison merely removed.
+
+Consume that owner to finish. Destroy parser scratch and rejected candidates, reconcile actual
+outstanding work and output admission, observe final control, reserve generation, check final
+account eligibility, commit real output attribution, and move the admitted snapshot backing.
+Failure moves its original typed cause/storage and terminal facts without constructing a generic
+fallback output. Prepare bounded reporting resources within the hard total, not by late allocation.
+Counter/snapshot backing that survives the session must itself retain its actual physical lease.
+If existing administrative ledger storage is moved into the result, admit that retained lifetime
+when constructing the direct owner; moving a Vec cannot convert administrative coverage into a
+physical owner. Avoid keeping an identical mutable ledger array and a second terminal copy.
+
+`take_terminal_snapshot` alone does not retire retained attribution or establish account eligibility.
+Reuse the existing physical ownership/retirement mechanisms through the direct finish transition.
+Keep late poison checks; startup health cannot replace checks of changing account state.
+
+Primary write scope:
+`crates/baozi-operation/src/{coordinator,ledger,retained,concrete_store}.rs` and their actual execution/
+physical-owner modules; `crates/baozi-core/src/canonical_scene/store/{api/integration,construction/
+node_scene/publication}.rs`; `crates/baozi-import/src/{session,store,ledger,outcome}.rs` and
+`src/store/{execution,root_execution,scene_activation}.rs`. Follow necessary real call sites rather
+than freezing this list as a substitute for the compiler.
+
+Delete ordinary import's retained start plan, bind/attach adapters, generic assembly-open/retry,
+empty-evidence seals and numerical fallback/evidence publication in this slice. Keep generic Store
+code only for identifiable surviving consumers. No ordinary import reconstructs it for compatibility.
+
+Verification: affected operation/core/import nextest; existing wrong-session, cancellation,
+post-submit rejection/panic, duplicate submission, generation, real allocation/physical release,
+semantic detail and late terminal cause tests. Run all four formats and the independent format
+through public submission. Then compare ordinary uninstrumented affected import/pipeline lanes in
+both orders. Code deletion alone does not qualify a latency gain.
+
+### S2. Give the same session fixed semantic resource rows
+
+Remove import's dynamic `StoreKeyDomain`, runtime vocabulary translation, sparse key membership and
+catalog construction. Use the existing compile-time import phases/dimensions and one set of policy/
+counter rows. Share the existing checked arithmetic, work kernel and reservation mechanisms.
+Session identity still protects transferable containers/reservations; counter labels do not need
+their own independently minted authority.
+
+Move the actual immutable counters into `ImportLedgerSnapshot`; numerical facts need no second
+shared mutable atomic publication. Preserve the useful public semantic dimension queries. Remove
+Store-only startup/evidence dimensions and version changed accounting units honestly. Apply this
+representation to the same direct owner, not another backend. Measure separately from S1.
+
+### S3. Replace prepared batches with checked construction and final relations
+
+Measure actual descriptor lengths with checked arithmetic for storage/work admission. Do not scan
+every scalar or string byte merely to establish a future semantic schedule. Necessary node graph
+compilation and source-to-canonical maps remain real algorithms. A capacity description is tied to
+the same immutable input and one construction call, not publicly paired with an independent input.
+
+Write actual rows/pools and perform local checks there: indices while copying, sparse order while
+writing sparse indices, polygon sums while writing boundaries, finite/time-order checks while
+writing animation, local weight/matrix checks while writing deformation. Preserve complete-source
+qualification where projection can discard invalid values. Keep closed semantic values intact.
+
+After tables exist, validate only deferred destination relations: node attachments, material/
+texture references, skin-instance and palette compatibility, animation targets/widths, provenance
+and metadata owner closure. Return typed semantic errors from this phase; today's boolean central
+failure cannot replace the detailed authoring errors when checks move here. Use source coordinates
+already available or controlled error-path reconstruction, not a new success-path proof directory.
+
+Retire `SceneStorageBatches`, the seven validated/prepared domain types, the `*_limits_after_*`
+chain, full central-plan inheritance and separately pairable `NodeSceneValidationProof`. Keep
+required factual reader metadata in its actual owner; derive cheap counts from table lengths.
+Emit absent deformation/default profile data into final storage without temporary table expansion.
+
+Migrate edits that currently reuse the central plan in the same unit. Retain Selected/Space
+transformation correspondence, one aggregate Scene budget and the genuine final relation closure.
+Do not leave the old validator behind a skip/proof-inheritance branch. Delete protocol-only tests;
+migrate unique semantic/limit/cancellation cases to the public construction or actual writer seam.
+This unit can land by complete domain. Animation is a bounded first domain: its writer owns finite
+samples and time ordering, while final validation owns target/width/uniqueness relations. Delete
+its old validated wrapper and channel-plan pipeline together. This domain establishes the shared
+construction interface; it has no claimed speedup for the static comparison inputs. Geometry and
+profile then remove costs actually exercised by those inputs. Only the last domain's migration
+retires the complete old central plan/proof, rather than fabricating it for unaffected callers.
+
+### S4. Simplify resource and detection records at their product boundary
+
+Retain one actual resource acquisition/cache and all declaring-resource relationships. Retain the
+document/source evidence needed by the four formats and independent adapters. An optimization may
+not replace real source identity with geometry equality or merely omit unsupported/lost input.
+
+Replace `SuccessfulInputManifest` with an observational resource result, such as `ImportResources`.
+It owns a primary local resource ID, acquired resource rows, and original admitted dependency
+requests with their declaring origin, frozen role/requirement, safe reference, target or typed
+unavailable outcome. Resource rows preserve sanitized identity, honest stability, complete-snapshot
+byte length and content digest. Distinct authority acquisitions remain distinct local rows even
+when their public labels or bytes match. Report-local IDs are neither source-object ordinals nor
+Scene resource IDs. Reuse the actual snapshot/content digest; do not hash an encoded resource graph.
+
+Delete semantic quotient classes, canonical multiplicity/order, relation/node transcript encoders,
+aggregate manifest digests, negative replay/namespace proofs and proof-only ledger dimensions.
+Remove eager immutable-namespace fingerprinting after its last actual proof consumer disappears.
+Keep same-session first-failure caching, per-request authorization before cache access, required/
+optional loss rules, actual resource/storage/work limits and private expansion cycle/depth guards.
+The cache's in-flight Resolving marker alone does not replace recursive dependency protection.
+
+The resource review finds no inspected production consumer of the quotient digest or Replayable
+claim. Ordinary primary identity is currently SessionOpaque, so the inspected ordinary route
+cannot reach whole-manifest Replayable anyway. This supports retiring an extra product commitment;
+it is not permission to fabricate a stable identity or to omit an acquired resource.
+
+Remove the old accessors/types rather than silently change their digest/replay meanings. Update
+ADR 0041 and its IO/source/accounting cross-references with this implementation. Persistent import
+caches, portable replay bundles, namespace absence proofs and build attestation require a concrete
+future consumer; none belongs in this replacement by default. Add no evidence-level switch,
+compatibility alias, hidden canonicalizer or new cache product. The admitted geometry task and its
+complete-content source evidence remain unchanged.
+
+Detection keeps its existing bounded, order-independent selection and contradiction checks.
+Retain selected-format detail and useful ambiguity/failure facts; ordinary success need not own a
+full transcript of every unsuccessful detector. Remove that report contract explicitly rather than
+replaying the rejected borrowed-candidate ranking experiment as another local performance variant.
+
+Primary scope is `baozi-import` resource graph/manifest, dependency, resource hash, report and scope
+modules, plus the proof-only `baozi-io` semantic-identity/immutable-memory code and public consumers.
+Verify nested OBJ-to-MTL-to-texture resolution, authorization-before-cache, alias sharing, distinct
+authority domains, changed resources across fresh sessions, required/optional failure behavior,
+complete-content digest changes, private depth/cycle limits and physical lifetimes. Replace graph
+digest/proof vectors with assertions about actual joined resource facts; do not implement the old
+encoder inside a new test. No speedup or memory reduction is assumed before ordinary measurement.
+
+### S5. Migrate edits and remove the last unused generic publication product
+
+Move real edit/postprocess execution onto the same direct operation mechanisms and physical owners.
+Retain the lean unchanged-operation route. A changed edit stages its replacement privately and
+consumes one finish transition after the report and final control are ready; failure leaves the
+original Scene untouched. Keep real edit/remap evidence, not a synthetic empty evidence product.
+
+List each remaining production Store caller. Migrate actual supported uses or remove unreleased
+general Store APIs with no product consumer. Tests of those APIs are not production consumers.
+Delete their generic block-directory, arbitrary publication/retry, detached proof and fallback
+machinery when the last actual consumer exits. Preserve the minimal capacity, numeric, control,
+physical storage and sharing mechanisms used by Scene/import/edit.
+
+### S6. Qualify the integrated source without changing the target
+
+Run the parent workspace/consumer/doctest/strict Clippy/fmt/package checks once after the changed
+source stabilizes. Use the existing independent-format archive rehearsal. Update docs/examples and
+remove superseded APIs, fixtures and abandoned candidates. Commit coherent completed units precisely;
+no push, package publication or PR is authorized.
+
+Use the maintained collector, corpus and pinned Assimp 6.0.6. The final source still requires two
+complete 14-case/110-lane rounds and the same five Darwin whole-process RSS cases. Every specified
+timing/RSS median must be at most 3x. Intermediate attribution is diagnostic; no prewarming, moved
+clock, output omission, scalar-width change or throughput substitution can satisfy this criterion.
+
+Run one Cargo/test/measurement activity at a time; use normal Rust build and nextest parallelism,
+the existing target directory, and Rust 1.95.0. No sampler or build runs during retained timing.
+Use affected subsets between substantive changes and full qualification at the integrated boundary;
+do not repeat full campaigns for documentation or inaccessible-code deletion.
+
+## Concurrency decision
+
+Do not add async or an internal thread pool in this replacement. Multiple independent files can
+already be imported on application workers with independent sessions. A later large-file proposal
+must name a real independent kernel, retain deterministic errors/merge/limits, and measure its
+crossover using the existing workload tools. Binary STL facet ranges and independent glTF accessors
+are plausible candidates, not established gains. OBJ lexical state and relative indices need real
+dependency analysis before parallel partitioning. Keep the baseline single-file latency goal intact.
+
+## Review and acceptance boundaries
+
+The primary architectural risk is deleting a check without assigning its actual obligation to an
+input writer, a final relation algorithm, or a mutable-state/ownership boundary. Use a concise
+source-backed obligation map and existing behavior tests; do not build a proof framework or a
+Rust-analysis script. Runtime-size reduction is diagnostic, not a prerequisite to compiling a sound
+responsibility change. Ordinary latency and memory measurements decide performance qualification.
+
+The four original format-depth units and the independent format remain the scope. Source-only
+projected values, invalid explicit IDs colliding with defaults, bad animation targets with valid
+samples, insufficient skin palettes, true Validate cancellation, post-submit parser failure and
+last-owner release are the distinguishing regression cases. Historical micro-counts and internal
+layout corruption matrices do not require reconstructing removed protocols.
+
+The parent goal remains active until its original behavioral, package and absolute performance
+criteria are met. This plan records a chosen replacement and a bounded first delivery; it does not
+declare the remaining 41 performance breaches solved.
