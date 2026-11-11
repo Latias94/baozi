@@ -35,7 +35,7 @@ use crate::canonical_scene::store::typed_storage::edit::space_deformation::{
 use crate::canonical_scene::store::typed_storage::edit::space_geometry::GeometrySpacePlanError;
 use crate::canonical_scene::store::typed_storage::edit::space_nodes::NodeSpacePlanError;
 use crate::canonical_scene::store::typed_storage::edit::space_spatial::SpatialSpacePlanError;
-use crate::canonical_scene::store::validation::{SceneRelationFailure, validate_scene_relations};
+use crate::canonical_scene::store::validation::SceneRelationFailure;
 use crate::identity::{PrimitiveId, SceneGenerationId};
 use crate::provenance::OptionsDigest;
 use baozi_operation::__retained_store_integration::authority::{
@@ -245,7 +245,9 @@ fn map_animation_space(error: AnimationSpacePlanError<StoreRuntimeError>) -> Sce
     }
 }
 
-fn map_relation_failure(failure: SceneRelationFailure<StoreRuntimeError>) -> SceneEditRejection {
+pub(super) fn map_relation_failure(
+    failure: SceneRelationFailure<StoreRuntimeError>,
+) -> SceneEditRejection {
     match failure {
         SceneRelationFailure::Runtime(cause) => cause.into(),
         SceneRelationFailure::Work { actual, maximum } => SceneEditRejection::Limit {
@@ -367,25 +369,6 @@ impl<'a> SceneEditTransaction<'a> {
         }
     }
 
-    fn require_limit(
-        &self,
-        resource: &'static str,
-        unit: SceneEditLimitUnit,
-        actual: u64,
-        maximum: u64,
-    ) -> Result<(), SceneEditRejection> {
-        if actual > maximum {
-            Err(SceneEditRejection::Limit {
-                resource,
-                unit,
-                actual,
-                maximum,
-            })
-        } else {
-            Ok(())
-        }
-    }
-
     fn build<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>(
         mut self,
         semantic: &mut StoreOutputExecution<'_, O, PP, U>,
@@ -429,40 +412,13 @@ impl<'a> SceneEditTransaction<'a> {
                 (EditStoragePlan::ConvertSpace(plan), pending)
             }
         };
-        self.require_limit(
-            "provenance depth",
-            SceneEditLimitUnit::Depth,
-            u64::from(pending.profile.maximum_depth),
-            self.limits.max_provenance_depth(),
-        )?;
-        let tables = super::graph::try_rewrite_node_scene(semantic, &pending)?;
+        let scene =
+            super::graph::construct_scene_edit(semantic, &pending, self.limits, work_started)?;
         let facts = plan
-            .facts(input.as_node_scene(), self.replacement, &tables)
+            .facts(input.as_node_scene(), self.replacement, &scene.tables)
             .ok_or_else(SceneEditRejection::construction_invariant)?;
-        if let EditStoragePlan::ConvertSpace(plan) = plan {
-            let work = semantic
-                .consumed_work()?
-                .checked_sub(work_started)
-                .and_then(|work| work.checked_add(plan.correspondence_work()))
-                .ok_or(SceneEditCompileError::SizeOverflow)?;
-            self.require_limit(
-                "Scene work",
-                SceneEditLimitUnit::WorkActions,
-                work,
-                self.limits.max_work(),
-            )?;
-            if !plan.validate_correspondence(&tables, semantic)? {
-                return Err(SceneEditRejection::construction_invariant());
-            }
-        }
-        let construction_work = semantic
-            .consumed_work()?
-            .checked_sub(work_started)
-            .ok_or_else(SceneEditRejection::construction_invariant)?;
-        validate_scene_relations(semantic, &tables, self.limits, construction_work)
-            .map_err(map_relation_failure)?;
         Ok(BuiltSceneEdit {
-            scene: NodeSceneCandidate::from_tables(tables),
+            scene,
             origin: semantic.origin(),
             facts,
             storage: plan,

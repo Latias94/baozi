@@ -1,14 +1,102 @@
 use baozi_operation::__retained_store_integration::authority::{
     StoreOutputExecution, StoreOutputStorageBuildError,
 };
-use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
+use baozi_operation::{
+    OperationOwner, ProgressPhase, ProgressUnit, StorePlanError, StoreRuntimeError,
+};
 
 use super::super::geometry::map_storage_build;
+use super::super::{NodeSceneCandidate, SceneEvidenceCounts};
 use super::plan::{BoundPendingNodeSceneEdit, NodeSceneEditProgram};
 use super::profile::retain_edited_profile;
+use super::transaction::{SceneEditLimitUnit, SceneEditRejection};
+use crate::SceneValidationLimits;
 use crate::canonical_scene::store::typed_storage::SceneTables;
+use crate::canonical_scene::store::typed_storage::profile::relations::profile_relation_work;
+use crate::canonical_scene::store::validation::validate_scene_relations;
 
-pub(super) fn try_rewrite_node_scene<'scene, O, PP, U>(
+/// Closes the destination owned by the actual source-bound edit program.
+pub(super) fn construct_scene_edit<O, PP, U>(
+    execution: &mut StoreOutputExecution<'_, O, PP, U>,
+    pending: &BoundPendingNodeSceneEdit<'_>,
+    limits: SceneValidationLimits,
+    work_started: u64,
+) -> Result<NodeSceneCandidate, SceneEditRejection>
+where
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+{
+    if u64::from(pending.profile.maximum_depth) > limits.max_provenance_depth() {
+        return Err(SceneEditRejection::Limit {
+            resource: "provenance depth",
+            unit: SceneEditLimitUnit::Depth,
+            actual: u64::from(pending.profile.maximum_depth),
+            maximum: limits.max_provenance_depth(),
+        });
+    }
+    let tables = rewrite_tables(execution, pending)?;
+    match &pending.program {
+        NodeSceneEditProgram::SelectedGeometry(_) => {
+            // The closed writer preserves mesh/material/instance columns and shares the other
+            // domains. Its target checks own morph/base dependencies; new profile addresses and
+            // owners must still close against the actual destination, including shifted attributes.
+            let layout = SceneEvidenceCounts::from_tables(&tables)
+                .and_then(SceneEvidenceCounts::profile_owner_layout)
+                .ok_or_else(SceneEditRejection::construction_invariant)?;
+            let work = execution
+                .consumed_work()?
+                .checked_sub(work_started)
+                .ok_or_else(SceneEditRejection::construction_invariant)?
+                .checked_add(
+                    profile_relation_work(&tables.profile, layout)
+                        .ok_or(StoreRuntimeError::Plan(StorePlanError::SizeOverflow))?,
+                )
+                .ok_or(StoreRuntimeError::Plan(StorePlanError::SizeOverflow))?;
+            require_work(work, limits)?;
+            let valid = tables
+                .profile
+                .validate_relations(execution, layout)
+                .map_err(StoreRuntimeError::from)?
+                .map_err(|_| SceneEditRejection::construction_invariant())?;
+            if !valid {
+                return Err(SceneEditRejection::construction_invariant());
+            }
+        }
+        NodeSceneEditProgram::ConvertSpace(plan) => {
+            let work = execution
+                .consumed_work()?
+                .checked_sub(work_started)
+                .and_then(|work| work.checked_add(plan.correspondence_work()))
+                .ok_or(super::SceneEditCompileError::SizeOverflow)?;
+            require_work(work, limits)?;
+            if !plan.validate_correspondence(&tables, execution)? {
+                return Err(SceneEditRejection::construction_invariant());
+            }
+            let construction_work = execution
+                .consumed_work()?
+                .checked_sub(work_started)
+                .ok_or_else(SceneEditRejection::construction_invariant)?;
+            validate_scene_relations(execution, &tables, limits, construction_work)
+                .map_err(super::transaction::map_relation_failure)?;
+        }
+    }
+    Ok(NodeSceneCandidate::from_tables(tables))
+}
+
+fn require_work(actual: u64, limits: SceneValidationLimits) -> Result<(), SceneEditRejection> {
+    if actual > limits.max_work() {
+        return Err(SceneEditRejection::Limit {
+            resource: "Scene work",
+            unit: SceneEditLimitUnit::WorkActions,
+            actual,
+            maximum: limits.max_work(),
+        });
+    }
+    Ok(())
+}
+
+fn rewrite_tables<'scene, O, PP, U>(
     execution: &mut StoreOutputExecution<'_, O, PP, U>,
     pending: &BoundPendingNodeSceneEdit<'scene>,
 ) -> Result<SceneTables, StoreRuntimeError>

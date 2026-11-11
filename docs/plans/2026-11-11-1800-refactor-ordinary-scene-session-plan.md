@@ -404,7 +404,9 @@ shadow ledger is needed. Preserve typed failures, source/options provenance, can
 account health, generation and physical storage lifetime. Adapt only meaningful behavior/budget
 assertions to actual removed work. Measure the source unit before further profile/staging changes.
 
-Next inspect the still-priced planning/profile construction and STL parser/submission residuals,
+The selected boundary now passes the integrated behavior/consumer gates and two ordinary55 rounds;
+it has zero repeated gains and zero repeated regressions, with 20/19 paths still over3x. Do not
+claim a speedup. Next inspect the still-priced planning/profile construction and STL parser/submission residuals,
 using the measured locations and existing negative experiments. Smaller read-only preparation and
 extraction need their own current endpoint attribution. Do not repeat broad profile/getter/inline
 experiments or adopt concurrency without a real independent kernel and measured crossover.

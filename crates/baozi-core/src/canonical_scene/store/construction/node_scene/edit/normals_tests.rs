@@ -13,7 +13,7 @@ use std::sync::atomic::AtomicU64;
 use baozi_operation::{OperationControl, PhysicalStorageAccount, StoreRuntimeError};
 
 use crate::attribute::{AttributeDomain, AttributeSemantic, CustomAttributeSemantic};
-use crate::canonical_scene::store::construction::node_scene::edit::graph::try_rewrite_node_scene;
+use crate::canonical_scene::store::construction::node_scene::edit::graph::construct_scene_edit;
 use crate::canonical_scene::store::construction::node_scene::edit::plan::BoundPendingNodeSceneEdit;
 use crate::canonical_scene::store::construction::node_scene::tests::{
     single_trs_batch, successful_parts, test_account, test_factory, test_limits,
@@ -408,12 +408,8 @@ fn retain_controlled_edit(
     >,
 ) -> RetainedEdit {
     use crate::canonical_scene::store::construction::final_progress;
-    use crate::canonical_scene::store::construction::node_scene::{
-        NodeSceneCandidate, SceneCandidate,
-    };
-    use crate::canonical_scene::store::validation::{
-        SceneRelationFailure, validate_scene_relations,
-    };
+    use crate::canonical_scene::store::construction::node_scene::SceneCandidate;
+    use crate::canonical_scene::store::construction::node_scene::edit::transaction::SceneEditRejection;
     use baozi_operation::__retained_store_integration::authority::{
         RetainedStoreSharePlan, StoreExecutionPolicy,
     };
@@ -464,23 +460,18 @@ fn retain_controlled_edit(
     let built = operation.with_output_execution_from(pending.input.lineage(), |execution| {
         before_retention();
         let work_started = execution.consumed_work()?;
-        let tables = try_rewrite_node_scene(execution, &pending)?;
-        if let super::super::plan::NodeSceneEditProgram::ConvertSpace(plan) = &pending.program
-            && !plan.validate_correspondence(&tables, execution)?
-        {
-            return Err(StoreRuntimeError::ConstructionInvariantUnverified);
-        }
-        let work = execution
-            .consumed_work()?
-            .checked_sub(work_started)
-            .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
-        validate_scene_relations(execution, &tables, SceneValidationLimits::default(), work)
-            .map_err(|failure| match failure {
-                SceneRelationFailure::Runtime(cause) => cause,
-                _ => StoreRuntimeError::ConstructionInvariantUnverified,
-            })?;
+        let candidate = construct_scene_edit(
+            execution,
+            &pending,
+            SceneValidationLimits::default(),
+            work_started,
+        )
+        .map_err(|cause| match cause {
+            SceneEditRejection::Runtime(cause) => cause,
+            _ => StoreRuntimeError::ConstructionInvariantUnverified,
+        })?;
         Ok::<_, StoreRuntimeError>(SceneCandidate {
-            candidate: NodeSceneCandidate::from_tables(tables),
+            candidate,
             origin: execution.origin(),
         })
     });

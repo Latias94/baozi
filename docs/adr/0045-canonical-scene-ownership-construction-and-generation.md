@@ -175,6 +175,19 @@ short loans of the original `DirectStoreOperation`. Its private `SceneEditCandid
 tables, the original operation origin and typed evidence without source or scratch borrows.
 `complete_direct` consumes that same operation; a foreign operation cannot publish the candidate.
 
+The private `graph::construct_scene_edit` constructor owns the actual `GeometrySelectionPlan`
+writes for every multi-target Selected topology, Normal and Tangent edit. It preserves mesh
+ownership, material assignments and instance links, and shares the immutable node/spatial,
+appearance, deformation and animation owners. Its target checks and writer retain geometry
+shape/numeric checks, source projection, precision, generated conventions and morph/base dependencies.
+Profile writes retain source/options provenance and metadata rules. The rebuilt profile's owner
+membership, qualified addresses and parents close against actual output, including shifted attributes, before the constructor
+returns the existing candidate. Selected does not replay relations over those preserved columns
+or shared domains, or allocate and initialize their relation scratch. Space retains explicit
+source/result correspondence and full relation closure; fresh construction retains full closure.
+No global validation switch, caller skip flag, inherited proof or transported count plan selects
+these obligations.
+
 Final control and control-owner disposal precede generation reservation and locked account
 eligibility/commit. Changed success binds one accepted generation and lineage by moving the actual
 owners. Postprocess forms its complete owning report before swapping the caller's Scene once.
@@ -299,8 +312,8 @@ Typed table owners use operation's final-owner-backed `SharedRetainedStorage<T>`
 admitted and charged shared header per table owner; inline evidence and path storage retain their
 existing `RetainedStorage<T>` owner without a separate header per path.
 
-Central validation borrows the actual immutable tables and scalar pools. It allocates only mutable
-marks, traversal state, and caches required by an algorithm; immutable node, geometry, spatial,
+Final relation validation borrows the actual immutable tables and scalar pools. It allocates only
+mutable marks, traversal state, and caches required by an algorithm; immutable node, geometry, spatial,
 appearance, deformation, or animation rows are not copied into a second validation projection. Reads and semantic validation remain
 cancellable and metered. Complete owner coverage, topology, payload shape, finite values, range
 bounds, sparse index order, and cross-domain references remain mandatory before generation reservation.
@@ -310,8 +323,9 @@ selected reconstruction and bounded spatial tuple writes qualify the final-width
 their existing admitted action before initializing the contiguous F32/F64 pool. Only immutable
 slices escape that pool; neither a mutable slice nor an unchecked Vec conversion is available.
 The geometry writer also owns source ranges, coverage, attribute shape/schema, topology,
-sparse index order and primitive index bounds. Final geometry validation closes material and
-instance mesh/node targets against actual destination owners. Other domains likewise qualify local
+sparse index order and primitive index bounds. Fresh and Space geometry relation validation closes
+material and instance mesh/node targets against actual destination owners. Selected preserves those
+columns at its writer and shares their immutable targets. Other domains likewise qualify local
 values at their actual writers. Generated unit normals, tangent signs, exact
 bit correspondence and spatial overflow/underflow remain separate obligations.
 
@@ -321,9 +335,9 @@ prepass, then writes the two real row/payload owners. Image lengths, material fa
 semantics and names qualify at those writes. Final appearance relations check only texture
 targets, complete material binding ownership and material-local role authority against the actual
 destination. Source identity, encoded bytes, digest ownership and all present closed material
-values remain unchanged. Selected and Space use that same final relation closure; Space also
-retains its numeric preflight and exact source/result correspondence. No full appearance scalar,
-text or private-layout scan remains.
+values remain unchanged. Fresh construction and Space use that final relation closure; Selected
+shares both unchanged appearance owners. Space also retains its numeric preflight and exact
+source/result correspondence. No full appearance scalar, text or private-layout scan remains.
 
 One source-bound geometry construction measures descriptor lengths and checked capacity totals,
 then consumes that same input to write actual tables. It owns no primitive/attribute descriptor
@@ -351,9 +365,11 @@ with control cost `lanes + 1`; ordinary scalar payloads retain their scalar acti
 returned rejection completes its actual
 attempt while retaining original primitive/corner or attribute/scalar/element coordinates. Work and
 polling follow the same operation's bounded action frontier; deleted preparation scans do not keep
-their historical counts. Geometry, appearance and animation final relation work is derived from actual output
-rows per invocation instead of inherited scalar/layout schedules. The selected-edit
-`typed-scene-preparation-actions/v14` contract (catalog revision 2) describes the concrete
+their historical counts. Fresh and Space geometry, appearance and animation final relation work is
+derived from actual output rows per invocation instead of inherited scalar/layout schedules. Selected
+charges its actual writes, sharing and new profile relation closure; removed relation loops, sizing
+and scratch initialization contribute no attempted or consumed actions. The selected-edit
+`typed-scene-preparation-actions/v15` contract (catalog revision 2) describes the concrete
 construction, relation, sharing and typed evidence actions.
 
 A node-transform edit replaces its node table and shares the unchanged geometry, spatial,
@@ -368,11 +384,13 @@ the same deformation and geometry owners rather than constructing cross-domain d
 Semantic cursors borrow actual immutable owners and derive bounds from those same table lengths.
 They keep checked range/UTF-8 reads and traversal exhaustion, without numeric/grammar replay or
 private pool-layout re-proving.
-Animation relation validation allocates only per-target duplicate marks when channels exist. Its
-work and mark capacity come from the actual destination tables for both imports and edits, without
-inheriting a source animation schedule. A failed relation retains original clip-local channel and
-producer target coordinates from the still-borrowed input on the error path. These failures occur
-after all tables exist and retain `DraftBuilt`; a local write failure does not. The real Validate
+Fresh and Space animation relation validation allocates only per-target duplicate marks when
+channels exist. Its work and mark capacity come from the actual destination tables, without
+inheriting a source animation schedule. Selected shares the unchanged animation owner and preserves
+its target domains without repeating this validation or allocating these marks. A failed relation
+retains original clip-local channel and producer target coordinates from the still-borrowed input
+on the error path. These failures occur after all tables exist and retain `DraftBuilt`; a local
+write failure does not. The real Validate
 event precedes data-sized relation requirements, scratch admission and execution, with an unknown
 progress total when appropriate. Appearance relations use bounded role authority and complete
 material-binding ownership, allocating no scratch. Image size and nonemptiness qualify in the
@@ -591,10 +609,14 @@ Fresh construction reports Validate before metered actual-table sizing. The exis
 remainder includes construction, sizing, scratch initialization and all relations. The same operation
 ledger still admits each effect and retains non-refundable attempts and real completed prefixes.
 Changed edits monotonically tighten that ledger's original work row to their supplied additional
-allowance before planning. They measure completed work from that row, include full correspondence
-and use the same destination closure; no second ledger, restored looser ceiling or inherited source
-validation schedule exists. Exact physical scratch capacities are scoped and drop before their
-reservation. Late semantic/limit/control failures retain DraftBuilt and publish zero Scenes.
+allowance before planning. They measure completed work from that row: Selected includes its actual
+writer and new profile closure; Space includes full correspondence and destination closure.
+Planning, construction and remaining closure retain the original cumulative Core work ceiling.
+The original Operation ledger still admits every action, including evidence copying and completion;
+no second ledger, restored looser ceiling or inherited source validation schedule exists. Removed
+relation loops lose their sizing, scratch initialization and charged actions together. Exact physical
+scratch capacities are scoped and drop before their reservation. Late semantic/limit/control
+failures retain DraftBuilt and publish zero Scenes.
 
 The Scene stores actual owners, generation and lineage only. The private candidate has no proof
 slot; readers derive count/target bounds from the same immutable owners. Removed layout/grammar/

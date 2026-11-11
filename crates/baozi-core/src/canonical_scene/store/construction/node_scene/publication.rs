@@ -3,7 +3,7 @@
     reason = "direct completion returns its original bounded terminal error without allocating"
 )]
 
-//! Final handoff of a concrete centrally validated Scene.
+//! Final handoff of a concrete Scene closed by its construction and actual relations.
 
 use std::fmt::Debug;
 
@@ -22,7 +22,7 @@ use super::NodeSceneCandidate;
 
 use super::super::GENERATION_EXHAUSTED_CODE;
 
-/// The actual immutable table owners paired with their central validation result.
+/// The actual immutable table owners accepted by their closed construction and relations.
 /// This value has no public constructor, proof replacement, or independent table extraction.
 #[must_use = "the validated candidate must be accepted by its import session or dropped"]
 pub struct SceneCandidate {

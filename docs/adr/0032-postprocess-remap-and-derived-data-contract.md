@@ -60,10 +60,11 @@ tables, operation origin and complete concrete evidence; it borrows no source or
 on return. A candidate cannot complete through a foreign operation.
 
 Selected construction qualifies source coordinates, origin domains, shape, precision and generated
-field conventions at its closed writer boundary. Space conversion retains explicit source/result
-correspondence. Both close actual destination relations before completion. No retained Scene proof,
-encoded evidence record, detached publication permit, bind/attach assembly or fallback publication
-product participates in this route.
+field conventions at its closed writer boundary, then closes new profile owner/address/parent
+relations against the actual destination. Space conversion retains explicit source/result
+correspondence and full destination relation closure. Fresh construction also retains its full
+relation closure. No retained Scene proof, encoded evidence record, detached publication permit,
+bind/attach assembly or fallback publication product participates in this route.
 
 Before completion, preparation releases generated values, mappings, temporary descriptors, validation
 scratch and rejected partial outputs. All model-sized report/remap buffers already have their
@@ -124,7 +125,7 @@ keys resolve to `None`.
 `committed_scene_outputs()` is one only for accepted changed output and zero otherwise.
 `published_outcome_evidence_members()` counts actual nonempty target, corner-origin and face-offset
 buffers, not an encoded record graph or terminal record count. Inline Space facts count zero.
-The current work contract is `typed-scene-preparation-actions/v14`, with semantic catalog revision 2.
+The current work contract is `typed-scene-preparation-actions/v15`, with semantic catalog revision 2.
 Earlier numeric work vocabularies have no supported conversion or compatibility alias.
 
 ### Direct Single-Primitive Triangulation
@@ -154,12 +155,14 @@ rejects duplicates and stale handles, and returns an exact no-op for an unchange
 including degenerate assembly elements. Corner and Face origins transport all retained attributes,
 including sparse defaults and F64 bits; Vertex identities preserve influences and morph ordering.
 
-One admitted source-bound selection constructs the geometry table once. Primitive-local
-projected inputs feed the numeric kernels without intermediate Scenes. The common transaction
-rebuilds affected profile mappings once, centrally validates the candidate once and publishes at
-most one generation. A later target failure, exhausted work/storage or cancellation preserves the
-caller's original Scene. Single-target triangulation, Normal and Tangent functions delegate to this engine;
-the previous production reconstruction implementations are deleted.
+One admitted source-bound selection binds its `GeometrySelectionPlan` to the private
+`graph::construct_scene_edit` constructor. Primitive-local projected inputs feed the numeric kernels
+without intermediate Scenes. The constructor writes geometry and affected profile mappings once,
+shares immutable unchanged domains, and closes the new profile relations before returning the
+existing Scene candidate. All multi-target topology, Normal and Tangent changes use this constructor
+and publish at most one generation. A later target failure, exhausted work/storage or cancellation
+preserves the caller's original Scene. Single-target triangulation, Normal and Tangent functions
+delegate to this engine; the previous production reconstruction implementations are deleted.
 
 Read-only effect discovery resolves the selection before starting a canonical invocation. An
 entirely unchanged selection preserves the original root without creating a candidate, canonical
@@ -172,7 +175,7 @@ typed cause and domain and exposes discovery-only counters through `preparation_
 
 `PostProcessBudgets::max_work_actions` and `storage_bytes` supply hard operation action and storage
 limits. Resource evidence names attempted/consumed work actions and exposes
-`work_action_contract() == "typed-scene-preparation-actions/v14"` (catalog revision 2). A normally
+`work_action_contract() == "typed-scene-preparation-actions/v15"` (catalog revision 2). A normally
 returned bounded action is consumed even on semantic error; an unwind does not fabricate completion.
 Numeric normal loops admit chunks of at most 64 rows, tightened for sparse lookups and face arithmetic so each
 chunk stays within the fixed cancellation frontier. Flat face chunks include their three-corner
@@ -184,13 +187,20 @@ per action from the same immutable source owner that sealed their vertex domain.
 indices still check every value against the primitive-local domain. Selected geometry has one
 private constructor over immutable source/replacement borrows; its output moves directly into retained
 storage exposing shared reads only. Source projection and precision are construction obligations.
-Replaying that constructor would repeat the same
-mapping algorithm and adds no independent check, so selected edits do not perform value
-correspondence replay. Origin domains, vector shape and conventions qualify before writing;
-central validation still establishes topology, sparse-index order and uniqueness, descriptor
-cardinality and cross-table relations. The direct operation checks source and operation bindings.
-Space conversion retains its separate correspondence contract. The catalog also includes actual
-selection, core construction/relations, account/table sharing and typed evidence copying. Conservative control debt is separate from this
+Selected does not replay value correspondence through the same mapping algorithm.
+Origin domains, vector shape, topology, sparse-index order and uniqueness, descriptor cardinality
+and generated conventions qualify at the writer. Target checks retain morph/base compatibility,
+Normal/Tangent dependencies and dependency widths. The writer preserves mesh ownership, material
+assignments and instance links; node/spatial, both appearance owners, deformation and animation
+are shared from the exact immutable source. Selected does not repeat placement, appearance,
+material/instance, deformation or animation relation loops, their sizing or scratch initialization.
+Source/options provenance and metadata rules remain mandatory. The rebuilt profile's owners,
+qualified addresses and parents still close against actual output, including shifted attribute addresses.
+The direct operation checks source and operation bindings. This constructor does not accept a
+global validation switch, caller skip flag, inherited proof or transported count plan. Space keeps
+its separate correspondence contract and full relation closure; fresh construction keeps full
+relation closure. The catalog includes actual selection, core construction/relations, account/table
+sharing and typed evidence copying. Conservative control debt is separate from this
 budget. Earlier action vocabularies have no supported numeric conversion or compatibility alias.
 `NormalOptions` contains only
 mode and existing-field policy; `TangentPolicy::{Preserve, Remove, Generate}` is the sole Tangent

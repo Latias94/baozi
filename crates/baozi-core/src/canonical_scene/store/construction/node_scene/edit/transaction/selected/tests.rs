@@ -816,6 +816,95 @@ fn an_empty_lowered_target_keeps_the_real_face_endpoint_without_a_corner_buffer(
 }
 
 #[test]
+fn selected_construction_and_new_profile_share_the_exact_core_work_ceiling() {
+    let factory = test_factory();
+    let original = source(test_account(&factory, 2048), false, false);
+    let input = ValidatedScene::from_node_scene(original.scene);
+    let generation = input.generation();
+    let baseline = input.as_node_scene().lineage().account().snapshot();
+    let targets: Vec<_> = input
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .map(|p| p.id())
+        .collect();
+    let normals = [[1.0_f64, 0.0, 0.0]; 6];
+    let edits = [
+        SceneGeometryReplacement {
+            origins: Some(SceneTriangleOrigins {
+                triangles: &[[0, 1, 2], [1, 3, 2]],
+                face_offsets: &[0, 1, 2],
+            }),
+            normals: Some(VectorValues::F64(&normals)),
+            ..SceneGeometryReplacement::new(targets[0])
+        },
+        SceneGeometryReplacement {
+            origins: Some(SceneTriangleOrigins {
+                triangles: &[[1, 2, 0], [2, 3, 0]],
+                face_offsets: &[0, 1, 2],
+            }),
+            normals: Some(VectorValues::F64(&normals)),
+            ..SceneGeometryReplacement::new(targets[1])
+        },
+    ];
+    let execute = |maximum| {
+        let (mut operation, policy, _) =
+            direct_scene_edit_operation(&input, OperationControl::default());
+        let mut mappings = operation
+            .with_action_execution(|execution| {
+                SceneGeometryPlanStorage::try_new(
+                    execution,
+                    policy.phase,
+                    policy.scratch_dimension,
+                    edits.len(),
+                )
+            })
+            .unwrap();
+        let result =
+            operation.with_output_execution_from(input.as_node_scene().lineage(), |execution| {
+                let before = execution.consumed_work()?;
+                let built = SceneEditTransaction::geometry(
+                    &input,
+                    &edits,
+                    mappings.scratch(),
+                    OptionsDigest::sha256([94; 32]),
+                    SceneValidationLimits::default().with_max_work(maximum),
+                )
+                .build(execution)?;
+                let work = execution.consumed_work()?.checked_sub(before).unwrap();
+                drop(built);
+                Ok::<_, SceneEditRejection>(work)
+            });
+        drop(mappings);
+        drop(
+            operation
+                .finish_without_output(Some(0x5343_1201), final_progress())
+                .unwrap(),
+        );
+        let after = input.as_node_scene().lineage().account().snapshot();
+        assert_eq!(after.live_retained_bytes(), baseline.live_retained_bytes());
+        assert_eq!(
+            after.live_retained_allocations(),
+            baseline.live_retained_allocations()
+        );
+        assert!(!after.poisoned());
+        assert_eq!(input.generation(), generation);
+        result
+    };
+    let work = execute(u64::MAX).unwrap();
+    assert!(work > 0);
+    assert_eq!(execute(work).unwrap(), work);
+    let rejected = execute(work - 1).unwrap_err();
+    assert!(matches!(rejected, SceneEditRejection::Limit {
+        resource: "Scene work", unit: super::super::SceneEditLimitUnit::WorkActions, actual, maximum,
+    } if actual == work && maximum == work - 1));
+    drop(input);
+    drop(original.report);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
+}
+
+#[test]
 fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
     use baozi_operation::{
         DimensionPolicy, LedgerCause, StorePreparationFailureClass, StoreTerminalCause,

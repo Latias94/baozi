@@ -27,7 +27,7 @@ pub(crate) const REJECTION_CODE: u32 = 0x5050_0001;
 const CATALOG: StoreSemanticCatalogId =
     StoreSemanticCatalogId::new(*b"baozi-postproc-3", NonZeroU32::new(2).unwrap());
 
-pub(crate) const WORK_ACTION_CONTRACT: &str = "typed-scene-preparation-actions/v14";
+pub(crate) const WORK_ACTION_CONTRACT: &str = "typed-scene-preparation-actions/v15";
 
 #[derive(Clone, Copy)]
 pub(crate) enum RuntimeDimension {

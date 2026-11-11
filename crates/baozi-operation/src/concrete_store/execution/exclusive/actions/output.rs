@@ -149,7 +149,7 @@ impl<
     }
 
     /// Permanently narrows this invocation's original work row to an additional allowance.
-    /// Existing stricter limits and all byte/commitment policies remain in force.
+    /// Existing stricter limits and all storage policies remain in force.
     pub fn tighten_remaining_work(&mut self, allowance: u64) -> Result<(), StoreRuntimeError<D>> {
         let (attempted, _, _) = self
             .actions

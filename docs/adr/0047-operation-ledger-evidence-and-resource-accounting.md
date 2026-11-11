@@ -366,9 +366,10 @@ The candidate's actual operation identity, work/storage quiescence, final contro
 eligibility remain mandatory. Removing generic evidence records removes only their construction
 and validation work; actual sharing and typed evidence copying remain. Import uses fixed enum
 rows and no Store accounting catalog or terminal-only dimensions. The
-preparation action contract is `typed-scene-preparation-actions/v14`: geometry final validation
-charges actual material/instance relations, and animation charges target/width/uniqueness relations
-plus their scratch initialization. Appearance charges actual texture targets, material binding
+preparation action contract is `typed-scene-preparation-actions/v15`, semantic catalog revision 2.
+Fresh construction and Space geometry final validation charge actual material/instance relations,
+and animation charges target/width/uniqueness relations plus their scratch initialization.
+Appearance charges actual texture targets, material binding
 ranges, each owned binding and final coverage; local scalar/text/image checks belong to actual
 writes. It retains no resolved-slice scratch, full central scan or inherited appearance counts.
 Profile charges actual destination owners and qualified
@@ -384,6 +385,20 @@ central count/work proof or a new ledger. Changed edits narrow the existing work
 planning; stricter original limits, byte/commitment policies and terminal-cause precedence remain.
 A narrowed invocation allowance also covers its subsequent real completion work and is never
 restored to a looser ceiling.
+
+Selected's private `graph::construct_scene_edit` constructor owns the source-bound
+`GeometrySelectionPlan` writes and unchanged-domain sharing, then charges the rebuilt profile's
+actual owner/address/parent closure against the destination. Its preserved mesh/material/instance columns
+and shared node/spatial, appearance, deformation and animation owners require no repeated placement,
+appearance, material/instance, deformation or animation relation loops. Removed loops also remove
+their real sizing, scratch initialization and charged actions; no consumed work is fabricated for
+them. Geometry/Normal/Tangent checks, morph/base dependencies, source precision, metadata and
+provenance remain with their writers and target checks. Planning, construction and remaining closure
+retain the cumulative Core work ceiling. The original Operation ledger still admits every remaining
+action, including sharing, evidence copying and completion. Space retains correspondence and full
+relation closure; fresh construction retains full closure. No global validation switch, caller skip flag, inherited
+proof or transported count plan replaces these obligations. Bounded control, late account health,
+generation admission and physical leases retain their existing boundaries.
 
 The v14 edit contract additionally removes encoded evidence root words, generic record validation,
 finite publication startup and protected terminal-record construction. Actual account/allocation
