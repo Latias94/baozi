@@ -152,6 +152,8 @@ Publication, package uploads and a release decision remain outside this plan.
 - KTD40. **Compare standard parallel code generation with the current ThinLTO profile.** The same-path [16-unit ThinLTO contrast](../reviews/2026-11-11-thin-cgu16-experiment.md) changes only the root and both consumer release profiles, retaining opt-level 3, System, unwind behavior and the accepted runtime. Instructions grow by 1,186,268 bytes; two ordinary 55-memory-lane rounds pass semantics but have zero repeated gains and 29 repeated regressions. Reject and restore all three owned isolated profiles, verifying all 1,666 accepted input hashes. Keep the single-unit profile; no runtime algorithm, dependency, prewarm, clock or workload changes.
 - KTD41. **Select directly from the existing frozen registrations and detection evidence.** The [borrowed-registration candidate](../reviews/2026-11-11-borrowed-detection-experiment.md) deletes the temporary registration, ranking and extension-match backings while retaining detector order, evidence, policy, control and failure boundaries. It passes 476 import tests before unused-helper cleanup, final strict lint and independent static correctness review. Two ordinary 55-memory-lane rounds pass semantics but show zero repeated gains and three repeated extraction regressions. Reject and restore all three owned isolated files, verifying all 1,666 accepted hashes. No main runtime change or general selection API follows.
 - KTD42. **Borrow non-Line OBJ segment references from the parsed source pool.** The [single-file range candidate](../reviews/2026-11-11-obj-segment-range-experiment.md) removes the second reference buffer for Points/Triangles/Polygons while retaining actual Line expansion, logical limits, source identity, colors and bounded control. It passes 195 tests, strict lint and independent review. Two ordinary 55-memory-lane rounds establish five repeated gains, including 0.485–1.118 ms in large OBJ import/pipeline, but one repeated OBJ16,384 extraction regression. A bounded 138-child diagnostic reproduces that gap in actual tuple copying; binding/allocation stays unchanged, and no concrete cause or repair is established. Reject and restore the single owned file, verifying all 1,666 accepted hashes. Large OBJ already passes 3x; no remaining tiny/glTF failure is declared closed.
+- KTD43. **Compare ordinary optimization levels at the accepted runtime.** In the same isolated source path, set only the root and both consumer release profiles to opt-level 2, retaining ThinLTO, one codegen unit, System and unwind behavior. This is a standard compile-policy contrast, distinct from full LTO, size optimization and additional codegen units. Prior first-touch and relocation evidence motivates measuring the tradeoff but predicts no endpoint gain from text size. No runtime, workload, prewarming, clock or control change is included. Compare all 55 memory lanes twice with small and large controls; a repeated unexplained regression rejects the profile before workspace/package qualification. Keep the accepted source as the reference while owned-authoring-payload feasibility is assessed separately.
+- KTD44. **Bound decoded-payload ownership before replacing authoring.** The [lifecycle review](../reviews/2026-11-11-owned-authoring-payload-feasibility.md) finds representation-identical scalar values in many format buffers but no small transfer into the final aggregate pools. GLB32 has 3,456 initialized numeric bytes across 128 parser backings versus two final pools. Adopting each buffer needs block addressing; concatenating first keeps the copy. Existing numeric transition does not create the retained physical lease absent from ordinary scratch. Do not start a second builder or transfer framework. Reopening requires current-source exclusive cost of the exact redundant materialization, separated from required decoding, qualification, control and allocation. No runtime or performance claim follows from this read-only assessment.
 
 ### High-Level Technical Design
 
@@ -391,6 +393,17 @@ Do not delete layered borrowed adapters merely because they are verbose: prove t
 **Goal:** The simplified public route works for another crate and the final four-format source meets the finite behavior/performance contract. Covers R1, R7–R11.
 
 **Dependencies:** U1–U8.
+
+**Current checkpoint (2026-11-11):** Qualified runtime is `ec1ab0e`, documented in
+[control extension ownership](../reviews/2026-11-11-control-extension-owners.md).
+Its verification includes 3,679 workspace tests, 78 doctests, strict lint/format,
+142 asset-consumer tests, nine scene-consumer tests, and the offline archive/external
+format rehearsal. Existing skips remain recorded in that receipt. Two complete
+110-lane rounds each have 41 timing ratios above 3x, all 41 repeated; all five
+selected same-method RSS checks pass. U9 remains open. KTD40–42 are rejected and
+their owned isolated changes restored. Later decisions below do not supersede
+this qualified runtime unless a new implementation passes retention and source
+qualification. KTD43 is an isolated profile comparison, with no retained change yet.
 
 **Runtime cutover under KTD11, with qualification still open:** The first complete 110-lane checkpoint after the
 borrowed API has successful semantics in every lane but 47 ratios above the target (18 preparation,
