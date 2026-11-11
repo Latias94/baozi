@@ -203,8 +203,9 @@ document. Fresh target/sanitizer and archive-consumer evidence belongs to the
 - Development resource-limit coverage for primary assets, decoded JSON text surfaces, external
   buffers, base64 buffer data URIs, GLB BIN payloads, diagnostics, and cooperative cancellation.
 - GLB admission retains borrowed JSON and BIN views over the primary snapshot. The JSON view feeds
-  the metered structural index and typed document; selected BIN-backed buffers are copied later
-  through the metered buffer loader. BIN size does not expand document storage.
+  the metered structural index and typed document. The selected BIN-backed buffer borrows only
+  its declared prefix through accessor materialization. Physical padding is not addressable
+  through that view. BIN size does not expand document storage.
 - Global `extensionsUsed` and `extensionsRequired` declarations are checked after JSON-root decode
   and before selected closure interpretation. Empty or duplicate names and a required name missing from
   `extensionsUsed` are invalid; unsupported required extensions return typed format failure, while
@@ -496,8 +497,9 @@ document borrows these surfaces and the source index; it never materializes an e
   code point at a window edge carries its at-most-three-byte prefix into the next validation window.
   The JSON slice remains borrowed, so decoded-text admission creates no fictitious live allocation;
   the structural index, typed tables, nested collections and decoded escaped strings have their
-  actual metered owners. GLB BIN bytes remain part of the admitted primary snapshot and selected
-  buffer copy, with no opaque expansion allowance.
+  actual metered owners. GLB BIN bytes remain part of the admitted primary snapshot, with no
+  second full-buffer copy or copy DecodeWork. Selected accessor decoding and encoded-image
+  retention still account for their actual work and storage.
 - A leading UTF-8 BOM is forbidden on the JSON surface. Invalid UTF-8 and BOM evidence use raw
   container-relative offsets: zero-based within a plain `.gltf`, and based at the GLB JSON payload
   offset within `.glb`.

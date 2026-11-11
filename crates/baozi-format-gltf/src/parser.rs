@@ -728,7 +728,7 @@ fn try_extend_provenance_unique<'session>(
 fn load_buffers<'scope>(
     ctx: &mut ParseContext<'scope, '_>,
     gltf: &crate::document::Document<'_>,
-    glb_bin_bytes: Option<&[u8]>,
+    glb_bin_bytes: Option<&'scope [u8]>,
     closure: &ResourceClosure<'_>,
 ) -> Result<BufferSet<'scope>> {
     let buffer_count = { gltf.buffers().count() };
@@ -747,6 +747,7 @@ fn load_buffers<'scope>(
             buffers.try_push_reserved(None)?;
             continue;
         }
+        let declared_length = buffer.length();
         let loaded = match buffer.source() {
             BufferSource::Bin => {
                 let blob = glb_bin_bytes.ok_or_else(|| {
@@ -756,16 +757,22 @@ fn load_buffers<'scope>(
                         format_args!("glTF buffer {} requires a GLB BIN chunk", buffer.index()),
                     )
                 })?;
-                copy_buffer_prefix(
-                    ctx,
-                    blob,
-                    buffer.length(),
-                    "gltf-glb-buffer",
-                    buffer.index(),
-                )?
+                let prefix = blob.get(..declared_length).ok_or_else(|| {
+                    ContentError::parse(
+                        ctx.source(),
+                        None,
+                        format_args!(
+                            "glTF buffer {} declares {declared_length} bytes but only {} bytes are available",
+                            buffer.index(),
+                            blob.len(),
+                        ),
+                    )
+                })?;
+                ctx.poll()?;
+                BufferData::Primary(prefix)
             }
             BufferSource::Uri(uri) if is_data_uri(uri) => {
-                load_data_uri_buffer(ctx, uri, buffer.index(), buffer.length())?
+                load_data_uri_buffer(ctx, uri, buffer.index(), declared_length)?
             }
             BufferSource::Uri(uri) => {
                 let resource_index = external_resource_count
@@ -774,7 +781,7 @@ fn load_buffers<'scope>(
                 let provenance =
                     authoring_u32(ctx, resource_index, "gltf-external-buffer-provenance")?;
                 let loaded =
-                    load_external_buffer(ctx, uri, buffer.index(), buffer.length(), provenance)?;
+                    load_external_buffer(ctx, uri, buffer.index(), declared_length, provenance)?;
                 external_resource_count = external_resource_count
                     .checked_add(1)
                     .ok_or_else(|| ctx.allocation_failure("gltf-external-buffer-count"))?;
@@ -782,18 +789,6 @@ fn load_buffers<'scope>(
             }
         };
 
-        if loaded.len() != buffer.length() {
-            return Err(ContentError::parse(
-                ctx.source(),
-                None,
-                format_args!(
-                    "glTF buffer {} declares {} bytes but only {} bytes are available",
-                    buffer.index(),
-                    buffer.length(),
-                    loaded.len()
-                ),
-            ));
-        }
         buffers.try_push_reserved(Some(loaded))?;
     }
     Ok(BufferSet { values: buffers })
@@ -813,7 +808,7 @@ fn load_data_uri_buffer<'scope>(
         "gltf-data-uri-buffer",
         Some(declared_length),
     )?;
-    Ok(BufferData::Owned(decoded.bytes))
+    Ok(BufferData::Decoded(decoded.bytes))
 }
 
 struct DecodedDataUri<'scope, 'uri> {
@@ -1027,36 +1022,6 @@ fn load_external_buffer<'scope>(
         declared_length,
         provenance,
     })
-}
-
-fn copy_buffer<'scope>(
-    ctx: &mut ParseContext<'scope, '_>,
-    source: &[u8],
-    allocation: &'static str,
-) -> Result<BufferData<'scope>> {
-    Ok(BufferData::Owned(copy_buffer_bytes(
-        ctx, source, allocation,
-    )?))
-}
-
-fn copy_buffer_prefix<'scope>(
-    ctx: &mut ParseContext<'scope, '_>,
-    source: &[u8],
-    declared_length: usize,
-    allocation: &'static str,
-    buffer_index: usize,
-) -> Result<BufferData<'scope>> {
-    if source.len() < declared_length {
-        return Err(ContentError::parse(
-            ctx.source(),
-            None,
-            format_args!(
-                "glTF buffer {buffer_index} declares {declared_length} bytes but only {} bytes are available",
-                source.len()
-            ),
-        ));
-    }
-    copy_buffer(ctx, &source[..declared_length], allocation)
 }
 
 fn copy_buffer_bytes<'scope>(

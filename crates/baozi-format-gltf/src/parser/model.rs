@@ -13,7 +13,8 @@ use baozi_import::{DependencySnapshot, MeteredString, MeteredVec, SourceScopeSel
     reason = "each buffer owns its admitted session storage directly, without another allocation per buffer"
 )]
 pub(super) enum BufferData<'scope> {
-    Owned(MeteredVec<'scope, u8>),
+    Primary(&'scope [u8]),
+    Decoded(MeteredVec<'scope, u8>),
     External {
         identity: uri::ProfileIdentity<'scope>,
         snapshot: DependencySnapshot<'scope>,
@@ -25,7 +26,8 @@ pub(super) enum BufferData<'scope> {
 impl BufferData<'_> {
     pub(super) fn as_slice(&self) -> &[u8] {
         match self {
-            Self::Owned(bytes) => bytes.as_slice(),
+            Self::Primary(bytes) => bytes,
+            Self::Decoded(bytes) => bytes.as_slice(),
             Self::External {
                 snapshot,
                 declared_length,
@@ -34,20 +36,16 @@ impl BufferData<'_> {
         }
     }
 
-    pub(super) fn len(&self) -> usize {
-        self.as_slice().len()
-    }
-
     pub(super) const fn provenance(&self) -> u32 {
         match self {
-            Self::Owned(_) => 0,
+            Self::Primary(_) | Self::Decoded(_) => 0,
             Self::External { provenance, .. } => *provenance,
         }
     }
 
     pub(super) fn external_identity(&self) -> Option<&ResourceIdentity> {
         match self {
-            Self::Owned(_) => None,
+            Self::Primary(_) | Self::Decoded(_) => None,
             Self::External { identity, .. } => Some(identity.value()),
         }
     }

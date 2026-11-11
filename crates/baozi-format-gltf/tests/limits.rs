@@ -592,6 +592,58 @@ fn external_buffer_snapshot_size_does_not_add_copy_decode_work() -> TestResult<(
 }
 
 #[test]
+fn glb_bin_tail_does_not_add_copy_decode_work() -> TestResult<()> {
+    let import = |byte_length| -> TestResult<_> {
+        let mut document: serde_json::Value =
+            serde_json::from_slice(&triangle_gltf_with_buffer_uri("payload.bin", byte_length))?;
+        document["buffers"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("uri");
+        let mut binary = triangle_bin();
+        binary.resize(byte_length, 0xA5);
+        let bytes = append_glb_chunk(
+            glb_with_json(&serde_json::to_vec(&document)?),
+            b"BIN\0",
+            &binary,
+        );
+        let primary_bytes = bytes.len() as u64;
+        let (result, diagnostics) = import_assets_result_with_control(
+            "borrowed-bin.glb",
+            [("borrowed-bin.glb", bytes)],
+            GltfTestOptions::memory(),
+            ImportOperationControl::default(),
+        )?;
+        let report = result?;
+        assert!(diagnostics.is_empty());
+        let primitive = report
+            .scene()
+            .meshes()
+            .next()
+            .unwrap()
+            .primitives()
+            .next()
+            .unwrap();
+        assert_eq!(primitive.indices(), Some([0, 1, 2].as_slice()));
+        assert_eq!(
+            primitive.positions().unwrap().element(1),
+            Some(baozi_core::AttributeElement::F32(&[1.0, 0.0, 0.0]))
+        );
+        let manifest = report.successful_input_manifest();
+        assert_eq!(manifest.node_classes().len(), 1);
+        assert_eq!(manifest.node_classes()[0].byte_length(), primary_bytes);
+        Ok(report
+            .ledger()
+            .dimension(ImportDimension::DecodeWork)
+            .unwrap()
+            .attempted())
+    };
+
+    assert_eq!(import(128 * 1024)?, import(256 * 1024)?);
+    Ok(())
+}
+
+#[test]
 fn malformed_attribute_and_index_values_keep_the_completed_geometry_leaves() -> TestResult<()> {
     for invalid_position in [true, false] {
         let mut binary = triangle_bin();
