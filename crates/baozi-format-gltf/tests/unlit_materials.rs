@@ -427,8 +427,8 @@ fn unlit_retains_all_pbr_factors_bindings_and_selected_fallback_resources() -> T
             assert_eq!(record.counts(kind).omitted(), 1);
         }
         let mut resources = report
-            .successful_input_manifest()
-            .node_classes()
+            .resources()
+            .acquired()
             .iter()
             .map(|class| class.identity().value().as_str())
             .collect::<Vec<_>>();
@@ -477,7 +477,10 @@ fn missing_selected_fallback_normal_image_still_fails_for_unlit() -> TestResult<
         .cause()
         .dependency_context()
         .expect("a selected fallback image remains a required dependency");
-    assert_eq!(dependency.requested_reference(), "textures/normal.png");
+    assert_eq!(
+        dependency.requested_reference(),
+        Some("textures/normal.png")
+    );
     assert_eq!(dependency.origin().path().as_str(), SOURCE);
     assert_eq!(dependency.role().as_str(), "external-image");
     assert!(failure.loss_evidence().is_empty());
@@ -737,11 +740,11 @@ fn omitted_invalid_unlit_payloads_do_not_load_their_material_resource_closure() 
             assert_eq!(record.counts(kind).selected(), 1);
             assert_eq!(record.counts(kind).omitted(), 1);
         }
-        let manifest = report.successful_input_manifest();
-        assert_eq!(manifest.counts().node_class_count(), 3);
+        let observations = report.resources();
+        assert_eq!(observations.acquired().len(), 3);
         assert!(
-            manifest
-                .node_classes()
+            observations
+                .acquired()
                 .iter()
                 .all(|class| { !class.identity().value().as_str().contains("not-selected") })
         );

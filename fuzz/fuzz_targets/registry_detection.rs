@@ -234,14 +234,11 @@ impl Format for SyntheticImporter {
         _hint: &ReadHint,
         scope: &mut DetectionScope<'_, '_>,
     ) -> DetectionResult<DetectionOutcome> {
-        let measured = match self.plan {
+        let measured = matches!(
+            self.plan,
             DetectorPlan::ProbeByte { offset, .. }
-                if probe.bytes().get(usize::from(offset)).is_some() =>
-            {
-                true
-            }
-            _ => false,
-        };
+                if probe.bytes().get(usize::from(offset)).is_some()
+        );
         if measured {
             scope.with_work(1, || Ok(self.plan.detect(probe)))
         } else {
@@ -360,7 +357,7 @@ fn observe(result: ImportResult<baozi_import::ImportReport>) -> Observation {
         Ok(report) => (
             true,
             Some(report.format().id().clone()),
-            clone_evidence(report.detection_evidence()),
+            clone_evidence(std::slice::from_ref(report.selected_detection())),
         ),
         Err(error) => match error.operation_failure() {
             Some(failure) => (
@@ -392,20 +389,25 @@ fn assert_expected_observation(case: &FuzzCase<'_>, observation: &Observation) {
         .plans
         .map(|plan| plan.expected(case.primary, case.probe_bytes));
 
-    match case.selection {
-        Selection::Forced(index) => {
-            assert_eq!(observation.detection.len(), 1);
-            assert_evidence(&observation.detection[0], index, &outcomes[index]);
-        }
-        Selection::Automatic | Selection::Preferred(_) => {
-            assert_eq!(observation.detection.len(), DETECTOR_COUNT);
-            for (index, evidence) in observation.detection.iter().enumerate() {
-                assert_evidence(evidence, index, &outcomes[index]);
+    let expected = expected_selected(case, &outcomes);
+    if let Some(index) = expected {
+        assert_eq!(observation.detection.len(), 1);
+        assert_evidence(&observation.detection[0], index, &outcomes[index]);
+    } else {
+        match case.selection {
+            Selection::Forced(index) => {
+                assert_eq!(observation.detection.len(), 1);
+                assert_evidence(&observation.detection[0], index, &outcomes[index]);
+            }
+            Selection::Automatic | Selection::Preferred(_) => {
+                assert_eq!(observation.detection.len(), DETECTOR_COUNT);
+                for (index, evidence) in observation.detection.iter().enumerate() {
+                    assert_evidence(evidence, index, &outcomes[index]);
+                }
             }
         }
     }
 
-    let expected = expected_selected(case, &outcomes);
     assert_eq!(observation.succeeded, expected.is_some());
     assert_eq!(
         observation.selected.as_ref().map(FormatId::as_str),

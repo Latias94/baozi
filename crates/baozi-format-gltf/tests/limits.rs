@@ -570,21 +570,21 @@ fn external_buffer_snapshot_size_does_not_add_copy_decode_work() -> TestResult<(
     assert_eq!(large_dependency.consumed(), LARGE_BUFFER_BYTES as u64);
     assert_eq!(
         small_report
-            .successful_input_manifest()
-            .node_classes()
+            .resources()
+            .acquired()
             .iter()
             .find(|class| class.identity().value().as_str() == "payload.bin")
-            .expect("external buffer must enter the input manifest")
+            .expect("external buffer must enter the input observations")
             .byte_length(),
         SMALL_BUFFER_BYTES as u64
     );
     assert_eq!(
         large_report
-            .successful_input_manifest()
-            .node_classes()
+            .resources()
+            .acquired()
             .iter()
             .find(|class| class.identity().value().as_str() == "payload.bin")
-            .expect("external buffer must enter the input manifest")
+            .expect("external buffer must enter the input observations")
             .byte_length(),
         LARGE_BUFFER_BYTES as u64
     );
@@ -629,9 +629,9 @@ fn glb_bin_tail_does_not_add_copy_decode_work() -> TestResult<()> {
             primitive.positions().unwrap().element(1),
             Some(baozi_core::AttributeElement::F32(&[1.0, 0.0, 0.0]))
         );
-        let manifest = report.successful_input_manifest();
-        assert_eq!(manifest.node_classes().len(), 1);
-        assert_eq!(manifest.node_classes()[0].byte_length(), primary_bytes);
+        let observations = report.resources();
+        assert_eq!(observations.acquired().len(), 1);
+        assert_eq!(observations.acquired()[0].byte_length(), primary_bytes);
         Ok(report
             .ledger()
             .dimension(ImportDimension::DecodeWork)

@@ -260,16 +260,16 @@ fn utf8_paths_and_percent_encoded_paths_have_identical_canonical_resources() -> 
         )?;
         assert!(diagnostics.is_empty());
         let identities = report
-            .successful_input_manifest()
-            .node_classes()
+            .resources()
+            .acquired()
             .iter()
             .map(|class| class.identity().value().as_str())
             .collect::<Vec<_>>();
         assert!(identities.contains(&"models/géométrie.bin"));
         assert!(identities.contains(&"models/textures/grande_sphère.png"));
         let mut resources = report
-            .successful_input_manifest()
-            .node_classes()
+            .resources()
+            .acquired()
             .iter()
             .filter(|class| class.identity().value().as_str() != "models/uri.gltf")
             .map(|class| {
@@ -328,8 +328,8 @@ fn uri_decoding_is_single_pass_and_preserves_literal_plus_and_escaped_fragment_c
     )?;
     assert!(diagnostics.is_empty());
     let identities = report
-        .successful_input_manifest()
-        .node_classes()
+        .resources()
+        .acquired()
         .iter()
         .map(|class| class.identity().value().as_str())
         .collect::<Vec<_>>();

@@ -188,8 +188,6 @@ pub enum ImportDimension {
     ResourceGraphNodes,
     ResourceGraphRelations,
     ResourceGraphWork,
-    InputManifestBytes,
-    InputManifestWork,
     Primitives,
     AttributeStreams,
     Solids,
@@ -208,15 +206,11 @@ pub enum ImportDimension {
     ArchiveBytes,
     CompressedBytes,
     DecompressedBytes,
-    NegativeProofCanonicalBytes,
-    NegativeProofTemporaryBytes,
-    NegativeProofConstructionWork,
-    NegativeProofVerificationWork,
     DependencyAcquisitionWork,
 }
 
 impl ImportDimension {
-    pub(crate) const ALL: [Self; 58] = [
+    pub(crate) const ALL: [Self; 52] = [
         Self::AssetOpen,
         Self::DependencyReference,
         Self::PrimaryBytes,
@@ -250,8 +244,6 @@ impl ImportDimension {
         Self::ResourceGraphNodes,
         Self::ResourceGraphRelations,
         Self::ResourceGraphWork,
-        Self::InputManifestBytes,
-        Self::InputManifestWork,
         Self::Primitives,
         Self::AttributeStreams,
         Self::Solids,
@@ -270,10 +262,6 @@ impl ImportDimension {
         Self::ArchiveBytes,
         Self::CompressedBytes,
         Self::DecompressedBytes,
-        Self::NegativeProofCanonicalBytes,
-        Self::NegativeProofTemporaryBytes,
-        Self::NegativeProofConstructionWork,
-        Self::NegativeProofVerificationWork,
         Self::DependencyAcquisitionWork,
     ];
 
@@ -351,8 +339,6 @@ impl ImportDimension {
             Self::ResourceGraphNodes => counter(count(limits.max_resource_graph_nodes)),
             Self::ResourceGraphRelations => counter(count(limits.max_resource_graph_relations)),
             Self::ResourceGraphWork => counter(limits.max_resource_graph_work),
-            Self::InputManifestBytes => bytes(limits.max_input_manifest_bytes),
-            Self::InputManifestWork => counter(limits.max_input_manifest_work),
             Self::Primitives => counter(count(limits.max_primitives)),
             Self::AttributeStreams => counter(count(limits.max_total_vertex_attribute_streams)),
             Self::Solids => counter(count(limits.max_solids)),
@@ -373,14 +359,6 @@ impl ImportDimension {
             }
             Self::ArchiveBytes | Self::CompressedBytes | Self::DecompressedBytes => {
                 bytes(limits.max_total_asset_bytes)
-            }
-            Self::NegativeProofCanonicalBytes => counter(limits.max_negative_proof_canonical_bytes),
-            Self::NegativeProofTemporaryBytes => bytes(limits.max_negative_proof_temporary_bytes),
-            Self::NegativeProofConstructionWork => {
-                counter(limits.max_negative_proof_construction_work)
-            }
-            Self::NegativeProofVerificationWork => {
-                counter(limits.max_negative_proof_verification_work)
             }
         }
     }

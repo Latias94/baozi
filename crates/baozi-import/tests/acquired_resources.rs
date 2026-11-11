@@ -403,6 +403,38 @@ fn nested_acquired_images_keep_real_origins_cached_bytes_and_owned_lifetimes() {
         *observation.opens.lock().unwrap(),
         [PRIMARY, MATERIAL, TEXTURE]
     );
+    let observed = report.resources();
+    assert_eq!(observed.acquired().len(), 3);
+    assert_eq!(observed.requests().len(), 4);
+    let material = observed
+        .acquired()
+        .iter()
+        .find(|row| row.identity().value().as_str() == MATERIAL)
+        .unwrap();
+    let texture = observed
+        .acquired()
+        .iter()
+        .find(|row| row.identity().value().as_str() == TEXTURE)
+        .unwrap();
+    for request in &observed.requests()[..2] {
+        assert_eq!(request.origin(), observed.primary());
+        assert!(
+            matches!(request.outcome(), baozi_import::ResourceRequestOutcome::Available { target } if *target == material.id())
+        );
+        assert_eq!(request.role().as_str(), "material.library");
+    }
+    for request in &observed.requests()[2..] {
+        assert_eq!(request.origin(), material.id());
+        assert!(
+            matches!(request.outcome(), baozi_import::ResourceRequestOutcome::Available { target } if *target == texture.id())
+        );
+        assert_eq!(request.role().as_str(), "texture.image");
+    }
+    assert_eq!(texture.byte_length(), IMAGE.len() as u64);
+    assert_eq!(
+        texture.content_digest().as_bytes(),
+        <[u8; 32]>::from(Sha256::digest(IMAGE))
+    );
     assert_eq!(report.scene().profile_resource_count(), 3);
     assert_eq!(report.scene().source_identity_count(), 3);
     let resources: Vec<_> = report
@@ -467,7 +499,7 @@ fn repeated_registration_reuses_one_resource_identity_and_the_cached_digest() {
             .dimension(ImportDimension::WorkUnits)
             .unwrap()
             .consumed(),
-        "registration and manifest sealing must reuse each snapshot's cached hash"
+        "registration and observation finalization must reuse each snapshot's cached hash"
     );
     assert_released(&once);
     assert_released(&repeated);
@@ -610,7 +642,7 @@ fn registered_resources_cannot_erase_failure_latches_or_publish_after_submit_fai
                 assert_eq!(failure.cause().owner(), CauseOwner::Io);
                 assert_eq!(context.origin().path().as_str(), MATERIAL);
                 assert_eq!(context.role(), &role("texture.image"));
-                assert_eq!(context.requested_reference(), "missing.bin");
+                assert_eq!(context.requested_reference(), Some("missing.bin"));
             }
             Mode::Cancellation => {
                 assert_eq!(failure.cause().owner(), CauseOwner::Operation);

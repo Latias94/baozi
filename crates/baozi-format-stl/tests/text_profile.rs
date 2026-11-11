@@ -167,11 +167,7 @@ fn crlf_crossing_the_probe_chunk_boundary_remains_one_newline() {
             .logical_mesh_count(),
         1
     );
-    let evidence = report
-        .detection_evidence()
-        .iter()
-        .find(|evidence| evidence.format().as_str() == "org.baozi.stl")
-        .expect("successful import must retain STL detector evidence");
+    let evidence = report.selected_detection();
     assert_eq!(
         evidence.outcome(),
         &DetectionOutcome::Inconclusive(DetectionInconclusive::ProbeExhausted)

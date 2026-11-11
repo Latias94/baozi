@@ -1,12 +1,12 @@
 //! Complete absent authoring domains before the one canonical publication path.
 use super::*;
-use crate::{ImportWorkClass, ManifestDigest, MeteredVec, ParseContext, ParseResult};
+use crate::{ImportWorkClass, MeteredVec, ParseContext, ParseResult, SnapshotDigest};
 
 pub(crate) fn submit(
     context: &mut ParseContext<'_, '_>,
     input: SceneAuthoringBatch<'_>,
     format: &FormatId,
-    digest: ManifestDigest,
+    digest: SnapshotDigest,
     acquired: &[crate::scope::AuthoringResource<'_>],
 ) -> ParseResult<()> {
     let profile = input.profile();

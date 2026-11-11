@@ -504,11 +504,11 @@ fn omitted_invalid_layers_and_texture_references_do_not_enter_the_pool() -> Test
         assert_eq!(scope.counts(SourceScopeEntityKind::Material).selected(), 1);
         assert_eq!(scope.counts(SourceScopeEntityKind::Material).omitted(), 1);
         assert!(
-            !report
-                .successful_input_manifest()
-                .node_classes()
-                .iter()
-                .any(|class| class.identity().value().as_str().contains("not-selected"))
+            !report.resources().acquired().iter().any(|class| class
+                .identity()
+                .value()
+                .as_str()
+                .contains("not-selected"))
         );
     }
     Ok(())

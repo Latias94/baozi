@@ -456,8 +456,8 @@ fn omitted_invalid_strength_does_not_load_its_material_resources() -> TestResult
         assert_eq!(record.counts(SourceScopeEntityKind::Texture).omitted(), 2);
         assert!(
             !report
-                .successful_input_manifest()
-                .node_classes()
+                .resources()
+                .acquired()
                 .iter()
                 .any(|class| { class.identity().value().as_str().contains("not-selected") })
         );

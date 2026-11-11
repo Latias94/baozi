@@ -120,13 +120,7 @@ fn assert_no_dependencies(report: &ImportReport) {
             .consumed(),
         1
     );
-    assert_eq!(
-        report
-            .successful_input_manifest()
-            .counts()
-            .node_class_count(),
-        1
-    );
+    assert_eq!(report.resources().acquired().len(), 1);
 }
 
 fn assert_retained_channel(report: &ImportReport, source_index: usize) -> TestResult<()> {

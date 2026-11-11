@@ -551,9 +551,9 @@ fn explicit_scene_acquires_only_its_mesh_material_texture_and_buffer_closure() -
     let mesh = scene.meshes().next().unwrap();
     assert_eq!(mesh.name(), Some("ChosenMesh"));
     assert_eq!(mesh.primitives().next().unwrap().vertex_count(), 3);
-    let manifest = report.successful_input_manifest();
-    let mut resources = manifest
-        .node_classes()
+    let observations = report.resources();
+    let mut resources = observations
+        .acquired()
         .iter()
         .map(|class| class.identity().value().as_str())
         .collect::<Vec<_>>();
@@ -562,7 +562,7 @@ fn explicit_scene_acquires_only_its_mesh_material_texture_and_buffer_closure() -
         resources,
         ["models/chosen.bin", "models/chosen.png", SOURCE]
     );
-    assert_eq!(manifest.counts().relation_occurrence_count(), 2);
+    assert_eq!(observations.requests().len(), 2);
     assert_eq!(
         report
             .ledger()
@@ -900,8 +900,8 @@ fn allowed_mixed_animation_preserves_duration_order_and_source_identities() -> T
         );
     }
     let mut resources = report
-        .successful_input_manifest()
-        .node_classes()
+        .resources()
+        .acquired()
         .iter()
         .map(|class| class.identity().value().as_str())
         .collect::<Vec<_>>();

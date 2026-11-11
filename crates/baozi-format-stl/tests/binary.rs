@@ -119,11 +119,7 @@ fn binary_with_solid_magic_and_arbitrary_bytes_bypasses_ascii_profile() -> TestR
     let bytes = binary_stl(b"solid\xff\xfe\0binary", &[facet]);
     let report = import_bytes("arbitrary-bytes.stl", &bytes)?;
 
-    let evidence = report
-        .detection_evidence()
-        .iter()
-        .find(|evidence| evidence.format().as_str() == "org.baozi.stl")
-        .expect("successful binary import must retain STL detector evidence");
+    let evidence = report.selected_detection();
     assert_eq!(
         evidence.outcome(),
         &DetectionOutcome::Match(ReadConfidence::Certain)

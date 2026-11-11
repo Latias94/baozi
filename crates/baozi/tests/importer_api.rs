@@ -164,8 +164,7 @@ fn facade_preserves_success_evidence_from_the_session() {
 
     assert_eq!(report.format().id().as_str(), FORMAT_ID);
     assert_eq!(report.last_completed().phase(), ImportPhase::Validated);
-    assert_eq!(report.detection_evidence().len(), 1);
-    assert_eq!(report.detection_evidence()[0].format().as_str(), FORMAT_ID);
+    assert_eq!(report.selected_detection().format().as_str(), FORMAT_ID);
     assert_eq!(report.diagnostics().len(), 1);
     assert_eq!(
         report.diagnostics()[0].severity(),

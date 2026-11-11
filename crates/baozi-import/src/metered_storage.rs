@@ -423,10 +423,6 @@ impl<T> AccountedVec<T> {
         self.values.pop()
     }
 
-    pub(crate) fn retain(&mut self, predicate: impl FnMut(&T) -> bool) {
-        self.values.retain(predicate);
-    }
-
     pub(crate) fn sort_unstable(&mut self)
     where
         T: Ord,

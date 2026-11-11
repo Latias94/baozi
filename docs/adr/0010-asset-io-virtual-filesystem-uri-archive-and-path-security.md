@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-09
-updated: 2026-10-31
+updated: 2026-11-11
 authors:
   - Codex
 decision_type: architecture
@@ -31,7 +31,6 @@ tracers:
   - crates/baozi-io/src/semantic_identity.rs
   - crates/baozi-import/src/dependency.rs
   - crates/baozi-import/src/scope.rs
-  - crates/baozi-import/src/resource_graph/manifest/encoding.rs
   - crates/baozi-import/tests/session_contract.rs
 ---
 
@@ -98,11 +97,8 @@ The canonical rules are:
   import layer slices or allocates from that value
 - the first snapshot or identity-terminal failure is cached only under an authority-qualified
   dependency key `(authority domain, normalized resource identity)`
-- a cached failure atomically freezes its Baozi-owned negative observation as `proof` or `none`; no
-  later lookup may attach, replace, or upgrade proof for that cache entry
-- every admitted negative-proof scheme declares hard canonical-byte, temporary-memory,
-  construction-work, and verification-work caps; ADR 0047 accounting is precharged before proof
-  construction or verification, and excess is session-terminal
+- a cache entry preserves its first eligible typed acquisition failure for the session; later
+  requests authorize independently and cannot change that stored outcome
 - every logical reference is normalized, role-checked, and authorized before a cache lookup; a cache
   hit never bypasses the current reference's policy or loss decision
 - `exists` and metadata probes are advisory only and never authorize a later open
@@ -163,7 +159,7 @@ Baozi distinguishes these concepts:
 | Raw reference | Text from a source file or caller | Hostile data; no authority |
 | `AssetPath` | Bounded, normalized logical identity | One component of cache and diagnostic identity; never authority |
 | `AssetScope` | Open root capability or memory namespace | Authority ceiling |
-| Resolver semantic identity | Stable identity of the resolver implementation, namespace semantics, and admitted negative-proof scheme | Reproducibility subject input; never authority by itself |
+| Public identity schema | Meaning and version of a sanitized resource name | Separate stability fact; never authority or equal-content proof |
 | Authority-qualified dependency key | Opaque authority-domain identity plus normalized resource identity | Session-local physical cache key only; not public provenance |
 | Opened resource | Handle plus immutable session snapshot | Object authorized for parsing |
 
@@ -179,89 +175,34 @@ that callback. Additional scheme routing above is an extension contract, not an 
 dispatcher. The [current gap analysis](../research/2026-11-01-baozi-assimp-gap-analysis.md) records
 this boundary; adding it requires a concrete host use case and explicit normalization/authority rules.
 
-An admitted resolver may additionally return one inert negative observation together with a terminal
-authorized failure. ADR 0010 owns resolver semantic identity, proof-scheme admission, verification
-against the exact authorized namespace/reference, and atomic binding of `proof | none` to the first
-cache result. ADR 0041 consumes that inert result when it builds the public resource graph and
-replay-classified manifest; it does not change the authorized cache result or issue a producer/build
-identity. ADR 0046 owns its bounded staging and terminal transport.
+### Registered Normalization and Public Identity
 
-### Resolver, Normalizer, Proof, and Cause Semantic Schemas
+The default same-authority resolver owns one actual portable reference normalizer and the stable
+public identity schema `baozi.asset-io / same-authority-asset-path / 1`. A normalized reference
+retains the registered normalizer that issued it. The resolver accepts only that normalizer and
+binds the resulting path to the supplied actual backend and authority. The import session checks
+the backend and opened object against that authority; schema metadata cannot grant permission.
 
-ADR 0010 owns the registry membership, typed subject fields, equality, and semantic meaning of every
-IO-facing identity that ADR 0041 may consume. ADR 0041 alone owns manifest framing, the
-`semantic-identity-v1` adapter, subject-record field order, and subject digest bytes. This ADR does
-not consume that downstream encoding and therefore does not depend normatively on ADR 0041.
+Origin `models/scene.obj` plus `textures/albedo.png` produces `models/textures/albedo.png`;
+`../shared/albedo.png` produces `shared/albedo.png`. NFC and NFD spellings remain byte-distinct.
+The public custom resolver stays operational without a registered identity schema and its public
+identity remains honestly session-opaque under ADR 0036.
 
-A registry entry is admitted only when one Accepted authority fixes its complete typed subject,
-bounded stable identifiers, version, semantic equality, resource caps, and independent semantic
-vectors. A display name, Rust type name/discriminant, callback address, registration ordinal, or
-caller-chosen digest is never an admitted semantic identity.
+Keep normalization, authorization, object-bound acquisition, first snapshot/failure caching and
+typed unavailable detail. ADR 0041 records their original request relationships and acquired
+resource facts. It no longer consumes resolver/normalizer semantic-subject transcripts, proof
+schemes, negative observations, namespace absence hashes or replay classifications.
 
-V1 has these exact owned schema identities:
+Immutable-memory construction freezes its unique normalized path table and shared payloads without
+hashing unrelated namespace entries. Removing the downcast-based proof producer also removes the
+`Any` and static-owner requirements from `AssetIo`. A host can borrow a local IO adapter during an
+import; `Send`, `Sync`, `RefUnwindSafe`, stable authority identity and actual opened-object checks
+continue to apply. An opened reader retains its own permitted lifetime and payload ownership.
 
-| Subject | ADR 0041 consumer-adapter identity | Required ADR 0010 semantic content |
-| --- | --- | --- |
-| Resolver | `baozi.asset-io` / `resolver-semantic` / `1` | resolver contract ID/version, namespace-semantics ID, normalizer identity, canonical semantic-parameter schema/digest, and sorted admitted proof-scheme identities |
-| Reference normalizer | `baozi.asset-io` / `reference-normalizer` / `1` | normalizer contract ID/version, namespace-semantics ID, canonicalization profile ID, and canonical semantic-parameter schema/digest |
-| Negative-proof scheme | `baozi.asset-io` / `negative-proof-scheme` / `1` | scheme ID/version, validity-rule ID, proof-subject kind, proof-payload schema/digest algorithm, and exact byte/memory/construction/verification caps |
-
-The adapter identities in the middle column describe how the downstream manifest consumer maps these
-subjects; they grant no authority back to this ADR. A semantic-parameter schema is itself an ADR 0010
-registry entry with exact typed fields, equality, and semantic vectors; it cannot mean arbitrary
-opaque bytes. Changing any listed semantic field changes the typed subject and therefore changes any
-ADR 0041 adapter digest. A custom resolver or normalizer without an admitted entry may still run
-within its capability boundary, but it cannot emit an admitted negative proof. ADR 0036 and ADR 0041
-consumers classify its public identity as session-opaque without changing the IO decision here.
-
-The initial static registry contains exactly one normalizer, one resolver profile, and one negative-
-proof scheme:
-
-| Entry | Exact v1 semantic fields |
-| --- | --- |
-| Portable asset-path normalizer | contract `baozi.asset-path.resolve-from-file / 1`; namespace semantics `baozi.asset-path.portable-logical`; canonicalization profile `baozi.asset-path.portable-v1`; parameter schema `baozi.asset-path.normalizer-parameters.none / 1`; zero-field parameter record `asset-path-normalizer-parameters-v1` |
-| Same-authority resolver | contract `baozi.same-authority-resolver / 1`; namespace semantics `baozi.asset-path.portable-logical`; exact normalizer above; parameter schema `baozi.same-authority-resolver.parameters.none / 1`; zero-field parameter record `same-authority-resolver-parameters-v1`; admitted negative-proof-scheme set contains exactly the immutable-memory namespace-absence scheme below |
-| Immutable-memory namespace absence | scheme `baozi.immutable-memory-namespace-absence / 1`; validity rule `baozi.immutable-memory-namespace-membership-v1`; subject kind `namespace-snapshot`; payload schema `baozi.immutable-memory-namespace-absence-proof / 1`; digest algorithm `sha256`; caps `canonical bytes = 16,384`, `temporary bytes = 0`, `construction work = 1`, `verification work = 1` |
-
-The normalizer's independent semantic vectors are exact: origin `models/scene.obj` plus reference
-`textures/albedo.png` yields `models/textures/albedo.png`; reference `../shared/albedo.png` yields
-`shared/albedo.png`; and NFC `caf\u{e9}.png` remains byte-distinct from NFD
-`cafe\u{301}.png`. The resolver returns the normalized path unchanged as its public identity and
-binds the operational identity to the declaring `AssetIo` authority. The default asset import entry
-selects this profile inside the import session. The public custom `DependencyResolver` interface
-does not accept registry IDs, schemas, or semantic digests and therefore remains unregistered and
-session-opaque.
-
-The initial proof producer is the concrete immutable in-memory namespace. Construction consumes its
-complete unique path table, canonicalizes it by exact `AssetPath` order, and seals both the table and
-its SHA-256 namespace-snapshot digest behind one shared authority. Mutable `MemoryAssetIo`, custom
-`AssetIo` implementations, and wrappers cannot self-admit this proof merely by reproducing its data
-shape or stable IDs. A missing target is verified by exact downcast to that sealed backend, exact
-target absence, exact registered resolver/scheme/cause identity, and a proof digest framed from the
-resolver, scheme, namespace digest, target bytes, and cause. ADR 0041 owns the canonical public proof
-record and its resolver semantic digest.
-
-ADR 0010 also owns the IO/policy membership and normative meaning of unavailable cause IDs. Cause
-class and code are registered as one bounded stable pair. Backend-native error numbers/text are
-mapped synchronously to a registered Baozi pair or to one registered bounded generic pair; they never
-become stable IDs directly. ADR 0041 owns the stricter `canonical-id-v1` admission and transcript
-field for any pair entering a manifest, while ADR 0046 only transports the sealed pair.
-
-The initial v1 IO/policy pairs are exact:
-
-| Class | Code | Meaning |
-| --- | --- | --- |
-| `baozi.reference` | `normalization-rejected` | hostile reference failed the admitted normalizer |
-| `baozi.policy` | `denied` | external-reference policy denied the normalized target |
-| `baozi.io` | `missing` | authorized target is absent under the observed namespace |
-| `baozi.io` | `open-failed` | authorized object-bound open failed for a non-missing reason |
-| `baozi.io` | `read-failed` | same-object bounded read failed |
-| `baozi.io` | `remote-failed` | admitted host resolver reported a remote acquisition failure |
-| `baozi.io` | `backend-failed` | bounded generic mapping for another admitted backend failure |
-
-Adding or changing a pair's meaning requires an Accepted amendment and new vectors. ADR 0041 owns
-the separate manifest-facing acquisition-budget pairs and may derive them only from ADR 0047
-accounting facts interpreted by the import session.
+Unavailable results retain actual typed reference, policy, IO or acquisition-local resource
+reasons and sanitized target evidence when established. Backend-native text or codes do not become
+stable identity or authorization. Cancellation, trusted contract violations, required dependencies
+and aggregate exhaustion remain terminal under the import session's existing rules.
 
 ## Dependency Policy
 
@@ -301,36 +242,21 @@ owns disposition. An optional failure accepted by format and loss policy is a no
 outcome; a required failure or an optional omission rejected by the sealed role/loss contract becomes
 a session-terminal `ScopeAbort`.
 
-A policy denial is semantically frozen only when ADR 0016's compiled policy binds every deciding
-input in sealed typed evidence. ADR 0041, as the downstream replay consumer, alone decides whether
-that evidence matches its registered `frozen-policy-denial` adapter. A decision made by a mutable
-allowlist, host callback, or process state is session-dependent when the sealed role/loss contract
-permits optional continuation; ADR 0041 renders it `ObservedOnly`, and it cannot carry negative proof.
-Cancellation and deadline observations remain `ScopeAbort` and never become an unavailable-success
-outcome.
+Policy denial retains the actual typed deciding detail. A mutable host policy or callback is an
+observation of this request, not a durable absence guarantee. Cancellation and deadline remain
+terminal and cannot become optional unavailable-success outcomes.
 
-The first authorized resolution returns one indivisible cache value:
+The first eligible authorized acquisition returns one cache value:
 
 ```text
 PhysicalResolution =
     Snapshot(immutable bytes)
-  | Failure(stable class/code, sanitized identity evidence, NegativeObservation::Proof | None)
+  | Failure(typed cause, sanitized identity evidence)
 ```
 
-`Proof` is admitted only when the resolver's sealed semantic identity and proof scheme validate a
-namespace-snapshot or per-reference assertion for the exact normalized target and exact failure
-class/code. The observation contains no callback, credential, native handle, host path, or executable
-verifier. A mutable filesystem error, timestamp, HTTP status, backend message, or stable error code
-alone is `None`. Cache reuse returns the frozen observation unchanged; a later host claim cannot
-upgrade `None`, swap proof namespaces, or relabel the failure. A fresh session must resolve and verify
-its own observation.
-
-Proof admission is not an unmetered trusted callback. The scheme's fixed hard caps and the session's
-remaining ADR 0047 limits are checked before the resolver or verifier may construct canonical proof
-state. Each bounded construction/verification step spends work, all temporary and retained bytes use
-fallible admitted storage, and any cap, arithmetic, allocation, panic, or contract failure aborts the
-session before publishing or caching a failure. Optionality cannot convert proof-verification failure
-into an unproven successful omission.
+Cache reuse preserves that original value while every request still authorizes and applies its own
+requiredness and loss policy. A fresh session acquires its own value and can observe a changed
+resource. No negative proof is planned, verified or attached to the failure.
 
 ## Native Filesystem Admission
 
@@ -631,10 +557,8 @@ contract. Reconsider only after a measured blocker and a separate unsafe/depende
 | Object binding | authorization and reads use the same opened object | injected replacement/race tests |
 | Session stability | primary and repeated dependencies reuse their first snapshot/failure | mutable-backend integration tests |
 | Cache authority isolation | equal logical paths in different scopes/resolver namespaces never share bytes or failures, and a denied alias never hits an allowed cache entry | dual-scope, resolver-namespace, and allowed-then-denied tests |
-| Negative observation atomicity | every cached failure freezes exactly one verified proof or none; cache hits and later host claims cannot upgrade it | proof/no-proof, post-cache-upgrade, stale/wrong-target/cross-namespace tests |
-| Negative proof admission | proof construction and verification allocate or execute only after exact byte/memory/work admission and never leave a cached partial result | exact/excess, arithmetic, allocation, panic, and verifier-contract fixtures |
-| Semantic subject registry | every replay-capable resolver, normalizer, proof scheme, and unavailable cause resolves to one registered typed subject and independent semantic vectors; ADR 0041 separately proves adapter bytes | registry mutation, unknown-schema, semantic-vector, and downstream-adapter fixtures |
-| Mutable policy honesty | mutable allowlist/callback/process-state denial is always session-dependent and never replayable | frozen-versus-mutable policy and cancellation/deadline fixtures |
+| First failure stability | one session preserves its first eligible acquisition failure while recording and authorizing each request | repeated-failure, mutable-backend and fresh-session fixtures |
+| Identity honesty | only registered schemas issue stable public identities; custom or generated identities remain session-opaque | origin-relative, Unicode, caller-label and custom-resolver fixtures |
 | Deny ordering | denied references cause zero backend opens | recording-backend tests |
 | Platform path safety | escape, symlink, junction, reparse, namespace, and device cases fail | per-target adversarial suites |
 | Special-file availability | directory, FIFO, socket, and device inputs fail by deadline without a blocking pathname preflight | same-handle type and deadline tests |
@@ -668,25 +592,16 @@ contract. Reconsider only after a measured blocker and a separate unsafe/depende
 
 ## Acceptance Criteria
 
-- A first authorized failure atomically stores stable class/code, sanitized target evidence, and
-  exactly one admitted negative proof or `None` under its authority-qualified cache key.
-- Cache hits reproduce the stored proof state byte-for-byte; a later resolver callback cannot attach
-  proof to `None`, replace a proof, or change target/class/code without a fresh session.
-- Stale, forged, wrong-target, wrong-class, cross-namespace, unadmitted-scheme, and executable proof
-  values fail before cache publication and cannot be recovered by optionality.
-- Exact/excess proof canonical-byte, temporary-memory, construction-work, and verification-work tests
-  prove no verifier callback, allocation, partial proof, or cache entry occurs before admission and
-  every mid-verification failure is session-terminal.
-- Two fresh sessions over the same immutable namespace proof produce the same ADR 0041 replay-proof
-  evidence; a namespace/proof change changes that evidence or fails closed.
-- Resolver, normalizer, proof-scheme, and cause-ID registry vectors pin every typed semantic field and
-  stable ID/version. Unknown schema, arbitrary semantic digest, changed parameter semantics, or
-  changed scheme cap cannot retain the same subject; ADR 0041 adapter vectors separately prove it
-  cannot retain the same manifest identity or replay claim.
-- Frozen-policy denial emits complete sealed typed deciding evidence; only ADR 0041 may adapt it into
-  a deterministic replay basis. Mutable allowlist, callback, and process-state denials are
-  session-dependent, and the downstream manifest is `ObservedOnly`; cancellation and deadline always
-  latch `ScopeAbort`.
+- The first eligible acquisition failure is cached under its authority-qualified physical key;
+  repeated requests preserve it, authorize independently and retain their own typed outcome.
+- A fresh session can observe changed availability or bytes. Equal public labels never merge
+  different authority domains or bypass current request authorization.
+- Registered normalization preserves exact origin-relative paths and Unicode spelling. Only the
+  admitted identity schema issues a stable public identity; custom resolvers remain session-opaque.
+- Frozen policy denial and mutable host denial retain their actual typed deciding detail without
+  any replay claim. Cancellation and deadline always latch the operation's terminal control cause.
+- Immutable memory has no eager namespace fingerprint or negative-proof issuance, and a borrowed
+  local `AssetIo` backend can serve an import without a static owner.
 - Public resolver/IO evidence exposes no authority domain, capability, credential, native handle,
   host path, callback, or backend object.
 - Repository capture rejects every non-normal path component, link/reparse component, hard-link
@@ -712,18 +627,13 @@ contract. Reconsider only after a measured blocker and a separate unsafe/depende
 - On Windows, construct root and descendant directory handles without `FILE_SHARE_DELETE` and test
   that textual root replacement cannot redirect the retained capability.
 - Make dependency resolution return an authorized resource operation, not a reopenable path.
-- Give admitted resolvers a sealed semantic identity and optional negative-observation result; bind
-  the verified `proof | none` to the first failure in the same cache publication transaction.
-- Give every admitted proof scheme fixed byte/memory/work caps and execute construction and
-  verification through ADR 0047 precharged fallible storage/work permits before cache publication.
-- Implement one sealed resolver/normalizer/proof/cause registry whose entries expose exact typed
-  subjects and independent semantic vectors; ADR 0041 alone adapts admitted entries to its
-  owner/schema/version records, while unknown/custom entries remain operationally usable only without
-  a replay claim.
-- Emit frozen policy-denial evidence only from a compiled policy that binds every deciding input;
-  expose no replay classification here. Map mutable policy, callback, and process-state omission to
-  session-dependent typed evidence and keep cancellation/deadline terminal; ADR 0041 alone adapts
-  those outcomes into replay status.
+- Retain registered normalization and public identity schemas as actual resolution capabilities;
+  custom resolvers keep their operational authority without claiming a registered schema.
+- Preserve the first eligible snapshot/failure per authority-qualified session cache key, then
+  record each original request in ADR 0041 observations. Do not attach negative proofs or compute
+  resolver, reference, graph or namespace transcript hashes.
+- Keep actual policy-denial detail and terminal cancellation/contract/aggregate failures. A typed
+  optional acquisition omission does not turn those operation failures into losses.
 - Derive the physical dependency cache key from the selected authority domain and normalized resource
   identity only after authorization; authorize every logical reference before lookup, while keeping
   requiredness and loss disposition outside the physical key.
@@ -784,6 +694,14 @@ Negative:
 - Host-provided in-process resolvers remain part of the trusted computing base.
 
 ## Amendment History
+
+### 2026-11-11: Remove resource replay proofs and backend downcasts
+
+ADR 0041 now returns observational resources and original request relationships. Delete the
+negative-proof producer/registry, semantic transcript metadata and immutable namespace fingerprint;
+retain registered normalization, stable identity schemas, real authority checks and first-failure
+caching. `AssetIo` no longer requires `Any` or a static owner. This supersedes the proof/replay
+requirements described in the historical amendments below.
 
 ### 2026-10-31: Remove the unused xtask repository-input feature
 

@@ -741,7 +741,7 @@ fn complete_owner_profiles_still_receive_missing_primary_snapshots() {
 }
 
 #[test]
-fn document_profile_matches_explicit_authoring_and_reuses_the_manifest_digest() {
+fn document_profile_matches_explicit_authoring_and_reuses_the_snapshot_digest() {
     let automatic = import(Input::Triangle);
     let explicit = import(Input::ExplicitTriangle);
     assert_eq!(snapshot(&automatic).digest(), snapshot(&explicit).digest());

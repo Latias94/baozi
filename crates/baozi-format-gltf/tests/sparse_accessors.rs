@@ -766,8 +766,8 @@ fn shared_sparse_attribute_owners_reach_all_three_external_resources_and_declara
         .push(shared);
     let report = import_sparse(&document, buffers)?;
     let mut resources = report
-        .successful_input_manifest()
-        .node_classes()
+        .resources()
+        .acquired()
         .iter()
         .map(|class| class.identity().value().as_str())
         .collect::<Vec<_>>();
@@ -1301,8 +1301,8 @@ fn omitted_sparse_accessor_does_not_acquire_its_indices_or_values() -> TestResul
     assert_eq!(opens.attempted(), 2);
     assert_eq!(opens.consumed(), 2);
     let mut resources = report
-        .successful_input_manifest()
-        .node_classes()
+        .resources()
+        .acquired()
         .iter()
         .map(|class| class.identity().value().as_str())
         .collect::<Vec<_>>();

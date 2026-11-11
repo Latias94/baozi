@@ -7,12 +7,12 @@ use crate::authoring::{
 };
 use crate::dependency::SharedDependencySnapshot;
 use crate::metered_storage::capacity_plan_cause;
-use crate::{ManifestDigest, MeteredOpaqueAllowance, MeteredVec};
+use crate::{MeteredOpaqueAllowance, MeteredVec, SnapshotDigest};
 
 pub(crate) struct AuthoringResource<'session> {
     pub(crate) identity: AuthoringResourceIdentity<'session>,
     pub(crate) snapshot: Arc<SharedDependencySnapshot>,
-    pub(crate) digest: ManifestDigest,
+    pub(crate) digest: SnapshotDigest,
 }
 
 pub(crate) struct AuthoringResourceIdentity<'session> {
@@ -107,7 +107,7 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
         &mut self,
         input: SceneAuthoringBatch<'_>,
         format: &baozi_core::FormatId,
-        digest: ManifestDigest,
+        digest: SnapshotDigest,
     ) -> ParseResult<()> {
         // Local ownership permits borrowing snapshot bytes while completion mutates the context.
         // The registry keeps its IDs until the parse context is dropped; no borrow enters Scene.
@@ -125,7 +125,7 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
 
     pub(crate) fn primary_resource_identity(
         &mut self,
-        digest: ManifestDigest,
+        digest: SnapshotDigest,
     ) -> ParseResult<AuthoringResourceIdentity<'session>> {
         resource_identity(self, Some(self.primary_source.as_str()), digest, 0)
     }
@@ -143,7 +143,7 @@ fn resource_id(
 fn resource_identity<'session>(
     context: &mut ParseContext<'session, '_>,
     path: Option<&str>,
-    digest: ManifestDigest,
+    digest: SnapshotDigest,
     ordinal: usize,
 ) -> ParseResult<AuthoringResourceIdentity<'session>> {
     if let Some(path) = path
@@ -160,7 +160,7 @@ fn resource_identity<'session>(
 const FALLBACK_BYTES: usize = 40 + DIGEST_LEN * 2;
 
 fn fallback_identity(
-    digest: ManifestDigest,
+    digest: SnapshotDigest,
     ordinal: usize,
     fallback: &mut [u8; FALLBACK_BYTES],
 ) -> &str {

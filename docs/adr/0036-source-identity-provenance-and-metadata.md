@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-10
-updated: 2026-10-31
+updated: 2026-11-11
 authors:
   - Codex
 decision_type: architecture
@@ -75,7 +75,7 @@ separator conversion, or display formatting. Invalid UTF-8 never becomes a `Reso
 NFC and NFD spellings remain distinct unless the owning resolver has already produced one identical
 sanitized canonical value for both.
 
-`ResourceIdentity` text and replay stability are separate typed facts. Every manifest-facing identity
+`ResourceIdentity` text and identity stability are separate typed facts. Every observed resource identity
 therefore carries one sealed `ResourceIdentityStability` value:
 
 ```text
@@ -94,15 +94,15 @@ The stability value is Baozi-owned inert typed evidence. Its owner and schema ID
 registry values owned here; its reason is a closed typed variant. It contains no authority domain,
 callback, path root, credential, or native handle. `ResourceIdentity` string equality remains byte
 equality of the validated value. Stability is compared separately so two equal display identities
-cannot accidentally share different replay claims. This ADR does not define manifest bytes or a
-digest for that evidence.
+cannot accidentally conflate different identity guarantees. This ADR does not define a resource-result
+transcript or aggregate digest.
 
 ADR 0036 owns stability-schema registry membership and meaning. Each `Stable` entry names one exact
 derivation from a logical subject to validated identity UTF-8 and includes independent fresh-session
 semantic vectors. An unregistered owner/schema/version or a derivation/configuration change is
-`SessionOpaque`; syntactically valid IDs cannot self-register. ADR 0041, as a downstream consumer,
-admits only entries whose IDs fit its `canonical-id-v1` grammar and exclusively owns their manifest
-encoding and digest vectors. Nothing in this ADR consumes that downstream adapter.
+`SessionOpaque`; syntactically valid IDs cannot self-register. ADR 0041 carries these identity facts
+with actual acquired resources and original requests. It does not encode a canonical graph or derive
+a replay claim from this schema metadata.
 
 The initial registry admits `baozi.asset-io / same-authority-asset-path / 1`. Its logical subject is
 the exact pair `(registered portable normalizer identity, hostile origin-relative reference)`, and
@@ -272,8 +272,8 @@ This makes each lifetime and trust boundary explicit while retaining source trac
 - Postprocess operations have a provenance cost and cannot simply invent or discard identity.
 - A resolver that cannot provide a stable logical identity gets an opaque session identity rather
   than a misleading path-derived key.
-- Session-opaque identities remain valid report/provenance identities but prevent ADR 0041 from
-  claiming a replayable resource-input manifest.
+- Session-opaque identities remain valid report/provenance facts. ADR 0041 observations carry their
+  honest stability without issuing any replay or build-identity claim.
 
 ## Risks and Mitigations
 
@@ -282,9 +282,9 @@ This makes each lifetime and trust boundary explicit while retaining source trac
 | Source identity exposes sensitive paths or URIs | High | Sanitize at the import-session boundary and test drive/UNC/credential/query cases. |
 | Provenance grows superlinearly through repeated merges | High | Use lossless deduplicated lineage nodes and checked limits; require explicit loss authority before digest/preview collapse. |
 | Callers assume source identity implies equal content | Medium | Keep content digest separate and document resolver stability conditions. |
-| Nested dependency identity is accidentally primary-relative | High | require the session-issued declaring-resource origin and nested OBJ/MTL/texture plus negative-proof target fixtures |
+| Nested dependency identity is accidentally primary-relative | High | require the session-issued declaring-resource origin and nested OBJ/MTL/texture and unavailable-target fixtures |
 | Canonical encoding silently normalizes an admitted identity | High | encode the exact validated UTF-8 value and pin NFC/NFD, separator, case, and percent-spelling vectors |
-| A generated or unstable identity is presented as replayable | Critical | retain typed `SessionOpaque` stability evidence and require ADR 0041 to emit `ObservedOnly(unstable-resource-identity)` |
+| A generated or unregistered identity is presented as stable | High | retain typed `SessionOpaque` identity evidence without upgrading it from equal text or content |
 | Metadata duplicates typed behavior | Medium | Central validation rejects reserved/duplicate canonical keys and promotion tests remove duplicates. |
 
 ## Success Metrics
@@ -294,9 +294,9 @@ This makes each lifetime and trust boundary explicit while retaining source trac
 | Lineage completeness | Every canonical owner has source or generated-operation provenance after import and edits | coverage walk and per-owner negative tests |
 | Validation complexity | Provenance and source-reference validation is `O(nodes + edges + attachments)` with deterministic order | deep/wide/merge scale counters |
 | Identity separation | Dense reorder, branch edit, and re-import independently exercise generation ID, source identity, digest, and provenance | identity/remap fixture matrix |
-| Nested-origin identity | every dependency and unavailable proof target uses the declaring resource's origin while private authority remains absent | nested sidecar/texture and dual-namespace fixtures |
-| Canonical identity bytes | canonical v1 encodes the exact validated UTF-8 value without a second normalization pass | independent transcript and Unicode mutation vectors |
-| Replay-stability honesty | 100% of generated or unregistered resolver identities are `SessionOpaque`; only admitted schemas emit `Stable` | direct-bytes, caller-label, custom-resolver, and fresh-session fixtures |
+| Nested-origin identity | every dependency and unavailable target uses the declaring resource's origin while private authority remains absent | nested sidecar/texture and dual-namespace fixtures |
+| Exact identity bytes | observations retain validated UTF-8 without a second normalization pass | Unicode, spelling and origin-relative fixtures |
+| Identity-stability honesty | 100% of generated or unregistered resolver identities are `SessionOpaque`; only admitted schemas emit `Stable` | direct-bytes, caller-label, custom-resolver, and fresh-session fixtures |
 
 ## Acceptance Criteria
 
@@ -311,7 +311,7 @@ This makes each lifetime and trust boundary explicit while retaining source trac
   components.
 - Re-import fixtures distinguish stable identity from content digest changes.
 - Primary -> sidecar -> texture fixtures derive the texture's public target from the sidecar origin;
-  primary-relative derivation fails, and available/unavailable/negative-proof records use the same
+  primary-relative derivation fails, and available and unavailable request records use the same
   sanitized target identity.
 - Canonical v1 known vectors distinguish NFC/NFD, case, separator, and percent spellings unless the
   resolver produced the same validated canonical value; invalid UTF-8 is rejected before identity
@@ -324,6 +324,13 @@ This makes each lifetime and trust boundary explicit while retaining source trac
 - Per-step provenance and the composed input-to-final remap agree after multi-step edits.
 
 ## Amendment History
+
+### 2026-11-11: Retain identity facts without a replay transcript
+
+ADR 0041 now returns actual acquired resources and original request observations. Preserve complete
+content digests, exact identity bytes, declaring origins and stable/session-opaque facts; remove
+canonical graph/transcript/replay requirements and negative-proof target records. The historical
+manifest amendments below no longer require the removed product.
 
 ### 2026-10-31: Separate source-object metadata from canonical entity metadata
 

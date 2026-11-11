@@ -29,7 +29,7 @@ fn detect(source: &str, bytes: &[u8], max_probe_bytes: u64) -> DetectionOutcome 
         )
         .expect("valid request");
     let evidence = match request.read_asset(&io, source, ImportOperationControl::default()) {
-        Ok(report) => report.detection_evidence().to_vec(),
+        Ok(report) => std::slice::from_ref(report.selected_detection()).to_vec(),
         Err(error) => error
             .into_operation_failure()
             .unwrap_or_else(|source| panic!("OBJ detection session could not initialize: {source}"))

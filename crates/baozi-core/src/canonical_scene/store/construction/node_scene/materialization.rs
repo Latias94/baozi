@@ -172,13 +172,21 @@ impl SceneConstructionRejection {
 
     /// Separates authoring-lane interruption from a producer semantic rejection.
     pub fn control_cause(&self) -> Option<&baozi_operation::ControlCause> {
+        match self.runtime_error()? {
+            StoreRuntimeError::Control(cause) => Some(cause),
+            _ => None,
+        }
+    }
+
+    /// Returns the original runtime failure from authoring, materialization or central validation.
+    pub fn runtime_error(&self) -> Option<&StoreRuntimeError> {
         use crate::canonical_scene::store::production::{
             AnimationAuthoringFailure, AppearanceAuthoringFailure, DeformationAuthoringFailure,
             GeometryAuthoringFailure, NodeAuthoringFailure, ProfileAuthoringFailure,
             SpatialAuthoringFailure,
         };
 
-        let runtime = match &self.0 {
+        match &self.0 {
             NodeSceneConstructionRejection::SpatialAuthoring(SpatialAuthoringFailure::Control(
                 cause,
             ))
@@ -199,11 +207,7 @@ impl SceneConstructionRejection {
                 cause,
             ))
             | NodeSceneConstructionRejection::Materialization(cause)
-            | NodeSceneConstructionRejection::CentralValidationInterrupted(cause) => cause,
-            _ => return None,
-        };
-        match runtime {
-            StoreRuntimeError::Control(cause) => Some(cause),
+            | NodeSceneConstructionRejection::CentralValidationInterrupted(cause) => Some(cause),
             _ => None,
         }
     }

@@ -20,6 +20,12 @@ therefore covers every possible table size without inspecting the mutable index;
 include path cloning and conservative binary-search byte comparisons. Wrappers
 must include their own work in addition to the delegated weight.
 
+`ImmutableMemoryAssetIo` freezes a unique normalized path table and shares its
+payloads across clones. Construction does not hash the namespace. Import records
+the complete content digest of each acquired snapshot and the original dependency
+requests; IO supplies no replay or namespace-absence proof. `AssetIo` requires
+`Send`, `Sync` and `RefUnwindSafe`, and can borrow a local backend during an import.
+
 Native filesystem experiments live in the separate, unpublished
 [`baozi-native-io-candidate` workspace](https://github.com/Latias94/baozi/tree/main/candidates/baozi-native-io).
 It implements these public IO contracts without adding native dependencies or

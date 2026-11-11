@@ -801,9 +801,8 @@ fn selected_gltf_depth_survives_topology_only_preparation_and_detached_buffers()
     );
     assert_eq!(
         evidence
-            .successful_input_manifest()
-            .counts()
-            .node_class_count(),
+            .resources()
+            .acquired().len(),
         4
     );
     drop(evidence);

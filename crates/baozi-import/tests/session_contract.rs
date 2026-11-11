@@ -10,12 +10,11 @@ use baozi_import::{
     FormatSelection, ImportCause, ImportConfigOverlay, ImportDimension, ImportFailure,
     ImportLossKind, ImportOperationControl, ImportPhase, ImportPlan, ImportProgressPhase,
     ImportProgressUnit, ImportReport, ImportRequest, ImportRequestLayer, ImportResult,
-    ImportTerminalCause, ImportTerminalFailureClass, ImportWorkClass, InputReplayStatus,
-    LossPolicy, ManifestObservedOnlyReason, ManifestReference, ManifestRelationOutcome,
-    ManifestResourceIdentityStability, ManifestSessionDependentReason, ManifestUnavailableClass,
-    ManifestUnavailableReplay, MeteredDecodedText, MeteredVec, NoFormatOptions, OptionCompileError,
-    OptionCompileLimits, ParseContext, ParseResult, ReadConfidence, ReadHint, RegistryBuildLimits,
-    RegistryBuildScope, RegistryBuilder, ResourceLimits, ResourceLimitsOverlay, ScopeAbortCause,
+    ImportTerminalCause, ImportTerminalFailureClass, ImportWorkClass, LossPolicy,
+    MeteredDecodedText, MeteredVec, NoFormatOptions, OptionCompileError, OptionCompileLimits,
+    ParseContext, ParseResult, ReadConfidence, ReadHint, RegistryBuildLimits, RegistryBuildScope,
+    RegistryBuilder, ResourceIdentityStability, ResourceLimits, ResourceLimitsOverlay,
+    ResourceReference, ResourceRequestOutcome, ResourceUnavailableClass, ScopeAbortCause,
     TextBomPolicy, TextControlPolicy, TextDecodingMode, TextHardCaps, TextInputOptions,
     TextLexicalMode, TextNewline, TextProfile, TextSourceEncoding, TrustedExtensionBoundary,
 };
@@ -1942,10 +1941,10 @@ fn direct_bytes_borrows_the_callers_snapshot_for_detection_and_parsing() {
     let addresses = addresses.lock().unwrap();
     assert_eq!(*addresses, [input_address, input_address]);
     assert_eq!(report.source(), &source);
-    let manifest = report.successful_input_manifest();
-    assert_eq!(manifest.node_classes().len(), 1);
-    let primary = &manifest.node_classes()[0];
-    assert_eq!(primary.digest(), manifest.primary());
+    let observations = report.resources();
+    assert_eq!(observations.acquired().len(), 1);
+    let primary = &observations.acquired()[0];
+    assert_eq!(primary.id(), observations.primary());
     assert_eq!(primary.identity().value(), &source);
     assert_eq!(primary.byte_length(), input_length);
     assert_eq!(primary.content_digest().as_bytes(), input_digest);
@@ -2348,21 +2347,20 @@ fn optional_failure_is_cached_once_but_charged_for_each_logical_reference() {
         report.optional_dependency_evidence()[1].cache_disposition(),
         baozi_import::DependencyCacheDisposition::Reused
     );
-    let manifest = report.successful_input_manifest();
-    assert_eq!(manifest.counts().node_class_count(), 1);
-    assert_eq!(manifest.counts().quotient_relation_record_count(), 1);
-    assert_eq!(manifest.counts().relation_occurrence_count(), 2);
-    assert_eq!(manifest.counts().unavailable_relation_record_count(), 1);
-    assert_eq!(manifest.counts().unavailable_relation_occurrence_count(), 2);
-    assert_eq!(manifest.counts().maximum_depth(), 0);
-    assert!(matches!(
-        manifest.replay_status(),
-        InputReplayStatus::ObservedOnly(reasons)
-            if reasons.as_slice() == [
-                ManifestObservedOnlyReason::UnstableResourceIdentity,
-                ManifestObservedOnlyReason::UnprovenNegativeInput,
-            ]
-    ));
+    let observations = report.resources();
+    assert_eq!(observations.acquired().len(), 1);
+    assert_eq!(observations.requests().len(), 2);
+    assert_eq!(
+        observations
+            .requests()
+            .iter()
+            .filter(|request| matches!(
+                request.outcome(),
+                ResourceRequestOutcome::Unavailable { .. }
+            ))
+            .count(),
+        2
+    );
     let graph_nodes = report
         .ledger()
         .dimension(ImportDimension::ResourceGraphNodes)
@@ -2378,10 +2376,10 @@ fn optional_failure_is_cached_once_but_charged_for_each_logical_reference() {
 }
 
 #[test]
-fn immutable_namespace_negative_proof_is_cached_once_and_removes_unproven_reason() {
+fn immutable_namespace_absence_remains_an_ordinary_cached_failure() {
     let source = AssetPath::new("asset.opt").unwrap();
     let role = DependencyRoleId::new("material.library").unwrap();
-    let importer = RecordingImporter::plain("dev.baozi.test.optional-proof", "opt")
+    let importer = RecordingImporter::plain("dev.baozi.test.optional-immutable", "opt")
         .with_dependency(
             role,
             DependencyRequirement::Optional,
@@ -2392,61 +2390,16 @@ fn immutable_namespace_negative_proof_is_cached_once_and_removes_unproven_reason
         source.clone(),
         Arc::from(&b"primary"[..]),
     )])
-    .expect("unique immutable namespace");
-
-    let report = read_asset(
-        &request,
-        &io,
-        source.clone(),
-        ImportOperationControl::default(),
-    )
-    .expect("an admitted immutable absence proof permits optional continuation");
-    let repeated = read_asset(&request, &io, source, ImportOperationControl::default())
-        .expect("a fresh session must reproduce the same immutable proof manifest");
-    let independent_io = ImmutableMemoryAssetIo::try_from_entries(vec![(
-        AssetPath::new("asset.opt").unwrap(),
-        Arc::from(&b"primary"[..]),
-    )])
-    .expect("an independently constructed immutable namespace");
-    let independent = read_asset(
-        &request,
-        &independent_io,
-        AssetPath::new("asset.opt").unwrap(),
-        ImportOperationControl::default(),
-    )
-    .expect("the same immutable namespace contents must reproduce the proof manifest");
-
-    assert_eq!(
-        report.successful_input_manifest(),
-        repeated.successful_input_manifest()
-    );
-    assert_eq!(
-        report.successful_input_manifest(),
-        independent.successful_input_manifest()
-    );
-    let changed_namespace_io = ImmutableMemoryAssetIo::try_from_entries(vec![
-        (
-            AssetPath::new("asset.opt").unwrap(),
-            Arc::from(&b"primary"[..]),
-        ),
-        (
-            AssetPath::new("unrelated.asset").unwrap(),
-            Arc::from(&b"unrelated"[..]),
-        ),
-    ])
-    .expect("a changed immutable namespace");
-    let changed_namespace = read_asset(
-        &request,
-        &changed_namespace_io,
-        AssetPath::new("asset.opt").unwrap(),
-        ImportOperationControl::default(),
-    )
-    .expect("the changed namespace still proves absence, but with a different proof digest");
-    assert_ne!(
-        report.successful_input_manifest().digest(),
-        changed_namespace.successful_input_manifest().digest()
-    );
-
+    .unwrap();
+    let report = read_asset(&request, &io, source, ImportOperationControl::default()).unwrap();
+    assert_eq!(report.resources().acquired().len(), 1);
+    assert_eq!(report.resources().requests().len(), 2);
+    for request in report.resources().requests() {
+        assert_eq!(request.origin(), report.resources().primary());
+        assert!(
+            matches!(request.outcome(), ResourceRequestOutcome::Unavailable { code, .. } if code.as_str() == "missing")
+        );
+    }
     assert_eq!(
         report.optional_dependency_evidence()[0].cache_disposition(),
         baozi_import::DependencyCacheDisposition::Fresh
@@ -2455,194 +2408,6 @@ fn immutable_namespace_negative_proof_is_cached_once_and_removes_unproven_reason
         report.optional_dependency_evidence()[1].cache_disposition(),
         baozi_import::DependencyCacheDisposition::Reused
     );
-    let manifest = report.successful_input_manifest();
-    assert!(matches!(
-        manifest.replay_status(),
-        InputReplayStatus::ObservedOnly(reasons)
-            if reasons.as_slice() == [ManifestObservedOnlyReason::UnstableResourceIdentity]
-    ));
-    let relation = &manifest.node_classes()[0].outgoing_relations()[0];
-    assert_eq!(relation.multiplicity(), 2);
-    assert!(matches!(
-        relation.reference(),
-        ManifestReference::Normalized(identity)
-            if identity.value().as_str() == "missing.bin"
-                && matches!(
-                    identity.stability(),
-                    ManifestResourceIdentityStability::Stable {
-                        owner: "baozi.asset-io",
-                        schema: "same-authority-asset-path",
-                        version: 1,
-                    }
-                )
-    ));
-    let ManifestRelationOutcome::Unavailable {
-        code,
-        identity_evidence: Some(identity_evidence),
-        replay: ManifestUnavailableReplay::NamespaceSnapshotProof(proof),
-        ..
-    } = relation.outcome()
-    else {
-        panic!("expected one namespace-snapshot absence proof")
-    };
-    assert_eq!(code.as_str(), "missing");
-    assert_eq!(identity_evidence.value().as_str(), "missing.bin");
-    assert_eq!(proof.scheme(), "baozi.immutable-memory-namespace-absence");
-    assert_eq!(proof.version(), 1);
-    assert_eq!(proof.cause_class(), "baozi.io");
-    assert_eq!(proof.cause_code(), "missing");
-    assert_eq!(
-        proof.validity_rule(),
-        "baozi.immutable-memory-namespace-membership-v1"
-    );
-    assert_eq!(
-        proof.namespace_snapshot_digest().as_bytes(),
-        io.namespace_snapshot_digest()
-    );
-    assert_ne!(proof.proof_digest().as_bytes(), [0; 32]);
-    let resolver_identity = proof.resolver_identity();
-    assert_eq!(resolver_identity.owner(), "baozi.asset-io");
-    assert_eq!(resolver_identity.schema(), "resolver-semantic");
-    assert_eq!(resolver_identity.version(), 1);
-    assert_eq!(
-        resolver_identity.digest().as_bytes(),
-        [
-            0x3b, 0xcc, 0x55, 0xc9, 0x5e, 0xb4, 0xb5, 0xaa, 0x15, 0x35, 0x1c, 0xbc, 0xbe, 0xd7,
-            0x3d, 0xea, 0x8e, 0x82, 0xbf, 0x23, 0x7c, 0x97, 0x7e, 0xb2, 0x9d, 0x6d, 0x5c, 0x31,
-            0x4c, 0x1d, 0x19, 0xb8,
-        ]
-    );
-
-    let proof_bytes = report
-        .ledger()
-        .dimension(ImportDimension::NegativeProofCanonicalBytes)
-        .expect("negative-proof canonical-byte evidence");
-    assert!(proof_bytes.consumed() > 0);
-    assert_eq!(proof_bytes.attempted(), proof_bytes.consumed());
-    for (dimension, expected) in [
-        (ImportDimension::NegativeProofTemporaryBytes, 0),
-        (ImportDimension::NegativeProofConstructionWork, 1),
-        (ImportDimension::NegativeProofVerificationWork, 1),
-    ] {
-        let evidence = report
-            .ledger()
-            .dimension(dimension)
-            .expect("registered negative-proof dimension");
-        assert_eq!(evidence.attempted(), expected, "{dimension:?}");
-        assert_eq!(evidence.consumed(), expected, "{dimension:?}");
-    }
-}
-
-#[test]
-fn immutable_negative_proof_honors_exact_and_rejected_budgets() {
-    #[allow(
-        clippy::result_large_err,
-        reason = "the contract test inspects complete bounded failure evidence at the budget edge"
-    )]
-    fn run(limits: ResourceLimits) -> Result<ImportReport, ImportFailure> {
-        let source = AssetPath::new("asset.proof-budget").unwrap();
-        let role = DependencyRoleId::new("material.library").unwrap();
-        let importer =
-            RecordingImporter::plain("dev.baozi.test.optional-proof-budget", "proof-budget")
-                .with_dependency(
-                    role,
-                    DependencyRequirement::Optional,
-                    DependencyBehavior::OptionalTwice,
-                );
-        let request = lossy_request_for_with_limits(importer, limits);
-        let io = ImmutableMemoryAssetIo::try_from_entries(vec![(
-            source.clone(),
-            Arc::from(&b"primary"[..]),
-        )])
-        .expect("unique immutable namespace");
-        read_asset(&request, &io, source, ImportOperationControl::default())
-    }
-
-    let baseline = run(ResourceLimits::default()).expect("baseline proof import");
-    let required = baseline
-        .ledger()
-        .dimension(ImportDimension::NegativeProofCanonicalBytes)
-        .expect("negative-proof byte evidence")
-        .consumed();
-    assert!(required > 0);
-
-    let mut exact_limits = ResourceLimits::default();
-    exact_limits.max_negative_proof_canonical_bytes = required;
-    let exact = run(exact_limits).expect("the exact proof-byte budget must succeed");
-    let exact_bytes = exact
-        .ledger()
-        .dimension(ImportDimension::NegativeProofCanonicalBytes)
-        .unwrap();
-    assert_eq!(exact_bytes.attempted(), required);
-    assert_eq!(exact_bytes.consumed(), required);
-
-    let mut one_short_limits = ResourceLimits::default();
-    one_short_limits.max_negative_proof_canonical_bytes = required - 1;
-    let failure = run(one_short_limits).expect_err("one byte below proof admission must fail");
-    assert!(matches!(
-        failure.cause(),
-        ImportCause::Scope(abort)
-            if matches!(
-                abort.cause(),
-                ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
-                    dimension: ImportDimension::NegativeProofCanonicalBytes,
-                    ..
-                })
-            )
-    ));
-    let rejected_bytes = failure
-        .ledger()
-        .dimension(ImportDimension::NegativeProofCanonicalBytes)
-        .unwrap();
-    assert_eq!(rejected_bytes.attempted(), required);
-    assert_eq!(rejected_bytes.consumed(), 0);
-    for (dimension, attempted) in [
-        (ImportDimension::NegativeProofTemporaryBytes, 0),
-        (ImportDimension::NegativeProofConstructionWork, 1),
-        (ImportDimension::NegativeProofVerificationWork, 1),
-    ] {
-        let evidence = failure.ledger().dimension(dimension).unwrap();
-        assert_eq!(evidence.attempted(), attempted, "{dimension:?}");
-        assert_eq!(evidence.consumed(), 0, "{dimension:?}");
-    }
-
-    for rejected_dimension in [
-        ImportDimension::NegativeProofConstructionWork,
-        ImportDimension::NegativeProofVerificationWork,
-    ] {
-        let mut limits = ResourceLimits::default();
-        match rejected_dimension {
-            ImportDimension::NegativeProofConstructionWork => {
-                limits.max_negative_proof_construction_work = 0;
-            }
-            ImportDimension::NegativeProofVerificationWork => {
-                limits.max_negative_proof_verification_work = 0;
-            }
-            _ => unreachable!("the loop contains only proof-work dimensions"),
-        }
-        let failure = run(limits).expect_err("zero proof-work capacity must reject admission");
-        assert!(matches!(
-            failure.cause(),
-            ImportCause::Scope(abort)
-                if matches!(
-                    abort.cause(),
-                    ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
-                        dimension,
-                        ..
-                    }) if *dimension == rejected_dimension
-                )
-        ));
-        for (dimension, attempted) in [
-            (ImportDimension::NegativeProofCanonicalBytes, required),
-            (ImportDimension::NegativeProofTemporaryBytes, 0),
-            (ImportDimension::NegativeProofConstructionWork, 1),
-            (ImportDimension::NegativeProofVerificationWork, 1),
-        ] {
-            let evidence = failure.ledger().dimension(dimension).unwrap();
-            assert_eq!(evidence.attempted(), attempted, "{dimension:?}");
-            assert_eq!(evidence.consumed(), 0, "{dimension:?}");
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2851,36 +2616,33 @@ fn optional_dependency_byte_budget_exhaustion_is_session_dependent_omission() {
             .all(|evidence| evidence.identity().is_some())
     );
 
-    let manifest = report.successful_input_manifest();
-    assert!(matches!(
-        manifest.replay_status(),
-        InputReplayStatus::ObservedOnly(reasons)
-            if reasons.as_slice() == [
-                ManifestObservedOnlyReason::UnstableResourceIdentity,
-                ManifestObservedOnlyReason::SessionDependentUnavailable,
-            ]
-    ));
-    assert_eq!(manifest.counts().node_class_count(), 1);
-    assert_eq!(manifest.counts().quotient_relation_record_count(), 1);
-    assert_eq!(manifest.counts().relation_occurrence_count(), 2);
-    assert_eq!(manifest.counts().unavailable_relation_record_count(), 1);
-    assert_eq!(manifest.counts().unavailable_relation_occurrence_count(), 2);
+    let observations = report.resources();
+    assert_eq!(observations.acquired().len(), 1);
+    assert_eq!(observations.requests().len(), 2);
+    assert_eq!(
+        observations
+            .requests()
+            .iter()
+            .filter(|request| matches!(
+                request.outcome(),
+                ResourceRequestOutcome::Unavailable { .. }
+            ))
+            .count(),
+        2
+    );
 
-    let relation = &manifest.node_classes()[0].outgoing_relations()[0];
-    assert_eq!(relation.multiplicity(), 2);
+    let relation = &observations.requests()[0];
+    assert_eq!(observations.requests().len(), 2);
     assert!(matches!(
         relation.reference(),
-        ManifestReference::Normalized(identity) if identity.value().as_str() == "missing.bin"
+        ResourceReference::Normalized(identity) if identity.value().as_str() == "missing.bin"
     ));
     assert!(matches!(
         relation.outcome(),
-        ManifestRelationOutcome::Unavailable {
-            class: ManifestUnavailableClass::Resource,
+        ResourceRequestOutcome::Unavailable {
+            class: ResourceUnavailableClass::Resource,
             code,
             identity_evidence: Some(identity),
-            replay: ManifestUnavailableReplay::SessionDependent(
-                ManifestSessionDependentReason::AcquisitionBudget
-            ),
         } if code.as_str() == "resource-limit"
             && identity.value().as_str() == "missing.bin"
     ));
@@ -2936,36 +2698,33 @@ fn optional_dependency_work_budget_exhaustion_is_session_dependent_omission() {
             .all(|evidence| evidence.identity().is_some())
     );
 
-    let manifest = report.successful_input_manifest();
-    assert!(matches!(
-        manifest.replay_status(),
-        InputReplayStatus::ObservedOnly(reasons)
-            if reasons.as_slice() == [
-                ManifestObservedOnlyReason::UnstableResourceIdentity,
-                ManifestObservedOnlyReason::SessionDependentUnavailable,
-            ]
-    ));
-    assert_eq!(manifest.counts().node_class_count(), 1);
-    assert_eq!(manifest.counts().quotient_relation_record_count(), 1);
-    assert_eq!(manifest.counts().relation_occurrence_count(), 2);
-    assert_eq!(manifest.counts().unavailable_relation_record_count(), 1);
-    assert_eq!(manifest.counts().unavailable_relation_occurrence_count(), 2);
+    let observations = report.resources();
+    assert_eq!(observations.acquired().len(), 1);
+    assert_eq!(observations.requests().len(), 2);
+    assert_eq!(
+        observations
+            .requests()
+            .iter()
+            .filter(|request| matches!(
+                request.outcome(),
+                ResourceRequestOutcome::Unavailable { .. }
+            ))
+            .count(),
+        2
+    );
 
-    let relation = &manifest.node_classes()[0].outgoing_relations()[0];
-    assert_eq!(relation.multiplicity(), 2);
+    let relation = &observations.requests()[0];
+    assert_eq!(observations.requests().len(), 2);
     assert!(matches!(
         relation.reference(),
-        ManifestReference::Normalized(identity) if identity.value().as_str() == "missing.bin"
+        ResourceReference::Normalized(identity) if identity.value().as_str() == "missing.bin"
     ));
     assert!(matches!(
         relation.outcome(),
-        ManifestRelationOutcome::Unavailable {
-            class: ManifestUnavailableClass::Resource,
+        ResourceRequestOutcome::Unavailable {
+            class: ResourceUnavailableClass::Resource,
             code,
             identity_evidence: Some(identity),
-            replay: ManifestUnavailableReplay::SessionDependent(
-                ManifestSessionDependentReason::AcquisitionBudget
-            ),
         } if code.as_str() == "resource-limit"
             && identity.value().as_str() == "missing.bin"
     ));
@@ -2981,108 +2740,6 @@ fn optional_dependency_work_budget_exhaustion_is_session_dependent_omission() {
         .unwrap();
     assert_eq!(dependency_bytes.attempted(), 0);
     assert_eq!(dependency_bytes.consumed(), 0);
-}
-
-fn available_dependency_manifest_digest(
-    format_id: &'static str,
-    extension: &'static str,
-    behavior: DependencyBehavior,
-    duplicate_registry_order: bool,
-) -> ([u8; 32], u64, u64) {
-    let role = DependencyRoleId::new("material.library").unwrap();
-    let main = RecordingImporter::plain(format_id, extension).with_dependency(
-        role,
-        DependencyRequirement::Required,
-        behavior,
-    );
-    let noise = RecordingImporter::plain("dev.baozi.test.manifest-permutation.noise", "noise");
-    let request = if duplicate_registry_order {
-        request_for_all(vec![noise, main])
-    } else {
-        request_for_all(vec![main, noise])
-    };
-    let source = AssetPath::new("asset.manifest-permutation").unwrap();
-    let dependency = AssetPath::new("missing.bin").unwrap();
-    let io = SequencedIo::new(source.clone(), [Arc::from(&b"primary"[..])])
-        .with_asset(dependency, [Arc::from(&b"dependency"[..])]);
-
-    let report = read_asset(&request, &io, source, ImportOperationControl::default())
-        .expect("available dependency manifest import");
-
-    assert_eq!(io.open_count(), 2, "primary plus one dependency open");
-    let manifest = report.successful_input_manifest();
-    let relation = manifest
-        .node_classes()
-        .iter()
-        .flat_map(|class| class.outgoing_relations())
-        .next()
-        .expect("dependency relation");
-    (
-        manifest.digest().as_bytes(),
-        relation.multiplicity(),
-        manifest.counts().available_relation_occurrence_count(),
-    )
-}
-
-#[test]
-fn manifest_digest_is_stable_across_registry_cache_and_task_order() {
-    let first = available_dependency_manifest_digest(
-        "dev.baozi.test.manifest-permutation",
-        "manifest-permutation",
-        DependencyBehavior::RequiredAvailableTwice,
-        false,
-    );
-    let reversed_registry = available_dependency_manifest_digest(
-        "dev.baozi.test.manifest-permutation",
-        "manifest-permutation",
-        DependencyBehavior::RequiredAvailableTwice,
-        true,
-    );
-    assert_eq!(first, reversed_registry);
-    assert_eq!(first.1, 2);
-    assert_eq!(first.2, 2);
-
-    let left = std::thread::spawn(|| {
-        available_dependency_manifest_digest(
-            "dev.baozi.test.manifest-permutation",
-            "manifest-permutation",
-            DependencyBehavior::RequiredAvailableTwice,
-            false,
-        )
-    });
-    let right = std::thread::spawn(|| {
-        available_dependency_manifest_digest(
-            "dev.baozi.test.manifest-permutation",
-            "manifest-permutation",
-            DependencyBehavior::RequiredAvailableTwice,
-            true,
-        )
-    });
-
-    assert_eq!(first, left.join().expect("left import thread"));
-    assert_eq!(first, right.join().expect("right import thread"));
-}
-
-#[test]
-fn manifest_digest_changes_when_dependency_multiplicity_changes() {
-    let single = available_dependency_manifest_digest(
-        "dev.baozi.test.manifest-multiplicity.single",
-        "manifest-permutation",
-        DependencyBehavior::RequiredAvailableWithDiagnostic,
-        false,
-    );
-    let repeated = available_dependency_manifest_digest(
-        "dev.baozi.test.manifest-multiplicity.repeated",
-        "manifest-permutation",
-        DependencyBehavior::RequiredAvailableTwice,
-        false,
-    );
-
-    assert_eq!(single.1, 1);
-    assert_eq!(single.2, 1);
-    assert_eq!(repeated.1, 2);
-    assert_eq!(repeated.2, 2);
-    assert_ne!(single.0, repeated.0);
 }
 
 #[test]
@@ -3137,57 +2794,55 @@ fn successful_dependency_snapshot_is_shared_and_reused_without_reopening() {
         .dimension(ImportDimension::DependencyBytes)
         .unwrap();
     assert_eq!(dependency.consumed(), 64 * 1024);
-    let manifest = report.successful_input_manifest();
-    assert_eq!(manifest.counts().node_class_count(), 2);
-    assert_eq!(manifest.counts().quotient_relation_record_count(), 1);
-    assert_eq!(manifest.counts().relation_occurrence_count(), 2);
-    assert_eq!(manifest.counts().available_relation_record_count(), 1);
-    assert_eq!(manifest.counts().available_relation_occurrence_count(), 2);
-    assert_eq!(manifest.counts().maximum_depth(), 1);
-    assert!(matches!(
-        manifest.replay_status(),
-        InputReplayStatus::ObservedOnly(reasons)
-            if reasons.as_slice() == [ManifestObservedOnlyReason::UnstableResourceIdentity]
-    ));
-    let stable_dependency = manifest
-        .node_classes()
+    let observations = report.resources();
+    assert_eq!(observations.acquired().len(), 2);
+    assert_eq!(observations.requests().len(), 2);
+    assert_eq!(
+        observations
+            .requests()
+            .iter()
+            .filter(|request| matches!(request.outcome(), ResourceRequestOutcome::Available { .. }))
+            .count(),
+        2
+    );
+    let stable_dependency = observations
+        .acquired()
         .iter()
         .find(|class| {
             class.identity().value().as_str() == "missing.bin"
                 && matches!(
                     class.identity().stability(),
-                    ManifestResourceIdentityStability::Stable { .. }
+                    ResourceIdentityStability::Stable { .. }
                 )
         })
         .expect("the built-in resolver must publish its registered resource identity");
     assert_eq!(stable_dependency.identity().value().as_str(), "missing.bin");
     assert!(matches!(
         stable_dependency.identity().stability(),
-        ManifestResourceIdentityStability::Stable {
+        ResourceIdentityStability::Stable {
             owner: "baozi.asset-io",
             schema: "same-authority-asset-path",
             version: 1,
         }
     ));
-    let normalized_reference = manifest
-        .node_classes()
+    let normalized_reference = observations
+        .requests()
         .iter()
-        .flat_map(|class| class.outgoing_relations())
         .find_map(|relation| match relation.reference() {
-            ManifestReference::Normalized(identity) => Some(identity),
-            ManifestReference::Rejected { .. } => None,
+            ResourceReference::Normalized(identity) => Some(identity),
+            ResourceReference::Rejected { .. } => None,
         })
         .expect("the available dependency must retain normalized-reference evidence");
     assert_eq!(normalized_reference.value().as_str(), "missing.bin");
     assert!(matches!(
         normalized_reference.stability(),
-        ManifestResourceIdentityStability::Stable {
+        ResourceIdentityStability::Stable {
             owner: "baozi.asset-io",
             schema: "same-authority-asset-path",
             version: 1,
         }
     ));
-    assert_ne!(manifest.digest().as_bytes(), [0; 32]);
+    assert_ne!(stable_dependency.content_digest().as_bytes(), [0; 32]);
     let graph_nodes = report
         .ledger()
         .dimension(ImportDimension::ResourceGraphNodes)
@@ -3200,12 +2855,6 @@ fn successful_dependency_snapshot_is_shared_and_reused_without_reopening() {
         .unwrap();
     assert_eq!(graph_relations.attempted(), 2);
     assert_eq!(graph_relations.consumed(), 2);
-    let manifest_bytes = report
-        .ledger()
-        .dimension(ImportDimension::InputManifestBytes)
-        .unwrap();
-    assert!(manifest_bytes.consumed() > 0);
-    assert_eq!(manifest_bytes.attempted(), manifest_bytes.consumed());
 }
 
 #[test]

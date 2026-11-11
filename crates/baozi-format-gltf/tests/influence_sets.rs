@@ -1320,8 +1320,8 @@ fn selected_scene_omits_invalid_higher_sets_and_their_missing_external_buffer() 
     assert_eq!(cells.attempted(), 24);
     assert!(
         report
-            .successful_input_manifest()
-            .node_classes()
+            .resources()
+            .acquired()
             .iter()
             .all(|class| class.identity().value().as_str() != "models/omitted.bin")
     );

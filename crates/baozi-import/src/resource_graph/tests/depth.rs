@@ -143,7 +143,8 @@ fn converging_paths_merge_longest_depth_and_rejected_cycles_change_no_committed_
                     t
                 );
                 graph.seal(exec).unwrap();
-                assert_eq!(graph.take_manifest().unwrap().counts().maximum_depth(), 6);
+                assert_eq!(graph.maximum_depth, 6);
+                drop(graph.take_resources().unwrap());
                 drop(graph);
             },
         );

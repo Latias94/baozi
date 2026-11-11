@@ -37,7 +37,7 @@ pub(crate) use scene_activation::{
 
 const IMPORT_STORE_CATALOG: StoreSemanticCatalogId = StoreSemanticCatalogId::new(
     *b"baozi-import-led",
-    NonZeroU32::new(4).expect("the import semantic catalog revision is nonzero"),
+    NonZeroU32::new(5).expect("the import semantic catalog revision is nonzero"),
 );
 const IMPORT_DIMENSION_COUNT: usize = ImportDimension::DependencyAcquisitionWork as usize + 1;
 const IMPORT_STORE_TERMINAL_DIMENSION_COUNT: usize = 2;
@@ -603,8 +603,6 @@ impl ImportStoreVocabulary {
             admit_dimension(domain, ImportDimension::ResourceGraphNodes)?,
             admit_dimension(domain, ImportDimension::ResourceGraphRelations)?,
             admit_dimension(domain, ImportDimension::ResourceGraphWork)?,
-            admit_dimension(domain, ImportDimension::InputManifestBytes)?,
-            admit_dimension(domain, ImportDimension::InputManifestWork)?,
             admit_dimension(domain, ImportDimension::Primitives)?,
             admit_dimension(domain, ImportDimension::AttributeStreams)?,
             admit_dimension(domain, ImportDimension::Solids)?,
@@ -623,10 +621,6 @@ impl ImportStoreVocabulary {
             admit_dimension(domain, ImportDimension::ArchiveBytes)?,
             admit_dimension(domain, ImportDimension::CompressedBytes)?,
             admit_dimension(domain, ImportDimension::DecompressedBytes)?,
-            admit_dimension(domain, ImportDimension::NegativeProofCanonicalBytes)?,
-            admit_dimension(domain, ImportDimension::NegativeProofTemporaryBytes)?,
-            admit_dimension(domain, ImportDimension::NegativeProofConstructionWork)?,
-            admit_dimension(domain, ImportDimension::NegativeProofVerificationWork)?,
             admit_dimension(domain, ImportDimension::DependencyAcquisitionWork)?,
         ];
         let ledger_storage = domain
@@ -895,6 +889,7 @@ pub(crate) fn scene_validation_limits(limits: &ResourceLimits) -> SceneValidatio
 pub(crate) enum ImportStoreActivationError {
     StoreUnavailable(ImportStoreHostError),
     Control(ControlCause),
+    Ledger(LedgerCause<ImportDimension>),
     AuthoringRejected,
     SceneValidation(baozi_core::SceneValidationError),
     MaterializationFailed,
@@ -906,6 +901,7 @@ impl fmt::Display for ImportStoreActivationError {
         match self {
             Self::StoreUnavailable(cause) => cause.fmt(formatter),
             Self::Control(cause) => cause.fmt(formatter),
+            Self::Ledger(cause) => cause.fmt(formatter),
             Self::AuthoringRejected => {
                 formatter.write_str("canonical Scene authoring was rejected")
             }
@@ -923,6 +919,7 @@ impl std::error::Error for ImportStoreActivationError {
         match self {
             Self::StoreUnavailable(cause) => Some(cause),
             Self::Control(cause) => Some(cause),
+            Self::Ledger(cause) => Some(cause),
             Self::SceneValidation(cause) => Some(cause),
             Self::AuthoringRejected | Self::MaterializationFailed => None,
             Self::Preparation(cause) => Some(cause),
@@ -1504,7 +1501,7 @@ mod tests {
     #[test]
     fn plan_maps_the_complete_import_vocabulary_into_one_store_domain() {
         assert_eq!(IMPORT_STORE_CATALOG.namespace(), *b"baozi-import-led");
-        assert_eq!(IMPORT_STORE_CATALOG.revision().get(), 4);
+        assert_eq!(IMPORT_STORE_CATALOG.revision().get(), 5);
         let plan = try_import_store_plan(&ResourceLimits::default())
             .expect("default import store plan must be valid");
         let ImportStorePlan {

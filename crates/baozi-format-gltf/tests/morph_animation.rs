@@ -630,13 +630,7 @@ fn selected_weights_keep_external_outputs_and_omitted_input_duration_closure() -
     assert_eq!(record.counts(SourceScopeEntityKind::Accessor).omitted(), 1);
     assert_eq!(record.counts(SourceScopeEntityKind::Buffer).selected(), 3);
     assert_eq!(record.counts(SourceScopeEntityKind::Buffer).omitted(), 1);
-    assert_eq!(
-        report
-            .successful_input_manifest()
-            .counts()
-            .node_class_count(),
-        4
-    );
+    assert_eq!(report.resources().acquired().len(), 4);
     Ok(())
 }
 

@@ -270,8 +270,8 @@ fn selected_dense_and_sparse_custom_fields_keep_values_and_accessor_sources() ->
             )?;
             assert!(diagnostics.is_empty());
             let mut resources = report
-                .successful_input_manifest()
-                .node_classes()
+                .resources()
+                .acquired()
                 .iter()
                 .map(|entry| entry.identity().value().as_str())
                 .collect::<Vec<_>>();

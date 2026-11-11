@@ -180,7 +180,7 @@ pub fn detection_outcome(
     )?;
     let result = request.read_asset(&io, source_path, ImportOperationControl::default());
     let evidence = match &result {
-        Ok(report) => report.detection_evidence(),
+        Ok(report) => std::slice::from_ref(report.selected_detection()),
         Err(error) => error
             .operation_failure()
             .map(ImportFailure::detection_evidence)

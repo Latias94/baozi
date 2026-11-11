@@ -20,16 +20,10 @@ fn detect(
     let result = import_bytes_with_detection(source, bytes, ResourceLimits::default(), detection)?;
     Ok(match result {
         Ok(report) => {
-            let selected = report
-                .detection_evidence()
-                .iter()
-                .find(|evidence| {
-                    evidence.format().as_str() == "org.baozi.ply"
-                        && matches!(evidence.outcome(), DetectionOutcome::Match(_))
-                })
-                .expect("successful session retains matching PLY evidence");
+            let selected = report.selected_detection();
+            assert_eq!(selected.format().as_str(), "org.baozi.ply");
             let DetectionOutcome::Match(confidence) = selected.outcome() else {
-                unreachable!("filter guarantees matching evidence")
+                unreachable!("successful PLY detection returns matching evidence")
             };
             Ok(*confidence)
         }

@@ -80,7 +80,10 @@ impl ResourceGraph {
             match frame.outgoing.next() {
                 Some(Err(error)) => return Err(error),
                 Some(Ok(relation)) => {
-                    let GraphRelationOutcome::Available { target: child } = relation.outcome else {
+                    let ResourceRequestOutcome::Available {
+                        target: ResourceRecordId(child),
+                    } = relation.observation.outcome
+                    else {
                         continue;
                     };
                     if child == source {
@@ -151,7 +154,10 @@ impl ResourceGraph {
             let outgoing = outgoing(node, relations);
             for relation in outgoing {
                 charge_bound_graph_work(exec, &group, 1)?;
-                if let GraphRelationOutcome::Available { target: child } = relation?.outcome {
+                if let ResourceRequestOutcome::Available {
+                    target: ResourceRecordId(child),
+                } = relation?.observation.outcome
+                {
                     let visit = &mut nodes
                         .get_mut(child)
                         .ok_or(ResourceGraphError::DanglingNode)?
@@ -196,7 +202,6 @@ fn outgoing<'graph>(
         next: node.first_outgoing,
         remaining: node.outgoing_count,
         terminal_checked: false,
-        direction: OutgoingDirection::Forward,
     }
 }
 

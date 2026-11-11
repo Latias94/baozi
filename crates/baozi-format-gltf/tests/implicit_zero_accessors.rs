@@ -4,10 +4,9 @@ use baozi_core::{AttributeElement, AttributeSemanticRef, TopologyKind};
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::authoring::{MorphDeltaSemantic, Vec3};
 use baozi_import::{
-    ImportCause, ImportDimension, ImportFailure, ImportReport, ImportTerminalFailureClass,
-    ScopeAbortCause,
+    ImportCause, ImportDimension, ImportFailure, ImportReport, LedgerCause, ScopeAbortCause,
 };
-use baozi_operation::{CancellationOrigin, ControlCause};
+use baozi_operation::{CancellationOrigin, ControlCause, CounterClass};
 use common::{
     GltfTestOptions, TestResult, append_glb_chunk, assert_gltf_failure, assert_resource_limit,
     controlled_import, expected_error, glb_with_json, import_assets, import_assets_result,
@@ -727,10 +726,17 @@ fn zero_materialization_obeys_live_storage_and_work_limits_and_releases_failure_
     let (result, diagnostics) = import_assets_result(SOURCE, [(SOURCE, bytes.clone())], exact)?;
     assert!(diagnostics.is_empty());
     let failure = expected_error(result)?;
-    // The final owner admission happens during central publication, after parser scope teardown.
     assert!(
-        matches!(failure.cause(), ImportCause::OperationTerminal(terminal)
-        if terminal.class() == ImportTerminalFailureClass::Ledger)
+        matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
+            abort.cause(),
+            ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
+                class: CounterClass::Live,
+                value,
+                limit,
+                ..
+            }) if *value == peak && *limit == peak - 1
+        )),
+        "{failure:?}"
     );
     assert!(failure.ledger().peak_live_bytes() < peak);
     assert_eq!(failure.ledger().committed_scene_publications(), 0);
@@ -748,8 +754,16 @@ fn zero_materialization_obeys_live_storage_and_work_limits_and_releases_failure_
     assert!(diagnostics.is_empty());
     let failure = expected_error(result)?;
     assert!(
-        matches!(failure.cause(), ImportCause::OperationTerminal(terminal)
-        if terminal.class() == ImportTerminalFailureClass::Ledger)
+        matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
+            abort.cause(),
+            ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
+                dimension: ImportDimension::WorkUnits,
+                value,
+                limit,
+                ..
+            }) if *value == work && *limit == work - 1
+        )),
+        "{failure:?}"
     );
     assert!(
         failure

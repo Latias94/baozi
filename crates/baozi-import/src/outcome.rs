@@ -7,7 +7,7 @@ use crate::format::DetectionOutcome;
 use crate::ledger::{ImportDimension, ImportLedgerSnapshot};
 use crate::loss::ImportLossEvidence;
 use crate::metered_storage::AccountedVec;
-use crate::resource_graph::SuccessfulInputManifest;
+use crate::resource_graph::ImportResources;
 use crate::source_scope::SourceScopeRecord;
 use baozi_core::{FormatId, SceneGenerationId, ValidatedScene};
 use baozi_io::AssetPath;
@@ -221,13 +221,13 @@ pub struct ImportEvidence {
     scene_generation: SceneGenerationId,
     source: AssetPath,
     format: Arc<FormatDescriptor>,
-    detection: AccountedVec<DetectionEvidence>,
+    selected_detection: DetectionEvidence,
     diagnostics: RetainedDiagnostics,
     diagnostic_summary: DiagnosticSummary,
     optional_dependency_evidence: AccountedVec<OptionalDependencyEvidence>,
     loss_evidence: AccountedVec<ImportLossEvidence>,
     source_scope_record: Option<SourceScopeRecord>,
-    successful_input_manifest: SuccessfulInputManifest,
+    resources: ImportResources,
     ledger: ImportLedgerSnapshot,
     last_completed: ImportPhaseEvidence,
 }
@@ -242,7 +242,7 @@ pub(crate) struct ImportReportParts {
     pub optional_dependency_evidence: AccountedVec<OptionalDependencyEvidence>,
     pub loss_evidence: AccountedVec<ImportLossEvidence>,
     pub source_scope_record: Option<SourceScopeRecord>,
-    pub successful_input_manifest: SuccessfulInputManifest,
+    pub resources: ImportResources,
     pub ledger: ImportLedgerSnapshot,
     pub last_completed: ImportPhaseEvidence,
 }
@@ -250,19 +250,24 @@ pub(crate) struct ImportReportParts {
 impl ImportReport {
     pub(crate) fn from_parts(parts: ImportReportParts) -> Self {
         let scene_generation = parts.scene.generation();
+        let selected_detection = parts
+            .detection
+            .into_iter()
+            .find(|evidence| evidence.format() == parts.format.id())
+            .expect("a successful selected format has a detector outcome");
         Self {
             scene: parts.scene,
             evidence: ImportEvidence {
                 scene_generation,
                 source: parts.source,
                 format: parts.format,
-                detection: parts.detection,
+                selected_detection,
                 diagnostics: parts.diagnostics,
                 diagnostic_summary: parts.diagnostic_summary,
                 optional_dependency_evidence: parts.optional_dependency_evidence,
                 loss_evidence: parts.loss_evidence,
                 source_scope_record: parts.source_scope_record,
-                successful_input_manifest: parts.successful_input_manifest,
+                resources: parts.resources,
                 ledger: parts.ledger,
                 last_completed: parts.last_completed,
             },
@@ -291,8 +296,8 @@ impl ImportReport {
         self.evidence.format()
     }
 
-    pub fn detection_evidence(&self) -> &[DetectionEvidence] {
-        self.evidence.detection_evidence()
+    pub const fn selected_detection(&self) -> &DetectionEvidence {
+        self.evidence.selected_detection()
     }
 
     pub fn diagnostics(&self) -> &[ImportDiagnostic] {
@@ -315,9 +320,9 @@ impl ImportReport {
         self.evidence.source_scope_record()
     }
 
-    /// Returns the complete successful semantic resource manifest.
-    pub const fn successful_input_manifest(&self) -> &SuccessfulInputManifest {
-        self.evidence.successful_input_manifest()
+    /// Returns actual acquired resources and admitted dependency requests.
+    pub const fn resources(&self) -> &ImportResources {
+        self.evidence.resources()
     }
 
     pub const fn ledger(&self) -> &ImportLedgerSnapshot {
@@ -350,9 +355,9 @@ impl ImportEvidence {
         self.format.as_ref()
     }
 
-    /// Returns ordered detection evidence.
-    pub fn detection_evidence(&self) -> &[DetectionEvidence] {
-        &self.detection
+    /// Returns the selected detector outcome. Unselected outcomes remain failure diagnostics.
+    pub const fn selected_detection(&self) -> &DetectionEvidence {
+        &self.selected_detection
     }
 
     /// Returns retained diagnostics.
@@ -380,9 +385,9 @@ impl ImportEvidence {
         self.source_scope_record.as_ref()
     }
 
-    /// Returns the complete successful semantic resource manifest.
-    pub const fn successful_input_manifest(&self) -> &SuccessfulInputManifest {
-        &self.successful_input_manifest
+    /// Returns actual acquired resources and admitted dependency requests.
+    pub const fn resources(&self) -> &ImportResources {
+        &self.resources
     }
 
     /// Returns immutable terminal ledger evidence.
@@ -412,7 +417,7 @@ impl fmt::Debug for ImportEvidence {
             .field("scene_generation", &self.scene_generation)
             .field("source", &self.source)
             .field("format", &self.format.id())
-            .field("detection", &self.detection)
+            .field("selected_detection", &self.selected_detection)
             .field("diagnostics", &self.diagnostics)
             .field("diagnostic_summary", &self.diagnostic_summary)
             .field(
@@ -421,7 +426,7 @@ impl fmt::Debug for ImportEvidence {
             )
             .field("loss_evidence", &self.loss_evidence)
             .field("source_scope_record", &self.source_scope_record)
-            .field("successful_input_manifest", &self.successful_input_manifest)
+            .field("resources", &self.resources)
             .field("ledger", &self.ledger)
             .field("last_completed", &self.last_completed)
             .finish_non_exhaustive()

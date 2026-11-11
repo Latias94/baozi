@@ -211,7 +211,10 @@ fn assert_context(failure: &ImportFailure, origin_io: &LoggedIo, reference: &str
     assert_eq!(context.origin().path().as_str(), ORIGIN);
     assert_eq!(context.origin().authority(), &origin_io.authority_domain());
     assert_eq!(context.role().as_str(), "payload.required");
-    assert_eq!(context.requested_reference(), reference);
+    assert_eq!(
+        context.requested_reference(),
+        context.normalized_path().map(|_| reference)
+    );
     assert_eq!(context.requested_reference_bytes(), reference.len());
     assert!(!context.requested_reference_is_truncated());
     assert!(failure.optional_dependency_evidence().is_empty());
@@ -234,7 +237,17 @@ fn assert_context(failure: &ImportFailure, origin_io: &LoggedIo, reference: &str
     let display = failure.to_string();
     assert!(display.contains(ORIGIN), "{display}");
     assert!(display.contains("payload.required"), "{display}");
-    assert!(display.contains(reference), "{display}");
+    if context.requested_reference_is_redacted() {
+        assert!(display.contains("<redacted>"), "{display}");
+        assert!(
+            display.contains(&format!("{} reference bytes", reference.len())),
+            "{display}"
+        );
+        assert!(!display.contains(reference), "{display}");
+        assert!(!format!("{failure:?}").contains(reference));
+    } else {
+        assert!(display.contains(reference), "{display}");
+    }
 }
 
 fn scope_cause(failure: &ImportFailure) -> &ScopeAbortCause {
@@ -361,7 +374,7 @@ fn redirected_required_dependency_retains_the_authorized_backend_identity() {
 }
 
 #[test]
-fn rejected_nested_reference_keeps_its_spelling_and_path_rule_without_opening_it() {
+fn rejected_nested_reference_keeps_its_length_and_path_rule_without_opening_it() {
     const ESCAPE: &str = "../../../outside.bin";
     let io = LoggedIo::new(true);
     let failure = request(ESCAPE, false)

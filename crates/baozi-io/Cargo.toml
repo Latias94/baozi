@@ -15,5 +15,4 @@ readme = "README.md"
 default = []
 
 [dependencies]
-sha2.workspace = true
 thiserror.workspace = true

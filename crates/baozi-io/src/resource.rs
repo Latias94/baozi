@@ -1,5 +1,4 @@
 use crate::{AssetOpenError, AssetPath, AssetReadContractViolation, AssetReadError};
-use std::any::Any;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::io::Read;
@@ -277,7 +276,7 @@ pub enum AssetOpenWorkError {
 /// Baozi may catch an unwind from a shared call and later use the capability in
 /// another import session. A hostile implementation still requires process
 /// isolation; this trait is not a sandbox boundary.
-pub trait AssetIo: Any + Send + Sync + RefUnwindSafe + 'static {
+pub trait AssetIo: Send + Sync + RefUnwindSafe {
     fn authority_domain(&self) -> AuthorityDomain;
 
     /// Declares a positive conservative billed work weight for the next [`Self::open`].
@@ -307,6 +306,41 @@ mod tests {
     use std::collections::HashSet;
     use std::panic::RefUnwindSafe;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn borrowed_asset_io_reuses_a_local_backend_without_a_static_owner() {
+        struct BorrowedIo<'a>(&'a crate::ImmutableMemoryAssetIo);
+
+        impl AssetIo for BorrowedIo<'_> {
+            fn authority_domain(&self) -> AuthorityDomain {
+                self.0.authority_domain()
+            }
+
+            fn open_work_bound(&self, path: &AssetPath) -> Result<NonZeroU64, AssetOpenWorkError> {
+                self.0.open_work_bound(path)
+            }
+
+            fn open(&self, path: &AssetPath) -> Result<OpenedAsset, AssetOpenError> {
+                self.0.open(path)
+            }
+        }
+
+        let path = AssetPath::new("borrowed.bin").unwrap();
+        let backend = crate::ImmutableMemoryAssetIo::try_from_entries(vec![(
+            path.clone(),
+            Arc::from(&b"shared"[..]),
+        )])
+        .unwrap();
+        let borrowed = BorrowedIo(&backend);
+        let io: &dyn AssetIo = &borrowed;
+        assert_eq!(io.authority_domain(), backend.authority_domain());
+        assert_eq!(io.open_work_bound(&path), backend.open_work_bound(&path));
+        let mut opened = io.open(&path).unwrap();
+        assert_eq!(opened.authority_domain(), &backend.authority_domain());
+        let mut bytes = [0; 6];
+        assert_eq!(opened.read_chunk(&mut bytes).unwrap(), 6);
+        assert_eq!(&bytes, b"shared");
+    }
 
     struct CountingReader {
         calls: Arc<AtomicUsize>,

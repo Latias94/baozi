@@ -38,10 +38,7 @@ fn detect(source: &str, bytes: Vec<u8>, max_probe_bytes: u64) -> TestImportOutco
         request
             .read_asset(&io, path, ImportOperationControl::default())
             .map(|report| {
-                let evidence = report
-                    .detection_evidence()
-                    .first()
-                    .expect("STL detector evidence");
+                let evidence = report.selected_detection();
                 match evidence.outcome() {
                     DetectionOutcome::Match(confidence) => *confidence,
                     outcome => panic!("expected matching detector outcome, got {outcome:?}"),

@@ -275,18 +275,17 @@ fn preferred_and_extension_confidence_order_is_exhaustive_and_registration_indep
                 .expect("the fully ordered policy must select one candidate");
 
             assert_eq!(report.format().id().as_str(), expected_format);
+            let expected_confidence = if expected_format == EXTENSION_ID {
+                extension_confidence
+            } else {
+                preferred_confidence
+            };
             assert_evidence(
-                report.detection_evidence(),
-                &[
-                    (EXTENSION_ID, DetectionOutcome::Match(extension_confidence)),
-                    (FAULT_ID, DetectionOutcome::fault("detector fault")),
-                    (
-                        INCONCLUSIVE_ID,
-                        DetectionOutcome::Inconclusive(DetectionInconclusive::ProbeExhausted),
-                    ),
-                    (NO_MATCH_ID, DetectionOutcome::NoMatch),
-                    (PREFERRED_ID, DetectionOutcome::Match(preferred_confidence)),
-                ],
+                std::slice::from_ref(report.selected_detection()),
+                &[(
+                    expected_format,
+                    DetectionOutcome::Match(expected_confidence),
+                )],
             );
         });
         assert_eq!(permutations, 120, "every 5! registration order must run");
@@ -334,7 +333,7 @@ fn forced_selection_only_consults_the_forced_detector_and_classifies_every_outco
                 let report = result.expect("a forced match must parse");
                 assert_eq!(report.format().id().as_str(), forced_id);
                 assert_evidence(
-                    report.detection_evidence(),
+                    std::slice::from_ref(report.selected_detection()),
                     &[(forced_id, DetectionOutcome::Match(confidence))],
                 );
             }
@@ -342,7 +341,7 @@ fn forced_selection_only_consults_the_forced_detector_and_classifies_every_outco
                 let report = result.expect("forced inconclusive evidence defers to the parser");
                 assert_eq!(report.format().id().as_str(), forced_id);
                 assert_evidence(
-                    report.detection_evidence(),
+                    std::slice::from_ref(report.selected_detection()),
                     &[(
                         forced_id,
                         DetectionOutcome::Inconclusive(DetectionInconclusive::ProbeExhausted),
@@ -414,23 +413,11 @@ fn automatic_selection_keeps_complete_sorted_evidence_while_choosing_the_stronge
 
     assert_eq!(report.format().id().as_str(), selected_id);
     assert_evidence(
-        report.detection_evidence(),
-        &[
-            (
-                selected_id,
-                DetectionOutcome::Match(ReadConfidence::Certain),
-            ),
-            (FAULT_ID, DetectionOutcome::fault("detector fault")),
-            (
-                INCONCLUSIVE_ID,
-                DetectionOutcome::Inconclusive(DetectionInconclusive::ProbeExhausted),
-            ),
-            (NO_MATCH_ID, DetectionOutcome::NoMatch),
-            (
-                "dev.baozi.detect.weaker",
-                DetectionOutcome::Match(ReadConfidence::Likely),
-            ),
-        ],
+        std::slice::from_ref(report.selected_detection()),
+        &[(
+            selected_id,
+            DetectionOutcome::Match(ReadConfidence::Certain),
+        )],
     );
 }
 
@@ -651,7 +638,7 @@ fn probe_budget_boundary_preserves_typed_inconclusive_evidence() {
             .expect("an exact or larger probe reveals the signature");
         assert_eq!(report.format().id().as_str(), prefix_id);
         assert_evidence(
-            report.detection_evidence(),
+            std::slice::from_ref(report.selected_detection()),
             &[(prefix_id, DetectionOutcome::Match(ReadConfidence::Certain))],
         );
     }

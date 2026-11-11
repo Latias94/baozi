@@ -152,44 +152,29 @@ fn unique_resources_and_repeated_leaf_references_use_bounded_graph_work() {
                 assert_eq!(graph.relations.len(), 2 * leaf_count);
                 assert_eq!(graph.maximum_depth(), 1);
 
-                // Manifest sorting is charged to InputManifestWork, outside these phase measurements.
                 graph.seal(exec).unwrap();
-                let manifest = graph.take_manifest().unwrap();
-                let counts = manifest.counts();
-                assert_eq!(counts.node_class_count(), count + 1);
-                assert_eq!(counts.quotient_relation_record_count(), count);
-                assert_eq!(counts.relation_occurrence_count(), 2 * count);
-                assert_eq!(counts.available_relation_record_count(), count);
-                assert_eq!(counts.available_relation_occurrence_count(), 2 * count);
-                assert_eq!(counts.unavailable_relation_record_count(), 0);
-                assert_eq!(counts.unavailable_relation_occurrence_count(), 0);
-                assert_eq!(counts.maximum_depth(), 1);
-                let primary_class = manifest
-                    .node_classes()
-                    .iter()
-                    .find(|class| class.digest() == manifest.primary())
-                    .unwrap();
-                assert_eq!(primary_class.identity().value(), &primary_path);
-                assert_eq!(primary_class.outgoing_relations().len(), leaf_count);
-                let mut repeated = 0;
-                for relation in primary_class.outgoing_relations() {
-                    let ManifestReference::Normalized(reference) = relation.reference() else {
-                        panic!("every admitted reference must retain its normalized identity")
+                let observations = graph.take_resources().unwrap();
+                assert_eq!(observations.acquired().len(), leaf_count + 1);
+                assert_eq!(observations.requests().len(), 2 * leaf_count);
+                assert_eq!(
+                    observations
+                        .resource(observations.primary())
+                        .unwrap()
+                        .identity()
+                        .value(),
+                    &primary_path
+                );
+                let repeated = observations.requests().iter().filter(|request| matches!(request.reference(), ResourceReference::Normalized(reference) if reference.value() == last.path())).count();
+                assert_eq!(repeated, leaf_count + 1);
+                for request in observations.requests() {
+                    assert_eq!(request.origin(), observations.primary());
+                    let ResourceRequestOutcome::Available { target } = request.outcome() else {
+                        panic!("available request")
                     };
-                    if reference.value() == last.path() {
-                        assert_eq!(relation.multiplicity(), count + 1);
-                        repeated += 1;
-                    } else {
-                        assert_eq!(relation.multiplicity(), 1);
-                    }
-                    assert!(matches!(
-                        relation.outcome(),
-                        ManifestRelationOutcome::Available { .. }
-                    ));
+                    assert!(observations.resource(*target).is_some());
                 }
-                assert_eq!(repeated, 1);
                 drop(graph);
-                drop(manifest);
+                drop(observations);
                 measurements = Some((
                     warm_work,
                     total_probes,
@@ -270,7 +255,6 @@ fn indexed_node_lookup_requires_an_available_bound_exact_identity() {
                         AssetOpenErrorKind::NotFound,
                     )),
                     None,
-                    PendingNegativeObservation::None,
                 )
                 .unwrap();
             assert_eq!(graph.find_node(exec, &resolving).unwrap(), None);
@@ -355,16 +339,26 @@ fn abandoned_cache_slot_reuse_binds_only_the_new_available_identity() {
             assert_eq!(graph.source_for_cache(anchor_cache).unwrap(), anchor_node);
             assert_eq!(graph.find_node(exec, &anchor).unwrap(), Some(anchor_node));
             graph.seal(exec).unwrap();
-            let manifest = graph.take_manifest().unwrap();
-            assert_eq!(manifest.counts().node_class_count(), 3);
-            assert_eq!(manifest.counts().available_relation_occurrence_count(), 2);
+            let observations = graph.take_resources().unwrap();
+            assert_eq!(observations.acquired().len(), 3);
+            assert_eq!(
+                observations
+                    .requests()
+                    .iter()
+                    .filter(|request| matches!(
+                        request.outcome(),
+                        ResourceRequestOutcome::Available { .. }
+                    ))
+                    .count(),
+                2
+            );
             assert!(
-                manifest
-                    .node_classes()
+                observations
+                    .acquired()
                     .iter()
                     .all(|class| class.identity().value() != abandoned.path())
             );
-            drop(manifest);
+            drop(observations);
             drop(snapshot);
             drop(graph);
         },
@@ -430,7 +424,6 @@ fn acquisition_operations_observe_cancellation_before_the_next_probe() {
                             AssetOpenErrorKind::NotFound,
                         )),
                         None,
-                        PendingNegativeObservation::None,
                     )
                     .map(|_| ()),
                 _ => unreachable!(),

@@ -2,12 +2,11 @@ use crate::diagnostic::DiagnosticSource;
 use crate::error::{CauseOwner, ScopeAbortCause};
 use crate::ledger::{ImportDimension, ImportLedgerPhase};
 use crate::metered_storage::AccountedVec;
-use crate::resource_graph::ManifestDigest;
+use crate::resource_graph::SnapshotDigest;
 use crate::resource_hash::chunked_sha256;
 use crate::store::{ImportRootExecution, ImportRootWorkLayout, ImportStoreReservation};
 use baozi_io::__semantic_identity::{
-    RegisteredAssetResolution, RegisteredResolverProfile, RegisteredUnavailableCause,
-    StableResourceIdentitySchema, VerifiedNegativeInputProof, VerifiedNegativeInputProofBinding,
+    RegisteredAssetResolution, RegisteredResolverProfile, StableResourceIdentitySchema,
 };
 use baozi_io::{AssetIo, AssetOpenErrorKind, AssetPath, AssetReadErrorKind, AuthorityDomain};
 use baozi_operation::{CapacityPlan, CapacityPlanError, LedgerCause, ReplacementCapacityPlan};
@@ -166,8 +165,7 @@ impl DependencyIdentity {
 ///
 /// The origin and target identities retain their backend namespaces. The normalized path is the
 /// logical reference before resolver redirection; `target_identity` is the authorized open target.
-/// Invalid references longer than [`AssetPath::MAX_BYTES`] retain a UTF-8 prefix and their full
-/// byte length. Reading this value never allocates or performs IO.
+/// Rejected references retain their full byte length without retaining unsafe authored text. Reading this value never allocates or performs IO.
 #[derive(Debug)]
 pub struct DependencyFailureContext {
     details: Vec<DependencyFailureDetails>,
@@ -177,7 +175,7 @@ pub struct DependencyFailureContext {
 struct DependencyFailureDetails {
     origin: DependencyIdentity,
     role: DependencyRoleId,
-    requested_reference: String,
+    requested_reference: Option<String>,
     requested_reference_bytes: usize,
     normalized_path: Option<AssetPath>,
     target_identity: Option<DependencyIdentity>,
@@ -198,9 +196,13 @@ impl DependencyFailureContext {
         &self.details().role
     }
 
-    /// The caller's reference spelling, bounded to a complete UTF-8 prefix.
-    pub fn requested_reference(&self) -> &str {
-        &self.details().requested_reference
+    /// Admitted reference spelling, bounded to a complete UTF-8 prefix; rejected text is redacted.
+    pub fn requested_reference(&self) -> Option<&str> {
+        self.details().requested_reference.as_deref()
+    }
+
+    pub fn requested_reference_is_redacted(&self) -> bool {
+        self.details().requested_reference.is_none()
     }
 
     pub const fn requested_reference_bytes(&self) -> usize {
@@ -208,7 +210,8 @@ impl DependencyFailureContext {
     }
 
     pub fn requested_reference_is_truncated(&self) -> bool {
-        self.requested_reference().len() != self.requested_reference_bytes()
+        self.requested_reference()
+            .is_some_and(|reference| reference.len() != self.requested_reference_bytes())
     }
 
     /// The normalized logical reference, absent when normalization failed.
@@ -248,7 +251,11 @@ impl DependencyFailureContext {
         while !requested_reference.is_char_boundary(end) {
             end -= 1;
         }
-        let requested_prefix = &requested_reference[..end];
+        let requested_prefix = if normalized_path.is_some() {
+            &requested_reference[..end]
+        } else {
+            ""
+        };
         let text = [
             origin_path.as_str(),
             requested_prefix,
@@ -328,7 +335,7 @@ impl DependencyFailureContext {
         details.push(DependencyFailureDetails {
             origin,
             role: role.clone(),
-            requested_reference: requested,
+            requested_reference: normalized_path.map(|_| requested),
             requested_reference_bytes: requested_reference.len(),
             normalized_path: normalized,
             target_identity: target,
@@ -345,7 +352,6 @@ pub struct AuthorizedDependency<'a> {
     io: &'a dyn AssetIo,
     identity: DependencyIdentity,
     stable_identity_schema: Option<&'static StableResourceIdentitySchema>,
-    registered_resolver: Option<&'static RegisteredResolverProfile>,
 }
 
 impl<'a> AuthorizedDependency<'a> {
@@ -355,12 +361,10 @@ impl<'a> AuthorizedDependency<'a> {
             io,
             identity,
             stable_identity_schema: None,
-            registered_resolver: None,
         }
     }
 
     pub(crate) fn from_registered(resolution: RegisteredAssetResolution<'a>) -> Self {
-        let registered_resolver = resolution.resolver();
         let (io, authority, stable_identity) = resolution.into_parts();
         let schema = stable_identity.schema();
         let path = stable_identity.into_value();
@@ -368,7 +372,6 @@ impl<'a> AuthorizedDependency<'a> {
             io,
             identity: DependencyIdentity::new(authority, path),
             stable_identity_schema: Some(schema),
-            registered_resolver: Some(registered_resolver),
         }
     }
 
@@ -382,14 +385,8 @@ impl<'a> AuthorizedDependency<'a> {
         &'a dyn AssetIo,
         DependencyIdentity,
         Option<&'static StableResourceIdentitySchema>,
-        Option<&'static RegisteredResolverProfile>,
     ) {
-        (
-            self.io,
-            self.identity,
-            self.stable_identity_schema,
-            self.registered_resolver,
-        )
+        (self.io, self.identity, self.stable_identity_schema)
     }
 }
 
@@ -632,7 +629,7 @@ impl<'scope> DependencySnapshot<'scope> {
 
 pub(crate) struct SharedDependencySnapshot {
     bytes: AccountedVec<u8>,
-    content_digest: OnceLock<ManifestDigest>,
+    content_digest: OnceLock<SnapshotDigest>,
     _sharing_reservation: ImportStoreReservation,
 }
 
@@ -661,14 +658,14 @@ impl SharedDependencySnapshot {
     pub(crate) fn content_digest(
         &self,
         exec: &mut ImportRootExecution<'_, '_>,
-    ) -> Result<ManifestDigest, ScopeAbortCause> {
+    ) -> Result<SnapshotDigest, ScopeAbortCause> {
         if let Some(digest) = self.content_digest.get() {
             return Ok(*digest);
         }
         // ResourceGraph serializes access to this session's immutable snapshots. Publish only a
         // complete digest; cancellation or rejected work admission must not seal a partial hash.
         let digest = chunked_sha256(exec, self.bytes(), ImportDimension::WorkUnits)
-            .map(ManifestDigest::from_bytes)?;
+            .map(SnapshotDigest::from_bytes)?;
         Ok(*self.content_digest.get_or_init(|| digest))
     }
 }
@@ -1135,7 +1132,6 @@ impl DependencyCache {
         identity: &DependencyIdentity,
         cause: ScopeAbortCause,
         stable_identity_schema: Option<&'static StableResourceIdentitySchema>,
-        observation: PendingNegativeObservation<'_>,
     ) -> Result<usize, ScopeAbortCause> {
         let Some(index) = self.controlled_record_index(exec, identity)? else {
             return Err(ScopeAbortCause::DescriptorContract {
@@ -1153,8 +1149,7 @@ impl DependencyCache {
                 code: "dependency-cache-transition-missing",
             });
         };
-        let failure =
-            CachedDependencyFailure::try_new(identity, cause, stable_identity_schema, observation)?;
+        let failure = CachedDependencyFailure::try_new(cause, stable_identity_schema)?;
         *entry = DependencyCacheEntry::Failed(failure);
         Ok(index)
     }
@@ -1548,10 +1543,7 @@ pub(crate) struct CachedDependencyFailure {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CachedDependencyUnavailable {
-    EnvironmentDependent {
-        code: CachedDependencyIoCode,
-        observation: CachedNegativeObservation,
-    },
+    EnvironmentDependent { code: CachedDependencyIoCode },
     AcquisitionBudget,
     ProcessState,
 }
@@ -1563,23 +1555,10 @@ pub(crate) enum CachedDependencyIoCode {
     ReadFailed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CachedNegativeObservation {
-    None,
-    Proof(VerifiedNegativeInputProof),
-}
-
-pub(crate) enum PendingNegativeObservation<'target> {
-    None,
-    Proof(VerifiedNegativeInputProofBinding<'target>),
-}
-
 impl CachedDependencyFailure {
     fn try_new(
-        identity: &DependencyIdentity,
         cause: ScopeAbortCause,
         stable_identity_schema: Option<&'static StableResourceIdentitySchema>,
-        observation: PendingNegativeObservation<'_>,
     ) -> Result<Self, ScopeAbortCause> {
         let unavailable = match &cause {
             ScopeAbortCause::AssetOpen(error) => {
@@ -1588,47 +1567,19 @@ impl CachedDependencyFailure {
                 } else {
                     CachedDependencyIoCode::OpenFailed
                 };
-                CachedDependencyUnavailable::EnvironmentDependent {
-                    code,
-                    observation: seal_negative_observation(
-                        identity,
-                        stable_identity_schema,
-                        code,
-                        observation,
-                    )?,
-                }
+                CachedDependencyUnavailable::EnvironmentDependent { code }
             }
             ScopeAbortCause::AssetRead(error)
                 if !matches!(error.kind(), AssetReadErrorKind::ContractViolation(_)) =>
             {
                 let code = CachedDependencyIoCode::ReadFailed;
-                CachedDependencyUnavailable::EnvironmentDependent {
-                    code,
-                    observation: seal_negative_observation(
-                        identity,
-                        stable_identity_schema,
-                        code,
-                        observation,
-                    )?,
-                }
+                CachedDependencyUnavailable::EnvironmentDependent { code }
             }
             ScopeAbortCause::Ledger(LedgerCause::LimitExceeded { .. })
             | ScopeAbortCause::ResourceLimit { .. } => {
-                if !matches!(observation, PendingNegativeObservation::None) {
-                    return Err(ScopeAbortCause::DescriptorContract {
-                        code: "negative-proof-non-environment-cause",
-                    });
-                }
                 CachedDependencyUnavailable::AcquisitionBudget
             }
-            ScopeAbortCause::Allocation { .. } => {
-                if !matches!(observation, PendingNegativeObservation::None) {
-                    return Err(ScopeAbortCause::DescriptorContract {
-                        code: "negative-proof-non-environment-cause",
-                    });
-                }
-                CachedDependencyUnavailable::ProcessState
-            }
+            ScopeAbortCause::Allocation { .. } => CachedDependencyUnavailable::ProcessState,
             _ => return Err(cause),
         };
         Ok(Self {
@@ -1652,7 +1603,7 @@ impl CachedDependencyFailure {
         self.stable_identity_schema
     }
 
-    pub(crate) fn replay_scope_cause(&self) -> ScopeAbortCause {
+    pub(crate) fn cloned_scope_cause(&self) -> ScopeAbortCause {
         match &self.cause {
             ScopeAbortCause::AssetOpen(error) => ScopeAbortCause::AssetOpen(error.clone()),
             ScopeAbortCause::AssetRead(error) => ScopeAbortCause::AssetRead(error.clone()),
@@ -1669,54 +1620,14 @@ impl CachedDependencyFailure {
     }
 }
 
-fn seal_negative_observation(
-    identity: &DependencyIdentity,
-    stable_identity_schema: Option<&'static StableResourceIdentitySchema>,
-    code: CachedDependencyIoCode,
-    observation: PendingNegativeObservation<'_>,
-) -> Result<CachedNegativeObservation, ScopeAbortCause> {
-    match observation {
-        PendingNegativeObservation::None => Ok(CachedNegativeObservation::None),
-        PendingNegativeObservation::Proof(binding) => {
-            let identity_schema =
-                stable_identity_schema.ok_or(ScopeAbortCause::DescriptorContract {
-                    code: "registered-negative-proof-missing-stable-identity",
-                })?;
-            let proof = binding
-                .seal_subject(
-                    identity_schema,
-                    identity.authority(),
-                    identity.path(),
-                    code.registered_cause(),
-                )
-                .map_err(|_| ScopeAbortCause::DescriptorContract {
-                    code: "registered-negative-proof-cache-subject-mismatch",
-                })?;
-            Ok(CachedNegativeObservation::Proof(proof))
-        }
-    }
-}
-
-impl CachedDependencyIoCode {
-    pub(crate) const fn registered_cause(self) -> RegisteredUnavailableCause {
-        match self {
-            Self::Missing => RegisteredUnavailableCause::Missing,
-            Self::OpenFailed => RegisteredUnavailableCause::OpenFailed,
-            Self::ReadFailed => RegisteredUnavailableCause::ReadFailed,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ledger::{ImportDimension, ImportLedgerPhase, ImportOperationControl};
     use crate::limits::ResourceLimits;
     use crate::store::{ImportStoreSessionOwner, try_import_store_plan};
-    use baozi_io::__semantic_identity::same_authority_resolver_v1;
     use baozi_io::{
-        AssetOpenError, AssetOpenStage, AssetReadContractViolation, AssetReadError,
-        ImmutableMemoryAssetIo, MemoryAssetIo,
+        AssetOpenError, AssetOpenStage, AssetReadContractViolation, AssetReadError, MemoryAssetIo,
     };
     use baozi_operation::{
         CancellationSignal, ControlCause, CounterClass, DimensionPolicy,
@@ -1991,7 +1902,6 @@ mod tests {
                                         &identities[2],
                                         missing_dependency_cause(),
                                         None,
-                                        PendingNegativeObservation::None,
                                     )
                                     .map(|_| ()),
                                 "remove" => {
@@ -2274,7 +2184,7 @@ mod tests {
     }
 
     #[test]
-    fn failure_context_bounds_utf8_and_keeps_all_owned_storage_admitted() {
+    fn failure_context_redacts_rejected_utf8_and_keeps_owned_storage_admitted() {
         with_store_body(ImportOperationControl::default(), |exec| {
             let baseline = live_scratch_bytes(exec);
             let authority = AuthorityDomain::new();
@@ -2289,11 +2199,11 @@ mod tests {
             assert_eq!(context.origin().authority(), &authority);
             assert_eq!(context.role(), &role);
             assert_eq!(context.requested_reference_bytes(), reference.len());
-            assert!(context.requested_reference_is_truncated());
-            assert_eq!(context.requested_reference().len(), 4095);
-            assert!(reference.starts_with(context.requested_reference()));
+            assert!(!context.requested_reference_is_truncated());
+            assert!(context.requested_reference_is_redacted());
+            assert_eq!(context.requested_reference(), None);
             assert_eq!(live_scratch_bytes(exec), baseline + reservation.bytes());
-            assert!(reservation.bytes() >= context.requested_reference().len() as u64);
+            assert!(!format!("{context:?}").contains(&reference));
             drop(context);
             drop(reservation);
             assert_eq!(live_scratch_bytes(exec), baseline);
@@ -2687,7 +2597,7 @@ mod tests {
     }
 
     #[test]
-    fn dependency_failure_cache_replays_one_immutable_negative_observation() {
+    fn dependency_failure_cache_preserves_the_first_session_failure() {
         with_store_body(ImportOperationControl::default(), |exec| {
             let authority = AuthorityDomain::new();
             let identity = indexed_identity(&authority, "missing", 0);
@@ -2708,7 +2618,6 @@ mod tests {
                         AssetOpenErrorKind::NotFound,
                     )),
                     None,
-                    PendingNegativeObservation::None,
                 )
                 .expect("the resolving cache entry must accept its first failure");
 
@@ -2720,11 +2629,10 @@ mod tests {
                     cached.unavailable(),
                     CachedDependencyUnavailable::EnvironmentDependent {
                         code: CachedDependencyIoCode::Missing,
-                        observation: CachedNegativeObservation::None,
                     }
                 );
                 assert!(matches!(
-                    cached.replay_scope_cause(),
+                    cached.cloned_scope_cause(),
                     ScopeAbortCause::AssetOpen(error)
                         if error.stage() == AssetOpenStage::Open
                             && error.kind() == AssetOpenErrorKind::NotFound
@@ -2735,259 +2643,15 @@ mod tests {
                 Some((index, DependencyCacheEntry::Failed(_))) if index == cache_index
             ));
 
-            let namespace = ImmutableMemoryAssetIo::try_from_entries(vec![(
-                AssetPath::new("primary.bin").unwrap(),
-                Arc::from(&b"primary"[..]),
-            )])
-            .unwrap();
-            let replacement_identity = DependencyIdentity::new(
-                namespace.authority_domain(),
-                AssetPath::new("missing.bin").unwrap(),
-            );
-            let mut replacement_cache = DependencyCache::new();
-            prepare_cache_capacity(exec, &mut replacement_cache);
-            let reservation = reserve_scratch(exec, 1);
             assert!(
-                replacement_cache
-                    .mark_resolving(exec, replacement_identity.try_clone().unwrap(), reservation,)
-                    .unwrap()
-            );
-            let replacement_index = replacement_cache
-                .store_failed(
-                    exec,
-                    &replacement_identity,
-                    missing_dependency_cause(),
-                    Some(same_authority_resolver_v1().identity_schema()),
-                    PendingNegativeObservation::None,
-                )
-                .unwrap();
-            let replacement_binding = same_authority_resolver_v1()
-                .plan_negative_proof(
-                    &namespace,
-                    replacement_identity.path(),
-                    RegisteredUnavailableCause::Missing,
-                )
-                .unwrap()
-                .verify(
-                    replacement_identity.path(),
-                    RegisteredUnavailableCause::Missing,
-                )
-                .unwrap();
-            assert!(matches!(
-                replacement_cache.store_failed(
-                    exec,
-                    &replacement_identity,
-                    missing_dependency_cause(),
-                    Some(same_authority_resolver_v1().identity_schema()),
-                    PendingNegativeObservation::Proof(replacement_binding),
-                ),
-                Err(ScopeAbortCause::DescriptorContract {
-                    code: "dependency-cache-transition-missing"
-                })
-            ));
-            assert_eq!(
-                replacement_cache
-                    .failed(replacement_index)
-                    .expect("the original none observation remains cached")
-                    .unavailable(),
-                CachedDependencyUnavailable::EnvironmentDependent {
-                    code: CachedDependencyIoCode::Missing,
-                    observation: CachedNegativeObservation::None,
-                }
-            );
-        });
-    }
-
-    #[test]
-    fn dependency_failure_cache_rejects_cross_subject_and_authority_negative_proof() {
-        let namespace = ImmutableMemoryAssetIo::try_from_entries(vec![(
-            AssetPath::new("primary.bin").unwrap(),
-            Arc::from(&b"primary"[..]),
-        )])
-        .unwrap();
-        let resolver = same_authority_resolver_v1();
-        let authority = namespace.authority_domain();
-        let proved_identity = DependencyIdentity::new(
-            authority.clone(),
-            AssetPath::new("proved-missing.bin").unwrap(),
-        );
-        let foreign_identity =
-            DependencyIdentity::new(authority, AssetPath::new("other-missing.bin").unwrap());
-        let foreign_namespace = ImmutableMemoryAssetIo::try_from_entries(vec![(
-            AssetPath::new("authority-mismatch.bin").unwrap(),
-            Arc::from(&b"present"[..]),
-        )])
-        .unwrap();
-        let foreign_authority_identity = DependencyIdentity::new(
-            foreign_namespace.authority_domain(),
-            AssetPath::new("authority-mismatch.bin").unwrap(),
-        );
-        with_store_body(ImportOperationControl::default(), |exec| {
-            let mut cache = DependencyCache::new();
-            for identity in [
-                &proved_identity,
-                &foreign_identity,
-                &foreign_authority_identity,
-            ] {
-                prepare_cache_capacity(exec, &mut cache);
-                let reservation = reserve_scratch(exec, 1);
-                assert!(
-                    cache
-                        .mark_resolving(exec, identity.try_clone().unwrap(), reservation,)
-                        .unwrap()
-                );
-            }
-            let foreign_binding = resolver
-                .plan_negative_proof(
-                    &namespace,
-                    proved_identity.path(),
-                    RegisteredUnavailableCause::Missing,
-                )
-                .unwrap()
-                .verify(proved_identity.path(), RegisteredUnavailableCause::Missing)
-                .unwrap();
-            assert!(matches!(
-                cache.store_failed(
-                    exec,
-                    &foreign_identity,
-                    missing_dependency_cause(),
-                    Some(resolver.identity_schema()),
-                    PendingNegativeObservation::Proof(foreign_binding),
-                ),
-                Err(ScopeAbortCause::DescriptorContract {
-                    code: "registered-negative-proof-cache-subject-mismatch"
-                })
-            ));
-            assert!(matches!(
-                cache.get(exec, &foreign_identity).unwrap(),
-                Some((_, DependencyCacheEntry::Resolving))
-            ));
-
-            let foreign_authority_binding = resolver
-                .plan_negative_proof(
-                    &namespace,
-                    foreign_authority_identity.path(),
-                    RegisteredUnavailableCause::Missing,
-                )
-                .unwrap()
-                .verify(
-                    foreign_authority_identity.path(),
-                    RegisteredUnavailableCause::Missing,
-                )
-                .unwrap();
-            assert!(matches!(
-                cache.store_failed(
-                    exec,
-                    &foreign_authority_identity,
-                    missing_dependency_cause(),
-                    Some(resolver.identity_schema()),
-                    PendingNegativeObservation::Proof(foreign_authority_binding),
-                ),
-                Err(ScopeAbortCause::DescriptorContract {
-                    code: "registered-negative-proof-cache-subject-mismatch"
-                })
-            ));
-            assert!(matches!(
-                cache.get(exec, &foreign_authority_identity).unwrap(),
-                Some((_, DependencyCacheEntry::Resolving))
-            ));
-
-            let wrong_cause_binding = resolver
-                .plan_negative_proof(
-                    &namespace,
-                    proved_identity.path(),
-                    RegisteredUnavailableCause::Missing,
-                )
-                .unwrap()
-                .verify(proved_identity.path(), RegisteredUnavailableCause::Missing)
-                .unwrap();
-            assert!(matches!(
-                cache.store_failed(
-                    exec,
-                    &proved_identity,
-                    ScopeAbortCause::AssetOpen(AssetOpenError::new(
-                        AssetOpenStage::Open,
-                        AssetOpenErrorKind::Backend,
-                    )),
-                    Some(resolver.identity_schema()),
-                    PendingNegativeObservation::Proof(wrong_cause_binding),
-                ),
-                Err(ScopeAbortCause::DescriptorContract {
-                    code: "registered-negative-proof-cache-subject-mismatch"
-                })
-            ));
-
-            let correct_binding = resolver
-                .plan_negative_proof(
-                    &namespace,
-                    proved_identity.path(),
-                    RegisteredUnavailableCause::Missing,
-                )
-                .unwrap()
-                .verify(proved_identity.path(), RegisteredUnavailableCause::Missing)
-                .unwrap();
-            let proof_index = cache
-                .store_failed(
-                    exec,
-                    &proved_identity,
-                    missing_dependency_cause(),
-                    Some(resolver.identity_schema()),
-                    PendingNegativeObservation::Proof(correct_binding),
-                )
-                .expect("the correct proof must publish");
-            let proof_observation = cache
-                .failed(proof_index)
-                .expect("the proof failure must be retained")
-                .unavailable();
-
-            assert!(matches!(
-                cache.store_failed(
-                    exec,
-                    &proved_identity,
-                    missing_dependency_cause(),
-                    Some(resolver.identity_schema()),
-                    PendingNegativeObservation::None,
-                ),
-                Err(ScopeAbortCause::DescriptorContract {
-                    code: "dependency-cache-transition-missing"
-                })
-            ));
-            assert_eq!(
                 cache
-                    .failed(proof_index)
-                    .expect("the proof failure must remain after a rejected replacement")
-                    .unavailable(),
-                proof_observation
+                    .store_failed(exec, &identity, missing_dependency_cause(), None)
+                    .is_err()
             );
-
-            let replacement_binding = resolver
-                .plan_negative_proof(
-                    &namespace,
-                    proved_identity.path(),
-                    RegisteredUnavailableCause::Missing,
-                )
-                .unwrap()
-                .verify(proved_identity.path(), RegisteredUnavailableCause::Missing)
-                .unwrap();
             assert!(matches!(
-                cache.store_failed(
-                    exec,
-                    &proved_identity,
-                    missing_dependency_cause(),
-                    Some(resolver.identity_schema()),
-                    PendingNegativeObservation::Proof(replacement_binding),
-                ),
-                Err(ScopeAbortCause::DescriptorContract {
-                    code: "dependency-cache-transition-missing"
-                })
+                cache.failed(cache_index).unwrap().cause(),
+                ScopeAbortCause::AssetOpen(_)
             ));
-            assert_eq!(
-                cache
-                    .failed(proof_index)
-                    .expect("the proof failure must remain after a second rejected replacement")
-                    .unavailable(),
-                proof_observation
-            );
         });
     }
 
@@ -3002,10 +2666,8 @@ mod tests {
 
         assert!(matches!(
             CachedDependencyFailure::try_new(
-                &indexed_identity(&AuthorityDomain::new(), "contract", 0),
                 cause,
                 None,
-                PendingNegativeObservation::None,
             ),
             Err(ScopeAbortCause::AssetRead(error))
                 if matches!(

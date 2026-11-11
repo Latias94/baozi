@@ -159,9 +159,8 @@ pub(crate) fn verify_gltf(importer: &Importer) -> Result<(), Box<dyn std::error:
     assert_eq!(io.opens.load(std::sync::atomic::Ordering::Relaxed), 3);
     assert_eq!(
         external
-            .successful_input_manifest()
-            .counts()
-            .node_class_count(),
+            .resources()
+            .acquired().len(),
         3
     );
     assert!(matches!(

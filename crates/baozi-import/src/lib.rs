@@ -120,12 +120,10 @@ pub use registry::{
 };
 pub use request::{ImportPlan, RequestError};
 pub use resource_graph::{
-    InputReplayStatus, ManifestDigest, ManifestNamespaceSnapshotProof, ManifestNodeClass,
-    ManifestObservedOnlyReason, ManifestObservedOnlyReasons, ManifestPerReferenceProof,
-    ManifestReference, ManifestRelation, ManifestRelationOutcome, ManifestResourceIdentity,
-    ManifestResourceIdentityStability, ManifestSemanticIdentity, ManifestSessionDependentReason,
-    ManifestSessionOpaqueReason, ManifestUnavailableClass, ManifestUnavailableCode,
-    ManifestUnavailableReplay, ResourceManifestCounts, SuccessfulInputManifest,
+    ImportResource, ImportResources, ResourceIdentity, ResourceIdentityStability, ResourceKind,
+    ResourceRecordId, ResourceReference, ResourceReferenceDetail, ResourceRequest,
+    ResourceRequestOutcome, ResourceSessionOpaqueReason, ResourceUnavailableClass,
+    ResourceUnavailableCode, SnapshotDigest,
 };
 pub use scope::{ImportWorkClass, ParseContext, ParseFailure, ParseResult};
 pub use session::ReadHint;

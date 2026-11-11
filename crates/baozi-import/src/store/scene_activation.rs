@@ -102,10 +102,17 @@ impl ImportStoreSessionOwner {
                     .record_requested_failure(rejection.stable_code());
                 let detail = rejection.scene_validation_error();
                 let control_cause = rejection.control_cause().cloned();
-                let cause_authority = detail.map_or(
-                    ImportStoreFailureCauseAuthority::OperationTerminal,
-                    ImportStoreFailureCauseAuthority::SceneValidation,
-                );
+                let ledger_cause = match rejection.runtime_error() {
+                    Some(baozi_operation::StoreRuntimeError::Ledger(cause)) => {
+                        super::project_store_ledger_cause(&data.vocabulary, cause.clone())
+                    }
+                    _ => None,
+                };
+                let cause_authority = match (detail, ledger_cause.is_some()) {
+                    (Some(detail), _) => ImportStoreFailureCauseAuthority::SceneValidation(detail),
+                    (None, true) => ImportStoreFailureCauseAuthority::OriginalImport,
+                    (None, false) => ImportStoreFailureCauseAuthority::OperationTerminal,
+                };
                 data.pending = ImportPendingScene::Rejected {
                     code: rejection.stable_code(),
                     control_cause: control_cause.clone(),
@@ -118,6 +125,8 @@ impl ImportStoreSessionOwner {
                     ImportStoreActivationError::Control(cause)
                 } else if let Some(detail) = detail {
                     ImportStoreActivationError::SceneValidation(detail)
+                } else if let Some(cause) = ledger_cause {
+                    ImportStoreActivationError::Ledger(cause)
                 } else if rejection.is_authoring_rejection() {
                     ImportStoreActivationError::AuthoringRejected
                 } else {

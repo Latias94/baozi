@@ -12,10 +12,10 @@ use baozi_import::{
     DetectionOutcome, DetectionResult, DetectionScope, Format, FormatDescriptor, FormatEncoding,
     ImportCause, ImportConfigOverlay, ImportDimension, ImportFailure, ImportLossKind,
     ImportOperationControl, ImportPlan, ImportReport, ImportRequest, ImportRequestLayer,
-    LossPolicy, ManifestRelationOutcome, NoFormatOptions, OptionCompileError, OptionCompileLimits,
-    ParseContext, ParseResult, Probe, ReadConfidence, ReadHint, RegistryBuildLimits,
-    RegistryBuildScope, RegistryBuilder, ResourceLimits, ResourceLimitsOverlay, ScopeAbortCause,
-    TrustedExtensionBoundary,
+    LossPolicy, NoFormatOptions, OptionCompileError, OptionCompileLimits, ParseContext,
+    ParseResult, Probe, ReadConfidence, ReadHint, RegistryBuildLimits, RegistryBuildScope,
+    RegistryBuilder, ResourceLimits, ResourceLimitsOverlay, ResourceRequestOutcome,
+    ScopeAbortCause, TrustedExtensionBoundary,
 };
 use baozi_io::{
     AssetIo, AssetLength, AssetOpenError, AssetOpenWorkError, AssetPath, AssetReadError,
@@ -382,11 +382,11 @@ fn assert_optional_omission(report: &ImportReport, expected_code: &str) {
         evidence[1].cache_disposition(),
         DependencyCacheDisposition::Reused
     );
-    let manifest = report.successful_input_manifest();
-    let relation = &manifest.node_classes()[0].outgoing_relations()[0];
+    let observations = report.resources();
+    let relation = &observations.requests()[0];
     assert!(matches!(
         relation.outcome(),
-        ManifestRelationOutcome::Unavailable { code, .. } if code.as_str() == expected_code
+        ResourceRequestOutcome::Unavailable { code, .. } if code.as_str() == expected_code
     ));
 }
 

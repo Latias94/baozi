@@ -169,7 +169,7 @@ fn run_workflow(importer: &Importer, source: &str, bytes: &[u8]) -> ImportReport
 fn assert_import_eq(left: &ImportReport, right: &ImportReport) {
     assert_eq!(left.source(), right.source());
     assert_eq!(left.format().id(), right.format().id());
-    assert_eq!(left.detection_evidence(), right.detection_evidence());
+    assert_eq!(left.selected_detection(), right.selected_detection());
     assert_eq!(left.diagnostics(), right.diagnostics());
     assert_eq!(left.diagnostic_summary(), right.diagnostic_summary());
     assert!(left.optional_dependency_evidence().is_empty());

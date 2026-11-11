@@ -217,10 +217,11 @@ it semantically but cannot implement competing reserve/grow/shrink logic. Canoni
 uses ADR 0044's physical owner and account; the operation ledger records why new retained storage was
 created, not how long every shared allocation remains alive.
 
-The same retained mechanism applies to import evidence and resource manifests. Graph-owned paths,
-projected manifest paths, provisional quotient tables, and canonical hash scratch overlap until their
-actual owners are destroyed. Sealing a manifest freezes its semantics; it does not release arrays or
-path storage that remain in the provisional manifest during Scene construction.
+The same retained mechanism applies to import evidence and resource observations. Actual cache,
+resource and request paths, immutable snapshots and returned records retain their capacity leases
+for their real overlapping lifetimes. Completing observations does not release arrays or strings
+that remain owned during Scene construction. Canonical quotient/transcript/hash and negative-proof
+storage/work no longer exist and receive no accounting dimensions.
 
 Allocation-bound output attribution keeps its original phase/dimension placement. The central ledger
 accumulates it in its existing fixed catalog rows while owners retain their physical leases. A weak
@@ -233,7 +234,7 @@ without an allocation-bound physical owner is not a transfer.
 
 Import's retained admission registers output attribution before allocating its evidence storage.
 The containing owners keep the same reservations through terminal preparation, so this path does
-not require a second unmetered walk over every diagnostic or manifest relation at finalization.
+not require a second unmetered walk over every diagnostic or resource request at finalization.
 Transient graph/hash storage still uses ordinary reservations and is destroyed before the snapshot.
 An operation-live zero at terminal therefore does not assert that physical evidence has been freed.
 
@@ -311,7 +312,7 @@ keeping physical allocation ownership separate. Chosen.
 
 Ordinary retained-handle cloning and construction consume the operation's general work budget.
 Their envelope is independent of the number of Scene publications: resource acquisition,
-manifest ownership, report ownership and inherited domain data also share retained handles. A
+resource-record ownership, report ownership and inherited domain data also share retained handles. A
 changed import or edit commits one actual Scene output. A read-only operation commits zero Scene
 outputs. Outcome-evidence commitments count retained evidence members, never bytes. Logical
 initialized bytes, live allocation envelopes and process RSS remain distinct measurements.

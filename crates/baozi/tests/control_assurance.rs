@@ -808,10 +808,14 @@ fn real_formats_report_monotone_progress_and_detached_output() {
             expected.label
         );
         assert_eq!(report.last_completed().phase(), ImportPhase::Validated);
-        assert!(report.detection_evidence().iter().any(|entry| {
-            entry.format().as_str() == expected.format
-                && matches!(entry.outcome(), baozi::DetectionOutcome::Match(_))
-        }));
+        assert_eq!(
+            report.selected_detection().format().as_str(),
+            expected.format
+        );
+        assert!(matches!(
+            report.selected_detection().outcome(),
+            baozi::DetectionOutcome::Match(_)
+        ));
         assert_eq!(
             report.ledger().terminal_cause(),
             ImportTerminalCause::Success

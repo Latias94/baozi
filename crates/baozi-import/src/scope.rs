@@ -6,8 +6,7 @@ use crate::dependency::{
     DependencyFailureContext, DependencyIdentity, DependencyOrigin, DependencyOriginIssuer,
     DependencyOriginNode, DependencyOutcome, DependencyReference, DependencyRequirement,
     DependencyRoleId, DependencySnapshot, DependencySnapshotIdentity, OptionalDependencyEvidence,
-    PendingNegativeObservation, ResolverBinding, SharedDependencySnapshot,
-    shared_dependency_snapshot_allocation_bytes,
+    ResolverBinding, SharedDependencySnapshot, shared_dependency_snapshot_allocation_bytes,
 };
 use crate::descriptor::TextDecodingMode;
 use crate::diagnostic::{
@@ -34,7 +33,7 @@ use crate::registry::RegistryEntry;
 use crate::resource_graph::{
     AvailableResourceIdentity, PendingResourceRelation, ResourceAcquisitionState, ResourceGraph,
     ResourceGraphError, ResourceUnavailableDisposition, cached_unavailable_disposition,
-    registered_negative_proof_canonical_len, unavailable_disposition,
+    unavailable_disposition,
 };
 use crate::source_scope::{
     FinalizedSourceScopeRecord, LiveSourceScopeRecord, SourceScopeEntityKind,
@@ -44,12 +43,8 @@ use crate::store::{ImportStoreReservation, ImportStoreSessionOwner, scene_valida
 use baozi_core::__scene_integration::integration::SceneConstruction;
 use baozi_core::{OrderedMap, OrderedMapError};
 use baozi_io::{
-    __semantic_identity::{
-        RegisteredNegativeProofError, RegisteredResolverProfile, RegisteredUnavailableCause,
-        StableResourceIdentitySchema,
-    },
-    AssetIo, AssetLength, AssetOpenErrorKind, AssetPath, AssetReadErrorKind, AuthorityDomain,
-    OpenedAsset, PathError,
+    __semantic_identity::StableResourceIdentitySchema, AssetIo, AssetLength, AssetPath,
+    AssetReadErrorKind, AuthorityDomain, OpenedAsset, PathError,
 };
 use baozi_operation::{CapacityPlan, CapacityPlanError, CounterClass, LedgerCause};
 use std::cell::{Cell, RefCell};
@@ -70,24 +65,6 @@ use storage::ParseStorage;
 
 pub type ParseResult<T> = Result<T, ParseFailure>;
 type AssetSnapshotResult = Result<AccountedVec<u8>, ScopeAbortCause>;
-
-fn registered_negative_proof_error(cause: RegisteredNegativeProofError) -> ScopeAbortCause {
-    let code = match cause {
-        RegisteredNegativeProofError::AuthorityMismatch => {
-            "registered-negative-proof-authority-mismatch"
-        }
-        RegisteredNegativeProofError::TargetMismatch => "registered-negative-proof-target-mismatch",
-        RegisteredNegativeProofError::CauseMismatch => "registered-negative-proof-cause-mismatch",
-        RegisteredNegativeProofError::IdentitySchemaMismatch => {
-            "registered-negative-proof-identity-schema-mismatch"
-        }
-        RegisteredNegativeProofError::TargetAvailable => {
-            "registered-negative-proof-target-available"
-        }
-        _ => "registered-negative-proof-unrecognized-failure",
-    };
-    ScopeAbortCause::DescriptorContract { code }
-}
 
 /// Opaque parser transport. Only a selected [`ParseContext`] can create it.
 #[derive(Debug)]
@@ -512,6 +489,9 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
                     }
                     crate::store::ImportStoreActivationError::Control(cause) => {
                         return latch_abort(terminal, ScopeAbortCause::Control(cause));
+                    }
+                    crate::store::ImportStoreActivationError::Ledger(cause) => {
+                        return latch_abort(terminal, ScopeAbortCause::Ledger(cause));
                     }
                     crate::store::ImportStoreActivationError::SceneValidation(detail) => {
                         return latch_abort(terminal, ScopeAbortCause::SceneValidation(detail));
@@ -1946,7 +1926,7 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
 
     fn authorize_dependency(
         &mut self,
-        pending: PendingResourceRelation,
+        mut pending: PendingResourceRelation,
         origin_io: &'session dyn AssetIo,
         origin_authority: &AuthorityDomain,
         origin_source: &AssetPath,
@@ -1996,7 +1976,6 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
                     }
                 };
                 let reference = match profile
-                    .semantic_subject()
                     .normalizer()
                     .normalize_from_file(origin_source, raw_reference)
                 {
@@ -2124,6 +2103,14 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
             }
         };
 
+        if let Err(cause) = pending.record_admitted_reference(&mut self.store, raw_reference) {
+            return Err(self.dependency_failure(
+                Some(pending),
+                None,
+                normalized,
+                cause.into_scope_cause(),
+            ));
+        }
         Ok((pending, normalized, authorized))
     }
 
@@ -2172,7 +2159,7 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
     > {
         let resource_graph = self.resource_graph;
 
-        let (io, identity, stable_identity_schema, registered_resolver) = authorized.into_parts();
+        let (io, identity, stable_identity_schema) = authorized.into_parts();
         let backend_authority = if std::ptr::eq(io, self.views.primary_io) {
             self.views.primary_authority.clone()
         } else {
@@ -2412,11 +2399,7 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
             Err(cause) => Err(self.finish_dependency_resolution_failure(
                 pending,
                 identity,
-                DependencyFailureObservationContext {
-                    stable_identity_schema,
-                    registered_resolver,
-                    io,
-                },
+                stable_identity_schema,
                 normalized,
                 cause,
             )),
@@ -2427,7 +2410,7 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
         &mut self,
         pending: PendingResourceRelation,
         identity: DependencyIdentity,
-        observation_context: DependencyFailureObservationContext<'_>,
+        stable_identity_schema: Option<&'static StableResourceIdentitySchema>,
         normalized: MeteredDependencyPath,
         cause: ScopeAbortCause,
     ) -> DependencyResolutionFailure {
@@ -2452,32 +2435,11 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
                 .abandon_acquisition(&mut self.store, &identity);
             return self.dependency_failure(Some(pending), Some(identity), normalized, cause);
         }
-        let observation = match self.registered_negative_observation(
-            observation_context.registered_resolver,
-            observation_context.io,
-            &identity,
-            observation_context.stable_identity_schema,
-            &cause,
-        ) {
-            Ok(observation) => observation,
-            Err(proof_cause) => {
-                let _ = resource_graph
-                    .borrow_mut()
-                    .abandon_acquisition(&mut self.store, &identity);
-                return self.dependency_failure(
-                    Some(pending),
-                    Some(identity),
-                    normalized,
-                    proof_cause,
-                );
-            }
-        };
         let cached_index = resource_graph.borrow_mut().complete_failed_acquisition(
             &mut self.store,
             &identity,
             cause,
-            observation_context.stable_identity_schema,
-            observation,
+            stable_identity_schema,
         );
         match cached_index {
             Ok(index) => self.cached_dependency_failure(
@@ -2493,85 +2455,6 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
                     .abandon_acquisition(&mut self.store, &identity);
                 self.dependency_failure(Some(pending), Some(identity), normalized, cause)
             }
-        }
-    }
-
-    fn registered_negative_observation<'target>(
-        &mut self,
-        registered_resolver: Option<&'static RegisteredResolverProfile>,
-        io: &'target dyn AssetIo,
-        identity: &'target DependencyIdentity,
-        stable_identity_schema: Option<&'static StableResourceIdentitySchema>,
-        cause: &ScopeAbortCause,
-    ) -> Result<PendingNegativeObservation<'target>, ScopeAbortCause> {
-        let Some(resolver) = registered_resolver else {
-            return Ok(PendingNegativeObservation::None);
-        };
-        let registered_cause = match cause {
-            ScopeAbortCause::AssetOpen(error) if error.kind() == AssetOpenErrorKind::NotFound => {
-                RegisteredUnavailableCause::Missing
-            }
-            ScopeAbortCause::AssetOpen(_) => RegisteredUnavailableCause::OpenFailed,
-            ScopeAbortCause::AssetRead(error)
-                if !matches!(error.kind(), AssetReadErrorKind::ContractViolation(_)) =>
-            {
-                RegisteredUnavailableCause::ReadFailed
-            }
-            _ => return Ok(PendingNegativeObservation::None),
-        };
-        let Some(plan) = resolver.plan_negative_proof(io, identity.path(), registered_cause) else {
-            return Ok(PendingNegativeObservation::None);
-        };
-        let stable_identity_schema =
-            stable_identity_schema.ok_or(ScopeAbortCause::DescriptorContract {
-                code: "registered-negative-proof-missing-stable-identity",
-            })?;
-        let canonical_bytes =
-            registered_negative_proof_canonical_len(&plan, stable_identity_schema).map_err(
-                |_| ScopeAbortCause::DescriptorContract {
-                    code: "registered-negative-proof-canonical-shape",
-                },
-            )?;
-        let caps = plan.scheme().semantic_subject().caps();
-        if canonical_bytes > caps.canonical_bytes() {
-            return Err(ScopeAbortCause::DescriptorContract {
-                code: "registered-negative-proof-scheme-cap-exceeded",
-            });
-        }
-        let charges = [
-            (
-                ImportDimension::NegativeProofCanonicalBytes,
-                canonical_bytes,
-            ),
-            (
-                ImportDimension::NegativeProofTemporaryBytes,
-                caps.temporary_bytes(),
-            ),
-            (
-                ImportDimension::NegativeProofConstructionWork,
-                caps.construction_work(),
-            ),
-            (
-                ImportDimension::NegativeProofVerificationWork,
-                caps.verification_work(),
-            ),
-        ];
-        let layout = self
-            .store
-            .bind_group(charges.map(|(dimension, _)| dimension))
-            .map_err(|cause| cause.into_scope_abort_cause())?;
-        let proof = self
-            .store
-            .run_fallible_action(&layout, charges.map(|(_, amount)| amount), || {
-                let proof = plan
-                    .verify(identity.path(), registered_cause)
-                    .map_err(registered_negative_proof_error)?;
-                Ok(proof)
-            })
-            .map_err(|cause| cause.into_scope_abort_cause())?;
-        match proof {
-            Ok(proof) => Ok(PendingNegativeObservation::Proof(proof)),
-            Err(cause) => Err(cause),
         }
     }
 
@@ -2786,7 +2669,7 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
                 code: "dependency-terminal-relation-missing",
             })
         })?;
-        let normalized_reference = failure.normalized_manifest_reference();
+        let normalized_reference = failure.normalized_observed_reference();
         resource_graph
             .try_borrow_mut()
             .map_err(|_| self.reentrant_capability_failure())?
@@ -2857,7 +2740,7 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
                 origin_path,
                 role,
                 raw_reference,
-                failure.evidence.manifest_reference(),
+                failure.evidence.observed_reference(),
                 failure.identity.as_ref(),
             )
             .map(Some)
@@ -2898,7 +2781,7 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
         let mut graph = resource_graph
             .try_borrow_mut()
             .expect("resource graph borrow was released before mutation");
-        let normalized_reference = evidence.manifest_reference();
+        let normalized_reference = evidence.observed_reference();
         if let Some(relation) = relation
             && let Err(graph_cause) = graph.complete_unavailable(
                 &mut self.store,
@@ -3591,12 +3474,6 @@ impl ImportLiveReservation<'_> {
 
 struct DependencyResolutionFailure;
 
-struct DependencyFailureObservationContext<'io> {
-    stable_identity_schema: Option<&'static StableResourceIdentitySchema>,
-    registered_resolver: Option<&'static RegisteredResolverProfile>,
-    io: &'io dyn AssetIo,
-}
-
 struct MeteredDependencyPath {
     path: AssetPath,
     _reservation: ImportStoreReservation,
@@ -3636,7 +3513,7 @@ impl DependencyFailureEvidence {
         }
     }
 
-    fn manifest_reference(&self) -> Option<&AssetPath> {
+    fn observed_reference(&self) -> Option<&AssetPath> {
         match self {
             Self::Normalized(path) => Some(path.path()),
             Self::Rejected(_) => None,
@@ -3676,7 +3553,7 @@ impl DependencyResolutionContext {
                 .map_err(|_| ScopeAbortCause::DescriptorContract {
                     code: "dependency-cache-failure-index-invalid",
                 })
-                .and_then(cached_unavailable_disposition),
+                .map(cached_unavailable_disposition),
         }
     }
 
@@ -3700,7 +3577,7 @@ impl DependencyResolutionContext {
             DependencyResolutionCause::Owned(cause) => cause,
             DependencyResolutionCause::Cached { index } => graph
                 .cached_failure(index)
-                .map(CachedDependencyFailure::replay_scope_cause)
+                .map(CachedDependencyFailure::cloned_scope_cause)
                 .unwrap_or(ScopeAbortCause::DescriptorContract {
                     code: "dependency-cache-failure-index-invalid",
                 }),
@@ -3708,8 +3585,8 @@ impl DependencyResolutionContext {
         (cause, relation, identity, evidence)
     }
 
-    fn normalized_manifest_reference(&self) -> Option<&AssetPath> {
-        self.evidence.manifest_reference()
+    fn normalized_observed_reference(&self) -> Option<&AssetPath> {
+        self.evidence.observed_reference()
     }
 }
 
@@ -4569,7 +4446,7 @@ mod tests {
                             .unwrap();
                         let (failure, dimension, class, value, limit) =
                             if matches!(failure_point, FailurePoint::SnapshotSharing) {
-                                let (io, identity, stable_identity_schema, registered_resolver) =
+                                let (io, identity, stable_identity_schema) =
                                     authorized.into_parts();
                                 let identity_storage = scope
                                     .reserve_dependency_storage_cause(
@@ -4630,11 +4507,7 @@ mod tests {
                                 let failure = scope.finish_dependency_resolution_failure(
                                     pending,
                                     identity,
-                                    DependencyFailureObservationContext {
-                                        stable_identity_schema,
-                                        registered_resolver,
-                                        io,
-                                    },
+                                    stable_identity_schema,
                                     normalized,
                                     cause,
                                 );

@@ -2,8 +2,8 @@ mod common;
 
 use baozi_import::{
     ImportCause, ImportDiagnostic, ImportDimension, ImportReport, ImportResult,
-    ManifestResourceIdentityStability, SceneSnapshotLimits, ScopeAbortCause, SourceObjectKind,
-    SourceObjectLocatorRef, SourceScopeDisposition, SourceScopeEntityKind,
+    ResourceIdentityStability, ResourceRequestOutcome, SceneSnapshotLimits, ScopeAbortCause,
+    SourceObjectKind, SourceObjectLocatorRef, SourceScopeDisposition, SourceScopeEntityKind,
 };
 use baozi_io::{AssetIo, AssetPath, MemoryAssetIo};
 use baozi_operation::{CancellationOrigin, ControlCause};
@@ -234,14 +234,19 @@ fn selected_scene_does_not_acquire_omitted_resource_closure() -> TestResult<()> 
         assert_eq!(identities, expected, "source order changed for {kind:?}");
     }
 
-    let manifest = report.successful_input_manifest();
-    assert_eq!(manifest.counts().node_class_count(), 3);
-    assert_eq!(manifest.counts().quotient_relation_record_count(), 2);
-    assert_eq!(manifest.counts().relation_occurrence_count(), 2);
-    assert_eq!(manifest.counts().available_relation_occurrence_count(), 2);
-    assert_eq!(manifest.counts().maximum_depth(), 1);
-    let mut identities = manifest
-        .node_classes()
+    let observations = report.resources();
+    assert_eq!(observations.acquired().len(), 3);
+    assert_eq!(observations.requests().len(), 2);
+    assert_eq!(
+        observations
+            .requests()
+            .iter()
+            .filter(|request| matches!(request.outcome(), ResourceRequestOutcome::Available { .. }))
+            .count(),
+        2
+    );
+    let mut identities = observations
+        .acquired()
         .iter()
         .map(|class| class.identity().value().as_str())
         .collect::<Vec<_>>();
@@ -255,28 +260,27 @@ fn selected_scene_does_not_acquire_omitted_resource_closure() -> TestResult<()> 
         ]
     );
     assert!(
-        manifest
-            .node_classes()
+        observations
+            .acquired()
             .iter()
             .all(|class| { !class.identity().value().as_str().contains("omitted") })
     );
-    let mut roles = manifest
-        .node_classes()
+    let mut roles = observations
+        .requests()
         .iter()
-        .flat_map(|class| class.outgoing_relations())
         .map(|relation| relation.role().as_str())
         .collect::<Vec<_>>();
     roles.sort_unstable();
     assert_eq!(roles, ["external-buffer", "external-image"]);
     for identity in ["models/triangle.bin", "models/textures/base.png"] {
-        let dependency = manifest
-            .node_classes()
+        let dependency = observations
+            .acquired()
             .iter()
             .find(|class| class.identity().value().as_str() == identity)
-            .expect("selected dependency must enter the manifest");
+            .expect("selected dependency must enter the observations");
         assert!(matches!(
             dependency.identity().stability(),
-            ManifestResourceIdentityStability::Stable { .. }
+            ResourceIdentityStability::Stable { .. }
         ));
     }
 
@@ -343,10 +347,10 @@ fn selected_scene_does_not_acquire_omitted_resource_closure() -> TestResult<()> 
 }
 
 #[test]
-fn acquired_external_buffer_tail_changes_manifest_without_changing_scene() -> TestResult<()> {
+fn acquired_external_buffer_tail_changes_observations_without_changing_scene() -> TestResult<()> {
     let baseline_buffer = triangle_bin();
     let mut extended_buffer = baseline_buffer.clone();
-    extended_buffer.extend_from_slice(b"manifest-only-tail");
+    extended_buffer.extend_from_slice(b"observations-only-tail");
 
     let (baseline, baseline_diagnostics) = import_assets(
         "models/scene.gltf",
@@ -374,15 +378,27 @@ fn acquired_external_buffer_tail_changes_manifest_without_changing_scene() -> Te
     let extended_scene = extended.scene().capture_snapshot(limits)?;
     assert_eq!(baseline_scene.digest(), extended_scene.digest());
     assert_ne!(
-        baseline.successful_input_manifest().digest(),
-        extended.successful_input_manifest().digest()
+        baseline
+            .resources()
+            .acquired()
+            .iter()
+            .find(|row| row.identity().value().as_str() == "models/triangle.bin")
+            .unwrap()
+            .content_digest(),
+        extended
+            .resources()
+            .acquired()
+            .iter()
+            .find(|row| row.identity().value().as_str() == "models/triangle.bin")
+            .unwrap()
+            .content_digest()
     );
     let extended_node = extended
-        .successful_input_manifest()
-        .node_classes()
+        .resources()
+        .acquired()
         .iter()
         .find(|class| class.identity().value().as_str() == "models/triangle.bin")
-        .expect("external buffer must enter the manifest");
+        .expect("external buffer must enter the observations");
     assert_eq!(extended_node.byte_length(), extended_buffer.len() as u64);
     Ok(())
 }
@@ -402,13 +418,7 @@ fn multiple_buffer_provenance_is_canonicalized_by_source_id() -> TestResult<()> 
     )?;
 
     assert!(diagnostics.is_empty());
-    assert_eq!(
-        report
-            .successful_input_manifest()
-            .counts()
-            .node_class_count(),
-        4
-    );
+    assert_eq!(report.resources().acquired().len(), 4);
     let snapshot = report
         .scene()
         .capture_snapshot(SceneSnapshotLimits::try_new(32 * 1024, 256, 1_000_000)?)?;
@@ -647,13 +657,12 @@ fn selected_buffer_view_image_is_materialized_from_selected_buffer() -> TestResu
         expected_source_count + 1,
     );
     assert!(snapshot.profile_attachment_count() > snapshot.profile_owner_count());
-    let manifest = report.successful_input_manifest();
-    assert_eq!(manifest.counts().node_class_count(), 2);
-    assert_eq!(manifest.counts().relation_occurrence_count(), 1);
-    let relation = manifest
-        .node_classes()
+    let observations = report.resources();
+    assert_eq!(observations.acquired().len(), 2);
+    assert_eq!(observations.requests().len(), 1);
+    let relation = observations
+        .requests()
         .iter()
-        .flat_map(|class| class.outgoing_relations())
         .next()
         .expect("buffer-view image must retain its external buffer relation");
     assert_eq!(relation.role().as_str(), "external-buffer");

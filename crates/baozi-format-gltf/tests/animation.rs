@@ -117,13 +117,7 @@ fn external_animation_provenance_is_canonicalized_by_source_id() -> TestResult<(
     )?;
 
     assert!(diagnostics.is_empty());
-    assert_eq!(
-        report
-            .successful_input_manifest()
-            .counts()
-            .node_class_count(),
-        3
-    );
+    assert_eq!(report.resources().acquired().len(), 3);
     let snapshot = scene_snapshot(&report);
     assert_eq!(snapshot.profile_resource_count(), 3);
     assert!(snapshot.profile_attachment_count() > snapshot.profile_owner_count());

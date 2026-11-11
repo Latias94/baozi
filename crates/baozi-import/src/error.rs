@@ -375,12 +375,17 @@ impl fmt::Display for ScopeAbort {
         if let Some(context) = self.dependency_context() {
             write!(
                 formatter,
-                "required dependency role {} requested as {:?} from {}",
-                context.role(),
-                context.requested_reference(),
-                context.origin().path(),
+                "required dependency role {} requested as ",
+                context.role()
             )?;
-            if context.requested_reference_is_truncated() {
+            match context.requested_reference() {
+                Some(reference) => write!(formatter, "{reference:?}")?,
+                None => formatter.write_str("<redacted>")?,
+            }
+            write!(formatter, " from {}", context.origin().path())?;
+            if context.requested_reference_is_truncated()
+                || context.requested_reference_is_redacted()
+            {
                 write!(
                     formatter,
                     " ({} reference bytes)",

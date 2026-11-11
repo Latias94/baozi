@@ -462,7 +462,7 @@ fn unlit_lighting_fallback_images_stay_selected_and_required() -> Result<()> {
             .ok_or("missing fallback image context")?;
         assert_eq!(
             context.requested_reference(),
-            format!("image-{missing}.png")
+            Some(format!("image-{missing}.png").as_str())
         );
         assert!(failure.loss_evidence().is_empty());
     }

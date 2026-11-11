@@ -488,8 +488,6 @@ fn import_limits() -> ResourceLimits {
     limits.max_resource_graph_relations = 4;
     limits.max_resource_graph_depth = 4;
     limits.max_resource_graph_work = 4_096;
-    limits.max_input_manifest_bytes = 16 * 1024;
-    limits.max_input_manifest_work = 65_536;
     limits.max_diagnostics = 16;
     limits.max_attempted_diagnostics = 64;
     limits.max_diagnostic_bytes = 16 * 1024;

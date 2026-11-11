@@ -1,28 +1,17 @@
-//! Session-owned external-resource graph and successful input manifest.
-//!
-//! This module owns both the authority-qualified physical dependency cache and the logical graph.
-//! Parser-facing services receive only opaque origin handles and dependency results; format crates
-//! cannot inspect graph IDs, physical cache keys, or manifest construction state.
-
 mod depth;
-mod manifest;
+mod observations;
 
-pub(crate) use manifest::registered_negative_proof_canonical_len;
-
-pub use manifest::{
-    InputReplayStatus, ManifestDigest, ManifestNamespaceSnapshotProof, ManifestNodeClass,
-    ManifestObservedOnlyReason, ManifestObservedOnlyReasons, ManifestPerReferenceProof,
-    ManifestReference, ManifestRelation, ManifestRelationOutcome, ManifestResourceIdentity,
-    ManifestResourceIdentityStability, ManifestSemanticIdentity, ManifestSessionDependentReason,
-    ManifestSessionOpaqueReason, ManifestUnavailableClass, ManifestUnavailableCode,
-    ManifestUnavailableReplay, ResourceManifestCounts, SuccessfulInputManifest,
+pub use observations::{
+    ImportResource, ImportResources, ResourceIdentity, ResourceIdentityStability, ResourceKind,
+    ResourceRecordId, ResourceReference, ResourceReferenceDetail, ResourceRequest,
+    ResourceRequestOutcome, ResourceSessionOpaqueReason, ResourceUnavailableClass,
+    ResourceUnavailableCode, SnapshotDigest,
 };
 
 use crate::dependency::{
-    CachedDependencyFailure, CachedDependencyIoCode, CachedDependencyUnavailable,
-    CachedNegativeObservation, DependencyCache, DependencyCacheCapacityError, DependencyCacheEntry,
-    DependencyCacheStorage, DependencyIdentity, DependencyRequirement, DependencyRoleId,
-    PendingNegativeObservation, SharedDependencySnapshot,
+    CachedDependencyFailure, CachedDependencyIoCode, CachedDependencyUnavailable, DependencyCache,
+    DependencyCacheCapacityError, DependencyCacheEntry, DependencyCacheStorage, DependencyIdentity,
+    DependencyRequirement, DependencyRoleId, SharedDependencySnapshot,
 };
 use crate::error::ScopeAbortCause;
 use crate::ledger::{ImportDimension, ImportLedgerPhase};
@@ -35,13 +24,6 @@ use baozi_io::{AssetPath, AuthorityDomain};
 use baozi_operation::{CapacityPlan, CapacityPlanError};
 use std::sync::Arc;
 
-#[cfg(test)]
-use manifest::ManifestRegisteredUnavailableCause;
-use manifest::{
-    ManifestEncodingError, encode_node_class_into_accounted, encode_relation_key_into_accounted,
-    node_class_len, registered_negative_proof_replay, relation_key_len,
-};
-
 #[derive(Debug)]
 pub(crate) enum ResourceGraphError {
     Scope(ScopeAbortCause),
@@ -52,10 +34,9 @@ pub(crate) enum ResourceGraphError {
     IncompleteRelation,
     StaleRelation,
     AlreadySealed,
-    DigestCollision,
+    IdentityMismatch,
     MissingPrimary,
     Overflow,
-    Encoding,
 }
 
 impl ResourceGraphError {
@@ -79,8 +60,8 @@ impl ResourceGraphError {
             Self::AlreadySealed => ScopeAbortCause::DescriptorContract {
                 code: "resource-graph-already-sealed",
             },
-            Self::DigestCollision => ScopeAbortCause::DescriptorContract {
-                code: "resource-manifest-digest-collision",
+            Self::IdentityMismatch => ScopeAbortCause::DescriptorContract {
+                code: "resource-acquisition-identity-mismatch",
             },
             Self::MissingPrimary => ScopeAbortCause::DescriptorContract {
                 code: "resource-graph-primary-missing",
@@ -89,49 +70,27 @@ impl ResourceGraphError {
                 resource: "resource-graph-counter",
                 limit: u64::MAX,
             },
-            Self::Encoding => ScopeAbortCause::DescriptorContract {
-                code: "resource-manifest-encoding-failed",
-            },
         }
-    }
-}
-
-impl From<ManifestEncodingError> for ResourceGraphError {
-    fn from(_cause: ManifestEncodingError) -> Self {
-        Self::Encoding
     }
 }
 
 #[derive(Debug)]
 struct GraphNode {
     exact_identity: DependencyIdentity,
-    public_identity: ManifestResourceIdentity,
-    byte_length: u64,
-    content_digest: ManifestDigest,
+    observation: ImportResource,
     first_outgoing: Option<usize>,
     last_outgoing: Option<usize>,
     outgoing_count: usize,
     depth: u64,
     depth_visit: depth::DepthVisit,
     // Paths drop before the reservations covering their backing strings.
-    _path_reservations: [Option<ImportStoreReservation>; 2],
+    _exact_path_storage: ImportStoreReservation,
 }
 
 #[derive(Debug)]
 struct GraphRelation {
-    role: DependencyRoleId,
-    requirement: DependencyRequirement,
-    reference: ManifestReference,
-    outcome: GraphRelationOutcome,
-    previous_outgoing: Option<usize>,
+    observation: ResourceRequest,
     next_outgoing: Option<usize>,
-    _path_reservations: [Option<ImportStoreReservation>; 2],
-}
-
-#[derive(Clone, Copy)]
-enum OutgoingDirection {
-    Forward,
-    Reverse,
 }
 
 struct OutgoingRelations<'graph> {
@@ -139,7 +98,6 @@ struct OutgoingRelations<'graph> {
     next: Option<usize>,
     remaining: usize,
     terminal_checked: bool,
-    direction: OutgoingDirection,
 }
 
 impl<'graph> Iterator for OutgoingRelations<'graph> {
@@ -166,42 +124,10 @@ impl<'graph> Iterator for OutgoingRelations<'graph> {
             self.terminal_checked = true;
             return Some(Err(ResourceGraphError::DanglingNode));
         };
-        self.next = match self.direction {
-            OutgoingDirection::Forward => relation.next_outgoing,
-            OutgoingDirection::Reverse => relation.previous_outgoing,
-        };
+        self.next = relation.next_outgoing;
         self.remaining -= 1;
         Some(Ok(relation))
     }
-}
-
-#[derive(Debug)]
-// Graph relation storage is capacity-planned with this complete inline type;
-// the bounded proof evidence must not escape into an unmetered allocation.
-#[allow(clippy::large_enum_variant)]
-enum GraphRelationOutcome {
-    Available {
-        target: usize,
-    },
-    Unavailable {
-        class: ManifestUnavailableClass,
-        code: ManifestUnavailableCode,
-        identity_evidence: Option<ManifestResourceIdentity>,
-        replay: ManifestUnavailableReplay,
-    },
-}
-
-struct DigestedManifestRelation {
-    digest: ManifestDigest,
-    canonical: AccountedVec<u8>,
-    relation: ManifestRelation,
-}
-
-struct DigestedManifestNode {
-    digest: ManifestDigest,
-    canonical: AccountedVec<u8>,
-    source_index: usize,
-    relations: AccountedVec<ManifestRelation>,
 }
 
 #[derive(Debug)]
@@ -250,9 +176,8 @@ pub(crate) enum ResourceAcquisitionState {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ResourceUnavailableDisposition {
-    class: ManifestUnavailableClass,
-    code: ManifestUnavailableCode,
-    replay: ManifestUnavailableReplay,
+    class: ResourceUnavailableClass,
+    code: ResourceUnavailableCode,
     stable_identity_schema: Option<&'static StableResourceIdentitySchema>,
 }
 
@@ -261,7 +186,7 @@ pub(crate) struct PendingResourceRelation {
     source: usize,
     role: DependencyRoleId,
     requirement: DependencyRequirement,
-    raw_reference_digest: ManifestDigest,
+    authored_reference: ResourceReferenceDetail,
     target: Option<TargetAdmission>,
     prepared_revision: u64,
 }
@@ -269,6 +194,16 @@ pub(crate) struct PendingResourceRelation {
 impl PendingResourceRelation {
     pub(crate) const fn requirement(&self) -> DependencyRequirement {
         self.requirement
+    }
+
+    /// Called only after the request's real normalization and authorization succeeded.
+    pub(crate) fn record_admitted_reference(
+        &mut self,
+        exec: &mut ImportRootExecution<'_, '_>,
+        spelling: &str,
+    ) -> Result<(), ResourceGraphError> {
+        self.authored_reference = reference_detail(exec, spelling)?;
+        Ok(())
     }
 }
 
@@ -304,7 +239,7 @@ pub(crate) struct ResourceGraph {
     pending_relations: u64,
     maximum_depth: u64,
     depth_epoch: u64,
-    sealed_manifest: Option<SuccessfulInputManifest>,
+    sealed_resources: Option<ImportResources>,
 }
 
 impl ResourceGraph {
@@ -320,12 +255,12 @@ impl ResourceGraph {
             pending_relations: 0,
             maximum_depth: 0,
             depth_epoch: 0,
-            sealed_manifest: None,
+            sealed_resources: None,
         }
     }
 
     pub(crate) fn set_limits(&mut self, limits: ResourceLimits) -> Result<(), ResourceGraphError> {
-        if self.sealed_manifest.is_some() {
+        if self.sealed_resources.is_some() {
             return Err(ResourceGraphError::AlreadySealed);
         }
         self.limits = limits;
@@ -504,10 +439,9 @@ impl ResourceGraph {
         identity: &DependencyIdentity,
         cause: ScopeAbortCause,
         stable_identity_schema: Option<&'static StableResourceIdentitySchema>,
-        observation: PendingNegativeObservation<'_>,
     ) -> Result<usize, ScopeAbortCause> {
         self.cache
-            .store_failed(exec, identity, cause, stable_identity_schema, observation)
+            .store_failed(exec, identity, cause, stable_identity_schema)
     }
 
     pub(crate) fn cached_failure(
@@ -526,7 +460,7 @@ impl ResourceGraph {
         path: &AssetPath,
         bytes: &[u8],
     ) -> Result<(), ResourceGraphError> {
-        if self.primary.is_some() || self.sealed_manifest.is_some() {
+        if self.primary.is_some() || self.sealed_resources.is_some() {
             return Err(ResourceGraphError::AlreadySealed);
         }
         self.require_node_capacity(1)?;
@@ -537,26 +471,32 @@ impl ResourceGraph {
             })
             .map_err(ResourceGraphError::Scope)?;
         let content_digest = chunked_sha256(exec, bytes, ImportDimension::WorkUnits)
-            .map(ManifestDigest::from_bytes)
+            .map(SnapshotDigest::from_bytes)
             .map_err(ResourceGraphError::Scope)?;
         let exact_path = clone_graph_path(exec, path, "resource-graph-primary-identity")?;
-        let public_identity = manifest_identity(
+        let public_identity = resource_identity(
             exec,
             path,
-            ManifestSessionOpaqueReason::UnregisteredCallerIdentity,
+            ResourceSessionOpaqueReason::UnregisteredCallerIdentity,
             "resource-graph-primary-public-identity",
         )?;
         let node = GraphNode {
             exact_identity: DependencyIdentity::new(authority.clone(), exact_path.0),
-            public_identity: public_identity.0,
-            byte_length: u64::try_from(bytes.len()).map_err(|_| ResourceGraphError::Overflow)?,
-            content_digest,
+            observation: ImportResource {
+                id: ResourceRecordId(0),
+                kind: ResourceKind::Primary,
+                identity: public_identity.0,
+                byte_length: u64::try_from(bytes.len())
+                    .map_err(|_| ResourceGraphError::Overflow)?,
+                content_digest,
+                _identity_storage: public_identity.1,
+            },
             first_outgoing: None,
             last_outgoing: None,
             outgoing_count: 0,
             depth: 0,
             depth_visit: depth::DepthVisit::default(),
-            _path_reservations: [Some(exact_path.1), Some(public_identity.1)],
+            _exact_path_storage: exact_path.1,
         };
         exec.poll()
             .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?;
@@ -571,10 +511,10 @@ impl ResourceGraph {
     }
 
     /// Reuses the digest of the immutable primary snapshot without hashing it again.
-    pub(crate) fn primary_content_digest(&self) -> Result<ManifestDigest, ResourceGraphError> {
+    pub(crate) fn primary_content_digest(&self) -> Result<SnapshotDigest, ResourceGraphError> {
         self.nodes
             .get(self.source_for_primary()?)
-            .map(|node| node.content_digest)
+            .map(|node| node.observation.content_digest)
             .ok_or(ResourceGraphError::DanglingNode)
     }
 
@@ -594,7 +534,7 @@ impl ResourceGraph {
         requirement: DependencyRequirement,
         raw_reference: &str,
     ) -> Result<PendingResourceRelation, ResourceGraphError> {
-        if self.sealed_manifest.is_some() {
+        if self.sealed_resources.is_some() {
             return Err(ResourceGraphError::AlreadySealed);
         }
         self.nodes
@@ -618,13 +558,12 @@ impl ResourceGraph {
                 reserve_graph_storage(exec, bytes)
             })
             .map_err(ResourceGraphError::Scope)?;
-        let raw_reference_digest = chunked_sha256(
-            exec,
-            raw_reference.as_bytes(),
-            ImportDimension::ResourceGraphWork,
-        )
-        .map(ManifestDigest::from_bytes)
-        .map_err(ResourceGraphError::Scope)?;
+        let authored_reference = ResourceReferenceDetail {
+            spelling: None,
+            byte_length: raw_reference.len(),
+            truncated: false,
+            _storage: None,
+        };
         self.pending_relations = self
             .pending_relations
             .checked_add(1)
@@ -633,7 +572,7 @@ impl ResourceGraph {
             source,
             role: role.clone(),
             requirement,
-            raw_reference_digest,
+            authored_reference,
             target: None,
             prepared_revision: self.relation_count,
         })
@@ -694,7 +633,7 @@ impl ResourceGraph {
             return Err(ResourceGraphError::StaleRelation);
         }
         if identity.stable_schema.is_some() && identity.exact.path() != identity.normalized {
-            return Err(ResourceGraphError::DigestCollision);
+            return Err(ResourceGraphError::IdentityMismatch);
         }
         let target_admission = pending
             .target
@@ -705,7 +644,7 @@ impl ResourceGraph {
         };
         // Compare the exact immutable snapshot slice, without scanning encoded bytes again.
         if cached_identity != identity.exact || !std::ptr::eq(snapshot.bytes.bytes(), bytes) {
-            return Err(ResourceGraphError::DigestCollision);
+            return Err(ResourceGraphError::IdentityMismatch);
         }
         let byte_length = u64::try_from(bytes.len()).map_err(|_| ResourceGraphError::Overflow)?;
         let content_digest = snapshot
@@ -722,10 +661,10 @@ impl ResourceGraph {
                     .get(index)
                     .ok_or(ResourceGraphError::DanglingNode)?;
                 if &node.exact_identity != identity.exact
-                    || node.byte_length != byte_length
-                    || node.content_digest != content_digest
+                    || node.observation.byte_length != byte_length
+                    || node.observation.content_digest != content_digest
                 {
-                    return Err(ResourceGraphError::DigestCollision);
+                    return Err(ResourceGraphError::IdentityMismatch);
                 }
                 (index, None, depth_updates)
             }
@@ -737,7 +676,7 @@ impl ResourceGraph {
                 }
                 let exact_path =
                     clone_graph_path(exec, identity.exact.path(), "resource-graph-node-identity")?;
-                let public_identity = manifest_identity_for_resolution(
+                let public_identity = resource_identity_for_resolution(
                     exec,
                     identity.exact.path(),
                     identity.stable_schema,
@@ -748,21 +687,26 @@ impl ResourceGraph {
                         identity.exact.authority().clone(),
                         exact_path.0,
                     ),
-                    public_identity: public_identity.0,
-                    byte_length,
-                    content_digest,
+                    observation: ImportResource {
+                        id: ResourceRecordId(self.nodes.len()),
+                        kind: ResourceKind::Dependency,
+                        identity: public_identity.0,
+                        byte_length,
+                        content_digest,
+                        _identity_storage: public_identity.1,
+                    },
                     first_outgoing: None,
                     last_outgoing: None,
                     outgoing_count: 0,
                     depth,
                     depth_visit: depth::DepthVisit::default(),
-                    _path_reservations: [Some(exact_path.1), Some(public_identity.1)],
+                    _exact_path_storage: exact_path.1,
                 };
                 (self.nodes.len(), Some(node), AccountedVec::new())
             }
         };
         self.prepare_cache_binding(exec, cache_index, target)?;
-        let reference = manifest_identity_for_resolution(
+        let reference = resource_identity_for_resolution(
             exec,
             identity.normalized,
             identity.stable_schema,
@@ -799,10 +743,15 @@ impl ResourceGraph {
         self.commit_relation(
             pending,
             (
-                ManifestReference::Normalized(reference.0),
+                ResourceReference::Normalized(reference.0),
                 Some(reference.1),
             ),
-            (GraphRelationOutcome::Available { target }, None),
+            (
+                ResourceRequestOutcome::Available {
+                    target: ResourceRecordId(target),
+                },
+                None,
+            ),
             relation,
         );
         for update in &*depth_updates {
@@ -824,31 +773,23 @@ impl ResourceGraph {
         let ResourceUnavailableDisposition {
             class,
             code,
-            replay,
             stable_identity_schema,
         } = disposition;
         let reference = match normalized {
             Some(path) => {
-                let identity = manifest_identity_for_resolution(
+                let identity = resource_identity_for_resolution(
                     exec,
                     path,
                     stable_identity_schema,
                     "resource-graph-normalized-reference",
                 )?;
-                (ManifestReference::Normalized(identity.0), Some(identity.1))
+                (ResourceReference::Normalized(identity.0), Some(identity.1))
             }
-            None => (
-                ManifestReference::Rejected {
-                    class,
-                    code,
-                    reference_digest: pending.raw_reference_digest,
-                },
-                None,
-            ),
+            None => (ResourceReference::Rejected { class, code }, None),
         };
         let identity_evidence = identity
             .map(|identity| {
-                manifest_identity_for_resolution(
+                resource_identity_for_resolution(
                     exec,
                     identity.path(),
                     stable_identity_schema,
@@ -865,11 +806,10 @@ impl ResourceGraph {
             pending,
             reference,
             (
-                GraphRelationOutcome::Unavailable {
+                ResourceRequestOutcome::Unavailable {
                     class,
                     code,
                     identity_evidence,
-                    replay,
                 },
                 identity_reservation,
             ),
@@ -880,207 +820,41 @@ impl ResourceGraph {
         &mut self,
         exec: &mut ImportRootExecution<'_, '_>,
     ) -> Result<(), ResourceGraphError> {
-        if self.sealed_manifest.is_some() {
+        if self.sealed_resources.is_some() {
             return Err(ResourceGraphError::AlreadySealed);
         }
         if self.pending_relations != 0 {
             return Err(ResourceGraphError::IncompleteRelation);
         }
-        self.validate_relation_storage(exec)?;
         let primary = self.primary.ok_or(ResourceGraphError::MissingPrimary)?;
-        let (classes, primary_digest) = if self.nodes.len() == 1 && self.relations.is_empty() {
-            self.single_node_classes(exec, primary)?
-        } else {
-            self.general_manifest_classes(exec, primary)?
-        };
-        self.finish_manifest(exec, classes, primary_digest)
-    }
-
-    fn general_manifest_classes(
-        &self,
-        exec: &mut ImportRootExecution<'_, '_>,
-        primary: usize,
-    ) -> Result<(AccountedVec<ManifestNodeClass>, ManifestDigest), ResourceGraphError> {
-        let postorder = self.postorder(exec, primary)?;
-        if postorder.len() != self.nodes.len() {
-            return Err(ResourceGraphError::DanglingNode);
-        }
-        let mut digests =
-            manifest_scratch_vec(exec, self.nodes.len(), "resource-manifest-node-digests")?;
-        let group = exec
-            .bind_group([ImportDimension::InputManifestWork])
+        self.nodes
+            .get(primary)
+            .ok_or(ResourceGraphError::MissingPrimary)?;
+        self.validate_relation_storage(exec)?;
+        let mut acquired = resource_output_vec(exec, self.nodes.len(), "resource-observations")?;
+        let mut requests = resource_output_vec(exec, self.relations.len(), "resource-requests")?;
+        exec.poll()
             .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?;
-        for _ in 0..self.nodes.len() {
-            charge_bound_work(exec, &group, 1)?;
-            digests.push_reserved_infallible(None);
-        }
-        let mut physical =
-            manifest_scratch_vec(exec, postorder.len(), "resource-manifest-node-classes")?;
 
-        for &index in postorder.iter() {
-            charge_bound_work(exec, &group, 1)?;
-            let node = self
-                .nodes
-                .get(index)
-                .ok_or(ResourceGraphError::DanglingNode)?;
-            let mut digested_relations = manifest_scratch_vec(
-                exec,
-                node.outgoing_count,
-                "resource-manifest-relation-order",
-            )?;
-            for relation in self.outgoing_relations(index)? {
-                let relation = relation?;
-                charge_bound_work(exec, &group, 1)?;
-                let relation = project_relation(exec, relation, &digests)?;
-                let canonical_len = relation_key_len(
-                    relation.role(),
-                    relation.requirement(),
-                    relation.reference(),
-                    relation.outcome(),
-                )?;
-                let mut canonical =
-                    manifest_scratch_vec(exec, canonical_len, "resource-manifest-relation-key")?;
-                encode_relation_key_into_accounted(
-                    relation.role(),
-                    relation.requirement(),
-                    relation.reference(),
-                    relation.outcome(),
-                    canonical_len,
-                    &mut canonical,
-                )?;
-                digested_relations.push_reserved_infallible(DigestedManifestRelation {
-                    digest: hash_manifest_bytes(exec, &canonical)?,
-                    canonical,
-                    relation,
-                });
-            }
-            let relations = fold_manifest_relations(exec, digested_relations)?;
-            let canonical_len = node_class_len(
-                &node.public_identity,
-                node.byte_length,
-                node.content_digest,
-                &relations,
-            )?;
-            let mut canonical =
-                manifest_scratch_vec(exec, canonical_len, "resource-manifest-node-class")?;
-            encode_node_class_into_accounted(
-                &node.public_identity,
-                node.byte_length,
-                node.content_digest,
-                &relations,
-                canonical_len,
-                &mut canonical,
-            )?;
-            let digest = hash_manifest_bytes(exec, &canonical)?;
-            digests[index] = Some(digest);
-            physical.push_reserved_infallible(DigestedManifestNode {
-                digest,
-                canonical,
-                source_index: index,
-                relations,
-            });
+        // All fallible admission, relation closure and control precede ownership transfer.
+        // IntoIter holds each private arena's backing reservation until its rows are consumed.
+        for node in self.nodes.take() {
+            acquired.push_reserved_infallible(node.observation);
+            // Exact authority/path and adjacency stay private and drop with the remaining row.
         }
-        drop(postorder);
-
-        let classes = fold_manifest_nodes(exec, physical, &self.nodes)?;
-        let primary_digest = digests
-            .get(primary)
-            .and_then(|digest| *digest)
-            .ok_or(ResourceGraphError::MissingPrimary)?;
-        Ok((classes, primary_digest))
-    }
-
-    fn single_node_classes(
-        &self,
-        exec: &mut ImportRootExecution<'_, '_>,
-        primary: usize,
-    ) -> Result<(AccountedVec<ManifestNodeClass>, ManifestDigest), ResourceGraphError> {
-        let node = self
-            .nodes
-            .get(primary)
-            .ok_or(ResourceGraphError::MissingPrimary)?;
-        if node.first_outgoing.is_some() || node.last_outgoing.is_some() || node.outgoing_count != 0
-        {
-            return Err(ResourceGraphError::DanglingNode);
+        for relation in self.relations.take() {
+            requests.push_reserved_infallible(relation.observation);
         }
-        let relations = AccountedVec::new();
-        let length = node_class_len(
-            &node.public_identity,
-            node.byte_length,
-            node.content_digest,
-            &relations,
-        )?;
-        let mut canonical = manifest_scratch_vec(exec, length, "resource-manifest-node-class")?;
-        encode_node_class_into_accounted(
-            &node.public_identity,
-            node.byte_length,
-            node.content_digest,
-            &relations,
-            length,
-            &mut canonical,
-        )?;
-        let digest = hash_manifest_bytes(exec, &canonical)?;
-        let (identity, reservation) = clone_manifest_identity(
-            exec,
-            &node.public_identity,
-            "resource-manifest-node-identity",
-        )?;
-        let mut classes = manifest_output_vec(exec, 1, "resource-manifest-folded-node-classes")?;
-        classes.push_reserved_infallible(
-            ManifestNodeClass::new(
-                digest,
-                identity,
-                node.byte_length,
-                node.content_digest,
-                relations,
-            )
-            .with_path_reservation(reservation),
-        );
-        Ok((classes, digest))
-    }
-
-    fn finish_manifest(
-        &mut self,
-        exec: &mut ImportRootExecution<'_, '_>,
-        classes: AccountedVec<ManifestNodeClass>,
-        primary_digest: ManifestDigest,
-    ) -> Result<(), ResourceGraphError> {
-        let (counts, replay_status) =
-            manifest_counts_and_replay_status(exec, &classes, self.maximum_depth)?;
-        let provisional = SuccessfulInputManifest::new(
-            ManifestDigest::zero(),
-            primary_digest,
-            classes,
-            counts,
-            replay_status,
-        );
-        let canonical_len = provisional.canonical_len()?;
-        let byte_count = u64::try_from(canonical_len).map_err(|_| ResourceGraphError::Overflow)?;
-        if byte_count > self.limits.max_input_manifest_bytes {
-            return Err(ResourceGraphError::Limit {
-                resource: "max_input_manifest_bytes",
-                limit: self.limits.max_input_manifest_bytes,
-            });
-        }
-        charge_attempted(exec, ImportDimension::InputManifestBytes, byte_count)?;
-        let mut canonical = AccountedVec::new();
-        canonical
-            .try_reserve_capacity(
-                canonical_len,
-                "resource-manifest-canonical-bytes",
-                |bytes| reserve_manifest_storage(exec, bytes),
-            )
-            .map_err(ResourceGraphError::Scope)?;
-        provisional.write_canonical_bytes(canonical_len, &mut canonical)?;
-        let digest = hash_manifest_bytes(exec, &canonical)?;
-        charge_consumed(exec, ImportDimension::InputManifestBytes, byte_count)?;
-        drop(canonical);
-        self.sealed_manifest = Some(provisional.with_digest(digest));
+        self.sealed_resources = Some(ImportResources {
+            primary: ResourceRecordId(primary),
+            acquired,
+            requests,
+        });
         Ok(())
     }
 
-    pub(crate) fn take_manifest(&mut self) -> Result<SuccessfulInputManifest, ResourceGraphError> {
-        self.sealed_manifest
+    pub(crate) fn take_resources(&mut self) -> Result<ImportResources, ResourceGraphError> {
+        self.sealed_resources
             .take()
             .ok_or(ResourceGraphError::IncompleteRelation)
     }
@@ -1089,8 +863,8 @@ impl ResourceGraph {
         &mut self,
         exec: &mut ImportRootExecution<'_, '_>,
         pending: PendingResourceRelation,
-        reference: (ManifestReference, Option<ImportStoreReservation>),
-        outcome: (GraphRelationOutcome, Option<ImportStoreReservation>),
+        reference: (ResourceReference, Option<ImportStoreReservation>),
+        outcome: (ResourceRequestOutcome, Option<ImportStoreReservation>),
     ) -> Result<(), ResourceGraphError> {
         let commit = self.prepare_relation(&pending)?;
         exec.poll()
@@ -1122,10 +896,7 @@ impl ResourceGraph {
                 .first_outgoing
                 .ok_or(ResourceGraphError::DanglingNode)?;
             let last = node.last_outgoing.ok_or(ResourceGraphError::DanglingNode)?;
-            if self
-                .relations
-                .get(first)
-                .is_none_or(|relation| relation.previous_outgoing.is_some())
+            if self.relations.get(first).is_none()
                 || self
                     .relations
                     .get(last)
@@ -1156,19 +927,22 @@ impl ResourceGraph {
     fn commit_relation(
         &mut self,
         pending: PendingResourceRelation,
-        reference: (ManifestReference, Option<ImportStoreReservation>),
-        outcome: (GraphRelationOutcome, Option<ImportStoreReservation>),
+        reference: (ResourceReference, Option<ImportStoreReservation>),
+        outcome: (ResourceRequestOutcome, Option<ImportStoreReservation>),
         commit: RelationCommit,
     ) {
         let index = self.relations.len();
         self.relations.push_reserved_infallible(GraphRelation {
-            role: pending.role,
-            requirement: pending.requirement,
-            reference: reference.0,
-            outcome: outcome.0,
-            previous_outgoing: commit.last_outgoing,
+            observation: ResourceRequest {
+                origin: ResourceRecordId(pending.source),
+                authored_reference: pending.authored_reference,
+                role: pending.role,
+                requirement: pending.requirement,
+                reference: reference.0,
+                outcome: outcome.0,
+                _identity_storage: [reference.1, outcome.1],
+            },
             next_outgoing: None,
-            _path_reservations: [reference.1, outcome.1],
         });
         if let Some(last) = commit.last_outgoing {
             self.relations[last].next_outgoing = Some(index);
@@ -1207,7 +981,7 @@ impl ResourceGraph {
             }
         }
         match self.cache_to_node[cache_index] {
-            Some(existing) if existing != node_index => Err(ResourceGraphError::DigestCollision),
+            Some(existing) if existing != node_index => Err(ResourceGraphError::IdentityMismatch),
             _ => Ok(()),
         }
     }
@@ -1245,112 +1019,6 @@ impl ResourceGraph {
             .copied()
             .flatten()
             .filter(|index| self.nodes.get(*index).is_some()))
-    }
-
-    fn outgoing_relations(
-        &self,
-        node_index: usize,
-    ) -> Result<OutgoingRelations<'_>, ResourceGraphError> {
-        let node = self
-            .nodes
-            .get(node_index)
-            .ok_or(ResourceGraphError::DanglingNode)?;
-        Ok(OutgoingRelations {
-            relations: &self.relations,
-            next: node.first_outgoing,
-            remaining: node.outgoing_count,
-            terminal_checked: false,
-            direction: OutgoingDirection::Forward,
-        })
-    }
-
-    fn outgoing_relations_rev(
-        &self,
-        node_index: usize,
-    ) -> Result<OutgoingRelations<'_>, ResourceGraphError> {
-        let node = self
-            .nodes
-            .get(node_index)
-            .ok_or(ResourceGraphError::DanglingNode)?;
-        Ok(OutgoingRelations {
-            relations: &self.relations,
-            next: node.last_outgoing,
-            remaining: node.outgoing_count,
-            terminal_checked: false,
-            direction: OutgoingDirection::Reverse,
-        })
-    }
-
-    fn postorder(
-        &self,
-        exec: &mut ImportRootExecution<'_, '_>,
-        primary: usize,
-    ) -> Result<AccountedVec<usize>, ResourceGraphError> {
-        let mut states = AccountedVec::new();
-        states
-            .try_reserve_capacity(self.nodes.len(), "resource-manifest-visit-state", |bytes| {
-                reserve_manifest_scratch(exec, bytes)
-            })
-            .map_err(ResourceGraphError::Scope)?;
-        let group = exec
-            .bind_group([ImportDimension::InputManifestWork])
-            .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?;
-        for _ in 0..self.nodes.len() {
-            charge_bound_work(exec, &group, 1)?;
-            states.push_reserved_infallible(0_u8);
-        }
-        let stack_capacity = self
-            .nodes
-            .len()
-            .checked_add(self.relations.len())
-            .and_then(|capacity| capacity.checked_add(1))
-            .ok_or(ResourceGraphError::Overflow)?;
-        let mut stack = AccountedVec::new();
-        stack
-            .try_reserve_capacity(
-                stack_capacity,
-                "resource-manifest-postorder-stack",
-                |bytes| reserve_manifest_scratch(exec, bytes),
-            )
-            .map_err(ResourceGraphError::Scope)?;
-        stack.push_reserved_infallible((primary, false));
-        let mut order = AccountedVec::new();
-        order
-            .try_reserve_capacity(self.nodes.len(), "resource-manifest-postorder", |bytes| {
-                reserve_manifest_scratch(exec, bytes)
-            })
-            .map_err(ResourceGraphError::Scope)?;
-        while let Some((index, expanded)) = stack.pop() {
-            charge_bound_work(exec, &group, 1)?;
-            self.nodes
-                .get(index)
-                .ok_or(ResourceGraphError::DanglingNode)?;
-            if expanded {
-                states[index] = 2;
-                order.push_reserved_infallible(index);
-                continue;
-            }
-            match states[index] {
-                2 => continue,
-                1 => return Err(ResourceGraphError::Cycle),
-                _ => {}
-            }
-            states[index] = 1;
-            stack.push_reserved_infallible((index, true));
-            for relation in self.outgoing_relations_rev(index)? {
-                let relation = relation?;
-                charge_bound_work(exec, &group, 1)?;
-                if let GraphRelationOutcome::Available { target } = &relation.outcome {
-                    match states.get(*target).copied() {
-                        Some(0) => stack.push_reserved_infallible((*target, false)),
-                        Some(1) => return Err(ResourceGraphError::Cycle),
-                        Some(2) => {}
-                        _ => return Err(ResourceGraphError::DanglingNode),
-                    }
-                }
-            }
-        }
-        Ok(order)
     }
 
     fn require_node_capacity(&self, additional: usize) -> Result<(), ResourceGraphError> {
@@ -1399,16 +1067,35 @@ impl ResourceGraph {
             return Err(ResourceGraphError::IncompleteRelation);
         }
         let group = exec
-            .bind_group([ImportDimension::InputManifestWork])
+            .bind_group([ImportDimension::ResourceGraphWork])
             .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?;
-        let declared = self.nodes.iter().try_fold(0usize, |total, node| {
-            charge_bound_work(exec, &group, 1)?;
-            total
+        let mut declared = 0usize;
+        for (index, node) in self.nodes.iter().enumerate() {
+            charge_bound_graph_work(exec, &group, 1)?;
+            if node.observation.id.index() != index {
+                return Err(ResourceGraphError::DanglingNode);
+            }
+            declared = declared
                 .checked_add(node.outgoing_count)
-                .ok_or(ResourceGraphError::Overflow)
-        })?;
+                .ok_or(ResourceGraphError::Overflow)?;
+        }
         if declared != self.relations.len() {
             return Err(ResourceGraphError::DanglingNode);
+        }
+        for relation in &*self.relations {
+            charge_bound_graph_work(exec, &group, 1)?;
+            if self
+                .nodes
+                .get(relation.observation.origin.index())
+                .is_none()
+            {
+                return Err(ResourceGraphError::DanglingNode);
+            }
+            if let ResourceRequestOutcome::Available { target } = relation.observation.outcome
+                && self.nodes.get(target.index()).is_none()
+            {
+                return Err(ResourceGraphError::DanglingNode);
+            }
         }
         Ok(())
     }
@@ -1418,393 +1105,81 @@ impl ResourceGraph {
     }
 }
 
-fn fold_manifest_relations(
+fn reference_detail(
     exec: &mut ImportRootExecution<'_, '_>,
-    mut digested: AccountedVec<DigestedManifestRelation>,
-) -> Result<AccountedVec<ManifestRelation>, ResourceGraphError> {
-    sort_by_manifest_digest(exec, &mut digested, |entry| entry.digest)?;
-    let mut relations = manifest_output_vec(exec, digested.len(), "resource-manifest-relations")?;
-    let group = exec
-        .bind_group([ImportDimension::InputManifestWork])
+    source: &str,
+) -> Result<ResourceReferenceDetail, ResourceGraphError> {
+    let mut end = source.len().min(AssetPath::MAX_BYTES);
+    while !source.is_char_boundary(end) {
+        end -= 1;
+    }
+    charge_graph_work(exec, end as u64)?;
+    let plan = CapacityPlan::for_type::<u8>(0, 0, end).map_err(|cause| {
+        ResourceGraphError::Scope(capacity_plan_cause("resource-reference-detail", cause))
+    })?;
+    let bytes = plan.envelope_delta_bytes().map_err(|cause| {
+        ResourceGraphError::Scope(capacity_plan_cause("resource-reference-detail", cause))
+    })?;
+    let mut storage = exec
+        .reserve_retained(
+            ImportLedgerPhase::DependencyAcquisition,
+            ImportDimension::ScratchBytes,
+            bytes,
+            u64::from(bytes != 0),
+        )
         .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?;
-    let mut entries = digested.into_iter().peekable();
-    while let Some(first) = entries.next() {
-        let mut multiplicity = first.relation.multiplicity();
-        while next_digest_matches(exec, &group, entries.peek(), first.digest, |entry| {
-            entry.digest
-        })? {
-            let next = entries
-                .next()
-                .expect("a peeked manifest relation remains available");
-            if !manifest_bytes_equal(exec, &first.canonical, &next.canonical)? {
-                return Err(ResourceGraphError::DigestCollision);
-            }
-            multiplicity = multiplicity
-                .checked_add(next.relation.multiplicity())
-                .ok_or(ResourceGraphError::Overflow)?;
-        }
-        relations.push_reserved_infallible(first.relation.with_multiplicity(multiplicity));
-    }
-    Ok(relations)
-}
-
-fn fold_manifest_nodes(
-    exec: &mut ImportRootExecution<'_, '_>,
-    mut digested: AccountedVec<DigestedManifestNode>,
-    graph_nodes: &[GraphNode],
-) -> Result<AccountedVec<ManifestNodeClass>, ResourceGraphError> {
-    sort_by_manifest_digest(exec, &mut digested, |entry| entry.digest)?;
-    let mut classes = manifest_output_vec(
-        exec,
-        digested.len(),
-        "resource-manifest-folded-node-classes",
-    )?;
-    let group = exec
-        .bind_group([ImportDimension::InputManifestWork])
+    let mut spelling = String::new();
+    spelling
+        .try_reserve_exact(end)
+        .map_err(|_| ResourceGraphError::Allocation {
+            resource: "resource-reference-detail",
+        })?;
+    spelling.push_str(&source[..end]);
+    plan.finish(0, spelling.capacity()).map_err(|cause| {
+        ResourceGraphError::Scope(capacity_plan_cause("resource-reference-detail", cause))
+    })?;
+    exec.resize(&mut storage, spelling.capacity() as u64)
         .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?;
-    let mut entries = digested.into_iter().peekable();
-    while let Some(first) = entries.next() {
-        let source = graph_nodes
-            .get(first.source_index)
-            .ok_or(ResourceGraphError::DanglingNode)?;
-        while next_digest_matches(exec, &group, entries.peek(), first.digest, |entry| {
-            entry.digest
-        })? {
-            let next = entries
-                .next()
-                .expect("a peeked manifest node remains available");
-            if !manifest_bytes_equal(exec, &first.canonical, &next.canonical)? {
-                return Err(ResourceGraphError::DigestCollision);
-            }
-        }
-        let (identity, reservation) = clone_manifest_identity(
-            exec,
-            &source.public_identity,
-            "resource-manifest-node-identity",
-        )?;
-        classes.push_reserved_infallible(
-            ManifestNodeClass::new(
-                first.digest,
-                identity,
-                source.byte_length,
-                source.content_digest,
-                first.relations,
-            )
-            .with_path_reservation(reservation),
-        );
-    }
-    Ok(classes)
+    Ok(ResourceReferenceDetail {
+        spelling: Some(spelling),
+        byte_length: source.len(),
+        truncated: end != source.len(),
+        _storage: Some(storage),
+    })
 }
 
-fn sort_by_manifest_digest<T>(
-    exec: &mut ImportRootExecution<'_, '_>,
-    values: &mut [T],
-    digest: impl Fn(&T) -> ManifestDigest + Copy,
-) -> Result<(), ResourceGraphError> {
-    if values.len() < 2 {
-        return Ok(());
-    }
-    let group = exec
-        .bind_group([ImportDimension::InputManifestWork])
-        .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?;
-    for root in (0..values.len() / 2).rev() {
-        sift_manifest_digest_heap(exec, &group, values, root, values.len(), digest)?;
-    }
-    for end in (1..values.len()).rev() {
-        values.swap(0, end);
-        sift_manifest_digest_heap(exec, &group, values, 0, end, digest)?;
-    }
-    Ok(())
-}
-
-fn sift_manifest_digest_heap<'op, T>(
-    exec: &mut ImportRootExecution<'_, 'op>,
-    group: &ImportRootWorkLayout<'op, 1>,
-    values: &mut [T],
-    mut root: usize,
-    end: usize,
-    digest: impl Fn(&T) -> ManifestDigest + Copy,
-) -> Result<(), ResourceGraphError> {
-    while root < end / 2 {
-        let child = root * 2 + 1;
-        let mut larger = child;
-        if child + 1 < end
-            && manifest_digest_less(exec, group, &values[child], &values[child + 1], digest)?
-        {
-            larger = child + 1;
-        }
-        if !manifest_digest_less(exec, group, &values[root], &values[larger], digest)? {
-            break;
-        }
-        values.swap(root, larger);
-        root = larger;
-    }
-    Ok(())
-}
-
-fn manifest_digest_less<'op, T>(
-    exec: &mut ImportRootExecution<'_, 'op>,
-    group: &ImportRootWorkLayout<'op, 1>,
-    left: &T,
-    right: &T,
-    digest: impl Fn(&T) -> ManifestDigest,
-) -> Result<bool, ResourceGraphError> {
-    charge_bound_work(exec, group, 1)?;
-    Ok(digest(left) < digest(right))
-}
-
-fn next_digest_matches<'op, T>(
-    exec: &mut ImportRootExecution<'_, 'op>,
-    group: &ImportRootWorkLayout<'op, 1>,
-    next: Option<&T>,
-    expected: ManifestDigest,
-    digest: impl FnOnce(&T) -> ManifestDigest,
-) -> Result<bool, ResourceGraphError> {
-    let Some(next) = next else {
-        return Ok(false);
-    };
-    charge_bound_work(exec, group, 1)?;
-    Ok(digest(next) == expected)
-}
-
-fn hash_manifest_bytes(
-    exec: &mut ImportRootExecution<'_, '_>,
-    bytes: &[u8],
-) -> Result<ManifestDigest, ResourceGraphError> {
-    chunked_sha256(exec, bytes, ImportDimension::InputManifestWork)
-        .map(ManifestDigest::from_bytes)
-        .map_err(ResourceGraphError::Scope)
-}
-
-fn manifest_bytes_equal(
-    exec: &mut ImportRootExecution<'_, '_>,
-    left: &[u8],
-    right: &[u8],
-) -> Result<bool, ResourceGraphError> {
-    let group = exec
-        .bind_group([ImportDimension::InputManifestWork])
-        .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?;
-    charge_bound_work(exec, &group, 1)?;
-    if left.len() != right.len() {
-        return Ok(false);
-    }
-    for (left, right) in left.chunks(256).zip(right.chunks(256)) {
-        let work = u64::try_from(left.len()).map_err(|_| ResourceGraphError::Overflow)?;
-        exec.charge_attempted_group(&group, [work])
-            .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?;
-        let equal = left == right;
-        exec.complete_observed_group(&group, [work])
-            .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?;
-        if !equal {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-fn project_relation(
-    exec: &mut ImportRootExecution<'_, '_>,
-    relation: &GraphRelation,
-    digests: &[Option<ManifestDigest>],
-) -> Result<ManifestRelation, ResourceGraphError> {
-    let mut outcome_reservation = None;
-    let outcome = match &relation.outcome {
-        GraphRelationOutcome::Available { target } => ManifestRelationOutcome::Available {
-            target_node_class_digest: digests
-                .get(*target)
-                .and_then(|digest| *digest)
-                .ok_or(ResourceGraphError::DanglingNode)?,
-        },
-        GraphRelationOutcome::Unavailable {
-            class,
-            code,
-            identity_evidence,
-            replay,
-        } => ManifestRelationOutcome::Unavailable {
-            class: *class,
-            code: *code,
-            identity_evidence: identity_evidence
-                .as_ref()
-                .map(|identity| {
-                    let (identity, reservation) = clone_manifest_identity(
-                        exec,
-                        identity,
-                        "resource-manifest-unavailable-identity",
-                    )?;
-                    outcome_reservation = Some(reservation);
-                    Ok::<_, ResourceGraphError>(identity)
-                })
-                .transpose()?,
-            replay: *replay,
-        },
-    };
-    let (reference, reference_reservation) = match &relation.reference {
-        ManifestReference::Normalized(identity) => {
-            let (identity, reservation) =
-                clone_manifest_identity(exec, identity, "resource-manifest-reference")?;
-            (ManifestReference::Normalized(identity), Some(reservation))
-        }
-        ManifestReference::Rejected {
-            class,
-            code,
-            reference_digest,
-        } => (
-            ManifestReference::Rejected {
-                class: *class,
-                code: *code,
-                reference_digest: *reference_digest,
-            },
-            None,
-        ),
-    };
-    Ok(ManifestRelation::new(
-        relation.role.clone(),
-        relation.requirement,
-        reference,
-        outcome,
-        1,
-    )
-    .with_path_reservations([reference_reservation, outcome_reservation]))
-}
-
-fn clone_manifest_identity(
-    exec: &mut ImportRootExecution<'_, '_>,
-    source: &ManifestResourceIdentity,
-    resource: &'static str,
-) -> Result<(ManifestResourceIdentity, ImportStoreReservation), ResourceGraphError> {
-    let (path, reservation) = clone_owned_path(exec, source.value(), resource, true)?;
-    Ok((
-        ManifestResourceIdentity::new(path, source.stability().clone()),
-        reservation,
-    ))
-}
-
-fn manifest_counts_and_replay_status(
-    exec: &mut ImportRootExecution<'_, '_>,
-    classes: &[ManifestNodeClass],
-    maximum_depth: u64,
-) -> Result<(ResourceManifestCounts, InputReplayStatus), ResourceGraphError> {
-    let group = exec
-        .bind_group([ImportDimension::InputManifestWork])
-        .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?;
-    let mut counts = ResourceManifestCounts {
-        node_class_count: u64::try_from(classes.len()).map_err(|_| ResourceGraphError::Overflow)?,
-        maximum_depth,
-        ..ResourceManifestCounts::default()
-    };
-    let mut reasons = ManifestObservedOnlyReasons::new();
-    for class in classes {
-        charge_bound_work(exec, &group, 1)?;
-        note_unstable_identity(&mut reasons, class.identity());
-        for relation in class.outgoing_relations() {
-            charge_bound_work(exec, &group, 1)?;
-            if let ManifestReference::Normalized(identity) = relation.reference() {
-                note_unstable_identity(&mut reasons, identity);
-            }
-            counts.quotient_relation_record_count = counts
-                .quotient_relation_record_count
-                .checked_add(1)
-                .ok_or(ResourceGraphError::Overflow)?;
-            counts.relation_occurrence_count = counts
-                .relation_occurrence_count
-                .checked_add(relation.multiplicity())
-                .ok_or(ResourceGraphError::Overflow)?;
-            match relation.outcome() {
-                ManifestRelationOutcome::Available { .. } => {
-                    counts.available_relation_record_count = counts
-                        .available_relation_record_count
-                        .checked_add(1)
-                        .ok_or(ResourceGraphError::Overflow)?;
-                    counts.available_relation_occurrence_count = counts
-                        .available_relation_occurrence_count
-                        .checked_add(relation.multiplicity())
-                        .ok_or(ResourceGraphError::Overflow)?;
-                }
-                ManifestRelationOutcome::Unavailable {
-                    identity_evidence,
-                    replay,
-                    ..
-                } => {
-                    counts.unavailable_relation_record_count = counts
-                        .unavailable_relation_record_count
-                        .checked_add(1)
-                        .ok_or(ResourceGraphError::Overflow)?;
-                    counts.unavailable_relation_occurrence_count = counts
-                        .unavailable_relation_occurrence_count
-                        .checked_add(relation.multiplicity())
-                        .ok_or(ResourceGraphError::Overflow)?;
-                    if let Some(identity) = identity_evidence {
-                        note_unstable_identity(&mut reasons, identity);
-                    }
-                    match replay {
-                        ManifestUnavailableReplay::NamespaceSnapshotProof(_)
-                        | ManifestUnavailableReplay::PerReferenceProof(_) => {}
-                        ManifestUnavailableReplay::UnprovenNegativeInput => {
-                            reasons.insert(ManifestObservedOnlyReason::UnprovenNegativeInput);
-                        }
-                        ManifestUnavailableReplay::SessionDependent(_) => {
-                            reasons.insert(ManifestObservedOnlyReason::SessionDependentUnavailable);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let replay_status = if reasons.is_empty() {
-        InputReplayStatus::Replayable
-    } else {
-        InputReplayStatus::ObservedOnly(reasons)
-    };
-    Ok((counts, replay_status))
-}
-
-fn note_unstable_identity(
-    reasons: &mut ManifestObservedOnlyReasons,
-    identity: &ManifestResourceIdentity,
-) {
-    if matches!(
-        identity.stability(),
-        ManifestResourceIdentityStability::SessionOpaque(_)
-    ) {
-        reasons.insert(ManifestObservedOnlyReason::UnstableResourceIdentity);
-    }
-}
-
-fn manifest_identity(
+fn resource_identity(
     exec: &mut ImportRootExecution<'_, '_>,
     path: &AssetPath,
-    reason: ManifestSessionOpaqueReason,
+    reason: ResourceSessionOpaqueReason,
     resource: &'static str,
-) -> Result<(ManifestResourceIdentity, ImportStoreReservation), ResourceGraphError> {
-    let (path, reservation) = clone_graph_path(exec, path, resource)?;
+) -> Result<(ResourceIdentity, ImportStoreReservation), ResourceGraphError> {
+    let (path, reservation) = clone_owned_path(exec, path, resource, true)?;
     Ok((
-        ManifestResourceIdentity::new(
-            path,
-            ManifestResourceIdentityStability::SessionOpaque(reason),
-        ),
+        ResourceIdentity::new(path, ResourceIdentityStability::SessionOpaque(reason)),
         reservation,
     ))
 }
 
-fn manifest_identity_for_resolution(
+fn resource_identity_for_resolution(
     exec: &mut ImportRootExecution<'_, '_>,
     path: &AssetPath,
     stable_identity_schema: Option<&'static StableResourceIdentitySchema>,
     resource: &'static str,
-) -> Result<(ManifestResourceIdentity, ImportStoreReservation), ResourceGraphError> {
+) -> Result<(ResourceIdentity, ImportStoreReservation), ResourceGraphError> {
     let Some(schema) = stable_identity_schema else {
-        return manifest_identity(
+        return resource_identity(
             exec,
             path,
-            ManifestSessionOpaqueReason::UnregisteredResolverIdentity,
+            ResourceSessionOpaqueReason::UnregisteredResolverIdentity,
             resource,
         );
     };
-    let (path, reservation) = clone_graph_path(exec, path, resource)?;
+    let (path, reservation) = clone_owned_path(exec, path, resource, true)?;
     Ok((
-        ManifestResourceIdentity::new(
+        ResourceIdentity::new(
             path,
-            ManifestResourceIdentityStability::Stable {
+            ResourceIdentityStability::Stable {
                 owner: schema.owner(),
                 schema: schema.schema_id(),
                 version: u64::from(schema.schema_version().get()),
@@ -1835,7 +1210,7 @@ fn clone_owned_path(
         .map_err(|cause| ResourceGraphError::Scope(capacity_plan_cause(resource, cause)))?;
     let mut reservation = if retained {
         exec.reserve_retained(
-            ImportLedgerPhase::OutcomeFinalization,
+            ImportLedgerPhase::DependencyAcquisition,
             ImportDimension::ScratchBytes,
             bytes,
             u64::from(bytes != 0),
@@ -1861,51 +1236,34 @@ fn clone_owned_path(
 }
 
 pub(crate) fn unavailable_disposition(cause: &ScopeAbortCause) -> ResourceUnavailableDisposition {
-    let (class, code, replay) = match cause {
+    let (class, code) = match cause {
         ScopeAbortCause::Path(_) => (
-            ManifestUnavailableClass::Reference,
-            ManifestUnavailableCode::new("path-rejected"),
-            ManifestUnavailableReplay::SessionDependent(
-                ManifestSessionDependentReason::UnregisteredSemanticBasis,
-            ),
+            ResourceUnavailableClass::Reference,
+            ResourceUnavailableCode::new("path-rejected"),
         ),
         ScopeAbortCause::DependencyPolicy(_) => (
-            ManifestUnavailableClass::Policy,
-            ManifestUnavailableCode::new("policy-rejected"),
-            ManifestUnavailableReplay::SessionDependent(
-                ManifestSessionDependentReason::UnregisteredSemanticBasis,
-            ),
+            ResourceUnavailableClass::Policy,
+            ResourceUnavailableCode::new("policy-rejected"),
         ),
         ScopeAbortCause::AssetOpen(_) => (
-            ManifestUnavailableClass::Io,
-            ManifestUnavailableCode::new("asset-open-failed"),
-            ManifestUnavailableReplay::UnprovenNegativeInput,
+            ResourceUnavailableClass::Io,
+            ResourceUnavailableCode::new("asset-open-failed"),
         ),
         ScopeAbortCause::AssetRead(_) => (
-            ManifestUnavailableClass::Io,
-            ManifestUnavailableCode::new("asset-read-failed"),
-            ManifestUnavailableReplay::UnprovenNegativeInput,
+            ResourceUnavailableClass::Io,
+            ResourceUnavailableCode::new("asset-read-failed"),
         ),
         ScopeAbortCause::Ledger(_) | ScopeAbortCause::ResourceLimit { .. } => (
-            ManifestUnavailableClass::Resource,
-            ManifestUnavailableCode::new("resource-limit"),
-            ManifestUnavailableReplay::SessionDependent(
-                ManifestSessionDependentReason::AcquisitionBudget,
-            ),
+            ResourceUnavailableClass::Resource,
+            ResourceUnavailableCode::new("resource-limit"),
         ),
         ScopeAbortCause::Control(_) => (
-            ManifestUnavailableClass::Control,
-            ManifestUnavailableCode::new("operation-control"),
-            ManifestUnavailableReplay::SessionDependent(
-                ManifestSessionDependentReason::HostCallback,
-            ),
+            ResourceUnavailableClass::Control,
+            ResourceUnavailableCode::new("operation-control"),
         ),
         ScopeAbortCause::TrustedExtension { .. } => (
-            ManifestUnavailableClass::TrustedExtension,
-            ManifestUnavailableCode::new("trusted-extension-failed"),
-            ManifestUnavailableReplay::SessionDependent(
-                ManifestSessionDependentReason::HostCallback,
-            ),
+            ResourceUnavailableClass::TrustedExtension,
+            ResourceUnavailableCode::new("trusted-extension-failed"),
         ),
         ScopeAbortCause::Diagnostic(_)
         | ScopeAbortCause::FormatRecoveryRejectedByConformance { .. }
@@ -1917,69 +1275,43 @@ pub(crate) fn unavailable_disposition(cause: &ScopeAbortCause) -> ResourceUnavai
         | ScopeAbortCause::SceneValidation(_)
         | ScopeAbortCause::OptionTypeMismatch
         | ScopeAbortCause::DescriptorContract { .. } => (
-            ManifestUnavailableClass::Contract,
-            ManifestUnavailableCode::new("import-contract-failed"),
-            ManifestUnavailableReplay::SessionDependent(
-                ManifestSessionDependentReason::ProcessState,
-            ),
+            ResourceUnavailableClass::Contract,
+            ResourceUnavailableCode::new("import-contract-failed"),
         ),
     };
     ResourceUnavailableDisposition {
         class,
         code,
-        replay,
         stable_identity_schema: None,
     }
 }
 
 pub(crate) fn cached_unavailable_disposition(
     failure: &CachedDependencyFailure,
-) -> Result<ResourceUnavailableDisposition, ScopeAbortCause> {
-    let (class, code, replay) = match failure.unavailable() {
-        CachedDependencyUnavailable::EnvironmentDependent { code, observation } => {
-            let registered_cause = code.registered_cause();
-            let code = match code {
-                CachedDependencyIoCode::Missing => ManifestUnavailableCode::new("missing"),
-                CachedDependencyIoCode::OpenFailed => ManifestUnavailableCode::new("open-failed"),
-                CachedDependencyIoCode::ReadFailed => ManifestUnavailableCode::new("read-failed"),
-            };
-            let replay = match observation {
-                CachedNegativeObservation::None => ManifestUnavailableReplay::UnprovenNegativeInput,
-                CachedNegativeObservation::Proof(proof) => {
-                    let identity_schema = failure.stable_identity_schema().ok_or(
-                        ScopeAbortCause::DescriptorContract {
-                            code: "registered-negative-proof-manifest-missing-stable-identity",
-                        },
-                    )?;
-                    registered_negative_proof_replay(proof, identity_schema, registered_cause)
-                        .map_err(|_| ScopeAbortCause::DescriptorContract {
-                            code: "registered-negative-proof-manifest-mismatch",
-                        })?
-                }
-            };
-            (ManifestUnavailableClass::Io, code, replay)
-        }
+) -> ResourceUnavailableDisposition {
+    let (class, code) = match failure.unavailable() {
+        CachedDependencyUnavailable::EnvironmentDependent { code } => (
+            ResourceUnavailableClass::Io,
+            ResourceUnavailableCode::new(match code {
+                CachedDependencyIoCode::Missing => "missing",
+                CachedDependencyIoCode::OpenFailed => "open-failed",
+                CachedDependencyIoCode::ReadFailed => "read-failed",
+            }),
+        ),
         CachedDependencyUnavailable::AcquisitionBudget => (
-            ManifestUnavailableClass::Resource,
-            ManifestUnavailableCode::new("resource-limit"),
-            ManifestUnavailableReplay::SessionDependent(
-                ManifestSessionDependentReason::AcquisitionBudget,
-            ),
+            ResourceUnavailableClass::Resource,
+            ResourceUnavailableCode::new("resource-limit"),
         ),
         CachedDependencyUnavailable::ProcessState => (
-            ManifestUnavailableClass::Contract,
-            ManifestUnavailableCode::new("import-contract-failed"),
-            ManifestUnavailableReplay::SessionDependent(
-                ManifestSessionDependentReason::ProcessState,
-            ),
+            ResourceUnavailableClass::Contract,
+            ResourceUnavailableCode::new("import-contract-failed"),
         ),
     };
-    Ok(ResourceUnavailableDisposition {
+    ResourceUnavailableDisposition {
         class,
         code,
-        replay,
         stable_identity_schema: failure.stable_identity_schema(),
-    })
+    }
 }
 
 fn charge_attempted(
@@ -2045,45 +1377,7 @@ fn reserve_graph_storage(
     .map_err(|cause| cause.into_scope_abort_cause())
 }
 
-fn reserve_manifest_storage(
-    exec: &mut ImportRootExecution<'_, '_>,
-    bytes: u64,
-) -> Result<ImportStoreReservation, ScopeAbortCause> {
-    exec.reserve(
-        ImportLedgerPhase::OutcomeFinalization,
-        ImportDimension::InputManifestBytes,
-        bytes,
-    )
-    .map_err(|cause| cause.into_scope_abort_cause())
-}
-
-fn reserve_manifest_scratch(
-    exec: &mut ImportRootExecution<'_, '_>,
-    bytes: u64,
-) -> Result<ImportStoreReservation, ScopeAbortCause> {
-    exec.reserve(
-        ImportLedgerPhase::OutcomeFinalization,
-        ImportDimension::ScratchBytes,
-        bytes,
-    )
-    .map_err(|cause| cause.into_scope_abort_cause())
-}
-
-fn manifest_scratch_vec<T>(
-    exec: &mut ImportRootExecution<'_, '_>,
-    capacity: usize,
-    resource: &'static str,
-) -> Result<AccountedVec<T>, ResourceGraphError> {
-    let mut values = AccountedVec::new();
-    values
-        .try_reserve_capacity(capacity, resource, |bytes| {
-            reserve_manifest_scratch(exec, bytes)
-        })
-        .map_err(ResourceGraphError::Scope)?;
-    Ok(values)
-}
-
-fn manifest_output_vec<T>(
+fn resource_output_vec<T>(
     exec: &mut ImportRootExecution<'_, '_>,
     capacity: usize,
     resource: &'static str,
@@ -2282,165 +1576,6 @@ mod tests {
         DependencyIdentity::new(authority.clone(), AssetPath::new(path).unwrap())
     }
 
-    fn manifest_identity_for_test(path: &str) -> ManifestResourceIdentity {
-        ManifestResourceIdentity::new(
-            AssetPath::new(path).unwrap(),
-            ManifestResourceIdentityStability::SessionOpaque(
-                ManifestSessionOpaqueReason::UnregisteredResolverIdentity,
-            ),
-        )
-    }
-
-    fn stable_manifest_identity_for_test(path: &str) -> ManifestResourceIdentity {
-        ManifestResourceIdentity::new(
-            AssetPath::new(path).unwrap(),
-            ManifestResourceIdentityStability::Stable {
-                owner: "dev.baozi.test",
-                schema: "resource-identity",
-                version: 1,
-            },
-        )
-    }
-
-    fn manifest_relation_for_test(reference: &str) -> ManifestRelation {
-        ManifestRelation::new(
-            DependencyRoleId::new("test.resource").unwrap(),
-            DependencyRequirement::Required,
-            ManifestReference::Normalized(manifest_identity_for_test(reference)),
-            ManifestRelationOutcome::Available {
-                target_node_class_digest: ManifestDigest::of(b"target"),
-            },
-            1,
-        )
-    }
-
-    fn graph_node_for_test(
-        authority: &AuthorityDomain,
-        exact_path: &str,
-        public_path: &str,
-    ) -> GraphNode {
-        GraphNode {
-            exact_identity: dependency_identity(authority, exact_path),
-            public_identity: manifest_identity_for_test(public_path),
-            byte_length: 4,
-            content_digest: ManifestDigest::of(b"same"),
-            first_outgoing: None,
-            last_outgoing: None,
-            outgoing_count: 0,
-            depth: 0,
-            depth_visit: depth::DepthVisit::default(),
-            _path_reservations: [None, None],
-        }
-    }
-
-    fn replay_status_for_relation(
-        exec: &mut ImportRootExecution<'_, '_>,
-        relation: ManifestRelation,
-    ) -> InputReplayStatus {
-        let class = ManifestNodeClass::new(
-            ManifestDigest::of(b"class"),
-            stable_manifest_identity_for_test("primary.bin"),
-            7,
-            ManifestDigest::of(b"primary"),
-            accounted_manifest_values(exec, vec![relation]),
-        );
-        manifest_counts_and_replay_status(exec, &[class], 0)
-            .unwrap()
-            .1
-    }
-
-    fn accounted_manifest_values<T>(
-        exec: &mut ImportRootExecution<'_, '_>,
-        values: Vec<T>,
-    ) -> AccountedVec<T> {
-        let mut accounted =
-            manifest_scratch_vec(exec, values.len(), "resource-manifest-test-values").unwrap();
-        for value in values {
-            accounted.push_reserved_infallible(value);
-        }
-        accounted
-    }
-
-    fn digested_manifest_relation_for_test(
-        exec: &mut ImportRootExecution<'_, '_>,
-        digest: ManifestDigest,
-        reference: &str,
-    ) -> DigestedManifestRelation {
-        let relation = manifest_relation_for_test(reference);
-        let canonical_len = relation_key_len(
-            relation.role(),
-            relation.requirement(),
-            relation.reference(),
-            relation.outcome(),
-        )
-        .unwrap();
-        let mut canonical =
-            manifest_scratch_vec(exec, canonical_len, "resource-manifest-test-relation-key")
-                .unwrap();
-        encode_relation_key_into_accounted(
-            relation.role(),
-            relation.requirement(),
-            relation.reference(),
-            relation.outcome(),
-            canonical_len,
-            &mut canonical,
-        )
-        .unwrap();
-        DigestedManifestRelation {
-            digest,
-            canonical,
-            relation,
-        }
-    }
-
-    fn digested_manifest_node_for_test(
-        exec: &mut ImportRootExecution<'_, '_>,
-        digest: ManifestDigest,
-        source_index: usize,
-        source: &GraphNode,
-    ) -> DigestedManifestNode {
-        let relations =
-            manifest_scratch_vec(exec, 0, "resource-manifest-test-node-relations").unwrap();
-        let canonical_len = node_class_len(
-            &source.public_identity,
-            source.byte_length,
-            source.content_digest,
-            &relations,
-        )
-        .unwrap();
-        let mut canonical =
-            manifest_scratch_vec(exec, canonical_len, "resource-manifest-test-node-class").unwrap();
-        encode_node_class_into_accounted(
-            &source.public_identity,
-            source.byte_length,
-            source.content_digest,
-            &relations,
-            canonical_len,
-            &mut canonical,
-        )
-        .unwrap();
-        DigestedManifestNode {
-            digest,
-            canonical,
-            source_index,
-            relations,
-        }
-    }
-
-    fn manifest_comparison_work_for_test(left: &[u8], right: &[u8]) -> u64 {
-        let mut work = 1_u64;
-        if left.len() != right.len() {
-            return work;
-        }
-        for (left, right) in left.chunks(256).zip(right.chunks(256)) {
-            work += u64::try_from(left.len()).unwrap();
-            if left != right {
-                break;
-            }
-        }
-        work
-    }
-
     fn add_available(
         graph: &mut ResourceGraph,
         exec: &mut ImportRootExecution<'_, '_>,
@@ -2471,6 +1606,9 @@ mod tests {
     ) -> usize {
         let mut pending = graph
             .begin_relation(exec, source, role, requirement, identity.path().as_str())
+            .unwrap();
+        pending
+            .record_admitted_reference(exec, identity.path().as_str())
             .unwrap();
         graph.prepare_target(exec, &mut pending, identity).unwrap();
         let (cache_index, snapshot) = cache_snapshot(graph, exec, identity, bytes);
@@ -2533,136 +1671,6 @@ mod tests {
         (cache_index, snapshot)
     }
 
-    #[derive(Clone, Copy)]
-    struct AvailableEdgeFixture {
-        role: &'static str,
-        requirement: DependencyRequirement,
-        path: &'static str,
-        bytes: &'static [u8],
-    }
-
-    fn available_edge(
-        role: &'static str,
-        path: &'static str,
-        bytes: &'static [u8],
-    ) -> AvailableEdgeFixture {
-        AvailableEdgeFixture {
-            role,
-            requirement: DependencyRequirement::Required,
-            path,
-            bytes,
-        }
-    }
-
-    fn with_sealed_root_available_manifest(
-        edges: &[AvailableEdgeFixture],
-        inspect: impl FnOnce(SuccessfulInputManifest),
-    ) {
-        let limits = ResourceLimits::default();
-        with_store_body(
-            limits.clone(),
-            ImportOperationControl::default(),
-            |exec, _account| {
-                let authority = AuthorityDomain::default();
-                let primary_path = AssetPath::new("main.asset").unwrap();
-                let mut graph = ResourceGraph::new(limits);
-                graph
-                    .bind_primary(exec, &authority, &primary_path, b"primary")
-                    .unwrap();
-                let primary = graph.source_for_primary().unwrap();
-                for edge in edges {
-                    let role = DependencyRoleId::new(edge.role).unwrap();
-                    let identity = dependency_identity(&authority, edge.path);
-                    add_available_with_requirement(
-                        &mut graph,
-                        exec,
-                        primary,
-                        &role,
-                        edge.requirement,
-                        &identity,
-                        edge.bytes,
-                    );
-                }
-                graph.seal(exec).unwrap();
-                inspect(graph.take_manifest().unwrap());
-            },
-        );
-    }
-
-    fn with_sealed_origin_manifest(nested: bool, inspect: impl FnOnce(SuccessfulInputManifest)) {
-        let limits = ResourceLimits::default();
-        with_store_body(
-            limits.clone(),
-            ImportOperationControl::default(),
-            |exec, _account| {
-                let authority = AuthorityDomain::default();
-                let primary_path = AssetPath::new("main.asset").unwrap();
-                let role = DependencyRoleId::new("test.resource").unwrap();
-                let mut graph = ResourceGraph::new(limits);
-                graph
-                    .bind_primary(exec, &authority, &primary_path, b"primary")
-                    .unwrap();
-                let primary = graph.source_for_primary().unwrap();
-                let identity_a = dependency_identity(&authority, "a.asset");
-                let node_a = add_available(&mut graph, exec, primary, &role, &identity_a, b"a");
-                let identity_b = dependency_identity(&authority, "b.asset");
-                let source = if nested { node_a } else { primary };
-                add_available(&mut graph, exec, source, &role, &identity_b, b"b");
-                graph.seal(exec).unwrap();
-                inspect(graph.take_manifest().unwrap());
-            },
-        );
-    }
-
-    fn with_sealed_unavailable_manifest(
-        class: ManifestUnavailableClass,
-        code: &'static str,
-        replay: ManifestUnavailableReplay,
-        inspect: impl FnOnce(SuccessfulInputManifest),
-    ) {
-        let limits = ResourceLimits::default();
-        with_store_body(
-            limits.clone(),
-            ImportOperationControl::default(),
-            |exec, _account| {
-                let authority = AuthorityDomain::default();
-                let primary_path = AssetPath::new("main.asset").unwrap();
-                let dependency = dependency_identity(&authority, "missing.asset");
-                let role = DependencyRoleId::new("test.resource").unwrap();
-                let mut graph = ResourceGraph::new(limits);
-                graph
-                    .bind_primary(exec, &authority, &primary_path, b"primary")
-                    .unwrap();
-                let primary = graph.source_for_primary().unwrap();
-                let pending = graph
-                    .begin_relation(
-                        exec,
-                        primary,
-                        &role,
-                        DependencyRequirement::Optional,
-                        dependency.path().as_str(),
-                    )
-                    .unwrap();
-                graph
-                    .complete_unavailable(
-                        exec,
-                        pending,
-                        Some(dependency.path()),
-                        Some(&dependency),
-                        ResourceUnavailableDisposition {
-                            class,
-                            code: ManifestUnavailableCode::new(code),
-                            replay,
-                            stable_identity_schema: None,
-                        },
-                    )
-                    .unwrap();
-                graph.seal(exec).unwrap();
-                inspect(graph.take_manifest().unwrap());
-            },
-        );
-    }
-
     fn shared_depth_prefix(
         exec: &mut ImportRootExecution<'_, '_>,
         maximum_depth: usize,
@@ -2719,7 +1727,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_existing_target_updates_manifest_maximum_depth() {
+    fn shared_existing_target_updates_observations_maximum_depth() {
         let limits = ResourceLimits::default();
         with_store_body(
             limits.clone(),
@@ -2750,109 +1758,8 @@ mod tests {
                     .unwrap();
                 graph.seal(exec).unwrap();
 
-                assert_eq!(graph.take_manifest().unwrap().counts().maximum_depth(), 3);
-            },
-        );
-    }
-
-    #[test]
-    fn manifest_digest_is_stable_across_dependency_insertion_order() {
-        let material = available_edge("test.material", "materials/mat.asset", b"material");
-        let texture = available_edge("test.texture", "textures/albedo.asset", b"texture");
-
-        with_sealed_root_available_manifest(&[material, texture], |forward| {
-            with_sealed_root_available_manifest(&[texture, material], |reverse| {
-                assert_eq!(forward, reverse);
-                assert_eq!(forward.digest(), reverse.digest());
-                assert_eq!(forward.counts().node_class_count(), 3);
-                assert_eq!(forward.counts().available_relation_occurrence_count(), 2);
-            });
-        });
-    }
-
-    #[test]
-    fn manifest_digest_changes_for_one_field_resource_graph_mutations() {
-        with_sealed_root_available_manifest(
-            &[available_edge(
-                "test.material",
-                "materials/mat.asset",
-                b"material",
-            )],
-            |baseline| {
-                with_sealed_root_available_manifest(
-                    &[available_edge(
-                        "test.texture",
-                        "materials/mat.asset",
-                        b"material",
-                    )],
-                    |role| {
-                        assert_ne!(baseline.digest(), role.digest(), "role");
-                    },
-                );
-
-                with_sealed_root_available_manifest(
-                    &[AvailableEdgeFixture {
-                        role: "test.material",
-                        requirement: DependencyRequirement::Optional,
-                        path: "materials/mat.asset",
-                        bytes: b"material",
-                    }],
-                    |requirement| {
-                        assert_ne!(baseline.digest(), requirement.digest(), "requirement");
-                    },
-                );
-
-                with_sealed_root_available_manifest(
-                    &[available_edge(
-                        "test.material",
-                        "materials/renamed.asset",
-                        b"material",
-                    )],
-                    |identity| {
-                        assert_ne!(baseline.digest(), identity.digest(), "resource identity");
-                    },
-                );
-
-                with_sealed_root_available_manifest(
-                    &[available_edge(
-                        "test.material",
-                        "materials/mat.asset",
-                        b"material-v2",
-                    )],
-                    |target_bytes| {
-                        assert_ne!(baseline.digest(), target_bytes.digest(), "target bytes");
-                    },
-                );
-            },
-        );
-
-        with_sealed_origin_manifest(false, |flat_origin| {
-            with_sealed_origin_manifest(true, |nested_origin| {
-                assert_ne!(flat_origin.digest(), nested_origin.digest(), "origin");
-                assert_eq!(flat_origin.counts().maximum_depth(), 1);
-                assert_eq!(nested_origin.counts().maximum_depth(), 2);
-            });
-        });
-
-        with_sealed_unavailable_manifest(
-            ManifestUnavailableClass::Io,
-            "missing",
-            ManifestUnavailableReplay::UnprovenNegativeInput,
-            |unproven| {
-                with_sealed_unavailable_manifest(
-                    ManifestUnavailableClass::Resource,
-                    "resource-limit",
-                    ManifestUnavailableReplay::SessionDependent(
-                        ManifestSessionDependentReason::AcquisitionBudget,
-                    ),
-                    |terminal_outcome| {
-                        assert_ne!(
-                            unproven.digest(),
-                            terminal_outcome.digest(),
-                            "terminal outcome"
-                        );
-                    },
-                );
+                assert_eq!(graph.maximum_depth, 3);
+                drop(graph.take_resources().unwrap());
             },
         );
     }
@@ -2897,17 +1804,17 @@ mod tests {
                     .iter()
                     .map(|node| {
                         node.exact_identity.path().capacity_bytes()
-                            + node.public_identity.value().capacity_bytes()
+                            + node.observation.identity.value().capacity_bytes()
                     })
                     .sum::<usize>()
                     + graph
                         .relations
                         .iter()
-                        .map(|relation| match &relation.reference {
-                            ManifestReference::Normalized(identity) => {
+                        .map(|relation| match &relation.observation.reference {
+                            ResourceReference::Normalized(identity) => {
                                 identity.value().capacity_bytes()
                             }
-                            ManifestReference::Rejected { .. } => 0,
+                            ResourceReference::Rejected { .. } => 0,
                         })
                         .sum::<usize>();
                 assert!(graph.nodes.capacity_bytes() > 0);
@@ -2917,7 +1824,20 @@ mod tests {
                     exec.dimension_state(ImportDimension::ScratchBytes)
                         .unwrap()
                         .live_bytes(),
-                    baseline + cache_storage + accounted + path_bytes as u64
+                    baseline
+                        + cache_storage
+                        + accounted
+                        + path_bytes as u64
+                        + graph
+                            .relations
+                            .iter()
+                            .map(|relation| relation
+                                .observation
+                                .authored_reference
+                                ._storage
+                                .as_ref()
+                                .map_or(0, ImportStoreReservation::bytes))
+                            .sum::<u64>()
                 );
 
                 drop(graph);
@@ -2927,92 +1847,6 @@ mod tests {
                         .live_bytes(),
                     baseline
                 );
-            },
-        );
-    }
-
-    #[test]
-    fn manifest_postorder_scratch_is_released_after_seal() {
-        let limits = ResourceLimits::default();
-        with_store_body(
-            limits.clone(),
-            ImportOperationControl::default(),
-            |exec, _account| {
-                let authority = AuthorityDomain::default();
-                let primary_path = AssetPath::new("main.asset").unwrap();
-                let mut graph = ResourceGraph::new(limits);
-                graph
-                    .bind_primary(exec, &authority, &primary_path, b"primary")
-                    .unwrap();
-                let graph_storage = exec
-                    .dimension_state(ImportDimension::ScratchBytes)
-                    .unwrap()
-                    .live_bytes();
-
-                graph.seal(exec).unwrap();
-
-                let retained_manifest_storage = exec
-                    .dimension_state(ImportDimension::ScratchBytes)
-                    .unwrap()
-                    .live_bytes();
-                assert!(retained_manifest_storage > graph_storage);
-                let manifest = graph.take_manifest().unwrap();
-                assert_eq!(
-                    exec.dimension_state(ImportDimension::ScratchBytes)
-                        .unwrap()
-                        .live_bytes(),
-                    retained_manifest_storage,
-                    "moving a sealed manifest must retain its actual tables and paths",
-                );
-                drop(manifest);
-                assert_eq!(
-                    exec.dimension_state(ImportDimension::ScratchBytes)
-                        .unwrap()
-                        .live_bytes(),
-                    graph_storage,
-                    "only the original graph remains after manifest and seal scratch are destroyed",
-                );
-            },
-        );
-    }
-
-    #[test]
-    fn manifest_postorder_scratch_is_admitted_before_manifest_bytes() {
-        let limits = ResourceLimits::default();
-        with_store_body(
-            limits.clone(),
-            ImportOperationControl::default(),
-            |exec, _account| {
-                let authority = AuthorityDomain::default();
-                let primary_path = AssetPath::new("main.asset").unwrap();
-                let mut graph = ResourceGraph::new(limits);
-                graph
-                    .bind_primary(exec, &authority, &primary_path, b"primary")
-                    .unwrap();
-                let graph_storage = exec
-                    .dimension_state(ImportDimension::ScratchBytes)
-                    .unwrap()
-                    .live_bytes();
-                exec.tighten_dimension_policy(
-                    ImportDimension::ScratchBytes,
-                    DimensionPolicy::reservable_bytes(0, 0, 0, graph_storage),
-                )
-                .unwrap();
-
-                assert!(graph.seal(exec).is_err());
-                let manifest_bytes = exec
-                    .dimension_state(ImportDimension::InputManifestBytes)
-                    .unwrap();
-                assert_eq!(manifest_bytes.attempted(), 0);
-                assert_eq!(manifest_bytes.consumed(), 0);
-                assert_eq!(manifest_bytes.live_bytes(), 0);
-                assert_eq!(
-                    exec.dimension_state(ImportDimension::ScratchBytes)
-                        .unwrap()
-                        .live_bytes(),
-                    graph_storage
-                );
-                assert!(graph.sealed_manifest.is_none());
             },
         );
     }
@@ -3111,351 +1945,6 @@ mod tests {
                     "failed preallocation must leave cache growth unapplied"
                 );
                 drop(graph);
-            },
-        );
-    }
-
-    #[test]
-    fn equal_digest_relations_fold_only_when_canonical_bytes_match() {
-        let limits = ResourceLimits::default();
-        with_store_body(
-            limits.clone(),
-            ImportOperationControl::default(),
-            |exec, _account| {
-                let forced_digest = ManifestDigest::of(b"forced-relation-digest");
-                let first =
-                    digested_manifest_relation_for_test(exec, forced_digest, "shared.asset");
-                let second =
-                    digested_manifest_relation_for_test(exec, forced_digest, "shared.asset");
-                let equal_work =
-                    2 + manifest_comparison_work_for_test(&first.canonical, &second.canonical);
-                let relations = accounted_manifest_values(exec, vec![first, second]);
-                let folded = fold_manifest_relations(exec, relations).unwrap();
-                assert_eq!(folded.len(), 1);
-                assert_eq!(folded[0].multiplicity(), 2);
-                let work = exec
-                    .dimension_state(ImportDimension::InputManifestWork)
-                    .unwrap();
-                assert_eq!(work.attempted(), equal_work);
-                assert_eq!(work.consumed(), equal_work);
-
-                let first = digested_manifest_relation_for_test(exec, forced_digest, "first.asset");
-                let second =
-                    digested_manifest_relation_for_test(exec, forced_digest, "second.asset");
-                let collision_work =
-                    2 + manifest_comparison_work_for_test(&first.canonical, &second.canonical);
-
-                let relations = accounted_manifest_values(exec, vec![first, second]);
-                assert!(matches!(
-                    fold_manifest_relations(exec, relations),
-                    Err(ResourceGraphError::DigestCollision)
-                ));
-                let work = exec
-                    .dimension_state(ImportDimension::InputManifestWork)
-                    .unwrap();
-                assert_eq!(work.attempted(), equal_work + collision_work);
-                assert_eq!(work.consumed(), equal_work + collision_work);
-            },
-        );
-    }
-
-    #[test]
-    fn equal_digest_nodes_fold_only_when_canonical_bytes_match() {
-        let limits = ResourceLimits::default();
-        with_store_body(
-            limits.clone(),
-            ImportOperationControl::default(),
-            |exec, _account| {
-                let first_authority = AuthorityDomain::new();
-                let second_authority = AuthorityDomain::new();
-                let forced_digest = ManifestDigest::of(b"forced-node-digest");
-                let graph_nodes = vec![
-                    graph_node_for_test(&first_authority, "first.asset", "shared.asset"),
-                    graph_node_for_test(&second_authority, "second.asset", "shared.asset"),
-                ];
-                let first =
-                    digested_manifest_node_for_test(exec, forced_digest, 0, &graph_nodes[0]);
-                let second =
-                    digested_manifest_node_for_test(exec, forced_digest, 1, &graph_nodes[1]);
-                let equal_work =
-                    2 + manifest_comparison_work_for_test(&first.canonical, &second.canonical);
-                let nodes = accounted_manifest_values(exec, vec![first, second]);
-                let folded = fold_manifest_nodes(exec, nodes, &graph_nodes).unwrap();
-                assert_eq!(folded.len(), 1);
-                let work = exec
-                    .dimension_state(ImportDimension::InputManifestWork)
-                    .unwrap();
-                assert_eq!(work.attempted(), equal_work);
-                assert_eq!(work.consumed(), equal_work);
-
-                let graph_nodes = vec![
-                    graph_node_for_test(&first_authority, "first.asset", "first.asset"),
-                    graph_node_for_test(&second_authority, "second.asset", "second.asset"),
-                ];
-                let first =
-                    digested_manifest_node_for_test(exec, forced_digest, 0, &graph_nodes[0]);
-                let second =
-                    digested_manifest_node_for_test(exec, forced_digest, 1, &graph_nodes[1]);
-                let collision_work =
-                    2 + manifest_comparison_work_for_test(&first.canonical, &second.canonical);
-                let nodes = accounted_manifest_values(exec, vec![first, second]);
-                assert!(matches!(
-                    fold_manifest_nodes(exec, nodes, &graph_nodes),
-                    Err(ResourceGraphError::DigestCollision)
-                ));
-                let work = exec
-                    .dimension_state(ImportDimension::InputManifestWork)
-                    .unwrap();
-                assert_eq!(work.attempted(), equal_work + collision_work);
-                assert_eq!(work.consumed(), equal_work + collision_work);
-            },
-        );
-    }
-
-    #[test]
-    fn replay_status_checks_reference_and_unavailable_identity_stability() {
-        let limits = ResourceLimits::default();
-        with_store_body(
-            limits.clone(),
-            ImportOperationControl::default(),
-            |exec, _account| {
-                let normalized_unstable = ManifestRelation::new(
-                    DependencyRoleId::new("test.resource").unwrap(),
-                    DependencyRequirement::Required,
-                    ManifestReference::Normalized(manifest_identity_for_test("dependency.bin")),
-                    ManifestRelationOutcome::Available {
-                        target_node_class_digest: ManifestDigest::of(b"target"),
-                    },
-                    1,
-                );
-                assert!(matches!(
-                    replay_status_for_relation(exec, normalized_unstable),
-                    InputReplayStatus::ObservedOnly(reasons)
-                        if reasons.as_slice() == [ManifestObservedOnlyReason::UnstableResourceIdentity]
-                ));
-
-                let proof = ManifestNamespaceSnapshotProof::new(
-                    "dev.baozi.test.absence",
-                    1,
-                    "dev.baozi.test.membership-v1",
-                    ManifestSemanticIdentity::new(
-                        "dev.baozi.test",
-                        "resolver",
-                        1,
-                        ManifestDigest::of(b"resolver"),
-                    ),
-                    ManifestDigest::of(b"namespace"),
-                    ManifestRegisteredUnavailableCause::new("baozi.io", "missing"),
-                    ManifestDigest::of(b"proof"),
-                );
-                let unavailable_identity_unstable = ManifestRelation::new(
-                    DependencyRoleId::new("test.resource").unwrap(),
-                    DependencyRequirement::Required,
-                    ManifestReference::Normalized(stable_manifest_identity_for_test(
-                        "dependency.bin",
-                    )),
-                    ManifestRelationOutcome::Unavailable {
-                        class: ManifestUnavailableClass::Io,
-                        code: ManifestUnavailableCode::new("missing"),
-                        identity_evidence: Some(manifest_identity_for_test("dependency.bin")),
-                        replay: ManifestUnavailableReplay::NamespaceSnapshotProof(proof),
-                    },
-                    1,
-                );
-                assert!(matches!(
-                    replay_status_for_relation(exec, unavailable_identity_unstable),
-                    InputReplayStatus::ObservedOnly(reasons)
-                        if reasons.as_slice() == [ManifestObservedOnlyReason::UnstableResourceIdentity]
-                ));
-            },
-        );
-    }
-
-    #[test]
-    fn digest_sort_records_only_the_first_rejected_comparison_attempt() {
-        let limits = ResourceLimits::default();
-        with_store_body(
-            limits.clone(),
-            ImportOperationControl::default(),
-            |exec, _account| {
-                let scratch_baseline = exec
-                    .dimension_state(ImportDimension::ScratchBytes)
-                    .unwrap()
-                    .live_bytes();
-                let forced_digest = ManifestDigest::of(b"forced-relation-digest");
-                let first = digested_manifest_relation_for_test(exec, forced_digest, "first.asset");
-                let second =
-                    digested_manifest_relation_for_test(exec, forced_digest, "second.asset");
-                let digested = accounted_manifest_values(exec, vec![first, second]);
-                exec.tighten_dimension_policy(
-                    ImportDimension::InputManifestWork,
-                    DimensionPolicy::counter(0, 0, 0),
-                )
-                .unwrap();
-
-                assert!(fold_manifest_relations(exec, digested).is_err());
-                let work = exec
-                    .dimension_state(ImportDimension::InputManifestWork)
-                    .unwrap();
-                assert_eq!(work.attempted(), 1);
-                assert_eq!(work.consumed(), 0);
-                assert_eq!(
-                    exec.dimension_state(ImportDimension::ScratchBytes)
-                        .unwrap()
-                        .live_bytes(),
-                    scratch_baseline
-                );
-            },
-        );
-    }
-
-    #[test]
-    fn primary_only_manifest_is_complete_and_observed_only() {
-        let limits = ResourceLimits::default();
-        with_store_body(
-            limits.clone(),
-            ImportOperationControl::default(),
-            |exec, _account| {
-                let authority = AuthorityDomain::default();
-                let path = AssetPath::new("models/main.obj").unwrap();
-                let mut graph = ResourceGraph::new(limits);
-                graph
-                    .bind_primary(exec, &authority, &path, b"v 0 0 0")
-                    .unwrap();
-                let node = graph.nodes.first().unwrap();
-                let node_hash_work = u64::try_from(
-                    node_class_len(
-                        &node.public_identity,
-                        node.byte_length,
-                        node.content_digest,
-                        &[],
-                    )
-                    .unwrap(),
-                )
-                .unwrap();
-                graph.seal(exec).unwrap();
-                let manifest = graph.take_manifest().unwrap();
-                let canonical = manifest.canonical_bytes().unwrap();
-                let expected_digest = [
-                    0x69, 0x67, 0x8e, 0x43, 0xf1, 0xde, 0x95, 0xd9, 0x01, 0x3c, 0xf1, 0x6d, 0x22,
-                    0x62, 0x0b, 0x14, 0x7a, 0xcd, 0x0b, 0xd7, 0x22, 0xa8, 0x44, 0xfc, 0xcf, 0x32,
-                    0x8e, 0xd5, 0x3b, 0x5b, 0xcd, 0x68,
-                ];
-                assert_eq!(canonical.len(), 5_327);
-                assert_eq!(manifest.digest().as_bytes(), expected_digest);
-                assert_eq!(ManifestDigest::of(&canonical).as_bytes(), expected_digest);
-                let manifest_bytes = exec
-                    .dimension_state(ImportDimension::InputManifestBytes)
-                    .unwrap();
-                assert_eq!(manifest_bytes.attempted(), 5_327);
-                assert_eq!(manifest_bytes.consumed(), 5_327);
-                assert_eq!(manifest_bytes.live_bytes(), 0);
-                let manifest_work = exec
-                    .dimension_state(ImportDimension::InputManifestWork)
-                    .unwrap();
-                // The single-node path scans relation counts and classifies replay/count facts.
-                // It has no graph traversal, digest table initialization or node folding.
-                let expected_work = 2 + node_hash_work + 5_327;
-                assert_eq!(manifest_work.attempted(), expected_work);
-                assert_eq!(manifest_work.consumed(), expected_work);
-                assert_eq!(manifest.schema_version(), 1);
-                assert_eq!(manifest.counts().node_class_count(), 1);
-                assert_eq!(manifest.counts().quotient_relation_record_count(), 0);
-                assert!(matches!(
-                    manifest.replay_status(),
-                    InputReplayStatus::ObservedOnly(reasons)
-                        if reasons.as_slice()
-                            == [ManifestObservedOnlyReason::UnstableResourceIdentity]
-                ));
-            },
-        );
-    }
-
-    #[test]
-    fn node_hash_work_is_admitted_before_manifest_bytes() {
-        let limits = ResourceLimits::default();
-        with_store_body(
-            limits.clone(),
-            ImportOperationControl::default(),
-            |exec, _account| {
-                let authority = AuthorityDomain::default();
-                let path = AssetPath::new("models/main.obj").unwrap();
-                let mut graph = ResourceGraph::new(limits);
-                graph
-                    .bind_primary(exec, &authority, &path, b"v 0 0 0")
-                    .unwrap();
-                let node = graph.nodes.first().unwrap();
-                let node_hash_work = u64::try_from(
-                    node_class_len(
-                        &node.public_identity,
-                        node.byte_length,
-                        node.content_digest,
-                        &[],
-                    )
-                    .unwrap(),
-                )
-                .unwrap();
-                let graph_storage = exec
-                    .dimension_state(ImportDimension::ScratchBytes)
-                    .unwrap()
-                    .live_bytes();
-                const PRE_HASH_WORK: u64 = 1;
-                exec.tighten_dimension_policy(
-                    ImportDimension::InputManifestWork,
-                    DimensionPolicy::counter(PRE_HASH_WORK, PRE_HASH_WORK, 0),
-                )
-                .unwrap();
-
-                assert!(graph.seal(exec).is_err());
-                let work = exec
-                    .dimension_state(ImportDimension::InputManifestWork)
-                    .unwrap();
-                assert_eq!(work.attempted(), PRE_HASH_WORK + node_hash_work);
-                assert_eq!(work.consumed(), PRE_HASH_WORK);
-                assert_eq!(
-                    exec.dimension_state(ImportDimension::InputManifestBytes)
-                        .unwrap()
-                        .attempted(),
-                    0
-                );
-                assert_eq!(
-                    exec.dimension_state(ImportDimension::ScratchBytes)
-                        .unwrap()
-                        .live_bytes(),
-                    graph_storage
-                );
-                assert!(graph.sealed_manifest.is_none());
-            },
-        );
-    }
-
-    #[test]
-    fn canonical_manifest_storage_is_admitted_before_encoding() {
-        let limits = ResourceLimits::default();
-        with_store_body(
-            limits.clone(),
-            ImportOperationControl::default(),
-            |exec, _account| {
-                let authority = AuthorityDomain::default();
-                let path = AssetPath::new("models/main.obj").unwrap();
-                let mut graph = ResourceGraph::new(limits);
-                graph
-                    .bind_primary(exec, &authority, &path, b"v 0 0 0")
-                    .unwrap();
-                exec.tighten_dimension_policy(
-                    ImportDimension::InputManifestBytes,
-                    DimensionPolicy::reservable_bytes(5_327, 5_327, 0, 5_326),
-                )
-                .unwrap();
-
-                assert!(graph.seal(exec).is_err());
-                let manifest_bytes = exec
-                    .dimension_state(ImportDimension::InputManifestBytes)
-                    .unwrap();
-                assert_eq!(manifest_bytes.attempted(), 5_327);
-                assert_eq!(manifest_bytes.consumed(), 0);
-                assert_eq!(manifest_bytes.live_bytes(), 0);
-                assert!(graph.sealed_manifest.is_none());
             },
         );
     }

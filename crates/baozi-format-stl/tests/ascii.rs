@@ -491,7 +491,8 @@ fn live_byte_limit_is_exact_across_parse_and_scene_handoff() -> TestResult {
                 limit,
                 ..
             }) if value == &exact_peak && limit == &excess_limit
-        ))
+        )),
+        "{failure:?}"
     );
     let ImportTerminalCause::Failure(terminal) = failure.ledger().terminal_cause() else {
         panic!("the scope's exact live-byte failure must keep its terminal ledger");

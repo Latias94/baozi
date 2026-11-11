@@ -27,6 +27,10 @@ Use this checklist before adding or promoting a `baozi-format-*` crate.
 - Use `ParseContext::dependency` and the snapshot's origin for every sidecar. Format crates
   receive no raw `AssetIo` or unrestricted path authority. Resolve nested references from the
   resource that declared them, and reuse the host's immutable dependency snapshots.
+- The host records acquired resources and each original dependency request in `ImportResources`.
+  Formats supply real origins, references and source locators; they construct no resource transcript,
+  replay proof or aggregate graph digest. Report-local resource IDs are separate from Scene/source
+  IDs. Optional unavailability must retain its actual typed reason and declared requirement.
 - Parse through the same mutable `ParseContext` used for submission. Read stable input through
   `primary_bytes`, create typed scratch with `vec`, `string` or `ordered_map`, and grow it with
   the context's fallible `reserve`, `push`, `extend`, `append` and `insert` services.

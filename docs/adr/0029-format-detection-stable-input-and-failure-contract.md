@@ -142,10 +142,16 @@ hint required by rule 6 but grants no parse, resource, recovery, or validation e
 
 ### Failure Evidence
 
-Detection evidence is immutable and included in both success reports and every later failure after
-detection. A failure records the source identity, last completed internal lifecycle phase, selected
-format when any, all candidate outcomes, bounded diagnostics, and ledger snapshot. The parser cannot
-replace or omit this evidence.
+Detection uses the full bounded candidate outcomes to make its order-independent selection.
+Successful `ImportReport` and detached `ImportEvidence` retain only `selected_detection()` and its
+actual detail; they do not own a transcript of unsuccessful detectors. The old success-side
+`detection_evidence()` accessor is removed rather than reinterpreted as a one-row transcript.
+
+An import failure after detection retains the source identity, last completed lifecycle phase,
+selected format when any, original candidate outcomes, bounded diagnostics and ledger snapshot.
+`ImportFailure::detection_evidence()` remains the failure diagnostic view. The parser cannot replace
+that evidence, and removing the success transcript does not weaken forced-format contradiction,
+ambiguity or detector-fault classification.
 
 The last-completed phase is outcome evidence owned by the session; it is not a public enum a parser or
 caller can assign. A `ValidatedScene` proof is likewise distinct from phase evidence.
@@ -173,7 +179,7 @@ sequenceDiagram
     Registry-->>Session: selection or typed failure + sorted evidence
     Session->>Parser: ParseScope borrowing same backing store
     Parser-->>Session: Scene draft or typed cause
-    Session-->>Facade: one outcome retaining detection evidence
+    Session-->>Facade: selected evidence on success; candidate outcomes on failure
 ```
 
 ## Alternatives Considered
@@ -231,8 +237,8 @@ Negative:
 | Direct-byte evidence | Physical-open attempted and consumed are both zero; logical primary/total byte admission precedes input processing, and borrowed input creates no physical live charge. |
 | Direct-byte authority | Reused public source labels do not reuse the fresh session authority domain; dependency requests perform no backend open and required dependencies fail. |
 | Probe boundaries | Zero, below, exact, and above probe limits distinguish `Inconclusive` from `NoMatch`. |
-| Order independence | Every registration permutation yields identical selected format, ambiguity, and sorted evidence. |
+| Order independence | Every registration permutation yields identical selected format and ambiguity; failure evidence is sorted independently of registration. |
 | Fault aggregation | Greedy/faulting/valid detector combinations follow the strongest-match and no-clean-unsupported rules. |
 | Forced/preferred behavior | Forced success, contradiction, inconclusive authority, and fault are explicit tests; preferred-versus-extension conflicts at `Certain`, `Likely`, and `Maybe` prove the complete ordering. |
-| Evidence retention | Parse, validation, cancellation, and postprocess failures retain unchanged detection evidence. |
+| Evidence retention | Successful reports retain selected detection detail; parse, validation and cancellation failures retain their original candidate outcomes. |
 | Panic boundary | An unwindable detector panic becomes bounded `Fault` evidence and cannot poison other candidates. |

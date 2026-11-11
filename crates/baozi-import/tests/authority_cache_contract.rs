@@ -8,10 +8,9 @@ use baozi_import::{
     Format, FormatCapability, FormatDescriptor, FormatEncoding, ImportCause, ImportConfigOverlay,
     ImportDimension, ImportFailure, ImportLedgerSnapshot, ImportLossKind, ImportOperationControl,
     ImportPlan, ImportReport, ImportRequest, ImportRequestLayer, ImportResult, LossPolicy,
-    ManifestReference, ManifestRelationOutcome, ManifestResourceIdentityStability,
-    ManifestSessionDependentReason, ManifestUnavailableClass, ManifestUnavailableReplay,
     NoFormatOptions, OptionCompileError, OptionCompileLimits, ParseContext, ParseResult,
     ReadConfidence, ReadHint, RegistryBuildLimits, RegistryBuildScope, RegistryBuilder,
+    ResourceIdentityStability, ResourceReference, ResourceRequestOutcome, ResourceUnavailableClass,
     ScopeAbortCause,
 };
 use baozi_io::{
@@ -577,16 +576,20 @@ fn same_logical_path_in_distinct_authority_domains_has_distinct_snapshots() {
     assert_dimension(report.ledger(), ImportDimension::DependencyReference, 2, 2);
     assert_dimension(report.ledger(), ImportDimension::AssetOpen, 3, 3);
     assert_dimension(report.ledger(), ImportDimension::DependencyBytes, 22, 22);
-    let manifest = report.successful_input_manifest();
-    assert_eq!(manifest.counts().node_class_count(), 3);
-    assert_eq!(manifest.counts().quotient_relation_record_count(), 2);
-    assert_eq!(manifest.counts().relation_occurrence_count(), 2);
-    assert_eq!(manifest.counts().available_relation_record_count(), 2);
-    assert_eq!(manifest.counts().available_relation_occurrence_count(), 2);
-    assert_eq!(manifest.counts().maximum_depth(), 1);
-    assert!(manifest.node_classes().iter().all(|class| matches!(
+    let observations = report.resources();
+    assert_eq!(observations.acquired().len(), 3);
+    assert_eq!(observations.requests().len(), 2);
+    assert_eq!(
+        observations
+            .requests()
+            .iter()
+            .filter(|request| matches!(request.outcome(), ResourceRequestOutcome::Available { .. }))
+            .count(),
+        2
+    );
+    assert!(observations.acquired().iter().all(|class| matches!(
         class.identity().stability(),
-        ManifestResourceIdentityStability::SessionOpaque(_)
+        ResourceIdentityStability::SessionOpaque(_)
     )));
 }
 
@@ -844,64 +847,83 @@ fn denied_alias_is_authorized_before_an_allowed_cache_entry_can_be_reused() {
 }
 
 #[test]
-fn optional_normalization_rejection_is_a_rejected_manifest_reference() {
-    let source = AssetPath::new("models/asset.invalid-reference").unwrap();
-    let role = role("material.optional");
-    let importer = DependencySequenceImporter::new(
-        "dev.baozi.test.invalid-reference",
-        "invalid-reference",
-        vec![(role.clone(), DependencyRequirement::Optional)],
-        vec![optional(&role, "/outside.bin")],
-    );
-    let request = prepared_request(
-        importer,
-        ImportConfigOverlay::default().with_loss_policy(
-            LossPolicy::preserve_or_fail().allow(ImportLossKind::OptionalDependencyUnavailable),
-        ),
-    );
-    let resolver = RoutingResolver::new(Vec::new(), Vec::new(), None);
-    let primary = primary_io(&source);
-
-    let report = import_with_resolver(&request, &primary, source.clone(), &resolver)
-        .expect("optional normalization rejection must produce a successful lossy import");
-
-    assert_eq!(
-        resolver.call_count(),
-        0,
-        "normalization rejection must happen before dependency authorization"
-    );
-    assert_eq!(report.optional_dependency_evidence().len(), 1);
-    let evidence = &report.optional_dependency_evidence()[0];
-    assert!(evidence.identity().is_none());
-    assert_eq!(evidence.owner(), &CauseOwner::Io);
-
-    let manifest = report.successful_input_manifest();
-    assert_eq!(manifest.counts().node_class_count(), 1);
-    assert_eq!(manifest.counts().quotient_relation_record_count(), 1);
-    assert_eq!(manifest.counts().unavailable_relation_record_count(), 1);
-    let relation = &manifest.node_classes()[0].outgoing_relations()[0];
-    let ManifestReference::Rejected {
-        class,
-        code,
-        reference_digest,
-    } = relation.reference()
-    else {
-        panic!("normalization rejection must not masquerade as a normalized resource identity");
-    };
-    assert_eq!(*class, ManifestUnavailableClass::Reference);
-    assert_eq!(code.as_str(), "path-rejected");
-    assert_ne!(reference_digest.as_bytes(), [0; 32]);
-    assert!(matches!(
-        relation.outcome(),
-        ManifestRelationOutcome::Unavailable {
-            class: ManifestUnavailableClass::Reference,
-            code,
-            identity_evidence: None,
-            replay: ManifestUnavailableReplay::SessionDependent(
-                ManifestSessionDependentReason::UnregisteredSemanticBasis
-            ),
-        } if code.as_str() == "path-rejected"
-    ));
+fn normalization_rejection_redacts_unsafe_text_for_required_and_optional_requests() {
+    for reference in [
+        "/outside.bin",
+        "/Users/private/secret-model.bin",
+        "https://private-user:private-password@private-host/model.bin?private-token=secret",
+    ] {
+        for requirement in [
+            DependencyRequirement::Required,
+            DependencyRequirement::Optional,
+        ] {
+            let source = AssetPath::new("models/asset.invalid-reference").unwrap();
+            let role = role("material.reference");
+            let step = if requirement == DependencyRequirement::Required {
+                required(&role, reference)
+            } else {
+                optional(&role, reference)
+            };
+            let importer = DependencySequenceImporter::new(
+                "dev.baozi.test.invalid-reference",
+                "invalid-reference",
+                vec![(role, requirement)],
+                vec![step],
+            );
+            let request = prepared_request(
+                importer,
+                ImportConfigOverlay::default().with_loss_policy(
+                    LossPolicy::preserve_or_fail()
+                        .allow(ImportLossKind::OptionalDependencyUnavailable),
+                ),
+            );
+            let resolver = RoutingResolver::new(Vec::new(), Vec::new(), None);
+            let primary = primary_io(&source);
+            let result = import_with_resolver(&request, &primary, source, &resolver);
+            assert_eq!(
+                resolver.call_count(),
+                0,
+                "normalization must reject before authorization"
+            );
+            if requirement == DependencyRequirement::Required {
+                let failure = result.unwrap_err();
+                let context = failure.cause().dependency_context().unwrap();
+                assert_eq!(context.requested_reference(), None);
+                assert!(context.requested_reference_is_redacted());
+                assert_eq!(context.requested_reference_bytes(), reference.len());
+                let debug = format!("{failure:?}");
+                assert!(!debug.contains(reference));
+                assert!(!debug.contains("private-password"));
+                assert!(!failure.to_string().contains(reference));
+                continue;
+            }
+            let report = result.unwrap();
+            assert_eq!(report.optional_dependency_evidence().len(), 1);
+            assert!(
+                report.optional_dependency_evidence()[0]
+                    .identity()
+                    .is_none()
+            );
+            let observed = report.resources();
+            assert_eq!(observed.acquired().len(), 1);
+            assert_eq!(observed.requests().len(), 1);
+            let relation = &observed.requests()[0];
+            assert!(
+                matches!(relation.reference(), ResourceReference::Rejected { class: ResourceUnavailableClass::Reference, code } if code.as_str() == "path-rejected")
+            );
+            assert!(
+                matches!(relation.outcome(), ResourceRequestOutcome::Unavailable { class: ResourceUnavailableClass::Reference, code, identity_evidence: None } if code.as_str() == "path-rejected")
+            );
+            assert_eq!(relation.authored_reference().spelling(), None);
+            assert!(relation.authored_reference().redacted());
+            assert_eq!(relation.authored_reference().byte_length(), reference.len());
+            assert!(!relation.authored_reference().truncated());
+            for debug in [format!("{observed:?}"), format!("{report:?}")] {
+                assert!(!debug.contains(reference));
+                assert!(!debug.contains("private-password"));
+            }
+        }
+    }
 }
 
 #[test]
@@ -974,4 +996,114 @@ fn requiredness_and_loss_disposition_share_one_physical_failure_but_bill_each_re
     assert_dimension(failure.ledger(), ImportDimension::AssetOpen, 2, 1);
     assert_dimension(failure.ledger(), ImportDimension::DependencyBytes, 0, 0);
     assert_eq!(failure.ledger().current_live_bytes(), 0);
+}
+
+#[test]
+fn equal_labels_and_bytes_acquired_under_distinct_authorities_keep_distinct_report_ids() {
+    let source = AssetPath::new("models/asset.equal-authorities").unwrap();
+    let path = source.resolve_from_file("shared.bin").unwrap();
+    let buffer_role = role("buffer.required");
+    let importer = DependencySequenceImporter::new(
+        "dev.baozi.test.equal-authorities",
+        "equal-authorities",
+        vec![(buffer_role.clone(), DependencyRequirement::Required)],
+        vec![
+            required(&buffer_role, "shared.bin"),
+            required(&buffer_role, "./shared.bin"),
+        ],
+    );
+    let request = prepared_request(importer, ImportConfigOverlay::default());
+    let resolver = AlternatingNamespaceResolver::new(
+        CountingMemoryIo::with_asset(path.clone(), b"same"),
+        CountingMemoryIo::with_asset(path, b"same"),
+    );
+    let primary = primary_io(&source);
+    let report = import_with_resolver(&request, &primary, source, &resolver).unwrap();
+    let resources = report.resources();
+    assert_eq!(resources.acquired().len(), 3);
+    assert_eq!(resources.requests().len(), 2);
+    let targets: Vec<_> = resources
+        .requests()
+        .iter()
+        .map(|request| {
+            assert_eq!(request.origin(), resources.primary());
+            let ResourceRequestOutcome::Available { target } = request.outcome() else {
+                panic!("available request")
+            };
+            *target
+        })
+        .collect();
+    assert_ne!(targets[0], targets[1]);
+    let first = resources.resource(targets[0]).unwrap();
+    let second = resources.resource(targets[1]).unwrap();
+    assert_eq!(first.identity(), second.identity());
+    assert_eq!(first.content_digest(), second.content_digest());
+    assert_eq!(first.byte_length(), 4);
+    assert_eq!(second.byte_length(), 4);
+    assert_eq!(
+        resources.requests()[0].authored_reference().spelling(),
+        Some("shared.bin")
+    );
+    assert_eq!(
+        resources.requests()[1].authored_reference().spelling(),
+        Some("./shared.bin")
+    );
+    assert_eq!(resolver.call_count(), 2);
+    assert_eq!(resolver.backend_open_count(0), 1);
+    assert_eq!(resolver.backend_open_count(1), 1);
+}
+
+#[test]
+fn fresh_session_observes_availability_changes_without_reusing_a_prior_failure() {
+    let source = AssetPath::new("models/asset.changed-availability").unwrap();
+    let path = source.resolve_from_file("shared.bin").unwrap();
+    let optional_role = role("material.optional");
+    let importer = DependencySequenceImporter::new(
+        "dev.baozi.test.changed-availability",
+        "changed-availability",
+        vec![(optional_role.clone(), DependencyRequirement::Optional)],
+        vec![
+            optional(&optional_role, "shared.bin"),
+            optional(&optional_role, "./shared.bin"),
+        ],
+    );
+    let request = prepared_request(
+        importer,
+        ImportConfigOverlay::default().with_loss_policy(
+            LossPolicy::preserve_or_fail().allow(ImportLossKind::OptionalDependencyUnavailable),
+        ),
+    );
+    let resolver = RoutingResolver::new(
+        vec![CountingMemoryIo::empty()],
+        vec![ResolverRoute {
+            role: optional_role,
+            backend: 0,
+        }],
+        None,
+    );
+    let primary = primary_io(&source);
+    let missing = import_with_resolver(&request, &primary, source.clone(), &resolver).unwrap();
+    assert_eq!(missing.resources().acquired().len(), 1);
+    assert_eq!(missing.resources().requests().len(), 2);
+    assert_eq!(resolver.backend_open_count(0), 1);
+    for request in missing.resources().requests() {
+        assert!(
+            matches!(request.outcome(), ResourceRequestOutcome::Unavailable { code, .. } if code.as_str() == "missing")
+        );
+    }
+    resolver.backends[0]
+        .inner
+        .try_insert(path, Arc::from(&b"now available"[..]))
+        .unwrap();
+    let available = import_with_resolver(&request, &primary, source, &resolver).unwrap();
+    assert_eq!(available.resources().acquired().len(), 2);
+    assert_eq!(available.resources().requests().len(), 2);
+    assert_eq!(resolver.backend_open_count(0), 2);
+    for request in available.resources().requests() {
+        assert!(matches!(
+            request.outcome(),
+            ResourceRequestOutcome::Available { .. }
+        ));
+    }
+    assert_eq!(missing.resources().acquired().len(), 1);
 }

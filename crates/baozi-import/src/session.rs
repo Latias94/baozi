@@ -23,7 +23,7 @@ use crate::outcome::{
 };
 use crate::registry::{ParseInvocationError, RegistryEntry};
 use crate::request::ImportPlan;
-use crate::resource_graph::{ResourceGraph, SuccessfulInputManifest};
+use crate::resource_graph::{ImportResources, ResourceGraph};
 use crate::scope::{
     FailureEvidenceStorage, ParseContext, ParseContextParts, ParseFailureKind, read_opened_asset,
 };
@@ -283,12 +283,12 @@ struct ImportSessionData<'input> {
 
 #[allow(
     clippy::large_enum_variant,
-    reason = "owned manifest and original accounted cause remain inline through retained body cleanup"
+    reason = "owned resource observations and original accounted cause remain inline through retained body cleanup"
 )]
 enum ImportSessionStaging {
     Success {
         format: Arc<crate::FormatDescriptor>,
-        successful_input_manifest: SuccessfulInputManifest,
+        resources: ImportResources,
     },
     Failure {
         selected_format: Option<FormatId>,
@@ -676,112 +676,53 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
             };
         }
 
-        let mut candidates = AccountedVec::new();
-        self.store
-            .with_root_execution(|exec| {
-                candidates.try_reserve(entries.len(), "detection-candidate-ranking", |bytes| {
-                    reserve_required_bytes(
-                        exec,
-                        ImportLedgerPhase::Detection,
-                        ImportDimension::ScratchBytes,
-                        bytes,
-                    )
-                })
-            })
-            .map_err(Self::scope_cause)?;
-        for candidate in
-            entries
-                .iter()
-                .zip(self.data.detection.iter())
-                .filter_map(|(entry, evidence)| match evidence.outcome() {
-                    DetectionOutcome::Match(confidence) => Some((entry.clone(), *confidence)),
-                    _ => None,
-                })
-        {
-            candidates.try_push_reserved(candidate).map_err(|_| {
-                Self::scope_cause(ScopeAbortCause::DescriptorContract {
-                    code: "detection-ranking-slots-not-admitted",
-                })
-            })?;
-        }
-        let strong = candidates
+        let strongest = self
+            .data
+            .detection
             .iter()
-            .map(|(_, confidence)| *confidence)
-            .filter(|confidence| *confidence >= ReadConfidence::Likely)
+            .filter_map(|evidence| match evidence.outcome() {
+                DetectionOutcome::Match(confidence) => Some(*confidence),
+                _ => None,
+            })
             .max();
-        if let Some(strongest) = strong {
-            candidates.retain(|(_, confidence)| *confidence == strongest);
-            return self.break_tie(candidates, true);
-        }
-
-        candidates.retain(|(_, confidence)| *confidence == ReadConfidence::Maybe);
-        self.break_tie(candidates, false)
-    }
-
-    fn break_tie(
-        &mut self,
-        candidates: AccountedVec<(RegistryEntry, ReadConfidence)>,
-        unique_unhinted_allowed: bool,
-    ) -> Result<RegistryEntry, ImportCause> {
-        if candidates.is_empty() {
+        let Some(strongest) = strongest else {
             return Err(self.no_selection_cause());
-        }
-        if candidates.len() == 1 && unique_unhinted_allowed {
-            return Ok(candidates[0].0.clone());
+        };
+        let candidates = || {
+            entries.iter().zip(self.data.detection.iter()).filter_map(|(entry, evidence)| {
+            matches!(evidence.outcome(), DetectionOutcome::Match(confidence) if *confidence == strongest).then_some(entry)
+        })
+        };
+        let count = candidates().count();
+        let unique_unhinted_allowed = strongest >= ReadConfidence::Likely;
+        if count == 1 && unique_unhinted_allowed {
+            return Ok(candidates().next().expect("one matching detector").clone());
         }
         if let FormatSelection::Preferred(preferred) = self.request.config().format_selection()
-            && let Some((entry, _)) = candidates
-                .iter()
-                .find(|(entry, _)| entry.format_id() == preferred)
+            && let Some(entry) = candidates().find(|entry| entry.format_id() == preferred)
         {
             return Ok(entry.clone());
         }
-        let mut extension_matches = AccountedVec::new();
-        self.store
-            .with_root_execution(|exec| {
-                extension_matches.try_reserve(
-                    candidates.len(),
-                    "extension-detection-candidates",
-                    |bytes| {
-                        reserve_required_bytes(
-                            exec,
-                            ImportLedgerPhase::Detection,
-                            ImportDimension::ScratchBytes,
-                            bytes,
-                        )
-                    },
-                )
-            })
-            .map_err(Self::scope_cause)?;
-        if let Some(extension) = self.data.source.extension() {
-            for candidate in candidates.iter().filter(|(entry, _)| {
+        let source_extension = self.data.source.extension();
+        let mut extension_matches = candidates().filter(|entry| {
+            source_extension.is_some_and(|extension| {
                 entry
                     .descriptor()
                     .extensions()
                     .any(|candidate| candidate.eq_ignore_ascii_case(extension))
-            }) {
-                extension_matches
-                    .try_push_reserved(candidate)
-                    .map_err(|_| {
-                        Self::scope_cause(ScopeAbortCause::DescriptorContract {
-                            code: "extension-detection-slots-not-admitted",
-                        })
-                    })?;
-            }
+            })
+        });
+        let first = extension_matches.next();
+        let multiple_extensions = extension_matches.next().is_some();
+        if let Some(entry) = first
+            && !multiple_extensions
+        {
+            return Ok(entry.clone());
         }
-        match &*extension_matches {
-            [(entry, _)] => Ok((*entry).clone()),
-            [] if candidates.len() == 1 && unique_unhinted_allowed => Ok(candidates[0].0.clone()),
-            [] if unique_unhinted_allowed => {
-                drop(extension_matches);
-                self.ambiguous(candidates)
-            }
-            [] => Err(self.no_selection_cause()),
-            _ => {
-                drop(extension_matches);
-                self.ambiguous(candidates)
-            }
+        if first.is_none() && !unique_unhinted_allowed {
+            return Err(self.no_selection_cause());
         }
+        self.ambiguous(entries, strongest, count)
     }
 
     fn no_selection_cause(&self) -> ImportCause {
@@ -813,12 +754,14 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
 
     fn ambiguous(
         &mut self,
-        mut candidates: AccountedVec<(RegistryEntry, ReadConfidence)>,
+        entries: &[RegistryEntry],
+        strongest: ReadConfidence,
+        count: usize,
     ) -> Result<RegistryEntry, ImportCause> {
         let mut format_ids = AccountedVec::new();
         self.store
             .with_root_execution(|exec| {
-                format_ids.try_reserve(candidates.len(), "ambiguous-format-candidates", |bytes| {
+                format_ids.try_reserve(count, "ambiguous-format-candidates", |bytes| {
                     reserve_retained_bytes(
                         exec,
                         ImportLedgerPhase::OutcomeFinalization,
@@ -828,16 +771,18 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
                 })
             })
             .map_err(Self::scope_cause)?;
-        while let Some((entry, _)) = candidates.pop() {
-            format_ids
-                .try_push_reserved(entry.format_id().clone())
-                .map_err(|_| {
-                    Self::scope_cause(ScopeAbortCause::DescriptorContract {
-                        code: "ambiguous-format-candidate-slots-not-admitted",
-                    })
-                })?;
+        for (entry, evidence) in entries.iter().zip(self.data.detection.iter()) {
+            if matches!(evidence.outcome(), DetectionOutcome::Match(confidence) if *confidence == strongest)
+            {
+                format_ids
+                    .try_push_reserved(entry.format_id().clone())
+                    .map_err(|_| {
+                        Self::scope_cause(ScopeAbortCause::DescriptorContract {
+                            code: "ambiguous-format-candidate-slots-not-admitted",
+                        })
+                    })?;
+            }
         }
-        drop(candidates);
         format_ids.sort_unstable();
         format_ids.dedup();
         let candidates = self
@@ -1087,7 +1032,7 @@ impl ImportSessionData<'_> {
                 boundary: TrustedExtensionBoundary::Importer,
                 code: "scene-without-selected-format",
             })?;
-        let successful_input_manifest = self
+        let resources = self
             .resource_graph
             .as_mut()
             .ok_or(ScopeAbortCause::DescriptorContract {
@@ -1096,14 +1041,11 @@ impl ImportSessionData<'_> {
             .and_then(|graph| {
                 graph
                     .get_mut()
-                    .take_manifest()
+                    .take_resources()
                     .map_err(|cause| cause.into_scope_cause())
             })
             .map_err(|cause| ImportCause::Scope(ScopeAbort::new(cause)))?;
-        Ok(ImportSessionStaging::Success {
-            format,
-            successful_input_manifest,
-        })
+        Ok(ImportSessionStaging::Success { format, resources })
     }
 
     fn finalization_error(&self) -> ImportRunError {
@@ -1126,10 +1068,9 @@ impl ImportSessionData<'_> {
             .take()
             .ok_or_else(|| self.finalization_error())?
         {
-            ImportSessionStaging::Success {
-                format,
-                successful_input_manifest,
-            } => self.finish_success(terminal, format, successful_input_manifest),
+            ImportSessionStaging::Success { format, resources } => {
+                self.finish_success(terminal, format, resources)
+            }
             ImportSessionStaging::Failure {
                 selected_format,
                 cause,
@@ -1142,7 +1083,7 @@ impl ImportSessionData<'_> {
         self,
         terminal: ImportStoreTerminalOutcome,
         format: Arc<crate::FormatDescriptor>,
-        successful_input_manifest: SuccessfulInputManifest,
+        resources: ImportResources,
     ) -> ImportResult<ImportReport> {
         let staging = self
             .report
@@ -1170,7 +1111,7 @@ impl ImportSessionData<'_> {
                     optional_dependency_evidence,
                     loss_evidence,
                     source_scope_record,
-                    successful_input_manifest,
+                    resources,
                     ledger: crate::ImportLedgerSnapshot::from_store(evidence),
                     last_completed,
                 }))

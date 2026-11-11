@@ -29,10 +29,14 @@ performance goal. It replaces the previous policy of considering only small chan
 all internal Store protocols and failure schedules. Historical experiments retain their results;
 their scope restrictions do not prohibit this newly authorized replacement.
 
-The decision is adopted; the runtime replacement is not yet implemented or performance-qualified.
+S1 is committed as `9058646`: ordinary import consumes one direct session, and its affected
+55-memory-lane comparison records 32 repeated gains and one repeated regression. S4 replaces
+resource/replay products with observations and migrates detection results; its
+[qualification](../reviews/2026-11-11-resource-observations.md) records two repeated gains,
+no new repeated regression and 24/55 then 23/55 endpoints still above 3x Assimp.
+S2, S3, S5 and final S6 acceptance remain open.
 Until each affected route switches, its current ADR describes the current implementation. Amend
-ADRs 0044–0047 and the format onboarding material with the corresponding implementation change;
-do not present a plan as already implemented architecture.
+ADRs 0044–0047 and the format onboarding material with the corresponding implementation change.
 
 ## Evidence and limits
 

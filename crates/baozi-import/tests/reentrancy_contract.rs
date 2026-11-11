@@ -275,7 +275,7 @@ fn run_concurrently(
 fn assert_equivalent(concurrent: &ImportReport, serial: &ImportReport) {
     assert_eq!(concurrent.source(), serial.source());
     assert_eq!(concurrent.format().id(), serial.format().id());
-    assert_eq!(concurrent.detection_evidence(), serial.detection_evidence());
+    assert_eq!(concurrent.selected_detection(), serial.selected_detection());
     assert_eq!(concurrent.diagnostics(), serial.diagnostics());
     assert_eq!(concurrent.diagnostic_summary(), serial.diagnostic_summary());
     let concurrent_losses = concurrent.loss_evidence();

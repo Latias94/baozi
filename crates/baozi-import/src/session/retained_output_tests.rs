@@ -202,7 +202,7 @@ fn start_store_with_control(
 }
 
 #[test]
-fn successful_manifest_and_evidence_keep_their_physical_storage_after_scene_drop() {
+fn successful_observations_and_evidence_keep_their_physical_storage_after_scene_drop() {
     let (result, factory) = run(&request(false));
     let report = result.unwrap();
     assert!(!report.optional_dependency_evidence().is_empty());
@@ -222,8 +222,8 @@ fn successful_manifest_and_evidence_keep_their_physical_storage_after_scene_drop
     assert!(source.len() > 300);
     assert!(
         evidence
-            .successful_input_manifest()
-            .node_classes()
+            .resources()
+            .acquired()
             .iter()
             .any(|node| node.identity().value().as_str() == source)
     );
@@ -243,7 +243,7 @@ fn successful_manifest_and_evidence_keep_their_physical_storage_after_scene_drop
     assert_eq!(loss.disposition(), ImportLossDisposition::Applied);
     assert_eq!(loss.source(), evidence.source());
     assert!(
-        evidence.successful_input_manifest().node_classes()[0]
+        evidence.resources().acquired()[0]
             .identity()
             .value()
             .as_str()

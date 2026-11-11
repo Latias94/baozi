@@ -47,8 +47,8 @@ capabilities, phase evidence, terminal outcome construction, cause preservation,
 handoff. It supersedes ADR 0020, whose private activation states, exhaustive failure matrices, and
 migration-era call sequences remain historical context rather than architectural authority.
 
-ADR 0045 owns canonical Scene construction. ADR 0047 owns operation accounting. ADR 0041 owns the
-resource graph and successful input manifest. This ADR owns the orchestration that consumes those
+ADR 0045 owns canonical Scene construction. ADR 0047 owns operation accounting. ADR 0041 owns
+resource acquisition and original request observations. This ADR owns the orchestration that consumes those
 modules into exactly one import result.
 
 Acceptance does not itself claim implementation conformance, format maturity, or release readiness.
@@ -240,14 +240,14 @@ exact control origin. The existing authoritative Scene-validation exception rema
 Optional-dependency loss authority does not turn the hard aggregate `TotalAssetBytes` ceiling into
 an unavailable input. Reject that attempted acquisition with its original ledger cause before
 cache/loss/diagnostic work can obscure it. Acquisition-local per-resource byte/work limits retain
-their separately authorized optional omission and session-dependent manifest semantics.
+their separately authorized optional omission and actual typed unavailable observations.
 
 Successful reports own the validated Scene, ledger snapshot, phase evidence, diagnostics, source
-scope, loss evidence, and any completed successful input manifest. Failures own only evidence that
+scope, loss evidence, and completed `ImportResources` observations. Failures own only evidence that
 was safely finalized. Actual container and path storage moves into these outcomes with its central
 physical lease; moving to a terminal draft never releases a live token while retaining an unowned
 allocation. `ImportEvidence` remains an independent owner when a caller moves out or drops the Scene.
-Rich failure and minimal fallback retain the same safely captured evidence, including bounded
+Structured and minimal failures retain the same safely captured evidence, including bounded
 required-dependency context and format failure detail. Replacing a failure cause destroys its old
 payload before releasing its matching lease. Handoff allocates and copies no output storage.
 Postprocess begins a separate operation and is never an import phase.

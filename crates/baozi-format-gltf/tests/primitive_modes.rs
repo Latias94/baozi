@@ -3,8 +3,8 @@ mod common;
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::authoring::{AttributeDomain, MorphDeltaSemantic, Vec3};
 use baozi_import::{
-    ImportCause, ImportDimension, ImportFailure, ImportReport, ImportTerminalFailureClass,
-    MetadataOwnerRef, MetadataValueRef, SourceObjectKind, SourceScopeDisposition,
+    ImportCause, ImportDimension, ImportFailure, ImportReport, LedgerCause, MetadataOwnerRef,
+    MetadataValueRef, ScopeAbortCause, SourceObjectKind, SourceScopeDisposition,
     SourceScopeEntityKind,
 };
 use common::{
@@ -534,10 +534,10 @@ fn mixed_modes_keep_order_shared_accessors_deformation_and_source_owned_extras()
         assert_counter(&report, ImportDimension::AssetOpen, 2);
         assert_counter(&report, ImportDimension::Faces, 30);
         assert_counter(&report, ImportDimension::TopologyCells, 42);
-        let manifest = report.successful_input_manifest();
-        assert_eq!(manifest.counts().node_class_count(), 2);
-        let mut resources: Vec<_> = manifest
-            .node_classes()
+        let observations = report.resources();
+        assert_eq!(observations.acquired().len(), 2);
+        let mut resources: Vec<_> = observations
+            .acquired()
             .iter()
             .map(|class| class.identity().value().as_str())
             .collect();
@@ -763,10 +763,17 @@ fn fan_import_admits_exact_total_work_and_rejects_one_less_at_publication() -> T
     )?;
     assert!(diagnostics.is_empty());
     let failure = expected_error(result)?;
-    // This final work unit belongs to central publication, after the parser scope is gone.
     assert!(
-        matches!(failure.cause(), ImportCause::OperationTerminal(terminal)
-        if terminal.class() == ImportTerminalFailureClass::Ledger)
+        matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
+            abort.cause(),
+            ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
+                dimension: ImportDimension::WorkUnits,
+                value,
+                limit,
+                ..
+            }) if *value == attempted && *limit == attempted - 1
+        )),
+        "{failure:?}"
     );
     assert_eq!(failure.ledger().committed_scene_publications(), 0);
     assert!(
