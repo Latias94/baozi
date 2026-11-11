@@ -1,30 +1,33 @@
-//! The concrete operation policy for a direct, same-account Scene edit.
+//! One direct, same-account Scene edit and its actual resource roles.
 
 use std::num::{NonZeroU32, NonZeroU64};
 
-use baozi_core::__scene_integration::integration::SceneEditTransaction;
+use baozi_core::__scene_integration::integration::scene_output_lineage;
+use baozi_core::ValidatedScene;
+#[cfg(test)]
+use baozi_operation::__retained_store_integration::authority::DirectStoreFinished;
 use baozi_operation::__retained_store_integration::authority::{
-    FiniteRetainedStoreOperation, FiniteRetainedStoreStartPlan, FiniteStoreEntry,
-    FiniteStoreExitError, FiniteStoreInvocationRoot, FiniteStoreLedgerPlan,
-    FiniteStoreOutputAssembly, PendingFiniteStoreOperation, RetainedStoreReservation,
-    RetainedStoreSharePlan, RetainedStoreWriterPlan, StoreActionExecution, StoreOutputPolicy,
+    DirectStoreOperation, RetainedStoreReservation, RetainedStoreSharePlan, StoreActionExecution,
+    StoreExecutionPolicy,
 };
 use baozi_operation::{
-    CapacityPlan, DimensionPolicy, FinalProgress, RetainedStoreBatchLimits,
-    RetainedStoreBlockTablePlan, RetainedStoreFailureTerminalWorkPlan, StoreDimensionKey,
-    StoreDimensionSemanticId, StoreFallbackEnvelope, StoreKeyDomain, StorePhaseKey,
-    StorePhaseSemanticId, StoreRuntimeError, StoreSemanticCatalogId,
+    CapacityPlan, DimensionPolicy, FinalProgress, LedgerLimits, StoreDimensionKey,
+    StoreDimensionSemanticId, StoreKeyDomain, StorePhaseKey, StorePhaseSemanticId,
+    StoreRuntimeError, StoreSemanticCatalogId,
 };
 
-use super::{PostProcessOwner, PostProcessProgressPhase, PostProcessProgressUnit};
+use super::{
+    PostProcessInvocationFailure, PostProcessOwner, PostProcessProgressPhase,
+    PostProcessProgressUnit, RuntimePostProcessControl,
+};
 
 pub(crate) const MAX_WORK: u64 = 100_000_000;
 pub(crate) const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 pub(crate) const REJECTION_CODE: u32 = 0x5050_0001;
 const CATALOG: StoreSemanticCatalogId =
-    StoreSemanticCatalogId::new(*b"baozi-postproc-3", NonZeroU32::MIN);
+    StoreSemanticCatalogId::new(*b"baozi-postproc-3", NonZeroU32::new(2).unwrap());
 
-pub(crate) const WORK_ACTION_CONTRACT: &str = "typed-scene-preparation-actions/v13";
+pub(crate) const WORK_ACTION_CONTRACT: &str = "typed-scene-preparation-actions/v14";
 
 #[derive(Clone, Copy)]
 pub(crate) enum RuntimeDimension {
@@ -32,70 +35,90 @@ pub(crate) enum RuntimeDimension {
     ScratchBytes = 2,
     SceneOutput = 3,
     OutcomeEvidence = 4,
-    FailureTerminalWork = 5,
-    TerminalEvidenceRecords = 6,
 }
 
-pub(crate) type EditRoot =
-    FiniteStoreInvocationRoot<PostProcessOwner, PostProcessProgressPhase, PostProcessProgressUnit>;
+pub(crate) type DirectEditOperation =
+    DirectStoreOperation<PostProcessOwner, PostProcessProgressPhase, PostProcessProgressUnit>;
+pub(crate) type EditInvocationError = PostProcessInvocationFailure;
 
-pub(crate) type EditOperation<'inv> = FiniteRetainedStoreOperation<
-    'inv,
-    PostProcessOwner,
-    PostProcessProgressPhase,
-    PostProcessProgressUnit,
->;
+/// The original operation and the vocabulary needed by owned diagnostics.
+pub(crate) struct EditOperation {
+    pub(crate) direct: DirectEditOperation,
+    pub(crate) domain: StoreKeyDomain,
+    pub(crate) keys: RuntimeKeys,
+}
 
-pub(crate) type EditOutputAssembly<'inv> = FiniteStoreOutputAssembly<
-    'inv,
-    PostProcessOwner,
-    PostProcessProgressPhase,
-    PostProcessProgressUnit,
->;
+impl EditOperation {
+    pub(crate) fn with_action_execution<R, E: From<StoreRuntimeError>>(
+        &mut self,
+        body: impl FnOnce(&mut ActiveRuntime<'_>) -> Result<R, E>,
+    ) -> Result<R, E> {
+        self.direct.with_action_execution(body)
+    }
+}
 
-pub(crate) type EditInvocationError =
-    FiniteStoreExitError<PostProcessOwner, PostProcessProgressPhase, PostProcessProgressUnit>;
+pub(crate) struct RuntimePlan {
+    keys: RuntimeKeys,
+    domain: StoreKeyDomain,
+    limits: LedgerLimits<StoreDimensionKey>,
+}
+
+impl RuntimePlan {
+    pub(crate) const fn keys(&self) -> RuntimeKeys {
+        self.keys
+    }
+
+    #[allow(
+        clippy::result_large_err,
+        reason = "startup failures preserve original inline cause and resources without allocating"
+    )]
+    pub(crate) fn start(
+        self,
+        source: &ValidatedScene,
+        control: RuntimePostProcessControl,
+    ) -> Result<EditOperation, EditInvocationError> {
+        let Self {
+            keys,
+            domain,
+            limits,
+        } = self;
+        match DirectEditOperation::try_new_derived(
+            control,
+            limits,
+            &[keys.planning, keys.validation, keys.publication],
+            scene_output_lineage(source),
+            RetainedStoreSharePlan::new(keys.work, keys.work),
+            keys.execution_policy(),
+            keys.publication,
+        ) {
+            Ok(direct) => Ok(EditOperation {
+                direct,
+                domain,
+                keys,
+            }),
+            Err(cause) => Err(PostProcessInvocationFailure::runtime(cause, domain)),
+        }
+    }
+}
 
 #[cfg(test)]
 pub(crate) fn with_test_operation<T>(
-    scene: &baozi_core::ValidatedScene,
+    scene: &ValidatedScene,
     control: crate::PostProcessControl,
-    mut body: impl for<'inv> FnMut(&mut EditOperation<'inv>, RuntimeKeys) -> T,
-) -> (baozi_operation::__retained_store_integration::authority::PreparedFiniteStoreEvidenceOnlyOutcome, T){
-    use baozi_core::__scene_integration::integration::scene_output_lineage;
-    let (keys, ledger, plan) = plan_selected_runtime(
-        writer_limits().unwrap(),
-        crate::PostProcessBudgets::default(),
-    )
-    .unwrap();
-    let mut root = EditRoot::new();
-    let mut entry = FiniteStoreEntry::new(scene_output_lineage(scene).account());
-    let mut operation = root
-        .bind_output(&mut entry, control.into_runtime(), ledger, plan)
-        .unwrap()
-        .attach()
-        .unwrap();
+    body: impl FnOnce(&mut EditOperation, RuntimeKeys) -> T,
+) -> (
+    DirectStoreFinished<std::convert::Infallible, std::convert::Infallible>,
+    T,
+) {
+    let plan = plan_selected_runtime(crate::PostProcessBudgets::default()).unwrap();
+    let keys = plan.keys();
+    let mut operation = plan.start(scene, control.into_runtime()).unwrap();
     let result = body(&mut operation, keys);
-    drop(body);
-    (
-        operation
-            .prepare_evidence_only_success(final_progress())
-            .unwrap(),
-        result,
-    )
-}
-
-#[expect(
-    clippy::result_large_err,
-    reason = "the original finite error retains its domain and owning residue without allocating on failure"
-)]
-pub(crate) fn finish_unattached(
-    root: &mut EditRoot,
-    entry: &mut FiniteStoreEntry<'_>,
-    pending: Result<PendingFiniteStoreOperation, StoreRuntimeError>,
-) -> Result<baozi_operation::FiniteStoreFacts, EditInvocationError> {
-    let pending = pending.map_err(|cause| root.capture_body_error(cause))?;
-    root.finish_output_unattached(pending, entry, final_progress())
+    let finished = operation
+        .direct
+        .finish_without_output(None, final_progress())
+        .unwrap();
+    (finished, result)
 }
 
 #[derive(Clone, Copy)]
@@ -110,91 +133,60 @@ pub(crate) struct RuntimeKeys {
 }
 
 impl RuntimeKeys {
-    pub(crate) fn output_policy(self) -> StoreOutputPolicy {
-        StoreOutputPolicy {
+    fn execution_policy(self) -> StoreExecutionPolicy<StorePhaseKey, StoreDimensionKey> {
+        StoreExecutionPolicy {
             phase: self.validation,
             work_dimension: self.work,
             scratch_dimension: self.scratch,
             retained_dimension: self.scene_output,
-            output_dimension: self.scene_output,
-            evidence_dimension: self.evidence,
             semantic_bytes_dimension: None,
         }
     }
-
-    pub(crate) fn evidence_plan(
-        self,
-    ) -> Result<RetainedStoreBlockTablePlan, baozi_operation::StorePlanError> {
-        let members = SceneEditTransaction::max_evidence_members();
-        RetainedStoreBlockTablePlan::new(
-            RetainedStoreWriterPlan::new(
-                self.publication,
-                self.evidence,
-                self.evidence,
-                writer_limits()?,
-            ),
-            members,
-            members,
-        )
-    }
 }
 
-pub(crate) fn writer_limits() -> Result<RetainedStoreBatchLimits, baozi_operation::StorePlanError> {
-    RetainedStoreBatchLimits::new(SceneEditTransaction::max_evidence_members() + 1, 4)
+#[allow(
+    clippy::result_large_err,
+    reason = "planning failures preserve original inline cause and resources without allocating"
+)]
+pub(crate) fn plan_runtime() -> Result<RuntimePlan, EditInvocationError> {
+    plan_selected_runtime(crate::PostProcessBudgets::default())
 }
 
-pub(crate) fn plan_runtime(
-    writer_limits: RetainedStoreBatchLimits,
-) -> Option<(
-    RuntimeKeys,
-    FiniteStoreLedgerPlan,
-    FiniteRetainedStoreStartPlan,
-)> {
-    plan_selected_runtime(writer_limits, crate::PostProcessBudgets::default())
-}
-
+#[allow(
+    clippy::result_large_err,
+    reason = "planning failures preserve original inline cause and resources without allocating"
+)]
 pub(crate) fn plan_selected_runtime(
-    writer_limits: RetainedStoreBatchLimits,
     budgets: crate::PostProcessBudgets,
-) -> Option<(
-    RuntimeKeys,
-    FiniteStoreLedgerPlan,
-    FiniteRetainedStoreStartPlan,
-)> {
-    let domain = StoreKeyDomain::try_new(CATALOG).ok()?;
-    let phase =
-        |local| domain.try_admit_phase(StorePhaseSemanticId::new(CATALOG, NonZeroU64::new(local)?));
-    let dimension = |kind| domain.try_admit_dimension(dimension_semantic(kind));
-    let keys = RuntimeKeys {
-        planning: phase(1)?,
-        validation: phase(2)?,
-        publication: phase(3)?,
-        work: dimension(RuntimeDimension::Work)?,
-        scratch: dimension(RuntimeDimension::ScratchBytes)?,
-        scene_output: dimension(RuntimeDimension::SceneOutput)?,
-        evidence: dimension(RuntimeDimension::OutcomeEvidence)?,
+) -> Result<RuntimePlan, EditInvocationError> {
+    let domain =
+        StoreKeyDomain::try_new(CATALOG).map_err(PostProcessInvocationFailure::vocabulary)?;
+    let phase = |local| {
+        domain
+            .try_admit_phase(StorePhaseSemanticId::new(
+                CATALOG,
+                NonZeroU64::new(local).expect("fixed phase identifiers are nonzero"),
+            ))
+            .expect("the fixed phase uses its original catalog")
     };
-    let terminal = dimension(RuntimeDimension::FailureTerminalWork)?;
-    let terminal_records = dimension(RuntimeDimension::TerminalEvidenceRecords)?;
-    // The typed evidence table admits this fixed closure at startup. Origin copies use ordinary
-    // work; typed rejection discards their table and keeps the original minimal fallback.
-    let terminal_work = RetainedStoreFailureTerminalWorkPlan::with_evidence_work(
-        terminal,
-        SceneEditTransaction::max_evidence_members(),
-        SceneEditTransaction::failure_field_work(),
-        SceneEditTransaction::failure_field_work(),
-        budgets.max_work_actions,
-        budgets.max_work_actions,
-    )
-    .ok()?;
+    let dimension = |kind| {
+        domain
+            .try_admit_dimension(dimension_semantic(kind))
+            .expect("the fixed dimension uses its original catalog")
+    };
+    let keys = RuntimeKeys {
+        planning: phase(1),
+        validation: phase(2),
+        publication: phase(3),
+        work: dimension(RuntimeDimension::Work),
+        scratch: dimension(RuntimeDimension::ScratchBytes),
+        scene_output: dimension(RuntimeDimension::SceneOutput),
+        evidence: dimension(RuntimeDimension::OutcomeEvidence),
+    };
     let policies = [
         (
             keys.work,
-            DimensionPolicy::counter(
-                terminal_work.ordinary_attempted_work_limit(),
-                terminal_work.ordinary_consumed_work_limit(),
-                0,
-            ),
+            DimensionPolicy::counter(budgets.max_work_actions, budgets.max_work_actions, 0),
         ),
         (
             keys.scratch,
@@ -202,43 +194,26 @@ pub(crate) fn plan_selected_runtime(
         ),
         (
             keys.scene_output,
-            DimensionPolicy::reservable_bytes(0, 0, 1, budgets.storage_bytes),
+            DimensionPolicy::reservable_bytes(0, 0, 0, budgets.storage_bytes),
         ),
         (
             keys.evidence,
-            DimensionPolicy::reservable_bytes(0, 0, 0, budgets.storage_bytes)
-                .with_published_outcome_evidence_limit(
-                    SceneEditTransaction::max_evidence_members() as u64,
-                ),
-        ),
-        (terminal, terminal_work.requirement().dimension_policy()),
-        (
-            terminal_records,
-            DimensionPolicy::counter(0, 0, 0).with_published_outcome_evidence_limit(2),
+            DimensionPolicy::reservable_bytes(0, 0, 0, budgets.storage_bytes),
         ),
     ];
-    let ledger = FiniteStoreLedgerPlan::try_new(
-        domain,
+    let limits = match LedgerLimits::with_evidence_byte_limit(
         budgets.storage_bytes,
         budgets.storage_bytes,
         policies,
-        [keys.planning, keys.validation, keys.publication],
-    )
-    .ok()?;
-    let start = FiniteRetainedStoreStartPlan::new(
-        RetainedStoreWriterPlan::new(
-            keys.publication,
-            keys.evidence,
-            keys.evidence,
-            writer_limits,
-        ),
-        RetainedStoreSharePlan::new(keys.work, keys.work),
-        StoreFallbackEnvelope::new(REJECTION_CODE),
-        terminal_records,
-        1,
-        terminal_work,
-    );
-    Some((keys, ledger, start))
+    ) {
+        Ok(limits) => limits,
+        Err(cause) => return Err(EditInvocationError::limits(cause, domain)),
+    };
+    Ok(RuntimePlan {
+        keys,
+        domain,
+        limits,
+    })
 }
 
 pub(crate) const fn dimension_semantic(kind: RuntimeDimension) -> StoreDimensionSemanticId {
@@ -257,17 +232,9 @@ pub(crate) const fn final_progress()
     )
 }
 
-/// One concrete execution region; all borrowed roles end before consuming the edit owner.
+/// One concrete execution region on the original numeric loan.
 pub(crate) type ActiveRuntime<'op> =
     StoreActionExecution<'op, PostProcessOwner, PostProcessProgressPhase, PostProcessProgressUnit>;
-
-pub(crate) fn with_execution<R, E: From<StoreRuntimeError>>(
-    operation: &mut EditOperation<'_>,
-    keys: RuntimeKeys,
-    action: impl FnOnce(&mut ActiveRuntime<'_>) -> Result<R, E>,
-) -> Result<R, E> {
-    operation.with_action_execution(keys.work, action)
-}
 
 /// Accounts the actual bounded leaf; control cadence is independent from numeric admission.
 #[allow(

@@ -30,7 +30,7 @@ impl<
     pub fn storage_observation(
         &self,
         dimension: D,
-    ) -> Result<StoreStorageObservation<'op, P, D>, StoreInvocationError<P, D>> {
+    ) -> Result<StoreStorageObservation<'op, P, D>, StoreInvocationError<D>> {
         runtime_ledger(
             self.parts.ordinary.failure,
             self.parts.ordinary.storage.storage_observation(dimension),
@@ -47,7 +47,7 @@ impl<
         &mut self,
         layout: StoreInvocationLayout<'op, N>,
         amounts: [u64; N],
-    ) -> Result<(), StoreInvocationError<P, D>> {
+    ) -> Result<(), StoreInvocationError<D>> {
         self.running()?;
         runtime_ledger(
             self.parts.ordinary.failure,
@@ -60,7 +60,7 @@ impl<
         &mut self,
         layout: StoreInvocationLayout<'op, N>,
         amounts: [u64; N],
-    ) -> Result<(), StoreInvocationError<P, D>> {
+    ) -> Result<(), StoreInvocationError<D>> {
         runtime_ledger(
             self.parts.ordinary.failure,
             self.parts.work.complete_observed(layout.raw, amounts),
@@ -71,7 +71,7 @@ impl<
         &mut self,
         layout: StoreInvocationLayout<'op, N>,
         amounts: [u64; N],
-    ) -> Result<(), StoreInvocationError<P, D>> {
+    ) -> Result<(), StoreInvocationError<D>> {
         runtime_ledger(
             self.parts.ordinary.failure,
             self.parts.work.complete_direct(layout.raw, amounts),
@@ -82,7 +82,7 @@ impl<
         &mut self,
         layout: StoreInvocationLayout<'op, N>,
         amounts: [u64; N],
-    ) -> Result<(), StoreInvocationError<P, D>> {
+    ) -> Result<(), StoreInvocationError<D>> {
         runtime_ledger(
             self.parts.ordinary.failure,
             self.parts.work.charge_observed(layout.raw, amounts),
@@ -92,7 +92,7 @@ impl<
     pub fn dimension_state(
         &self,
         dimension: D,
-    ) -> Result<RetainedStoreDimensionState, StoreInvocationError<P, D>> {
+    ) -> Result<RetainedStoreDimensionState, StoreInvocationError<D>> {
         let snapshot = runtime_ledger(
             self.parts.ordinary.failure,
             self.parts
@@ -116,7 +116,7 @@ impl<
     D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
 > StoreInvocationServices<'_, 'op, O, PP, U, P, D>
 {
-    pub fn checkpoint(&mut self) -> Result<(), StoreInvocationError<P, D>> {
+    pub fn checkpoint(&mut self) -> Result<(), StoreInvocationError<D>> {
         self.context.checkpoint()
     }
 
@@ -126,7 +126,7 @@ impl<
         unit: U,
         completed: u64,
         total: Option<u64>,
-    ) -> Result<(), StoreInvocationError<P, D>> {
+    ) -> Result<(), StoreInvocationError<D>> {
         self.context.report_progress(phase, unit, completed, total)
     }
 
@@ -145,7 +145,7 @@ impl<
         dimension: D,
         bytes: u64,
         allocations: u64,
-    ) -> Result<RetainedStoreReservation<O, P, D>, StoreInvocationError<P, D>> {
+    ) -> Result<RetainedStoreReservation<O, P, D>, StoreInvocationError<D>> {
         self.context.running()?;
         runtime_ledger(
             self.context.parts.ordinary.failure,
@@ -164,7 +164,7 @@ impl<
         &self,
         reservation: &mut RetainedStoreReservation<O, P, D>,
         bytes: u64,
-    ) -> Result<(), StoreInvocationError<P, D>> {
+    ) -> Result<(), StoreInvocationError<D>> {
         self.context.running()?;
         resize_store_reservation(
             &self.context.parts.ordinary.storage,
@@ -177,7 +177,7 @@ impl<
     pub fn validate_live_owner(
         &self,
         reservation: &RetainedStoreReservation<O, P, D>,
-    ) -> Result<(), StoreInvocationError<P, D>> {
+    ) -> Result<(), StoreInvocationError<D>> {
         self.context.validate_live_owner(reservation)
     }
 
@@ -188,7 +188,7 @@ impl<
         phase: P,
         dimension: D,
         bytes: u64,
-    ) -> Result<(), StoreInvocationError<P, D>> {
+    ) -> Result<(), StoreInvocationError<D>> {
         runtime_ledger(
             self.context.parts.ordinary.failure,
             self.context
@@ -227,7 +227,7 @@ impl<
         &mut self,
         dimensions: [D; N],
         amounts: [u64; N],
-    ) -> Result<(), StoreInvocationError<P, D>> {
+    ) -> Result<(), StoreInvocationError<D>> {
         self.context.running()?;
         runtime_ledger(
             self.context.parts.ordinary.failure,
@@ -242,7 +242,7 @@ impl<
         &mut self,
         dimensions: [D; N],
         amounts: [u64; N],
-    ) -> Result<(), StoreInvocationError<P, D>> {
+    ) -> Result<(), StoreInvocationError<D>> {
         let layout = self.context.bind_work(dimensions)?;
         self.context.complete_observed_bound(layout, amounts)
     }
@@ -251,7 +251,7 @@ impl<
         &mut self,
         dimensions: [D; N],
         amounts: [u64; N],
-    ) -> Result<(), StoreInvocationError<P, D>> {
+    ) -> Result<(), StoreInvocationError<D>> {
         let layout = self.context.bind_work(dimensions)?;
         self.context.complete_direct_bound(layout, amounts)
     }
@@ -260,7 +260,7 @@ impl<
         &mut self,
         dimensions: [D; N],
         amounts: [u64; N],
-    ) -> Result<(), StoreInvocationError<P, D>> {
+    ) -> Result<(), StoreInvocationError<D>> {
         let layout = self.context.bind_work(dimensions)?;
         self.context.charge_observed_bound(layout, amounts)
     }

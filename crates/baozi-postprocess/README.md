@@ -4,9 +4,10 @@ Controlled operations on immutable validated Scenes, exposed to applications as
 `baozi::postprocess` by the [baozi facade](https://github.com/Latias94/baozi/blob/main/crates/baozi/README.md)'s optional
 `postprocess` feature. Operations borrow `&mut ValidatedScene` and return
 `Result<PostProcessReport, PostProcessRunError>`. A changed success replaces the Scene root
-after one validated publication; an unchanged success or any returned error leaves the
+after consuming its original direct operation; an unchanged success or any returned error leaves the
 original root and generation in the caller's variable. Reports and errors own their evidence
-independently of the Scene.
+independently of the Scene. The complete owning report exists before the public entry swaps the
+Scene root once.
 
 `prepare_triangles` accepts an explicit primitive selection, lowers polygons/strips/fans,
 optionally generates flat or smooth Corner normals, and applies one explicit Tangent policy.
@@ -43,8 +44,27 @@ fn prepare(scene: &mut ValidatedScene) -> Result<PostProcessReport, PostProcessR
 
 After a changed success, use the report's output target IDs with the updated Scene.
 All selected targets receive the final generation, including targets whose geometry was unchanged.
-On error, the original target IDs remain valid for the preserved Scene. Error ownership still
-includes any real terminal failure residue; borrowing the Scene does not make every error small.
+On error, the original target IDs remain valid for the preserved Scene. Selected evidence owns typed
+target rows, Corner origins and Face offsets independently of both Scene lifetimes. Resource
+evidence copies scalar facts from the original admitted ledger snapshot, then releases its physical
+backing. `published_outcome_evidence_members()` counts only nonempty real buffers; inline Space facts
+count zero. The current work contract is `typed-scene-preparation-actions/v14`, catalog revision 2.
+
+Canonical execution uses one source-bound `DirectStoreOperation` for construction, evidence copying
+and completion. Scratch is released before final control, generation admission and account
+eligibility. A discovered unchanged result consumes the same operation without output; the earlier
+lean selection route consumes read-only control without a canonical invocation. There is no
+bind/attach assembly, fallback, encoded evidence root or detached publication proof. Bounded
+cancellation, source precision, first trusted runtime cause and storage-first physical release
+remain part of the same completion contract.
+
+`PostProcessRunError::Invocation` owns the original `PostProcessInvocationCause`: vocabulary creation
+(`StoreKeyDomainCreateError`), limits (`LedgerLimitsError<StoreDimensionKey>`), runtime
+(`StoreRuntimeError`) or finalization (`StorePrepareError`). `domain()` returns the original domain
+when creation succeeded, otherwise `None`. Typed source chains, available detailed `control_cause()`
+and any real `preparation_resources()` prefix survive source/runtime drop. Startup and fatal
+containment do not fabricate a terminal resource snapshot. The current direct source still requires
+integrated compilation and runtime qualification; no performance improvement is claimed here.
 
 Tangent generation explicitly selects the Normal domain and Texcoord set/domain, preserving
 authored Tangents by default. The allocation-free Triangle UV Derivative v1 kernel generates

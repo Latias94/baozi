@@ -5,8 +5,8 @@ use crate::control::{
     deliver_progress, discard_untrusted_panic_payload,
 };
 use crate::ledger::{
-    Commitment, ExclusiveStorage, Ledger, LedgerCause, LedgerEvidenceError, LedgerLimits,
-    LedgerSnapshot, LedgerView, LiveReservation, PendingPublication, PublicationReservationBatch,
+    ExclusiveStorage, Ledger, LedgerCause, LedgerEvidenceError, LedgerLimits, LedgerSnapshot,
+    LedgerView, LiveReservation,
 };
 use std::fmt;
 use std::panic::catch_unwind;
@@ -14,7 +14,6 @@ use std::sync::Arc;
 use std::time::Instant;
 
 mod borrowed;
-pub(crate) mod finite;
 pub(crate) use OperationCoordinator as DynamicOperationCoordinator;
 pub(crate) use borrowed::CoordinatorView;
 
@@ -136,85 +135,37 @@ struct ProgressState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProgressDelivery {
     Transient,
-    Final,
     Terminal,
 }
 
-pub(crate) struct FiniteProgress4<PP, U> {
-    rows: [Option<((PP, U), ProgressState)>; 4],
-    len: usize,
-}
-
-impl<PP, U> FiniteProgress4<PP, U> {
-    const fn new() -> Self {
-        Self {
-            rows: [const { None }; 4],
-            len: 0,
-        }
-    }
-}
-
-enum ProgressRows<'a, PP, U> {
-    Dynamic {
-        rows: &'a mut Vec<((PP, U), ProgressState)>,
-        retained_bytes: &'a mut u64,
-    },
-    Finite(&'a mut FiniteProgress4<PP, U>),
+struct ProgressRows<'a, PP, U> {
+    rows: &'a mut Vec<((PP, U), ProgressState)>,
+    retained_bytes: &'a mut u64,
 }
 
 impl<PP, U> ProgressRows<'_, PP, U> {
     fn reborrow(&mut self) -> ProgressRows<'_, PP, U> {
-        match self {
-            Self::Dynamic {
-                rows,
-                retained_bytes,
-            } => ProgressRows::Dynamic {
-                rows,
-                retained_bytes,
-            },
-            Self::Finite(progress) => ProgressRows::Finite(progress),
+        ProgressRows {
+            rows: self.rows,
+            retained_bytes: self.retained_bytes,
         }
     }
 }
 
 impl<PP: Copy + Ord, U: Copy + Ord> ProgressRows<'_, PP, U> {
     fn len(&self) -> usize {
-        match self {
-            Self::Dynamic { rows, .. } => rows.len(),
-            Self::Finite(progress) => progress.len,
-        }
+        self.rows.len()
     }
-
     fn find(&self, key: (PP, U)) -> Result<usize, usize> {
-        match self {
-            Self::Dynamic { rows, .. } => {
-                rows.binary_search_by_key(&key, |(stored_key, _)| *stored_key)
-            }
-            Self::Finite(progress) => progress.rows[..progress.len]
-                .binary_search_by_key(&Some(key), |row| {
-                    row.as_ref().map(|(stored_key, _)| *stored_key)
-                }),
-        }
+        self.rows
+            .binary_search_by_key(&key, |(stored_key, _)| *stored_key)
     }
-
     fn get(&self, position: usize) -> Option<&ProgressState> {
-        match self {
-            Self::Dynamic { rows, .. } => rows.get(position).map(|(_, state)| state),
-            Self::Finite(progress) => progress
-                .rows
-                .get(position)
-                .and_then(Option::as_ref)
-                .map(|(_, state)| state),
-        }
+        self.rows.get(position).map(|(_, state)| state)
     }
-
     fn set(&mut self, position: usize, key: (PP, U), state: ProgressState) {
-        match self {
-            Self::Dynamic { rows, .. } => rows[position] = (key, state),
-            Self::Finite(progress) => progress.rows[position] = Some((key, state)),
-        }
+        self.rows[position] = (key, state);
     }
-
     fn insert<O: OperationOwner, LP: Copy + Ord, D: Copy + Ord + fmt::Debug>(
         &mut self,
         storage: &mut ExclusiveStorage<'_, O, LP, D>,
@@ -224,34 +175,16 @@ impl<PP: Copy + Ord, U: Copy + Ord> ProgressRows<'_, PP, U> {
         limit: usize,
     ) -> Result<(), ProgressStorageError> {
         let desired_capacity = self.len().saturating_add(1);
-        let limit = match self {
-            Self::Dynamic { .. } => limit,
-            Self::Finite(progress) => limit.min(progress.rows.len()),
-        };
         if desired_capacity > limit {
             return Err(ProgressStorageError::StateLimitExceeded {
                 value: desired_capacity,
                 limit,
             });
         }
-        match self {
-            Self::Dynamic {
-                rows,
-                retained_bytes,
-            } => {
-                storage
-                    .try_grow_progress(rows, desired_capacity, retained_bytes)
-                    .map_err(|cause| ProgressStorageError::Evidence { cause })?;
-                rows.insert(position, (key, state));
-            }
-            Self::Finite(progress) => {
-                for source in (position..progress.len).rev() {
-                    progress.rows[source + 1] = progress.rows[source].take();
-                }
-                progress.rows[position] = Some((key, state));
-                progress.len = desired_capacity;
-            }
-        }
+        storage
+            .try_grow_progress(self.rows, desired_capacity, self.retained_bytes)
+            .map_err(|cause| ProgressStorageError::Evidence { cause })?;
+        self.rows.insert(position, (key, state));
         Ok(())
     }
 }
@@ -276,6 +209,7 @@ pub(crate) struct OperationPollCheckpoint<'a, PP, U> {
 }
 
 impl<PP, U> OperationPollCheckpoint<'_, PP, U> {
+    #[cfg(test)]
     pub(crate) fn reborrow(&mut self) -> OperationPollCheckpoint<'_, PP, U> {
         OperationPollCheckpoint {
             control: self.control,
@@ -306,6 +240,7 @@ pub(crate) struct OperationProgressFields<'a, PP, U> {
     delivery: &'a mut ProgressDeliveryState,
 }
 
+#[cfg(test)]
 type SplitExclusiveProgress<'a, O, LP, PP, U, D> = (
     OperationPollCheckpoint<'a, PP, U>,
     OperationProgressFields<'a, PP, U>,
@@ -416,7 +351,7 @@ where
                             || total == Some(completed)
                     })
             }
-            ProgressDelivery::Final | ProgressDelivery::Terminal => true,
+            ProgressDelivery::Terminal => true,
         };
         let progress_state = ProgressState {
             completed,
@@ -428,12 +363,7 @@ where
                 self.progress.set(position, key, progress_state);
                 Some(position)
             }
-            Err(_)
-                if delivery == ProgressDelivery::Terminal
-                    && matches!(&self.progress, ProgressRows::Dynamic { .. }) =>
-            {
-                None
-            }
+            Err(_) if delivery == ProgressDelivery::Terminal => None,
             Err(position) => {
                 if let Err(cause) = self.progress.insert(
                     storage,
@@ -465,7 +395,7 @@ where
                 }
                 Some(encoded_bytes)
             }
-            ProgressDelivery::Final | ProgressDelivery::Terminal => None,
+            ProgressDelivery::Terminal => None,
         };
 
         let event = ProgressEvent::new(phase, unit, completed, total, self.delivery.next_sequence);
@@ -538,6 +468,7 @@ impl<PP: ProgressPhase, U: ProgressUnit, D: Copy + Ord + fmt::Debug>
         poll_operation_control(&mut self.control, &mut self.terminal)
     }
 
+    #[cfg(test)]
     fn poll_checkpoint(
         &mut self,
         allow_preexisting_terminal: bool,
@@ -549,6 +480,7 @@ impl<PP: ProgressPhase, U: ProgressUnit, D: Copy + Ord + fmt::Debug>
         }
     }
 
+    #[cfg(test)]
     fn terminal_poll_checkpoint(&mut self) -> OperationPollCheckpoint<'_, PP, U> {
         let allow_preexisting_terminal = self.terminal.is_some();
         self.poll_checkpoint(allow_preexisting_terminal)
@@ -594,12 +526,11 @@ impl<PP: ProgressPhase, U: ProgressUnit, D: Copy + Ord + fmt::Debug>
         )
     }
 
-    fn try_prepare_typed_control<O: OperationOwner, LP: Copy + Ord>(
+    fn try_prepare_terminal_control<O: OperationOwner, LP: Copy + Ord>(
         &mut self,
         ledger: &mut LedgerView<'_, O, LP, D>,
         rows: ProgressRows<'_, PP, U>,
         final_progress: FinalProgress<PP, U>,
-        delivery: ProgressDelivery,
     ) -> Result<(), PublicationCause<D>> {
         if let Some(result) = &self.terminal_control_gate {
             return result.clone();
@@ -615,7 +546,7 @@ impl<PP: ProgressPhase, U: ProgressUnit, D: Copy + Ord + fmt::Debug>
                         final_progress.unit,
                         final_progress.total,
                         Some(final_progress.total),
-                        delivery,
+                        ProgressDelivery::Terminal,
                     )
                     .and_then(|()| poll.poll())
                     .map_err(PublicationCause::Control)
@@ -736,21 +667,11 @@ where
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn from_ledger_for_test(ledger: Ledger<O, LP, D>) -> Self {
-        Self {
-            control_state: CoordinatorControlState::new(OperationControl::default()),
-            ledger,
-            progress: Vec::new(),
-            progress_evidence_bytes: 0,
-        }
-    }
-
     pub(crate) fn view(&mut self) -> CoordinatorView<'_, O, LP, PP, U, D> {
         CoordinatorView::new(
             &mut self.control_state,
             self.ledger.view(),
-            ProgressRows::Dynamic {
+            ProgressRows {
                 rows: &mut self.progress,
                 retained_bytes: &mut self.progress_evidence_bytes,
             },
@@ -866,36 +787,6 @@ where
             .transition_reservations(reservations, phase, dimension, bytes)
     }
 
-    /// Begins an atomic publication transaction without changing durable committed evidence.
-    ///
-    /// Success empties `reservations`. Failure leaves it untouched so a storage owner can keep the
-    /// reservation alive until the covered storage has been discarded or transferred.
-    pub fn prepare_publication(
-        &mut self,
-        reservations: &mut PublicationReservationBatch<O, LP, D>,
-        commitments: &[Commitment<D>],
-    ) -> Result<PendingPublication<O, LP, D>, LedgerCause<D>> {
-        self.ledger.ensure_work_open()?;
-        self.ledger.prepare_publication(reservations, commitments)
-    }
-
-    /// Delivers final progress, performs the last control poll, and atomically publishes output.
-    ///
-    /// On error `publication` remains active. The caller must retain it until the covered output
-    /// storage has been dropped, then explicitly roll it back or let it drop. A final observer may
-    /// already have seen the event, so callers must not retry blindly.
-    pub fn publish(
-        &mut self,
-        publication: &mut PendingPublication<O, LP, D>,
-        final_progress: FinalProgress<PP, U>,
-    ) -> Result<(), PublicationCause<D>> {
-        self.ledger.check_publication(publication)?;
-        self.try_prepare_typed_control(final_progress)?;
-        self.ledger.close_work()?;
-        self.ledger.publish(publication)?;
-        Ok(())
-    }
-
     /// Splits a reservation without changing live or peak accounting.
     pub fn split_reservation(
         &mut self,
@@ -922,6 +813,7 @@ where
         &mut self.ledger
     }
 
+    #[cfg(test)]
     pub(crate) fn split_exclusive_progress_and_ledger(
         &mut self,
     ) -> SplitExclusiveProgress<'_, O, LP, PP, U, D> {
@@ -931,18 +823,11 @@ where
             progress,
             progress_evidence_bytes,
         } = self;
-        let (poll, progress) = control_state.split_progress(ProgressRows::Dynamic {
+        let (poll, progress) = control_state.split_progress(ProgressRows {
             rows: progress,
             retained_bytes: progress_evidence_bytes,
         });
         (poll, progress, ledger)
-    }
-
-    pub(crate) fn try_prepare_typed_control(
-        &mut self,
-        final_progress: FinalProgress<PP, U>,
-    ) -> Result<(), PublicationCause<D>> {
-        self.view().try_prepare_typed_control(final_progress)
     }
 
     pub(crate) fn take_terminal_snapshot(
@@ -963,25 +848,13 @@ where
         (snapshot, cause)
     }
 
+    #[cfg(test)]
     pub(crate) fn known_administrative_bytes(&self) -> Option<u64> {
         let progress_bytes = crate::ledger::capacity_bytes(&self.progress).ok()?;
         if progress_bytes != self.progress_evidence_bytes {
             return None;
         }
         self.ledger.known_administrative_bytes(progress_bytes)
-    }
-
-    pub(crate) fn retire_after_detach(self, state: &mut crate::ledger::LedgerState<LP, D>) {
-        let Self {
-            control_state,
-            ledger,
-            progress,
-            progress_evidence_bytes,
-        } = self;
-        drop(progress);
-        Ledger::<O, LP, D>::release_detached_administration(state, progress_evidence_bytes);
-        ledger.retire_detached_indexes(state);
-        drop(control_state);
     }
 
     /// Finalizes the generic ledger after operation-owned live storage reaches zero.

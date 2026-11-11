@@ -4,7 +4,7 @@ use super::*;
 fn source_bad_index_preserves_nonzero_primitive_and_corner_in_the_public_error() {
     for index in [3, u32::MAX] {
         let factory = test_factory();
-        let account = test_account(&factory, 256);
+
         let positions = [0.0_f32; 9];
         let attributes = [
             GeometryAttributeAuthoring::f32(
@@ -59,11 +59,9 @@ fn source_bad_index_preserves_nonzero_primitive_and_corner_in_the_public_error()
             animation,
             profile.batch(),
         );
-        let mut host = SceneInvocationRoot::new();
         let failure = {
             let draft = NodeSceneTestTransaction::with_account(
-                &mut host,
-                &account,
+                test_account(&factory, 256),
                 test_limits(),
                 input,
                 SceneValidationLimits::default(),
@@ -73,7 +71,7 @@ fn source_bad_index_preserves_nonzero_primitive_and_corner_in_the_public_error()
             .expect("typed authoring rejection");
             let NodeSceneDraftBuild::Failure {
                 authoring_rejection: Some(rejection),
-                prepared,
+                completed,
             } = draft
             else {
                 panic!("an invalid source index must never produce a candidate Scene");
@@ -91,15 +89,14 @@ fn source_bad_index_preserves_nonzero_primitive_and_corner_in_the_public_error()
             rejected_scene(
                 NodeSceneDraftBuild::Failure {
                     authoring_rejection: Some(rejection.into_inner()),
-                    prepared,
+                    completed,
                 }
-                .publish_with_generation_source_for_test(|| {
+                .complete_with_generation_source_for_test(|| {
                     panic!("a bad index must not reserve a Scene generation");
                 })
                 .expect("rich bad-index failure"),
             )
         };
-        drop(host);
-        assert_released(failure, &account);
+        assert_released(failure, &factory);
     }
 }

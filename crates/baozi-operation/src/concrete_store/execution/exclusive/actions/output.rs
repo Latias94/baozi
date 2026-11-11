@@ -9,11 +9,11 @@ use crate::concrete_store::output::{
 use crate::ledger::ReservedProducerRow;
 use crate::retained::{ExecutionOrdinaryStorage, SharedRetainedStorage, StoreOutputLineage};
 
-fn reject_output_work<P: Clone, D: Clone>(
+fn reject_output_work<D: Clone>(
     failure: &Cell<Option<PreparationFailureCode>>,
-    sticky: &mut Option<StoreRuntimeError<P, D>>,
-    cause: StoreRuntimeError<P, D>,
-) -> StoreWorkError<P, D> {
+    sticky: &mut Option<StoreRuntimeError<D>>,
+    cause: StoreRuntimeError<D>,
+) -> StoreWorkError<D> {
     record(
         failure,
         match &cause {
@@ -37,7 +37,7 @@ pub struct StoreOutputExecution<
     actions: StoreActionExecution<'op, O, PP, U, P, D>,
     policy: StoreExecutionPolicy<P, D>,
     source: Option<&'op StoreOutputLineage>,
-    sticky: Option<StoreRuntimeError<P, D>>,
+    sticky: Option<StoreRuntimeError<D>>,
     origin: StoreOutputOrigin,
 }
 
@@ -53,7 +53,7 @@ pub struct StoreOutputStorageBuildControl<
 > {
     row: Option<ReservedProducerRow<'borrow, D>>,
     ordinary: &'borrow mut ExecutionOrdinaryStorage<'op, O, P, PP, U, D>,
-    sticky: &'borrow mut Option<StoreRuntimeError<P, D>>,
+    sticky: &'borrow mut Option<StoreRuntimeError<D>>,
     strings_remaining: u64,
     action_pending: bool,
 }
@@ -66,11 +66,11 @@ impl<
     D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
 > StoreOutputStorageBuildControl<'_, '_, O, PP, U, P, D>
 {
-    fn reject(&mut self, cause: StoreRuntimeError<P, D>) -> StoreWorkError<P, D> {
+    fn reject(&mut self, cause: StoreRuntimeError<D>) -> StoreWorkError<D> {
         reject_output_work(self.ordinary.failure, self.sticky, cause)
     }
 
-    pub fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, StoreWorkError<P, D>> {
+    pub fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, StoreWorkError<D>> {
         self.run_bounded(1, action)
     }
 
@@ -79,7 +79,7 @@ impl<
         &mut self,
         max_cost: u16,
         action: impl FnOnce() -> R,
-    ) -> Result<R, StoreWorkError<P, D>> {
+    ) -> Result<R, StoreWorkError<D>> {
         if let Some(cause) = &self.sticky {
             return Err(StoreWorkError::from_runtime(cause.clone()));
         }
@@ -109,7 +109,7 @@ impl<
     pub fn run_string_unit<R>(
         &mut self,
         action: impl FnOnce() -> R,
-    ) -> Result<R, StoreWorkError<P, D>> {
+    ) -> Result<R, StoreWorkError<D>> {
         if let Some(cause) = &self.sticky {
             return Err(StoreWorkError::from_runtime(cause.clone()));
         }
@@ -141,7 +141,7 @@ impl<
     }
 
     /// Reads the original ledger's completed work without allocating or charging another action.
-    pub fn consumed_work(&self) -> Result<u64, StoreRuntimeError<P, D>> {
+    pub fn consumed_work(&self) -> Result<u64, StoreRuntimeError<D>> {
         self.actions
             .context
             .work_counters(self.policy.work_dimension)
@@ -150,10 +150,7 @@ impl<
 
     /// Permanently narrows this invocation's original work row to an additional allowance.
     /// Existing stricter limits and all byte/commitment policies remain in force.
-    pub fn tighten_remaining_work(
-        &mut self,
-        allowance: u64,
-    ) -> Result<(), StoreRuntimeError<P, D>> {
+    pub fn tighten_remaining_work(&mut self, allowance: u64) -> Result<(), StoreRuntimeError<D>> {
         let (attempted, _, _) = self
             .actions
             .context
@@ -164,7 +161,7 @@ impl<
             .tighten_work_limit(self.policy.work_dimension, maximum)
     }
 
-    fn reject(&mut self, cause: StoreRuntimeError<P, D>) -> StoreWorkError<P, D> {
+    fn reject(&mut self, cause: StoreRuntimeError<D>) -> StoreWorkError<D> {
         reject_output_work(
             self.actions.context.parts.ordinary.failure,
             &mut self.sticky,
@@ -174,12 +171,12 @@ impl<
 
     fn preserve<R>(
         &mut self,
-        result: Result<R, StoreRuntimeError<P, D>>,
-    ) -> Result<R, StoreWorkError<P, D>> {
+        result: Result<R, StoreRuntimeError<D>>,
+    ) -> Result<R, StoreWorkError<D>> {
         result.map_err(|cause| self.reject(cause))
     }
 
-    pub fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, StoreWorkError<P, D>> {
+    pub fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, StoreWorkError<D>> {
         self.run_action(1, action)
     }
 
@@ -187,7 +184,7 @@ impl<
         &mut self,
         cost: u16,
         action: impl FnOnce() -> R,
-    ) -> Result<R, StoreWorkError<P, D>> {
+    ) -> Result<R, StoreWorkError<D>> {
         if let Some(cause) = &self.sticky {
             return Err(StoreWorkError::from_runtime(cause.clone()));
         }
@@ -203,7 +200,7 @@ impl<
         &mut self,
         max_cost: u16,
         action: impl FnOnce() -> R + Copy,
-    ) -> Result<R, StoreWorkError<P, D>> {
+    ) -> Result<R, StoreWorkError<D>> {
         if let Some(cause) = &self.sticky {
             return Err(StoreWorkError::from_runtime(cause.clone()));
         }
@@ -222,12 +219,12 @@ impl<
     pub fn run_string_unit<R>(
         &mut self,
         action: impl FnOnce() -> R,
-    ) -> Result<R, StoreWorkError<P, D>> {
+    ) -> Result<R, StoreWorkError<D>> {
         self.run_unit(action)
     }
 
     /// Charges new name bytes only when the operation has an independent semantic-byte budget.
-    pub fn charge_semantic_bytes(&mut self, bytes: u64) -> Result<(), StoreWorkError<P, D>> {
+    pub fn charge_semantic_bytes(&mut self, bytes: u64) -> Result<(), StoreWorkError<D>> {
         let Some(dimension) = self.policy.semantic_bytes_dimension else {
             return Ok(());
         };
@@ -237,7 +234,7 @@ impl<
         self.preserve(result)
     }
 
-    pub fn checkpoint(&mut self) -> Result<(), StoreWorkError<P, D>> {
+    pub fn checkpoint(&mut self) -> Result<(), StoreWorkError<D>> {
         let result = self.actions.checkpoint();
         self.preserve(result)
     }
@@ -248,7 +245,7 @@ impl<
         unit: U,
         completed: u64,
         total: Option<u64>,
-    ) -> Result<(), StoreWorkError<P, D>> {
+    ) -> Result<(), StoreWorkError<D>> {
         let result = self
             .actions
             .context
@@ -260,7 +257,7 @@ impl<
         &mut self,
         bytes: u64,
         allocations: u64,
-    ) -> Result<RetainedStoreReservation<O, P, D>, StoreWorkError<P, D>> {
+    ) -> Result<RetainedStoreReservation<O, P, D>, StoreWorkError<D>> {
         self.checkpoint()?;
         let result = if allocations == 0 {
             self.actions.context.ordinary_storage().reserve(
@@ -282,7 +279,7 @@ impl<
     pub fn validate_live_owner(
         &mut self,
         reservation: &RetainedStoreReservation<O, P, D>,
-    ) -> Result<(), StoreWorkError<P, D>> {
+    ) -> Result<(), StoreWorkError<D>> {
         let result = self.actions.context.validate_live_owner(reservation);
         self.preserve(result)
     }
@@ -291,15 +288,19 @@ impl<
         &mut self,
         reservation: &mut RetainedStoreReservation<O, P, D>,
         bytes: u64,
-    ) -> Result<(), StoreWorkError<P, D>> {
+    ) -> Result<(), StoreWorkError<D>> {
         let result = self.actions.resize(reservation, bytes);
         self.preserve(result)
     }
 
+    #[allow(
+        clippy::result_large_err,
+        reason = "failed physical sharing retains inline evidence without another allocation"
+    )]
     pub fn try_share_storage<T: Send + Sync + 'static>(
         &mut self,
         source: &SharedRetainedStorage<T>,
-    ) -> Result<SharedRetainedStorage<T>, StoreRuntimeError<P, D>> {
+    ) -> Result<SharedRetainedStorage<T>, StoreRuntimeError<D>> {
         self.checkpoint().map_err(StoreRuntimeError::from)?;
         let lineage = self.source.ok_or(StoreRuntimeError::InvalidSourceSlot)?;
         let context = &mut self.actions.context;
@@ -339,8 +340,8 @@ impl<
         semantic_bytes: u64,
         build: impl FnOnce(
             &mut StoreOutputStorageBuildControl<'_, 'op, O, PP, U, P, D>,
-        ) -> Result<(T, u64, u64), StoreOutputStorageBuildError<R, P, D>>,
-    ) -> Result<SharedRetainedStorage<T>, StoreOutputStorageBuildError<R, P, D>>
+        ) -> Result<(T, u64, u64), StoreOutputStorageBuildError<R, D>>,
+    ) -> Result<SharedRetainedStorage<T>, StoreOutputStorageBuildError<R, D>>
     where
         T: Send + Sync + 'static,
     {
@@ -361,12 +362,12 @@ impl<
         capacities: [CapacityPlan; N],
         work: u64,
         semantic_bytes: u64,
-        prepare: impl FnOnce(&mut Self) -> Result<Prepared, StoreRuntimeError<P, D>>,
+        prepare: impl FnOnce(&mut Self) -> Result<Prepared, StoreRuntimeError<D>>,
         build: impl FnOnce(
             Prepared,
             &mut StoreOutputStorageBuildControl<'_, 'op, O, PP, U, P, D>,
-        ) -> Result<(T, u64, u64), StoreOutputStorageBuildError<R, P, D>>,
-    ) -> Result<SharedRetainedStorage<T>, StoreOutputStorageBuildError<R, P, D>>
+        ) -> Result<(T, u64, u64), StoreOutputStorageBuildError<R, D>>,
+    ) -> Result<SharedRetainedStorage<T>, StoreOutputStorageBuildError<R, D>>
     where
         T: Send + Sync + 'static,
     {
@@ -573,7 +574,7 @@ where
     U: ProgressUnit,
     P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
     D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
-    E: From<StoreRuntimeError<P, D>>,
+    E: From<StoreRuntimeError<D>>,
 {
     let mut context = bind_invocation_context(parts, None);
     let mut guard = InvocationRegionGuard::new(&context);

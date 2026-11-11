@@ -698,7 +698,7 @@ fn shape_and_compact_value_coverage_use_the_production_factory_and_checked_range
     assert!(matches!(
         DeformationSpacePlan::try_new(&source, reflected(), &mut control),
         Err(DeformationSpacePlanError::Plan(
-            StorePlanError::InvalidBlockTable
+            StorePlanError::InvalidStorageShape
         ))
     ));
     assert_eq!(control.completed, 0);

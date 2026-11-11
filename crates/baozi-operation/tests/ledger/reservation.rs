@@ -567,7 +567,7 @@ fn complete_phase_catalog_must_fit_evidence_before_operation_start() {
 }
 
 #[test]
-fn batch_transition_rejects_owner_mismatch_and_pending_mutation_atomically() {
+fn batch_transition_rejects_owner_mismatch_atomically() {
     let mut owner = coordinator(20);
     let mut other = coordinator(20);
     let first = owner
@@ -590,36 +590,10 @@ fn batch_transition_rejects_owner_mismatch_and_pending_mutation_atomically() {
     assert_eq!(owner.ledger_snapshot().current_live_bytes(), 4);
     assert_eq!(other.ledger_snapshot().current_live_bytes(), 0);
     drop(sources);
-
-    let first = owner
-        .checkpoint()
-        .reserve(Phase::Snapshot, Dimension::AssetBytes, 0)
-        .expect("first zero-byte pending fixture");
-    let second = owner
-        .checkpoint()
-        .reserve(Phase::Snapshot, Dimension::AssetBytes, 0)
-        .expect("second zero-byte pending fixture");
-    let mut zero_sources = [first, second];
-    let mut batch = PublicationBatch::default();
-    let pending = owner
-        .prepare_publication(&mut batch, &[])
-        .expect("zero live bytes are fully covered");
-    let before_pending_rejection = owner.ledger_snapshot();
-    assert_eq!(
-        owner
-            .transition_reservations(&mut zero_sources, Phase::Output, Dimension::OutputBytes, 3,)
-            .expect_err("pending publication seals batch transitions"),
-        LedgerCause::PublicationAlreadyPending
-    );
-    assert_eq!(zero_sources[0].bytes(), 0);
-    assert_eq!(zero_sources[1].bytes(), 0);
-    assert_eq!(owner.ledger_snapshot(), before_pending_rejection);
-    drop(zero_sources);
-    pending.rollback();
 }
 
 #[test]
-fn reservation_transition_rejects_owner_mismatch_and_pending_mutation() {
+fn reservation_transition_rejects_owner_mismatch() {
     let mut owner = coordinator(20);
     let mut other = coordinator(20);
     let mut source = owner
@@ -637,49 +611,27 @@ fn reservation_transition_rejects_owner_mismatch_and_pending_mutation() {
     assert_eq!(other.ledger_snapshot().current_live_bytes(), 0);
     drop(source);
     assert_eq!(owner.ledger_snapshot().current_live_bytes(), 0);
-
-    let mut zero = owner
-        .checkpoint()
-        .reserve(Phase::Snapshot, Dimension::AssetBytes, 0)
-        .expect("zero-byte pending fixture");
-    let mut batch = PublicationBatch::default();
-    let pending = owner
-        .prepare_publication(&mut batch, &[])
-        .expect("zero live bytes are fully covered");
-    let before_pending_rejection = owner.ledger_snapshot();
-    assert_eq!(
-        owner
-            .checkpoint()
-            .transition_reservation(&mut zero, Phase::Output, Dimension::OutputBytes, 3)
-            .expect_err("pending publication seals transitions"),
-        LedgerCause::PublicationAlreadyPending
-    );
-    let pending_snapshot = owner.ledger_snapshot();
-    assert_eq!(pending_snapshot, before_pending_rejection);
-    assert_eq!(zero.bytes(), 0);
-    drop(zero);
-    pending.rollback();
 }
 
 #[test]
-fn same_owner_type_cannot_prepare_publication_across_ledger_instances() {
-    let mut owner = publication_coordinator(20);
+fn same_owner_type_cannot_resize_or_split_across_ledger_instances() {
+    let mut owner = coordinator(20);
     let mut other = coordinator(20);
-    let reservation = owner
+    let mut reservation = owner
         .checkpoint()
         .reserve(Phase::Snapshot, Dimension::AssetBytes, 3)
-        .expect("owner reservation");
-
-    let mut batch = publication_batch(&mut owner, [reservation]);
+        .unwrap();
+    assert_eq!(
+        other.resize_reservation(&mut reservation, 4),
+        Err(LedgerCause::OwnerMismatch)
+    );
     assert!(matches!(
-        other.prepare_publication(&mut batch, &[Commitment::new(Dimension::OutputBytes, 1)],),
+        other.split_reservation(&mut reservation, 1),
         Err(LedgerCause::OwnerMismatch)
     ));
-    assert_eq!(
-        owner.ledger_snapshot().current_live_bytes(),
-        publication_capacity_bytes() + 3
-    );
+    assert_eq!(reservation.bytes(), 3);
+    assert_eq!(owner.ledger_snapshot().current_live_bytes(), 3);
     assert_eq!(other.ledger_snapshot().current_live_bytes(), 0);
-    drop(batch);
+    drop(reservation);
     assert_eq!(owner.ledger_snapshot().current_live_bytes(), 0);
 }

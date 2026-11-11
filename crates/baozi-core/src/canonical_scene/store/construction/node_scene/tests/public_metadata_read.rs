@@ -19,7 +19,7 @@ use crate::{
 const JSON: &[u8] = br#" { "nested": [null, {"x": 1e+02}], "escape": "\u0061" } "#;
 const PRECISE: f64 = f64::from_bits(0x3ff0_0000_0000_0001);
 
-fn build_metadata_scene(account: &PhysicalStorageAccount) -> NodeSceneSuccessParts {
+fn build_metadata_scene(account: PhysicalStorageAccount) -> NodeSceneSuccessParts {
     // The metadata's authored node zero becomes canonical node two.
     let roots = [NodeLocalId::new(1)];
     let node_rows = [
@@ -140,11 +140,8 @@ fn build_metadata_scene(account: &PhysicalStorageAccount) -> NodeSceneSuccessPar
         LineageAuthoringBatch::new(&resources, &sources, &provenance, &fixture.owners),
         MetadataAuthoringBatch::new(&entries),
     );
-    let mut construction_root_1 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
-    let parts = successful_parts(
+    successful_parts(
         NodeSceneTestTransaction::with_account(
-            &mut construction_root_1,
             account,
             test_limits(),
             SceneAuthoringBatch::new(
@@ -161,18 +158,16 @@ fn build_metadata_scene(account: &PhysicalStorageAccount) -> NodeSceneSuccessPar
         .unwrap()
         .finish_draft()
         .unwrap()
-        .publish_for_test()
+        .complete_for_test()
         .unwrap(),
-    );
-    drop(construction_root_1);
-    parts
+    )
 }
 
 #[test]
 fn metadata_readers_borrow_all_value_variants_and_source_fields_without_allocations() {
     let factory = test_factory();
-    let account = test_account(&factory, 2048);
-    let parts = build_metadata_scene(&account);
+
+    let parts = build_metadata_scene(test_account(&factory, 2048));
     let scene = ValidatedScene::from_node_scene(parts.scene);
     let allocations = allocation_counter::measure(|| {
         assert_eq!(scene.metadata_count(), 23);
@@ -351,15 +346,15 @@ fn metadata_readers_borrow_all_value_variants_and_source_fields_without_allocati
         )
     );
     assert_eq!(owned_json, ("application/json".to_owned(), JSON.to_vec()));
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn metadata_entity_tokens_do_not_alias_another_scene_generation() {
     let factory = test_factory();
-    let account = test_account(&factory, 4096);
-    let first = build_metadata_scene(&account);
-    let second = build_metadata_scene(&account);
+
+    let first = build_metadata_scene(test_account(&factory, 4096));
+    let second = build_metadata_scene(test_account(&factory, 4096));
     let first_scene = ValidatedScene::from_node_scene(first.scene);
     let second_scene = ValidatedScene::from_node_scene(second.scene);
     assert_ne!(first_scene.metadata_owner(), second_scene.metadata_owner());
@@ -375,5 +370,5 @@ fn metadata_entity_tokens_do_not_alias_another_scene_generation() {
     drop(second_scene);
     drop(first.report);
     drop(second.report);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }

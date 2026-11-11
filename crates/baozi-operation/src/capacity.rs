@@ -305,26 +305,6 @@ impl CapacityPlan {
             self.element_size,
         )
     }
-
-    /// Finishes a plan while retaining storage-before-owner cleanup on failure.
-    ///
-    /// The returned storage is still owned by the caller on success. On any qualification error,
-    /// this function drops `storage` before returning, so a surrounding operation can release its
-    /// accounting owner after the backing storage is gone. It does not perform accounting itself.
-    pub(crate) fn finish_owned<T>(
-        self,
-        storage: T,
-        len: usize,
-        capacity: usize,
-    ) -> Result<(T, u64), CapacityPlanError> {
-        match self.finish(len, capacity) {
-            Ok(bytes) => Ok((storage, bytes)),
-            Err(error) => {
-                drop(storage);
-                Err(error)
-            }
-        }
-    }
 }
 
 /// A capacity plan could not be created or completed inside its admitted envelope.
@@ -408,50 +388,4 @@ fn checked_bytes(capacity: usize, element_size: usize) -> Result<u64, CapacityPl
         .checked_mul(element_size)
         .ok_or(CapacityPlanError::CapacityOverflow)?;
     u64::try_from(bytes).map_err(|_| CapacityPlanError::CapacityOverflow)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
-    use super::CapacityPlan;
-
-    #[derive(Debug)]
-    struct DropProbe {
-        label: &'static str,
-        events: Rc<RefCell<Vec<&'static str>>>,
-    }
-
-    impl Drop for DropProbe {
-        fn drop(&mut self) {
-            self.events.borrow_mut().push(self.label);
-        }
-    }
-
-    #[test]
-    fn over_envelope_failure_drops_storage_before_surrounding_owner() {
-        let events = Rc::new(RefCell::new(Vec::new()));
-        let storage = DropProbe {
-            label: "storage",
-            events: Rc::clone(&events),
-        };
-        let owner = DropProbe {
-            label: "owner",
-            events: Rc::clone(&events),
-        };
-        let plan = CapacityPlan::for_type::<u8>(0, 0, 3).expect("capacity plan");
-
-        let error = plan
-            .finish_owned(storage, 0, 5)
-            .expect_err("over-envelope capacity must be rejected");
-        assert!(matches!(
-            error,
-            super::CapacityPlanError::CapacityEnvelopeViolated { .. }
-        ));
-        assert_eq!(&*events.borrow(), &["storage"]);
-
-        drop(owner);
-        assert_eq!(&*events.borrow(), &["storage", "owner"]);
-    }
 }

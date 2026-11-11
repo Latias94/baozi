@@ -5,7 +5,7 @@ use crate::{
 };
 
 fn build_tangent_scene(
-    account: &PhysicalStorageAccount,
+    account: PhysicalStorageAccount,
     vertex: TangentConventions,
     corner: TangentConventions,
 ) -> NodeSceneSuccessParts {
@@ -85,9 +85,9 @@ fn external_conventions(version: u32) -> TangentConventions {
 #[test]
 fn mixed_tangent_domains_publish_explicit_unknown_and_generated_declarations_independently() {
     let factory = factory();
-    let account = account(&factory);
+
     let parts = build_tangent_scene(
-        &account,
+        account(&factory),
         TangentConventions::UNKNOWN,
         generated_conventions(),
     );
@@ -144,8 +144,12 @@ fn mixed_tangent_domains_publish_explicit_unknown_and_generated_declarations_ind
 #[test]
 fn tangent_schema_identity_is_borrowed_from_geometry_and_committed_per_attribute() {
     let factory = factory();
-    let account = account(&factory);
-    let parts = build_tangent_scene(&account, external_conventions(2), generated_conventions());
+
+    let parts = build_tangent_scene(
+        account(&factory),
+        external_conventions(2),
+        generated_conventions(),
+    );
     let full = capture_node_scene(&parts.scene, snapshot_limits(16_384, 64), None).unwrap();
     assert_eq!(
         full.totals.tangent_schema_name_bytes,
@@ -159,23 +163,33 @@ fn tangent_schema_identity_is_borrowed_from_geometry_and_committed_per_attribute
     assert!(full.preview.text.contains(
         "tangent_encoding_schema_name=test:external-sign tangent_encoding_schema_version=3"
     ));
-    let repeated = build_tangent_scene(&account, external_conventions(2), generated_conventions());
+    let repeated = build_tangent_scene(
+        account(&factory),
+        external_conventions(2),
+        generated_conventions(),
+    );
     assert_eq!(
         full.digest,
         capture_node_scene(&repeated.scene, snapshot_limits(0, 0), None)
             .unwrap()
             .digest
     );
-    let version_changed =
-        build_tangent_scene(&account, external_conventions(4), generated_conventions());
+    let version_changed = build_tangent_scene(
+        account(&factory),
+        external_conventions(4),
+        generated_conventions(),
+    );
     assert_ne!(
         full.digest,
         capture_node_scene(&version_changed.scene, snapshot_limits(0, 0), None)
             .unwrap()
             .digest
     );
-    let owner_changed =
-        build_tangent_scene(&account, generated_conventions(), external_conventions(2));
+    let owner_changed = build_tangent_scene(
+        account(&factory),
+        generated_conventions(),
+        external_conventions(2),
+    );
     assert_ne!(
         full.digest,
         capture_node_scene(&owner_changed.scene, snapshot_limits(0, 0), None)

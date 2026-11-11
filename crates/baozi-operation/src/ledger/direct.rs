@@ -6,34 +6,20 @@ where
     P: Copy + Ord,
     D: Copy + Ord + fmt::Debug,
 {
-    /// Checks terminal obligations and output admission without changing the ledger.
+    /// Checks terminal obligations without changing the ledger.
     /// Completion repeats these checks under its own storage guard after final callbacks.
-    pub(crate) fn check_direct_output(
-        &self,
-        output: Option<(D, u64)>,
-    ) -> Result<(), LedgerCause<D>> {
-        check_direct_output_commitment(&self.state.read(), &self.work, &self.work_catalog, output)
-            .map(|_| ())
+    pub(crate) fn check_direct_output(&self) -> Result<(), LedgerCause<D>> {
+        check_direct_output_state(&self.state.read(), &self.work, &self.work_catalog)
     }
 
     /// Completes the numerical owner after final control, generation and account eligibility.
     ///
-    /// `Some` additionally commits the supplied dimension; `None` needs no separate counter
-    /// commitment. Both retire only attribution already classified by real retained owners.
+    /// Retires only attribution already classified by real retained owners.
     /// The consuming session records its actual output separately and destroys this ledger before
     /// those owners can drop their weak rollback attributions; physical leases stay allocation-bound.
-    pub(crate) fn finish_direct_output(
-        &mut self,
-        output: Option<(D, u64)>,
-    ) -> Result<(), LedgerCause<D>> {
+    pub(crate) fn finish_direct_output(&mut self) -> Result<(), LedgerCause<D>> {
         let mut state = self.state.write();
-        let commitment =
-            check_direct_output_commitment(&state, &self.work, &self.work_catalog, output)?;
-
-        if let Some((position, committed, canonical)) = commitment {
-            state.dimensions[position].state.committed = committed;
-            state.dimensions[position].state.committed_canonical_output = canonical;
-        }
+        check_direct_output_state(&state, &self.work, &self.work_catalog)?;
         release_retained_output_attributions(&mut state.view_mut());
         state.publication = PublicationState::Published;
         self.work.header.mode = WorkMode::Closed;
@@ -41,28 +27,15 @@ where
     }
 }
 
-fn check_direct_output_commitment<P, D: Copy + Ord>(
+fn check_direct_output_state<P, D: Copy + Ord>(
     state: &LedgerState<P, D>,
     work: &WorkState<D>,
     catalog: &[D],
-    output: Option<(D, u64)>,
-) -> Result<Option<(usize, u64, u64)>, LedgerCause<D>> {
-    let output = match output {
-        Some((dimension, amount)) => {
-            let position = catalog
-                .binary_search(&dimension)
-                .map_err(|_| LedgerCause::UnknownDimension { dimension })?;
-            Some((position, dimension, amount))
-        }
-        None => None,
-    };
+) -> Result<(), LedgerCause<D>> {
     work.check_integrity(catalog.len())?;
     validate_final_snapshot_shape(state, work)?;
     match state.publication {
         PublicationState::Open | PublicationState::Closing => {}
-        PublicationState::Pending | PublicationState::TerminalQualified => {
-            return Err(LedgerCause::PendingPublicationsRemain);
-        }
         PublicationState::Published => return Err(LedgerCause::PublicationAlreadyCompleted),
     }
     let temporary_bytes = state
@@ -98,38 +71,7 @@ fn check_direct_output_commitment<P, D: Copy + Ord>(
     {
         return Err(LedgerCause::FinalSnapshotShapeMismatch);
     }
-    match output {
-        Some((position, dimension, amount)) => {
-            let entry = &state.dimensions[position];
-            let overflow = || LedgerCause::ArithmeticOverflow {
-                class: CounterClass::Committed,
-                dimension,
-            };
-            let committed = entry
-                .state
-                .committed
-                .checked_add(amount)
-                .ok_or_else(overflow)?;
-            let canonical = entry
-                .state
-                .committed_canonical_output
-                .checked_add(amount)
-                .ok_or_else(overflow)?;
-            if committed > entry.policy.committed_limit {
-                return Err(LedgerCause::LimitExceeded {
-                    class: CounterClass::Committed,
-                    dimension,
-                    value: committed,
-                    limit: entry.policy.committed_limit,
-                });
-            }
-            if canonical > committed {
-                return Err(LedgerCause::FinalSnapshotShapeMismatch);
-            }
-            Ok(Some((position, committed, canonical)))
-        }
-        None => Ok(None),
-    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -146,15 +88,15 @@ mod tests {
 
     const BUILD: u8 = 1;
     const BYTES: u8 = 1;
-    const SCENES: u8 = 2;
+    const WORK: u8 = 2;
 
-    fn ledger(output_limit: u64) -> Ledger<Owner, u8, u8> {
+    fn ledger() -> Ledger<Owner, u8, u8> {
         Ledger::try_new(
             LedgerLimits::new(
                 4096,
                 [
                     (BYTES, DimensionPolicy::reservable_bytes(8, 8, 0, 4096)),
-                    (SCENES, DimensionPolicy::counter(8, 8, output_limit)),
+                    (WORK, DimensionPolicy::counter(8, 8, 0)),
                 ],
             )
             .unwrap(),
@@ -211,13 +153,9 @@ mod tests {
             .unwrap()
     }
 
-    fn assert_rejected_unchanged(
-        ledger: &mut Ledger<Owner, u8, u8>,
-        output: Option<(u8, u64)>,
-        cause: LedgerCause<u8>,
-    ) {
+    fn assert_rejected_unchanged(ledger: &mut Ledger<Owner, u8, u8>, cause: LedgerCause<u8>) {
         let full_state = format!("{:?}", &*ledger.state.read());
-        let dimensions = [BYTES, SCENES].map(|key| ledger.dimension_evidence(key).unwrap());
+        let dimensions = [BYTES, WORK].map(|key| ledger.dimension_evidence(key).unwrap());
         let work = [ledger.work.rows[0].state, ledger.work.rows[1].state];
         let phase = ledger.phase_evidence(BUILD).unwrap();
         let header = {
@@ -231,17 +169,15 @@ mod tests {
                 ledger.work.header.mode,
                 ledger.work.header.open_envelopes,
                 ledger.work.header.producer_open,
-                ledger.work.header.protected_open,
-                ledger.work.header.protected_dimension,
                 ledger.work.header.integrity_fault,
             )
         };
-        assert_eq!(ledger.check_direct_output(output), Err(cause.clone()));
+        assert_eq!(ledger.check_direct_output(), Err(cause.clone()));
         assert_eq!(format!("{:?}", &*ledger.state.read()), full_state);
-        assert_eq!(ledger.finish_direct_output(output), Err(cause));
+        assert_eq!(ledger.finish_direct_output(), Err(cause));
         assert_eq!(format!("{:?}", &*ledger.state.read()), full_state);
         assert_eq!(
-            [BYTES, SCENES].map(|key| ledger.dimension_evidence(key).unwrap()),
+            [BYTES, WORK].map(|key| ledger.dimension_evidence(key).unwrap()),
             dimensions
         );
         assert_eq!(ledger.phase_evidence(BUILD), Some(phase));
@@ -257,8 +193,6 @@ mod tests {
                 ledger.work.header.mode,
                 ledger.work.header.open_envelopes,
                 ledger.work.header.producer_open,
-                ledger.work.header.protected_open,
-                ledger.work.header.protected_dimension,
                 ledger.work.header.integrity_fault,
             ),
             header
@@ -268,22 +202,22 @@ mod tests {
     }
 
     #[test]
-    fn success_commits_one_scene_and_retires_attribution_without_releasing_physical_storage() {
-        let mut ledger = ledger(1);
+    fn completion_retires_attribution_without_releasing_physical_storage() {
+        let mut ledger = ledger();
         let account = account();
         let output = retained_output(&mut ledger, &account);
-        ledger.charge_attempted(SCENES, 2).unwrap();
-        ledger.charge_consumed(SCENES, 2).unwrap();
+        ledger.charge_attempted(WORK, 2).unwrap();
+        ledger.charge_consumed(WORK, 2).unwrap();
         ledger.seal_ordinary_work().unwrap();
         let before_check = format!("{:?}", &*ledger.state.read());
-        assert_eq!(ledger.check_direct_output(Some((SCENES, 1))), Ok(()));
+        assert_eq!(ledger.check_direct_output(), Ok(()));
         assert_eq!(format!("{:?}", &*ledger.state.read()), before_check);
         assert_eq!(ledger.work.header.mode, WorkMode::OrdinarySealed);
         ledger.close_work().unwrap();
         let physical = account.snapshot();
         let probe = ledger.test_shared_probe();
 
-        ledger.finish_direct_output(Some((SCENES, 1))).unwrap();
+        ledger.finish_direct_output().unwrap();
 
         assert_eq!(account.snapshot(), physical);
         assert_eq!(physical.live_retained_bytes(), 7);
@@ -293,12 +227,12 @@ mod tests {
         assert_eq!(probe.active_reservations(), 0);
         let (snapshot, cause) = ledger.take_terminal_snapshot(0);
         assert_eq!(cause, None);
-        let scenes = snapshot.dimension(SCENES).unwrap();
-        assert_eq!(scenes.attempted(), 2);
-        assert_eq!(scenes.consumed(), 2);
-        assert_eq!(scenes.committed(), 1);
-        assert_eq!(scenes.committed_canonical_output(), 1);
-        assert_eq!(scenes.published_outcome_evidence(), 0);
+        let work = snapshot.dimension(WORK).unwrap();
+        assert_eq!(work.attempted(), 2);
+        assert_eq!(work.consumed(), 2);
+        assert_eq!(work.committed(), 0);
+        assert_eq!(work.committed_canonical_output(), 0);
+        assert_eq!(work.published_outcome_evidence(), 0);
         assert_eq!(snapshot.current_live_bytes(), 0);
         assert_eq!(snapshot.active_reservations(), 0);
         assert_eq!(snapshot.peak_live_bytes(), 7);
@@ -311,20 +245,20 @@ mod tests {
     }
 
     #[test]
-    fn failure_retires_real_report_storage_attribution_with_zero_scene_commitments() {
-        let mut ledger = ledger(0);
+    fn completion_retires_report_attribution_without_releasing_its_physical_owner() {
+        let mut ledger = ledger();
         let account = account();
         let report = retained_output(&mut ledger, &account);
         let physical = account.snapshot();
 
-        ledger.finish_direct_output(None).unwrap();
+        ledger.finish_direct_output().unwrap();
 
         let (snapshot, cause) = ledger.take_terminal_snapshot(0);
         assert_eq!(cause, None);
-        let scenes = snapshot.dimension(SCENES).unwrap();
-        assert_eq!(scenes.committed(), 0);
-        assert_eq!(scenes.committed_canonical_output(), 0);
-        assert_eq!(scenes.published_outcome_evidence(), 0);
+        let work = snapshot.dimension(WORK).unwrap();
+        assert_eq!(work.committed(), 0);
+        assert_eq!(work.committed_canonical_output(), 0);
+        assert_eq!(work.published_outcome_evidence(), 0);
         assert_eq!(snapshot.current_live_bytes(), 0);
         assert_eq!(snapshot.active_reservations(), 0);
         assert_eq!(account.snapshot(), physical);
@@ -339,34 +273,32 @@ mod tests {
     #[test]
     fn temporary_live_bytes_and_zero_byte_capabilities_reject_without_mutation() {
         for bytes in [0, 1] {
-            for output in [None, Some((SCENES, 1))] {
-                let mut ledger = ledger(1);
-                let account = account();
-                let retained = retained_output(&mut ledger, &account);
-                let temporary = ledger.reserve(BUILD, BYTES, bytes).unwrap();
-                let cause = if bytes == 0 {
-                    LedgerCause::ActiveReservationsRemain { count: 1 }
-                } else {
-                    LedgerCause::LiveReservationsRemain { bytes: 1 }
-                };
-                assert_rejected_unchanged(&mut ledger, output, cause);
-                drop(temporary);
-                drop(retained);
-            }
+            let mut ledger = ledger();
+            let account = account();
+            let retained = retained_output(&mut ledger, &account);
+            let temporary = ledger.reserve(BUILD, BYTES, bytes).unwrap();
+            let cause = if bytes == 0 {
+                LedgerCause::ActiveReservationsRemain { count: 1 }
+            } else {
+                LedgerCause::LiveReservationsRemain { bytes: 1 }
+            };
+            assert_rejected_unchanged(&mut ledger, cause);
+            drop(temporary);
+            drop(retained);
         }
     }
 
     #[test]
     fn outstanding_work_rejects_even_after_its_remaining_amount_reaches_zero() {
         for complete in [false, true] {
-            let mut ledger = ledger(1);
+            let mut ledger = ledger();
             let account = account();
             let retained = retained_output(&mut ledger, &account);
             let (layout, mut frame) = {
                 let mut work = ledger.work.view(&ledger.work_catalog);
                 let layout = work
                     .as_read()
-                    .bind_layout([SCENES], WorkGrant::Ordinary)
+                    .bind_layout([WORK], WorkGrant::Ordinary)
                     .unwrap();
                 let frame = layout
                     .admit_observed(&mut work, [1], WorkLane::Producer)
@@ -383,13 +315,10 @@ mod tests {
                     .into_result()
                     .unwrap();
             }
-            for output in [None, Some((SCENES, 1))] {
-                assert_rejected_unchanged(
-                    &mut ledger,
-                    output,
-                    LedgerCause::OutstandingLinearWorkPermits { count: 1 },
-                );
-            }
+            assert_rejected_unchanged(
+                &mut ledger,
+                LedgerCause::OutstandingLinearWorkPermits { count: 1 },
+            );
             frame
                 .resolve(&layout, &mut ledger.work.view(&ledger.work_catalog), false)
                 .unwrap();
@@ -399,54 +328,17 @@ mod tests {
 
     #[test]
     fn pending_publication_rejects_without_retiring_retained_attribution() {
-        for output in [None, Some((SCENES, 1))] {
-            let mut ledger = ledger(1);
-            let account = account();
-            let retained = retained_output(&mut ledger, &account);
-            for state in [
-                PublicationState::Pending,
-                PublicationState::TerminalQualified,
-            ] {
-                ledger.state.write().publication = state;
-                assert_rejected_unchanged(
-                    &mut ledger,
-                    output,
-                    LedgerCause::PendingPublicationsRemain,
-                );
-            }
-            ledger.state.write().publication = PublicationState::Open;
-            ledger.state.write().dimensions[1].state.pending_publication = 1;
-            assert_rejected_unchanged(&mut ledger, output, LedgerCause::PendingPublicationsRemain);
-            drop(retained);
-        }
-    }
-
-    #[test]
-    fn one_short_output_limit_leaves_zero_commitments_and_retained_attribution_intact() {
-        let mut ledger = ledger(0);
+        let mut ledger = ledger();
         let account = account();
         let retained = retained_output(&mut ledger, &account);
-        ledger.seal_ordinary_work().unwrap();
-        assert_rejected_unchanged(
-            &mut ledger,
-            Some((SCENES, 1)),
-            LedgerCause::LimitExceeded {
-                class: CounterClass::Committed,
-                dimension: SCENES,
-                value: 1,
-                limit: 0,
-            },
-        );
-        ledger.finish_direct_output(None).unwrap();
-        assert_eq!(ledger.dimension_evidence(SCENES).unwrap().committed(), 0);
-        assert_eq!(account.snapshot().live_retained_bytes(), 7);
-        drop(ledger);
+        ledger.state.write().dimensions[1].state.pending_publication = 1;
+        assert_rejected_unchanged(&mut ledger, LedgerCause::PendingPublicationsRemain);
         drop(retained);
     }
 
     #[test]
     fn discarded_snapshot_backing_does_not_survive_with_shared_scratch_attribution() {
-        let mut ledger = ledger(1);
+        let mut ledger = ledger();
         let scratch = ledger.reserve(BUILD, BYTES, 7).unwrap();
         let strong_probe = Arc::clone(ledger.state.shared().unwrap());
         let (bytes, allocations) = ledger.terminal_snapshot_backing_capacity().unwrap();
@@ -476,56 +368,23 @@ mod tests {
     }
 
     #[test]
-    fn terminal_completion_cannot_commit_twice_or_resume_work() {
-        for output in [None, Some((SCENES, 1))] {
-            let mut ledger = ledger(1);
-            ledger.finish_direct_output(output).unwrap();
-            assert_eq!(
-                ledger.finish_direct_output(Some((SCENES, 1))),
-                Err(LedgerCause::PublicationAlreadyCompleted)
-            );
-            assert_eq!(
-                ledger.charge_attempted(SCENES, 1),
-                Err(LedgerCause::PublicationAlreadyCompleted)
-            );
-            assert_eq!(
-                ledger.dimension_evidence(SCENES).unwrap().committed(),
-                u64::from(output.is_some())
-            );
-        }
-    }
-
-    #[test]
-    fn output_overflow_and_unknown_dimension_reject_without_partial_retirement() {
-        let mut ledger = ledger(u64::MAX);
-        let account = account();
-        let retained = retained_output(&mut ledger, &account);
-        assert_rejected_unchanged(
-            &mut ledger,
-            Some((3, 1)),
-            LedgerCause::UnknownDimension { dimension: 3 },
+    fn terminal_completion_cannot_finish_twice_or_resume_work() {
+        let mut ledger = ledger();
+        ledger.finish_direct_output().unwrap();
+        assert_eq!(
+            ledger.finish_direct_output(),
+            Err(LedgerCause::PublicationAlreadyCompleted)
         );
-        for (committed, canonical) in [(u64::MAX, 0), (0, u64::MAX)] {
-            {
-                let mut state = ledger.state.write();
-                state.dimensions[1].state.committed = committed;
-                state.dimensions[1].state.committed_canonical_output = canonical;
-            }
-            assert_rejected_unchanged(
-                &mut ledger,
-                Some((SCENES, 1)),
-                LedgerCause::ArithmeticOverflow {
-                    class: CounterClass::Committed,
-                    dimension: SCENES,
-                },
-            );
-        }
-        drop(retained);
+        assert_eq!(
+            ledger.charge_attempted(WORK, 1),
+            Err(LedgerCause::PublicationAlreadyCompleted)
+        );
+        assert_eq!(ledger.dimension_evidence(WORK).unwrap().committed(), 0);
     }
 
     #[test]
     fn snapshot_measurement_tracks_actual_spare_capacity_and_moves_the_same_backing() {
-        let mut ledger = ledger(1);
+        let mut ledger = ledger();
         {
             let mut state = ledger.state.write();
             let before = capacity_bytes(&state.dimension_snapshot_staging).unwrap()
@@ -560,7 +419,7 @@ mod tests {
         assert_eq!(ledger.terminal_snapshot_backing_capacity(), Ok(expected));
         assert_eq!(ledger.terminal_snapshot_backing_capacity(), Ok(expected));
         assert_eq!(ledger.known_administrative_bytes(0), administrative);
-        ledger.finish_direct_output(Some((SCENES, 1))).unwrap();
+        ledger.finish_direct_output().unwrap();
         let (snapshot, cause) = ledger.take_terminal_snapshot(0);
         assert_eq!(cause, None);
         assert_eq!(snapshot.owned_backing_capacity(), Ok(expected));
@@ -579,7 +438,7 @@ mod tests {
                 let mut ledger = Ledger::<Owner, u8, u8>::try_new(
                     LedgerLimits::new(
                         0,
-                        dimensions.then_some((SCENES, DimensionPolicy::counter(1, 1, 1))),
+                        dimensions.then_some((WORK, DimensionPolicy::counter(1, 1, 1))),
                     )
                     .unwrap(),
                     if phases { &[BUILD] } else { &[] },
@@ -588,7 +447,7 @@ mod tests {
                 let before = ledger.terminal_snapshot_backing_capacity().unwrap();
                 assert_eq!(before.1, u64::from(dimensions) + u64::from(phases));
                 assert_eq!(before.0 == 0, !dimensions && !phases);
-                ledger.finish_direct_output(None).unwrap();
+                ledger.finish_direct_output().unwrap();
                 let (snapshot, cause) = ledger.take_terminal_snapshot(0);
                 assert_eq!(cause, None);
                 assert_eq!(snapshot.owned_backing_capacity(), Ok(before));

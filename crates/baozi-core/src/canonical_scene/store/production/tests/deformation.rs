@@ -4,15 +4,13 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use baozi_operation::__retained_store_integration::authority::{
-    RetainedStoreOperation, RetainedStoreSharePlan, RetainedStoreStartPlan,
-    RetainedStoreWriterPlan, StoreInvocationRoot, StoreOutputExecution, StoreOutputPolicy,
+    DirectStoreOperation, RetainedStoreSharePlan, StoreExecutionPolicy,
 };
 use baozi_operation::{
-    DimensionPolicy, LedgerLimits, OperationControl, PhysicalStorageAccount,
+    DimensionPolicy, FinalProgress, LedgerLimits, OperationControl, PhysicalStorageAccount,
     PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
-    PhysicalStorageAccountLimits, RetainedStoreBatchLimits, RetainedStoreFailureTerminalWorkPlan,
-    StoreDimensionSemanticId, StoreFallbackEnvelope, StoreKeyDomain, StoreLedgerPlan,
-    StorePhaseSemanticId, StoreSemanticCatalogId,
+    PhysicalStorageAccountLimits, StoreDimensionSemanticId, StoreKeyDomain, StorePhaseSemanticId,
+    StoreSemanticCatalogId, StoreTerminalCause,
 };
 
 use crate::attribute::{AttributeDomain, AttributeSemantic};
@@ -1142,108 +1140,86 @@ fn unselected_definitions_and_overrides_keep_their_writer_and_relation_obligatio
     ));
 }
 
-type DeformationExecution<'op> = StoreOutputExecution<
-    'op,
-    SceneConstructionOwner,
-    SceneConstructionPhase,
-    SceneConstructionUnit,
->;
+type DeformationOperation =
+    DirectStoreOperation<SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit>;
 
 #[allow(
     clippy::result_large_err,
     reason = "the physical harness preserves the bounded original construction rejection inline"
 )]
-fn with_retained_execution<R>(
-    account: &PhysicalStorageAccount,
-    action: impl for<'op> FnOnce(
-        &mut DeformationExecution<'op>,
-    ) -> Result<R, SceneConstructionRejection>,
+fn with_direct_execution<R>(
+    factory: &PhysicalStorageAccountFactory,
+    maximum: u64,
+    action: impl FnOnce(&mut DeformationOperation) -> Result<R, SceneConstructionRejection>,
 ) -> Result<R, SceneConstructionRejection> {
     let catalog = StoreSemanticCatalogId::new(*b"deformation-test", NonZeroU32::MIN);
     let domain = StoreKeyDomain::try_new(catalog).unwrap();
     let dimension = domain
         .try_admit_dimension(StoreDimensionSemanticId::new(catalog, NonZeroU64::MIN))
         .unwrap();
-    let failure_dimension = domain
-        .try_admit_dimension(StoreDimensionSemanticId::new(
-            catalog,
-            NonZeroU64::new(2).unwrap(),
-        ))
-        .unwrap();
     let phase = domain
         .try_admit_phase(StorePhaseSemanticId::new(catalog, NonZeroU64::MIN))
         .unwrap();
-    let failure = RetainedStoreFailureTerminalWorkPlan::with_evidence_work(
-        failure_dimension,
-        1,
-        0,
-        0,
-        u64::MAX,
-        u64::MAX,
-    )
-    .unwrap();
-    let ordinary = DimensionPolicy::reservable_bytes(
-        failure.ordinary_attempted_work_limit(),
-        failure.ordinary_consumed_work_limit(),
-        u64::MAX,
-        u64::MAX,
-    )
-    .with_published_outcome_evidence_limit(u64::MAX);
     let limits = LedgerLimits::new(
         u64::MAX,
-        [
-            (dimension, ordinary),
-            (failure_dimension, failure.requirement().dimension_policy()),
-        ],
+        [(
+            dimension,
+            DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, 0, u64::MAX),
+        )],
     )
     .unwrap();
-    let ledger = StoreLedgerPlan::try_new(domain, limits, &[phase]).unwrap();
-    let writer = RetainedStoreWriterPlan::new(
-        phase,
-        dimension,
-        dimension,
-        RetainedStoreBatchLimits::new(8, 8).unwrap(),
-    );
-    let start = RetainedStoreStartPlan::new(
-        writer,
-        RetainedStoreSharePlan::new(dimension, dimension),
-        StoreFallbackEnvelope::new(0x5343_2001),
-        dimension,
-        1,
-        dimension,
-        1,
-        failure,
-    );
-    let policy = StoreOutputPolicy {
+    let policy = StoreExecutionPolicy {
         phase,
         work_dimension: dimension,
         scratch_dimension: dimension,
         retained_dimension: dimension,
-        output_dimension: dimension,
-        evidence_dimension: dimension,
         semantic_bytes_dimension: None,
     };
-    let mut root = StoreInvocationRoot::<
-        SceneConstructionOwner,
-        SceneConstructionPhase,
-        SceneConstructionUnit,
-    >::new();
-    let mut operation = RetainedStoreOperation::try_start(
-        &mut root,
+    let mut operation = DeformationOperation::try_new(
         OperationControl::default(),
-        ledger,
-        account,
-        start,
+        limits,
+        &[phase],
+        physical_account(factory, maximum),
+        RetainedStoreSharePlan::new(dimension, dimension),
+        policy,
+        phase,
     )
     .unwrap();
-    let result = operation.with_output_execution(policy, None, action);
+    let baseline = operation.account().snapshot();
+    let result = action(&mut operation);
     // Every test releases the actual deformation owners before closing the operation.
-    let terminal = operation
-        .prepare_minimal_fallback(0x5343_2001)
-        .unwrap()
-        .handoff();
-    drop(terminal);
-    drop(root);
+    let released = operation.account().snapshot();
+    assert!(!released.poisoned());
+    assert_eq!(
+        released.live_retained_bytes(),
+        baseline.live_retained_bytes()
+    );
+    assert_eq!(
+        released.live_retained_allocations(),
+        baseline.live_retained_allocations(),
+    );
+    let requested = result.as_ref().err().map(|error| error.stable_code());
+    let finished = operation
+        .finish_without_output(
+            requested,
+            FinalProgress::new(
+                SceneConstructionPhase::Publication,
+                SceneConstructionUnit::Scene,
+                1,
+            ),
+        )
+        .unwrap();
+    assert!(finished.output.is_none());
+    assert!(finished.control_cause.is_none());
+    assert_eq!(finished.snapshot.as_ref().active_reservations(), 0);
+    assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
+    assert_eq!(
+        matches!(finished.terminal_cause, StoreTerminalCause::Failure(_)),
+        requested.is_some(),
+    );
+    assert_eq!(factory.snapshot().live_accounts(), 1);
+    drop(finished);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
     result
 }
 
@@ -1266,9 +1242,8 @@ fn actual_retained_deformation_outlives_source_and_releases_its_complete_backing
         PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
     )
     .unwrap();
-    let account = physical_account(&factory, 256);
-    with_retained_execution(&account, |execution| {
-        let baseline = account.snapshot();
+    with_direct_execution(&factory, 256, |operation| {
+        let baseline = operation.account().snapshot();
         let retained = {
             let geometry = geometry(GeometryAuthoringBatch::empty());
             let name = String::from("骨架");
@@ -1290,13 +1265,14 @@ fn actual_retained_deformation_outlives_source_and_releases_its_complete_backing
                 &mut TestControl::default(),
             )
             .unwrap();
-            retain_deformation(execution, construction)?
+            operation
+                .with_output_execution(|execution| retain_deformation(execution, construction))?
         };
         assert_eq!(retained.as_ref().skins.len(), 1);
         assert_eq!(retained.as_ref().names, "骨架".as_bytes());
         assert_eq!(retained.as_ref().joints, [StoredNodeIndex(1)]);
         assert_eq!(retained.as_ref().inverse_bind_matrices, [Mat4::IDENTITY]);
-        let complete = account.snapshot();
+        let complete = operation.account().snapshot();
         assert!(complete.live_retained_bytes() > baseline.live_retained_bytes());
         // Four backing buffers and the actual shared owner header remain live together.
         assert_eq!(
@@ -1305,20 +1281,16 @@ fn actual_retained_deformation_outlives_source_and_releases_its_complete_backing
         );
         drop(retained);
         assert_eq!(
-            account.snapshot().live_retained_bytes(),
+            operation.account().snapshot().live_retained_bytes(),
             baseline.live_retained_bytes()
         );
         assert_eq!(
-            account.snapshot().live_retained_allocations(),
+            operation.account().snapshot().live_retained_allocations(),
             baseline.live_retained_allocations(),
         );
         Ok(())
     })
     .unwrap();
-    assert!(!account.snapshot().poisoned());
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    drop(account);
     assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
@@ -1332,9 +1304,8 @@ fn rejected_actual_skin_write_releases_the_real_retained_reservation_and_buffers
         PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
     )
     .unwrap();
-    let account = physical_account(&factory, 256);
-    with_retained_execution(&account, |execution| {
-        let baseline = account.snapshot();
+    let result: Result<(), _> = with_direct_execution(&factory, 256, |operation| {
+        let baseline = operation.account().snapshot();
         let geometry = geometry(GeometryAuthoringBatch::empty());
         let joints = [NodeLocalId::new(0)];
         let matrices = [Mat4 {
@@ -1355,7 +1326,8 @@ fn rejected_actual_skin_write_releases_the_real_retained_reservation_and_buffers
             &mut TestControl::default(),
         )
         .unwrap();
-        let result = retain_deformation(execution, construction);
+        let result = operation
+            .with_output_execution(|execution| retain_deformation(execution, construction));
         let rejection = result.err().expect("the actual matrix write rejects NaN");
         assert!(matches!(
             rejection.scene_validation_error(),
@@ -1363,21 +1335,22 @@ fn rejected_actual_skin_write_releases_the_real_retained_reservation_and_buffers
         ));
         assert!(!rejection.is_draft_built());
         assert_eq!(
-            account.snapshot().live_retained_bytes(),
+            operation.account().snapshot().live_retained_bytes(),
             baseline.live_retained_bytes()
         );
         assert_eq!(
-            account.snapshot().live_retained_allocations(),
+            operation.account().snapshot().live_retained_allocations(),
             baseline.live_retained_allocations(),
         );
         assert!(
-            account.snapshot().total_admitted_retained_allocations()
+            operation
+                .account()
+                .snapshot()
+                .total_admitted_retained_allocations()
                 > baseline.total_admitted_retained_allocations()
         );
-        Ok(())
-    })
-    .unwrap();
-    assert!(!account.snapshot().poisoned());
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
+        Err(rejection)
+    });
+    assert!(result.is_err());
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }

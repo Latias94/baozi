@@ -1,8 +1,14 @@
 //! Internal retained shares borrow the numeric owner only through the physical clone and handle.
 
 use super::*;
-use crate::ledger::{ExclusiveWork, InternalWork, LedgerView, WorkFrame, WorkLane, WorkLayout};
+use crate::control::discard_untrusted_panic_payload;
+#[cfg(test)]
+use crate::ledger::LedgerView;
+use crate::ledger::{ExclusiveWork, InternalWork, WorkFrame, WorkLane, WorkLayout};
+#[cfg(test)]
 use crate::owner::OperationOwner;
+use crate::retained::AccountPoisonReason;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 pub(in crate::retained) fn admit_internal_share<'op, D: Copy + Ord + fmt::Debug>(
     work: &'op mut InternalWork<'_, D>,
@@ -11,7 +17,7 @@ pub(in crate::retained) fn admit_internal_share<'op, D: Copy + Ord + fmt::Debug>
     admit_internal_share_charges(work, plan.charges())
 }
 
-pub(super) fn admit_internal_share_charges<'op, D: Copy + Ord + fmt::Debug>(
+fn admit_internal_share_charges<'op, D: Copy + Ord + fmt::Debug>(
     work: &'op mut InternalWork<'_, D>,
     charges: [(D, u64); 2],
 ) -> Result<BorrowedRetainedShareWork<'op, D>, RetainedWriterError<D>> {
@@ -56,7 +62,8 @@ pub(in crate::retained) struct BorrowedRetainedShareWork<'op, D: Copy> {
     amounts: [u64; 2],
 }
 
-pub(in crate::retained) fn try_admit_borrowed_retained_share_work<'op, O, P, D>(
+#[cfg(test)]
+fn try_admit_borrowed_retained_share_work<'op, O, P, D>(
     ledger: LedgerView<'op, O, P, D>,
     plan: RetainedHandleSharePlan<D>,
 ) -> Result<BorrowedRetainedShareWork<'op, D>, RetainedWriterError<D>>
@@ -82,10 +89,8 @@ where
 }
 
 impl<D: Copy> BorrowedRetainedShareWork<'_, D> {
-    pub(in crate::retained) fn work(&self) -> &ExclusiveWork<'_, D> {
-        &self.work
-    }
-    pub(in crate::retained) fn try_share_allocation<T>(
+    #[cfg(test)]
+    fn try_share_allocation<T>(
         self,
         allocation: &RetainedAllocation<T>,
     ) -> Result<RetainedAllocation<T>, RetainedShareWorkCompletionFailure<RetainedAllocation<T>, D>>

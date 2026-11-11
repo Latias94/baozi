@@ -15,7 +15,6 @@ use crate::appearance::{
     ThicknessFactors, TransmissionFactors,
 };
 use crate::attribute::{AttributeDomain, AttributeSemantic};
-use crate::canonical_scene::store::construction::STORE_DIMENSION;
 use crate::canonical_scene::store::construction::node_scene::semantic::{
     NodeSceneAnimationTarget, NodeSceneDeformationF32Cursor, NodeSceneDeformationMorphPayload,
     NodeSceneGeometryAttributePayload, NodeSceneGeometryAttributeSemantic,
@@ -27,7 +26,7 @@ use crate::canonical_scene::store::construction::node_scene::snapshot::{
 };
 use crate::canonical_scene::store::construction::node_scene::{
     NodeSceneConstructionTerminal, NodeSceneDraftBuild, NodeSceneSuccessParts,
-    NodeSceneTestTransaction, SceneParseOutcome, SceneStorage,
+    NodeSceneTestTransaction, SceneStorage,
 };
 use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AnimationAuthoringFailure, AnimationAuthoringSemanticError,
@@ -1600,7 +1599,7 @@ fn with_gltf_scene_input<R>(
 }
 
 fn build_gltf_scene_with_generation_source(
-    account: &PhysicalStorageAccount,
+    account: PhysicalStorageAccount,
     scope: GltfCapabilityScope,
     mutation: GltfCapabilityMutation,
     reserve_generation: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
@@ -1617,16 +1616,13 @@ fn build_gltf_scene_with_generation_source(
 }
 
 fn build_gltf_scene_input_with_generation_source(
-    account: &PhysicalStorageAccount,
+    account: PhysicalStorageAccount,
     input: SceneAuthoringBatch<'_>,
     scope: GltfCapabilityScope,
     mutation: GltfCapabilityMutation,
     reserve_generation: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
 ) -> NodeSceneSuccessParts {
-    let mut invocation_root_4 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let terminal = NodeSceneTestTransaction::with_account(
-        &mut invocation_root_4,
         account,
         test_limits(),
         input,
@@ -1635,7 +1631,7 @@ fn build_gltf_scene_input_with_generation_source(
     .expect("selected normalized glTF shape admission")
     .finish_draft()
     .expect("selected normalized glTF shape activation")
-    .publish_with_generation_source_for_test(reserve_generation)
+    .complete_with_generation_source_for_test(reserve_generation)
     .expect("selected normalized glTF shape publication");
     match terminal {
         NodeSceneConstructionTerminal::Success(parts) => parts,
@@ -1646,7 +1642,7 @@ fn build_gltf_scene_input_with_generation_source(
 }
 
 fn build_gltf_scene(
-    account: &PhysicalStorageAccount,
+    account: PhysicalStorageAccount,
     mutation: GltfCapabilityMutation,
 ) -> NodeSceneSuccessParts {
     build_gltf_scene_with_generation_source(
@@ -1658,7 +1654,7 @@ fn build_gltf_scene(
 }
 
 pub(in crate::canonical_scene::store) fn build_gltf_capability_scene_for_probe(
-    account: &PhysicalStorageAccount,
+    account: PhysicalStorageAccount,
     generation_source: &AtomicU64,
 ) -> NodeSceneSuccessParts {
     build_gltf_scene_with_generation_source(
@@ -1672,7 +1668,7 @@ pub(in crate::canonical_scene::store) fn build_gltf_capability_scene_for_probe(
 pub(in crate::canonical_scene::store) fn collect_gltf_capability_vectors_for_probe()
 -> GltfCapabilityVectorObservations {
     fn observe(
-        account: &PhysicalStorageAccount,
+        account: PhysicalStorageAccount,
         mutation: GltfCapabilityMutation,
     ) -> (Vec<u8>, [u8; 32]) {
         with_gltf_capability_input(GltfCapabilityScope::All, mutation, |input, images| {
@@ -1694,9 +1690,11 @@ pub(in crate::canonical_scene::store) fn collect_gltf_capability_vectors_for_pro
     }
 
     let factory = test_factory();
-    let account = test_account(&factory, 512);
-    let (source_vector, baseline_snapshot_digest) =
-        observe(&account, GltfCapabilityMutation::Baseline);
+
+    let (source_vector, baseline_snapshot_digest) = observe(
+        test_account(&factory, 512),
+        GltfCapabilityMutation::Baseline,
+    );
     let mutations = [
         GltfCapabilityMutation::NodeTranslation,
         GltfCapabilityMutation::ImagePayload,
@@ -1709,16 +1707,14 @@ pub(in crate::canonical_scene::store) fn collect_gltf_capability_vectors_for_pro
         GltfCapabilityMutation::AnimationValue,
     ]
     .map(|mutation| {
-        let (mutation_source_vector, snapshot_digest) = observe(&account, mutation);
+        let (mutation_source_vector, snapshot_digest) =
+            observe(test_account(&factory, 512), mutation);
         GltfCapabilityMutationObservation {
             source_vector: mutation_source_vector,
             snapshot_digest,
         }
     });
 
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    drop(account);
     assert_eq!(factory.snapshot().live_accounts(), 0);
 
     GltfCapabilityVectorObservations {
@@ -3175,7 +3171,7 @@ fn snapshot_limits(bytes: usize, items: usize) -> NodeSceneSnapshotLimits {
 }
 
 fn snapshot_mutation(
-    account: &PhysicalStorageAccount,
+    account: PhysicalStorageAccount,
     mutation: GltfCapabilityMutation,
 ) -> NodeSceneSnapshot {
     let parts = build_gltf_scene(account, mutation);
@@ -3189,17 +3185,14 @@ fn snapshot_mutation(
 
 fn assert_scope_publishes(scope: GltfCapabilityScope) {
     let factory = test_factory();
-    let account = test_account(&factory, 512);
+
     let parts = build_gltf_scene_with_generation_source(
-        &account,
+        test_account(&factory, 512),
         scope,
         GltfCapabilityMutation::Baseline,
         SceneGenerationId::reserve,
     );
     drop(parts);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    drop(account);
     assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
@@ -3224,9 +3217,9 @@ scope_publication_test!(gltf_all_domain_seam_publishes, All);
 #[test]
 fn gltf_mixed_image_media_preserves_cumulative_offsets() {
     let factory = test_factory();
-    let account = test_account(&factory, 512);
+
     let parts = build_gltf_scene_with_generation_source(
-        &account,
+        test_account(&factory, 512),
         GltfCapabilityScope::MixedImageMedia,
         GltfCapabilityMutation::Baseline,
         SceneGenerationId::reserve,
@@ -3260,22 +3253,17 @@ fn gltf_mixed_image_media_preserves_cumulative_offsets() {
         .capture_snapshot(snapshot_limits(0, 0), None)
         .expect("mixed-media complete digest");
     drop(parts);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    drop(account);
     assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 fn reject_gltf_mutation(
-    account: &PhysicalStorageAccount,
+    account: PhysicalStorageAccount,
     mutation: GltfCapabilityMutation,
     inspect: impl FnOnce(&NodeSceneConstructionRejection<StoreRuntimeError>),
 ) {
-    let (prepared, rejection) =
+    let (completed, rejection) =
         with_gltf_scene_input(GltfCapabilityScope::All, mutation, |input| {
-            let mut root = crate::canonical_scene::store::construction::SceneInvocationRoot::new();
             match NodeSceneTestTransaction::with_account(
-                &mut root,
                 account,
                 test_limits(),
                 input,
@@ -3290,8 +3278,8 @@ fn reject_gltf_mutation(
                 }
                 NodeSceneDraftBuild::Failure {
                     authoring_rejection: Some(rejection),
-                    prepared,
-                } => (prepared, rejection),
+                    completed,
+                } => (completed, rejection),
                 NodeSceneDraftBuild::Failure {
                     authoring_rejection: None,
                     ..
@@ -3299,23 +3287,20 @@ fn reject_gltf_mutation(
             }
         });
     inspect(&rejection);
-    let terminal = prepared.handoff_for_test();
+    let terminal = NodeSceneConstructionTerminal::from_completion(completed);
     assert!(matches!(
         &terminal,
         NodeSceneConstructionTerminal::Rejected(_)
     ));
     drop(terminal);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
 }
 
 #[test]
 fn gltf_semantic_failures_are_attributed_to_the_owning_domain() {
     let factory = test_factory();
-    let account = test_account(&factory, 512);
 
     reject_gltf_mutation(
-        &account,
+        test_account(&factory, 512),
         GltfCapabilityMutation::EmptyImagePayload,
         |failure| match failure {
             NodeSceneConstructionRejection::AppearanceAuthoring(
@@ -3327,7 +3312,7 @@ fn gltf_semantic_failures_are_attributed_to_the_owning_domain() {
         },
     );
     reject_gltf_mutation(
-        &account,
+        test_account(&factory, 512),
         GltfCapabilityMutation::SkinInverseBindCountMismatch,
         |failure| match failure {
             NodeSceneConstructionRejection::DeformationAuthoring(
@@ -3343,7 +3328,7 @@ fn gltf_semantic_failures_are_attributed_to_the_owning_domain() {
         },
     );
     reject_gltf_mutation(
-        &account,
+        test_account(&factory, 512),
         GltfCapabilityMutation::PaletteJointOutOfRange,
         |failure| match failure {
             NodeSceneConstructionRejection::DeformationRelations(
@@ -3361,7 +3346,7 @@ fn gltf_semantic_failures_are_attributed_to_the_owning_domain() {
         },
     );
     reject_gltf_mutation(
-        &account,
+        test_account(&factory, 512),
         GltfCapabilityMutation::AnimationTimeOrder,
         |failure| match failure {
             NodeSceneConstructionRejection::AnimationAuthoring(
@@ -3378,26 +3363,34 @@ fn gltf_semantic_failures_are_attributed_to_the_owning_domain() {
         },
     );
 
-    drop(account);
     assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn gltf_construction_one_short_work_limit_publishes_only_rejected_scene() {
     let factory = test_factory();
-    let account = test_account(&factory, 512);
-    let baseline = build_gltf_scene(&account, GltfCapabilityMutation::Baseline);
+
+    let baseline = build_gltf_scene(
+        test_account(&factory, 512),
+        GltfCapabilityMutation::Baseline,
+    );
     let successful_work = baseline
         .report
-        .ledger_evidence()
-        .dimension_by_semantic(STORE_DIMENSION)
+        .snapshot
+        .as_ref()
+        .dimensions()
+        .next()
+        .map(|(_, work)| work)
         .expect("successful glTF work evidence")
         .attempted();
     assert_eq!(
         baseline
             .report
-            .ledger_evidence()
-            .dimension_by_semantic(STORE_DIMENSION)
+            .snapshot
+            .as_ref()
+            .dimensions()
+            .next()
+            .map(|(_, work)| work)
             .expect("successful glTF work evidence")
             .consumed(),
         successful_work,
@@ -3411,11 +3404,8 @@ fn gltf_construction_one_short_work_limit_publishes_only_rejected_scene() {
         GltfCapabilityScope::All,
         GltfCapabilityMutation::Baseline,
         |input| {
-            let mut invocation_root_5 =
-                crate::canonical_scene::store::construction::SceneInvocationRoot::new();
             let build = NodeSceneTestTransaction::with_account(
-                &mut invocation_root_5,
-                &account,
+                test_account(&factory, 512),
                 test_limits_with_work(work_limit),
                 input,
                 SceneValidationLimits::default(),
@@ -3426,25 +3416,27 @@ fn gltf_construction_one_short_work_limit_publishes_only_rejected_scene() {
 
             let failure = rejected_scene(
                 build
-                    .publish_for_test()
-                    .expect("one-short glTF work limit must publish a numeric fallback"),
+                    .complete_for_test()
+                    .expect("one-short glTF work limit must publish a direct rejection"),
             );
             let work = failure
-                .ledger_evidence()
-                .dimension_by_semantic(STORE_DIMENSION)
+                .snapshot
+                .as_ref()
+                .dimensions()
+                .next()
+                .map(|(_, work)| work)
                 .expect("failed glTF work evidence");
             assert_eq!(work.attempted(), successful_work);
             assert_eq!(
-                work.consumed() + 2,
-                work.attempted(),
-                "the denied retained share atomically charges its clone and handle actions",
+                work.consumed(),
+                work_limit,
+                "the final profile relation is one admitted unit"
             );
             assert_eq!(
-                terminal_failure_class(failure.ledger_evidence()),
+                terminal_failure_class(failure.terminal_cause),
                 StorePreparationFailureClass::Ledger,
             );
-            drop(invocation_root_5);
-            assert_released(failure, &account);
+            assert_released(failure, &factory);
         },
     );
 }
@@ -3452,19 +3444,16 @@ fn gltf_construction_one_short_work_limit_publishes_only_rejected_scene() {
 #[test]
 fn gltf_cancellation_after_validation_publishes_only_rejected_scene() {
     let factory = test_factory();
-    let account = test_account(&factory, 512);
+
     let cancellation = CancellationToken::new();
 
     with_gltf_scene_input(
         GltfCapabilityScope::All,
         GltfCapabilityMutation::Baseline,
         |input| {
-            let mut invocation_root_6 =
-                crate::canonical_scene::store::construction::SceneInvocationRoot::new();
             let failure = {
                 let build = NodeSceneTestTransaction::with_account_and_cancellation(
-                    &mut invocation_root_6,
-                    &account,
+                    test_account(&factory, 512),
                     test_limits(),
                     input,
                     SceneValidationLimits::default(),
@@ -3483,21 +3472,16 @@ fn gltf_cancellation_after_validation_publishes_only_rejected_scene() {
                 cancellation.cancel();
                 let failure = rejected_scene(
                     owner
-                        .prepare_with_generation_source(
-                            SceneParseOutcome::Accepted,
-                            SceneGenerationId::reserve,
-                        )
-                        .expect("cancelled glTF construction must prepare a numeric fallback")
-                        .handoff(),
+                        .complete_with_generation_source(SceneGenerationId::reserve)
+                        .expect("cancelled glTF construction must prepare a direct rejection"),
                 );
                 assert_eq!(
-                    terminal_failure_class(failure.ledger_evidence()),
+                    terminal_failure_class(failure.terminal_cause),
                     StorePreparationFailureClass::Control,
                 );
                 failure
             };
-            drop(invocation_root_6);
-            assert_released(failure, &account);
+            assert_released(failure, &factory);
         },
     );
 }
@@ -3505,8 +3489,11 @@ fn gltf_cancellation_after_validation_publishes_only_rejected_scene() {
 #[test]
 fn gltf_shape_materializes_all_five_canonical_domains() {
     let factory = test_factory();
-    let account = test_account(&factory, 512);
-    let parts = build_gltf_scene(&account, GltfCapabilityMutation::Baseline);
+
+    let parts = build_gltf_scene(
+        test_account(&factory, 512),
+        GltfCapabilityMutation::Baseline,
+    );
     let shape = inspect_gltf_capability_semantics_for_probe(&parts.scene);
     assert_eq!((shape.node_count, shape.image_count), (3, 2));
     assert_eq!((shape.primitive_count, shape.skin_count), (2, 1));
@@ -3531,22 +3518,22 @@ fn gltf_shape_materializes_all_five_canonical_domains() {
     assert_eq!(full.totals.animation_in_tangent_scalar_count, 4);
     assert_eq!(full.totals.animation_out_tangent_scalar_count, 4);
     drop(parts);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    drop(account);
     assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn gltf_shape_digest_is_generation_independent_and_field_complete() {
     let factory = test_factory();
-    let account = test_account(&factory, 512);
-    let baseline = snapshot_mutation(&account, GltfCapabilityMutation::Baseline);
-    let equivalent = snapshot_mutation(&account, GltfCapabilityMutation::Baseline);
+
+    let baseline = snapshot_mutation(
+        test_account(&factory, 512),
+        GltfCapabilityMutation::Baseline,
+    );
+    let equivalent = snapshot_mutation(
+        test_account(&factory, 512),
+        GltfCapabilityMutation::Baseline,
+    );
     assert_eq!(baseline.digest, equivalent.digest);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    drop(account);
     assert_eq!(factory.snapshot().live_accounts(), 0);
 
     let observations = collect_gltf_capability_vectors_for_probe();
@@ -3574,20 +3561,16 @@ fn full_gltf_physical_quotas_release_every_reachable_failure_until_first_success
         GltfCapabilityMutation::Baseline,
         |input| {
             for max_live_allocations in 1..=128 {
-                let account = test_account(&factory, max_live_allocations);
                 let generation_source = AtomicU64::new(0);
-                let mut invocation_root_7 =
-                    crate::canonical_scene::store::construction::SceneInvocationRoot::new();
                 let terminal = match NodeSceneTestTransaction::with_account(
-                    &mut invocation_root_7,
-                    &account,
+                    test_account(&factory, max_live_allocations),
                     test_limits(),
                     input,
                     SceneValidationLimits::default(),
                 ) {
                     Ok(operation) => match operation.finish_draft() {
                         Ok(build) => Some(build
-                            .publish_with_generation_source_for_test(|| {
+                            .complete_with_generation_source_for_test(|| {
                                 SceneGenerationId::reserve_from(&generation_source)
                             })
                             .expect("physical quota rejection must publish an exact terminal"),
@@ -3607,15 +3590,8 @@ fn full_gltf_physical_quotas_release_every_reachable_failure_until_first_success
                     }
                     Some(NodeSceneConstructionTerminal::Rejected(failure)) => {
                         started_rejections += 1;
-                        assert_eq!(
-                            failure
-                                .ledger_evidence()
-                                .dimension_by_semantic(STORE_DIMENSION)
-                                .expect("physical quota failure retains the Scene dimension")
-                                .committed_canonical_output(),
-                            0,
-                            "quota {max_live_allocations}",
-                        );
+                        assert!(failure.scene.is_none(), "quota {max_live_allocations}");
+                        assert_eq!(failure.snapshot.as_ref().active_reservations(), 0);
                         drop(failure);
                         false
                     }
@@ -3627,21 +3603,11 @@ fn full_gltf_physical_quotas_release_every_reachable_failure_until_first_success
                     u64::from(published),
                     "only a successful quota may reserve a generation: {max_live_allocations}",
                 );
-                drop(invocation_root_7);
-                let physical = account.snapshot();
                 assert_eq!(
-                    physical.live_retained_bytes(),
+                    factory.snapshot().live_accounts(),
                     0,
                     "quota {max_live_allocations}"
                 );
-                assert_eq!(
-                    physical.live_retained_allocations(),
-                    0,
-                    "quota {max_live_allocations}"
-                );
-                assert!(!physical.poisoned(), "quota {max_live_allocations}");
-                drop(account);
-                assert_eq!(factory.snapshot().live_accounts(), 0);
 
                 if published {
                     first_success = Some(max_live_allocations);

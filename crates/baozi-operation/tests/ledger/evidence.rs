@@ -1,82 +1,25 @@
 use super::*;
 
 #[test]
-fn finish_error_preserves_real_live_and_pending_evidence() {
-    let mut live_coordinator = coordinator(20);
-    let live = live_coordinator
+fn finish_error_preserves_real_live_evidence_after_its_reservation_is_released() {
+    let mut coordinator = coordinator(20);
+    let live = coordinator
         .checkpoint()
         .reserve(Phase::Snapshot, Dimension::AssetBytes, 7)
-        .expect("live fixture reservation");
-    let live_error = live_coordinator
+        .unwrap();
+    let error = coordinator
         .finish()
         .expect_err("live bytes prevent clean finalization");
     assert_eq!(
-        live_error.cause(),
+        error.cause(),
         &PublicationCause::Ledger(LedgerCause::LiveReservationsRemain { bytes: 7 })
     );
-    assert_eq!(live_error.snapshot().current_live_bytes(), 7);
-    assert_eq!(live_error.snapshot().peak_live_bytes(), 7);
+    assert_eq!(error.snapshot().current_live_bytes(), 7);
+    assert_eq!(error.snapshot().peak_live_bytes(), 7);
+    assert_eq!(error.snapshot().active_reservations(), 1);
     drop(live);
-
-    let mut combined_coordinator = publication_coordinator(20);
-    let combined_live = combined_coordinator
-        .checkpoint()
-        .reserve(Phase::Output, Dimension::OutputBytes, 4)
-        .expect("combined fixture reservation");
-    let mut combined_batch = publication_batch(&mut combined_coordinator, [combined_live]);
-    let combined_pending = combined_coordinator
-        .prepare_publication(
-            &mut combined_batch,
-            &[Commitment::new(Dimension::Records, 2)],
-        )
-        .expect("combined pending transaction");
-    let combined_error = combined_coordinator
-        .finish()
-        .expect_err("pending live output prevents finalization");
-    assert_eq!(
-        combined_error.snapshot().current_live_bytes(),
-        publication_capacity_bytes() + 4
-    );
-    assert_eq!(
-        combined_error
-            .snapshot()
-            .dimension(Dimension::Records)
-            .expect("record evidence")
-            .pending_publication(),
-        2
-    );
-    assert_eq!(
-        combined_error
-            .snapshot()
-            .dimension(Dimension::Records)
-            .expect("record evidence")
-            .committed(),
-        0
-    );
-    drop(combined_pending);
-
-    let mut pending_coordinator = coordinator(20);
-    let mut pending_batch = PublicationBatch::default();
-    let pending = pending_coordinator
-        .prepare_publication(&mut pending_batch, &[])
-        .expect("even an empty transaction has linear pending state");
-    let pending_error = pending_coordinator
-        .finish()
-        .expect_err("empty pending transaction cannot disappear from evidence");
-    let (cause, snapshot) = pending_error.into_parts();
-    assert_eq!(
-        cause,
-        PublicationCause::Ledger(LedgerCause::PendingPublicationsRemain)
-    );
-    assert_eq!(snapshot.current_live_bytes(), 0);
-    assert!(
-        snapshot
-            .dimension(Dimension::OutputBytes)
-            .expect("output evidence")
-            .pending_publication()
-            == 0
-    );
-    drop(pending);
+    assert_eq!(error.snapshot().current_live_bytes(), 7);
+    assert_eq!(error.snapshot().active_reservations(), 1);
 }
 
 #[test]
@@ -168,52 +111,34 @@ fn zero_byte_reservation_capabilities_must_be_released_before_clean_finalization
 }
 
 #[test]
-fn evidence_peak_covers_snapshot_and_publication_storage_through_final_capture() {
-    let mut coordinator = publication_coordinator(20);
+fn evidence_peak_covers_snapshot_staging_through_final_capture() {
+    let mut coordinator = coordinator(20);
     let reservation = coordinator
         .checkpoint()
         .reserve(Phase::Output, Dimension::OutputBytes, 4)
-        .expect("output reservation");
-    let before_publication = coordinator
-        .try_ledger_snapshot()
-        .expect("bounded interim evidence");
-    assert!(before_publication.current_administrative_bytes() > 0);
-    assert!(
-        before_publication.peak_administrative_bytes()
-            > before_publication.current_administrative_bytes()
-    );
-
-    let mut batch = publication_batch(&mut coordinator, [reservation]);
-    let before_prepare = coordinator
-        .try_ledger_snapshot()
-        .expect("accounted publication batch evidence");
-    let pending = coordinator
-        .prepare_publication(&mut batch, &[Commitment::new(Dimension::OutputBytes, 4)])
-        .expect("bounded sorted commitment evidence");
-    let while_pending = coordinator
-        .try_ledger_snapshot()
-        .expect("pending evidence snapshot");
-    assert!(
-        while_pending.current_administrative_bytes()
-            > before_prepare.current_administrative_bytes()
-    );
-    drop(pending);
-    let after_rollback = coordinator
-        .try_ledger_snapshot()
-        .expect("rollback evidence snapshot");
+        .unwrap();
+    let interim = coordinator.try_ledger_snapshot().unwrap();
+    assert_eq!(interim.current_live_bytes(), 4);
+    assert!(interim.current_administrative_bytes() > 0);
+    assert!(interim.peak_administrative_bytes() > interim.current_administrative_bytes());
+    drop(reservation);
+    let after_release = coordinator.try_ledger_snapshot().unwrap();
+    assert_eq!(after_release.current_live_bytes(), 0);
     assert_eq!(
-        after_rollback.current_administrative_bytes(),
-        before_prepare.current_administrative_bytes()
+        after_release.current_administrative_bytes(),
+        interim.current_administrative_bytes()
     );
-    let snapshot = coordinator.finish().expect("clean final evidence");
+    let snapshot = coordinator.finish().unwrap();
     assert_eq!(
         snapshot.current_administrative_bytes(),
-        after_rollback.current_administrative_bytes()
+        after_release.current_administrative_bytes()
     );
-    assert!(
-        snapshot.peak_administrative_bytes() >= while_pending.peak_administrative_bytes(),
-        "publication and snapshot envelopes remain visible in the high-water mark"
+    assert_eq!(
+        snapshot.peak_administrative_bytes(),
+        after_release.peak_administrative_bytes()
     );
+    assert_eq!(snapshot.peak_live_bytes(), 4);
+    assert_eq!(interim.current_live_bytes(), 4);
 }
 
 #[test]

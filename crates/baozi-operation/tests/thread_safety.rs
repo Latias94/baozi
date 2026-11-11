@@ -1,10 +1,13 @@
+use baozi_operation::__retained_store_integration::authority::{
+    DirectStoreFinished, DirectStoreOperation, RetainedStorage,
+};
 use baozi_operation::{
-    CancellationOrigin, CancellationToken, Commitment, ControlCause, CounterClass, DimensionPolicy,
+    CancellationOrigin, CancellationToken, ControlCause, CounterClass, DimensionPolicy,
     DimensionSnapshot, FinalProgress, LedgerCause, LedgerEvidenceError, LedgerEvidencePurpose,
     LedgerFinishError, LedgerLimits, LedgerLimitsError, LedgerSnapshot, LiveReservation,
-    OperationControl, OperationCoordinator, OperationOwner, PendingPublication, PhaseSnapshot,
-    ProgressDecision, ProgressDeliveryLimits, ProgressEvent, ProgressPhase, ProgressStorageError,
-    ProgressUnit, ProgressViolation, PublicationCause,
+    OperationControl, OperationCoordinator, OperationOwner, PhaseSnapshot, ProgressDecision,
+    ProgressDeliveryLimits, ProgressEvent, ProgressPhase, ProgressStorageError, ProgressUnit,
+    ProgressViolation, PublicationCause,
 };
 
 struct Owner;
@@ -49,7 +52,9 @@ enum Dimension {
 
 type Coordinator = OperationCoordinator<Owner, LedgerPhase, ObserverPhase, Unit, Dimension>;
 type Reservation = LiveReservation<Owner, LedgerPhase, Dimension>;
-type Publication = PendingPublication<Owner, LedgerPhase, Dimension>;
+type Direct = DirectStoreOperation<Owner, ObserverPhase, Unit, LedgerPhase, Dimension>;
+type Finished =
+    DirectStoreFinished<std::convert::Infallible, std::convert::Infallible, LedgerPhase, Dimension>;
 
 fn assert_send<T: Send>() {}
 fn assert_send_sync<T: Send + Sync>() {}
@@ -70,7 +75,9 @@ fn operation_types_expose_the_intended_thread_safety_contract() {
 
     assert_send_sync::<CancellationToken>();
     assert_send_sync::<Reservation>();
-    assert_send_sync::<Publication>();
+    assert_send::<Direct>();
+    assert_send_sync::<Finished>();
+    assert_send_sync::<RetainedStorage<Vec<u8>>>();
     assert_send_sync::<LedgerLimits<Dimension>>();
     assert_send_sync::<LedgerSnapshot<LedgerPhase, Dimension>>();
     assert_send_sync::<DimensionSnapshot>();
@@ -91,5 +98,4 @@ fn operation_types_expose_the_intended_thread_safety_contract() {
     assert_send_sync::<ProgressEvent<ObserverPhase, Unit>>();
     assert_send_sync::<FinalProgress<ObserverPhase, Unit>>();
     assert_send_sync::<DimensionPolicy>();
-    assert_send_sync::<Commitment<Dimension>>();
 }

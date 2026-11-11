@@ -75,24 +75,26 @@ fn run(stop: usize, panic: bool) -> usize {
         assert_eq!(after.preview(), before.preview());
         let PostProcessRunError::Tangents { failure } = &failure else {
             if let PostProcessRunError::Invocation { failure } = &failure {
-                use baozi_operation::__retained_store_integration::authority::{
-                    FiniteStoreExitCause, FiniteStoreFinalizeCause, RetainedStoreStartError,
-                };
                 assert!(
                     matches!(
                         failure.cause(),
-                        FiniteStoreExitCause::Start(RetainedStoreStartError::Runtime(
+                        crate::PostProcessInvocationCause::Runtime(
                             baozi_operation::StoreRuntimeError::Control(_)
-                        )) | FiniteStoreExitCause::Finalize(
-                            FiniteStoreFinalizeCause::PublicationOpen(
-                                baozi_operation::StoreRuntimeError::Control(_)
-                            )
                         )
                     ),
                     "{failure:?}"
                 );
-                assert!(failure.domain().is_some());
-                assert!(failure.has_residue());
+                assert!(failure.control_cause().is_some());
+                assert_eq!(
+                    failure
+                        .domain()
+                        .expect("runtime failure retains its domain")
+                        .catalog(),
+                    crate::operation::runtime::dimension_semantic(
+                        crate::operation::runtime::RuntimeDimension::Work
+                    )
+                    .catalog()
+                );
                 return polls.load(Ordering::Relaxed);
             }
             panic!("a started tangent operation must retain its typed failure");
@@ -110,6 +112,7 @@ fn run(stop: usize, panic: bool) -> usize {
         assert_eq!(resources.current_live_bytes(), 0);
         assert_eq!(resources.active_reservations(), 0);
         assert_eq!(resources.committed_scene_outputs(), 0);
+        assert_eq!(resources.published_outcome_evidence_members(), 0);
     }
     polls.load(Ordering::Relaxed)
 }

@@ -4,7 +4,6 @@ use baozi_operation::{CancellationToken, PhysicalStorageAccount, StorePreparatio
 
 use crate::SceneValidationLimits;
 use crate::attribute::{AttributeDomain, AttributeSemantic};
-use crate::canonical_scene::store::construction::STORE_DIMENSION;
 use crate::canonical_scene::store::construction::node_scene::semantic::{
     NodeSceneGeometryAttributePayload, NodeSceneGeometryAttributeSemantic,
     NodeSceneGeometryF32Cursor, NodeSceneGeometryU32Cursor,
@@ -14,7 +13,7 @@ use crate::canonical_scene::store::construction::node_scene::snapshot::{
 };
 use crate::canonical_scene::store::construction::node_scene::{
     NodeSceneConstructionRejection, NodeSceneConstructionTerminal, NodeSceneDraftBuild,
-    NodeSceneSuccessParts, NodeSceneTestTransaction, SceneParseOutcome, SceneStorage,
+    NodeSceneSuccessParts, NodeSceneTestTransaction, SceneStorage,
 };
 use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, AuthoringRange, DeformationAuthoringBatch,
@@ -397,22 +396,19 @@ fn encode_obj_source(source: NormalizedObjSource<'_>) -> Vec<u8> {
 }
 
 fn build_obj_scene(
-    account: &PhysicalStorageAccount,
+    account: PhysicalStorageAccount,
     projection: &ObjCanonicalProjection<'_>,
 ) -> NodeSceneSuccessParts {
     build_obj_scene_with_generation_source(account, projection, SceneGenerationId::reserve)
 }
 
 fn build_obj_scene_with_generation_source(
-    account: &PhysicalStorageAccount,
+    account: PhysicalStorageAccount,
     projection: &ObjCanonicalProjection<'_>,
     reserve_generation: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
 ) -> NodeSceneSuccessParts {
     projection.with_scene_input(|input| {
-        let mut invocation_root_1 =
-            crate::canonical_scene::store::construction::SceneInvocationRoot::new();
         let build = NodeSceneTestTransaction::with_account(
-            &mut invocation_root_1,
             account,
             test_limits(),
             input,
@@ -422,14 +418,14 @@ fn build_obj_scene_with_generation_source(
         .finish_draft()
         .expect("normalized OBJ Scene draft construction");
         let terminal = build
-            .publish_with_generation_source_for_test(reserve_generation)
+            .complete_with_generation_source_for_test(reserve_generation)
             .expect("normalized OBJ Scene publication");
         successful_parts(terminal)
     })
 }
 
 fn build_published_obj_scene(
-    account: &PhysicalStorageAccount,
+    account: PhysicalStorageAccount,
     projection: &ObjCanonicalProjection<'_>,
 ) -> NodeSceneSuccessParts {
     build_published_obj_scene_with_generation_source(
@@ -440,7 +436,7 @@ fn build_published_obj_scene(
 }
 
 fn build_published_obj_scene_with_generation_source(
-    account: &PhysicalStorageAccount,
+    account: PhysicalStorageAccount,
     projection: &ObjCanonicalProjection<'_>,
     reserve_generation: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
 ) -> NodeSceneSuccessParts {
@@ -449,16 +445,16 @@ fn build_published_obj_scene_with_generation_source(
 
 pub(in crate::canonical_scene::store) fn collect_obj_capability_vectors_for_probe()
 -> ObjCapabilityVectorObservations {
-    fn observe(account: &PhysicalStorageAccount, source: NormalizedObjSource<'_>) -> [u8; 32] {
+    fn observe(account: PhysicalStorageAccount, source: NormalizedObjSource<'_>) -> [u8; 32] {
         let projection = project_obj_source(source);
         snapshot_projection(account, &projection).digest
     }
 
     let factory = test_factory();
-    let account = test_account(&factory, 256);
+
     let baseline_source = obj_source(&OBJ_TEXCOORDS, &OBJ_NORMALS, &OBJ_FACES);
     let source_vector = encode_obj_source(baseline_source);
-    let baseline_snapshot_digest = observe(&account, baseline_source);
+    let baseline_snapshot_digest = observe(test_account(&factory, 256), baseline_source);
 
     let mut reordered_texcoords = OBJ_TEXCOORDS;
     reordered_texcoords.swap(0, 3);
@@ -474,39 +470,36 @@ pub(in crate::canonical_scene::store) fn collect_obj_capability_vectors_for_prob
     }
     let equivalent_source = obj_source(&reordered_texcoords, &OBJ_NORMALS, &remapped_faces);
     let equivalent_source_vector = encode_obj_source(equivalent_source);
-    let equivalent_snapshot_digest = observe(&account, equivalent_source);
+    let equivalent_snapshot_digest = observe(test_account(&factory, 256), equivalent_source);
 
     let mut position_faces = OBJ_FACES;
     position_faces[1].corners[0].position = 1;
     let position_digest = observe(
-        &account,
+        test_account(&factory, 256),
         obj_source(&OBJ_TEXCOORDS, &OBJ_NORMALS, &position_faces),
     );
 
     let mut texcoord_faces = OBJ_FACES;
     texcoord_faces[1].corners[0].texcoord = Some(0);
     let texcoord_digest = observe(
-        &account,
+        test_account(&factory, 256),
         obj_source(&OBJ_TEXCOORDS, &OBJ_NORMALS, &texcoord_faces),
     );
 
     let mut normal_faces = OBJ_FACES;
     normal_faces[1].corners[0].normal = Some(0);
     let normal_digest = observe(
-        &account,
+        test_account(&factory, 256),
         obj_source(&OBJ_TEXCOORDS, &OBJ_NORMALS, &normal_faces),
     );
 
     let mut smoothing_faces = OBJ_FACES;
     smoothing_faces[0].smoothing = ObjSmoothing::Group(8);
     let smoothing_digest = observe(
-        &account,
+        test_account(&factory, 256),
         obj_source(&OBJ_TEXCOORDS, &OBJ_NORMALS, &smoothing_faces),
     );
 
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    drop(account);
     assert_eq!(factory.snapshot().live_accounts(), 0);
 
     ObjCapabilityVectorObservations {
@@ -541,7 +534,7 @@ fn snapshot_limits(bytes: usize, items: usize) -> NodeSceneSnapshotLimits {
 }
 
 fn snapshot_projection(
-    account: &PhysicalStorageAccount,
+    account: PhysicalStorageAccount,
     projection: &ObjCanonicalProjection<'_>,
 ) -> NodeSceneSnapshot {
     let parts = build_obj_scene(account, projection);
@@ -899,9 +892,9 @@ pub(in crate::canonical_scene::store) fn capture_obj_capability_snapshots_for_pr
 #[test]
 fn normalized_obj_corner_fixture_closes_the_canonical_scene_path() {
     let factory = test_factory();
-    let account = test_account(&factory, 256);
+
     let projection = project_obj_source(obj_source(&OBJ_TEXCOORDS, &OBJ_NORMALS, &OBJ_FACES));
-    let parts = build_published_obj_scene(&account, &projection);
+    let parts = build_published_obj_scene(test_account(&factory, 256), &projection);
 
     let canonical_shape = inspect_obj_capability_semantics_for_probe(&parts.scene);
     assert_eq!(canonical_shape.topology, "triangle_list");
@@ -947,24 +940,23 @@ fn normalized_obj_corner_fixture_closes_the_canonical_scene_path() {
     assert!(bounded.preview.items_omitted_by_limit > 0);
 
     drop(parts);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
-fn obj_scene_and_ledger_can_release_in_either_order_without_losing_the_survivor() {
+fn obj_scene_and_snapshot_can_release_in_either_order_without_losing_the_survivor() {
     let factory = test_factory();
-    let account = test_account(&factory, 256);
     let projection = project_obj_source(obj_source(&OBJ_TEXCOORDS, &OBJ_NORMALS, &OBJ_FACES));
     let generations = AtomicU64::new(0);
-    let NodeSceneSuccessParts { scene, report } =
-        build_published_obj_scene_with_generation_source(&account, &projection, || {
-            SceneGenerationId::reserve_from(&generations)
-        });
+    let NodeSceneSuccessParts { scene, report } = build_published_obj_scene_with_generation_source(
+        test_account(&factory, 256),
+        &projection,
+        || SceneGenerationId::reserve_from(&generations),
+    );
     let first_generation = scene.generation();
-    let retained = account.snapshot();
+    let retained = scene.account().snapshot();
     drop(report);
-    let scene_only = account.snapshot();
+    let scene_only = scene.account().snapshot();
     assert!(scene_only.live_retained_bytes() > 0);
     assert!(scene_only.live_retained_bytes() < retained.live_retained_bytes());
     assert!(scene_only.live_retained_allocations() > 0);
@@ -972,33 +964,27 @@ fn obj_scene_and_ledger_can_release_in_either_order_without_losing_the_survivor(
     let shape = inspect_obj_capability_semantics_for_probe(&scene);
     assert_eq!(shape.corner_count, 6);
     assert_eq!(scene.generation(), first_generation);
-    assert_eq!(generations.load(Ordering::Relaxed), 1);
-    assert_eq!(account.snapshot(), scene_only);
+    assert_eq!(scene.account().snapshot(), scene_only);
     drop(scene);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 
-    let NodeSceneSuccessParts { scene, report } =
-        build_published_obj_scene_with_generation_source(&account, &projection, || {
-            SceneGenerationId::reserve_from(&generations)
-        });
+    let NodeSceneSuccessParts { scene, report } = build_published_obj_scene_with_generation_source(
+        test_account(&factory, 256),
+        &projection,
+        || SceneGenerationId::reserve_from(&generations),
+    );
     assert_ne!(scene.generation(), first_generation);
-    let retained = account.snapshot();
     drop(scene);
-    let ledger_only = account.snapshot();
-    assert!(ledger_only.live_retained_bytes() > 0);
-    assert!(ledger_only.live_retained_bytes() < retained.live_retained_bytes());
-    assert!(ledger_only.live_retained_allocations() > 0);
-    assert!(ledger_only.live_retained_allocations() < retained.live_retained_allocations());
-    assert_eq!(report.ledger_evidence().header().active_reservations(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 1);
+    assert_eq!(report.snapshot.as_ref().active_reservations(), 0);
     assert_eq!(
-        report.ledger_evidence().header().terminal_cause(),
+        report.terminal_cause,
         baozi_operation::StoreTerminalCause::Success
     );
-    assert_eq!(account.snapshot(), ledger_only);
+    let (_, work) = report.snapshot.as_ref().dimensions().next().unwrap();
+    assert!(work.consumed() > 0);
     drop(report);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
     assert_eq!(generations.load(Ordering::Relaxed), 2);
 }
 
@@ -1039,16 +1025,13 @@ fn equivalent_obj_texcoord_source_order_has_one_canonical_digest() {
 #[test]
 fn incomplete_obj_corner_projection_is_rejected_by_central_validation() {
     let factory = test_factory();
-    let account = test_account(&factory, 256);
+
     let mut projection = project_obj_source(obj_source(&OBJ_TEXCOORDS, &OBJ_NORMALS, &OBJ_FACES));
     assert_eq!(projection.texcoord_indices.pop(), Some(1));
 
     projection.with_scene_input(|input| {
-        let mut invocation_root_2 =
-            crate::canonical_scene::store::construction::SceneInvocationRoot::new();
         let build = NodeSceneTestTransaction::with_account(
-            &mut invocation_root_2,
-            &account,
+            test_account(&factory, 256),
             test_limits(),
             input,
             SceneValidationLimits::default(),
@@ -1056,14 +1039,14 @@ fn incomplete_obj_corner_projection_is_rejected_by_central_validation() {
         .expect("invalid OBJ projection operation admission")
         .finish_draft()
         .expect("invalid OBJ projection must prepare an exact draft outcome");
-        let (prepared, rejection) = match build {
+        let (completed, rejection) = match build {
             NodeSceneDraftBuild::Draft { .. } => {
                 panic!("incomplete OBJ corner projection must not produce a draft")
             }
             NodeSceneDraftBuild::Failure {
                 authoring_rejection: Some(rejection),
-                prepared,
-            } => (prepared, rejection),
+                completed,
+            } => (completed, rejection),
             NodeSceneDraftBuild::Failure {
                 authoring_rejection: None,
                 ..
@@ -1085,7 +1068,7 @@ fn incomplete_obj_corner_projection_is_rejected_by_central_validation() {
             other => panic!("unexpected incomplete OBJ projection rejection: {other:?}"),
         }
 
-        let terminal = prepared.handoff_for_test();
+        let terminal = NodeSceneConstructionTerminal::from_completion(completed);
         assert!(matches!(
             &terminal,
             NodeSceneConstructionTerminal::Rejected(_)
@@ -1093,28 +1076,33 @@ fn incomplete_obj_corner_projection_is_rejected_by_central_validation() {
         drop(terminal);
     });
 
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn obj_construction_one_short_work_limit_publishes_only_rejected_scene() {
     let factory = test_factory();
-    let account = test_account(&factory, 256);
+
     let projection = project_obj_source(obj_source(&OBJ_TEXCOORDS, &OBJ_NORMALS, &OBJ_FACES));
 
-    let baseline = build_obj_scene(&account, &projection);
+    let baseline = build_obj_scene(test_account(&factory, 256), &projection);
     let successful_work = baseline
         .report
-        .ledger_evidence()
-        .dimension_by_semantic(STORE_DIMENSION)
+        .snapshot
+        .as_ref()
+        .dimensions()
+        .next()
+        .map(|(_, work)| work)
         .expect("successful OBJ work evidence")
         .attempted();
     assert_eq!(
         baseline
             .report
-            .ledger_evidence()
-            .dimension_by_semantic(STORE_DIMENSION)
+            .snapshot
+            .as_ref()
+            .dimensions()
+            .next()
+            .map(|(_, work)| work)
             .expect("successful OBJ work evidence")
             .consumed(),
         successful_work,
@@ -1125,11 +1113,8 @@ fn obj_construction_one_short_work_limit_publishes_only_rejected_scene() {
         .checked_sub(1)
         .expect("OBJ construction must consume work");
     projection.with_scene_input(|input| {
-        let mut invocation_root_3 =
-            crate::canonical_scene::store::construction::SceneInvocationRoot::new();
         let build = NodeSceneTestTransaction::with_account(
-            &mut invocation_root_3,
-            &account,
+            test_account(&factory, 256),
             test_limits_with_work(work_limit),
             input,
             SceneValidationLimits::default(),
@@ -1140,42 +1125,41 @@ fn obj_construction_one_short_work_limit_publishes_only_rejected_scene() {
 
         let failure = rejected_scene(
             build
-                .publish_for_test()
-                .expect("one-short OBJ work limit must publish a numeric fallback"),
+                .complete_for_test()
+                .expect("one-short OBJ work limit must publish a direct rejection"),
         );
         let work = failure
-            .ledger_evidence()
-            .dimension_by_semantic(STORE_DIMENSION)
+            .snapshot
+            .as_ref()
+            .dimensions()
+            .next()
+            .map(|(_, work)| work)
             .expect("failed OBJ work evidence");
         assert_eq!(work.attempted(), successful_work);
         assert_eq!(
-            work.consumed() + 2,
-            work.attempted(),
-            "the denied retained share atomically charges its clone and handle actions",
+            work.consumed(),
+            work_limit,
+            "the final profile relation is one admitted unit"
         );
         assert_eq!(
-            terminal_failure_class(failure.ledger_evidence()),
+            terminal_failure_class(failure.terminal_cause),
             StorePreparationFailureClass::Ledger,
         );
-        drop(invocation_root_3);
-        assert_released(failure, &account);
+        assert_released(failure, &factory);
     });
 }
 
 #[test]
 fn obj_cancellation_after_validation_publishes_only_rejected_scene() {
     let factory = test_factory();
-    let account = test_account(&factory, 256);
+
     let projection = project_obj_source(obj_source(&OBJ_TEXCOORDS, &OBJ_NORMALS, &OBJ_FACES));
     let cancellation = CancellationToken::new();
 
     projection.with_scene_input(|input| {
-        let mut invocation_root_4 =
-            crate::canonical_scene::store::construction::SceneInvocationRoot::new();
         let failure = {
             let build = NodeSceneTestTransaction::with_account_and_cancellation(
-                &mut invocation_root_4,
-                &account,
+                test_account(&factory, 256),
                 test_limits(),
                 input,
                 SceneValidationLimits::default(),
@@ -1191,20 +1175,15 @@ fn obj_cancellation_after_validation_publishes_only_rejected_scene() {
             cancellation.cancel();
             let failure = rejected_scene(
                 owner
-                    .prepare_with_generation_source(
-                        SceneParseOutcome::Accepted,
-                        SceneGenerationId::reserve,
-                    )
-                    .expect("cancelled OBJ construction must prepare a numeric fallback")
-                    .handoff(),
+                    .complete_with_generation_source(SceneGenerationId::reserve)
+                    .expect("cancelled OBJ construction must prepare a direct rejection"),
             );
             assert_eq!(
-                terminal_failure_class(failure.ledger_evidence()),
+                terminal_failure_class(failure.terminal_cause),
                 StorePreparationFailureClass::Control,
             );
             failure
         };
-        drop(invocation_root_4);
-        assert_released(failure, &account);
+        assert_released(failure, &factory);
     });
 }

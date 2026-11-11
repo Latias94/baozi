@@ -172,7 +172,6 @@ fn cancelled_triangulation_returns_the_original_scene() {
         PostProcessControl::default().with_cancellation(cancellation),
     )
     .expect_err("pre-cancelled triangulation must fail closed");
-    let failure = failure;
     let failure = match failure {
         PostProcessRunError::Triangulation { failure } => failure,
         other => panic!("expected a triangulation failure, got {other:?}"),
@@ -261,14 +260,12 @@ fn success_and_failure_release_all_allocations_after_the_final_owner() {
             .id();
         let cancellation = PostProcessCancellationToken::new();
         cancellation.cancel();
-        drop(
-            triangulate_primitive(
-                &mut scene,
-                target,
-                PostProcessControl::default().with_cancellation(cancellation),
-            )
-            .expect_err("the cancelled fixture must fail"),
-        );
+        triangulate_primitive(
+            &mut scene,
+            target,
+            PostProcessControl::default().with_cancellation(cancellation),
+        )
+        .expect_err("the cancelled fixture must fail");
     };
     // Initialize thread-local runtime helpers before observing the invocation's own allocations.
     run();

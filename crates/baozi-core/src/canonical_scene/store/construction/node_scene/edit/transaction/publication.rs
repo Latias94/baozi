@@ -1,19 +1,94 @@
-//! Published edit reports own only real evidence; typed Scene publication has no record root.
+#![allow(
+    clippy::result_large_err,
+    reason = "direct completion preserves the original bounded terminal error inline"
+)]
 
-mod finite;
-pub use finite::{
-    FiniteSceneEditPublication, FiniteSceneEditPublishedSuccess, publish_finite_scene_edit,
-};
+//! Consuming direct completion and public readers over the actual retained edit buffers.
 
-use super::schema::{
-    SceneEditEvidenceTag, SceneGeometryCornerOriginsTag, SceneGeometryFaceOffsetsTag,
+#[cfg(test)]
+mod lifecycle_tests;
+#[cfg(test)]
+mod tests;
+
+use super::SceneEditCandidate;
+use super::evidence::{SceneEditEvidenceDraft, SelectionEvidenceBuffers};
+use super::selected::SceneGeometryTargetRow;
+use crate::ValidatedScene;
+use crate::identity::{
+    PrimitiveId, ReservedSceneGeneration, SceneGenerationError, SceneGenerationId,
 };
-use super::validation::SceneEditHandoffFacts;
-use crate::identity::{PrimitiveId, SceneGenerationId};
 use crate::scene_space::SceneSpaceField;
 use crate::space_conversion::TargetSpace;
-use baozi_operation::{PublishedOutcomeEvidenceStore, RecordBlock};
+use baozi_operation::__retained_store_integration::authority::{
+    DirectStoreOperation, RetainedStorage,
+};
+use baozi_operation::{
+    ControlCause, FinalProgress, LedgerSnapshot, OperationOwner, ProgressPhase, ProgressUnit,
+    StoreDimensionKey, StorePhaseKey, StorePrepareError, StoreTerminalCause,
+};
 use thiserror::Error;
+
+impl SceneEditCandidate {
+    /// Consumes the operation that built this candidate after all preparation scratch is gone.
+    pub fn complete_direct<O, PP, U>(
+        self,
+        operation: DirectStoreOperation<O, PP, U>,
+        progress: FinalProgress<PP, U>,
+    ) -> Result<SceneEditDirectCompletion, StorePrepareError>
+    where
+        O: OperationOwner,
+        PP: ProgressPhase,
+        U: ProgressUnit,
+    {
+        self.complete_direct_with_generation_source(operation, progress, SceneGenerationId::reserve)
+    }
+
+    fn complete_direct_with_generation_source<O, PP, U>(
+        self,
+        operation: DirectStoreOperation<O, PP, U>,
+        progress: FinalProgress<PP, U>,
+        reserve: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
+    ) -> Result<SceneEditDirectCompletion, StorePrepareError>
+    where
+        O: OperationOwner,
+        PP: ProgressPhase,
+        U: ProgressUnit,
+    {
+        let Self {
+            scene,
+            origin,
+            evidence,
+        } = self;
+        let finished =
+            operation.finish_output(Some((origin, (scene, evidence))), None, progress, || {
+                reserve().map_err(|_| SceneEditGenerationRejection.stable_code())
+            })?;
+        let output = finished
+            .output
+            .map(|((scene, evidence), generation, lineage)| {
+                let evidence = handoff_evidence(evidence, generation.id());
+                let scene = ValidatedScene::from_node_scene(
+                    scene.into_scene(generation.into_id(), lineage),
+                );
+                (scene, evidence)
+            });
+        Ok(SceneEditDirectCompletion {
+            output,
+            snapshot: finished.snapshot,
+            terminal_cause: finished.terminal_cause,
+            control_cause: finished.control_cause,
+        })
+    }
+}
+
+/// The accepted Scene/evidence pair and the same operation's admitted terminal snapshot.
+#[must_use = "the direct completion owns its actual output and terminal storage"]
+pub struct SceneEditDirectCompletion {
+    pub output: Option<(ValidatedScene, SceneEditEvidence)>,
+    pub snapshot: RetainedStorage<LedgerSnapshot<StorePhaseKey, StoreDimensionKey>>,
+    pub terminal_cause: StoreTerminalCause,
+    pub control_cause: Option<ControlCause>,
+}
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 #[error("Scene edit generation admission was exhausted")]
@@ -25,21 +100,20 @@ impl SceneEditGenerationRejection {
 }
 
 /// Published effects for exactly one concrete Scene operation.
-#[must_use = "published Scene edit evidence owns its rooted storage"]
+#[must_use = "published Scene edit evidence owns its retained buffers"]
 pub enum SceneEditEvidence {
     SpaceConversion(SceneSpaceConversionEvidence),
     Selection(SceneGeometrySelectionEvidence),
 }
 
-/// Centrally proved whole-scene effects with the actual published evidence root owner.
-/// Primitive-local remaps are deliberately absent; triangle reversal uses `[0, 2, 1]`.
+/// Inline facts from the checked whole-scene conversion.
+/// Primitive-local remaps are absent; triangle reversal uses `[0, 2, 1]`.
 pub struct SceneSpaceConversionEvidence {
-    _store: PublishedOutcomeEvidenceStore<RecordBlock, SceneEditEvidenceTag>,
     input_generation: SceneGenerationId,
     output_generation: SceneGenerationId,
     source: TargetSpace,
     target: TargetSpace,
-    assumed_mask: u32,
+    assumed_mask: u8,
     reverse_winding: bool,
 }
 
@@ -79,62 +153,56 @@ impl SceneSpaceConversionEvidence {
     }
 }
 
+impl SceneEditEvidence {
+    /// Counts actual nonempty target, corner-origin, and face-offset buffers.
+    /// Inline space facts do not retain a buffer.
+    pub fn retained_members(&self) -> u64 {
+        match self {
+            Self::Selection(evidence) => evidence.retained_members(),
+            Self::SpaceConversion(_) => 0,
+        }
+    }
+}
+
 fn handoff_evidence(
-    handoff: SceneEditHandoffFacts,
+    evidence: SceneEditEvidenceDraft,
     generation: SceneGenerationId,
-    outcome_evidence: PublishedOutcomeEvidenceStore<RecordBlock, SceneEditEvidenceTag>,
 ) -> SceneEditEvidence {
-    match handoff {
-        SceneEditHandoffFacts::Selection {
+    match evidence {
+        SceneEditEvidenceDraft::Selection {
             input_generation,
-            targets,
-            reconstruction_work_items,
-            geometry_reconstruction_count,
-            reconstructed_primitive_count,
-            removed_metadata,
-            origins,
+            facts,
+            buffers,
         } => SceneEditEvidence::Selection(SceneGeometrySelectionEvidence {
-            store: outcome_evidence,
+            buffers,
             input_generation,
             output_generation: generation,
-            targets,
-            reconstruction_work_items,
-            geometry_reconstruction_count,
-            reconstructed_primitive_count,
-            removed_metadata,
-            corners: origins.corners,
-            faces: origins.faces,
+            reconstruction_work_items: facts.reconstruction_work_items,
+            reconstructed_primitive_count: facts.reconstructed_primitive_count,
+            removed_metadata: facts.removed_metadata,
         }),
-        SceneEditHandoffFacts::SpaceConversion {
+        SceneEditEvidenceDraft::SpaceConversion {
             input_generation,
-            source,
-            target,
-            assumed_mask,
-            reverse_winding,
+            facts,
         } => SceneEditEvidence::SpaceConversion(SceneSpaceConversionEvidence {
-            _store: outcome_evidence,
             input_generation,
             output_generation: generation,
-            source,
-            target,
-            assumed_mask,
-            reverse_winding,
+            source: facts.source,
+            target: facts.target,
+            assumed_mask: facts.assumed_mask,
+            reverse_winding: facts.reverse_winding,
         }),
     }
 }
 
-/// The rooted selected-target descriptors and origins from one atomic publication.
+/// Selected target descriptors and remaps with their own admitted physical lifetime.
 pub struct SceneGeometrySelectionEvidence {
-    store: PublishedOutcomeEvidenceStore<RecordBlock, SceneEditEvidenceTag>,
+    buffers: RetainedStorage<SelectionEvidenceBuffers>,
     input_generation: SceneGenerationId,
     output_generation: SceneGenerationId,
-    targets: u32,
     reconstruction_work_items: u64,
-    geometry_reconstruction_count: u32,
     reconstructed_primitive_count: u32,
     removed_metadata: u32,
-    corners: baozi_operation::OutcomeEvidenceSequenceRef<u32, SceneGeometryCornerOriginsTag>,
-    faces: baozi_operation::OutcomeEvidenceSequenceRef<u32, SceneGeometryFaceOffsetsTag>,
 }
 
 impl SceneGeometrySelectionEvidence {
@@ -148,7 +216,7 @@ impl SceneGeometrySelectionEvidence {
         self.reconstruction_work_items
     }
     pub const fn geometry_reconstruction_count(&self) -> u32 {
-        self.geometry_reconstruction_count
+        1
     }
     pub const fn reconstructed_primitive_count(&self) -> u32 {
         self.reconstructed_primitive_count
@@ -156,96 +224,89 @@ impl SceneGeometrySelectionEvidence {
     pub const fn removed_metadata_entries(&self) -> u32 {
         self.removed_metadata
     }
-    pub const fn len(&self) -> usize {
-        self.targets as usize
+    pub fn retained_members(&self) -> u64 {
+        self.buffers.as_ref().retained_members()
     }
-    pub const fn is_empty(&self) -> bool {
-        self.targets == 0
+    pub fn len(&self) -> usize {
+        self.buffers.as_ref().targets.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.buffers.as_ref().targets.is_empty()
     }
     pub fn target(&self, index: usize) -> Option<SceneGeometryTargetEvidence<'_>> {
-        if index >= self.len() {
-            return None;
-        }
-        let all = self.store.sequence(self.faces)?.as_slice();
-        let words = all.get(
-            index * super::selected::TARGET_WORDS..(index + 1) * super::selected::TARGET_WORDS,
-        )?;
-        Some(SceneGeometryTargetEvidence { owner: self, words })
+        Some(SceneGeometryTargetEvidence {
+            owner: self,
+            row: self.buffers.as_ref().targets.get(index)?,
+        })
     }
 }
 
 #[derive(Clone, Copy)]
 pub struct SceneGeometryTargetEvidence<'a> {
     owner: &'a SceneGeometrySelectionEvidence,
-    words: &'a [u32],
+    row: &'a SceneGeometryTargetRow,
 }
 impl SceneGeometryTargetEvidence<'_> {
     /// Whether this target actually lowered topology or generated/removed a field.
     pub fn changed(self) -> bool {
-        self.words[10] & 0x0f != 0
+        self.row.changed
     }
     pub fn input_target(self) -> PrimitiveId {
-        PrimitiveId::new(
-            crate::identity::LogicalMeshId::new(self.owner.input_generation, self.words[0]),
-            self.words[1],
-        )
+        self.row.input_target
     }
     pub fn output_target(self) -> PrimitiveId {
         self.input_target().rebind(self.owner.output_generation)
     }
     pub fn source_corner_count(self) -> u32 {
-        self.words[4]
+        self.row.source_corner_count
+    }
+    pub fn source_face_count(self) -> u32 {
+        self.row.source_face_count
     }
     pub fn vertex_count(self) -> u32 {
-        self.words[3]
+        self.row.vertex_count
     }
     pub fn output_corner_count(self) -> u32 {
-        self.words[6]
+        self.row.output_corner_count
     }
     pub fn output_face_count(self) -> u32 {
-        self.words[7]
+        self.row.output_face_count
     }
     pub fn normal_attribute_index(self) -> Option<u32> {
-        (self.words[8] != u32::MAX).then_some(self.words[8])
+        self.row.normal_attribute_index
     }
     pub fn tangent_attribute_index(self) -> Option<u32> {
-        (self.words[9] != u32::MAX).then_some(self.words[9])
+        self.row.tangent_attribute_index
     }
     pub fn lowered(self) -> bool {
-        self.words[10] & 1 != 0
+        self.row.corner_range.is_some()
     }
     pub fn removed_tangent(self) -> bool {
-        self.words[10] & 8 != 0
+        self.row.removed_tangent
     }
     pub fn replaced_normal(self) -> bool {
-        self.words[10] & 16 != 0
+        self.row.replaced_normal
     }
     pub fn replaced_tangent(self) -> bool {
-        self.words[10] & 32 != 0
+        self.row.replaced_tangent
     }
     pub fn smooth(self) -> bool {
-        self.words[10] & 64 != 0
+        self.row.smooth
     }
 }
 impl<'a> SceneGeometryTargetEvidence<'a> {
     pub fn corner_origins(self) -> Option<&'a [u32]> {
-        if !self.lowered() {
-            return None;
-        }
         self.owner
-            .store
-            .sequence(self.owner.corners)?
-            .as_slice()
-            .get(self.words[11] as usize..self.words[11] as usize + self.words[6] as usize)
+            .buffers
+            .as_ref()
+            .corners
+            .get(self.row.corner_range.clone()?)
     }
     pub fn face_offsets(self) -> Option<&'a [u32]> {
-        if !self.lowered() {
-            return None;
-        }
         self.owner
-            .store
-            .sequence(self.owner.faces)?
-            .as_slice()
-            .get(self.words[12] as usize..self.words[12] as usize + self.words[13] as usize)
+            .buffers
+            .as_ref()
+            .faces
+            .get(self.row.face_range.clone()?)
     }
 }

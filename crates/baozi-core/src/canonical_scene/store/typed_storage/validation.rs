@@ -18,7 +18,7 @@ where
     P: Copy + Ord + Debug + Send + Sync + 'static,
     D: Copy + Ord + Debug + Send + Sync + 'static,
 {
-    type Error = StoreWorkError<P, D>;
+    type Error = StoreWorkError<D>;
 
     fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<Option<R>, Self::Error> {
         StoreOutputExecution::run_unit(self, action).map(Some)

@@ -16,12 +16,12 @@ use crate::canonical_scene::store::typed_storage::edit::space::SceneSpacePlan;
 use crate::space_conversion::{SpaceConversion, TargetSpace};
 use crate::{SamplerState, Vec3};
 
-fn source_appearance(account: &PhysicalStorageAccount, nonzero: bool) -> NodeSceneSuccessParts {
+fn source_appearance(account: PhysicalStorageAccount, nonzero: bool) -> NodeSceneSuccessParts {
     source_appearance_geometry(account, nonzero, false)
 }
 
 fn source_appearance_geometry(
-    account: &PhysicalStorageAccount,
+    account: PhysicalStorageAccount,
     nonzero: bool,
     with_geometry: bool,
 ) -> NodeSceneSuccessParts {
@@ -179,11 +179,8 @@ fn source_appearance_geometry(
             MetadataAuthoringBatch::empty(),
         ),
     );
-    let mut construction_root_1 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
-    let parts = successful_parts(
+    successful_parts(
         NodeSceneTestTransaction::with_account(
-            &mut construction_root_1,
             account,
             test_limits(),
             input,
@@ -192,11 +189,9 @@ fn source_appearance_geometry(
         .unwrap()
         .finish_draft()
         .unwrap()
-        .publish_for_test()
+        .complete_for_test()
         .unwrap(),
-    );
-    drop(construction_root_1);
-    parts
+    )
 }
 
 fn double_lengths() -> SpaceConversion {
@@ -215,7 +210,7 @@ fn double_lengths() -> SpaceConversion {
 fn changed_lengths_retain_only_rows_and_rebind_exact_owners_to_own_and_scene_parents() {
     let factory = test_factory();
     let account = test_account(&factory, 1_024);
-    let source = source_appearance(&account, true);
+    let source = source_appearance(account, true);
     let space = SceneSpacePlan::try_new(
         &source.scene.tables,
         double_lengths(),
@@ -248,9 +243,7 @@ fn changed_lengths_retain_only_rows_and_rebind_exact_owners_to_own_and_scene_par
         3,
         "Scene, one Material, one TextureBinding"
     );
-    let mut invocation_root_1 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
-    let output = retain_edit(&mut invocation_root_1, pending);
+    let output = retain_edit(pending);
     let tables = output.output();
     let before = &source.scene.tables.appearance;
     let after = &tables.appearance;
@@ -321,24 +314,24 @@ fn changed_lengths_retain_only_rows_and_rebind_exact_owners_to_own_and_scene_par
     let mut control = Control::default();
     assert!(space.validate_correspondence(tables, &mut control).unwrap());
     assert_eq!(control.0, space.correspondence_work());
+    assert!(!source.scene.lineage().account().snapshot().poisoned());
     drop(source);
     assert_eq!(
         output.output().appearance.payloads.as_ref().image_bytes,
         [0xde, 0xad, 0xbe, 0xef]
     );
     drop(output);
-    drop(invocation_root_1);
-    assert!(!account.snapshot().poisoned());
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn unchanged_lengths_share_both_owners_and_equal_bytes_cannot_substitute_payload_identity() {
     let factory = test_factory();
     let account = test_account(&factory, 1_024);
-    let source = source_appearance(&account, false);
-    let sibling = source_appearance(&account, false);
+    let source = source_appearance(account, false);
+    let sibling_factory = test_factory();
+    let sibling = source_appearance(test_account(&sibling_factory, 1_024), false);
     let space = SceneSpacePlan::try_new(
         &source.scene.tables,
         double_lengths(),
@@ -382,9 +375,7 @@ fn unchanged_lengths_share_both_owners_and_equal_bytes_cannot_substitute_payload
     )
     .unwrap();
     assert_eq!(pending.profile.target_count.as_u32(), 1);
-    let mut invocation_root_2 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
-    let output = retain_edit(&mut invocation_root_2, pending);
+    let output = retain_edit(pending);
     assert!(std::ptr::eq(
         source.scene.tables.appearance.rows.as_ref(),
         output.output().appearance.rows.as_ref()
@@ -405,19 +396,20 @@ fn unchanged_lengths_share_both_owners_and_equal_bytes_cannot_substitute_payload
             .unwrap()
     );
     assert_eq!(relations.0, 8);
+    assert!(!source.scene.lineage().account().snapshot().poisoned());
     drop(source);
     drop(sibling);
     drop(output);
-    drop(invocation_root_2);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+
+    assert_eq!(factory.snapshot().live_accounts(), 0);
+    assert_eq!(sibling_factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn selected_edit_shares_both_appearance_owners_and_closes_relations_after_source_drop() {
     let factory = test_factory();
     let account = test_account(&factory, 1_024);
-    let source = source_appearance_geometry(&account, true, true);
+    let source = source_appearance_geometry(account, true, true);
     let mut mappings = Vec::with_capacity(1);
     let normals = [[0.0, 0.0, 1.0]; 3];
     let mut replacement = SceneGeometryReplacement::new(crate::identity::PrimitiveId::new(
@@ -441,9 +433,7 @@ fn selected_edit_shares_both_appearance_owners_and_closes_relations_after_source
         &mut || Ok(()),
     )
     .unwrap();
-    let mut invocation_root =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
-    let output = retain_edit(&mut invocation_root, pending);
+    let output = retain_edit(pending);
     assert!(std::ptr::eq(
         source.scene.tables.appearance.rows.as_ref(),
         output.output().appearance.rows.as_ref()
@@ -452,6 +442,7 @@ fn selected_edit_shares_both_appearance_owners_and_closes_relations_after_source
         source.scene.tables.appearance.payloads.as_ref(),
         output.output().appearance.payloads.as_ref()
     ));
+    assert!(!source.scene.lineage().account().snapshot().poisoned());
     drop(source);
     let appearance = &output.output().appearance;
     assert_eq!(
@@ -471,10 +462,8 @@ fn selected_edit_shares_both_appearance_owners_and_closes_relations_after_source
     );
     assert_eq!(relations.0, 8);
     drop(output);
-    drop(invocation_root);
-    assert!(!account.snapshot().poisoned());
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -497,8 +486,10 @@ fn interrupted_appearance_retention_releases_new_rows_and_preserves_both_source_
     }
     let factory = test_factory();
     let account = test_account(&factory, 1_024);
-    let source = source_appearance(&account, true);
-    let baseline = account.snapshot();
+    let source = source_appearance(account, true);
+    let baseline = source.scene.lineage().account().snapshot();
+    let source_generation = source.scene.generation();
+    let source_space = source.scene.tables.spatial.as_ref().space.clone();
     let run = |at| {
         let space = SceneSpacePlan::try_new(
             &source.scene.tables,
@@ -515,10 +506,7 @@ fn interrupted_appearance_retention_releases_new_rows_and_preserves_both_source_
         .unwrap();
         let polls = Arc::new(AtomicUsize::new(0));
         let armed = Arc::new(AtomicBool::new(false));
-        let mut invocation_root_3 =
-            crate::canonical_scene::store::construction::SceneInvocationRoot::new();
         let result = retain_controlled_edit(
-            &mut invocation_root_3,
             pending,
             OperationControl::default().with_cancellation(Stop {
                 armed: armed.clone(),
@@ -526,9 +514,14 @@ fn interrupted_appearance_retention_releases_new_rows_and_preserves_both_source_
                 at,
             }),
             || armed.store(true, Ordering::Relaxed),
+            SceneGenerationId::reserve,
         );
         if at == usize::MAX {
-            let output = result.expect("appearance row owner must fit its admitted recipe");
+            let output = result;
+            assert!(
+                output.completed.scene.is_some(),
+                "appearance rows must fit their direct admission"
+            );
             assert!(!std::ptr::eq(
                 output.output().appearance.rows.as_ref(),
                 source.scene.tables.appearance.rows.as_ref()
@@ -539,17 +532,29 @@ fn interrupted_appearance_retention_releases_new_rows_and_preserves_both_source_
             ));
             drop(output);
         } else {
-            assert!(result.is_none(), "retention poll {at} must interrupt");
+            assert_cancelled_edit(&result);
             drop(result);
         }
-        drop(invocation_root_3);
-        assert!(!account.snapshot().poisoned());
+
+        assert!(!source.scene.lineage().account().snapshot().poisoned());
+        assert_eq!(source.scene.generation(), source_generation);
+        assert_eq!(source.scene.tables.spatial.as_ref().space, source_space);
         assert_eq!(
-            account.snapshot().live_retained_bytes(),
+            source
+                .scene
+                .lineage()
+                .account()
+                .snapshot()
+                .live_retained_bytes(),
             baseline.live_retained_bytes()
         );
         assert_eq!(
-            account.snapshot().live_retained_allocations(),
+            source
+                .scene
+                .lineage()
+                .account()
+                .snapshot()
+                .live_retained_allocations(),
             baseline.live_retained_allocations()
         );
         assert_eq!(
@@ -565,7 +570,7 @@ fn interrupted_appearance_retention_releases_new_rows_and_preserves_both_source_
     for at in 0..polls {
         run(at);
     }
+    assert!(!source.scene.lineage().account().snapshot().poisoned());
     drop(source);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }

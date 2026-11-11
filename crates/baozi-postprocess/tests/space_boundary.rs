@@ -86,6 +86,7 @@ fn triangulate_generate_and_convert_preserves_vertex_identity_and_corner_pairing
     assert_eq!(report.resources().current_live_bytes(), 0);
     assert_eq!(report.resources().active_reservations(), 0);
     assert_eq!(report.resources().committed_scene_outputs(), 1);
+    assert_eq!(report.resources().published_outcome_evidence_members(), 0);
     let effects = report.space_conversion_effects().unwrap();
     assert_eq!(effects.input_generation(), input_generation);
     assert_eq!(effects.output_generation(), scene.generation());
@@ -168,6 +169,8 @@ fn declaring_unknown_source_facts_is_a_change_and_a_second_conversion_is_unchang
     )
     .unwrap();
     assert_ne!(scene.generation(), original);
+    assert_eq!(first.resources().committed_scene_outputs(), 1);
+    assert_eq!(first.resources().published_outcome_evidence_members(), 0);
     assert!(!evidence.matches_scene(&scene));
     assert!(
         !first
@@ -194,10 +197,6 @@ fn declaring_unknown_source_facts_is_a_change_and_a_second_conversion_is_unchang
     assert_eq!(unchanged.resources().active_reservations(), 0);
     assert_eq!(
         unchanged.resources().published_outcome_evidence_members(),
-        0
-    );
-    assert_eq!(
-        unchanged.resources().published_terminal_evidence_records(),
         0
     );
     assert_eq!(
@@ -231,6 +230,14 @@ fn missing_source_facts_return_the_original_scene_and_typed_reason() {
     ));
     assert_eq!(failure.resources().unwrap().committed_scene_outputs(), 0);
     assert_eq!(failure.resources().unwrap().current_live_bytes(), 0);
+    assert_eq!(failure.resources().unwrap().active_reservations(), 0);
+    assert_eq!(
+        failure
+            .resources()
+            .unwrap()
+            .published_outcome_evidence_members(),
+        0
+    );
 }
 
 #[test]
@@ -274,7 +281,7 @@ fn source_assumptions_cannot_override_known_scene_facts() {
         failure
             .resources()
             .unwrap()
-            .published_terminal_evidence_records(),
+            .published_outcome_evidence_members(),
         0
     );
 }

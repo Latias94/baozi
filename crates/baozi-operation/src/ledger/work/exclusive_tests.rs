@@ -38,8 +38,6 @@ fn header() -> WorkHeader {
         mode: WorkMode::Ordinary,
         open_envelopes: 0,
         producer_open: false,
-        protected_open: false,
-        protected_dimension: None,
         integrity_fault: false,
     }
 }
@@ -451,9 +449,7 @@ fn borrowed_layout_binding_and_revalidation_keep_the_r2_diagnostic_sources() {
             .unwrap()
     };
     let view = state.view(&catalog);
-    layout
-        .validate_role_header(view.catalog, view.header)
-        .unwrap();
+    layout.validate_active(&view).unwrap();
 
     let missing = [DiagnosticKey {
         id: 30,
@@ -467,25 +463,6 @@ fn borrowed_layout_binding_and_revalidation_keep_the_r2_diagnostic_sources() {
     assert_eq!(dimension.id, 30);
     assert_eq!(dimension.label, "missing caller");
 
-    view.header.protected_dimension = Some(2);
-    let supplied = [DiagnosticKey {
-        id: 90,
-        label: "caller",
-    }];
-    let Err(LedgerCause::UnknownDimension { dimension }) =
-        layout.validate_binding(view.header, &supplied)
-    else {
-        panic!("expected the supplied key on protected binding rejection");
-    };
-    assert_eq!(dimension.id, 90);
-    assert_eq!(dimension.label, "caller");
-    let Err(LedgerCause::UnknownDimension { dimension }) =
-        layout.validate_role_header(view.catalog, view.header)
-    else {
-        panic!("expected the registered key on later role revocation");
-    };
-    assert_eq!(dimension.id, 90);
-    assert_eq!(dimension.label, "registered");
     for row in view.rows.iter() {
         assert_eq!(row.state, WorkDimensionState::default());
     }
@@ -590,7 +567,6 @@ fn internal_split_preserves_the_original_catalog_rows_and_deferred_faults() {
     for mode in [
         WorkMode::Ordinary,
         WorkMode::OrdinarySealed,
-        WorkMode::Protected,
         WorkMode::Closed,
     ] {
         let mut owner = ledger();
@@ -633,69 +609,43 @@ fn internal_split_preserves_the_original_catalog_rows_and_deferred_faults() {
 }
 
 #[test]
-fn internal_binding_preserves_key_integrity_mode_and_role_precedence() {
+fn internal_binding_preserves_key_integrity_and_mode_precedence() {
     for mode in [
         WorkMode::Ordinary,
         WorkMode::OrdinarySealed,
-        WorkMode::Protected,
         WorkMode::Closed,
     ] {
         for integrity_fault in [false, true] {
-            for grant in [WorkGrant::Ordinary, WorkGrant::Protected] {
-                for dimensions in [[1], [2], [9]] {
-                    let catalog = vec![1, 2];
-                    let mut state = WorkState::new(catalog.len(), vec![row(1, 8, 8), row(2, 8, 8)]);
-                    state.header.mode = mode;
-                    state.header.protected_dimension = Some(1);
-                    state.header.integrity_fault = integrity_fault;
-                    state.rows[0].state.attempted = 9;
-                    let expected = if dimensions == [9] {
-                        Err(LedgerCause::UnknownDimension { dimension: 9 })
-                    } else if integrity_fault {
-                        Err(LedgerCause::FinalSnapshotShapeMismatch)
-                    } else {
-                        match (mode, grant) {
-                            (WorkMode::Closed, _) => Err(LedgerCause::PublicationAlreadyCompleted),
-                            (WorkMode::OrdinarySealed, _)
-                            | (WorkMode::Protected, WorkGrant::Ordinary) => {
-                                Err(LedgerCause::PublicationAlreadyPending)
-                            }
-                            (WorkMode::Ordinary, WorkGrant::Protected) => {
-                                Err(LedgerCause::InactiveLinearWorkPermit)
-                            }
-                            (WorkMode::Ordinary, WorkGrant::Ordinary) if dimensions == [2] => {
-                                Err(LedgerCause::UnknownDimension { dimension: 2 })
-                            }
-                            (WorkMode::Protected, WorkGrant::Protected) if dimensions == [1] => {
-                                Err(LedgerCause::InactiveLinearWorkPermit)
-                            }
-                            _ => Ok(()),
-                        }
-                    };
-                    assert_eq!(
-                        state
-                            .as_read(&catalog)
-                            .bind_layout(dimensions, grant)
-                            .map(|_| ()),
-                        expected
-                    );
-                    let internal = InternalWork::new(state.view(&catalog));
-                    let actual = match grant {
-                        WorkGrant::Ordinary => internal.bind_ordinary(dimensions),
-                        WorkGrant::Protected => internal.bind_protected(dimensions),
-                    };
-                    assert_eq!(actual.map(|_| ()), expected);
-                    let share_grant = match mode {
-                        WorkMode::Protected => WorkGrant::Protected,
-                        _ => WorkGrant::Ordinary,
-                    };
-                    if grant == share_grant {
-                        assert_eq!(internal.bind_share(dimensions).map(|_| ()), expected);
+            for dimensions in [[1], [2], [9]] {
+                let catalog = vec![1, 2];
+                let mut state = WorkState::new(catalog.len(), vec![row(1, 8, 8), row(2, 8, 8)]);
+                state.header.mode = mode;
+                state.header.integrity_fault = integrity_fault;
+                state.rows[0].state.attempted = 9;
+                let expected = if dimensions == [9] {
+                    Err(LedgerCause::UnknownDimension { dimension: 9 })
+                } else if integrity_fault {
+                    Err(LedgerCause::FinalSnapshotShapeMismatch)
+                } else {
+                    match mode {
+                        WorkMode::Ordinary => Ok(()),
+                        WorkMode::OrdinarySealed => Err(LedgerCause::PublicationAlreadyPending),
+                        WorkMode::Closed => Err(LedgerCause::PublicationAlreadyCompleted),
                     }
-                    assert_eq!(internal.state.rows[0].state.attempted, 9);
-                    assert_eq!(internal.state.rows[1].state, WorkDimensionState::default());
-                    assert_eq!(internal.state.header.open_envelopes, 0);
-                }
+                };
+                assert_eq!(
+                    state
+                        .as_read(&catalog)
+                        .bind_layout(dimensions, WorkGrant::Ordinary)
+                        .map(|_| ()),
+                    expected
+                );
+                let internal = InternalWork::new(state.view(&catalog));
+                assert_eq!(internal.bind_ordinary(dimensions).map(|_| ()), expected);
+                assert_eq!(internal.bind_share(dimensions).map(|_| ()), expected);
+                assert_eq!(internal.state.rows[0].state.attempted, 9);
+                assert_eq!(internal.state.rows[1].state, WorkDimensionState::default());
+                assert_eq!(internal.state.header.open_envelopes, 0);
             }
         }
     }
@@ -748,16 +698,10 @@ fn internal_root_reborrows_active_internal_and_producer_frames_without_external_
 
 #[test]
 fn internal_cleanup_releases_pending_suffix_after_a_header_integrity_fault() {
-    for lane in [WorkLane::Internal, WorkLane::Producer, WorkLane::Protected] {
+    for lane in [WorkLane::Internal, WorkLane::Producer] {
         let catalog = vec![1, 2];
         let mut state = WorkState::new(catalog.len(), vec![row(1, 8, 8), row(2, 8, 8)]);
-        let grant = if lane == WorkLane::Protected {
-            state.header.mode = WorkMode::Protected;
-            state.header.protected_dimension = Some(0);
-            WorkGrant::Protected
-        } else {
-            WorkGrant::Ordinary
-        };
+        let grant = WorkGrant::Ordinary;
         let layout = state.as_read(&catalog).bind_layout([1], grant).unwrap();
         let mut frame = {
             let mut view = state.view(&catalog);
@@ -784,7 +728,6 @@ fn internal_cleanup_releases_pending_suffix_after_a_header_integrity_fault() {
             assert_eq!(internal.state.rows[1].state, WorkDimensionState::default());
             assert_eq!(internal.state.header.open_envelopes, 0);
             assert!(!internal.state.header.producer_open);
-            assert!(!internal.state.header.protected_open);
             assert_eq!(
                 internal.resolve(layout, &mut frame, false),
                 Err(LedgerCause::InactiveLinearWorkPermit)

@@ -658,8 +658,6 @@ fn default_tangent_rejection_returns_the_original_scene_and_all_metadata() {
             .expect("actual terminal resource evidence");
         assert_finished(resources);
         assert_eq!(resources.committed_scene_outputs(), 0);
-        let error = failure;
-        drop(error);
         drop(import_evidence);
         assert_eq!(snapshot(&scene), before);
     }
@@ -811,7 +809,7 @@ fn add_and_remove_keeps_the_attribute_count_and_retains_a_detached_effect_report
     assert!(effects.removed_tangents());
     assert!(!effects.replaced_authored_normals());
     assert_finished(report.resources());
-    assert!(report.resources().published_outcome_evidence_members() > 0);
+    assert_eq!(report.resources().published_outcome_evidence_members(), 1);
 }
 
 #[test]

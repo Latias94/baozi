@@ -1,16 +1,14 @@
-//! Retained Store fixtures over the production materializer and central validator.
-//!
-//! These test-only owners preserve borrowed-account and retained-publication fault coverage.
-//! Ordinary import completes its candidate through the direct operation.
+//! Core fixtures use the same direct operation and owned terminal snapshot as import.
 
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::num::{NonZeroU32, NonZeroU64};
 
 use baozi_operation::__retained_store_integration::authority::{
-    PreparedStoreFallback, StoreOutputAssembly, StoreOutputOpenFailure, StoreOutputOrigin,
-    StoreOutputPolicy,
+    RetainedStorage, RetainedStoreSharePlan, StoreExecutionPolicy,
 };
 use baozi_operation::{
-    OperationControl, PhysicalStorageAccount, PublishedStoreFallbackOutput, StoreLedgerEvidence,
+    DimensionPolicy, LedgerLimits, LedgerSnapshot, OperationControl, PhysicalStorageAccount,
+    StoreDimensionSemanticId, StoreKeyDomain, StorePhaseSemanticId, StoreSemanticCatalogId,
+    StoreTerminalCause,
 };
 
 use crate::SceneValidationLimits;
@@ -18,41 +16,69 @@ use crate::identity::{ReservedSceneGeneration, SceneGenerationError, SceneGenera
 
 use super::super::super::production::SceneAuthoringBatch;
 use super::super::{
-    GENERATION_EXHAUSTED_CODE, SceneConstructionError, SceneConstructionLimits,
-    SceneConstructionPhase, SceneConstructionStartError, SceneConstructionUnit,
-    SceneFailureEvidenceWork, SceneInvocationRoot, SceneOperationStart, SceneStoreOperation,
-    final_progress, try_plan_scene_operation,
+    SceneConstructionError, SceneConstructionLimits, SceneConstructionPhase,
+    SceneConstructionStartError, SceneConstructionUnit, SceneDirectOperation, final_progress,
 };
 use super::{
-    NodeSceneBuildFaults, NodeSceneCandidate, NodeSceneConstruction,
-    NodeSceneConstructionRejection, SceneStorage,
+    NodeSceneBuildFaults, NodeSceneConstruction, NodeSceneConstructionRejection, SceneCandidate,
+    SceneDirectCompletion, SceneStorage,
 };
 
-type TestAssembly<'inv> = StoreOutputAssembly<
-    'inv,
-    super::super::SceneConstructionOwner,
-    SceneConstructionPhase,
-    SceneConstructionUnit,
->;
+fn execution_plan(
+    limits: SceneConstructionLimits,
+) -> Result<
+    (
+        LedgerLimits<baozi_operation::StoreDimensionKey>,
+        StoreExecutionPolicy<baozi_operation::StorePhaseKey, baozi_operation::StoreDimensionKey>,
+    ),
+    SceneConstructionStartError,
+> {
+    let catalog = StoreSemanticCatalogId::new(*b"baozi-core-scene", NonZeroU32::MIN);
+    let domain = StoreKeyDomain::try_new(catalog)?;
+    let phase = domain
+        .try_admit_phase(StorePhaseSemanticId::new(catalog, NonZeroU64::MIN))
+        .expect("fixture phase belongs to its new domain");
+    let dimension = domain
+        .try_admit_dimension(StoreDimensionSemanticId::new(catalog, NonZeroU64::MIN))
+        .expect("fixture dimension belongs to its new domain");
+    let ledger = LedgerLimits::new(
+        limits.operation_live_bytes,
+        [(
+            dimension,
+            DimensionPolicy::reservable_bytes(
+                limits.attempted_work,
+                limits.consumed_work,
+                0,
+                limits.dimension_live_bytes,
+            ),
+        )],
+    )?;
+    Ok((
+        ledger,
+        StoreExecutionPolicy {
+            phase,
+            work_dimension: dimension,
+            scratch_dimension: dimension,
+            retained_dimension: dimension,
+            semantic_bytes_dimension: None,
+        },
+    ))
+}
 
 #[must_use = "the admitted Scene input must be materialized or deliberately dropped"]
-pub(in crate::canonical_scene::store) struct NodeSceneTestTransaction<'input, 'inv, 'account> {
-    root: &'inv mut SceneInvocationRoot,
-    account: &'account PhysicalStorageAccount,
-    start: SceneOperationStart,
+pub(in crate::canonical_scene::store) struct NodeSceneTestTransaction<'input> {
+    operation: SceneDirectOperation,
     construction: NodeSceneConstruction<'input>,
 }
 
-impl<'input, 'inv, 'account> NodeSceneTestTransaction<'input, 'inv, 'account> {
+impl<'input> NodeSceneTestTransaction<'input> {
     pub(in crate::canonical_scene::store) fn with_account(
-        root: &'inv mut SceneInvocationRoot,
-        account: &'account PhysicalStorageAccount,
+        account: PhysicalStorageAccount,
         limits: SceneConstructionLimits,
         input: SceneAuthoringBatch<'input>,
         validation_limits: SceneValidationLimits,
     ) -> Result<Self, SceneConstructionStartError> {
         Self::with_account_and_control(
-            root,
             account,
             limits,
             OperationControl::default(),
@@ -62,34 +88,37 @@ impl<'input, 'inv, 'account> NodeSceneTestTransaction<'input, 'inv, 'account> {
     }
 
     fn with_account_and_control(
-        root: &'inv mut SceneInvocationRoot,
-        account: &'account PhysicalStorageAccount,
+        account: PhysicalStorageAccount,
         limits: SceneConstructionLimits,
         control: OperationControl<SceneConstructionPhase, SceneConstructionUnit>,
         input: SceneAuthoringBatch<'input>,
         validation_limits: SceneValidationLimits,
     ) -> Result<Self, SceneConstructionStartError> {
         let construction = NodeSceneConstruction::try_new(input, validation_limits)?;
-        let start =
-            try_plan_scene_operation(limits, control, 8, SceneFailureEvidenceWork::minimal())?;
-        Ok(Self {
-            root,
+        let (ledger, policy) = execution_plan(limits)?;
+        let operation = SceneDirectOperation::try_new(
+            control,
+            ledger,
+            &[policy.phase],
             account,
-            start,
+            RetainedStoreSharePlan::new(policy.work_dimension, policy.work_dimension),
+            policy,
+            policy.phase,
+        )?;
+        Ok(Self {
+            operation,
             construction,
         })
     }
 
     pub(in crate::canonical_scene::store) fn with_account_and_cancellation(
-        root: &'inv mut SceneInvocationRoot,
-        account: &'account PhysicalStorageAccount,
+        account: PhysicalStorageAccount,
         limits: SceneConstructionLimits,
         input: SceneAuthoringBatch<'input>,
         validation_limits: SceneValidationLimits,
         cancellation: impl baozi_operation::CancellationSignal,
     ) -> Result<Self, SceneConstructionStartError> {
         Self::with_account_and_control(
-            root,
             account,
             limits,
             OperationControl::default().with_cancellation(cancellation),
@@ -100,46 +129,35 @@ impl<'input, 'inv, 'account> NodeSceneTestTransaction<'input, 'inv, 'account> {
 
     pub(in crate::canonical_scene::store) fn finish_draft(
         self,
-    ) -> Result<NodeSceneDraftBuild<'inv>, SceneConstructionError> {
-        self.finish_draft_with_faults_and_observer(None, || {})
+    ) -> Result<NodeSceneDraftBuild, SceneConstructionError> {
+        self.finish_draft_with_faults_and_observer(None, |_| {})
     }
 
     pub(super) fn finish_draft_with_observer(
         self,
-        before_preflight: impl FnOnce(),
-    ) -> Result<NodeSceneDraftBuild<'inv>, SceneConstructionError> {
+        before_preflight: impl FnMut(&PhysicalStorageAccount),
+    ) -> Result<NodeSceneDraftBuild, SceneConstructionError> {
         self.finish_draft_with_faults_and_observer(None, before_preflight)
     }
 
     pub(super) fn finish_draft_with_faults(
         self,
         faults: NodeSceneBuildFaults,
-    ) -> Result<NodeSceneDraftBuild<'inv>, SceneConstructionError> {
-        self.finish_draft_with_faults_and_observer(Some(faults), || {})
+    ) -> Result<NodeSceneDraftBuild, SceneConstructionError> {
+        self.finish_draft_with_faults_and_observer(Some(faults), |_| {})
     }
 
     fn finish_draft_with_faults_and_observer(
         self,
         faults: Option<NodeSceneBuildFaults>,
-        before_preflight: impl FnOnce(),
-    ) -> Result<NodeSceneDraftBuild<'inv>, SceneConstructionError> {
+        mut before_preflight: impl FnMut(&PhysicalStorageAccount),
+    ) -> Result<NodeSceneDraftBuild, SceneConstructionError> {
         let Self {
-            root,
-            account,
-            start,
+            mut operation,
             construction,
         } = self;
-        let policy = output_policy(start.keys);
-        let mut operation = SceneStoreOperation::try_start(
-            root,
-            start.control,
-            start.ledger_plan,
-            account,
-            start.start_plan,
-        )
-        .map_err(SceneConstructionStartError::from)?;
-        before_preflight();
-        let result = operation.with_output_execution(policy, None, |execution| {
+        before_preflight(operation.account());
+        let result = operation.with_output_execution(|execution| {
             let candidate = match faults {
                 Some(faults) => construction.materialize_inner(
                     execution,
@@ -155,59 +173,29 @@ impl<'input, 'inv, 'account> NodeSceneTestTransaction<'input, 'inv, 'account> {
             }?;
             Ok::<_, super::SceneConstructionRejection>((candidate, execution.origin()))
         });
-        let (candidate, origin) = match result {
-            Ok(built) => built,
+        before_preflight(operation.account());
+        match result {
+            Ok((candidate, origin)) => Ok(NodeSceneDraftBuild::Draft {
+                owner: PendingNodeSceneDraft {
+                    candidate: SceneCandidate { candidate, origin },
+                    operation,
+                },
+            }),
             Err(rejection) => {
                 let code = rejection.stable_code();
-                let rejection = rejection.into_inner();
-                let authoring_rejection = semantic_rejection(rejection);
-                let store = operation.prepare_minimal_fallback(code)?;
-                return Ok(NodeSceneDraftBuild::Failure {
+                let authoring_rejection = semantic_rejection(rejection.into_inner());
+                let finished = operation.finish_without_output(Some(code), final_progress())?;
+                Ok(NodeSceneDraftBuild::Failure {
                     authoring_rejection,
-                    prepared: PreparedNodeSceneFailure { store },
-                });
-            }
-        };
-        operation.try_complete_phase(policy.phase)?;
-        let assembly = match operation.try_output_assembly(policy, None) {
-            Ok(assembly) => assembly,
-            Err(error) => {
-                return Ok(NodeSceneDraftBuild::Failure {
-                    authoring_rejection: None,
-                    prepared: PreparedNodeSceneFailure {
-                        store: error
-                            .reject(super::NODE_SCENE_STORAGE_REJECTION_CODE)
-                            .map_err(|cause| match cause {
-                                StoreOutputOpenFailure::Open(cause) => {
-                                    SceneConstructionError::Store(cause)
-                                }
-                                StoreOutputOpenFailure::Prepare(cause) => {
-                                    SceneConstructionError::Prepare(cause)
-                                }
-                            })?,
+                    completed: SceneDirectCompletion {
+                        scene: None,
+                        snapshot: finished.snapshot,
+                        terminal_cause: finished.terminal_cause,
+                        control_cause: finished.control_cause,
                     },
-                });
+                })
             }
-        };
-        Ok(NodeSceneDraftBuild::Draft {
-            owner: PendingNodeSceneDraft {
-                candidate,
-                origin,
-                assembly,
-            },
-        })
-    }
-}
-
-pub(super) fn output_policy(keys: super::super::SceneStoreKeys) -> StoreOutputPolicy {
-    StoreOutputPolicy {
-        phase: keys.phase,
-        work_dimension: keys.dimension,
-        scratch_dimension: keys.dimension,
-        retained_dimension: keys.dimension,
-        output_dimension: keys.dimension,
-        evidence_dimension: keys.dimension,
-        semantic_bytes_dimension: None,
+        }
     }
 }
 
@@ -242,161 +230,64 @@ fn semantic_rejection(
     }
 }
 
-#[must_use = "a test draft owns its actual typed candidate or numeric fallback"]
+#[must_use = "the test draft owns its actual direct candidate or completed rejection"]
 #[allow(
     clippy::large_enum_variant,
-    reason = "test outcomes retain the actual bounded numeric and typed owners inline"
+    reason = "fixtures retain the actual direct owners inline"
 )]
-pub(in crate::canonical_scene::store) enum NodeSceneDraftBuild<'inv> {
+pub(in crate::canonical_scene::store) enum NodeSceneDraftBuild {
     Draft {
-        owner: PendingNodeSceneDraft<'inv>,
+        owner: PendingNodeSceneDraft,
     },
     Failure {
         authoring_rejection: Option<NodeSceneConstructionRejection>,
-        prepared: PreparedNodeSceneFailure,
+        completed: SceneDirectCompletion,
     },
 }
 
-pub(in crate::canonical_scene::store) struct PendingNodeSceneDraft<'inv> {
-    pub(super) candidate: NodeSceneCandidate,
-    pub(super) origin: StoreOutputOrigin,
-    pub(super) assembly: TestAssembly<'inv>,
+pub(in crate::canonical_scene::store) struct PendingNodeSceneDraft {
+    pub(super) candidate: SceneCandidate,
+    pub(super) operation: SceneDirectOperation,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::canonical_scene::store) enum SceneParseOutcome {
-    Accepted,
-    Rejected,
-}
-
-impl PendingNodeSceneDraft<'_> {
-    pub(in crate::canonical_scene::store) fn prepare_with_generation_source(
+impl PendingNodeSceneDraft {
+    pub(in crate::canonical_scene::store) fn complete_with_generation_source(
         self,
-        parse_outcome: SceneParseOutcome,
-        reserve_generation: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
-    ) -> Result<PreparedNodeSceneConstruction, SceneConstructionError> {
-        let Self {
-            candidate,
-            origin,
-            assembly,
-        } = self;
-        if parse_outcome == SceneParseOutcome::Rejected {
-            drop(candidate);
-            drop(reserve_generation);
-            let store = assembly.reject(super::NODE_SCENE_BUILD_INVARIANT_CODE)?;
-            return Ok(PreparedNodeSceneConstruction::Failure(
-                PreparedNodeSceneFailure { store },
-            ));
-        }
-        let permit = match assembly.issue_finalization(origin, None, final_progress()) {
-            Ok(permit) => permit,
-            Err(rejection) => {
-                drop(candidate);
-                let store = rejection.reject(super::NODE_SCENE_BUILD_INVARIANT_CODE)?;
-                return Ok(PreparedNodeSceneConstruction::Failure(
-                    PreparedNodeSceneFailure { store },
-                ));
-            }
-        };
-        let generation = match catch_unwind(AssertUnwindSafe(reserve_generation)) {
-            Ok(Ok(generation)) => generation,
-            Ok(Err(SceneGenerationError::Exhausted)) => {
-                drop(candidate);
-                let store = permit.reject(GENERATION_EXHAUSTED_CODE)?;
-                return Ok(PreparedNodeSceneConstruction::Failure(
-                    PreparedNodeSceneFailure { store },
-                ));
-            }
-            Err(payload) => {
-                drop(candidate);
-                let _ = permit.contain();
-                resume_unwind(payload);
-            }
-        };
-        let publication = match permit.commit() {
-            Ok(publication) => publication,
-            Err(cause) => {
-                drop(candidate);
-                return Err(cause.into());
-            }
-        };
-        let scene = candidate.into_scene(generation.into_id(), publication.lineage);
-        Ok(PreparedNodeSceneConstruction::Success(
-            NodeSceneSuccessParts {
-                scene,
-                report: NodeSceneSuccessReport {
-                    ledger_evidence: publication.ledger_evidence,
-                },
-            },
-        ))
+        reserve: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
+    ) -> Result<NodeSceneConstructionTerminal, SceneConstructionError> {
+        self.candidate
+            .complete_direct_with_generation_source(self.operation, final_progress(), reserve)
+            .map(NodeSceneConstructionTerminal::from_completion)
+            .map_err(Into::into)
     }
 }
 
-impl NodeSceneDraftBuild<'_> {
-    pub(in crate::canonical_scene::store) fn publish_for_test(
+impl NodeSceneDraftBuild {
+    pub(in crate::canonical_scene::store) fn complete_for_test(
         self,
     ) -> Result<NodeSceneConstructionTerminal, SceneConstructionError> {
-        self.publish_with_generation_source_for_test(SceneGenerationId::reserve)
+        self.complete_with_generation_source_for_test(SceneGenerationId::reserve)
     }
 
-    pub(in crate::canonical_scene::store) fn publish_with_generation_source_for_test(
+    pub(in crate::canonical_scene::store) fn complete_with_generation_source_for_test(
         self,
-        reserve_generation: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
+        reserve: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
     ) -> Result<NodeSceneConstructionTerminal, SceneConstructionError> {
         match self {
-            Self::Draft { owner } => owner
-                .prepare_with_generation_source(SceneParseOutcome::Accepted, reserve_generation)
-                .map(PreparedNodeSceneConstruction::handoff),
-            Self::Failure { prepared, .. } => {
-                drop(reserve_generation);
-                Ok(prepared.handoff_for_test())
+            Self::Draft { owner } => owner.complete_with_generation_source(reserve),
+            Self::Failure { completed, .. } => {
+                drop(reserve);
+                Ok(NodeSceneConstructionTerminal::from_completion(completed))
             }
         }
-    }
-}
-
-#[allow(
-    clippy::large_enum_variant,
-    reason = "test handoff preserves the actual bounded owners without boxing"
-)]
-pub(in crate::canonical_scene::store) enum PreparedNodeSceneConstruction {
-    Success(NodeSceneSuccessParts),
-    Failure(PreparedNodeSceneFailure),
-}
-
-impl PreparedNodeSceneConstruction {
-    pub(in crate::canonical_scene::store) fn handoff(self) -> NodeSceneConstructionTerminal {
-        match self {
-            Self::Success(parts) => NodeSceneConstructionTerminal::Success(parts),
-            Self::Failure(failure) => failure.handoff_for_test(),
-        }
-    }
-}
-
-pub(in crate::canonical_scene::store) struct PreparedNodeSceneFailure {
-    store: PreparedStoreFallback,
-}
-
-impl PreparedNodeSceneFailure {
-    pub(in crate::canonical_scene::store) fn handoff_for_test(
-        self,
-    ) -> NodeSceneConstructionTerminal {
-        let published = self.store.handoff();
-        NodeSceneConstructionTerminal::Rejected(NodeSceneFailure {
-            fallback: published.fallback,
-            ledger_evidence: published.ledger_evidence,
-        })
     }
 }
 
 pub(in crate::canonical_scene::store) struct NodeSceneSuccessReport {
-    ledger_evidence: StoreLedgerEvidence,
-}
-
-impl NodeSceneSuccessReport {
-    pub(in crate::canonical_scene::store) fn ledger_evidence(&self) -> &StoreLedgerEvidence {
-        &self.ledger_evidence
-    }
+    pub(in crate::canonical_scene::store) snapshot: RetainedStorage<
+        LedgerSnapshot<baozi_operation::StorePhaseKey, baozi_operation::StoreDimensionKey>,
+    >,
+    pub(in crate::canonical_scene::store) terminal_cause: StoreTerminalCause,
 }
 
 pub(in crate::canonical_scene::store) struct NodeSceneSuccessParts {
@@ -404,34 +295,40 @@ pub(in crate::canonical_scene::store) struct NodeSceneSuccessParts {
     pub(in crate::canonical_scene::store) report: NodeSceneSuccessReport,
 }
 
-/// An actual numeric fallback owner. Rejected Scenes never retain synthetic evidence rows.
-pub(in crate::canonical_scene::store) struct NodeSceneFailure {
-    fallback: PublishedStoreFallbackOutput,
-    ledger_evidence: StoreLedgerEvidence,
-}
-
-impl NodeSceneFailure {
-    pub(in crate::canonical_scene::store) fn account(&self) -> &PhysicalStorageAccount {
-        self.fallback.account()
-    }
-
-    pub(in crate::canonical_scene::store) fn ledger_evidence(&self) -> &StoreLedgerEvidence {
-        &self.ledger_evidence
-    }
-}
-
 #[allow(
     clippy::large_enum_variant,
-    reason = "test terminals move the complete real Scene or fallback owners inline"
+    reason = "fixtures move the actual Scene or direct terminal owners"
 )]
 pub(in crate::canonical_scene::store) enum NodeSceneConstructionTerminal {
     Success(NodeSceneSuccessParts),
-    Rejected(NodeSceneFailure),
+    Rejected(SceneDirectCompletion),
 }
 
-/// Uses the full typed-domain fixture to exercise the central boundary independently.
-#[derive(Debug)]
-pub(super) struct GenerationSourceFault(pub(super) u32);
+impl NodeSceneConstructionTerminal {
+    pub(super) fn from_completion(completed: SceneDirectCompletion) -> Self {
+        let SceneDirectCompletion {
+            scene,
+            snapshot,
+            terminal_cause,
+            control_cause,
+        } = completed;
+        match scene {
+            Some(scene) => Self::Success(NodeSceneSuccessParts {
+                scene: scene.into_node_scene(),
+                report: NodeSceneSuccessReport {
+                    snapshot,
+                    terminal_cause,
+                },
+            }),
+            None => Self::Rejected(SceneDirectCompletion {
+                scene: None,
+                snapshot,
+                terminal_cause,
+                control_cause,
+            }),
+        }
+    }
+}
 
 pub(in crate::canonical_scene::store) struct SceneSpaceEditTestParts {
     pub(in crate::canonical_scene::store) scene: crate::ValidatedScene,
@@ -439,152 +336,67 @@ pub(in crate::canonical_scene::store) struct SceneSpaceEditTestParts {
 }
 
 pub(in crate::canonical_scene::store) struct SceneSpaceEditTestReport {
-    pub(in crate::canonical_scene::store) facts: baozi_operation::FiniteStoreFacts,
+    pub(in crate::canonical_scene::store) snapshot: RetainedStorage<
+        LedgerSnapshot<baozi_operation::StorePhaseKey, baozi_operation::StoreDimensionKey>,
+    >,
+    pub(in crate::canonical_scene::store) terminal_cause: StoreTerminalCause,
     pub(in crate::canonical_scene::store) work_dimension: baozi_operation::StoreDimensionKey,
-    pub(in crate::canonical_scene::store) output_dimension: baozi_operation::StoreDimensionKey,
     pub(in crate::canonical_scene::store) evidence: super::edit::transaction::SceneEditEvidence,
 }
 
-/// Runs the actual finite space transaction and returns its independent published owners.
+/// Completes the actual direct space transaction and retains its real independent owners.
 pub(in crate::canonical_scene::store) fn publish_space_edit_for_test(
     input: &crate::ValidatedScene,
     target: crate::space_conversion::TargetSpace,
     assumptions: Option<crate::space_conversion::TargetSpace>,
 ) -> SceneSpaceEditTestParts {
-    use std::num::{NonZeroU32, NonZeroU64};
-
-    use baozi_operation::__retained_store_integration::authority::{
-        FiniteRetainedStoreStartPlan, FiniteStoreEntry, FiniteStoreInvocationRoot,
-        FiniteStoreLedgerPlan, RetainedStoreSharePlan, RetainedStoreWriterPlan,
-    };
-    use baozi_operation::{
-        DimensionPolicy, RetainedStoreBatchLimits, RetainedStoreBlockTablePlan,
-        RetainedStoreFailureTerminalWorkPlan, StoreDimensionSemanticId, StoreFallbackEnvelope,
-        StoreKeyDomain, StorePhaseSemanticId, StoreSemanticCatalogId,
-    };
-
     use super::edit::transaction::{
-        FiniteSceneEditPublication, SceneEditTransaction, build_finite_scene_edit,
-        publish_finite_scene_edit, resolve_scene_space_conversion,
+        SceneEditTransaction, build_direct_scene_edit, resolve_scene_space_conversion,
     };
 
-    let catalog = StoreSemanticCatalogId::new(*b"baozi-core-edits", NonZeroU32::MIN);
-    let domain = StoreKeyDomain::try_new(catalog).expect("finite edit key domain");
-    let dimensions = [1, 2, 3, 4, 5, 6].map(|local| {
-        domain
-            .try_admit_dimension(StoreDimensionSemanticId::new(
-                catalog,
-                NonZeroU64::new(local).unwrap(),
-            ))
-            .expect("finite edit dimension")
-    });
-    let phases = [1, 2, 3].map(|local| {
-        domain
-            .try_admit_phase(StorePhaseSemanticId::new(
-                catalog,
-                NonZeroU64::new(local).unwrap(),
-            ))
-            .expect("finite edit phase")
-    });
-    let members = SceneEditTransaction::max_evidence_members();
-    let requirement = RetainedStoreFailureTerminalWorkPlan::requirement_for_evidence_work(
-        members,
-        SceneEditTransaction::failure_field_work(),
-        SceneEditTransaction::failure_field_work(),
-    )
-    .expect("finite edit terminal requirement");
-    const WORK_PER_DIMENSION: u64 = 1 << 50;
-    const LIVE_BYTES: u64 = 1 << 40;
-    let failure = RetainedStoreFailureTerminalWorkPlan::with_evidence_work(
-        dimensions[5],
-        members,
-        SceneEditTransaction::failure_field_work(),
-        SceneEditTransaction::failure_field_work(),
-        5 * WORK_PER_DIMENSION + requirement.attempted_work_limit(),
-        5 * WORK_PER_DIMENSION + requirement.consumed_work_limit(),
-    )
-    .expect("finite edit terminal reserve");
-    let mut policies = dimensions.map(|dimension| {
-        (
-            dimension,
-            DimensionPolicy::reservable_bytes(
-                WORK_PER_DIMENSION,
-                WORK_PER_DIMENSION,
-                u64::MAX,
-                LIVE_BYTES,
-            )
-            .with_published_outcome_evidence_limit(u64::MAX),
-        )
-    });
-    policies[5].1 = requirement.dimension_policy();
-    let ledger = FiniteStoreLedgerPlan::try_new(domain, LIVE_BYTES, LIVE_BYTES, policies, phases)
-        .expect("finite edit ledger plan");
-    let writer = RetainedStoreWriterPlan::new(
-        phases[2],
-        dimensions[1],
-        dimensions[2],
-        RetainedStoreBatchLimits::new(8, 4).unwrap(),
-    );
-    let start = FiniteRetainedStoreStartPlan::new(
-        writer,
-        RetainedStoreSharePlan::new(dimensions[0], dimensions[0]),
-        StoreFallbackEnvelope::new(0x5343_1201),
-        dimensions[4],
-        1,
-        failure,
-    );
-    let policy = StoreOutputPolicy {
-        phase: phases[2],
-        work_dimension: dimensions[0],
-        scratch_dimension: dimensions[1],
-        retained_dimension: dimensions[2],
-        output_dimension: dimensions[3],
-        evidence_dimension: dimensions[4],
-        semantic_bytes_dimension: None,
+    let limits = SceneConstructionLimits {
+        operation_live_bytes: u64::MAX,
+        dimension_live_bytes: u64::MAX,
+        attempted_work: u64::MAX,
+        consumed_work: u64::MAX,
     };
-    let mut root = FiniteStoreInvocationRoot::<
-        super::super::SceneConstructionOwner,
-        SceneConstructionPhase,
-        SceneConstructionUnit,
-    >::new();
-    let mut entry = FiniteStoreEntry::new(input.as_node_scene().account());
-    let operation = root
-        .bind_output(&mut entry, OperationControl::default(), ledger, start)
-        .expect("finite space edit startup")
-        .attach()
-        .expect("finite space edit attachment");
-    let evidence = RetainedStoreBlockTablePlan::new(writer, members, members)
-        .expect("finite space evidence plan");
-    let mut assembly = operation
-        .try_output_assembly(policy, Some(evidence))
-        .expect("finite space publication assembly");
+    let (ledger, policy) = execution_plan(limits).expect("direct edit execution plan");
+    let mut operation = SceneDirectOperation::try_new_derived(
+        OperationControl::default(),
+        ledger,
+        &[policy.phase],
+        input.as_node_scene().lineage(),
+        RetainedStoreSharePlan::new(policy.work_dimension, policy.work_dimension),
+        policy,
+        policy.phase,
+    )
+    .expect("direct space edit startup");
     let resolved = resolve_scene_space_conversion(input, target, assumptions)
-        .expect("finite space source resolution");
+        .expect("direct space source resolution");
     assert!(
         !resolved.is_unchanged(),
         "the fixture must request a real space edit"
     );
-    let candidate = build_finite_scene_edit(
+    let candidate = build_direct_scene_edit(
         SceneEditTransaction::space(resolved, SceneValidationLimits::default()),
-        &mut assembly,
-        policy,
+        &mut operation,
+        policy.phase,
+        policy.retained_dimension,
     )
-    .expect("finite space materialization and central validation");
-    let FiniteSceneEditPublication::Success(published) =
-        publish_finite_scene_edit(candidate, assembly, final_progress())
-            .expect("finite space publication")
-    else {
-        panic!("valid finite space fixture must publish its actual Scene")
-    };
-    let (scene, evidence, facts) = published.into_parts();
-    drop(root);
+    .expect("direct space materialization and central validation");
+    let completed = candidate
+        .complete_direct(operation, final_progress())
+        .expect("direct space completion");
+    let (scene, evidence) = completed
+        .output
+        .expect("the changed space fixture must return its Scene");
     SceneSpaceEditTestParts {
         scene,
         report: SceneSpaceEditTestReport {
-            facts,
+            snapshot: completed.snapshot,
+            terminal_cause: completed.terminal_cause,
+            work_dimension: policy.work_dimension,
             evidence,
-            work_dimension: dimensions[0],
-            output_dimension: dimensions[3],
         },
     }
 }

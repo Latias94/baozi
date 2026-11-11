@@ -3,23 +3,10 @@ use super::lock;
 use super::storage::{DynamicStorage, StorageView};
 use super::work::{WorkEntry, WorkHeader, WorkState};
 use super::{
-    AttributionReservationBatch, CanonicalOutput, DimensionState, LedgerCause, LedgerEvidenceError,
-    LedgerEvidencePurpose, LedgerState, OutcomeEvidenceDestination, PhaseEntry, PhaseState,
-    release_evidence,
+    DimensionState, LedgerCause, LedgerEvidenceError, LedgerEvidencePurpose, LedgerState,
+    PhaseEntry, PhaseState, release_evidence,
 };
-use crate::{CapacityPlan, CapacityPlanError, OperationOwner};
-
-/// Immutable evidence for one accounting dimension.
-pub(crate) struct DimensionSnapshotScalars {
-    pub(crate) attempted: u64,
-    pub(crate) consumed: u64,
-    pub(crate) current_live_bytes: u64,
-    pub(crate) peak_live_bytes: u64,
-    pub(crate) pending_publication: u64,
-    pub(crate) committed: u64,
-    pub(crate) committed_canonical_output: u64,
-    pub(crate) published_outcome_evidence: u64,
-}
+use crate::{CapacityPlan, CapacityPlanError};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DimensionSnapshot {
@@ -34,19 +21,6 @@ pub struct DimensionSnapshot {
 }
 
 impl DimensionSnapshot {
-    pub(crate) const fn from_terminal_evidence(values: DimensionSnapshotScalars) -> Self {
-        Self {
-            attempted: values.attempted,
-            consumed: values.consumed,
-            current_live_bytes: values.current_live_bytes,
-            peak_live_bytes: values.peak_live_bytes,
-            pending_publication: values.pending_publication,
-            committed: values.committed,
-            committed_canonical_output: values.committed_canonical_output,
-            published_outcome_evidence: values.published_outcome_evidence,
-        }
-    }
-
     /// Returns cumulative attempted work.
     pub const fn attempted(&self) -> u64 {
         self.attempted
@@ -96,16 +70,6 @@ pub struct PhaseSnapshot {
 }
 
 impl PhaseSnapshot {
-    pub(crate) const fn from_terminal_evidence(
-        current_live_bytes: u64,
-        peak_live_bytes: u64,
-    ) -> Self {
-        Self {
-            current_live_bytes,
-            peak_live_bytes,
-        }
-    }
-
     /// Returns currently retained live bytes in this phase.
     pub const fn current_live_bytes(&self) -> u64 {
         self.current_live_bytes
@@ -437,7 +401,7 @@ where
     let snapshot = LedgerSnapshot {
         dimensions: std::mem::take(&mut assembly.dimensions),
         phases: std::mem::take(&mut assembly.phases),
-        last_completed_phase: state.last_completed_phase.map(|completed| completed.phase),
+        last_completed_phase: state.last_completed_phase,
         current_live_bytes: state.current_live_bytes,
         peak_live_bytes: state.peak_live_bytes,
         active_reservations: state.active_reservations,
@@ -479,7 +443,6 @@ impl<P, D> SnapshotRows<'_, P, D> {
         }
         if self.work_header.open_envelopes != 0
             || self.work_header.producer_open
-            || self.work_header.protected_open
             || self
                 .work_rows
                 .iter()
@@ -495,10 +458,6 @@ impl<P, D> SnapshotRows<'_, P, D> {
                 self.phases,
                 self.storage.phase_states.len(),
                 phase_staging_len,
-                self.storage
-                    .last_completed_phase
-                    .as_ref()
-                    .map(|entry| entry.state_position),
             )
         {
             return Err(LedgerCause::FinalSnapshotShapeMismatch);
@@ -534,49 +493,6 @@ impl<P: Copy, D: Copy> SnapshotRows<'_, P, D> {
                 .unwrap_or_default();
         }
     }
-
-    /// Qualification proves all positioned sums and limits before this infallible projection.
-    pub(super) fn write_terminal<O: OperationOwner>(
-        &self,
-        dimensions: &mut [(D, DimensionSnapshot)],
-        phases: &mut [(P, PhaseSnapshot)],
-        canonical: &AttributionReservationBatch<O, P, D, CanonicalOutput>,
-        evidence: &AttributionReservationBatch<O, P, D, OutcomeEvidenceDestination>,
-    ) where
-        P: Ord,
-        D: Ord,
-    {
-        for (index, ((entry, row), staging)) in self
-            .storage
-            .dimensions
-            .iter()
-            .zip(self.work_rows)
-            .zip(dimensions)
-            .enumerate()
-        {
-            let canonical_increment = canonical.qualified_commitment_amount(index);
-            let evidence_increment = evidence.qualified_commitment_amount(index);
-            let joined = DimensionState::join(row.state, entry.state);
-            staging.0 = entry.dimension;
-            staging.1 = DimensionSnapshot::from_terminal_evidence(DimensionSnapshotScalars {
-                attempted: joined.attempted,
-                consumed: joined.consumed,
-                current_live_bytes: 0,
-                peak_live_bytes: joined.peak_live_bytes,
-                pending_publication: joined.pending_publication,
-                committed: joined.committed + canonical_increment,
-                committed_canonical_output: joined.committed_canonical_output + canonical_increment,
-                published_outcome_evidence: joined.published_outcome_evidence + evidence_increment,
-            });
-        }
-        for (entry, staging) in self.phases.iter().zip(phases) {
-            staging.0 = entry.phase;
-            staging.1 = PhaseSnapshot::from_terminal_evidence(
-                0,
-                self.storage.phase_states[entry.state_position].peak_live_bytes,
-            );
-        }
-    }
 }
 
 pub(super) fn validate_final_snapshot_shape<P, D>(
@@ -594,10 +510,6 @@ fn phase_catalog_positions_are_valid<P, D>(state: &LedgerState<P, D>) -> bool {
         &state.phases,
         state.phase_states.len(),
         state.phase_snapshot_staging.len(),
-        state
-            .last_completed_phase
-            .as_ref()
-            .map(|completed| completed.state_position),
     )
 }
 
@@ -629,61 +541,14 @@ where
         &mut state.phase_snapshot_staging,
     );
     let retained_evidence = state.current_administrative_bytes;
-    let last_completed_phase = state.last_completed_phase.map(|completed| completed.phase);
     LedgerSnapshot {
         dimensions: std::mem::take(&mut state.dimension_snapshot_staging),
         phases: std::mem::take(&mut state.phase_snapshot_staging),
-        last_completed_phase,
+        last_completed_phase: state.last_completed_phase,
         current_live_bytes: state.current_live_bytes,
         peak_live_bytes: state.peak_live_bytes,
         active_reservations: state.active_reservations,
         current_administrative_bytes: retained_evidence,
-        peak_administrative_bytes: state.peak_administrative_bytes,
-        covered_administrative_bytes: None,
-    }
-}
-
-/// Moves the pre-admitted terminal staging into an immutable final projection without changing
-/// the still-live ledger counters that back physical publication eligibility.
-///
-/// Qualification has already proved every positioned sum and destination limit. The projection
-/// therefore performs no lookup, allocation, checked arithmetic, or owner-defined comparison.
-pub(super) fn take_typed_terminal_projection<O, P, D>(
-    state: &mut LedgerState<P, D>,
-    work: &WorkState<D>,
-    last_completed_phase: Option<P>,
-    canonical: &AttributionReservationBatch<O, P, D, CanonicalOutput>,
-    evidence: &AttributionReservationBatch<O, P, D, OutcomeEvidenceDestination>,
-) -> LedgerSnapshot<P, D>
-where
-    O: OperationOwner,
-    P: Copy + Ord,
-    D: Copy + Ord,
-{
-    let rows = SnapshotRows {
-        storage: StorageView {
-            dimensions: &state.dimensions,
-            phase_states: &state.phase_states,
-            header: &state.header,
-        },
-        phases: &state.phases,
-        work_rows: &work.rows,
-        work_header: &work.header,
-    };
-    rows.write_terminal(
-        &mut state.dimension_snapshot_staging,
-        &mut state.phase_snapshot_staging,
-        canonical,
-        evidence,
-    );
-    LedgerSnapshot {
-        dimensions: std::mem::take(&mut state.dimension_snapshot_staging),
-        phases: std::mem::take(&mut state.phase_snapshot_staging),
-        last_completed_phase,
-        current_live_bytes: 0,
-        peak_live_bytes: state.peak_live_bytes,
-        active_reservations: 0,
-        current_administrative_bytes: state.current_administrative_bytes,
         peak_administrative_bytes: state.peak_administrative_bytes,
         covered_administrative_bytes: None,
     }

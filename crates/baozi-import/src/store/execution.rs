@@ -211,13 +211,11 @@ impl<'b, 'op: 'b> ImportOrdinaryStorage<'b, 'op> {
 }
 
 pub(crate) enum ImportExecutionFailure<E> {
-    Runtime(StoreInvocationError<ImportLedgerPhase, ImportDimension>),
+    Runtime(StoreInvocationError<ImportDimension>),
     Owned(E),
 }
-impl<E> From<StoreInvocationError<ImportLedgerPhase, ImportDimension>>
-    for ImportExecutionFailure<E>
-{
-    fn from(cause: StoreInvocationError<ImportLedgerPhase, ImportDimension>) -> Self {
+impl<E> From<StoreInvocationError<ImportDimension>> for ImportExecutionFailure<E> {
+    fn from(cause: StoreInvocationError<ImportDimension>) -> Self {
         Self::Runtime(cause)
     }
 }
@@ -237,7 +235,7 @@ impl ImportStoreReservation {
         dimension: ImportDimension,
         bytes: u64,
         allocations: u64,
-    ) -> Result<Self, StoreInvocationError<ImportLedgerPhase, ImportDimension>> {
+    ) -> Result<Self, StoreInvocationError<ImportDimension>> {
         let raw = storage.reserve(phase, dimension, bytes, allocations)?;
         Ok(Self {
             raw: Some(raw),
@@ -257,7 +255,7 @@ impl ImportStoreReservation {
             ImportDimension,
         >,
         bytes: u64,
-    ) -> Result<(), StoreInvocationError<ImportLedgerPhase, ImportDimension>> {
+    ) -> Result<(), StoreInvocationError<ImportDimension>> {
         storage.resize(
             self.raw
                 .as_mut()
@@ -309,7 +307,7 @@ impl ImportStoreSessionOwner {
 
     pub(crate) fn parser_runtime_failure(
         &self,
-        cause: StoreInvocationError<ImportLedgerPhase, ImportDimension>,
+        cause: StoreInvocationError<ImportDimension>,
         terminal: &std::cell::RefCell<Option<ScopeAbortCause>>,
     ) -> crate::ParseFailure {
         let cause = ImportStoreHostError::from(cause).into_scope_abort_cause();
@@ -360,7 +358,7 @@ impl ImportStoreSessionOwner {
                 ImportDimension,
             >,
         ) -> R,
-    ) -> Result<R, StoreInvocationError<ImportLedgerPhase, ImportDimension>> {
+    ) -> Result<R, StoreInvocationError<ImportDimension>> {
         let ImportStoreSessionData {
             operation,
             importer_boundary,

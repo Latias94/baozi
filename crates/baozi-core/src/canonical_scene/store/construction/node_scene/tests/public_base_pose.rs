@@ -31,7 +31,7 @@ use crate::{
 const UNLIMITED: SpatialQueryLimits = SpatialQueryLimits::new(u64::MAX, u64::MAX);
 
 fn publish_scene(
-    account: &PhysicalStorageAccount,
+    account: PhysicalStorageAccount,
     nodes: NodeAuthoringBatch<'_>,
     geometry: GeometryAuthoringBatch<'_>,
     deformation: DeformationAuthoringBatch<'_>,
@@ -40,11 +40,8 @@ fn publish_scene(
     let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
     let appearance = AppearanceAuthoringBatch::empty();
     let profile = profile_fixture(spatial, nodes, appearance, geometry, deformation, animation);
-    let mut construction_root_1 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let parts = successful_parts(
         NodeSceneTestTransaction::with_account(
-            &mut construction_root_1,
             account,
             test_limits(),
             SceneAuthoringBatch::new(
@@ -61,7 +58,7 @@ fn publish_scene(
         .expect("base-pose fixture admission")
         .finish_draft()
         .expect("base-pose fixture activation")
-        .publish_for_test()
+        .complete_for_test()
         .expect("base-pose fixture publication"),
     );
     let scene = ValidatedScene::from_node_scene(parts.scene);
@@ -70,7 +67,7 @@ fn publish_scene(
 }
 
 fn publish_static_scene(
-    account: &PhysicalStorageAccount,
+    account: PhysicalStorageAccount,
     nodes: NodeAuthoringBatch<'_>,
     geometry: GeometryAuthoringBatch<'_>,
 ) -> ValidatedScene {
@@ -106,7 +103,7 @@ fn snapshot_digest(scene: &ValidatedScene) -> [u8; 32] {
 
 // Canonical attribute order puts Position first. Normal and Texcoord remain unvisited by the
 // bounds query, so the work budget distinguishes lookup from scanning the complete range.
-fn shared_triangle_scene(account: &PhysicalStorageAccount) -> ValidatedScene {
+fn shared_triangle_scene(account: PhysicalStorageAccount) -> ValidatedScene {
     let attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
@@ -151,7 +148,7 @@ fn shared_triangle_scene(account: &PhysicalStorageAccount) -> ValidatedScene {
 #[test]
 fn precision_contract_public_world_transforms_retain_f64_residual() {
     let factory = test_factory();
-    let account = test_account(&factory, 1024);
+
     let translations = [1.0, 2.0_f32.powi(-30)];
     let nodes: [_; 2] = std::array::from_fn(|index| {
         NodeAuthoringNode::new(
@@ -171,7 +168,7 @@ fn precision_contract_public_world_transforms_retain_f64_residual() {
         )
     });
     let scene = publish_static_scene(
-        &account,
+        test_account(&factory, 1024),
         NodeAuthoringBatch::new(Presence::Present(&SINGLE_TRS_ROOTS), &nodes),
         GeometryAuthoringBatch::empty(),
     );
@@ -185,13 +182,13 @@ fn precision_contract_public_world_transforms_retain_f64_residual() {
     );
     assert_eq!(snapshot_digest(&scene), before);
     drop(scene);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn precision_contract_public_bounds_retain_f64_derived_values() {
     let factory = test_factory();
-    let account = test_account(&factory, 1024);
+
     for (translation, scale, position, expected) in [
         (1.0, 1.0, 2.0_f32.powi(-30), 1.0 + 2.0_f64.powi(-30)),
         (0.0, f32::MAX, 2.0, f64::from(f32::MAX) * 2.0),
@@ -233,7 +230,7 @@ fn precision_contract_public_bounds_retain_f64_derived_values() {
             LogicalMeshLocalId::new(0),
         )];
         let scene = publish_static_scene(
-            &account,
+            test_account(&factory, 1024),
             NodeAuthoringBatch::new(Presence::Present(&SINGLE_TRS_ROOTS), &nodes),
             GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
         );
@@ -253,14 +250,14 @@ fn precision_contract_public_bounds_retain_f64_derived_values() {
         );
         assert_eq!(snapshot_digest(&scene), before);
         drop(scene);
-        assert_eq!(account.snapshot().live_retained_bytes(), 0);
+        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 }
 
 #[test]
 fn world_transforms_follow_authored_hierarchy_and_bound_each_shared_placement() {
     let factory = test_factory();
-    let account = test_account(&factory, 2048);
+
     let translation = |x, y, z| {
         AuthoredTransform::try_trs(Vec3::new(x, y, z), Quat::IDENTITY, Vec3::new(1.0, 1.0, 1.0))
             .unwrap()
@@ -325,12 +322,12 @@ fn world_transforms_follow_authored_hierarchy_and_bound_each_shared_placement() 
         GeometryMeshInstanceAuthoring::new(NodeLocalId::new(1), LogicalMeshLocalId::new(0)),
     ];
     let scene = publish_static_scene(
-        &account,
+        test_account(&factory, 2048),
         NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
         GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
     );
     let before = snapshot_digest(&scene);
-    let retained = account.snapshot();
+    let retained = scene.as_node_scene().account().snapshot();
     for maximum in [0, 7] {
         let allocations = allocation_counter::measure(|| {
             assert_eq!(
@@ -404,15 +401,15 @@ fn world_transforms_follow_authored_hierarchy_and_bound_each_shared_placement() 
         })
     );
     assert_eq!(snapshot_digest(&scene), before);
-    assert_eq!(account.snapshot(), retained);
+    assert_eq!(scene.as_node_scene().account().snapshot(), retained);
     drop(scene);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn authored_trs_supports_rotation_negative_and_zero_scale_without_sampling_animation() {
     let factory = test_factory();
-    let account = test_account(&factory, 2048);
+
     let transform = AuthoredTransform::try_trs(
         Vec3::new(5.0, 6.0, 7.0),
         Quat::from_xyzw(0.5, 0.5, 0.5, 0.5),
@@ -467,7 +464,7 @@ fn authored_trs_supports_rotation_negative_and_zero_scale_without_sampling_anima
         AuthoringRange::new(0, 1),
     )];
     let scene = publish_scene(
-        &account,
+        test_account(&factory, 2048),
         NodeAuthoringBatch::new(Presence::Present(&SINGLE_TRS_ROOTS), &nodes),
         GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
         DeformationAuthoringBatch::new(&[], &[], &morphs, &deformations, &overrides),
@@ -496,13 +493,13 @@ fn authored_trs_supports_rotation_negative_and_zero_scale_without_sampling_anima
     );
     assert_eq!(snapshot_digest(&scene), before);
     drop(scene);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn shear_bounds_transform_actual_vertices_without_introducing_local_box_corners() {
     let factory = test_factory();
-    let account = test_account(&factory, 1024);
+
     let shear = Mat4 {
         cols: [
             [1.0, 0.0, 0.0, 0.0],
@@ -536,7 +533,7 @@ fn shear_bounds_transform_actual_vertices_without_introducing_local_box_corners(
         LogicalMeshLocalId::new(0),
     )];
     let scene = publish_static_scene(
-        &account,
+        test_account(&factory, 1024),
         NodeAuthoringBatch::new(Presence::Present(&SINGLE_TRS_ROOTS), &nodes),
         GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
     );
@@ -555,13 +552,13 @@ fn shear_bounds_transform_actual_vertices_without_introducing_local_box_corners(
         })
     );
     drop(scene);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn sparse_positions_match_dense_vertices_and_ignore_defaults_without_omissions() {
     let factory = test_factory();
-    let account = test_account(&factory, 2048);
+
     let nodes = [NodeAuthoringNode::new(
         Presence::Absent,
         AuthoredTransform::try_trs(
@@ -639,7 +636,7 @@ fn sparse_positions_match_dense_vertices_and_ignore_defaults_without_omissions()
         )
     });
     let scene = publish_static_scene(
-        &account,
+        test_account(&factory, 2048),
         NodeAuthoringBatch::new(Presence::Present(&SINGLE_TRS_ROOTS), &nodes),
         GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
     );
@@ -672,13 +669,13 @@ fn sparse_positions_match_dense_vertices_and_ignore_defaults_without_omissions()
         dense_and_sparse
     );
     drop(scene);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn precision_contract_public_f64_dense_and_sparse_bounds_preserve_logical_values() {
     let factory = test_factory();
-    let account = test_account(&factory, 2048);
+
     let first = [16_777_216.0, -1.0e-100, f64::from_bits(1)];
     let second = [
         f64::from_bits(first[0].to_bits() + 1),
@@ -753,12 +750,12 @@ fn precision_contract_public_f64_dense_and_sparse_bounds_preserve_logical_values
         )
     });
     let scene = publish_static_scene(
-        &account,
+        test_account(&factory, 2048),
         NodeAuthoringBatch::new(Presence::Present(&SINGLE_TRS_ROOTS), &SINGLE_TRS_NODES),
         GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
     );
     let before = snapshot_digest(&scene);
-    let retained = account.snapshot();
+    let retained = scene.as_node_scene().account().snapshot();
     let table = scene.base_pose_world_transforms(UNLIMITED, None).unwrap();
     let extent = Some(Aabb {
         min: [first[0], first[1], second[2]],
@@ -800,15 +797,15 @@ fn precision_contract_public_f64_dense_and_sparse_bounds_preserve_logical_values
     assert_eq!(allocations.count_total, 0);
     assert_eq!(allocations.bytes_total, 0);
     assert_eq!(snapshot_digest(&scene), before);
-    assert_eq!(account.snapshot(), retained);
+    assert_eq!(scene.as_node_scene().account().snapshot(), retained);
     drop(scene);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn precision_contract_public_f64_positions_use_composed_f64_world_matrices() {
     let factory = test_factory();
-    let account = test_account(&factory, 1024);
+
     let nodes: [_; 2] = std::array::from_fn(|index| {
         NodeAuthoringNode::new(
             if index == 0 {
@@ -852,7 +849,7 @@ fn precision_contract_public_f64_positions_use_composed_f64_world_matrices() {
         LogicalMeshLocalId::new(0),
     )];
     let scene = publish_static_scene(
-        &account,
+        test_account(&factory, 1024),
         NodeAuthoringBatch::new(Presence::Present(&SINGLE_TRS_ROOTS), &nodes),
         GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
     );
@@ -869,13 +866,13 @@ fn precision_contract_public_f64_positions_use_composed_f64_world_matrices() {
         })
     );
     drop(scene);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn bounds_distinguish_empty_points_indices_and_uninstanced_meshes() {
     let factory = test_factory();
-    let account = test_account(&factory, 2048);
+
     let attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
@@ -951,7 +948,7 @@ fn bounds_distinguish_empty_points_indices_and_uninstanced_meshes() {
     });
     let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances);
     let nodes = NodeAuthoringBatch::new(Presence::Present(&SINGLE_TRS_ROOTS), &SINGLE_TRS_NODES);
-    let scene = publish_static_scene(&account, nodes, geometry);
+    let scene = publish_static_scene(test_account(&factory, 2048), nodes, geometry);
     let table = scene.base_pose_world_transforms(UNLIMITED, None).unwrap();
     let expected = [
         Some(Aabb {
@@ -982,7 +979,7 @@ fn bounds_distinguish_empty_points_indices_and_uninstanced_meshes() {
         })
     );
     let uninstanced = publish_static_scene(
-        &account,
+        test_account(&factory, 2048),
         nodes,
         GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
     );
@@ -994,7 +991,7 @@ fn bounds_distinguish_empty_points_indices_and_uninstanced_meshes() {
         Ok(None)
     );
     let empty = publish_static_scene(
-        &account,
+        test_account(&factory, 2048),
         NodeAuthoringBatch::new(Presence::Present(&[]), &[]),
         GeometryAuthoringBatch::empty(),
     );
@@ -1011,13 +1008,13 @@ fn bounds_distinguish_empty_points_indices_and_uninstanced_meshes() {
     drop(empty);
     drop(uninstanced);
     drop(scene);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn morph_overrides_take_precedence_and_nonzero_weights_reject_even_empty_geometry() {
     let factory = test_factory();
-    let account = test_account(&factory, 2048);
+
     for positions in [&[2.0, 3.0, 4.0][..], &[][..]] {
         for defaults in [[0.25, -0.5], [0.0, -0.0]] {
             let attributes = [GeometryAttributeAuthoring::f32(
@@ -1076,7 +1073,7 @@ fn morph_overrides_take_precedence_and_nonzero_weights_reject_even_empty_geometr
                 ),
             ];
             let scene = publish_scene(
-                &account,
+                test_account(&factory, 2048),
                 NodeAuthoringBatch::new(Presence::Present(&SINGLE_TRS_ROOTS), &SINGLE_TRS_NODES),
                 GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
                 DeformationAuthoringBatch::new(
@@ -1143,7 +1140,7 @@ fn morph_overrides_take_precedence_and_nonzero_weights_reject_even_empty_geometr
             );
             assert_eq!(snapshot_digest(&scene), before);
             drop(scene);
-            assert_eq!(account.snapshot().live_retained_bytes(), 0);
+            assert_eq!(factory.snapshot().live_accounts(), 0);
         }
     }
 }
@@ -1151,8 +1148,9 @@ fn morph_overrides_take_precedence_and_nonzero_weights_reject_even_empty_geometr
 #[test]
 fn skinned_animated_scene_allows_base_transforms_but_rejects_static_bounds() {
     let factory = test_factory();
-    let account = test_account(&factory, 4096);
-    let parts = build_gltf_capability_scene_for_probe(&account, &AtomicU64::new(0));
+
+    let parts =
+        build_gltf_capability_scene_for_probe(test_account(&factory, 4096), &AtomicU64::new(0));
     let scene = ValidatedScene::from_node_scene(parts.scene);
     let before = snapshot_digest(&scene);
     assert!(scene.animation_clip_count() > 0);
@@ -1173,16 +1171,16 @@ fn skinned_animated_scene_allows_base_transforms_but_rejects_static_bounds() {
     assert_eq!(snapshot_digest(&scene), before);
     drop(scene);
     drop(parts.report);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn spatial_limits_charge_exact_transform_bytes_and_complete_query_work() {
     let factory = test_factory();
-    let account = test_account(&factory, 2048);
-    let scene = shared_triangle_scene(&account);
+
+    let scene = shared_triangle_scene(test_account(&factory, 2048));
     let before = snapshot_digest(&scene);
-    let retained = account.snapshot();
+    let retained = scene.as_node_scene().account().snapshot();
     let bytes = size_of::<[[f64; 4]; 4]>() as u64;
     assert_eq!(
         scene
@@ -1251,17 +1249,17 @@ fn spatial_limits_charge_exact_transform_bytes_and_complete_query_work() {
     assert_eq!(allocations.count_total, 0);
     assert_eq!(allocations.bytes_total, 0);
     assert_eq!(snapshot_digest(&scene), before);
-    assert_eq!(account.snapshot(), retained);
+    assert_eq!(scene.as_node_scene().account().snapshot(), retained);
     drop(scene);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn world_transform_table_checks_generation_range_and_outlives_source_scene() {
     let factory = test_factory();
-    let account = test_account(&factory, 2048);
-    let scene = shared_triangle_scene(&account);
-    let other = shared_triangle_scene(&account);
+
+    let scene = shared_triangle_scene(test_account(&factory, 2048));
+    let other = shared_triangle_scene(test_account(&factory, 2048));
     let node = scene.nodes().next().unwrap().id();
     let other_node = other.nodes().next().unwrap().id();
     let table = scene.base_pose_world_transforms(UNLIMITED, None).unwrap();
@@ -1304,7 +1302,7 @@ fn world_transform_table_checks_generation_range_and_outlives_source_scene() {
     );
     drop(other);
     drop(scene);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
     assert_eq!(table.generation(), node.generation());
     assert_eq!(table.node_count(), 1);
     assert_eq!(
@@ -1316,10 +1314,10 @@ fn world_transform_table_checks_generation_range_and_outlives_source_scene() {
 #[test]
 fn precancelled_queries_return_no_result_without_allocation_or_scene_mutation() {
     let factory = test_factory();
-    let account = test_account(&factory, 2048);
-    let scene = shared_triangle_scene(&account);
+
+    let scene = shared_triangle_scene(test_account(&factory, 2048));
     let empty = publish_static_scene(
-        &account,
+        test_account(&factory, 2048),
         NodeAuthoringBatch::new(Presence::Present(&[]), &[]),
         GeometryAuthoringBatch::empty(),
     );
@@ -1328,7 +1326,7 @@ fn precancelled_queries_return_no_result_without_allocation_or_scene_mutation() 
     for scene in [&scene, &empty] {
         let table = scene.base_pose_world_transforms(UNLIMITED, None).unwrap();
         let before = snapshot_digest(scene);
-        let retained = account.snapshot();
+        let retained = scene.as_node_scene().account().snapshot();
         let allocations = allocation_counter::measure(|| {
             assert_eq!(
                 scene
@@ -1354,17 +1352,17 @@ fn precancelled_queries_return_no_result_without_allocation_or_scene_mutation() 
         assert_eq!(allocations.count_total, 0);
         assert_eq!(allocations.bytes_total, 0);
         assert_eq!(snapshot_digest(scene), before);
-        assert_eq!(account.snapshot(), retained);
+        assert_eq!(scene.as_node_scene().account().snapshot(), retained);
     }
     drop(empty);
     drop(scene);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn derived_transforms_exceeding_f32_range_preserve_the_scene() {
     let factory = test_factory();
-    let account = test_account(&factory, 2048);
+
     let almost_unit = Quat::from_xyzw(0.0, 1.00002, 0.0, 0.0);
     assert!(almost_unit.is_unit());
     let roots = [NodeLocalId::new(0)];
@@ -1400,7 +1398,7 @@ fn derived_transforms_exceeding_f32_range_preserve_the_scene() {
         (&chain_overflow[..], 1, 2.0 * f64::from(f32::MAX)),
     ] {
         let scene = publish_static_scene(
-            &account,
+            test_account(&factory, 2048),
             NodeAuthoringBatch::new(Presence::Present(&roots), nodes),
             GeometryAuthoringBatch::empty(),
         );
@@ -1410,14 +1408,14 @@ fn derived_transforms_exceeding_f32_range_preserve_the_scene() {
         assert_eq!(table.node_transform(node.id()).unwrap()[0][0], expected);
         assert_eq!(snapshot_digest(&scene), before);
         drop(scene);
-        assert_eq!(account.snapshot().live_retained_bytes(), 0);
+        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 }
 
 #[test]
 fn numeric_transform_failures_identify_the_descendant_without_changing_scene() {
     let factory = test_factory();
-    let account = test_account(&factory, 2048);
+
     for (scale, source) in [
         (2.0_f32.powi(100), NumericConversionError::NonFiniteOutput),
         (2.0_f32.powi(-100), NumericConversionError::UnderflowToZero),
@@ -1442,7 +1440,7 @@ fn numeric_transform_failures_identify_the_descendant_without_changing_scene() {
             })
             .collect();
         let scene = publish_static_scene(
-            &account,
+            test_account(&factory, 2048),
             NodeAuthoringBatch::new(Presence::Present(&SINGLE_TRS_ROOTS), &nodes),
             GeometryAuthoringBatch::empty(),
         );
@@ -1458,14 +1456,14 @@ fn numeric_transform_failures_identify_the_descendant_without_changing_scene() {
         );
         assert_eq!(snapshot_digest(&scene), before);
         drop(scene);
-        assert_eq!(account.snapshot().live_retained_bytes(), 0);
+        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 }
 
 #[test]
 fn numeric_position_failures_identify_instance_primitive_and_logical_vertex() {
     let factory = test_factory();
-    let account = test_account(&factory, 2048);
+
     for (scale, position, source) in [
         (2.0, f64::MAX, NumericConversionError::NonFiniteOutput),
         (
@@ -1537,7 +1535,7 @@ fn numeric_position_failures_identify_instance_primitive_and_logical_vertex() {
                 GeometryMeshInstanceAuthoring::new(NodeLocalId::new(1), LogicalMeshLocalId::new(0)),
             ];
             let scene = publish_static_scene(
-                &account,
+                test_account(&factory, 2048),
                 NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
                 GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
             );
@@ -1554,7 +1552,7 @@ fn numeric_position_failures_identify_instance_primitive_and_logical_vertex() {
             assert_eq!(table.scene_bounds(&scene, UNLIMITED, None), expected);
             assert_eq!(snapshot_digest(&scene), before);
             drop(scene);
-            assert_eq!(account.snapshot().live_retained_bytes(), 0);
+            assert_eq!(factory.snapshot().live_accounts(), 0);
         }
     }
 }

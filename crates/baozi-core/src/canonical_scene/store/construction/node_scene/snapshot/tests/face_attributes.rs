@@ -1,7 +1,7 @@
 use super::*;
 use crate::{AttributeData, AttributeElement, AttributeSemanticRef, ValidatedScene};
 
-fn build_face_scene(account: &PhysicalStorageAccount, key: &str, z: f32) -> NodeSceneSuccessParts {
+fn build_face_scene(account: PhysicalStorageAccount, key: &str, z: f32) -> NodeSceneSuccessParts {
     let positions = [0.0_f32; 18];
     let normals = [-0.0_f32, 0.0, z, 0.0, -0.0, -4.0];
     let attributes = [
@@ -44,10 +44,10 @@ fn build_face_scene(account: &PhysicalStorageAccount, key: &str, z: f32) -> Node
 #[test]
 fn authored_f32_face_normals_and_exact_custom_keys_reach_readers_and_snapshot_identity() {
     let factory = factory();
-    let account = account(&factory);
+
     let mut digests = Vec::new();
     for key in ["gltf:_TEMPERATURE", "gltf:_temperature", "gltf:Temperature"] {
-        let parts = build_face_scene(&account, key, 2.0);
+        let parts = build_face_scene(account(&factory), key, 2.0);
         let snapshot = capture_node_scene(&parts.scene, snapshot_limits(16_384, 64), None).unwrap();
         assert!(snapshot.preview.text.contains(key));
         digests.push(snapshot.digest);
@@ -76,7 +76,7 @@ fn authored_f32_face_normals_and_exact_custom_keys_reach_readers_and_snapshot_id
     assert_ne!(digests[0], digests[1]);
     assert_ne!(digests[0], digests[2]);
     assert_ne!(digests[1], digests[2]);
-    let changed = build_face_scene(&account, "gltf:_TEMPERATURE", 3.0);
+    let changed = build_face_scene(account(&factory), "gltf:_TEMPERATURE", 3.0);
     assert_ne!(
         digests[0],
         capture_node_scene(&changed.scene, snapshot_limits(0, 0), None)
@@ -86,7 +86,7 @@ fn authored_f32_face_normals_and_exact_custom_keys_reach_readers_and_snapshot_id
 }
 
 fn color_scene(
-    account: &PhysicalStorageAccount,
+    account: PhysicalStorageAccount,
     domain: AttributeDomain,
     lanes: u8,
     sparse: bool,
@@ -139,7 +139,7 @@ fn color_scene(
 #[test]
 fn color_f64_rgb_rgba_reaches_owned_readers_and_bit_sensitive_snapshots_in_all_domains() {
     let factory = factory();
-    let account = account(&factory);
+
     let color = [
         -0.0,
         f64::from_bits(0x3fb9_9999_9999_9999),
@@ -153,7 +153,7 @@ fn color_f64_rgb_rgba_reaches_owned_readers_and_bit_sensitive_snapshots_in_all_d
     ] {
         for lanes in [3, 4] {
             for sparse in [false, true] {
-                let parts = color_scene(&account, domain, lanes, sparse, color);
+                let parts = color_scene(account(&factory), domain, lanes, sparse, color);
                 let full =
                     capture_node_scene(&parts.scene, snapshot_limits(16_384, 64), None).unwrap();
                 let bounded =
@@ -191,7 +191,7 @@ fn color_f64_rgb_rgba_reaches_owned_readers_and_bit_sensitive_snapshots_in_all_d
     let mut digests = Vec::new();
     for (zero, near) in [(-0.0, color[1]), (0.0, color[1]), (-0.0, color[2])] {
         let parts = color_scene(
-            &account,
+            account(&factory),
             AttributeDomain::Face,
             4,
             true,

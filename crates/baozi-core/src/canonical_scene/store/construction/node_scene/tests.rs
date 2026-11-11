@@ -9,12 +9,9 @@ use baozi_operation::{
 use crate::FormatId;
 use crate::SceneValidationLimits;
 use crate::attribute::{AttributeDomain, AttributeSemantic};
+use crate::canonical_scene::store::construction::SceneConstructionLimits;
 use crate::canonical_scene::store::construction::node_scene::semantic::{
     NodeSceneProfileCursor, NodeSceneProfileStep,
-};
-use crate::canonical_scene::store::construction::{
-    FAILURE_TERMINAL_WORK_DIMENSION, GENERATION_EXHAUSTED_CODE, STORE_DIMENSION,
-    SceneConstructionLimits, SceneInvocationRoot, test_failure_terminal_work_requirement,
 };
 use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, AuthoringRange, DeformationAuthoringBatch,
@@ -27,10 +24,9 @@ use crate::canonical_scene::store::production::{
     ProvenanceNodeAuthoring, ResourceIdentityLocalId, SceneAuthoringBatch, SessionOpaqueReason,
     SourceIdentityAuthoring, SourceIdentityLocalId, SpatialAuthoringBatch,
 };
-use crate::canonical_scene::store::profile_provenance::corrupt_profile_reference_for_test;
 use crate::entity::AuthoredTransform;
 use crate::extension::ExtensionValueRef;
-use crate::identity::{SceneGenerationError, SceneGenerationId};
+use crate::identity::SceneGenerationId;
 use crate::math::{Mat4, Quat, Vec3};
 use crate::namespaced::NamespacedName;
 use crate::provenance::{ResourceIdentity, SourceObjectKind, SourceObjectLocator};
@@ -38,10 +34,9 @@ use crate::scene_space::SceneSpace;
 
 use super::materialization::test_scene_authoring_batch;
 use super::{
-    NODE_SCENE_BUILD_INVARIANT_CODE, NODE_SCENE_GEOMETRY_AUTHORING_REJECTION_CODE,
-    NODE_SCENE_NODE_AUTHORING_REJECTION_CODE, NodeSceneBuildFaults, NodeSceneConstructionRejection,
-    NodeSceneConstructionTerminal, NodeSceneDraftBuild, NodeSceneFailure, NodeSceneTestTransaction,
-    PendingNodeSceneDraft, SceneParseOutcome,
+    NODE_SCENE_GEOMETRY_AUTHORING_REJECTION_CODE, NODE_SCENE_NODE_AUTHORING_REJECTION_CODE,
+    NodeSceneBuildFaults, NodeSceneConstructionRejection, NodeSceneConstructionTerminal,
+    NodeSceneDraftBuild, NodeSceneTestTransaction, PendingNodeSceneDraft, SceneDirectCompletion,
 };
 
 mod direct_completion;
@@ -292,29 +287,21 @@ pub(super) fn test_limits() -> SceneConstructionLimits {
         dimension_live_bytes: u64::MAX,
         attempted_work: u64::MAX,
         consumed_work: u64::MAX,
-        committed_output: u64::MAX,
-        published_evidence: u64::MAX,
     }
 }
 
 pub(super) fn test_factory() -> PhysicalStorageAccountFactory {
     PhysicalStorageAccountFactory::try_new(
-        PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1)
+        PhysicalStorageAccountFactoryLimits::new(u64::MAX, 16)
             .expect("node Scene test factory limits"),
     )
     .expect("node Scene test factory")
 }
 
 fn test_limits_with_work(work: u64) -> SceneConstructionLimits {
-    let terminal_work = test_failure_terminal_work_requirement()
-        .expect("node Scene failure-terminal work requirement")
-        .attempted_work_limit();
-    let total_work = work
-        .checked_add(terminal_work)
-        .expect("test ordinary and terminal work limits must fit");
     SceneConstructionLimits {
-        attempted_work: total_work,
-        consumed_work: total_work,
+        attempted_work: work,
+        consumed_work: work,
         ..test_limits()
     }
 }
@@ -323,15 +310,13 @@ pub(super) fn single_trs_batch() -> NodeAuthoringBatch<'static> {
     NodeAuthoringBatch::new(Presence::Present(&SINGLE_TRS_ROOTS), &SINGLE_TRS_NODES)
 }
 
-fn finish_node_batch<'inv>(
-    root: &'inv mut SceneInvocationRoot,
-    account: &baozi_operation::PhysicalStorageAccount,
+fn finish_node_batch(
+    account: baozi_operation::PhysicalStorageAccount,
     limits: SceneConstructionLimits,
     nodes: NodeAuthoringBatch<'_>,
     validation_limits: SceneValidationLimits,
-) -> NodeSceneDraftBuild<'inv> {
+) -> NodeSceneDraftBuild {
     NodeSceneTestTransaction::with_account(
-        root,
         account,
         limits,
         test_scene_authoring_batch(nodes),
@@ -339,61 +324,17 @@ fn finish_node_batch<'inv>(
     )
     .expect("node Scene input must be admitted")
     .finish_draft()
-    .expect("node Scene construction must retain its typed candidate or numeric fallback")
+    .expect("node Scene construction must retain its typed candidate or direct rejection")
 }
 
-fn single_trs_work_baseline(account: &baozi_operation::PhysicalStorageAccount) -> (u64, u64) {
-    let mut root = SceneInvocationRoot::new();
-    let parts = successful_parts(
-        finish_node_batch(
-            &mut root,
-            account,
-            test_limits(),
-            single_trs_batch(),
-            SceneValidationLimits::default(),
-        )
-        .publish_for_test()
-        .expect("healthy single-TRS work baseline"),
-    );
-    let work = parts
-        .report
-        .ledger_evidence()
-        .dimension_by_semantic(STORE_DIMENSION)
-        .expect("healthy single-TRS work evidence");
-    assert_eq!(work.attempted(), work.consumed());
-    let total = work.consumed();
-    let tables = &parts.scene.tables;
-    assert!(tables.deformation.as_ref().logical_morphs.is_empty());
-    assert!(tables.deformation.as_ref().primitives.is_empty());
-    assert!(tables.animation.as_ref().channels.is_empty());
-    let owners = super::SceneEvidenceCounts::from_tables(tables)
-        .unwrap()
-        .profile_owner_layout()
-        .unwrap();
-    let validation = crate::canonical_scene::store::typed_storage::spatial::relations::spatial_relation_work(
-        tables.nodes.as_ref(), tables.spatial.as_ref(),
-    ).unwrap()
-        + crate::canonical_scene::store::typed_storage::appearance::relations::appearance_relation_work(tables.appearance.rows.as_ref()).unwrap()
-        + crate::canonical_scene::store::typed_storage::geometry::relations::geometry_relation_work(tables.geometry.as_ref()).unwrap()
-        + crate::canonical_scene::store::typed_storage::profile::relations::profile_relation_work(&tables.profile, owners).unwrap();
-    assert!(total > validation);
-    drop(parts);
-    drop(root);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    (total, validation)
-}
-
-fn finish_node_batch_with_faults<'inv>(
-    root: &'inv mut SceneInvocationRoot,
-    account: &baozi_operation::PhysicalStorageAccount,
+fn finish_node_batch_with_faults(
+    account: baozi_operation::PhysicalStorageAccount,
     limits: SceneConstructionLimits,
     nodes: NodeAuthoringBatch<'_>,
     validation_limits: SceneValidationLimits,
     faults: NodeSceneBuildFaults,
-) -> NodeSceneDraftBuild<'inv> {
+) -> NodeSceneDraftBuild {
     NodeSceneTestTransaction::with_account(
-        root,
         account,
         limits,
         test_scene_authoring_batch(nodes),
@@ -401,19 +342,17 @@ fn finish_node_batch_with_faults<'inv>(
     )
     .expect("node Scene input must be admitted")
     .finish_draft_with_faults(faults)
-    .expect("node Scene construction must retain its typed candidate or numeric fallback")
+    .expect("node Scene construction must retain its typed candidate or direct rejection")
 }
 
-fn finish_node_batch_with_cancellation<'inv>(
-    root: &'inv mut SceneInvocationRoot,
-    account: &baozi_operation::PhysicalStorageAccount,
+fn finish_node_batch_with_cancellation(
+    account: baozi_operation::PhysicalStorageAccount,
     limits: SceneConstructionLimits,
     nodes: NodeAuthoringBatch<'_>,
     validation_limits: SceneValidationLimits,
     cancellation: impl CancellationSignal,
-) -> NodeSceneDraftBuild<'inv> {
+) -> NodeSceneDraftBuild {
     NodeSceneTestTransaction::with_account_and_cancellation(
-        root,
         account,
         limits,
         test_scene_authoring_batch(nodes),
@@ -422,7 +361,7 @@ fn finish_node_batch_with_cancellation<'inv>(
     )
     .expect("cancellable node Scene input must be admitted")
     .finish_draft()
-    .expect("cancellable Scene construction must retain its typed candidate or numeric fallback")
+    .expect("cancellable Scene construction must retain its typed candidate or direct rejection")
 }
 
 fn parent(node: u32, child_ordinal: u32) -> Presence<NodeParent> {
@@ -449,17 +388,20 @@ pub(super) fn successful_parts(
         NodeSceneConstructionTerminal::Rejected(failure) => {
             panic!(
                 "valid node Scene rejected: class={:?}, code={}, store={:?}",
-                terminal_failure_class(failure.ledger_evidence()),
-                terminal_failure_code(failure.ledger_evidence()),
+                terminal_failure_class(failure.terminal_cause),
+                terminal_failure_code(failure.terminal_cause),
                 failure
-                    .ledger_evidence()
-                    .dimension_by_semantic(STORE_DIMENSION),
+                    .snapshot
+                    .as_ref()
+                    .dimensions()
+                    .next()
+                    .map(|(_, work)| work),
             )
         }
     }
 }
 
-fn rejected_scene(terminal: NodeSceneConstructionTerminal) -> NodeSceneFailure {
+fn rejected_scene(terminal: NodeSceneConstructionTerminal) -> SceneDirectCompletion {
     match terminal {
         NodeSceneConstructionTerminal::Success(_) => {
             panic!("rejected node Scene must not publish typed storage")
@@ -468,30 +410,25 @@ fn rejected_scene(terminal: NodeSceneConstructionTerminal) -> NodeSceneFailure {
     }
 }
 
-fn assert_released(failure: NodeSceneFailure, account: &baozi_operation::PhysicalStorageAccount) {
-    assert!(failure.account().is_same_account(account));
+fn assert_released(failure: SceneDirectCompletion, factory: &PhysicalStorageAccountFactory) {
+    assert!(failure.scene.is_none());
+    assert_eq!(failure.snapshot.as_ref().active_reservations(), 0);
+    assert_eq!(failure.snapshot.as_ref().current_live_bytes(), 0);
     drop(failure);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
-fn terminal_failure_code(evidence: &baozi_operation::StoreLedgerEvidence) -> u32 {
-    match evidence.header().terminal_cause() {
+fn terminal_failure_code(cause: StoreTerminalCause) -> u32 {
+    match cause {
         StoreTerminalCause::Failure(cause) => cause.code(),
-        StoreTerminalCause::Success => {
-            panic!("rejected node Scene must freeze a failure cause")
-        }
+        StoreTerminalCause::Success => panic!("rejected Scene must retain its original cause"),
     }
 }
 
-fn terminal_failure_class(
-    evidence: &baozi_operation::StoreLedgerEvidence,
-) -> StorePreparationFailureClass {
-    match evidence.header().terminal_cause() {
+fn terminal_failure_class(cause: StoreTerminalCause) -> StorePreparationFailureClass {
+    match cause {
         StoreTerminalCause::Failure(cause) => cause.class(),
-        StoreTerminalCause::Success => {
-            panic!("rejected node Scene must freeze a failure cause")
-        }
+        StoreTerminalCause::Success => panic!("rejected Scene must retain its original cause"),
     }
 }
 
@@ -516,10 +453,9 @@ fn trs_transform(translation_x: f32) -> AuthoredTransform {
     .expect("valid authored TRS")
 }
 
-fn finish_draft_from_local_authoring_vecs<'inv>(
-    root: &'inv mut SceneInvocationRoot,
-    account: &baozi_operation::PhysicalStorageAccount,
-) -> NodeSceneDraftBuild<'inv> {
+fn finish_draft_from_local_authoring_vecs(
+    account: baozi_operation::PhysicalStorageAccount,
+) -> NodeSceneDraftBuild {
     let roots = vec![NodeLocalId::new(0)];
     let nodes = vec![NodeAuthoringNode::new(
         Presence::Absent,
@@ -528,7 +464,6 @@ fn finish_draft_from_local_authoring_vecs<'inv>(
         Presence::Absent,
     )];
     finish_node_batch(
-        root,
         account,
         test_limits(),
         NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
@@ -536,11 +471,10 @@ fn finish_draft_from_local_authoring_vecs<'inv>(
     )
 }
 
-fn pending_candidate_from_local_authoring_vecs<'inv>(
-    root: &'inv mut SceneInvocationRoot,
-    account: &baozi_operation::PhysicalStorageAccount,
-) -> PendingNodeSceneDraft<'inv> {
-    match finish_draft_from_local_authoring_vecs(root, account) {
+fn pending_candidate_from_local_authoring_vecs(
+    account: baozi_operation::PhysicalStorageAccount,
+) -> PendingNodeSceneDraft {
+    match finish_draft_from_local_authoring_vecs(account) {
         NodeSceneDraftBuild::Draft { owner } => owner,
         NodeSceneDraftBuild::Failure { .. } => {
             panic!("valid materialization must retain its canonical candidate")
@@ -551,42 +485,53 @@ fn pending_candidate_from_local_authoring_vecs<'inv>(
 #[test]
 fn dropping_a_typed_candidate_releases_all_retained_storage() {
     let factory = test_factory();
-    let account = test_account(&factory, 256);
-    let mut invocation_root_1 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
+
     let build = finish_node_batch(
-        &mut invocation_root_1,
-        &account,
+        test_account(&factory, 256),
         test_limits(),
         single_trs_batch(),
         SceneValidationLimits::default(),
     );
 
-    assert!(account.snapshot().live_retained_allocations() > 0);
+    let NodeSceneDraftBuild::Draft { owner } = &build else {
+        panic!("valid typed candidate must materialize");
+    };
+    assert!(
+        owner
+            .operation
+            .account()
+            .snapshot()
+            .live_retained_allocations()
+            > 0
+    );
 
     drop(build);
-    drop(invocation_root_1);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
-fn accepted_parse_publishes_typed_owners_and_generation_after_source_buffers_drop() {
+fn accepted_direct_candidate_keeps_typed_owners_and_generation_after_input_drop() {
     let factory = test_factory();
-    let account = test_account(&factory, 256);
+
     let generation_source = AtomicU64::new(0);
     let mut expected_generation = None;
-    let mut root = SceneInvocationRoot::new();
-    let owner = pending_candidate_from_local_authoring_vecs(&mut root, &account);
-    let expected_nodes = owner.candidate.tables.nodes.as_ref().nodes.as_ptr();
-    let prepared = owner
-        .prepare_with_generation_source(SceneParseOutcome::Accepted, || {
+    let owner = pending_candidate_from_local_authoring_vecs(test_account(&factory, 256));
+    let expected_nodes = owner
+        .candidate
+        .candidate
+        .tables
+        .nodes
+        .as_ref()
+        .nodes
+        .as_ptr();
+    let completed = owner
+        .complete_with_generation_source(|| {
             let generation = SceneGenerationId::reserve_from(&generation_source)?;
             expected_generation = Some(generation.id());
             Ok(generation)
         })
         .expect("accepted candidate must publish after the source buffers are dropped");
-    let parts = successful_parts(prepared.handoff());
+    let parts = successful_parts(completed);
     assert_eq!(parts.scene.read_nodes().nodes.as_ptr(), expected_nodes);
     assert_eq!(Some(parts.scene.generation()), expected_generation);
     let semantic = parts
@@ -597,140 +542,13 @@ fn accepted_parse_publishes_typed_owners_and_generation_after_source_buffers_dro
     assert_eq!(semantic.root_count(), 1);
     assert_eq!(generation_source.load(Ordering::Relaxed), 1);
     drop(parts);
-    drop(root);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-}
-
-#[test]
-fn rejected_parse_discards_pending_candidate_without_reserving_generation() {
-    let factory = test_factory();
-    let account = test_account(&factory, 256);
-    let mut invocation_root_4 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
-    let owner = pending_candidate_from_local_authoring_vecs(&mut invocation_root_4, &account);
-
-    let failure = rejected_scene(
-        owner
-            .prepare_with_generation_source(SceneParseOutcome::Rejected, || {
-                panic!("rejected parsing must not reserve a generation")
-            })
-            .expect("rejected parsing must preserve its numeric fallback and ledger")
-            .handoff(),
-    );
-    assert_eq!(
-        terminal_failure_code(failure.ledger_evidence()),
-        NODE_SCENE_BUILD_INVARIANT_CODE
-    );
-    assert_eq!(
-        failure
-            .ledger_evidence()
-            .dimension_by_semantic(STORE_DIMENSION)
-            .expect("rejected-parse failure dimension")
-            .committed_canonical_output(),
-        0
-    );
-    drop(invocation_root_4);
-    assert_released(failure, &account);
-}
-
-#[test]
-fn published_scene_successes_keep_typed_owners_and_generations_inseparable() {
-    let factory = test_factory();
-    let account = test_account(&factory, 512);
-    let generations = AtomicU64::new(0);
-    let mut first_root = SceneInvocationRoot::new();
-    let mut second_root = SceneInvocationRoot::new();
-    let first = pending_candidate_from_local_authoring_vecs(&mut first_root, &account);
-    let second = pending_candidate_from_local_authoring_vecs(&mut second_root, &account);
-    let first_nodes = first.candidate.tables.nodes.as_ref().nodes.as_ptr();
-    let second_nodes = second.candidate.tables.nodes.as_ref().nodes.as_ptr();
-    assert_ne!(first_nodes, second_nodes);
-    assert_eq!(generations.load(Ordering::Relaxed), 0);
-    let first = first
-        .prepare_with_generation_source(SceneParseOutcome::Accepted, || {
-            SceneGenerationId::reserve_from(&generations)
-        })
-        .expect("first candidate publication");
-    let second = second
-        .prepare_with_generation_source(SceneParseOutcome::Accepted, || {
-            SceneGenerationId::reserve_from(&generations)
-        })
-        .expect("second candidate publication");
-    let second = successful_parts(second.handoff());
-    let first = successful_parts(first.handoff());
-    assert_ne!(first.scene.generation(), second.scene.generation());
-    for (parts, nodes) in [(&first, first_nodes), (&second, second_nodes)] {
-        assert_eq!(parts.scene.read_nodes().nodes.as_ptr(), nodes);
-        assert!(parts.scene.semantic_view().is_ok());
-        assert_eq!(
-            parts.report.ledger_evidence().header().terminal_cause(),
-            StoreTerminalCause::Success
-        );
-    }
-    assert_eq!(generations.load(Ordering::Relaxed), 2);
-    drop((first, second));
-    drop((first_root, second_root));
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-}
-
-#[test]
-fn a_foreign_output_origin_is_rejected_before_reserving_a_generation() {
-    let factory = test_factory();
-    let account = test_account(&factory, 512);
-    let generations = AtomicU64::new(0);
-    let mut local_root = SceneInvocationRoot::new();
-    let mut foreign_root = SceneInvocationRoot::new();
-    let PendingNodeSceneDraft {
-        candidate: local_candidate,
-        origin: _,
-        assembly: local_assembly,
-    } = pending_candidate_from_local_authoring_vecs(&mut local_root, &account);
-    let PendingNodeSceneDraft {
-        candidate: foreign_candidate,
-        origin: foreign_origin,
-        assembly: foreign_assembly,
-    } = pending_candidate_from_local_authoring_vecs(&mut foreign_root, &account);
-    let owner = PendingNodeSceneDraft {
-        candidate: local_candidate,
-        origin: foreign_origin,
-        assembly: local_assembly,
-    };
-    let failure = rejected_scene(
-        owner
-            .prepare_with_generation_source(SceneParseOutcome::Accepted, || {
-                SceneGenerationId::reserve_from(&generations)
-            })
-            .expect("foreign origin rejection must preserve the original numeric fallback")
-            .handoff(),
-    );
-    assert_eq!(
-        terminal_failure_code(failure.ledger_evidence()),
-        NODE_SCENE_BUILD_INVARIANT_CODE,
-    );
-    assert_eq!(generations.load(Ordering::Relaxed), 0);
-    assert_eq!(
-        failure
-            .ledger_evidence()
-            .dimension_by_semantic(STORE_DIMENSION)
-            .expect("rejected publication dimension")
-            .committed_canonical_output(),
-        0
-    );
-    assert_eq!(failure.ledger_evidence().header().active_reservations(), 0);
-    assert!(!account.snapshot().poisoned());
-    drop(failure);
-    drop((foreign_candidate, foreign_assembly));
-    drop((local_root, foreign_root));
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn source_ordered_forest_materializes_canonical_graph_and_preserves_authored_bits() {
     let factory = test_factory();
-    let account = test_account(&factory, 256);
+
     let generation_source = AtomicU64::new(0);
     let generation_before = SceneGenerationId::reserve_from(&generation_source)
         .expect("generation before node Scene construction")
@@ -775,12 +593,9 @@ fn source_ordered_forest_materializes_canonical_graph_and_preserves_authored_bit
         ),
     ];
     let roots = [NodeLocalId::new(3), NodeLocalId::new(1)];
-    let mut invocation_root_7 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     {
         let build = finish_node_batch(
-            &mut invocation_root_7,
-            &account,
+            test_account(&factory, 256),
             test_limits(),
             NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
             SceneValidationLimits::default(),
@@ -788,14 +603,10 @@ fn source_ordered_forest_materializes_canonical_graph_and_preserves_authored_bit
         let NodeSceneDraftBuild::Draft { owner } = build else {
             panic!("valid source-ordered forest must retain a draft before publication")
         };
-        let prepared = owner
-            .prepare_with_generation_source(SceneParseOutcome::Accepted, || {
-                SceneGenerationId::reserve_from(&generation_source)
-            })
+        let completed = owner
+            .complete_with_generation_source(|| SceneGenerationId::reserve_from(&generation_source))
             .expect("valid source-ordered forest must prepare");
-        let before_handoff = account.snapshot();
-        let parts = successful_parts(prepared.handoff());
-        let after_handoff = account.snapshot();
+        let parts = successful_parts(completed);
         let generation_after = SceneGenerationId::reserve_from(&generation_source)
             .expect("generation after node Scene construction")
             .into_id();
@@ -810,11 +621,9 @@ fn source_ordered_forest_materializes_canonical_graph_and_preserves_authored_bit
         assert_eq!(profile.segments.len(), 1);
         assert_eq!(profile.owners.len(), 7);
         assert_eq!(profile.attachments.len(), 7);
-        assert!(parts.scene.account().is_same_account(&account));
         assert!(generation_before < parts.scene.generation());
         assert!(parts.scene.generation() < generation_after);
         assert_eq!(generation_source.load(Ordering::Relaxed), 3);
-        assert_eq!(before_handoff, after_handoff);
         let mut cursor = semantic
             .into_cursor()
             .expect("source-ordered forest semantic cursor");
@@ -860,53 +669,22 @@ fn source_ordered_forest_materializes_canonical_graph_and_preserves_authored_bit
                 .authored_transform();
             assert!(inspected.has_same_authored_bits(transforms[local]));
         }
-        let ledger = parts.report.ledger_evidence();
-        let header = ledger.header();
-        assert!(matches!(
-            header.terminal_cause(),
-            StoreTerminalCause::Success
-        ));
-        assert_eq!(header.dimension_count(), 2);
-        assert_eq!(header.phase_count(), 1);
-        assert_eq!(header.current_live_bytes(), 0);
-        assert!(header.peak_live_bytes() > 0);
-        assert_eq!(header.active_reservations(), 0);
-        let dimension = ledger
-            .dimension_by_semantic(STORE_DIMENSION)
-            .expect("node Scene dimension evidence");
+        let ledger = parts.report.snapshot.as_ref();
+        assert_eq!(parts.report.terminal_cause, StoreTerminalCause::Success);
+        assert_eq!(ledger.current_live_bytes(), 0);
+        assert!(ledger.peak_live_bytes() > 0);
+        assert_eq!(ledger.active_reservations(), 0);
+        let (_, dimension) = ledger
+            .dimensions()
+            .next()
+            .expect("actual Scene work dimension");
         assert!(dimension.attempted() > 0);
         assert_eq!(dimension.consumed(), dimension.attempted());
         assert_eq!(dimension.current_live_bytes(), 0);
         assert!(dimension.peak_live_bytes() > 0);
-        assert_eq!(dimension.pending_publication(), 0);
-        assert_eq!(
-            dimension.committed(),
-            dimension.committed_canonical_output()
-        );
-        assert!(dimension.committed_canonical_output() > 0);
-        assert_eq!(
-            dimension.published_outcome_evidence(),
-            1,
-            "only the admitted numeric fallback is accounted; Scene success has no evidence rows"
-        );
-        let failure_terminal_work = ledger
-            .dimension_by_semantic(FAILURE_TERMINAL_WORK_DIMENSION)
-            .expect("failure-terminal work dimension evidence");
-        assert_eq!(failure_terminal_work.attempted(), 0);
-        assert_eq!(failure_terminal_work.consumed(), 0);
-        assert_eq!(failure_terminal_work.current_live_bytes(), 0);
-        assert_eq!(failure_terminal_work.peak_live_bytes(), 0);
-        assert_eq!(failure_terminal_work.pending_publication(), 0);
-        assert_eq!(failure_terminal_work.committed(), 0);
-        assert_eq!(failure_terminal_work.committed_canonical_output(), 0);
-        assert_eq!(failure_terminal_work.published_outcome_evidence(), 0);
 
         drop(parts);
     }
-    drop(invocation_root_7);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    drop(account);
     assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
@@ -916,7 +694,7 @@ fn many_primitives_materialize_into_one_typed_geometry_owner() {
     const PRIMITIVES_PER_MESH: usize = PRIMITIVE_COUNT / 2;
 
     let factory = test_factory();
-    let account = test_account(&factory, 256);
+
     let roots = [];
     let nodes = [];
     let position = [0.0_f32, 0.0, 0.0];
@@ -983,11 +761,8 @@ fn many_primitives_materialize_into_one_typed_geometry_owner() {
         profile.batch(),
     );
 
-    let mut invocation_root_8 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let terminal = NodeSceneTestTransaction::with_account(
-        &mut invocation_root_8,
-        &account,
+        test_account(&factory, 256),
         test_limits(),
         input,
         SceneValidationLimits::default(),
@@ -995,7 +770,7 @@ fn many_primitives_materialize_into_one_typed_geometry_owner() {
     .expect("dynamic Scene attribution admission")
     .finish_draft()
     .expect("dynamic Scene attribution activation")
-    .publish_for_test()
+    .complete_for_test()
     .expect("dynamic Scene attribution publication");
     let parts = successful_parts(terminal);
 
@@ -1021,20 +796,10 @@ fn many_primitives_materialize_into_one_typed_geometry_owner() {
     assert_eq!(profile.lineage_counts.sources, 1);
     assert_eq!(profile.lineage_counts.provenance, 1);
     assert_eq!(profile.owners.len(), 4 + 2 * PRIMITIVE_COUNT);
-    assert_eq!(
-        parts
-            .report
-            .ledger_evidence()
-            .dimension_by_semantic(STORE_DIMENSION)
-            .expect("typed geometry publication evidence")
-            .committed_canonical_output(),
-        1,
-        "publication commits one actual typed Scene output",
-    );
+    assert_eq!(parts.report.terminal_cause, StoreTerminalCause::Success);
+    assert!(parts.report.snapshot.as_ref().peak_live_bytes() > 0);
     drop(parts);
-    drop(invocation_root_8);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -1050,7 +815,7 @@ fn published_primitive_id_order_matches_logical_enumeration_across_shared_edits(
     };
 
     let factory = test_factory();
-    let account = test_account(&factory, 256);
+
     let position_values = [
         [11.0, 0.0, 0.0, 111.0, 0.0, 0.0],
         [12.0, 0.0, 0.0, 112.0, 0.0, 0.0],
@@ -1121,11 +886,9 @@ fn published_primitive_id_order_matches_logical_enumeration_across_shared_edits(
     );
     let animation = AnimationAuthoringBatch::empty();
     let profile = profile_fixture(spatial, nodes, appearance, geometry, deformation, animation);
-    let mut construction_root = SceneInvocationRoot::new();
     let parts = successful_parts(
         NodeSceneTestTransaction::with_account(
-            &mut construction_root,
-            &account,
+            test_account(&factory, 256),
             test_limits(),
             SceneAuthoringBatch::new(
                 spatial,
@@ -1141,7 +904,7 @@ fn published_primitive_id_order_matches_logical_enumeration_across_shared_edits(
         .expect("primitive order fixture admission")
         .finish_draft()
         .expect("primitive order fixture activation")
-        .publish_for_test()
+        .complete_for_test()
         .expect("primitive order fixture publication"),
     );
     let source = ValidatedScene::from_node_scene(parts.scene);
@@ -1278,7 +1041,6 @@ fn published_primitive_id_order_matches_logical_enumeration_across_shared_edits(
     }
     drop(source);
     drop(parts.report);
-    drop(construction_root);
     assert_eq!(
         position_order(
             &destination
@@ -1290,26 +1052,22 @@ fn published_primitive_id_order_matches_logical_enumeration_across_shared_edits(
     );
     drop(destination);
     drop(edited.report);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn present_empty_scene_publishes_all_domains() {
     let factory = test_factory();
-    let account = test_account(&factory, 256);
+
     let roots = [];
     let nodes = [];
-    let mut invocation_root_9 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let terminal = finish_node_batch(
-        &mut invocation_root_9,
-        &account,
+        test_account(&factory, 256),
         test_limits(),
         NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
         SceneValidationLimits::default(),
     )
-    .publish_for_test()
+    .complete_for_test()
     .expect("present empty node Scene must publish");
     let parts = successful_parts(terminal);
     let semantic = parts
@@ -1334,32 +1092,27 @@ fn present_empty_scene_publishes_all_domains() {
     assert!(parts.scene.semantic_authored_transform_at(0).is_err());
 
     drop(parts);
-    drop(invocation_root_9);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn typed_canonical_byte_limit_rejection_preserves_the_node_domain_error() {
     let factory = test_factory();
-    let account = test_account(&factory, 256);
+
     use crate::canonical_scene::store::typed_storage::{NodeStorage, StoredNode, StoredNodeIndex};
     let node_bytes = (std::mem::size_of::<NodeStorage>()
         + 2 * std::mem::size_of::<StoredNode>()
         + std::mem::size_of::<StoredNodeIndex>()) as u64;
-    let mut invocation_root_10 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let failure = {
         let build = finish_node_batch(
-            &mut invocation_root_10,
-            &account,
+            test_account(&factory, 256),
             test_limits(),
             single_trs_batch(),
             SceneValidationLimits::default().with_max_canonical_bytes(node_bytes - 1),
         );
         let NodeSceneDraftBuild::Failure {
             authoring_rejection: Some(rejection),
-            prepared,
+            completed,
         } = build
         else {
             panic!("one byte below the canonical requirement must reject authoring")
@@ -1378,39 +1131,27 @@ fn typed_canonical_byte_limit_rejection_preserves_the_node_domain_error() {
             ),
             "unexpected canonical-byte rejection: {rejection:#?}"
         );
-        let failure = rejected_scene(prepared.handoff_for_test());
+        let failure = rejected_scene(NodeSceneConstructionTerminal::from_completion(completed));
         assert_eq!(
-            terminal_failure_code(failure.ledger_evidence()),
+            terminal_failure_code(failure.terminal_cause),
             NODE_SCENE_NODE_AUTHORING_REJECTION_CODE
         );
-        assert_eq!(
-            failure
-                .ledger_evidence()
-                .dimension_by_semantic(STORE_DIMENSION)
-                .expect("authoring rejection dimension")
-                .committed_canonical_output(),
-            0
-        );
+        assert!(failure.scene.is_none());
         failure
     };
-    drop(invocation_root_10);
-    assert_released(failure, &account);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
+    assert_released(failure, &factory);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn cancelled_authoring_preserves_control_as_the_terminal_first_cause() {
     let factory = test_factory();
-    let account = test_account(&factory, 256);
+
     let cancellation = CancelOnSignalPoll::new();
     cancellation.cancel_after_additional_polls(1);
-    let mut invocation_root_11 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let failure = {
         let build = finish_node_batch_with_cancellation(
-            &mut invocation_root_11,
-            &account,
+            test_account(&factory, 256),
             test_limits(),
             single_trs_batch(),
             SceneValidationLimits::default(),
@@ -1418,400 +1159,19 @@ fn cancelled_authoring_preserves_control_as_the_terminal_first_cause() {
         );
         let NodeSceneDraftBuild::Failure {
             authoring_rejection: None,
-            prepared,
+            completed,
         } = build
         else {
             panic!("cancelled authoring must publish its control first cause")
         };
-        let failure = rejected_scene(prepared.handoff_for_test());
+        let failure = rejected_scene(NodeSceneConstructionTerminal::from_completion(completed));
         assert_eq!(
-            terminal_failure_class(failure.ledger_evidence()),
+            terminal_failure_class(failure.terminal_cause),
             StorePreparationFailureClass::Control
         );
         failure
     };
-    drop(invocation_root_11);
-    assert_released(failure, &account);
-}
-
-#[test]
-fn authoring_work_budget_rejection_preserves_exact_ledger_evidence() {
-    const AUTHORING_WORK_LIMIT: u64 = 10;
-
-    let factory = test_factory();
-    let account = test_account(&factory, 256);
-    let mut invocation_root_12 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
-    let failure = {
-        let build = finish_node_batch(
-            &mut invocation_root_12,
-            &account,
-            test_limits_with_work(AUTHORING_WORK_LIMIT),
-            single_trs_batch(),
-            SceneValidationLimits::default(),
-        );
-        let NodeSceneDraftBuild::Failure {
-            authoring_rejection: None,
-            prepared,
-        } = build
-        else {
-            panic!("exhausted authoring work budget must publish its ledger first cause")
-        };
-        let failure = rejected_scene(prepared.handoff_for_test());
-        assert_eq!(
-            terminal_failure_class(failure.ledger_evidence()),
-            StorePreparationFailureClass::Ledger
-        );
-        let work = failure
-            .ledger_evidence()
-            .dimension_by_semantic(STORE_DIMENSION)
-            .expect("authoring budget rejection dimension");
-        assert_eq!(work.attempted(), AUTHORING_WORK_LIMIT + 1);
-        assert_eq!(work.consumed(), AUTHORING_WORK_LIMIT);
-        let terminal_work = failure
-            .ledger_evidence()
-            .dimension_by_semantic(FAILURE_TERMINAL_WORK_DIMENSION)
-            .expect("authoring failure-terminal work dimension");
-        assert_eq!(terminal_work.attempted(), 0);
-        assert_eq!(terminal_work.consumed(), 0);
-        failure
-    };
-    drop(invocation_root_12);
-    assert_released(failure, &account);
-}
-
-#[test]
-fn partially_completed_construction_respects_the_numeric_work_budget() {
-    let factory = test_factory();
-    let account = test_account(&factory, 256);
-    let (complete_work, _) = single_trs_work_baseline(&account);
-    let work_limit = complete_work / 2;
-    assert!(work_limit > 10);
-    let mut root = SceneInvocationRoot::new();
-    let build = finish_node_batch(
-        &mut root,
-        &account,
-        test_limits_with_work(work_limit),
-        single_trs_batch(),
-        SceneValidationLimits::default(),
-    );
-    let failure = rejected_scene(
-        build
-            .publish_with_generation_source_for_test(|| {
-                panic!("unfinished construction must not reserve a generation")
-            })
-            .expect("bounded construction must retain its numeric fallback"),
-    );
-    let work = failure
-        .ledger_evidence()
-        .dimension_by_semantic(STORE_DIMENSION)
-        .expect("construction work evidence");
-    let denied_action = work.attempted() - work.consumed();
-    // Retained-owner admission can request several real actions together.
-    assert!(denied_action > 0);
-    assert!(work.consumed() <= work_limit);
-    assert!(work.attempted() > work_limit);
-    assert!(work_limit - work.consumed() < denied_action);
-    assert_eq!(work.committed_canonical_output(), 0);
-    assert_eq!(
-        terminal_failure_class(failure.ledger_evidence()),
-        StorePreparationFailureClass::Ledger
-    );
-    drop(root);
-    assert_released(failure, &account);
-}
-
-#[test]
-fn cancelling_on_the_validate_event_rejects_built_tables_without_an_authoring_error() {
-    use baozi_operation::{
-        CancellationOrigin, ControlCause, OperationControl, ProgressDecision, ProgressEvent,
-    };
-
-    use super::super::{
-        SceneConstructionPhase, SceneConstructionUnit, SceneFailureEvidenceWork,
-        SceneStoreOperation, try_plan_scene_operation,
-    };
-
-    let factory = test_factory();
-    let account = test_account(&factory, 256);
-    let validation_event = Arc::new(OnceLock::new());
-    let observed_event = Arc::clone(&validation_event);
-    let control = OperationControl::default().with_progress_observer(
-        move |event: ProgressEvent<SceneConstructionPhase, SceneConstructionUnit>| {
-            if event.phase() == SceneConstructionPhase::Validation {
-                let _ = observed_event.set(event);
-                ProgressDecision::Cancel
-            } else {
-                ProgressDecision::Continue
-            }
-        },
-    );
-    let start = try_plan_scene_operation(
-        test_limits(),
-        control,
-        8,
-        SceneFailureEvidenceWork::minimal(),
-    )
-    .expect("observed Scene operation plan");
-    let policy = super::test_support::output_policy(start.keys);
-    let mut root = SceneInvocationRoot::new();
-    let mut operation = SceneStoreOperation::try_start(
-        &mut root,
-        start.control,
-        start.ledger_plan,
-        &account,
-        start.start_plan,
-    )
-    .expect("observed Scene operation startup");
-    let construction = super::NodeSceneConstruction::try_new(
-        test_scene_authoring_batch(single_trs_batch()),
-        SceneValidationLimits::default(),
-    )
-    .expect("observed Scene input admission");
-    let rejection = match operation.with_output_execution(policy, None, |execution| {
-        construction.materialize(
-            execution,
-            SceneConstructionPhase::Validation,
-            SceneConstructionUnit::WorkUnits,
-        )
-    }) {
-        Ok(_) => panic!("cancellation on Validate must prevent a validated candidate"),
-        Err(rejection) => rejection,
-    };
-    let event = validation_event.get().expect("actual Validate event");
-    assert_eq!(event.unit(), SceneConstructionUnit::WorkUnits);
-    assert_eq!(event.completed(), 0);
-    assert_eq!(event.total(), None);
-    assert!(rejection.is_draft_built());
-    assert!(!rejection.is_authoring_rejection());
-    assert_eq!(rejection.stable_code(), 0x5343_1001);
-    assert!(matches!(
-        rejection.control_cause(),
-        Some(ControlCause::Cancelled {
-            origin: CancellationOrigin::Observer,
-        })
-    ));
-    let fallback = operation
-        .prepare_minimal_fallback(rejection.stable_code())
-        .expect("Validate cancellation must preserve its numeric fallback")
-        .handoff();
-    assert_eq!(
-        terminal_failure_class(&fallback.ledger_evidence),
-        StorePreparationFailureClass::Control,
-    );
-    assert_eq!(
-        fallback
-            .ledger_evidence
-            .dimension_by_semantic(STORE_DIMENSION)
-            .expect("Validate cancellation dimension")
-            .committed_canonical_output(),
-        0,
-    );
-    drop(fallback);
-    drop(root);
-    assert!(!account.snapshot().poisoned());
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-}
-
-#[test]
-fn central_validation_work_budget_interruption_publishes_rejected_scene() {
-    let factory = test_factory();
-    let account = test_account(&factory, 256);
-    let (complete_work, validation_work) = single_trs_work_baseline(&account);
-    let pre_validation_work = complete_work - validation_work;
-    let mut invocation_root_14 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
-    let build = finish_node_batch(
-        &mut invocation_root_14,
-        &account,
-        test_limits_with_work(pre_validation_work),
-        single_trs_batch(),
-        SceneValidationLimits::default(),
-    );
-    assert!(matches!(
-        &build,
-        NodeSceneDraftBuild::Failure {
-            authoring_rejection: None,
-            ..
-        }
-    ));
-
-    let failure = rejected_scene(
-        build
-            .publish_for_test()
-            .expect("central validation budget interruption must publish a numeric fallback"),
-    );
-    let work = failure
-        .ledger_evidence()
-        .dimension_by_semantic(STORE_DIMENSION)
-        .expect("node Scene work evidence");
-    assert_eq!(
-        terminal_failure_class(failure.ledger_evidence()),
-        StorePreparationFailureClass::Ledger
-    );
-    // The denied ledger action remains the first cause when central validation reports it.
-    assert_eq!(terminal_failure_code(failure.ledger_evidence()), 1);
-    assert_eq!(work.attempted(), pre_validation_work + 1);
-    // Actions already completed before the denied validation unit remain consumed.
-    assert_eq!(work.consumed(), pre_validation_work);
-    drop(invocation_root_14);
-    assert_released(failure, &account);
-}
-
-#[test]
-fn generation_exhaustion_discards_typed_storage_and_preserves_the_ledger() {
-    let factory = test_factory();
-    let account = test_account(&factory, 256);
-    let (complete_work, _) = single_trs_work_baseline(&account);
-    let mut invocation_root_15 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
-    let build = finish_node_batch(
-        &mut invocation_root_15,
-        &account,
-        test_limits(),
-        single_trs_batch(),
-        SceneValidationLimits::default(),
-    );
-
-    let failure = rejected_scene(
-        build
-            .publish_with_generation_source_for_test(|| Err(SceneGenerationError::Exhausted))
-            .expect("generation exhaustion must publish a numeric fallback"),
-    );
-    let work = failure
-        .ledger_evidence()
-        .dimension_by_semantic(STORE_DIMENSION)
-        .expect("node Scene work evidence");
-    assert_eq!(
-        terminal_failure_code(failure.ledger_evidence()),
-        GENERATION_EXHAUSTED_CODE
-    );
-    assert_eq!(work.attempted(), complete_work);
-    assert_eq!(work.consumed(), complete_work);
-    assert_eq!(work.committed_canonical_output(), 0);
-    drop(invocation_root_15);
-    assert_released(failure, &account);
-}
-
-#[test]
-fn generation_source_panic_after_reservation_burns_the_gap_and_fails_closed() {
-    let factory = test_factory();
-    let control_account = test_account(&factory, 256);
-    let control_generation_source = AtomicU64::new(0);
-    let mut construction_root_1 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
-    let control = successful_parts(
-        finish_node_batch(
-            &mut construction_root_1,
-            &control_account,
-            test_limits(),
-            single_trs_batch(),
-            SceneValidationLimits::default(),
-        )
-        .publish_with_generation_source_for_test(|| {
-            SceneGenerationId::reserve_from(&control_generation_source)
-        })
-        .expect("healthy typed-owner release control must publish"),
-    );
-    let control_before = control_account.snapshot();
-    drop(control.scene.tables);
-    let control_after = control_account.snapshot();
-    let typed_bytes = control_before.live_retained_bytes() - control_after.live_retained_bytes();
-    let typed_allocations =
-        control_before.live_retained_allocations() - control_after.live_retained_allocations();
-    assert!(typed_bytes > 0);
-    assert!(typed_allocations > 0);
-    drop(control.scene.lineage);
-    drop(control.report);
-    drop(construction_root_1);
-    assert_eq!(control_account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(control_account.snapshot().live_retained_allocations(), 0);
-    assert!(!control_account.snapshot().poisoned());
-    drop(control_account);
-
-    let account = test_account(&factory, 256);
-    let generation_source = AtomicU64::new(0);
-    let mut invocation_root_16 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
-    let build = finish_node_batch(
-        &mut invocation_root_16,
-        &account,
-        test_limits(),
-        single_trs_batch(),
-        SceneValidationLimits::default(),
-    );
-    let before = account.snapshot();
-
-    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = build.publish_with_generation_source_for_test(|| {
-            let _generation = SceneGenerationId::reserve_from(&generation_source)
-                .expect("the injected generation reservation must succeed");
-            std::panic::panic_any(super::test_support::GenerationSourceFault(17))
-        });
-    }));
-
-    let payload = panic.expect_err("the original generation source panic must resume");
-    assert_eq!(
-        payload
-            .downcast::<super::test_support::GenerationSourceFault>()
-            .expect("the original typed panic payload is preserved")
-            .0,
-        17,
-    );
-    assert_eq!(generation_source.load(Ordering::Relaxed), 1);
-    let after = account.snapshot();
-    assert!(after.poisoned());
-    // The operation remains contained, but its independently owned inert typed tables can prove
-    // their own healthy destruction. Do not require those owners to leak with the poisoned root.
-    assert!(after.live_retained_bytes() > 0);
-    assert_eq!(
-        after.live_retained_bytes(),
-        before.live_retained_bytes() - typed_bytes
-    );
-    assert_eq!(
-        after.live_retained_allocations(),
-        before.live_retained_allocations() - typed_allocations
-    );
-    assert_eq!(
-        after.total_admitted_retained_bytes(),
-        before.total_admitted_retained_bytes()
-    );
-    assert_eq!(
-        after.total_admitted_retained_allocations(),
-        before.total_admitted_retained_allocations()
-    );
-}
-
-#[test]
-fn central_validation_rejects_each_corrupted_owner_attachment_component() {
-    let factory = test_factory();
-    let account = test_account(&factory, 256);
-
-    for (component, replacement) in [(0, 1), (1, u64::MAX), (2, 1)] {
-        corrupt_profile_reference_for_test(0, component, replacement);
-        let mut invocation_root_18 =
-            crate::canonical_scene::store::construction::SceneInvocationRoot::new();
-        let build = finish_node_batch(
-            &mut invocation_root_18,
-            &account,
-            test_limits(),
-            single_trs_batch(),
-            SceneValidationLimits::default(),
-        );
-
-        let failure = rejected_scene(
-            build
-                .publish_for_test()
-                .expect("corrupted owner attachment must publish a numeric fallback"),
-        );
-        assert_eq!(
-            terminal_failure_code(failure.ledger_evidence()),
-            NODE_SCENE_BUILD_INVARIANT_CODE,
-        );
-        drop(invocation_root_18);
-        assert_released(failure, &account);
-    }
+    assert_released(failure, &factory);
 }
 
 fn assert_nonfinite_geometry_rejection(
@@ -1820,7 +1180,7 @@ fn assert_nonfinite_geometry_rejection(
     scalar: usize,
 ) {
     let factory = test_factory();
-    let account = test_account(&factory, 256);
+
     let roots = [];
     let nodes = [];
     let primitives = [GeometryPrimitiveAuthoring::new(
@@ -1856,12 +1216,9 @@ fn assert_nonfinite_geometry_rejection(
         animations,
         profile.batch(),
     );
-    let mut invocation_root_20 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let failure = {
         let build = NodeSceneTestTransaction::with_account(
-            &mut invocation_root_20,
-            &account,
+            test_account(&factory, 256),
             test_limits(),
             input,
             SceneValidationLimits::default(),
@@ -1872,7 +1229,7 @@ fn assert_nonfinite_geometry_rejection(
 
         let NodeSceneDraftBuild::Failure {
             authoring_rejection: Some(rejection),
-            prepared,
+            completed,
         } = build
         else {
             panic!("a rejected float write must preserve its owned semantic cause");
@@ -1884,23 +1241,22 @@ fn assert_nonfinite_geometry_rejection(
         );
         let build = NodeSceneDraftBuild::Failure {
             authoring_rejection: Some(rejection.into_inner()),
-            prepared,
+            completed,
         };
 
         rejected_scene(
             build
-                .publish_with_generation_source_for_test(|| {
+                .complete_with_generation_source_for_test(|| {
                     panic!("a rejected float write must not reserve a Scene generation")
                 })
-                .expect("invalid geometry payload must publish a numeric fallback"),
+                .expect("invalid geometry payload must publish a direct rejection"),
         )
     };
     assert_eq!(
-        terminal_failure_code(failure.ledger_evidence()),
+        terminal_failure_code(failure.terminal_cause),
         NODE_SCENE_GEOMETRY_AUTHORING_REJECTION_CODE,
     );
-    drop(invocation_root_20);
-    assert_released(failure, &account);
+    assert_released(failure, &factory);
 }
 
 #[test]
@@ -1955,77 +1311,30 @@ fn nonfinite_sparse_default_rejection_retains_source_coordinates_and_releases_pa
 #[test]
 fn central_validator_panic_never_publishes_a_partial_scene() {
     let factory = test_factory();
-    let account = test_account(&factory, 256);
-    let mut root = SceneInvocationRoot::new();
+
     let generation_calls = AtomicUsize::new(0);
     let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let build = finish_node_batch_with_faults(
-            &mut root,
-            &account,
+            test_account(&factory, 256),
             test_limits(),
             single_trs_batch(),
             SceneValidationLimits::default(),
             NodeSceneBuildFaults::panicking_relations(),
         );
-        build.publish_with_generation_source_for_test(|| {
+        build.complete_with_generation_source_for_test(|| {
             generation_calls.fetch_add(1, Ordering::Relaxed);
             SceneGenerationId::reserve()
         })
     }));
     assert!(panic.is_err());
     assert_eq!(generation_calls.load(Ordering::Relaxed), 0);
-    drop(root);
-    let after = account.snapshot();
-    assert!(after.peak_retained_bytes() > 0);
-    assert!(!after.poisoned());
-    assert_eq!(after.live_retained_bytes(), 0);
-    assert_eq!(after.live_retained_allocations(), 0);
-}
-
-#[test]
-fn output_limit_rejection_preserves_the_ledger_without_reserving_generation() {
-    let factory = test_factory();
-    let account = test_account(&factory, 256);
-    let generation_source = AtomicU64::new(0);
-    let limits = SceneConstructionLimits {
-        committed_output: 0,
-        ..test_limits()
-    };
-    let mut invocation_root_21 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
-    let build = finish_node_batch(
-        &mut invocation_root_21,
-        &account,
-        limits,
-        single_trs_batch(),
-        SceneValidationLimits::default(),
-    );
-
-    let terminal = build
-        .publish_with_generation_source_for_test(|| {
-            SceneGenerationId::reserve_from(&generation_source)
-        })
-        .expect("canonical publication rejection must publish fail closed");
-    let NodeSceneConstructionTerminal::Rejected(failure) = terminal else {
-        panic!("canonical rejection must preserve validated outcome evidence");
-    };
-    assert_eq!(
-        terminal_failure_class(failure.ledger_evidence()),
-        StorePreparationFailureClass::Ledger
-    );
-    assert_eq!(generation_source.load(Ordering::Relaxed), 0);
-    drop(invocation_root_21);
-    assert_released(failure, &account);
-
-    let _next_generation = SceneGenerationId::reserve_from(&generation_source)
-        .expect("first generation must remain reservable after destination rejection");
-    assert_eq!(generation_source.load(Ordering::Relaxed), 1);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn cycle_authoring_rejection_preserves_its_typed_domain_error() {
     let factory = test_factory();
-    let account = test_account(&factory, 256);
+
     let cycle_nodes = [
         NodeAuthoringNode::new(
             Presence::Absent,
@@ -2047,19 +1356,16 @@ fn cycle_authoring_rejection_preserves_its_typed_domain_error() {
         ),
     ];
     let cycle_roots = [NodeLocalId::new(0)];
-    let mut invocation_root_22 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
-    let prepared = {
+    let completed = {
         let build = finish_node_batch(
-            &mut invocation_root_22,
-            &account,
+            test_account(&factory, 256),
             test_limits(),
             NodeAuthoringBatch::new(Presence::Present(&cycle_roots), &cycle_nodes),
             SceneValidationLimits::default(),
         );
         let NodeSceneDraftBuild::Failure {
             authoring_rejection: Some(rejection),
-            prepared,
+            completed,
         } = build
         else {
             panic!("cycle must retain its exact authoring rejection")
@@ -2076,160 +1382,12 @@ fn cycle_authoring_rejection_preserves_its_typed_domain_error() {
                 NodeAuthoringSemanticError::Cycle { .. }
             ))
         ));
-        prepared
+        completed
     };
-    drop(invocation_root_22);
-    assert_released(rejected_scene(prepared.handoff_for_test()), &account);
-
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-}
-
-#[test]
-fn physical_budget_boundaries_release_storage_for_every_terminal_class() {
-    let factory = test_factory();
-    let mut observed_failure = false;
-
-    for max_live_allocations in 1..=128 {
-        let account = test_account(&factory, max_live_allocations);
-        let roots = [NodeLocalId::new(0)];
-        let nodes = [NodeAuthoringNode::new(
-            Presence::Absent,
-            AuthoredTransform::identity_trs(),
-            Presence::Absent,
-            Presence::Absent,
-        )];
-        let node_batch = NodeAuthoringBatch::new(Presence::Present(&roots), &nodes);
-        let terminal = {
-            let mut root = SceneInvocationRoot::new();
-            let terminal = NodeSceneTestTransaction::with_account(
-                &mut root,
-                &account,
-                test_limits(),
-                test_scene_authoring_batch(node_batch),
-                SceneValidationLimits::default(),
-            )
-            .map_err(super::super::SceneConstructionError::from)
-            .and_then(|operation| match operation.finish_draft() {
-                Ok(build) => Ok(build),
-                Err(cause @ super::super::SceneConstructionError::Start(_)) => Err(cause),
-                Err(cause) => {
-                    panic!("physical output failure must retain an exact scoped outcome: {cause}")
-                }
-            })
-            .map(|build| {
-                build
-                    .publish_for_test()
-                    .expect("physical output failure must publish a terminal outcome")
-            });
-            drop(root);
-            terminal
-        };
-        let terminal = match terminal {
-            Ok(terminal) => terminal,
-            Err(_) => {
-                assert_eq!(account.snapshot().live_retained_bytes(), 0);
-                assert_eq!(account.snapshot().live_retained_allocations(), 0);
-                drop(account);
-                continue;
-            }
-        };
-        match terminal {
-            NodeSceneConstructionTerminal::Success(parts) => drop(parts),
-            NodeSceneConstructionTerminal::Rejected(failure) => {
-                observed_failure = true;
-                drop(failure);
-            }
-        }
-        assert_eq!(account.snapshot().live_retained_bytes(), 0);
-        assert_eq!(account.snapshot().live_retained_allocations(), 0);
-        drop(account);
-
-        if observed_failure {
-            break;
-        }
-    }
-
-    assert!(
-        observed_failure,
-        "at least one low physical allocation budget must reject without leaking storage"
+    assert_released(
+        rejected_scene(NodeSceneConstructionTerminal::from_completion(completed)),
+        &factory,
     );
-    assert_eq!(factory.snapshot().live_accounts(), 0);
-}
 
-#[test]
-fn materialization_failure_never_calls_the_generation_source() {
-    let factory = test_factory();
-    let mut observed_materialization_failure = false;
-
-    for max_live_allocations in 1..=128 {
-        let account = test_account(&factory, max_live_allocations);
-        let roots = [NodeLocalId::new(0)];
-        let nodes = [NodeAuthoringNode::new(
-            Presence::Absent,
-            AuthoredTransform::identity_trs(),
-            Presence::Absent,
-            Presence::Absent,
-        )];
-        let node_batch = NodeAuthoringBatch::new(Presence::Present(&roots), &nodes);
-        let mut invocation_root_24 =
-            crate::canonical_scene::store::construction::SceneInvocationRoot::new();
-        let operation = match NodeSceneTestTransaction::with_account(
-            &mut invocation_root_24,
-            &account,
-            test_limits(),
-            test_scene_authoring_batch(node_batch),
-            SceneValidationLimits::default(),
-        ) {
-            Ok(operation) => operation,
-            Err(_) => {
-                drop(account);
-                continue;
-            }
-        };
-        let build = match operation.finish_draft() {
-            Ok(build) => build,
-            Err(super::super::SceneConstructionError::Start(_)) => {
-                drop(account);
-                continue;
-            }
-            Err(cause) => {
-                panic!("materialization failure must retain an exact failure owner: {cause}")
-            }
-        };
-
-        if matches!(
-            &build,
-            NodeSceneDraftBuild::Failure {
-                authoring_rejection: None,
-                ..
-            }
-        ) {
-            let terminal = build
-                .publish_with_generation_source_for_test(|| {
-                    panic!("materialization failure must not call the generation source")
-                })
-                .expect("materialization failure must publish its retained failure");
-            assert!(!matches!(
-                &terminal,
-                NodeSceneConstructionTerminal::Success(_)
-            ));
-            drop(terminal);
-            drop(invocation_root_24);
-            assert_eq!(account.snapshot().live_retained_bytes(), 0);
-            assert_eq!(account.snapshot().live_retained_allocations(), 0);
-            observed_materialization_failure = true;
-            drop(account);
-            break;
-        }
-
-        drop(build);
-        drop(invocation_root_24);
-        assert_eq!(account.snapshot().live_retained_bytes(), 0);
-        assert_eq!(account.snapshot().live_retained_allocations(), 0);
-        drop(account);
-    }
-
-    assert!(observed_materialization_failure);
     assert_eq!(factory.snapshot().live_accounts(), 0);
 }

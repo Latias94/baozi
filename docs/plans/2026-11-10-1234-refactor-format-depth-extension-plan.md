@@ -31,7 +31,9 @@ S1/S2/S4 now provide one direct import owner, fixed Import rows and actual resou
 S3 completes checked domain writes and actual destination relations; its
 [integrated qualification](../reviews/2026-11-12-checked-scene-relations.md) passes 3,750 workspace
 tests and two affected 55-path rounds with no repeated gains or regressions. Nineteen endpoints
-remain above 3x in both rounds. S5 direct edits/protocol deletion and final S6 acceptance remain
+remain above 3x in both rounds. S5's qualified direct edits remove the generic publication products
+and establish one repeated OBJ preparation gain with no repeated regression, while 19/55 still
+exceed 3x in each round. Final zero-only numerical schema cleanup and S6 absolute acceptance remain
 outstanding; the active goal stays unfinished.
 
 ---

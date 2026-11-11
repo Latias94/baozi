@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-27
-updated: 2026-11-11
+updated: 2026-11-12
 authors:
   - Codex
 decision_type: architecture
@@ -105,11 +105,11 @@ The required ordering is:
 
 1. Poison before operation start or allocation/share admission rejects before work, reference-count,
    account-counter, or allocator effects. Poison before final publication eligibility exposes no
-   prepared terminal.
+   accepted output or qualified terminal snapshot.
 2. Admission before poison keeps its complete charge. Later admission rejects, and an operation that
    has not passed final publication eligibility cannot publish.
-3. Final publication eligibility before poison yields an already qualified exact terminal owner.
-   Pure handoff performs no further account observation or mutation.
+3. Final publication eligibility and numerical commit before poison yield already accepted owners.
+   Their final move performs no further account observation or mutation.
 
 A read-only account snapshot reports current physical bytes, peak physical bytes, live allocation
 count, poison state, poison-event count, and first inert poison evidence as one account-qualified
@@ -147,27 +147,33 @@ the same admission. A returned failure destroys the prepared handles and backing
 releasing that admission. This is one storage ownership path, not a second domain allocator.
 Both ownership forms use the same storage-first release and poison handling, including ordinary
 host unwind. A destructor failure preserves uncertain charges rather than reporting clean release.
-This also applies before publication: intact attributed parts, detached parts, startup fallback
-owners, and unprepared assemblies release through their existing exact-graph cleanup path during
-an unrelated caller panic. Thread unwind by itself is not evidence of a broken ownership graph.
+This also applies to partially initialized buffers and private candidates before publication.
+Thread unwind by itself does not establish uncertain ownership; actual destructor failure uses the
+existing containment path while preserving every possibly live charge.
 
-Activation stages that hold callback-owned output, proof, or failure cause must observe those
-values' destruction explicitly while retaining their concrete storage owner. The private payload
-owner couples both values without another allocation or account handle. A healthy destructor
-permits ordinary storage-first release; an actual destructor panic invokes the existing storage
-containment path. Multiple callback values are destroyed through separate catch boundaries.
-An outer caller panic is preserved, while a new destructor panic is resumed only when no unwind
-is already active. Destructuring a consumed stage transfers its payload and storage together.
-Core generation admission treats an unexpected generation-source panic as an explicit boundary
-fault. Direct import completion poisons its original account, destroys the candidate, and preserves
-the panic. The retained edit path contains its frozen permit. Ordinary exhaustion remains a typed
-rejection, and unrelated host unwind remains healthy cleanup.
+Import and postprocess use the same consuming `DirectStoreOperation`. Import owns its admitted
+account; a derived edit acquires a handle through the existing metered share kernel and binds the
+exact source identity. Candidate construction and typed evidence copying use that operation's
+original execution, ledger and control. Starting an edit creates no output lineage. An unchanged
+canonical invocation consumes `finish_without_output`, with the same work, cleanup, control and
+account checks, and creates neither generation nor lineage.
 
-Ordinary import owns the account directly and needs no retained publication baseline. Its final
-account eligibility check and numerical Scene commit share the actual account lock; no extension
-callback runs inside or after that interval. Its immutable ledger snapshot moves the startup-admitted
-backing into an inline physical owner. That backing remains charged when the report outlives the
-Scene, and Scene allocations remain charged when the Scene outlives the report.
+Both changed completion paths dispose final control owners before generation reservation and final
+account eligibility. Eligibility and numerical commit share the actual account lock, with no
+extension callback inside or after that interval. An unexpected generation-source panic poisons the
+original account, destroys the private candidate and resumes unwind. Ordinary generation exhaustion
+is a typed rejection. No fallback baseline, assembly or detached publication permit is needed.
+
+Direct completion retires numerical retained attribution without releasing physical backing that
+still has an owner. It destroys the common ledger before returned owners can drop their weak
+attribution edges, and moves the originally admitted terminal snapshot backing into
+`RetainedStorage<LedgerSnapshot<...>>`. Postprocess copies its scalar observations into
+`PostProcessResourceEvidence`, retains the original key domain, and drops the snapshot owner
+immediately. Administrative byte values describe capture before release. An import report that retains its
+snapshot backing keeps that backing charged. Scene tables and selected target/Corner/Face evidence
+remain charged through their real owners independently of either resource projection. Inline Space
+facts allocate no evidence buffer. Final storage release precedes the corresponding physical refund
+regardless of Scene/report drop order.
 
 Trusted integration adapters derive admission from the same existing `CapacityPlan` values consumed
 by allocation. Already-owned caller storage is admitted when ownership transfers into the library.
@@ -176,44 +182,44 @@ ownership, or arbitrary footprint authority. A typed owner exposes no consuming 
 unrestricted mutable borrow that could detach its backing allocation. Domain layers do not implement
 another account, allocator protocol, or cleanup-containment mechanism.
 
-Semantic validation remains in core. The physical subsystem proves allocation ownership, account
-membership, destination membership, and the structural closure required by its own publication
-protocol; it does not interpret Scene semantics.
+Semantic validation remains in core. The physical subsystem checks allocation ownership and account
+membership; the direct operation binds exact source and operation origin. It does not re-prove Scene
+relations through an encoded record directory or detached validation product.
 
 ### Construction and Publication
 
-Physical planning and execution form one linear authority. The implementation must derive physical
-shape and charge from the same sealed construction description that execution consumes. A detached
-count, copied footprint, or caller-maintained table shape cannot independently authorize retained
-construction.
+Physical planning and execution form one authority. Concrete builders derive `CapacityPlan` values
+from the same source-bound input they consume, admit before allocation, and reconcile observed
+capacities before returning the owner. A detached count or copied footprint cannot independently
+authorize retained construction. Partially initialized storage is destroyed before its reservation;
+uncertain release retains its charge and poisons the account.
 
 ```mermaid
 flowchart LR
     Semantic[Core semantic construction request]
-    Plan[Operation-owned linear physical plan]
+    Plan[Source-bound capacity requirements]
     Admit[Account and operation admission]
     Build[Retained allocation construction]
-    Validate[Physical and semantic validation]
-    Prepare[Freeze attribution and destination]
-    Handoff[Pure ownership handoff]
+    Validate[Actual destination relations]
+    Complete[Consume direct operation and check final eligibility]
+    Handoff[Move accepted owners]
     Release[Final storage-first release]
 
     Semantic --> Plan
     Plan --> Admit
     Admit --> Build
     Build --> Validate
-    Validate --> Prepare
-    Prepare --> Handoff
+    Validate --> Complete
+    Complete --> Handoff
     Handoff --> Release
 ```
 
-Ordinary rejection before mutation, or after complete verified rollback, may preserve a linear retry
-capability. Once cleanup, owner disposition, or accounting conservation cannot be verified, the path
-is abandoned: it exposes no retry or success-capable owner.
-
-Preparation freezes the operation's attribution and destination commitments before a terminal owner
-is exposed. Handoff performs no allocation, callback, accounting mutation, validation, or fallible
-work; it only moves already-qualified owners into their exact terminal domain.
+Direct completion consumes the invocation once after temporary storage cleanup. It settles execution,
+seals work, observes final control and checks account eligibility before exposing accepted owners.
+The first trusted runtime cause can supersede a provisional Requested rejection; later causes cannot
+overwrite it. The final move performs no allocation, callback, accounting mutation, semantic
+validation or fallible work. Postprocess constructs its owning report before swapping the public
+Scene root. Failure exposes no retry or replacement publication capability.
 
 ### Failure Containment
 
@@ -349,7 +355,7 @@ Positive:
 
 Negative:
 
-- retained construction must pass through a sealed linear plan;
+- retained construction must use the source-bound capacity admission consumed by its builder;
 - same-account sharing still needs exact lineage proof;
 - cross-account composition pays for a complete copy; and
 - publication and final release require extensive fault-injection coverage.

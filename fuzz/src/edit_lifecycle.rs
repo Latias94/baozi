@@ -261,7 +261,7 @@ fn finish_edit(
             assert_eq!(report.resources().active_reservations(), 0);
             assert_eq!(
                 report.resources().work_action_contract(),
-                "typed-scene-preparation-actions/v13"
+                "typed-scene-preparation-actions/v14"
             );
             match report.disposition() {
                 PostProcessRunDisposition::Changed => {
@@ -289,13 +289,18 @@ fn finish_edit(
             // Allocation/startup can fail before the first cancellation checkpoint. Fixed seed
             // regressions still require actual token cancellation under healthy resource admission.
             let startup_failure = match &failure {
-                PostProcessRunError::ResourcePolicyInitialization => true,
-                PostProcessRunError::Preparation { failure } => {
-                    matches!(
-                        failure.cause(),
-                        baozi::postprocess::PreparationCause::Initialization
-                    )
-                }
+                PostProcessRunError::Invocation { failure } => match failure.cause() {
+                    baozi::postprocess::PostProcessInvocationCause::Vocabulary(_)
+                    | baozi::postprocess::PostProcessInvocationCause::Limits(_) => true,
+                    baozi::postprocess::PostProcessInvocationCause::Runtime(cause) => matches!(
+                        cause,
+                        baozi::postprocess::StoreRuntimeError::AllocationFailed
+                            | baozi::postprocess::StoreRuntimeError::Ledger(_)
+                            | baozi::postprocess::StoreRuntimeError::PhysicalByteLimit { .. }
+                            | baozi::postprocess::StoreRuntimeError::PhysicalAllocationLimit { .. }
+                    ),
+                    _ => false,
+                },
                 _ => false,
             };
             if cancelled && !startup_failure {
@@ -307,6 +312,23 @@ fn finish_edit(
 }
 
 pub fn assert_token_cancellation(error: &PostProcessRunError) {
+    if let PostProcessRunError::Invocation { failure } = error {
+        assert!(
+            matches!(
+                failure.cause(),
+                baozi::postprocess::PostProcessInvocationCause::Runtime(
+                    baozi::postprocess::StoreRuntimeError::Control(
+                        baozi::ControlCause::Cancelled {
+                            origin: baozi::CancellationOrigin::Signal,
+                        }
+                    )
+                )
+            ),
+            "expected startup token cancellation, found {failure:?}"
+        );
+        assert!(failure.domain().is_some());
+        return;
+    }
     let cause = match error {
         PostProcessRunError::Triangulation { failure } => match failure.cause() {
             TriangulationCause::Control { cause } => cause,

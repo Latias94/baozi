@@ -36,7 +36,7 @@ impl<
         &mut self,
         layout: StoreInvocationLayout<'op, 1>,
         pending: &mut Option<WorkFrame<1>>,
-    ) -> Result<(), StoreRuntimeError<P, D>> {
+    ) -> Result<(), StoreRuntimeError<D>> {
         match pending.take() {
             Some(mut frame) if frame.active => runtime_ledger(
                 self.parts.ordinary.failure,
@@ -52,7 +52,7 @@ impl<
         pending: &mut Option<WorkFrame<1>>,
         max_cost: u16,
         action: impl FnOnce() -> R + Copy,
-    ) -> Result<R, StoreRuntimeError<P, D>> {
+    ) -> Result<R, StoreRuntimeError<D>> {
         // A real poll can transfer control. Release the completed envelope before that frontier.
         if matches!(
             checked_action_debt(self.parts.ordinary.debt.get(), max_cost),

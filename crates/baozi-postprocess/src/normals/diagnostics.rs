@@ -94,8 +94,8 @@ fn sample<P: PositionSource>(label: &str, positions: P, indices: &[u32], groups:
     clippy::result_large_err,
     reason = "the diagnostic measures the real host with its inline accounting and control causes"
 )]
-fn observed_unit_protocol_with_empty_actions_preserves_exact_work_evidence() {
-    use baozi_operation::__retained_store_integration::authority::PreparedFiniteStoreEvidenceOnlyOutcome;
+fn direct_action_executor_with_empty_actions_preserves_exact_work_snapshot() {
+    use baozi_operation::StoreTerminalCause;
 
     use crate::operation::runtime;
 
@@ -104,48 +104,43 @@ fn observed_unit_protocol_with_empty_actions_preserves_exact_work_evidence() {
     let (scene, source_evidence) = crate::test_fixtures::canonical_triangle_import().into_parts();
     let mut samples = Vec::with_capacity(20);
     for iteration in 0..23 {
-        let (publication, (keys, state, elapsed)) = runtime::with_test_operation(
+        let (finished, (keys, state, elapsed)) = runtime::with_test_operation(
             &scene,
             crate::PostProcessControl::default(),
             |operation, keys| {
                 let (state, elapsed) = {
                     operation
-                        .with_action_execution::<_, baozi_operation::StoreRuntimeError>(
-                            keys.work,
-                            |actions| {
-                                let initial = actions
-                                    .work_counters(keys.work)
-                                    .expect("initial work state");
-                                let start = Instant::now();
-                                for _ in 0..ACTIONS {
-                                    actions.begin_action(1)?;
-                                    black_box(());
-                                    actions.complete_action()?;
-                                }
-                                let elapsed = start.elapsed().as_nanos();
-                                actions.checkpoint()?;
-                                let state = actions
-                                    .work_counters(keys.work)
-                                    .expect("completed work state");
-                                assert_eq!(state.0, initial.0 + ACTIONS);
-                                assert_eq!(state.1, initial.1 + ACTIONS);
-                                assert_eq!(state.2, 0);
-                                Ok((state, elapsed))
-                            },
-                        )
+                        .with_action_execution::<_, baozi_operation::StoreRuntimeError>(|actions| {
+                            let initial = actions
+                                .work_counters(keys.work)
+                                .expect("initial work state");
+                            let start = Instant::now();
+                            for _ in 0..ACTIONS {
+                                actions.begin_action(1)?;
+                                black_box(());
+                                actions.complete_action()?;
+                            }
+                            let elapsed = start.elapsed().as_nanos();
+                            actions.checkpoint()?;
+                            let state = actions
+                                .work_counters(keys.work)
+                                .expect("completed work state");
+                            assert_eq!(state.0, initial.0 + ACTIONS);
+                            assert_eq!(state.1, initial.1 + ACTIONS);
+                            assert_eq!(state.2, 0);
+                            Ok((state, elapsed))
+                        })
                         .expect("every actual empty-action prefix resolves")
                 };
                 (keys, state, elapsed)
             },
         );
-        let prepared = publication;
-        let PreparedFiniteStoreEvidenceOnlyOutcome::Success(prepared) = prepared else {
-            panic!("the unchanged empty-action operation must publish success");
-        };
-        let handoff = prepared.handoff();
-        let facts = &handoff.facts;
-        assert_eq!(facts.header().current_live_bytes(), 0);
-        assert_eq!(facts.header().active_reservations(), 0);
+        assert!(finished.output.is_none());
+        assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
+        assert_eq!(finished.control_cause, None);
+        let facts = finished.snapshot.as_ref();
+        assert_eq!(facts.current_live_bytes(), 0);
+        assert_eq!(facts.active_reservations(), 0);
         let terminal = facts.dimension(keys.work).expect("final ordinary work");
         assert_eq!(terminal.attempted(), state.0);
         assert_eq!(terminal.consumed(), state.1);
@@ -156,6 +151,6 @@ fn observed_unit_protocol_with_empty_actions_preserves_exact_work_evidence() {
     drop(source_evidence);
     drop(scene);
     println!(
-        "{{\"schema\":\"baozi-observed-unit-diagnostic/v3\",\"actions\":{ACTIONS},\"action_count_basis\":\"historical-pre-P3-control-sites\",\"warmups\":3,\"samples_ns\":{samples:?},\"scope\":\"actual finite action executor with empty actions; binding, entry, final checkpoint and publication outside timer; not geometric work or a replacement benchmark\"}}"
+        "{{\"schema\":\"baozi-observed-unit-diagnostic/v4\",\"actions\":{ACTIONS},\"action_count_basis\":\"historical-pre-P3-control-sites\",\"work_action_contract\":\"typed-scene-preparation-actions/v14\",\"warmups\":3,\"samples_ns\":{samples:?},\"scope\":\"actual direct action executor with empty actions; startup, entry, final checkpoint and no-output completion outside timer; not geometric work or a replacement benchmark\"}}"
     );
 }

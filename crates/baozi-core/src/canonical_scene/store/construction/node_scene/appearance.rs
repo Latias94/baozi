@@ -19,7 +19,7 @@ use super::{NodeSceneConstructionRejection, SceneConstructionRejection};
 pub(in crate::canonical_scene::store) fn retain_appearance<O, PP, U, P, D>(
     execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
     construction: AppearanceConstruction<'_>,
-) -> Result<AppearanceStorage, SceneConstructionRejection<P, D>>
+) -> Result<AppearanceStorage, SceneConstructionRejection<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
@@ -28,7 +28,7 @@ where
     D: Copy + Ord + Debug + Send + Sync + 'static,
 {
     let shape = construction.storage_plan();
-    let plan_error = StoreRuntimeError::<P, D>::Plan;
+    let plan_error = StoreRuntimeError::<D>::Plan;
     let rows = execution
         .try_retain_storage(
             shape.rows_capacities().map_err(plan_error)?,
@@ -49,7 +49,7 @@ where
             shape.payload_capacities().map_err(plan_error)?,
             shape.payload_work().map_err(plan_error)?,
             u64::try_from(shape.name_bytes())
-                .map_err(|_| StoreRuntimeError::<P, D>::AccountingOverflow)?,
+                .map_err(|_| StoreRuntimeError::<D>::AccountingOverflow)?,
             |control| {
                 construction
                     .build_payloads(control)
@@ -60,9 +60,9 @@ where
     Ok(AppearanceStorage { rows, payloads })
 }
 
-fn map_appearance_build<P, D>(
-    error: AppearanceStorageBuildError<StoreRuntimeError<P, D>>,
-) -> StoreOutputStorageBuildError<AppearanceAuthoringSemanticError, P, D> {
+fn map_appearance_build<D>(
+    error: AppearanceStorageBuildError<StoreRuntimeError<D>>,
+) -> StoreOutputStorageBuildError<AppearanceAuthoringSemanticError, D> {
     match error {
         AppearanceStorageBuildError::Storage(error) => {
             StoreOutputStorageBuildError::Runtime(map_build(error))
@@ -73,11 +73,10 @@ fn map_appearance_build<P, D>(
     }
 }
 
-fn map_rejection<P, D>(
-    error: StoreOutputStorageBuildError<AppearanceAuthoringSemanticError, P, D>,
-) -> NodeSceneConstructionRejection<StoreRuntimeError<P, D>>
+fn map_rejection<D>(
+    error: StoreOutputStorageBuildError<AppearanceAuthoringSemanticError, D>,
+) -> NodeSceneConstructionRejection<StoreRuntimeError<D>>
 where
-    P: Copy + Ord + Debug + Send + Sync + 'static,
     D: Copy + Ord + Debug + Send + Sync + 'static,
 {
     match error {

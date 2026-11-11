@@ -154,7 +154,7 @@ impl std::ops::Deref for ImportStoreSessionOwner {
 
 #[derive(Debug)]
 pub(crate) enum ImportStoreSessionStartError {
-    Start(StoreRuntimeError<ImportLedgerPhase, ImportDimension>),
+    Start(StoreRuntimeError<ImportDimension>),
     Storage(ScopeAbortCause),
 }
 
@@ -430,8 +430,8 @@ impl std::error::Error for ImportStoreHostError {
     }
 }
 
-impl From<StoreRuntimeError<ImportLedgerPhase, ImportDimension>> for ImportStoreHostError {
-    fn from(cause: StoreRuntimeError<ImportLedgerPhase, ImportDimension>) -> Self {
+impl From<StoreRuntimeError<ImportDimension>> for ImportStoreHostError {
+    fn from(cause: StoreRuntimeError<ImportDimension>) -> Self {
         match cause {
             StoreRuntimeError::Control(cause) => Self::Control(cause),
             StoreRuntimeError::Ledger(cause) => Self::Ledger(cause),

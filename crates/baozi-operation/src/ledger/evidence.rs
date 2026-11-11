@@ -257,9 +257,9 @@ mod tests {
         let observed_bytes = Arc::new(AtomicU64::new(0));
         let mut selected = DynamicStorage::Shared(Arc::clone(&storage));
         let mut evidence = StorageCandidate::try_with_capacity(
-            StorageOwner::Dynamic(&mut selected),
+            StorageOwner(&mut selected),
             1,
-            LedgerEvidencePurpose::Publication,
+            LedgerEvidencePurpose::Progress,
         )
         .expect("evidence admission");
         evidence.values.push(DropProbe {
@@ -298,9 +298,9 @@ mod tests {
             let storage = storage();
             let mut selected = DynamicStorage::Shared(Arc::clone(&storage));
             let (mut evidence, plan) = StorageCandidate::<(), (), u64>::admit(
-                StorageOwner::Dynamic(&mut selected),
+                StorageOwner(&mut selected),
                 3,
-                LedgerEvidencePurpose::Publication,
+                LedgerEvidencePurpose::Progress,
             )
             .expect("evidence envelope admission");
             {
@@ -318,13 +318,13 @@ mod tests {
                 test_fail_next_evidence_allocation();
             }
             let error = evidence
-                .allocate(plan, LedgerEvidencePurpose::Publication)
+                .allocate(plan, LedgerEvidencePurpose::Progress)
                 .expect_err("injected allocation or capacity failure");
             if over_envelope {
                 assert!(matches!(
                     error,
                     LedgerEvidenceError::Capacity {
-                        purpose: LedgerEvidencePurpose::Publication,
+                        purpose: LedgerEvidencePurpose::Progress,
                         cause: CapacityPlanError::CapacityEnvelopeViolated { .. },
                     }
                 ));
@@ -332,7 +332,7 @@ mod tests {
                 assert!(matches!(
                     error,
                     LedgerEvidenceError::AllocationFailed {
-                        purpose: LedgerEvidencePurpose::Publication,
+                        purpose: LedgerEvidencePurpose::Progress,
                         requested_bytes: 32,
                     }
                 ));
@@ -356,7 +356,7 @@ mod tests {
             let baseline = storage.read().current_administrative_bytes;
             let (mut values, mut retained_bytes) =
                 StorageCandidate::<_, _, u64>::try_with_capacity(
-                    StorageOwner::Dynamic(&mut storage),
+                    StorageOwner(&mut storage),
                     4,
                     LedgerEvidencePurpose::Progress,
                 )
@@ -379,7 +379,7 @@ mod tests {
                     retained_bytes = 0;
                 }
                 let result = try_grow_selected_evidence_vec(
-                    StorageOwner::Dynamic(&mut storage),
+                    StorageOwner(&mut storage),
                     &mut values,
                     3,
                     &mut retained_bytes,
@@ -452,7 +452,7 @@ mod tests {
                 }
                 assert!(
                     try_grow_selected_evidence_vec(
-                        StorageOwner::Dynamic(&mut storage),
+                        StorageOwner(&mut storage),
                         &mut values,
                         desired_capacity,
                         &mut retained_bytes,
@@ -475,7 +475,7 @@ mod tests {
                 );
             }
             try_grow_selected_evidence_vec(
-                StorageOwner::Dynamic(&mut storage),
+                StorageOwner(&mut storage),
                 &mut values,
                 desired_capacity,
                 &mut retained_bytes,

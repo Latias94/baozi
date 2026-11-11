@@ -274,18 +274,10 @@ impl PhysicalStorageAccountFactorySnapshot {
 pub enum AccountPoisonReason {
     /// A retained payload, backing allocation, or final owner could not prove release.
     RetainedStorageReleaseUnverified = 1,
-    /// A retained builder unwound after admission and could have escaped storage.
-    RetainedBuilderPanicked = 2,
     /// A coupled storage/attribution ownership graph had to be abandoned intact.
     OwnershipGraphUnverified = 3,
-    /// Primary publication binding unwound after it could have mutated a prefix.
-    PrimaryPublicationBindingPanicked = 4,
     /// A verified storage release found inconsistent physical accounting counters.
     CounterInvariantViolated = 5,
-    /// Terminal ledger evidence could not prove a complete frozen snapshot before publication.
-    TerminalEvidenceFreezeUnverified = 6,
-    /// Terminal ledger evidence construction violated its prequalified catalog or capacity.
-    TerminalEvidenceConstructionUnverified = 7,
 }
 
 /// Fixed, inert evidence retained for the first physical-account poison event.
@@ -449,8 +441,8 @@ pub(super) fn quarantined_account_reason(account: AccountPoisoned) -> AccountPoi
 
 /// Fatal finalization containment after the account became quarantined.
 ///
-/// This error certifies that no exact prepared publication, minimal fallback, or handoff owner was
-/// produced. All uncertain retained ownership remains contained fail-closed.
+/// This error certifies that no accepted direct output was produced. All uncertain retained
+/// ownership remains contained fail-closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FinalizationContainmentError {
     account: AccountPoisoned,

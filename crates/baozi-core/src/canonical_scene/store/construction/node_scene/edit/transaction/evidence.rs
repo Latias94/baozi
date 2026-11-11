@@ -1,260 +1,206 @@
-//! Rooted remap evidence. The borrowed recipe never owns or duplicates the origin buffers.
+//! Concrete facts and admitted buffers copied from the source-bound selection plan.
 
 use baozi_operation::__retained_store_integration::authority::{
-    RetainedStoreWorkControl, StorePublicationLoan, TerminalStoreLineage,
+    RetainedStorage, StoreActionExecution,
 };
 use baozi_operation::{
-    OperationOwner, OutcomeEvidenceRecordRowWriter, OutcomeEvidenceSequenceRef,
-    OutcomeEvidenceStoreRef, ProgressPhase, ProgressUnit, RecordBlock, RecordPlan, SequencePlan,
-    StoreControlledError, StoreDimensionKey, StorePlanError, StoreRuntimeError,
+    CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey, StorePhaseKey,
+    StorePlanError, StoreRuntimeError,
 };
 
-use crate::provenance::OptionsDigest;
+use crate::identity::SceneGenerationId;
+use crate::space_conversion::TargetSpace;
 
-use super::{
-    EditRequest, EditStoragePlan, SceneEditEvidenceTag, SceneEditTarget,
-    SceneGeometryCornerOriginsTag, SceneGeometryFaceOffsetsTag, schema,
-};
+use super::selected::SceneGeometryTargetRow;
+use super::{EditStoragePlan, SceneEditRejection};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct SceneEditFacts {
-    pub(super) words: [u32; 13],
-    pub(super) digest: [u64; 4],
-    pub(super) units: [u64; 2],
+#[derive(Clone, Copy)]
+pub(super) struct SelectionFacts {
+    pub(super) reconstruction_work_items: u64,
+    pub(super) reconstructed_primitive_count: u32,
+    pub(super) removed_metadata: u32,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SpaceConversionFacts {
+    pub(super) source: TargetSpace,
+    pub(super) target: TargetSpace,
+    pub(super) assumed_mask: u8,
+    pub(super) reverse_winding: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum SceneEditFacts {
+    Selection(SelectionFacts),
+    SpaceConversion(SpaceConversionFacts),
 }
 
 impl SceneEditFacts {
     pub(super) fn space(resolved: super::ResolvedSceneSpaceConversion<'_>) -> Self {
-        let [sh, su, sf, sw] = super::space::space_words(resolved.source());
-        let [th, tu, tf, tw] = super::space::space_words(resolved.target());
-        Self {
-            words: [
-                schema::OPERATION_SPACE_CONVERSION,
-                sh,
-                su,
-                sf,
-                sw,
-                th,
-                tu,
-                tf,
-                tw,
-                u32::from(resolved.assumed_fields_mask()),
-                u32::from(resolved.reverses_winding()),
-                u32::from(resolved.changes_coordinates()),
-                0,
-            ],
-            digest: digest_words(resolved.options_digest()),
-            units: [
-                resolved.source().unit_scale_to_meters().to_bits(),
-                resolved.target().unit_scale_to_meters().to_bits(),
-            ],
-        }
-    }
-
-    fn write_prefix<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>(
-        self,
-        row: &mut OutcomeEvidenceRecordRowWriter<'_>,
-        control: &mut RetainedStoreWorkControl<'_, O, PP, U>,
-    ) -> Result<(), StoreControlledError> {
-        for word in [
-            schema::REVISION,
-            schema::OUTCOME_CHANGED,
-            schema::OPERATION_SEMANTIC_VERSION,
-        ]
-        .into_iter()
-        .chain(self.words)
-        {
-            control.run_unit(|| row.write_scalar(word))?;
-        }
-        for word in self.digest.into_iter().chain(self.units) {
-            control.run_unit(|| row.write_scalar(word))?;
-        }
-        Ok(())
-    }
-}
-
-pub(super) fn digest_words(options: OptionsDigest) -> [u64; 4] {
-    let bytes = options.as_bytes();
-    std::array::from_fn(|word| {
-        let start = word * 8;
-        u64::from_le_bytes(std::array::from_fn(|byte| bytes[start + byte]))
-    })
-}
-
-/// Concrete evidence recipe borrowing the production selection origin relation.
-#[derive(Clone, Copy)]
-pub(super) struct SceneEditEvidenceRecipe<'a> {
-    pub(super) facts: SceneEditFacts,
-    pub(super) replacement: EditRequest<'a>,
-    root: RecordPlan,
-}
-
-impl<'a> SceneEditEvidenceRecipe<'a> {
-    pub(super) fn new(
-        facts: SceneEditFacts,
-        replacement: EditRequest<'a>,
-    ) -> Result<Self, StorePlanError> {
-        Ok(Self {
-            facts,
-            replacement,
-            root: RecordPlan::new(1, schema::ROOT_FIELDS)?,
+        Self::SpaceConversion(SpaceConversionFacts {
+            source: resolved.source(),
+            target: resolved.target(),
+            assumed_mask: resolved.assumed_fields_mask(),
+            reverse_winding: resolved.reverses_winding(),
         })
     }
+}
 
-    const fn root_record_plan(&self) -> RecordPlan {
-        self.root
-    }
+pub(super) struct SelectionEvidenceBuffers {
+    pub(super) targets: Vec<SceneGeometryTargetRow>,
+    pub(super) corners: Vec<u32>,
+    pub(super) faces: Vec<u32>,
+}
 
-    fn corner_origins_plan(&self) -> Result<SequencePlan<u32>, StorePlanError> {
-        let fields = (self.facts.words[7] as usize)
-            .checked_add(schema::SELECTION_CORNER_PREFIX_FIELDS)
-            .ok_or(StorePlanError::SizeOverflow)?;
-        SequencePlan::new(fields)
-    }
-
-    fn face_offsets_plan(&self) -> Result<SequencePlan<u32>, StorePlanError> {
-        SequencePlan::new(self.facts.words[8] as usize)
-    }
-
-    /// Selected edits always root the counted origin pair, including a zero-origin relation.
-    /// Central validation follows every retained edge.
-    fn write_root_row<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>(
-        &self,
-        row: &mut OutcomeEvidenceRecordRowWriter<'_>,
-        origins: Option<(
-            OutcomeEvidenceSequenceRef<u32, SceneGeometryCornerOriginsTag>,
-            OutcomeEvidenceSequenceRef<u32, SceneGeometryFaceOffsetsTag>,
-        )>,
-        control: &mut RetainedStoreWorkControl<'_, O, PP, U>,
-    ) -> Result<(), StoreControlledError> {
-        self.facts.write_prefix(row, control)?;
-        match origins {
-            Some((corners, faces)) => {
-                control.run_unit(|| row.write_sequence_ref(corners))?;
-                control.run_unit(|| row.write_sequence_ref(faces))?;
-            }
-            None => {
-                control.run_unit(|| row.write_scalar(0_u8))?;
-                control.run_unit(|| row.write_scalar(0_u8))?;
-            }
-        }
-        Ok(())
+impl SelectionEvidenceBuffers {
+    pub(super) fn retained_members(&self) -> u64 {
+        u64::from(!self.targets.is_empty())
+            + u64::from(!self.corners.is_empty())
+            + u64::from(!self.faces.is_empty())
     }
 }
 
-/// Minted only after the closed writer completes every immutable member from the checked plan.
-/// The origin references and lengths describe those exact completed copies, not caller claims.
-pub(super) struct SceneEditEvidenceReceipt {
-    root: OutcomeEvidenceStoreRef<RecordBlock, SceneEditEvidenceTag>,
-    facts: SceneEditFacts,
-    target: SceneEditTarget,
-    origins: Option<super::validation::SceneEditOrigins>,
-    origin_fields: (usize, usize),
+/// Fully owned before completion; generation binding only moves these admitted owners.
+pub(super) enum SceneEditEvidenceDraft {
+    Selection {
+        input_generation: SceneGenerationId,
+        facts: SelectionFacts,
+        buffers: RetainedStorage<SelectionEvidenceBuffers>,
+    },
+    SpaceConversion {
+        input_generation: SceneGenerationId,
+        facts: SpaceConversionFacts,
+    },
 }
 
-impl SceneEditEvidenceReceipt {
-    pub(super) const fn root(&self) -> OutcomeEvidenceStoreRef<RecordBlock, SceneEditEvidenceTag> {
-        self.root
-    }
-    pub(super) const fn facts(&self) -> SceneEditFacts {
-        self.facts
-    }
-    pub(super) const fn target(&self) -> SceneEditTarget {
-        self.target
-    }
-    pub(super) const fn origins(&self) -> Option<super::validation::SceneEditOrigins> {
-        self.origins
-    }
-    pub(super) const fn origin_fields(&self) -> (usize, usize) {
-        self.origin_fields
-    }
-}
-
-/// The checked plan and borrowed source feed only this closed writer. Each completed sequence
-/// is immutable and its writer enforces the exact planned length. Qualification checks the
-/// resulting root and closure; it never replays the same model-sized copy as validation work.
 pub(super) fn build_evidence<O, PP, U>(
-    loan: &mut StorePublicationLoan<'_, O, PP, U, TerminalStoreLineage>,
-    recipe: &SceneEditEvidenceRecipe<'_>,
+    execution: &mut StoreActionExecution<'_, O, PP, U>,
     storage: EditStoragePlan<'_>,
-    work_dimension: StoreDimensionKey,
-) -> Result<SceneEditEvidenceReceipt, StoreRuntimeError>
+    facts: SceneEditFacts,
+    input_generation: SceneGenerationId,
+    phase: StorePhaseKey,
+    dimension: StoreDimensionKey,
+) -> Result<SceneEditEvidenceDraft, SceneEditRejection>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
 {
-    let mut origin_fields = (0, 0);
-    let origins = if let EditStoragePlan::Selection(plan) = storage {
-        let EditRequest::Selection { replacements, .. } = recipe.replacement else {
-            return Err(StoreRuntimeError::ConstructionInvariantUnverified);
-        };
-        let corner_plan = recipe
-            .corner_origins_plan()
-            .map_err(StoreRuntimeError::Plan)?;
-        let face_plan = recipe
-            .face_offsets_plan()
-            .map_err(StoreRuntimeError::Plan)?;
-        origin_fields = (corner_plan.element_count(), face_plan.element_count());
-        let corners = loan.try_retain_outcome_evidence_sequence_controlled(
-            corner_plan,
-            work_dimension,
-            SceneGeometryCornerOriginsTag,
-            |writer, control| {
-                control.run_unit(|| writer.push(recipe.facts.words[7]))?;
-                for edit in replacements {
-                    control.poll()?;
+    match (storage, facts) {
+        (EditStoragePlan::ConvertSpace(_), SceneEditFacts::SpaceConversion(facts)) => {
+            Ok(SceneEditEvidenceDraft::SpaceConversion {
+                input_generation,
+                facts,
+            })
+        }
+        (EditStoragePlan::Selection(plan), SceneEditFacts::Selection(facts)) => {
+            let (corner_count, face_count) = super::selected::evidence_counts(plan)
+                .ok_or(StorePlanError::SizeOverflow)
+                .map_err(StoreRuntimeError::Plan)?;
+            let capacities = [
+                CapacityPlan::for_type::<SceneGeometryTargetRow>(0, 0, plan.edits().len()),
+                CapacityPlan::for_type::<u32>(0, 0, corner_count),
+                CapacityPlan::for_type::<u32>(0, 0, face_count),
+            ]
+            .map(|plan| plan.map_err(|cause| StoreRuntimeError::Plan(cause.into())));
+            let [targets, corners, faces] = capacities;
+            let capacities = [targets?, corners?, faces?];
+            let bytes = capacities
+                .iter()
+                .try_fold(0_u64, |total, plan| {
+                    total
+                        .checked_add(plan.envelope_delta_bytes()?)
+                        .ok_or(baozi_operation::CapacityPlanError::CapacityOverflow)
+                })
+                .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
+            let allocations = capacities
+                .iter()
+                .filter(|plan| plan.desired_capacity() != 0)
+                .count() as u64;
+            let mut reservation =
+                execution.reserve_retained(phase, dimension, bytes, allocations)?;
+            let mut buffers = SelectionEvidenceBuffers {
+                targets: Vec::new(),
+                corners: Vec::new(),
+                faces: Vec::new(),
+            };
+            let result = (|| {
+                buffers
+                    .targets
+                    .try_reserve_exact(capacities[0].allocator_additional())
+                    .map_err(|_| StoreRuntimeError::AllocationFailed)?;
+                buffers
+                    .corners
+                    .try_reserve_exact(capacities[1].allocator_additional())
+                    .map_err(|_| StoreRuntimeError::AllocationFailed)?;
+                buffers
+                    .faces
+                    .try_reserve_exact(capacities[2].allocator_additional())
+                    .map_err(|_| StoreRuntimeError::AllocationFailed)?;
+                let actual = capacities
+                    .into_iter()
+                    .zip([
+                        buffers.targets.capacity(),
+                        buffers.corners.capacity(),
+                        buffers.faces.capacity(),
+                    ])
+                    .try_fold(0_u64, |total, (plan, capacity)| {
+                        total
+                            .checked_add(plan.finish(0, capacity)?)
+                            .ok_or(baozi_operation::CapacityPlanError::CapacityOverflow)
+                    })
+                    .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
+                execution.resize(&mut reservation, actual)?;
+                for (index, edit) in plan.edits().iter().enumerate() {
+                    execution.checkpoint()?;
+                    execution.begin_action(1)?;
+                    let row = super::selected::target_row(plan, index)
+                        .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
+                    if row.input_target.generation() != input_generation
+                        || row.corner_range.as_ref().is_some_and(|range| {
+                            range.start != buffers.corners.len() || range.end > corner_count
+                        })
+                        || row.face_range.as_ref().is_some_and(|range| {
+                            range.start != buffers.faces.len() || range.end > face_count
+                        })
+                    {
+                        return Err(StoreRuntimeError::ConstructionInvariantUnverified);
+                    }
+                    buffers.targets.push(row);
+                    execution.complete_action()?;
                     if let Some(origins) = edit.origins {
                         for triangle in origins.triangles {
                             for &corner in triangle {
-                                control.run_unit(|| writer.push(corner))?;
+                                execution.begin_action(1)?;
+                                buffers.corners.push(corner);
+                                execution.complete_action()?;
                             }
                         }
-                    }
-                }
-                Ok(())
-            },
-        )?;
-        let faces = loan.try_retain_outcome_evidence_sequence_controlled(
-            face_plan,
-            work_dimension,
-            SceneGeometryFaceOffsetsTag,
-            |writer, control| {
-                for index in 0..plan.edits().len() {
-                    control.poll()?;
-                    for word in super::selected::target_words(plan, index) {
-                        control.run_unit(|| writer.push(word))?;
-                    }
-                }
-                for edit in plan.edits() {
-                    control.poll()?;
-                    if let Some(origins) = edit.origins {
                         for &offset in origins.face_offsets {
-                            control.run_unit(|| writer.push(offset))?;
+                            execution.begin_action(1)?;
+                            buffers.faces.push(offset);
+                            execution.complete_action()?;
                         }
                     }
                 }
+                if buffers.targets.len() != capacities[0].desired_capacity()
+                    || buffers.corners.len() != corner_count
+                    || buffers.faces.len() != face_count
+                {
+                    return Err(StoreRuntimeError::ConstructionInvariantUnverified);
+                }
                 Ok(())
-            },
-        )?;
-        Some((corners, faces))
-    } else {
-        None
-    };
-    let root = loan.try_retain_outcome_evidence_records_controlled(
-        recipe.root_record_plan(),
-        work_dimension,
-        SceneEditEvidenceTag,
-        |writer, control| {
-            writer.write_row_controlled(|row| recipe.write_root_row(row, origins, control))
-        },
-    )?;
-    Ok(SceneEditEvidenceReceipt {
-        root,
-        facts: recipe.facts,
-        target: recipe.replacement.target(),
-        origins: origins
-            .map(|(corners, faces)| super::validation::SceneEditOrigins { corners, faces }),
-        origin_fields,
-    })
+            })();
+            if let Err(cause) = result {
+                reservation.release_storage(buffers);
+                return Err(cause.into());
+            }
+            Ok(SceneEditEvidenceDraft::Selection {
+                input_generation,
+                facts,
+                buffers: reservation.bind_storage(buffers)?,
+            })
+        }
+        _ => Err(SceneEditRejection::construction_invariant()),
+    }
 }

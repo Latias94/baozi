@@ -3,13 +3,11 @@
 use super::*;
 mod exclusive;
 use crate::retained::{ExecutionError, ExecutionOrdinaryStorage};
+pub(super) use exclusive::execute_store_output_parts;
 pub use exclusive::{
     StoreActionExecution, StoreExtensionResult, StoreFailureStorage, StoreImporterBoundary,
     StoreInvocation, StoreInvocationLayout, StoreInvocationServices, StoreOutputExecution,
     StoreOutputStorageBuildControl,
-};
-pub(super) use exclusive::{
-    execute_store_action_parts, execute_store_output_parts, execute_store_parts,
 };
 
 /// Ordinary storage and real poll authority, borrowing no numeric work or progress state.
@@ -18,13 +16,13 @@ pub struct StoreOrdinaryStorage<'b, 'op: 'b, O, PP, U, P = StorePhaseKey, D = St
 }
 
 /// Runtime failures used by host service and action boundaries.
-pub type StoreInvocationError<P = StorePhaseKey, D = StoreDimensionKey> = StoreRuntimeError<P, D>;
+pub type StoreInvocationError<D = StoreDimensionKey> = StoreRuntimeError<D>;
 
-pub(super) fn map_execution_error<P, D>(cause: ExecutionError<D>) -> StoreRuntimeError<P, D> {
+pub(super) fn map_execution_error<D>(cause: ExecutionError<D>) -> StoreRuntimeError<D> {
     match cause {
         ExecutionError::Control(cause) => StoreRuntimeError::Control(cause),
         ExecutionError::Ledger(cause) => StoreRuntimeError::Ledger(cause),
-        ExecutionError::Stopped => StoreRuntimeError::FallbackOnly,
+        ExecutionError::Stopped => StoreRuntimeError::ExecutionStopped,
     }
 }
 
@@ -37,7 +35,7 @@ fn resize_store_reservation<
     failure: &std::cell::Cell<Option<crate::retained::PreparationFailureCode>>,
     reservation: &mut RetainedStoreReservation<O, P, D>,
     bytes: u64,
-) -> Result<(), StoreRuntimeError<P, D>> {
+) -> Result<(), StoreRuntimeError<D>> {
     if reservation
         .physical
         .as_ref()
@@ -82,7 +80,7 @@ impl<
         }
     }
     /// Uses this invocation's actual ordinary checkpoint without delivering progress.
-    pub fn checkpoint(&mut self) -> Result<(), StoreRuntimeError<P, D>> {
+    pub fn checkpoint(&mut self) -> Result<(), StoreRuntimeError<D>> {
         self.raw.checkpoint().map_err(map_execution_error)
     }
     /// Ordinary live capacity; no retained physical lease or Internal share work.
@@ -91,7 +89,7 @@ impl<
         phase: P,
         dimension: D,
         bytes: u64,
-    ) -> Result<RetainedStoreReservation<O, P, D>, StoreRuntimeError<P, D>> {
+    ) -> Result<RetainedStoreReservation<O, P, D>, StoreRuntimeError<D>> {
         self.raw
             .storage
             .validate_labels(phase, dimension)
@@ -112,7 +110,7 @@ impl<
         &self,
         reservation: &mut RetainedStoreReservation<O, P, D>,
         bytes: u64,
-    ) -> Result<(), StoreRuntimeError<P, D>> {
+    ) -> Result<(), StoreRuntimeError<D>> {
         self.raw.running().map_err(map_execution_error)?;
         resize_store_reservation(&self.raw.storage, self.raw.failure, reservation, bytes)
     }

@@ -8,6 +8,7 @@ use super::{
 use crate::ledger::ExclusiveStorage;
 use std::{cell::Cell, fmt};
 
+#[derive(Debug)]
 pub(crate) enum ExecutionError<D> {
     Control(ControlCause),
     Ledger(LedgerCause<D>),

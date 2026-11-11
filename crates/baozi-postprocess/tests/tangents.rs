@@ -174,8 +174,6 @@ fn assert_rejected(
     assert_eq!(resources.current_live_bytes(), 0);
     assert_eq!(resources.active_reservations(), 0);
     assert_eq!(resources.committed_scene_outputs(), 0);
-    let error = failure;
-    drop(error);
     assert_eq!(snapshot(&scene).digest(), before.digest());
     scene
 }
@@ -633,18 +631,10 @@ fn precancelled_generation_returns_the_input_and_releases_resources() {
 
 #[test]
 fn tight_selected_work_budget_rejects_indexed_generation_before_output_allocation() {
-    // Keep the original protected failure work, then admit only a short tangent-read
-    // prefix after inline singleton selection, before a corner-sized output exists.
-    let protected = baozi_core::__scene_integration::integration::SceneEditTransaction::
-        failure_terminal_work_requirement()
-        .unwrap();
     // Lean discovery reads the target/header and three attribute descriptors plus the end.
     const DISCOVERY_WORK: u64 = 6;
-    let work_limit = protected
-        .attempted_work_limit()
-        .checked_add(12 + DISCOVERY_WORK)
-        .unwrap();
-    assert!(work_limit <= 150);
+    // Eighteen direct startup and input-read actions stop before the first output allocation.
+    let work_limit = DISCOVERY_WORK + 18;
     let (mut scene, import_evidence) = import_fixture(Fixture::WorkLimit).into_parts();
     let input = primitive(&scene);
     let target = input.id();
@@ -696,27 +686,43 @@ fn tight_selected_work_budget_rejects_indexed_generation_before_output_allocatio
         source:
             baozi_operation::StoreRuntimeError::Ledger(baozi_operation::LedgerCause::LimitExceeded {
                 class: baozi_operation::CounterClass::Attempted,
+                dimension,
                 value,
                 limit,
-                ..
             }),
     }) = preparation.cause()
     else {
         panic!("expected the actual tangent work admission failure, found {preparation:?}")
     };
     assert_eq!(*value, limit + 1);
-    assert!(*limit <= work_limit);
+    assert_eq!(*limit, work_limit - DISCOVERY_WORK);
+    let tangent = std::error::Error::source(preparation.cause())
+        .unwrap()
+        .downcast_ref::<TangentCause>()
+        .expect("preparation retains the original tangent cause");
+    let runtime = std::error::Error::source(tangent)
+        .unwrap()
+        .downcast_ref::<baozi_operation::StoreRuntimeError>()
+        .expect("the real work denial remains in the error source chain");
+    assert!(matches!(
+        runtime,
+        baozi_operation::StoreRuntimeError::Ledger(baozi_operation::LedgerCause::LimitExceeded {
+            dimension: original_dimension,
+            class: baozi_operation::CounterClass::Attempted,
+            value: original_value,
+            limit: original_limit,
+        }) if original_dimension == dimension && original_value == value && original_limit == limit
+    ));
     let resources = preparation.resources().unwrap();
+    assert!(resources.resolve_dimension(*dimension).is_some());
     assert_eq!(resources.attempted_work_actions(), DISCOVERY_WORK + *value);
-    assert!(resources.consumed_work_actions() <= DISCOVERY_WORK + *limit);
-    assert!(resources.consumed_work_actions() <= work_limit);
-    assert!(resources.attempted_work_actions() >= resources.consumed_work_actions());
+    assert_eq!(resources.attempted_work_actions(), work_limit + 1);
+    assert_eq!(resources.consumed_work_actions(), work_limit);
     assert!(resources.peak_staging_bytes() < 909_093 * std::mem::size_of::<[f32; 4]>() as u64);
     assert_eq!(resources.current_live_bytes(), 0);
     assert_eq!(resources.active_reservations(), 0);
     assert_eq!(resources.committed_scene_outputs(), 0);
-    let error = failure;
-    drop(error);
+    assert_eq!(resources.published_outcome_evidence_members(), 0);
     assert_eq!(
         scene.capture_snapshot(limits).unwrap().digest(),
         before.digest()

@@ -1,6 +1,11 @@
+#![allow(
+    clippy::result_large_err,
+    reason = "actual storage construction fixtures preserve allocation-free inline failures"
+)]
+
 use super::*;
 use crate::concrete_store::tests::{
-    TestKeys, TestOwner, TestProgress, TestUnit, test_account, test_factory, test_operation_plan,
+    TestOwner, TestProgress, TestUnit, direct_operation, test_account, test_factory,
 };
 use crate::{CancellationSignal, CancellationToken, OperationControl, PhysicalStorageAccount};
 use std::convert::Infallible;
@@ -11,31 +16,17 @@ use std::sync::{
 
 type Execution<'a> = StoreOutputExecution<'a, TestOwner, TestProgress, TestUnit>;
 
-fn policy(keys: TestKeys) -> StoreOutputPolicy {
-    StoreOutputPolicy {
-        phase: keys.phase,
-        work_dimension: keys.work_dimension,
-        scratch_dimension: keys.dimension,
-        retained_dimension: keys.dimension,
-        output_dimension: keys.dimension,
-        evidence_dimension: keys.dimension,
-        semantic_bytes_dimension: None,
-    }
-}
-
 fn run_factory_case(
     work_limit: u64,
     control: OperationControl<TestProgress, TestUnit>,
     body: impl FnOnce(&mut Execution<'_>, &PhysicalStorageAccount) -> Result<(), StoreRuntimeError>,
 ) -> (Result<(), StoreRuntimeError>, (u64, u64, u64)) {
-    let account = test_account(&test_factory());
-    let mut root = StoreInvocationRoot::<TestOwner, TestProgress, TestUnit>::new();
-    let (ledger, start, keys) = test_operation_plan(u64::MAX, work_limit, work_limit, 1);
-    let mut operation =
-        RetainedStoreOperation::try_start(&mut root, control, ledger, &account, start).unwrap();
+    let factory = test_factory();
+    let (mut operation, keys) = direct_operation(control, test_account(&factory), work_limit);
     let mut counters = (0, 0, 0);
-    let result = operation.with_output_execution(policy(keys), None, |execution| {
-        let result = body(execution, &account);
+    let result = operation.with_output_execution(|execution| {
+        let account = execution.actions.context.parts.account;
+        let result = body(execution, account);
         counters = execution
             .actions
             .context
@@ -52,10 +43,9 @@ fn run_factory_case(
             .expect("the factory must resolve its original producer envelope");
         result
     });
-    drop(operation.prepare_minimal_fallback(29).unwrap());
-    drop(root);
-    assert!(!account.snapshot().poisoned());
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
+    assert!(!operation.account().snapshot().poisoned());
+    drop(operation);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
     (result, counters)
 }
 
@@ -310,70 +300,62 @@ fn factory_cancellation_uses_the_invocations_shared_256_cost_credit() {
 #[test]
 fn factory_panics_release_pending_without_completing_the_panicking_action() {
     for (in_preparation, prior_cancellation) in [(false, false), (true, false), (false, true)] {
-        let account = test_account(&test_factory());
+        let factory = test_factory();
         let token = CancellationToken::new();
-        let mut root = StoreInvocationRoot::<TestOwner, TestProgress, TestUnit>::new();
-        let (ledger, start, keys) = test_operation_plan(u64::MAX, u64::MAX, u64::MAX, 1);
-        let mut operation = RetainedStoreOperation::try_start(
-            &mut root,
+        let (mut operation, keys) = direct_operation(
             OperationControl::default().with_cancellation(token.clone()),
-            ledger,
-            &account,
-            start,
-        )
-        .unwrap();
+            test_account(&factory),
+            u64::MAX,
+        );
+        let baseline = operation.account().snapshot();
         let mut completed = 0;
         let mut counters = (0, 0, 0);
-        let result = operation.with_output_execution::<(), StoreRuntimeError>(
-            policy(keys),
-            None,
-            |execution| {
-                let built = execution.try_retain_storage_prepared::<(), (), Infallible, 0>(
-                    [],
-                    5,
-                    0,
-                    |execution| {
-                        if prior_cancellation {
-                            execution.run_copy(256, || token.cancel())?;
-                        }
-                        if in_preparation {
-                            execution.run_unit(|| ())?;
-                            execution.run_unit::<()>(|| panic!("prepare action panic"))?;
-                        }
-                        Ok(())
-                    },
-                    |(), control| {
-                        if prior_cancellation {
-                            let cause = control.run_unit(|| completed += 1).unwrap_err();
-                            assert!(cause.control_cause().is_some());
-                            panic!("factory panic after its original control rejection");
-                        }
-                        for _ in 0..2 {
-                            control.run_unit(|| completed += 1)?;
-                        }
-                        control.run_unit::<()>(|| panic!("factory action panic"))?;
-                        unreachable!()
-                    },
-                );
-                execution
-                    .actions
-                    .context
-                    .parts
-                    .work
-                    .check_quiescent()
-                    .expect("caught panic must release the original pending work");
-                counters = execution
-                    .actions
-                    .context
-                    .parts
-                    .work
-                    .counters(keys.work_dimension)
-                    .unwrap();
-                built
-                    .map(drop)
-                    .map_err(StoreOutputStorageBuildError::into_runtime)
-            },
-        );
+        let result = operation.with_output_execution::<(), StoreRuntimeError>(|execution| {
+            let built = execution.try_retain_storage_prepared::<(), (), Infallible, 0>(
+                [],
+                5,
+                0,
+                |execution| {
+                    if prior_cancellation {
+                        execution.run_copy(256, || token.cancel())?;
+                    }
+                    if in_preparation {
+                        execution.run_unit(|| ())?;
+                        execution.run_unit::<()>(|| panic!("prepare action panic"))?;
+                    }
+                    Ok(())
+                },
+                |(), control| {
+                    if prior_cancellation {
+                        let cause = control.run_unit(|| completed += 1).unwrap_err();
+                        assert!(cause.control_cause().is_some());
+                        panic!("factory panic after its original control rejection");
+                    }
+                    for _ in 0..2 {
+                        control.run_unit(|| completed += 1)?;
+                    }
+                    control.run_unit::<()>(|| panic!("factory action panic"))?;
+                    unreachable!()
+                },
+            );
+            execution
+                .actions
+                .context
+                .parts
+                .work
+                .check_quiescent()
+                .expect("caught panic must release the original pending work");
+            counters = execution
+                .actions
+                .context
+                .parts
+                .work
+                .counters(keys.work_dimension)
+                .unwrap();
+            built
+                .map(drop)
+                .map_err(StoreOutputStorageBuildError::into_runtime)
+        });
         if prior_cancellation {
             assert!(matches!(result, Err(StoreRuntimeError::Control(_))));
             assert_eq!(completed, 0);
@@ -387,11 +369,10 @@ fn factory_panics_release_pending_without_completing_the_panicking_action() {
             assert_eq!(completed, 2);
             assert_eq!(counters, (5, 2, 0));
         }
-        assert!(account.snapshot().poisoned());
-        let retained = account.snapshot().live_retained_allocations();
+        let contained = operation.account().snapshot();
+        assert!(contained.poisoned());
+        assert!(contained.live_retained_allocations() > baseline.live_retained_allocations());
         drop(operation);
-        drop(root);
-        assert!(account.snapshot().poisoned());
-        assert!(account.snapshot().live_retained_allocations() <= retained);
+        assert_eq!(factory.snapshot().live_accounts(), 1);
     }
 }

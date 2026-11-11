@@ -2,9 +2,6 @@ use super::*;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub(super) mod finite;
-use finite::{FiniteStorage, FiniteStorageRead, FiniteStorageWrite};
-
 static NEXT_LEDGER_IDENTITY: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,7 +30,6 @@ pub(super) fn phase_positions_are_valid<P>(
     phases: &[PhaseEntry<P>],
     phase_state_count: usize,
     phase_staging_count: usize,
-    last_completed_position: Option<usize>,
 ) -> bool {
     let phase_count = phases.len();
     phase_count == phase_state_count
@@ -45,7 +41,6 @@ pub(super) fn phase_positions_are_valid<P>(
                 .count()
                 == 1
         })
-        && last_completed_position.is_none_or(|position| position < phase_count)
 }
 
 #[derive(Debug)]
@@ -64,154 +59,61 @@ pub(super) enum StorageWrite<'storage, P, D> {
     Shared(StorageGuard<'storage, P, D>),
 }
 
-pub(super) enum StorageOwner<'storage, P, D> {
-    Dynamic(&'storage mut DynamicStorage<P, D>),
-    Finite(&'storage mut FiniteStorage<P, D>),
-}
-
-pub(super) enum StorageRef<'storage, P, D> {
-    Dynamic(&'storage DynamicStorage<P, D>),
-    Finite(&'storage FiniteStorage<P, D>),
-}
+pub(super) struct StorageOwner<'storage, P, D>(pub(super) &'storage mut DynamicStorage<P, D>);
+pub(super) struct StorageRef<'storage, P, D>(pub(super) &'storage DynamicStorage<P, D>);
 
 impl<P, D> StorageRef<'_, P, D> {
     pub(super) fn read(&self) -> SelectedStorageRead<'_, P, D> {
-        match self {
-            Self::Dynamic(owner) => SelectedStorageRead::Dynamic(owner.read()),
-            Self::Finite(owner) => SelectedStorageRead::Finite(owner.read()),
-        }
-    }
-
-    pub(super) fn shared(&self) -> Option<&SharedStorage<P, D>> {
-        match self {
-            Self::Dynamic(owner) => owner.shared(),
-            Self::Finite(owner) => owner.shared(),
-        }
-    }
-
-    pub(super) fn owns(&self, owner: &SharedStorage<P, D>) -> bool {
-        self.shared()
-            .is_some_and(|shared| Arc::ptr_eq(shared, owner))
+        SelectedStorageRead(self.0.read())
     }
 }
 
-pub(super) enum SelectedStorageRead<'storage, P, D> {
-    Dynamic(StorageRead<'storage, P, D>),
-    Finite(FiniteStorageRead<'storage, P, D>),
-}
-
-pub(super) enum SelectedStorageWrite<'storage, P, D> {
-    Dynamic(StorageWrite<'storage, P, D>),
-    Finite(FiniteStorageWrite<'storage, P, D>),
-}
+pub(super) struct SelectedStorageRead<'storage, P, D>(StorageRead<'storage, P, D>);
+pub(super) struct SelectedStorageWrite<'storage, P, D>(StorageWrite<'storage, P, D>);
 
 impl<P, D> StorageOwner<'_, P, D> {
+    #[cfg(test)]
     pub(super) fn as_read(&self) -> StorageRef<'_, P, D> {
-        match self {
-            Self::Dynamic(owner) => StorageRef::Dynamic(owner),
-            Self::Finite(owner) => StorageRef::Finite(owner),
-        }
+        StorageRef(self.0)
     }
-
     pub(super) fn reborrow(&mut self) -> StorageOwner<'_, P, D> {
-        match self {
-            Self::Dynamic(owner) => StorageOwner::Dynamic(owner),
-            Self::Finite(owner) => StorageOwner::Finite(owner),
-        }
+        StorageOwner(self.0)
     }
-
     pub(super) fn read(&self) -> SelectedStorageRead<'_, P, D> {
-        match self {
-            Self::Dynamic(owner) => SelectedStorageRead::Dynamic(owner.read()),
-            Self::Finite(owner) => SelectedStorageRead::Finite(owner.read()),
-        }
+        SelectedStorageRead(self.0.read())
     }
-
     pub(super) fn write(&mut self) -> SelectedStorageWrite<'_, P, D> {
-        match self {
-            Self::Dynamic(owner) => SelectedStorageWrite::Dynamic(owner.write()),
-            Self::Finite(owner) => SelectedStorageWrite::Finite(owner.write()),
-        }
+        SelectedStorageWrite(self.0.write())
     }
-
     pub(super) fn shared(&self) -> Option<&SharedStorage<P, D>> {
-        match self {
-            Self::Dynamic(owner) => owner.shared(),
-            Self::Finite(owner) => owner.shared(),
-        }
+        self.0.shared()
     }
-
     pub(super) fn ensure_shared(&mut self) -> Result<&SharedStorage<P, D>, LedgerEvidenceError> {
-        match self {
-            Self::Dynamic(owner) => owner.ensure_shared(),
-            Self::Finite(owner) => owner.ensure_shared(),
-        }
+        self.0.ensure_shared()
     }
 }
 
 impl<P, D> SelectedStorageRead<'_, P, D> {
     pub(super) fn phases(&self) -> &[PhaseEntry<P>] {
-        match self {
-            Self::Dynamic(state) => &state.phases,
-            Self::Finite(state) => state.phases(),
-        }
+        &self.0.phases
     }
-
     pub(super) fn snapshot_staging_lengths(&self) -> (usize, usize) {
-        match self {
-            Self::Dynamic(state) => (
-                state.dimension_snapshot_staging.len(),
-                state.phase_snapshot_staging.len(),
-            ),
-            Self::Finite(_) => (finite::FINITE_DIMENSION_COUNT, finite::FINITE_PHASE_COUNT),
-        }
+        (
+            self.0.dimension_snapshot_staging.len(),
+            self.0.phase_snapshot_staging.len(),
+        )
     }
-
     pub(super) fn view(&self) -> StorageView<'_, P, D> {
-        match self {
-            Self::Dynamic(state) => state.view(),
-            Self::Finite(state) => state.view(),
-        }
+        self.0.view()
     }
 }
 
 impl<P, D> SelectedStorageWrite<'_, P, D> {
-    pub(super) fn phases(&self) -> &[PhaseEntry<P>] {
-        match self {
-            Self::Dynamic(state) => &state.phases,
-            Self::Finite(state) => state.phases(),
-        }
-    }
-
-    pub(super) fn snapshot_staging_lengths(&self) -> (usize, usize) {
-        match self {
-            Self::Dynamic(state) => (
-                state.dimension_snapshot_staging.len(),
-                state.phase_snapshot_staging.len(),
-            ),
-            Self::Finite(_) => (finite::FINITE_DIMENSION_COUNT, finite::FINITE_PHASE_COUNT),
-        }
-    }
-
-    pub(super) fn phase_positions_are_valid(&self) -> bool {
-        match self {
-            Self::Dynamic(state) => phase_catalog_shape_is_valid(state),
-            Self::Finite(state) => state.phase_positions_are_valid(),
-        }
-    }
-
     pub(super) fn view(&self) -> StorageView<'_, P, D> {
-        match self {
-            Self::Dynamic(state) => state.view(),
-            Self::Finite(state) => state.view(),
-        }
+        self.0.view()
     }
-
     pub(super) fn view_mut(&mut self) -> StorageViewMut<'_, P, D> {
-        match self {
-            Self::Dynamic(state) => state.view_mut(),
-            Self::Finite(state) => state.view_mut(),
-        }
+        self.0.view_mut()
     }
 }
 
@@ -331,10 +233,6 @@ impl<P, D> DynamicStorage<P, D> {
             Self::Inline(_) => None,
             Self::Shared(state) => Some(state),
         }
-    }
-
-    pub(super) fn owns(&self, owner: &SharedStorage<P, D>) -> bool {
-        self.shared().is_some_and(|state| Arc::ptr_eq(state, owner))
     }
 
     pub(super) fn ensure_shared(&mut self) -> Result<&SharedStorage<P, D>, LedgerEvidenceError> {

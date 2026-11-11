@@ -30,46 +30,6 @@ fn progress_observers_can_release_same_ledger_reservations_without_blocking() {
         coordinator.ledger_snapshot().current_live_bytes()
     });
     assert_eq!(current_live_bytes, 0);
-
-    let final_slot = Arc::new(Mutex::new(None::<Reservation>));
-    let reservation_from_final_observer = Arc::clone(&final_slot);
-    let final_observer = move |_| {
-        let reservation = reservation_from_final_observer
-            .lock()
-            .expect("final observer reservation lock")
-            .take()
-            .expect("final observer reservation");
-        drop(reservation);
-        ProgressDecision::Continue
-    };
-    let mut coordinator = coordinator_with(
-        OperationControl::default().with_progress_observer(final_observer),
-        limits(20),
-    );
-    let reservation = coordinator
-        .checkpoint()
-        .reserve(Phase::Snapshot, Dimension::AssetBytes, 0)
-        .expect("zero-byte final observer reservation");
-    *final_slot.lock().expect("final reservation slot") = Some(reservation);
-    let mut batch = PublicationBatch::default();
-    let mut pending = coordinator
-        .prepare_publication(&mut batch, &[Commitment::new(Dimension::Records, 1)])
-        .expect("final observer pending publication");
-
-    let committed = run_with_timeout(move || {
-        coordinator
-            .publish(
-                &mut pending,
-                FinalProgress::new(ObserverPhase::Publish, Unit::Work, 1),
-            )
-            .expect("final observer publication");
-        coordinator
-            .ledger_snapshot()
-            .dimension(Dimension::Records)
-            .expect("record evidence")
-            .committed()
-    });
-    assert_eq!(committed, 1);
 }
 
 #[test]
@@ -93,7 +53,62 @@ fn cancellation_callback_can_release_same_ledger_reservation_without_blocking() 
 }
 
 #[test]
-fn final_observer_cancel_and_panic_roll_back_before_durable_commit() {
+fn final_observer_can_release_the_same_direct_ledger_storage_without_blocking() {
+    let slot = Arc::new(Mutex::new(None::<RetainedStorage<Vec<u8>>>));
+    let from_observer = Arc::clone(&slot);
+    let control = OperationControl::default().with_progress_observer(move |_| {
+        drop(
+            from_observer
+                .lock()
+                .unwrap()
+                .take()
+                .expect("actual retained payload"),
+        );
+        ProgressDecision::Continue
+    });
+    let mut operation = direct_operation(control);
+    let payload = direct_storage(&mut operation, 7);
+    let admitted_bytes = CapacityPlan::for_type::<u8>(0, 0, payload.as_ref().len())
+        .unwrap()
+        .envelope_delta_bytes()
+        .unwrap();
+    assert_eq!(payload.as_ref(), &[42; 7]);
+    *slot.lock().unwrap() = Some(payload);
+    let work_before_finish = operation
+        .with_action_execution::<_, StoreRuntimeError<Dimension>>(|actions| {
+            actions.work_counters(Dimension::Records)
+        })
+        .unwrap();
+    let snapshot = run_with_timeout(move || {
+        operation
+            .finish_without_output(
+                None,
+                FinalProgress::new(ObserverPhase::Publish, Unit::Work, 7),
+            )
+            .unwrap()
+            .snapshot
+    });
+    assert!(slot.lock().unwrap().is_none());
+    assert_eq!(snapshot.as_ref().current_live_bytes(), 0);
+    assert_eq!(snapshot.as_ref().active_reservations(), 0);
+    assert_eq!(
+        snapshot
+            .as_ref()
+            .dimension(Dimension::OutputBytes)
+            .unwrap()
+            .peak_live_bytes(),
+        admitted_bytes,
+    );
+    let records = snapshot.as_ref().dimension(Dimension::Records).unwrap();
+    assert_eq!(
+        (records.attempted(), records.consumed()),
+        (work_before_finish.0, work_before_finish.1),
+    );
+    assert_eq!(work_before_finish.2, 0);
+}
+
+#[test]
+fn final_observer_cancel_and_panic_reject_direct_completion() {
     assert_final_control_failure(
         |_| ProgressDecision::Cancel,
         ControlCause::Cancelled {
@@ -106,11 +121,61 @@ fn final_observer_cancel_and_panic_roll_back_before_durable_commit() {
     );
 }
 
+fn assert_final_control_failure(
+    observer: impl ProgressObserver<ObserverPhase, Unit>,
+    expected: ControlCause,
+) {
+    let mut operation =
+        direct_operation(OperationControl::default().with_progress_observer(observer));
+    let payload = direct_storage(&mut operation, 5);
+    let admitted_bytes = CapacityPlan::for_type::<u8>(0, 0, payload.as_ref().len())
+        .unwrap()
+        .envelope_delta_bytes()
+        .unwrap();
+    assert_eq!(payload.as_ref(), &[42; 5]);
+    let work_before_finish = operation
+        .with_action_execution::<_, StoreRuntimeError<Dimension>>(|actions| {
+            actions.work_counters(Dimension::Records)
+        })
+        .unwrap();
+    drop(payload);
+    let finished = operation
+        .finish_without_output(
+            None,
+            FinalProgress::new(ObserverPhase::Publish, Unit::Work, 5),
+        )
+        .unwrap();
+    assert_eq!(finished.control_cause, Some(expected));
+    assert!(matches!(
+        finished.terminal_cause,
+        StoreTerminalCause::Failure(_)
+    ));
+    assert!(finished.output.is_none());
+    let snapshot = finished.snapshot.as_ref();
+    assert_eq!(snapshot.current_live_bytes(), 0);
+    assert_eq!(snapshot.active_reservations(), 0);
+    assert_eq!(
+        snapshot
+            .dimension(Dimension::OutputBytes)
+            .unwrap()
+            .peak_live_bytes(),
+        admitted_bytes,
+    );
+    let records = snapshot.dimension(Dimension::Records).unwrap();
+    assert_eq!(
+        (records.attempted(), records.consumed()),
+        (work_before_finish.0, work_before_finish.1),
+    );
+    assert_eq!(work_before_finish.2, 0);
+    assert_eq!(records.pending_publication(), 0);
+    assert_eq!(records.committed(), 0);
+}
+
 #[test]
 fn final_observer_decision_bypasses_exhausted_transient_delivery_limits() {
     let cases = [
         (
-            "zero event quota with an identical suppressed final report",
+            "zero event quota",
             ProgressDeliveryLimits::new(0, usize::MAX, 1),
             Some(ObserverPhase::Publish),
             vec![ObserverPhase::Publish],
@@ -122,335 +187,147 @@ fn final_observer_decision_bypasses_exhausted_transient_delivery_limits() {
             vec![ObserverPhase::Work, ObserverPhase::Publish],
         ),
         (
-            "zero encoded-byte quota",
+            "zero byte quota",
             ProgressDeliveryLimits::new(usize::MAX, 0, 1),
             None,
             vec![ObserverPhase::Publish],
         ),
     ];
-
-    for (case, delivery_limits, prior_phase, expected_deliveries) in cases {
-        let deliveries = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let deliveries_from_observer = std::sync::Arc::clone(&deliveries);
-        let observer = move |event: ProgressEvent<ObserverPhase, Unit>| {
-            deliveries_from_observer
-                .lock()
-                .expect("delivery lock")
-                .push(event.phase());
-            if event.phase() == ObserverPhase::Publish {
-                ProgressDecision::Cancel
-            } else {
-                ProgressDecision::Continue
-            }
-        };
+    for (case, limits, prior, expected) in cases {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let observed = Arc::clone(&events);
         let control = OperationControl::default()
-            .with_progress_observer(observer)
-            .with_progress_limits(delivery_limits);
-        let mut coordinator = coordinator_with(control, publication_limits(20));
-
-        if let Some(prior_phase) = prior_phase {
-            let (completed, total) = match prior_phase {
-                ObserverPhase::Work => (1, 1),
-                ObserverPhase::Publish => (3, 3),
-            };
-            coordinator
-                .report_progress(prior_phase, Unit::Work, completed, Some(total))
-                .unwrap_or_else(|error| panic!("{case}: prior progress failed: {error}"));
+            .with_progress_limits(limits)
+            .with_progress_observer(move |event: ProgressEvent<ObserverPhase, Unit>| {
+                observed.lock().unwrap().push(event.phase());
+                if event.phase() == ObserverPhase::Publish {
+                    ProgressDecision::Cancel
+                } else {
+                    ProgressDecision::Continue
+                }
+            });
+        let mut operation = direct_operation(control);
+        if let Some(phase) = prior {
+            direct_progress(&mut operation, phase, 1, 3);
         }
-
-        let reservation = coordinator
-            .checkpoint()
-            .reserve(Phase::Output, Dimension::OutputBytes, 3)
-            .unwrap_or_else(|error| panic!("{case}: output reservation failed: {error}"));
-        let mut batch = publication_batch(&mut coordinator, [reservation]);
-        let mut pending = coordinator
-            .prepare_publication(&mut batch, &[Commitment::new(Dimension::Records, 1)])
-            .unwrap_or_else(|error| panic!("{case}: pending publication failed: {error}"));
-
-        assert_eq!(
-            coordinator.publish(
-                &mut pending,
+        let finished = operation
+            .finish_without_output(
+                None,
                 FinalProgress::new(ObserverPhase::Publish, Unit::Work, 3),
-            ),
-            Err(PublicationCause::Control(ControlCause::Cancelled {
-                origin: CancellationOrigin::Observer,
-            })),
+            )
+            .unwrap();
+        assert_eq!(
+            finished.control_cause,
+            Some(ControlCause::Cancelled {
+                origin: CancellationOrigin::Observer
+            }),
             "{case}"
         );
+        assert_eq!(*events.lock().unwrap(), expected, "{case}");
+        assert!(finished.output.is_none());
+        assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
         assert_eq!(
-            deliveries.lock().expect("delivery lock").as_slice(),
-            expected_deliveries,
-            "{case}"
-        );
-        let snapshot = coordinator.ledger_snapshot();
-        assert_eq!(
-            snapshot.current_live_bytes(),
-            publication_capacity_bytes() + 3,
-            "{case}"
-        );
-        assert_eq!(
-            snapshot
+            finished
+                .snapshot
+                .as_ref()
                 .dimension(Dimension::Records)
-                .expect("record evidence")
-                .pending_publication(),
-            1,
-            "{case}"
-        );
-        assert_eq!(
-            snapshot
-                .dimension(Dimension::Records)
-                .expect("record evidence")
+                .unwrap()
                 .committed(),
-            0,
-            "{case}"
-        );
-        drop(pending);
-        let rolled_back = coordinator.ledger_snapshot();
-        assert_eq!(rolled_back.current_live_bytes(), 0, "{case}");
-        assert_eq!(
-            rolled_back
-                .dimension(Dimension::Records)
-                .expect("record evidence")
-                .pending_publication(),
-            0,
-            "{case}"
+            0
         );
     }
 }
 
 #[test]
-fn final_observer_receives_publication_event_after_identical_transient_delivery() {
-    let deliveries = Arc::new(Mutex::new(Vec::new()));
-    let observer_deliveries = Arc::clone(&deliveries);
-    let observer = move |event: ProgressEvent<ObserverPhase, Unit>| {
-        let mut deliveries = observer_deliveries.lock().expect("delivery lock");
-        deliveries.push((event.phase(), event.completed(), event.total()));
-        if deliveries.len() == 2 {
-            ProgressDecision::Cancel
-        } else {
-            ProgressDecision::Continue
-        }
-    };
-    let mut coordinator = coordinator_with(
-        OperationControl::default().with_progress_observer(observer),
-        publication_limits(20),
+fn final_progress_is_delivered_after_an_identical_transient_report() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&events);
+    let control = OperationControl::default().with_progress_observer(
+        move |event: ProgressEvent<ObserverPhase, Unit>| {
+            let mut events = observed.lock().unwrap();
+            events.push((event.phase(), event.completed(), event.total()));
+            if events.len() == 2 {
+                ProgressDecision::Cancel
+            } else {
+                ProgressDecision::Continue
+            }
+        },
     );
-
-    coordinator
-        .report_progress(ObserverPhase::Publish, Unit::Work, 3, Some(3))
-        .expect("transient completion report");
-    let reservation = coordinator
-        .checkpoint()
-        .reserve(Phase::Output, Dimension::OutputBytes, 3)
-        .expect("output reservation");
-    let mut batch = publication_batch(&mut coordinator, [reservation]);
-    let mut pending = coordinator
-        .prepare_publication(&mut batch, &[Commitment::new(Dimension::Records, 1)])
-        .expect("pending publication");
-
-    assert_eq!(
-        coordinator.publish(
-            &mut pending,
+    let mut operation = direct_operation(control);
+    direct_progress(&mut operation, ObserverPhase::Publish, 3, 3);
+    let finished = operation
+        .finish_without_output(
+            None,
             FinalProgress::new(ObserverPhase::Publish, Unit::Work, 3),
-        ),
-        Err(PublicationCause::Control(ControlCause::Cancelled {
-            origin: CancellationOrigin::Observer,
-        }))
+        )
+        .unwrap();
+    assert_eq!(
+        finished.control_cause,
+        Some(ControlCause::Cancelled {
+            origin: CancellationOrigin::Observer
+        })
     );
     assert_eq!(
-        deliveries.lock().expect("delivery lock").as_slice(),
-        [
-            (ObserverPhase::Publish, 3, Some(3)),
-            (ObserverPhase::Publish, 3, Some(3)),
-        ]
+        *events.lock().unwrap(),
+        [(ObserverPhase::Publish, 3, Some(3)); 2]
     );
-    let evidence = coordinator.ledger_snapshot();
-    assert_eq!(
-        evidence.current_live_bytes(),
-        publication_capacity_bytes() + 3
-    );
-    assert_eq!(
-        evidence
-            .dimension(Dimension::Records)
-            .expect("record evidence")
-            .pending_publication(),
-        1
-    );
-    assert_eq!(
-        evidence
-            .dimension(Dimension::Records)
-            .expect("record evidence")
-            .committed(),
-        0
-    );
-    drop(pending);
-    assert_eq!(coordinator.ledger_snapshot().current_live_bytes(), 0);
-}
-
-fn assert_final_control_failure(
-    observer: impl ProgressObserver<ObserverPhase, Unit>,
-    expected: ControlCause,
-) {
-    let mut coordinator = coordinator_with(
-        OperationControl::default().with_progress_observer(observer),
-        publication_limits(20),
-    );
-    let reservation = coordinator
-        .checkpoint()
-        .reserve(Phase::Output, Dimension::OutputBytes, 5)
-        .expect("output reservation");
-    let mut batch = publication_batch(&mut coordinator, [reservation]);
-    let mut pending = coordinator
-        .prepare_publication(&mut batch, &[Commitment::new(Dimension::Records, 3)])
-        .expect("pending transaction");
-
-    assert_eq!(
-        coordinator.publish(
-            &mut pending,
-            FinalProgress::new(ObserverPhase::Publish, Unit::Work, 5),
-        ),
-        Err(PublicationCause::Control(expected.clone()))
-    );
-    let evidence = coordinator.ledger_snapshot();
-    assert_eq!(
-        evidence.current_live_bytes(),
-        publication_capacity_bytes() + 5
-    );
-    let records = evidence
-        .dimension(Dimension::Records)
-        .expect("record evidence");
-    assert_eq!(records.pending_publication(), 3);
-    assert_eq!(records.committed(), 0);
-    drop(pending);
-    let rolled_back = coordinator.ledger_snapshot();
-    assert_eq!(rolled_back.current_live_bytes(), 0);
-    assert_eq!(
-        rolled_back
-            .dimension(Dimension::Records)
-            .expect("record evidence")
-            .pending_publication(),
-        0
-    );
-    assert_eq!(coordinator.poll(), Err(expected));
+    assert!(finished.output.is_none());
+    assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
 }
 
 #[test]
-fn final_callback_can_run_nested_work_and_last_poll_observes_its_cancellation() {
-    use std::sync::Arc;
+fn final_callback_can_run_nested_work_and_the_last_poll_observes_its_cancellation() {
     use std::sync::atomic::{AtomicUsize, Ordering};
-
-    let cancellation = CancellationToken::new();
-    let cancellation_from_observer = cancellation.clone();
+    let token = CancellationToken::new();
+    let from_observer = token.clone();
     let nested_runs = Arc::new(AtomicUsize::new(0));
-    let nested_runs_from_observer = Arc::clone(&nested_runs);
-    let observer = move |_| {
-        let mut nested = coordinator(0);
-        nested.poll().expect("nested control remains independent");
-        nested_runs_from_observer.fetch_add(1, Ordering::SeqCst);
-        cancellation_from_observer.cancel();
-        ProgressDecision::Continue
-    };
+    let observed = Arc::clone(&nested_runs);
     let control = OperationControl::default()
-        .with_cancellation(cancellation)
-        .with_progress_observer(observer);
-    let mut coordinator = coordinator_with(control, publication_limits(20));
-    let reservation = coordinator
-        .checkpoint()
-        .reserve(Phase::Output, Dimension::OutputBytes, 4)
-        .expect("output reservation");
-    let mut batch = publication_batch(&mut coordinator, [reservation]);
-    let mut pending = coordinator
-        .prepare_publication(&mut batch, &[Commitment::new(Dimension::Records, 1)])
-        .expect("pending transaction");
-
+        .with_cancellation(token)
+        .with_progress_observer(move |_| {
+            coordinator(0).poll().unwrap();
+            observed.fetch_add(1, Ordering::SeqCst);
+            from_observer.cancel();
+            ProgressDecision::Continue
+        });
+    let operation = direct_operation(control);
+    let finished = run_with_timeout(move || {
+        operation
+            .finish_without_output(
+                None,
+                FinalProgress::new(ObserverPhase::Publish, Unit::Work, 4),
+            )
+            .unwrap()
+    });
     assert_eq!(
-        coordinator.publish(
-            &mut pending,
-            FinalProgress::new(ObserverPhase::Publish, Unit::Work, 4),
-        ),
-        Err(PublicationCause::Control(ControlCause::Cancelled {
-            origin: CancellationOrigin::Signal,
-        }))
+        finished.control_cause,
+        Some(ControlCause::Cancelled {
+            origin: CancellationOrigin::Signal
+        })
     );
     assert_eq!(nested_runs.load(Ordering::SeqCst), 1);
-    let evidence = coordinator.ledger_snapshot();
-    assert_eq!(
-        evidence.current_live_bytes(),
-        publication_capacity_bytes() + 4
-    );
-    assert_eq!(
-        evidence
-            .dimension(Dimension::Records)
-            .expect("record evidence")
-            .committed(),
-        0
-    );
-    drop(pending);
-    assert_eq!(coordinator.ledger_snapshot().current_live_bytes(), 0);
+    assert!(finished.output.is_none());
+    assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
 }
 
 #[test]
-fn identical_transient_or_invalid_final_progress_cannot_bypass_the_publication_gate() {
-    use std::sync::{Arc, Mutex};
-
-    let deliveries = Arc::new(Mutex::new(0usize));
-    let deliveries_from_observer = Arc::clone(&deliveries);
-    let observer = move |_| {
-        *deliveries_from_observer.lock().expect("delivery lock") += 1;
-        ProgressDecision::Continue
-    };
-    let mut duplicate = coordinator_with(
-        OperationControl::default().with_progress_observer(observer),
-        limits(20),
-    );
-    duplicate
-        .report_progress(ObserverPhase::Publish, Unit::Work, 5, Some(5))
-        .expect("transient progress delivery");
-    let mut batch = PublicationBatch::default();
-    let mut pending = duplicate
-        .prepare_publication(&mut batch, &[Commitment::new(Dimension::Records, 1)])
-        .expect("pending transaction");
-    duplicate
-        .publish(
-            &mut pending,
-            FinalProgress::new(ObserverPhase::Publish, Unit::Work, 5),
-        )
-        .expect("identical publication progress is delivered before publication");
-    assert_eq!(*deliveries.lock().expect("delivery lock"), 2);
-
-    let mut invalid = publication_coordinator(20);
-    invalid
-        .report_progress(ObserverPhase::Publish, Unit::Work, 5, Some(5))
-        .expect("higher prior progress");
-    let reservation = invalid
-        .checkpoint()
-        .reserve(Phase::Output, Dimension::OutputBytes, 3)
-        .expect("output reservation");
-    let mut batch = publication_batch(&mut invalid, [reservation]);
-    let mut pending = invalid
-        .prepare_publication(&mut batch, &[Commitment::new(Dimension::Records, 1)])
-        .expect("pending transaction");
-    assert!(matches!(
-        invalid.publish(
-            &mut pending,
+fn invalid_final_progress_still_rejects_the_consuming_direct_owner() {
+    let mut operation = direct_operation(OperationControl::default());
+    direct_progress(&mut operation, ObserverPhase::Publish, 5, 5);
+    let finished = operation
+        .finish_without_output(
+            None,
             FinalProgress::new(ObserverPhase::Publish, Unit::Work, 4),
-        ),
-        Err(PublicationCause::Control(
-            ControlCause::InvalidProgress { .. }
-        ))
+        )
+        .unwrap();
+    assert!(matches!(
+        finished.control_cause,
+        Some(ControlCause::InvalidProgress { .. })
     ));
-    let evidence = invalid.ledger_snapshot();
-    assert_eq!(
-        evidence.current_live_bytes(),
-        publication_capacity_bytes() + 3
-    );
-    assert_eq!(
-        evidence
-            .dimension(Dimension::Records)
-            .expect("record evidence")
-            .committed(),
-        0
-    );
-    drop(pending);
-    assert_eq!(invalid.ledger_snapshot().current_live_bytes(), 0);
+    assert!(matches!(
+        finished.terminal_cause,
+        StoreTerminalCause::Failure(_)
+    ));
+    assert!(finished.output.is_none());
+    assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
 }

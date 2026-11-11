@@ -95,19 +95,36 @@ fn cancellation_during_later_preparation_validation_and_publication_returns_orig
         let PostProcessRunError::Preparation { failure } = &failure else {
             if let PostProcessRunError::Invocation { failure } = &failure {
                 assert!(matches!(
-                    failure.original_freeze_control(),
+                    failure.control_cause(),
                     Some(baozi_operation::ControlCause::Cancelled { .. })
                 ));
-                assert!(failure.domain().is_some());
-                assert!(failure.has_residue());
+                assert!(matches!(
+                    failure.cause(),
+                    crate::PostProcessInvocationCause::Runtime(
+                        baozi_operation::StoreRuntimeError::Control(_)
+                    )
+                ));
+                assert_eq!(
+                    failure
+                        .domain()
+                        .expect("runtime failure retains its domain")
+                        .catalog(),
+                    crate::operation::runtime::dimension_semantic(
+                        crate::operation::runtime::RuntimeDimension::Work
+                    )
+                    .catalog()
+                );
                 continue;
             }
             panic!("preparation failure")
         };
-        if let Some(resources) = failure.resources() {
-            assert_eq!(resources.current_live_bytes(), 0);
-            assert_eq!(resources.active_reservations(), 0);
-        }
+        let resources = failure
+            .resources()
+            .expect("ordinary cancellation retains terminal facts");
+        assert_eq!(resources.current_live_bytes(), 0);
+        assert_eq!(resources.active_reservations(), 0);
+        assert_eq!(resources.committed_scene_outputs(), 0);
+        assert_eq!(resources.published_outcome_evidence_members(), 0);
     }
 }
 
@@ -152,5 +169,6 @@ fn read_only_selection_cancellation_stops_at_the_bounded_work_frontier() {
     assert_eq!(resources.peak_staging_bytes(), 0);
     assert_eq!(resources.current_live_bytes(), 0);
     assert_eq!(resources.active_reservations(), 0);
-    assert_eq!(resources.published_terminal_evidence_records(), 0);
+    assert_eq!(resources.committed_scene_outputs(), 0);
+    assert_eq!(resources.published_outcome_evidence_members(), 0);
 }

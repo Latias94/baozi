@@ -6,10 +6,9 @@ use crate::retained::{
     AccountPoisonEvidence, AdmittedRetainedShareWork, PhysicalStorageAccountFactory,
     PhysicalStorageAccountFactoryLimits, PhysicalStorageAccountLimits,
 };
-use std::cell::Cell;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-
-const BUILD_FAILED: RetainedBuildFailureCode = RetainedBuildFailureCode::new(1);
 
 struct Owner;
 impl crate::OperationOwner for Owner {}
@@ -61,7 +60,7 @@ fn shared_typed_table_keeps_one_charge_and_one_backing_after_source_first_drop()
         .unwrap();
     let lease = RetainedStorageLease::from_admission(&mut admission);
     let mut source = lease
-        .try_bind_shared(try_bytes(capacity).unwrap())
+        .try_bind_shared(try_bytes(capacity))
         .unwrap()
         .with_attribution(reservation.take_storage_owner());
     drop(reservation);
@@ -73,7 +72,7 @@ fn shared_typed_table_keeps_one_charge_and_one_backing_after_source_first_drop()
     assert_eq!(account.snapshot().live_retained_allocations(), 2);
     assert_eq!(probe.current_live_bytes(), bytes);
     assert_eq!(probe.active_reservations(), 1);
-    ledger.finish_direct_output(None).unwrap();
+    ledger.finish_direct_output().unwrap();
     let (snapshot, cause) = ledger.take_terminal_snapshot(0);
     assert_eq!(cause, None);
     assert_eq!(snapshot.current_live_bytes(), 0);
@@ -129,12 +128,66 @@ fn empty_typed_table_charges_only_its_actual_shared_header() {
     drop(storage);
     assert_eq!(account.snapshot().live_retained_bytes(), 0);
     assert!(!account.snapshot().poisoned());
-    ledger.finish_direct_output(None).unwrap();
+    ledger.finish_direct_output().unwrap();
     let (snapshot, cause) = ledger.take_terminal_snapshot(0);
     assert_eq!(cause, None);
     assert_eq!(snapshot.current_live_bytes(), 0);
     assert_eq!(snapshot.active_reservations(), 0);
     assert_eq!(snapshot.peak_live_bytes(), bytes);
+}
+
+#[test]
+fn shared_header_allocation_failure_drops_payload_before_refund_or_retains_poisoned_charge() {
+    struct Payload {
+        account: PhysicalStorageAccount,
+        observed_bytes: Arc<AtomicU64>,
+        panic_on_drop: bool,
+    }
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            self.observed_bytes.store(
+                self.account.snapshot().live_retained_bytes(),
+                Ordering::Relaxed,
+            );
+            assert!(!self.panic_on_drop, "typed payload destructor failed");
+        }
+    }
+
+    for panic_on_drop in [false, true] {
+        let account = account(4096, 8);
+        let bytes = SharedRetainedStorage::<Payload>::header_bytes().unwrap();
+        let observed_bytes = Arc::new(AtomicU64::new(0));
+        let payload = Payload {
+            account: account.share_after_test_admission().unwrap(),
+            observed_bytes: Arc::clone(&observed_bytes),
+            panic_on_drop,
+        };
+        let mut admission = account
+            .try_admit_retained(
+                AdmissionCharge::new(bytes, 1),
+                AdmittedRetainedShareWork { private: () },
+            )
+            .unwrap();
+        let lease = RetainedStorageLease::from_admission(&mut admission);
+        crate::retained::fail_next_final_owner_allocation();
+        let result = lease.try_bind_shared(payload);
+        let expected = if panic_on_drop {
+            RetainedAllocationError::ConstructionInvariantUnverified
+        } else {
+            RetainedAllocationError::AllocationFailed
+        };
+        assert!(matches!(result, Err(cause) if cause == expected));
+        assert_eq!(observed_bytes.load(Ordering::Relaxed), bytes);
+        assert_eq!(account.snapshot().poisoned(), panic_on_drop);
+        assert_eq!(
+            account.snapshot().live_retained_bytes(),
+            if panic_on_drop { bytes } else { 0 }
+        );
+        assert_eq!(
+            account.snapshot().live_retained_allocations(),
+            u64::from(panic_on_drop)
+        );
+    }
 }
 
 fn account(bytes: u64, allocations: u64) -> PhysicalStorageAccount {
@@ -147,25 +200,20 @@ fn account(bytes: u64, allocations: u64) -> PhysicalStorageAccount {
         .unwrap()
 }
 
-fn byte_plan(capacity: usize) -> (CapacityPlan, RetainedAllocationPlan) {
+fn byte_plan(capacity: usize) -> (CapacityPlan, AdmissionCharge) {
     let capacity = CapacityPlan::for_type::<u8>(0, 0, capacity).unwrap();
     let bytes = capacity.envelope_delta_bytes().unwrap();
-    (
-        capacity,
-        RetainedAllocationPlan::new(bytes, u64::from(bytes != 0)).unwrap(),
-    )
+    (capacity, AdmissionCharge::new(bytes, u64::from(bytes != 0)))
 }
 
-fn try_bytes(capacity: CapacityPlan) -> Result<Vec<u8>, RetainedBuildFailureCode> {
+fn try_bytes(capacity: CapacityPlan) -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(capacity.allocator_additional())
-        .map_err(|_| BUILD_FAILED)?;
-    capacity
-        .finish(bytes.len(), bytes.capacity())
-        .map_err(|_| BUILD_FAILED)?;
+        .unwrap();
+    capacity.finish(bytes.len(), bytes.capacity()).unwrap();
     bytes.resize(capacity.desired_capacity(), 7);
-    Ok(bytes)
+    bytes
 }
 
 struct ObserveDrop<'a> {
@@ -194,20 +242,17 @@ fn ordinary_drop_destroys_storage_before_releasing_its_charge() {
     let (capacity, plan) = byte_plan(127);
     let observed = AtomicU64::new(0);
     let drops = AtomicU64::new(0);
-    let charge = RetainedStorage::<ObserveDrop<'_>>::checked_charge(plan).unwrap();
+    let charge = plan;
     let mut admission = account
         .try_admit_retained(charge, AdmittedRetainedShareWork { private: () })
         .unwrap();
-    let storage = RetainedStorage::try_build(&account, &mut admission, plan, || {
-        Ok(ObserveDrop {
-            bytes: try_bytes(capacity)?,
-            account: &account,
-            observed_bytes: &observed,
-            drop_count: &drops,
-            panic_on_drop: false,
-        })
-    })
-    .unwrap();
+    let storage = RetainedStorageLease::from_admission(&mut admission).bind(ObserveDrop {
+        bytes: try_bytes(capacity),
+        account: &account,
+        observed_bytes: &observed,
+        drop_count: &drops,
+        panic_on_drop: false,
+    });
 
     assert!(storage.belongs_to(&account));
     assert_eq!(storage.as_ref().bytes.len(), 127);
@@ -229,21 +274,18 @@ fn healthy_storage_uses_the_same_release_path_during_host_unwind() {
     let (capacity, plan) = byte_plan(255);
     let observed = AtomicU64::new(0);
     let drops = AtomicU64::new(0);
-    let charge = RetainedStorage::<ObserveDrop<'_>>::checked_charge(plan).unwrap();
+    let charge = plan;
     let result = catch_unwind(AssertUnwindSafe(|| {
         let mut admission = account
             .try_admit_retained(charge, AdmittedRetainedShareWork { private: () })
             .unwrap();
-        let _storage = RetainedStorage::try_build(&account, &mut admission, plan, || {
-            Ok(ObserveDrop {
-                bytes: try_bytes(capacity)?,
-                account: &account,
-                observed_bytes: &observed,
-                drop_count: &drops,
-                panic_on_drop: false,
-            })
-        })
-        .unwrap();
+        let _storage = RetainedStorageLease::from_admission(&mut admission).bind(ObserveDrop {
+            bytes: try_bytes(capacity),
+            account: &account,
+            observed_bytes: &observed,
+            drop_count: &drops,
+            panic_on_drop: false,
+        });
         panic!("unrelated host unwind");
     }));
     assert!(result.is_err());
@@ -262,24 +304,21 @@ fn explicit_cleanup_reports_storage_failure_and_keeps_its_charge() {
     let (capacity, plan) = byte_plan(63);
     let observed = AtomicU64::new(0);
     let drops = AtomicU64::new(0);
-    let charge = RetainedStorage::<ObserveDrop<'_>>::checked_charge(plan).unwrap();
+    let charge = plan;
     let mut admission = account
         .try_admit_retained(charge, AdmittedRetainedShareWork { private: () })
         .unwrap();
-    let storage = RetainedStorage::try_build(&account, &mut admission, plan, || {
-        Ok(ObserveDrop {
-            bytes: try_bytes(capacity)?,
-            account: &account,
-            observed_bytes: &observed,
-            drop_count: &drops,
-            panic_on_drop: true,
-        })
-    })
-    .unwrap();
+    let storage = RetainedStorageLease::from_admission(&mut admission).bind(ObserveDrop {
+        bytes: try_bytes(capacity),
+        account: &account,
+        observed_bytes: &observed,
+        drop_count: &drops,
+        panic_on_drop: true,
+    });
 
     assert!(matches!(
         storage.release_before_attribution(),
-        FinalOwnerReleaseOutcome::StorageReleaseUnverified(_)
+        FinalOwnerReleaseOutcome::StorageReleaseUnverified
     ));
     assert_eq!(drops.load(Ordering::Relaxed), 1);
     assert_eq!(observed.load(Ordering::Relaxed), charge.bytes);
@@ -300,7 +339,7 @@ fn move_and_cleanup_do_not_allocate_a_shared_final_owner() {
     let account = account(4_096, 8);
     let mut ledger = ledger();
     let (capacity, plan) = byte_plan(511);
-    let charge = RetainedStorage::<Vec<u8>>::checked_charge(plan).unwrap();
+    let charge = plan;
     let mut reservation = ledger
         .reserve(Phase::Build, Dimension::Bytes, charge.bytes)
         .unwrap();
@@ -309,10 +348,9 @@ fn move_and_cleanup_do_not_allocate_a_shared_final_owner() {
         .try_admit_retained(charge, AdmittedRetainedShareWork { private: () })
         .unwrap();
     let allocator_entries = test_retained_final_owner_allocator_entries();
-    let storage =
-        RetainedStorage::try_build(&account, &mut admission, plan, || try_bytes(capacity))
-            .unwrap()
-            .with_attribution(reservation.take_storage_owner());
+    let storage = RetainedStorageLease::from_admission(&mut admission)
+        .bind(try_bytes(capacity))
+        .with_attribution(reservation.take_storage_owner());
     drop(reservation);
     drop(ledger);
     assert!(probe.is_available());
@@ -355,7 +393,7 @@ fn attributed_inline_drop_preserves_payload_order_rollback_and_poison_containmen
         let account = account(4_096, 8);
         let mut ledger = ledger();
         let (capacity, plan) = byte_plan(63);
-        let charge = RetainedStorage::<AttributedDrop<'_>>::checked_charge(plan).unwrap();
+        let charge = plan;
         let mut reservation = ledger
             .reserve(Phase::Build, Dimension::Bytes, charge.bytes)
             .unwrap();
@@ -366,10 +404,10 @@ fn attributed_inline_drop_preserves_payload_order_rollback_and_poison_containmen
         let mut admission = account
             .try_admit_retained(charge, AdmittedRetainedShareWork { private: () })
             .unwrap();
-        let mut storage = RetainedStorage::try_build(&account, &mut admission, plan, || {
-            Ok(AttributedDrop {
+        let mut storage = RetainedStorageLease::from_admission(&mut admission)
+            .bind(AttributedDrop {
                 _value: ObserveDrop {
-                    bytes: try_bytes(capacity)?,
+                    bytes: try_bytes(capacity),
                     account: &account,
                     observed_bytes: &observed_physical,
                     drop_count: &drops,
@@ -378,9 +416,7 @@ fn attributed_inline_drop_preserves_payload_order_rollback_and_poison_containmen
                 ledger: &probe,
                 observed: &observed_attribution,
             })
-        })
-        .unwrap()
-        .with_attribution(reservation.take_storage_owner());
+            .with_attribution(reservation.take_storage_owner());
         drop(reservation);
         storage.prepare_retained_output().unwrap();
 
@@ -400,68 +436,4 @@ fn attributed_inline_drop_preserves_payload_order_rollback_and_poison_containmen
         );
         assert_eq!(account.snapshot().poisoned(), panic_on_drop);
     }
-}
-
-#[test]
-fn builder_error_rolls_back_admission_without_publishing_storage() {
-    let account = account(4_096, 8);
-    let (_, plan) = byte_plan(32);
-    let charge = RetainedStorage::<Vec<u8>>::checked_charge(plan).unwrap();
-    let mut admission = account
-        .try_admit_retained(charge, AdmittedRetainedShareWork { private: () })
-        .unwrap();
-    let result =
-        RetainedStorage::<Vec<u8>>::try_build(&account, &mut admission, plan, || Err(BUILD_FAILED));
-
-    assert!(matches!(
-        result,
-        Err(RetainedAllocationError::Build(BUILD_FAILED))
-    ));
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    assert!(!account.snapshot().poisoned());
-}
-
-#[test]
-fn builder_panic_keeps_the_admission_and_poisons_the_account() {
-    let account = account(4_096, 8);
-    let (_, plan) = byte_plan(32);
-    let charge = RetainedStorage::<Vec<u8>>::checked_charge(plan).unwrap();
-    let mut admission = account
-        .try_admit_retained(charge, AdmittedRetainedShareWork { private: () })
-        .unwrap();
-    let result = RetainedStorage::<Vec<u8>>::try_build(&account, &mut admission, plan, || {
-        panic!("retained builder may have moved storage to another owner")
-    });
-
-    assert!(matches!(
-        result,
-        Err(RetainedAllocationError::BuilderPanicked)
-    ));
-    let retained = account.snapshot();
-    assert_eq!(retained.live_retained_bytes(), charge.bytes);
-    assert_eq!(retained.live_retained_allocations(), 1);
-    assert!(retained.poisoned());
-}
-
-#[test]
-fn mismatched_admission_rejects_before_the_builder_runs() {
-    let account = account(4_096, 8);
-    let (_, plan) = byte_plan(32);
-    let charge = RetainedStorage::<Vec<u8>>::checked_charge(plan).unwrap();
-    let mut admission = account
-        .try_admit_retained(
-            AdmissionCharge::new(charge.bytes + 1, charge.allocations),
-            AdmittedRetainedShareWork { private: () },
-        )
-        .unwrap();
-    let called = Cell::new(false);
-    let result = RetainedStorage::<Vec<u8>>::try_build(&account, &mut admission, plan, || {
-        called.set(true);
-        Ok(Vec::new())
-    });
-
-    assert!(result.is_err());
-    assert!(!called.get());
-    assert!(account.snapshot().poisoned());
 }

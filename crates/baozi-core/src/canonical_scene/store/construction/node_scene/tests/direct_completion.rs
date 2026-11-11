@@ -93,14 +93,14 @@ fn operation(
 
 fn materialize(
     operation: &mut SceneOperation,
-) -> Result<SceneCandidate, SceneConstructionRejection<LedgerPhase, Dimension>> {
+) -> Result<SceneCandidate, SceneConstructionRejection<Dimension>> {
     materialize_nodes(operation, single_trs_batch())
 }
 
 fn materialize_nodes(
     operation: &mut SceneOperation,
     nodes: NodeAuthoringBatch<'_>,
-) -> Result<SceneCandidate, SceneConstructionRejection<LedgerPhase, Dimension>> {
+) -> Result<SceneCandidate, SceneConstructionRejection<Dimension>> {
     let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
     let appearance = AppearanceAuthoringBatch::empty();
     let geometry = GeometryAuthoringBatch::empty();
@@ -281,6 +281,76 @@ fn direct_completion_keeps_actual_tables_sources_generation_and_snapshot_owners(
         assert_eq!(factory.snapshot().live_accounts(), 0);
     }
     assert_eq!(generations.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn direct_generation_callback_panic_keeps_original_payload_and_burns_generation() {
+    #[derive(Debug)]
+    struct GenerationFault(u32);
+
+    let generations = AtomicU64::new(0);
+    let (_factory, mut source_operation) = operation(OperationControl::default());
+    let source = materialize(&mut source_operation)
+        .unwrap()
+        .complete_direct_with_generation_source(source_operation, final_progress(), || {
+            SceneGenerationId::reserve_from(&generations)
+        })
+        .unwrap();
+    let scene = source.scene.unwrap();
+    drop(source.snapshot);
+    let limits = LedgerLimits::new(
+        u64::MAX,
+        [
+            Dimension::Work,
+            Dimension::ScratchBytes,
+            Dimension::RetainedBytes,
+        ]
+        .map(|dimension| {
+            (
+                dimension,
+                DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, 0, u64::MAX),
+            )
+        }),
+    )
+    .unwrap();
+    let policy = StoreExecutionPolicy {
+        phase: LedgerPhase::Construction,
+        work_dimension: Dimension::Work,
+        scratch_dimension: Dimension::ScratchBytes,
+        retained_dimension: Dimension::RetainedBytes,
+        semantic_bytes_dimension: None,
+    };
+    let mut derived = SceneOperation::try_new_derived(
+        OperationControl::default(),
+        limits,
+        &[LedgerPhase::Construction, LedgerPhase::OutcomeFinalization],
+        scene.as_node_scene().lineage(),
+        RetainedStoreSharePlan::new(Dimension::Work, Dimension::Work),
+        policy,
+        LedgerPhase::OutcomeFinalization,
+    )
+    .unwrap();
+    let candidate = materialize(&mut derived).unwrap();
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        candidate.complete_direct_with_generation_source(derived, final_progress(), || {
+            let _reserved = SceneGenerationId::reserve_from(&generations).unwrap();
+            std::panic::panic_any(GenerationFault(0x5343_1201));
+        })
+    }));
+    let payload = match panic {
+        Err(payload) => payload,
+        Ok(_) => panic!("a generation callback panic must propagate without a completed Scene"),
+    };
+    assert_eq!(
+        payload.downcast_ref::<GenerationFault>().unwrap().0,
+        0x5343_1201
+    );
+    assert_eq!(generations.load(Ordering::Relaxed), 2);
+    let next = SceneGenerationId::reserve_from(&generations).unwrap();
+    assert!(next.id() > scene.generation());
+    assert_eq!(generations.load(Ordering::Relaxed), 3);
+    assert!(scene.as_node_scene().account().snapshot().poisoned());
+    assert_eq!(scene.nodes().len(), 1);
 }
 
 #[test]
@@ -683,7 +753,7 @@ fn direct_core_work_limit_includes_construction_sizing_initialization_and_relati
                 assert!(relations > 0);
                 let scene_work =
                     construction_work + deformation.sizing_work + initialization + relations;
-                Ok::<_, SceneConstructionRejection<LedgerPhase, Dimension>>((
+                Ok::<_, SceneConstructionRejection<Dimension>>((
                     construction_work,
                     deformation.sizing_work,
                     scene_work,
@@ -800,7 +870,7 @@ fn direct_validate_entry_precedes_actual_deformation_sizing_and_preserves_cancel
                     execution.consumed_work()? - construction_consumed,
                     requirements.sizing_work
                 );
-                Ok::<_, SceneConstructionRejection<LedgerPhase, Dimension>>((
+                Ok::<_, SceneConstructionRejection<Dimension>>((
                     construction_consumed,
                     requirements.sizing_work,
                 ))
@@ -866,7 +936,7 @@ fn direct_validate_entry_precedes_actual_deformation_sizing_and_preserves_cancel
             assert!(rejection.is_draft_built(), "{rejection:?}");
             assert!(!rejection.is_authoring_rejection());
             assert!(rejection.scene_validation_error().is_none());
-            let runtime: &StoreRuntimeError<LedgerPhase, Dimension> = rejection
+            let runtime: &StoreRuntimeError<Dimension> = rejection
                 .runtime_error()
                 .expect("cancellation must preserve the original typed runtime error");
             assert!(matches!(
@@ -925,7 +995,7 @@ fn direct_known_work_lower_bound_rejects_before_any_deformation_sizing_action() 
                 assert_eq!(actual.logical_morphs.len(), 1);
                 assert_eq!(actual.primitives.len(), 1);
                 assert_eq!(actual.influence_vertex_offsets.len(), vertex_count + 1);
-                Ok::<_, SceneConstructionRejection<LedgerPhase, Dimension>>((
+                Ok::<_, SceneConstructionRejection<Dimension>>((
                     construction_work,
                     construction_consumed,
                 ))

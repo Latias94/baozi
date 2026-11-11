@@ -10,9 +10,7 @@ mod source_metadata_tests;
 use std::convert::Infallible;
 use std::sync::atomic::AtomicU64;
 
-use baozi_operation::{
-    OperationControl, PhysicalStorageAccount, StoreLedgerEvidence, StoreRuntimeError,
-};
+use baozi_operation::{OperationControl, PhysicalStorageAccount, StoreRuntimeError};
 
 use crate::attribute::{AttributeDomain, AttributeSemantic, CustomAttributeSemantic};
 use crate::canonical_scene::store::construction::node_scene::edit::graph::try_rewrite_node_scene;
@@ -21,11 +19,10 @@ use crate::canonical_scene::store::construction::node_scene::tests::{
     single_trs_batch, successful_parts, test_account, test_factory, test_limits,
 };
 use crate::canonical_scene::store::construction::node_scene::{
-    NodeSceneSuccessParts, NodeSceneTestTransaction, SceneStorage,
+    NodeSceneSuccessParts, NodeSceneTestTransaction, SceneDirectCompletion, SceneStorage,
 };
 use crate::canonical_scene::store::construction::{
-    SceneConstructionPhase, SceneConstructionUnit, SceneFailureEvidenceWork, SceneStoreOperation,
-    try_plan_scene_operation,
+    SceneConstructionPhase, SceneConstructionUnit, SceneDirectOperation,
 };
 use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, AuthoringRange, CanonicalProfileOwner,
@@ -100,7 +97,7 @@ impl TypedStorageValidationControl for Control {
 }
 
 fn source_scene(
-    account: &PhysicalStorageAccount,
+    account: PhysicalStorageAccount,
     generation: &AtomicU64,
     normal: bool,
     tangent: bool,
@@ -111,7 +108,7 @@ fn source_scene(
 }
 
 fn source_scene_with_reservation(
-    account: &PhysicalStorageAccount,
+    account: PhysicalStorageAccount,
     normal: bool,
     tangent: bool,
     reserve: impl FnOnce() -> Result<
@@ -334,10 +331,7 @@ fn source_scene_with_reservation(
         AnimationAuthoringBatch::empty(),
         profile,
     );
-    let mut invocation_root_1 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let draft = NodeSceneTestTransaction::with_account(
-        &mut invocation_root_1,
         account,
         test_limits(),
         input,
@@ -348,7 +342,7 @@ fn source_scene_with_reservation(
     .expect("normals source construction");
     successful_parts(
         draft
-            .publish_with_generation_source_for_test(reserve)
+            .complete_with_generation_source_for_test(reserve)
             .expect("normals source publication"),
     )
 }
@@ -371,95 +365,201 @@ fn selected_profile_plan<'a>(
         .profile
 }
 
+/// Owns the actual direct completion and its original construction rejection, if any.
 struct RetainedEdit {
-    scene: SceneStorage,
-    _ledger: StoreLedgerEvidence,
+    completed: SceneDirectCompletion,
+    rejection: Option<StoreRuntimeError>,
 }
 impl RetainedEdit {
     fn output(&self) -> &SceneTables {
-        &self.scene.tables
+        &self
+            .completed
+            .scene
+            .as_ref()
+            .expect("accepted direct edit")
+            .as_node_scene()
+            .tables
     }
 }
 
 /// Exercises the production graph/profile builders and actual-table validator on one source.
-fn retain_edit(
-    root: &mut crate::canonical_scene::store::construction::SceneInvocationRoot,
-    pending: BoundPendingNodeSceneEdit<'_>,
-) -> RetainedEdit {
-    retain_controlled_edit(root, pending, OperationControl::default(), || {})
-        .expect("valid retained edit")
+fn retain_edit(pending: BoundPendingNodeSceneEdit<'_>) -> RetainedEdit {
+    let result = retain_controlled_edit(
+        pending,
+        OperationControl::default(),
+        || {},
+        SceneGenerationId::reserve,
+    );
+    assert!(
+        result.completed.scene.is_some(),
+        "valid direct edit: {:?}",
+        result.rejection
+    );
+    result
 }
 
 fn retain_controlled_edit(
-    root: &mut crate::canonical_scene::store::construction::SceneInvocationRoot,
     pending: BoundPendingNodeSceneEdit<'_>,
     control: OperationControl<SceneConstructionPhase, SceneConstructionUnit>,
     before_retention: impl Fn(),
-) -> Option<RetainedEdit> {
+    reserve: impl FnOnce() -> Result<
+        crate::identity::ReservedSceneGeneration,
+        crate::identity::SceneGenerationError,
+    >,
+) -> RetainedEdit {
     use crate::canonical_scene::store::construction::final_progress;
-    use crate::canonical_scene::store::construction::node_scene::NodeSceneCandidate;
+    use crate::canonical_scene::store::construction::node_scene::{
+        NodeSceneCandidate, SceneCandidate,
+    };
     use crate::canonical_scene::store::validation::{
         SceneRelationFailure, validate_scene_relations,
     };
-    let start = try_plan_scene_operation(
-        test_limits(),
+    use baozi_operation::__retained_store_integration::authority::{
+        RetainedStoreSharePlan, StoreExecutionPolicy,
+    };
+    use baozi_operation::{
+        DimensionPolicy, LedgerLimits, StoreDimensionSemanticId, StoreKeyDomain,
+        StorePhaseSemanticId, StoreSemanticCatalogId,
+    };
+    use std::num::{NonZeroU32, NonZeroU64};
+
+    let catalog = StoreSemanticCatalogId::new(*b"baozi-leaf-edit-", NonZeroU32::MIN);
+    let domain = StoreKeyDomain::try_new(catalog).unwrap();
+    let phase = domain
+        .try_admit_phase(StorePhaseSemanticId::new(catalog, NonZeroU64::MIN))
+        .unwrap();
+    let dimension = domain
+        .try_admit_dimension(StoreDimensionSemanticId::new(catalog, NonZeroU64::MIN))
+        .unwrap();
+    let limits = test_limits();
+    let ledger = LedgerLimits::new(
+        limits.operation_live_bytes,
+        [(
+            dimension,
+            DimensionPolicy::reservable_bytes(
+                limits.attempted_work,
+                limits.consumed_work,
+                0,
+                limits.dimension_live_bytes,
+            ),
+        )],
+    )
+    .unwrap();
+    let policy = StoreExecutionPolicy {
+        phase,
+        work_dimension: dimension,
+        scratch_dimension: dimension,
+        retained_dimension: dimension,
+        semantic_bytes_dimension: None,
+    };
+    let mut operation = SceneDirectOperation::try_new_derived(
         control,
-        256,
-        SceneFailureEvidenceWork::minimal(),
+        ledger,
+        &[phase],
+        pending.input.lineage(),
+        RetainedStoreSharePlan::new(dimension, dimension),
+        policy,
+        phase,
     )
-    .unwrap();
-    let policy =
-        crate::canonical_scene::store::construction::node_scene::test_support::output_policy(
-            start.keys,
-        );
-    let operation = SceneStoreOperation::try_start(
-        root.startup(),
-        start.control,
-        start.ledger_plan,
-        pending.input.lineage().account(),
-        start.start_plan,
-    )
-    .unwrap();
-    let mut assembly = operation
-        .try_output_assembly(policy, None)
-        .unwrap_or_else(|_| panic!("typed edit assembly"));
-    let built: Result<_, StoreRuntimeError> =
-        assembly.with_output_execution(policy, Some(pending.input.lineage()), |execution| {
-            before_retention();
-            let work_started = execution.consumed_work()?;
-            let tables = try_rewrite_node_scene(execution, &pending)?;
-            let work = execution
-                .consumed_work()?
-                .checked_sub(work_started)
-                .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
-            validate_scene_relations(execution, &tables, SceneValidationLimits::default(), work)
-                .map_err(|failure| match failure {
-                    SceneRelationFailure::Runtime(cause) => cause,
-                    _ => StoreRuntimeError::ConstructionInvariantUnverified,
-                })?;
-            Ok((NodeSceneCandidate::from_tables(tables), execution.origin()))
-        });
-    let (candidate, origin) = match built {
-        Ok(built) => built,
-        Err(_) => {
-            drop(assembly.reject(0x4e4f_5201).unwrap().handoff());
-            return None;
+    .expect("source-bound direct edit startup");
+    let built = operation.with_output_execution_from(pending.input.lineage(), |execution| {
+        before_retention();
+        let work_started = execution.consumed_work()?;
+        let tables = try_rewrite_node_scene(execution, &pending)?;
+        if let super::super::plan::NodeSceneEditProgram::ConvertSpace(plan) = &pending.program
+            && !plan.validate_correspondence(&tables, execution)?
+        {
+            return Err(StoreRuntimeError::ConstructionInvariantUnverified);
         }
-    };
-    let permit = match assembly.issue_finalization(origin, None, final_progress()) {
-        Ok(permit) => permit,
-        Err(rejected) => {
-            drop(candidate);
-            drop(rejected.reject(0x4e4f_5201).unwrap().handoff());
-            return None;
+        let work = execution
+            .consumed_work()?
+            .checked_sub(work_started)
+            .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
+        validate_scene_relations(execution, &tables, SceneValidationLimits::default(), work)
+            .map_err(|failure| match failure {
+                SceneRelationFailure::Runtime(cause) => cause,
+                _ => StoreRuntimeError::ConstructionInvariantUnverified,
+            })?;
+        Ok::<_, StoreRuntimeError>(SceneCandidate {
+            candidate: NodeSceneCandidate::from_tables(tables),
+            origin: execution.origin(),
+        })
+    });
+    match built {
+        Ok(candidate) => {
+            let completed = candidate
+                .complete_direct_with_generation_source(operation, final_progress(), reserve)
+                .expect("direct edit terminal capture");
+            if let Some(scene) = &completed.scene {
+                assert!(
+                    pending
+                        .input
+                        .lineage()
+                        .account()
+                        .is_same_account(scene.as_node_scene().lineage().account())
+                );
+                assert!(
+                    !pending
+                        .input
+                        .lineage()
+                        .is_same_publication(scene.as_node_scene().lineage())
+                );
+            }
+            RetainedEdit {
+                completed,
+                rejection: None,
+            }
         }
+        Err(cause) => {
+            let completed = operation
+                .finish_without_output(Some(0x4e4f_5201), final_progress())
+                .expect("rejected direct edit terminal capture");
+            RetainedEdit {
+                completed: SceneDirectCompletion {
+                    scene: None,
+                    snapshot: completed.snapshot,
+                    terminal_cause: completed.terminal_cause,
+                    control_cause: completed.control_cause,
+                },
+                rejection: Some(cause),
+            }
+        }
+    }
+}
+
+fn assert_cancelled_edit(result: &RetainedEdit) {
+    use baozi_operation::{
+        CancellationOrigin, ControlCause, StorePreparationFailureClass, StoreTerminalCause,
     };
-    let generation = SceneGenerationId::reserve().unwrap();
-    let published = permit.commit().unwrap();
-    Some(RetainedEdit {
-        scene: candidate.into_scene(generation.into_id(), published.lineage),
-        _ledger: published.ledger_evidence,
-    })
+    assert!(result.completed.scene.is_none());
+    assert!(
+        matches!(result.completed.terminal_cause, StoreTerminalCause::Failure(cause)
+        if cause.class() == StorePreparationFailureClass::Control)
+    );
+    assert!(matches!(
+        result.completed.control_cause,
+        Some(ControlCause::Cancelled {
+            origin: CancellationOrigin::Signal
+        })
+    ));
+    if let Some(cause) = &result.rejection {
+        assert!(matches!(
+            cause,
+            StoreRuntimeError::Control(ControlCause::Cancelled {
+                origin: CancellationOrigin::Signal,
+            })
+        ));
+    }
+    assert!(
+        result
+            .completed
+            .snapshot
+            .as_ref()
+            .dimensions()
+            .any(|(_, dimension)| {
+                dimension.attempted() > 0 && dimension.attempted() >= dimension.consumed()
+            })
+    );
 }
 
 fn attachments(profile: &ProfileStorage, owner: CanonicalProfileOwner) -> &[ProfileProvenanceRef] {
@@ -669,7 +769,7 @@ fn smooth_replacement_retains_distinct_parent_sets_and_compacts_removed_tangent_
     let NodeSceneSuccessParts {
         scene,
         report: source_report,
-    } = source_scene_with_reservation(&account, true, true, SceneGenerationId::reserve);
+    } = source_scene_with_reservation(account, true, true, SceneGenerationId::reserve);
     let input = ValidatedScene::from_node_scene(scene);
     let geometry = GeometryNormalsPlan::try_new(
         input.as_node_scene().read_geometry(),
@@ -777,14 +877,20 @@ fn smooth_replacement_retains_distinct_parent_sets_and_compacts_removed_tangent_
     );
 
     let validation_facts = ProfileValidationFacts::from(plan);
+    assert!(
+        !input
+            .as_node_scene()
+            .lineage()
+            .account()
+            .snapshot()
+            .poisoned()
+    );
     drop(input);
     drop(source_report);
     assert_valid_profile(output.output(), validation_facts);
     assert_metadata(&output.output().profile, true, 2, 6);
     drop(output);
-    assert!(!account.snapshot().poisoned());
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -794,7 +900,7 @@ fn adding_smooth_normals_reindexes_following_owners_without_copying_metadata_pay
     let NodeSceneSuccessParts {
         scene,
         report: source_report,
-    } = source_scene_with_reservation(&account, false, false, SceneGenerationId::reserve);
+    } = source_scene_with_reservation(account, false, false, SceneGenerationId::reserve);
     let input = ValidatedScene::from_node_scene(scene);
     let geometry = GeometryNormalsPlan::try_new(
         input.as_node_scene().read_geometry(),
@@ -900,14 +1006,20 @@ fn adding_smooth_normals_reindexes_following_owners_without_copying_metadata_pay
     );
 
     let validation_facts = ProfileValidationFacts::from(plan);
+    assert!(
+        !input
+            .as_node_scene()
+            .lineage()
+            .account()
+            .snapshot()
+            .poisoned()
+    );
     drop(input);
     drop(source_report);
     assert_valid_profile(output.output(), validation_facts);
     assert_metadata(&output.output().profile, false, 2, 6);
     drop(output);
-    assert!(!account.snapshot().poisoned());
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -917,7 +1029,7 @@ fn flat_replacement_excludes_smoothing_group_and_unrelated_attribute_provenance(
     let NodeSceneSuccessParts {
         scene,
         report: source_report,
-    } = source_scene_with_reservation(&account, true, false, SceneGenerationId::reserve);
+    } = source_scene_with_reservation(account, true, false, SceneGenerationId::reserve);
     let input = ValidatedScene::from_node_scene(scene);
     let geometry = GeometryNormalsPlan::try_new(
         input.as_node_scene().read_geometry(),
@@ -1015,14 +1127,20 @@ fn flat_replacement_excludes_smoothing_group_and_unrelated_attribute_provenance(
     );
 
     let validation_facts = ProfileValidationFacts::from(plan);
+    assert!(
+        !input
+            .as_node_scene()
+            .lineage()
+            .account()
+            .snapshot()
+            .poisoned()
+    );
     drop(input);
     drop(source_report);
     assert_valid_profile(output.output(), validation_facts);
     assert_metadata(&output.output().profile, true, 2, 6);
     drop(output);
-    assert!(!account.snapshot().poisoned());
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -1035,7 +1153,7 @@ fn winding_conversion_keeps_owner_indices_and_unions_each_owners_scene_parents()
     let NodeSceneSuccessParts {
         scene,
         report: source_report,
-    } = source_scene_with_reservation(&account, false, false, SceneGenerationId::reserve);
+    } = source_scene_with_reservation(account, false, false, SceneGenerationId::reserve);
     let input = ValidatedScene::from_node_scene(scene);
     let target = TargetSpace::try_new(
         Handedness::Right,
@@ -1124,10 +1242,17 @@ fn winding_conversion_keeps_owner_indices_and_unions_each_owners_scene_parents()
             .unwrap()
     );
     drop(output);
+    assert!(
+        !input
+            .as_node_scene()
+            .lineage()
+            .account()
+            .snapshot()
+            .poisoned()
+    );
     drop(input);
     drop(source_report);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -1139,7 +1264,7 @@ fn declaration_only_conversion_shares_node_geometry_and_metadata_owners() {
     let NodeSceneSuccessParts {
         scene,
         report: source_report,
-    } = source_scene_with_reservation(&account, false, false, SceneGenerationId::reserve);
+    } = source_scene_with_reservation(account, false, false, SceneGenerationId::reserve);
     let input = ValidatedScene::from_node_scene(scene);
     let conversion = SpaceConversion::try_new(
         &SceneSpace::UNKNOWN,
@@ -1189,10 +1314,17 @@ fn declaration_only_conversion_shares_node_geometry_and_metadata_owners() {
         SceneSpace::UNKNOWN
     );
     drop(output);
+    assert!(
+        !input
+            .as_node_scene()
+            .lineage()
+            .account()
+            .snapshot()
+            .poisoned()
+    );
     drop(input);
     drop(source_report);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -1207,7 +1339,7 @@ fn space_conversion_rebinds_changed_deformation_and_curve_owners_with_exact_sele
     let NodeSceneSuccessParts {
         scene,
         report: source_report,
-    } = build_gltf_capability_scene_for_probe(&account, &AtomicU64::new(1_000));
+    } = build_gltf_capability_scene_for_probe(account, &AtomicU64::new(1_000));
     let input = ValidatedScene::from_node_scene(scene);
     let conversion = SpaceConversion::try_new(
         &SceneSpace::UNKNOWN,
@@ -1304,13 +1436,19 @@ fn space_conversion_rebinds_changed_deformation_and_curve_owners_with_exact_sele
         input.as_node_scene().tables.appearance.payloads.as_ref()
     ));
     let validation_facts = ProfileValidationFacts::from(plan);
+    assert!(
+        !input
+            .as_node_scene()
+            .lineage()
+            .account()
+            .snapshot()
+            .poisoned()
+    );
     drop(input);
     drop(source_report);
     assert_valid_profile(output.output(), validation_facts);
     drop(output);
-    assert!(!account.snapshot().poisoned());
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -1329,7 +1467,7 @@ fn winding_and_declaration_edits_share_populated_deformation_and_animation_witho
         let NodeSceneSuccessParts {
             scene,
             report: source_report,
-        } = build_gltf_capability_scene_for_probe(&account, &AtomicU64::new(1_000));
+        } = build_gltf_capability_scene_for_probe(account, &AtomicU64::new(1_000));
         let input = ValidatedScene::from_node_scene(scene);
         let conversion = SpaceConversion::try_new(
             &SceneSpace::UNKNOWN,
@@ -1382,11 +1520,17 @@ fn winding_and_declaration_edits_share_populated_deformation_and_animation_witho
         assert!(space.validate_correspondence(tables, &mut control).unwrap());
         assert_eq!(control.0, space.correspondence_work());
         drop(output);
+        assert!(
+            !input
+                .as_node_scene()
+                .lineage()
+                .account()
+                .snapshot()
+                .poisoned()
+        );
         drop(input);
         drop(source_report);
-        assert!(!account.snapshot().poisoned());
-        assert_eq!(account.snapshot().live_retained_allocations(), 0);
-        assert_eq!(account.snapshot().live_retained_bytes(), 0);
+        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 }
 
@@ -1397,20 +1541,52 @@ fn complete_space_plan_rejects_a_same_generation_sibling_before_profile_work() {
 
     let factory = test_factory();
     let account = test_account(&factory, 1_024);
-    let source = source_scene(&account, &AtomicU64::new(1), false, false);
-    let sibling = source_scene(&account, &AtomicU64::new(1), false, false);
-    assert_eq!(source.scene.generation(), sibling.scene.generation());
+    let source = source_scene(account, &AtomicU64::new(1), false, false);
     let conversion = SpaceConversion::try_new(
         &SceneSpace::UNKNOWN,
         TargetSpace::STANDARD,
         Some(TargetSpace::STANDARD),
     )
     .unwrap();
+    let sibling_plan =
+        SceneSpacePlan::try_new(&source.scene.tables, conversion, &mut Control::default()).unwrap();
+    let sibling_pending = BoundPendingNodeSceneEdit::try_space_conversion(
+        &source.scene,
+        sibling_plan,
+        OptionsDigest::sha256([47; 32]),
+        &mut || Ok(()),
+    )
+    .unwrap();
+    let sibling = retain_controlled_edit(
+        sibling_pending,
+        OperationControl::default(),
+        || {},
+        || SceneGenerationId::reserve_from(&AtomicU64::new(1)),
+    );
+    let sibling_scene = sibling
+        .completed
+        .scene
+        .as_ref()
+        .expect("actual derived sibling");
+    assert_eq!(source.scene.generation(), sibling_scene.generation());
+    assert!(
+        source
+            .scene
+            .lineage()
+            .account()
+            .is_same_account(sibling_scene.as_node_scene().lineage().account())
+    );
+    assert!(
+        !source
+            .scene
+            .lineage()
+            .is_same_publication(sibling_scene.as_node_scene().lineage())
+    );
     let space =
         SceneSpacePlan::try_new(&source.scene.tables, conversion, &mut Control::default()).unwrap();
     let mut polls = 0;
     let result = BoundPendingNodeSceneEdit::try_space_conversion(
-        &sibling.scene,
+        sibling_scene.as_node_scene(),
         space,
         OptionsDigest::sha256([48; 32]),
         &mut || {
@@ -1425,7 +1601,7 @@ fn complete_space_plan_rejects_a_same_generation_sibling_before_profile_work() {
     assert_eq!(polls, 0);
     drop(source);
     drop(sibling);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -1451,7 +1627,7 @@ fn interrupted_space_graph_releases_rebuilt_owners_and_preserves_the_source_acco
 
     let factory = test_factory();
     let account = test_account(&factory, 1_024);
-    let source = build_gltf_capability_scene_for_probe(&account, &AtomicU64::new(1));
+    let source = build_gltf_capability_scene_for_probe(account, &AtomicU64::new(1));
     let conversion = SpaceConversion::try_new(
         &SceneSpace::UNKNOWN,
         TargetSpace::try_new(
@@ -1465,7 +1641,9 @@ fn interrupted_space_graph_releases_rebuilt_owners_and_preserves_the_source_acco
         Some(TargetSpace::STANDARD),
     )
     .unwrap();
-    let baseline = account.snapshot();
+    let baseline = source.scene.lineage().account().snapshot();
+    let source_generation = source.scene.generation();
+    let source_space = source.scene.tables.spatial.as_ref().space.clone();
     let run = |at| {
         let plan =
             SceneSpacePlan::try_new(&source.scene.tables, conversion, &mut Control::default())
@@ -1478,19 +1656,21 @@ fn interrupted_space_graph_releases_rebuilt_owners_and_preserves_the_source_acco
         )
         .unwrap();
         let polls = Arc::new(AtomicUsize::new(0));
-        let mut invocation_root_9 =
-            crate::canonical_scene::store::construction::SceneInvocationRoot::new();
         let result = retain_controlled_edit(
-            &mut invocation_root_9,
             pending,
             OperationControl::default().with_cancellation(Stop {
                 polls: polls.clone(),
                 at,
             }),
             || {},
+            SceneGenerationId::reserve,
         );
         if at == usize::MAX {
-            let output = result.expect("the complete retained graph must fit its exact work");
+            let output = result;
+            assert!(
+                output.completed.scene.is_some(),
+                "the complete direct graph must fit its work"
+            );
             assert!(!std::ptr::eq(
                 output.output().deformation.as_ref(),
                 source.scene.read_deformation()
@@ -1501,17 +1681,28 @@ fn interrupted_space_graph_releases_rebuilt_owners_and_preserves_the_source_acco
             ));
             drop(output);
         } else {
-            assert!(result.is_none(), "the selected poll {at} must interrupt");
+            assert_cancelled_edit(&result);
             drop(result);
         }
-        drop(invocation_root_9);
-        assert!(!account.snapshot().poisoned());
+        assert!(!source.scene.lineage().account().snapshot().poisoned());
+        assert_eq!(source.scene.generation(), source_generation);
+        assert_eq!(source.scene.tables.spatial.as_ref().space, source_space);
         assert_eq!(
-            account.snapshot().live_retained_allocations(),
+            source
+                .scene
+                .lineage()
+                .account()
+                .snapshot()
+                .live_retained_allocations(),
             baseline.live_retained_allocations()
         );
         assert_eq!(
-            account.snapshot().live_retained_bytes(),
+            source
+                .scene
+                .lineage()
+                .account()
+                .snapshot()
+                .live_retained_bytes(),
             baseline.live_retained_bytes()
         );
         polls.load(Ordering::Relaxed)
@@ -1527,8 +1718,7 @@ fn interrupted_space_graph_releases_rebuilt_owners_and_preserves_the_source_acco
         run(at);
     }
     drop(source);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -1543,7 +1733,7 @@ fn spatial_conversion_rebinds_camera_and_light_provenance_without_changing_node_
     let NodeSceneSuccessParts {
         scene,
         report: source_report,
-    } = build_populated_spatial_scene(&account, &AtomicU64::new(1_000));
+    } = build_populated_spatial_scene(account, &AtomicU64::new(1_000));
     let input = ValidatedScene::from_node_scene(scene);
     let conversion = SpaceConversion::try_new(
         &SceneSpace::STANDARD_TARGET,
@@ -1660,11 +1850,17 @@ fn spatial_conversion_rebinds_camera_and_light_provenance_without_changing_node_
     assert!(space.validate_correspondence(tables, &mut control).unwrap());
     assert_eq!(control.0, space.correspondence_work());
     let validation_facts = ProfileValidationFacts::from(plan);
+    assert!(
+        !input
+            .as_node_scene()
+            .lineage()
+            .account()
+            .snapshot()
+            .poisoned()
+    );
     drop(input);
     drop(source_report);
     assert_valid_profile(output.output(), validation_facts);
     drop(output);
-    assert!(!account.snapshot().poisoned());
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }

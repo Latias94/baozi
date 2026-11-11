@@ -44,10 +44,7 @@ impl<'session> ParseViews<'_, 'session> {
         }
         preflight_terminal(self.terminal)
     }
-    fn runtime(
-        &self,
-        cause: StoreInvocationError<ImportLedgerPhase, ImportDimension>,
-    ) -> ParseFailure {
+    fn runtime(&self, cause: StoreInvocationError<ImportDimension>) -> ParseFailure {
         self.abort(ImportStoreHostError::from(cause).into_scope_abort_cause())
     }
 }

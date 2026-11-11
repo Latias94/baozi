@@ -1,51 +1,12 @@
-//! Private host-boundary probes use an actual Ledger, not a shadow numeric implementation.
+//! Host-boundary probes borrow the actual Direct operation and its original ledger.
 use super::*;
-use crate::ledger::{Ledger, LedgerLimits};
-use crate::{
-    CancellationSignal, CancellationToken, OperationControl, PhysicalStorageAccountFactory,
-    PhysicalStorageAccountLimits,
+use crate::concrete_store::tests::{
+    TestOperation, direct_operation, test_account, test_factory, test_final_progress,
+    test_vocabulary,
 };
-use std::num::{NonZeroU32, NonZeroU64};
+use crate::{CancellationSignal, CancellationToken, OperationControl};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-
-struct Owner;
-impl OperationOwner for Owner {}
-
-fn actual_ledger() -> (Ledger<Owner, u8, StoreDimensionKey>, StoreDimensionKey) {
-    let catalog = StoreSemanticCatalogId::new(*b"baozi-test-store", NonZeroU32::new(1).unwrap());
-    let domain = StoreKeyDomain::try_new(catalog).unwrap();
-    let key = domain
-        .try_admit_dimension(StoreDimensionSemanticId::new(
-            catalog,
-            NonZeroU64::new(1).unwrap(),
-        ))
-        .unwrap();
-    let limits = LedgerLimits::new(u64::MAX, [(key, DimensionPolicy::counter(8, 8, 0))]).unwrap();
-    (Ledger::try_new(limits, &[1]).unwrap(), key)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct HostProgress;
-
-impl ProgressPhase for HostProgress {
-    fn order(self) -> u32 {
-        0
-    }
-
-    fn stable_id(self) -> &'static str {
-        "host"
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct HostUnit;
-
-impl ProgressUnit for HostUnit {
-    fn stable_id(self) -> &'static str {
-        "comparisons"
-    }
-}
 
 struct HostPolls(Arc<AtomicUsize>, CancellationToken);
 
@@ -60,125 +21,60 @@ impl CancellationSignal for HostPolls {
 struct HostStorageKeys {
     phase: StorePhaseKey,
     dimension: StoreDimensionKey,
+    share_dimension: StoreDimensionKey,
     missing_phase: StorePhaseKey,
     missing_dimension: StoreDimensionKey,
 }
 
 fn with_operation(
-    body: impl FnOnce(
-        &mut RetainedStoreOperation<'_, Owner, HostProgress, HostUnit>,
-        StoreDimensionKey,
-        &AtomicUsize,
-        HostStorageKeys,
-    ),
+    body: impl FnOnce(&mut TestOperation, StoreDimensionKey, &AtomicUsize, HostStorageKeys),
 ) {
     with_cancellable_operation(CancellationToken::new(), body);
 }
 
 fn with_cancellable_operation(
     cancellation: CancellationToken,
-    body: impl FnOnce(
-        &mut RetainedStoreOperation<'_, Owner, HostProgress, HostUnit>,
-        StoreDimensionKey,
-        &AtomicUsize,
-        HostStorageKeys,
-    ),
+    body: impl FnOnce(&mut TestOperation, StoreDimensionKey, &AtomicUsize, HostStorageKeys),
 ) {
-    let catalog = StoreSemanticCatalogId::new(*b"service-host-v1_", NonZeroU32::MIN);
-    let domain = StoreKeyDomain::try_new(catalog).unwrap();
-    let phase = domain
-        .try_admit_phase(crate::StorePhaseSemanticId::new(catalog, NonZeroU64::MIN))
-        .unwrap();
-    let missing_phase = domain
-        .try_admit_phase(crate::StorePhaseSemanticId::new(
-            catalog,
-            NonZeroU64::new(2).unwrap(),
-        ))
-        .unwrap();
-    let [storage_key, work_key, failure_key] = [1, 2, 3].map(|local| {
-        domain
-            .try_admit_dimension(StoreDimensionSemanticId::new(
-                catalog,
-                NonZeroU64::new(local).unwrap(),
-            ))
-            .unwrap()
-    });
-    let missing_dimension = domain
-        .try_admit_dimension(StoreDimensionSemanticId::new(
-            catalog,
-            NonZeroU64::new(4).unwrap(),
-        ))
-        .unwrap();
-    let failure_work =
-        RetainedStoreFailureTerminalWorkPlan::new(failure_key, 1, u64::MAX, u64::MAX).unwrap();
-    let storage_policy = DimensionPolicy::reservable_bytes(
-        failure_work.ordinary_attempted_work_limit() - 512,
-        failure_work.ordinary_consumed_work_limit() - 512,
-        u64::MAX,
-        u64::MAX,
-    )
-    .with_published_outcome_evidence_limit(u64::MAX);
-    let limits = LedgerLimits::new(
-        u64::MAX,
-        [
-            (storage_key, storage_policy),
-            (work_key, DimensionPolicy::counter(512, 512, 0)),
-            (failure_key, failure_work.requirement().dimension_policy()),
-        ],
-    )
-    .unwrap();
-    let ledger_plan = StoreLedgerPlan::try_new(domain, limits, &[phase]).unwrap();
-    let start = RetainedStoreStartPlan::new(
-        RetainedStoreWriterPlan::new(
-            phase,
-            storage_key,
-            storage_key,
-            RetainedStoreBatchLimits::new(32, 8).unwrap(),
-        ),
-        RetainedStoreSharePlan::new(storage_key, storage_key),
-        StoreFallbackEnvelope::new(91),
-        storage_key,
-        1,
-        storage_key,
-        1,
-        failure_work,
-    );
-    let factory =
-        PhysicalStorageAccountFactory::try_new_for_live_accounts(NonZeroU64::MIN).unwrap();
-    let account = factory
-        .try_create_account(PhysicalStorageAccountLimits::new(1 << 20, 32).unwrap())
-        .unwrap();
+    let factory = test_factory();
     let polls = Arc::new(AtomicUsize::new(0));
-    let control =
-        OperationControl::default().with_cancellation(HostPolls(Arc::clone(&polls), cancellation));
-    let mut root = StoreInvocationRoot::<Owner, HostProgress, HostUnit>::new();
-    let mut operation =
-        RetainedStoreOperation::try_start(&mut root, control, ledger_plan, &account, start)
-            .unwrap();
-    polls.store(0, Ordering::SeqCst);
+    let (mut operation, keys) = direct_operation(
+        OperationControl::default().with_cancellation(HostPolls(Arc::clone(&polls), cancellation)),
+        test_account(&factory),
+        512,
+    );
+    let baseline = operation.account().snapshot();
     body(
         &mut operation,
-        work_key,
+        keys.work_dimension,
         &polls,
         HostStorageKeys {
-            phase,
-            dimension: storage_key,
-            missing_phase,
-            missing_dimension,
+            phase: keys.phase,
+            dimension: keys.dimension,
+            share_dimension: keys.share_dimension,
+            missing_phase: keys.unregistered_phase,
+            missing_dimension: keys.unregistered_dimension,
         },
     );
+    let after = operation.account().snapshot();
+    assert_eq!(after.live_retained_bytes(), baseline.live_retained_bytes());
+    assert_eq!(
+        after.live_retained_allocations(),
+        baseline.live_retained_allocations()
+    );
+    assert!(!after.poisoned());
     drop(operation);
-    drop(root);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    assert!(!account.snapshot().poisoned());
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn copy_actions_reject_invalid_cost_before_admitting_work() {
     for max_cost in [0, 257] {
         with_operation(|operation, key, _polls, _storage| {
-            let mut context = operation.invocation_context(None).unwrap();
+            let mut context = bind_invocation_context(
+                operation.raw.as_mut().unwrap().exclusive_parts().unwrap(),
+                None,
+            );
             let layout = context.bind_work([key]).unwrap();
             let mut pending = None;
             context
@@ -188,7 +84,7 @@ fn copy_actions_reject_invalid_cost_before_admitting_work() {
             let executed = Cell::new(false);
             assert!(matches!(
                 context.run_copy_unit(layout, &mut pending, max_cost, || executed.set(true)),
-                Err(StoreRuntimeError::FallbackOnly)
+                Err(StoreRuntimeError::ExecutionStopped)
             ));
             assert!(!executed.get());
             assert!(pending.is_none());
@@ -198,171 +94,189 @@ fn copy_actions_reject_invalid_cost_before_admitting_work() {
 }
 
 #[test]
-fn host_completion_failure_cleans_the_suffix_before_any_result_is_disposed() {
-    let (mut owner, key) = actual_ledger();
-    let (mut exclusive, mut storage) = owner.view().into_exclusive().unwrap();
-    let layout = exclusive.bind([key]).unwrap();
-    let frame = layout
-        .admit_observed(&mut exclusive.work, [4], WorkLane::Producer)
-        .unwrap();
-    // The actual joint policy method installs the tighter limits before returning its current
-    // pending-policy violation. This probes the same completion category as the legacy live alias.
-    assert!(
-        exclusive
-            .tighten_policy(&mut storage, key, DimensionPolicy::counter(8, 2, 0))
-            .is_err()
-    );
-    let physical = Cell::new(0);
-    let failure = Cell::new(None);
-    let execution_state = Cell::new(StoreExecutionState::Running);
-    let mut host = ActionHost {
-        work: &mut exclusive.work,
-        layout,
-        frame,
-        admitted: [4],
-        failure: &failure,
-        execution_state: &execution_state,
-        boundary: None,
-    };
-    physical.set(1);
-    assert!(matches!(
-        host.complete([1]),
-        Err(LedgerCause::LimitExceeded {
-            class: crate::CounterClass::Consumed,
-            value: 4,
-            limit: 2,
-            ..
-        })
-    ));
-    assert!(!host.frame.active);
-    assert_eq!(host.frame.remaining, [3]);
-    drop(host);
-    assert_eq!(physical.get(), 1);
-    assert_eq!(exclusive.counters(key).unwrap(), (4, 1, 0));
-    exclusive.check_quiescent().unwrap();
-    assert_eq!(failure.get(), Some(PreparationFailureCode::ledger()));
+fn host_completion_failure_cleans_the_suffix_and_preserves_completed_work() {
+    with_operation(|operation, key, _polls, _keys| {
+        let mut context = bind_invocation_context(
+            operation.raw.as_mut().unwrap().exclusive_parts().unwrap(),
+            None,
+        );
+        let parts = &mut context.parts;
+        let exclusive = &mut parts.work;
+        let storage = &mut parts.ordinary.storage;
+        let failure = parts.ordinary.failure;
+        let execution_state = parts.ordinary.execution_state;
+        let layout = exclusive.bind([key]).unwrap();
+        let frame = layout
+            .admit_observed(&mut exclusive.work, [4], WorkLane::Producer)
+            .unwrap();
+        // The joint policy installs the tighter limit before reporting the pending-work violation.
+        assert!(
+            exclusive
+                .tighten_policy(storage, key, DimensionPolicy::counter(8, 2, 0))
+                .is_err()
+        );
+        let mut host = ActionHost {
+            work: &mut exclusive.work,
+            layout,
+            frame,
+            admitted: [4],
+            failure,
+            execution_state,
+            boundary: None,
+        };
+        assert!(matches!(
+            host.complete([1]),
+            Err(LedgerCause::LimitExceeded {
+                class: crate::CounterClass::Consumed,
+                value: 4,
+                limit: 2,
+                ..
+            })
+        ));
+        assert!(!host.frame.active);
+        assert_eq!(host.frame.remaining, [3]);
+        drop(host);
+        assert_eq!(exclusive.counters(key).unwrap(), (4, 1, 0));
+        exclusive.check_quiescent().unwrap();
+        assert_eq!(failure.get(), Some(PreparationFailureCode::ledger()));
+    });
 }
 
 #[test]
 fn unapplied_completion_failure_has_no_invented_consumption_and_no_later_abandonment() {
-    let (mut owner, key) = actual_ledger();
-    let (mut exclusive, _storage) = owner.view().into_exclusive().unwrap();
-    let layout = exclusive.bind([key]).unwrap();
-    let frame = layout
-        .admit_observed(&mut exclusive.work, [1], WorkLane::Producer)
-        .unwrap();
-    let failure = Cell::new(None);
-    let execution_state = Cell::new(StoreExecutionState::Running);
-    let mut host = ActionHost {
-        work: &mut exclusive.work,
-        layout,
-        frame,
-        admitted: [1],
-        failure: &failure,
-        execution_state: &execution_state,
-        boundary: None,
-    };
-    assert!(matches!(
-        host.complete([2]),
-        Err(LedgerCause::InactiveLinearWorkPermit)
-    ));
-    assert!(!host.frame.active);
-    drop(host);
-    assert_eq!(exclusive.counters(key).unwrap(), (1, 0, 0));
-    exclusive.check_quiescent().unwrap();
-    assert_eq!(failure.get(), Some(PreparationFailureCode::ledger()));
-}
-
-#[test]
-fn real_import_boundary_defers_only_unclassified_unwind_and_caught_return_is_sticky() {
-    let (mut owner, key) = actual_ledger();
-    let (mut exclusive, _storage) = owner.view().into_exclusive().unwrap();
-    let layout = exclusive.bind([key]).unwrap();
-    let failure = Cell::new(None);
-    let execution_state = Cell::new(StoreExecutionState::Running);
-    let boundary = StoreImporterBoundary::default();
-    assert!(boundary.begin());
-    let physical = Cell::new(0);
-    let first = layout
-        .admit_observed(&mut exclusive.work, [1], WorkLane::Producer)
-        .unwrap();
-    let mut host = ActionHost {
-        work: &mut exclusive.work,
-        layout,
-        frame: first,
-        admitted: [1],
-        failure: &failure,
-        execution_state: &execution_state,
-        boundary: Some(&boundary),
-    };
-    physical.set(1);
-    host.complete([1]).unwrap();
-    host.finish().unwrap();
-    let frame = layout
-        .admit_observed(&mut exclusive.work, [1], WorkLane::Producer)
-        .unwrap();
-    let unwind = catch_unwind(AssertUnwindSafe(|| {
-        let _host = ActionHost {
+    with_operation(|operation, key, _polls, _keys| {
+        let mut context = bind_invocation_context(
+            operation.raw.as_mut().unwrap().exclusive_parts().unwrap(),
+            None,
+        );
+        let parts = &mut context.parts;
+        let exclusive = &mut parts.work;
+        let failure = parts.ordinary.failure;
+        let execution_state = parts.ordinary.execution_state;
+        let layout = exclusive.bind([key]).unwrap();
+        let frame = layout
+            .admit_observed(&mut exclusive.work, [1], WorkLane::Producer)
+            .unwrap();
+        let mut host = ActionHost {
             work: &mut exclusive.work,
             layout,
             frame,
             admitted: [1],
-            failure: &failure,
-            execution_state: &execution_state,
+            failure,
+            execution_state,
+            boundary: None,
+        };
+        assert!(matches!(
+            host.complete([2]),
+            Err(LedgerCause::InactiveLinearWorkPermit)
+        ));
+        assert!(!host.frame.active);
+        drop(host);
+        assert_eq!(exclusive.counters(key).unwrap(), (1, 0, 0));
+        exclusive.check_quiescent().unwrap();
+        assert_eq!(failure.get(), Some(PreparationFailureCode::ledger()));
+    });
+}
+
+#[test]
+fn real_import_boundary_defers_only_unclassified_unwind_and_caught_return_is_sticky() {
+    with_operation(|operation, key, _polls, _keys| {
+        let mut context = bind_invocation_context(
+            operation.raw.as_mut().unwrap().exclusive_parts().unwrap(),
+            None,
+        );
+        let parts = &mut context.parts;
+        let exclusive = &mut parts.work;
+        let failure = parts.ordinary.failure;
+        let execution_state = parts.ordinary.execution_state;
+        let layout = exclusive.bind([key]).unwrap();
+        let boundary = StoreImporterBoundary::default();
+        assert!(boundary.begin());
+        let first = layout
+            .admit_observed(&mut exclusive.work, [1], WorkLane::Producer)
+            .unwrap();
+        let mut host = ActionHost {
+            work: &mut exclusive.work,
+            layout,
+            frame: first,
+            admitted: [1],
+            failure,
+            execution_state,
             boundary: Some(&boundary),
         };
-        physical.set(2);
-        panic!("actual numeric leaf");
-    }));
-    assert!(unwind.is_err());
-    assert_eq!(physical.get(), 2);
-    assert_eq!(exclusive.counters(key).unwrap(), (2, 1, 0));
-    exclusive.check_quiescent().unwrap();
-    assert_eq!(execution_state.get(), StoreExecutionState::UnwindPending);
-    assert_eq!(
-        failure.get(),
-        None,
-        "a real importer catch has not classified this unwind"
-    );
-    StoreExecutionState::settle_caught_unwind(&execution_state, &failure);
-    assert_eq!(
-        failure.get(),
-        Some(PreparationFailureCode::product_graph(ABANDONED))
-    );
-    record(&failure, PreparationFailureCode::domain(41));
-    assert_eq!(
-        failure.get(),
-        Some(PreparationFailureCode::product_graph(ABANDONED))
-    );
+        host.complete([1]).unwrap();
+        host.finish().unwrap();
+        let frame = layout
+            .admit_observed(&mut exclusive.work, [1], WorkLane::Producer)
+            .unwrap();
+        let unwind = catch_unwind(AssertUnwindSafe(|| {
+            let _host = ActionHost {
+                work: &mut exclusive.work,
+                layout,
+                frame,
+                admitted: [1],
+                failure,
+                execution_state,
+                boundary: Some(&boundary),
+            };
+            panic!("actual numeric leaf");
+        }));
+        assert!(unwind.is_err());
+        assert_eq!(exclusive.counters(key).unwrap(), (2, 1, 0));
+        exclusive.check_quiescent().unwrap();
+        assert_eq!(execution_state.get(), StoreExecutionState::UnwindPending);
+        assert_eq!(
+            failure.get(),
+            None,
+            "a real importer catch has not classified this unwind"
+        );
+        StoreExecutionState::settle_caught_unwind(execution_state, failure);
+        assert_eq!(
+            failure.get(),
+            Some(PreparationFailureCode::product_graph(ABANDONED))
+        );
+        record(failure, PreparationFailureCode::domain(41));
+        assert_eq!(
+            failure.get(),
+            Some(PreparationFailureCode::product_graph(ABANDONED))
+        );
+    });
 }
 
 #[test]
 fn cleanup_fault_precedes_later_import_disposition_and_preserves_the_actual_prefix() {
-    let (mut owner, key) = actual_ledger();
-    let (mut exclusive, _storage) = owner.view().into_exclusive().unwrap();
-    let layout = exclusive.bind([key]).unwrap();
-    let failure = Cell::new(Some(PreparationFailureCode::ledger()));
-    let state = Cell::new(StoreExecutionState::Running);
-    let boundary = StoreImporterBoundary::default();
-    assert!(boundary.begin());
-    let frame = layout
-        .admit_observed(&mut exclusive.work, [2], WorkLane::Producer)
-        .unwrap();
-    let mut host = ActionHost {
-        work: &mut exclusive.work,
-        layout,
-        frame,
-        admitted: [2],
-        failure: &failure,
-        execution_state: &state,
-        boundary: Some(&boundary),
-    };
-    host.complete([1]).unwrap();
-    drop(host);
-    assert_eq!(exclusive.counters(key).unwrap(), (2, 1, 0));
-    exclusive.check_quiescent().unwrap();
-    boundary.finish_panicked();
-    assert_eq!(failure.get(), Some(PreparationFailureCode::ledger()));
+    with_operation(|operation, key, _polls, _keys| {
+        let mut context = bind_invocation_context(
+            operation.raw.as_mut().unwrap().exclusive_parts().unwrap(),
+            None,
+        );
+        let parts = &mut context.parts;
+        let exclusive = &mut parts.work;
+        let failure = parts.ordinary.failure;
+        let execution_state = parts.ordinary.execution_state;
+        let layout = exclusive.bind([key]).unwrap();
+        failure.set(Some(PreparationFailureCode::ledger()));
+        let boundary = StoreImporterBoundary::default();
+        assert!(boundary.begin());
+        let frame = layout
+            .admit_observed(&mut exclusive.work, [2], WorkLane::Producer)
+            .unwrap();
+        let mut host = ActionHost {
+            work: &mut exclusive.work,
+            layout,
+            frame,
+            admitted: [2],
+            failure,
+            execution_state,
+            boundary: Some(&boundary),
+        };
+        host.complete([1]).unwrap();
+        drop(host);
+        assert_eq!(exclusive.counters(key).unwrap(), (2, 1, 0));
+        exclusive.check_quiescent().unwrap();
+        boundary.finish_panicked();
+        assert_eq!(failure.get(), Some(PreparationFailureCode::ledger()));
+    });
 }
 
 #[test]
@@ -583,37 +497,53 @@ fn ordinary_root_preserves_a_caught_extension_result_until_the_next_real_frontie
 
 #[test]
 fn importer_return_settles_the_original_caught_unwind_without_polling() {
-    with_operation(|operation, key, polls, _storage| {
-        let boundary = StoreImporterBoundary::default();
-        assert!(boundary.begin());
-        operation.check_execution_running().unwrap();
-        assert_eq!(polls.load(Ordering::SeqCst), 0);
-        let panic = catch_unwind(AssertUnwindSafe(|| {
-            operation.with_root_execution::<_, StoreInvocationError>(
-                &boundary,
-                |context| -> Result<(), StoreInvocationError> {
-                    let layout = context.bind_group([key])?;
-                    context.run_observed_action(layout, [1], || {
-                        panic!("the importer catches the original numeric leaf unwind")
-                    })
-                },
-            )
-        }));
-        assert!(panic.is_err());
-        assert!(operation.raw.loan().sticky_terminal_cause().is_none());
-        boundary.finish_returned(false);
-        let before = polls.load(Ordering::SeqCst);
-        operation.settle_importer_return();
-        assert_eq!(
-            operation.raw.loan().sticky_terminal_cause(),
-            Some(PreparationFailureCode::product_graph(ABANDONED))
-        );
-        assert!(matches!(
-            operation.check_execution_running(),
-            Err(StoreRuntimeError::FallbackOnly)
-        ));
-        assert_eq!(polls.load(Ordering::SeqCst), before);
-    });
+    let factory = test_factory();
+    let polls = Arc::new(AtomicUsize::new(0));
+    let (mut operation, keys) = direct_operation(
+        OperationControl::default()
+            .with_cancellation(HostPolls(Arc::clone(&polls), CancellationToken::new())),
+        test_account(&factory),
+        512,
+    );
+    let boundary = StoreImporterBoundary::default();
+    assert!(boundary.begin());
+    operation.check_execution_running().unwrap();
+    assert_eq!(polls.load(Ordering::SeqCst), 0);
+    let panic = catch_unwind(AssertUnwindSafe(|| {
+        operation.with_root_execution::<_, StoreInvocationError>(
+            &boundary,
+            |context| -> Result<(), StoreInvocationError> {
+                let layout = context.bind_group([keys.work_dimension])?;
+                context.run_observed_action(layout, [1], || {
+                    panic!("the importer catches the original numeric leaf unwind")
+                })
+            },
+        )
+    }));
+    assert!(panic.is_err());
+    boundary.finish_returned(false);
+    let before = polls.load(Ordering::SeqCst);
+    operation.settle_importer_return();
+    assert!(matches!(
+        operation.check_execution_running(),
+        Err(StoreRuntimeError::ExecutionStopped)
+    ));
+    assert_eq!(polls.load(Ordering::SeqCst), before);
+    let finished = operation
+        .finish_without_output(Some(41), test_final_progress())
+        .unwrap();
+    assert!(
+        matches!(finished.terminal_cause, StoreTerminalCause::Failure(cause)
+        if cause.class() == StorePreparationFailureClass::ProductGraph && cause.code() == ABANDONED)
+    );
+    let work = finished
+        .snapshot
+        .as_ref()
+        .dimension(keys.work_dimension)
+        .unwrap();
+    assert_eq!((work.attempted(), work.consumed()), (1, 0));
+    drop(finished);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -677,14 +607,9 @@ fn borrowed_storage_transition_keeps_the_original_retained_output_rejection() {
 
 #[test]
 fn missing_and_foreign_service_storage_labels_fail_before_side_effects() {
-    let catalog = StoreSemanticCatalogId::new(*b"service-host-v1_", NonZeroU32::MIN);
-    let foreign_domain = StoreKeyDomain::try_new(catalog).unwrap();
-    let foreign_phase = foreign_domain
-        .try_admit_phase(crate::StorePhaseSemanticId::new(catalog, NonZeroU64::MIN))
-        .unwrap();
-    let foreign_dimension = foreign_domain
-        .try_admit_dimension(StoreDimensionSemanticId::new(catalog, NonZeroU64::MIN))
-        .unwrap();
+    let (_foreign_domain, foreign_keys) = test_vocabulary();
+    let foreign_phase = foreign_keys.phase;
+    let foreign_dimension = foreign_keys.dimension;
     for (reject_phase, foreign) in [(false, false), (true, false), (false, true), (true, true)] {
         with_operation(|operation, key, polls, keys| {
             let rejected_phase = if foreign {
@@ -708,7 +633,7 @@ fn missing_and_foreign_service_storage_labels_fail_before_side_effects() {
                 let observation = context.storage_observation(keys.dimension)?;
                 let before_live = observation.live_bytes(context);
                 let before_work = context.work_counters(key)?;
-                let before_share_work = context.work_counters(keys.dimension)?;
+                let before_share_work = context.work_counters(keys.share_dimension)?;
                 let before_account = context.parts.account.snapshot();
                 let before_debt = context.parts.ordinary.debt.get();
                 let before_polls = polls.load(Ordering::SeqCst);
@@ -718,18 +643,17 @@ fn missing_and_foreign_service_storage_labels_fail_before_side_effects() {
                     } else {
                         keys.phase
                     },
-                    if reject_phase {
-                        keys.dimension
-                    } else {
-                        rejected_dimension
-                    },
+                    rejected_dimension,
                     8,
                     1,
                 );
                 assert_eq!(result.as_ref().err(), Some(&expected));
                 assert_eq!(observation.live_bytes(context), before_live);
                 assert_eq!(context.work_counters(key)?, before_work);
-                assert_eq!(context.work_counters(keys.dimension)?, before_share_work);
+                assert_eq!(
+                    context.work_counters(keys.share_dimension)?,
+                    before_share_work
+                );
                 assert_eq!(context.parts.account.snapshot(), before_account);
                 assert_eq!(context.parts.ordinary.debt.get(), before_debt);
                 assert_eq!(polls.load(Ordering::SeqCst), before_polls);
@@ -738,6 +662,76 @@ fn missing_and_foreign_service_storage_labels_fail_before_side_effects() {
             assert_eq!(result, Err(expected));
         });
     }
+}
+
+#[test]
+fn missing_and_foreign_work_labels_never_run_the_action_callback() {
+    let (_foreign_domain, foreign_keys) = test_vocabulary();
+    for foreign in [false, true] {
+        with_operation(|operation, key, polls, keys| {
+            let dimension = if foreign {
+                foreign_keys.work_dimension
+            } else {
+                keys.missing_dimension
+            };
+            let before = operation.account().snapshot();
+            let mut called = false;
+            let result = operation.with_exclusive_execution::<_, StoreInvocationError>(|context| {
+                let layout = context.bind_group([dimension])?;
+                context.run_action(layout, [1], 1, || called = true)
+            });
+            assert_eq!(
+                result,
+                Err(StoreRuntimeError::Ledger(LedgerCause::UnknownDimension {
+                    dimension
+                }))
+            );
+            assert!(!called);
+            assert_eq!(operation.account().snapshot(), before);
+            let work = operation.raw.as_ref().unwrap().dimension(key).unwrap();
+            assert_eq!((work.attempted(), work.consumed()), (0, 0));
+            assert_eq!(polls.load(Ordering::SeqCst), 1);
+        });
+    }
+}
+
+#[test]
+fn live_owner_rejection_preserves_the_original_storage_and_physical_account() {
+    let source_factory = test_factory();
+    let (mut source, keys) = direct_operation(
+        OperationControl::default(),
+        test_account(&source_factory),
+        8,
+    );
+    let reservation = source
+        .reserve_initial_storage(keys.phase, keys.retained_dimension, 8, 1)
+        .unwrap();
+    let payload = vec![7_u8; 8];
+    let before_source = source.account().snapshot();
+    with_operation(|target, _key, _polls, _keys| {
+        let before_target = target.account().snapshot();
+        let result = target.with_exclusive_execution::<_, StoreInvocationError>(|context| {
+            context.services().validate_live_owner(&reservation)
+        });
+        assert_eq!(
+            result,
+            Err(StoreRuntimeError::Ledger(LedgerCause::OwnerMismatch))
+        );
+        assert_eq!(target.account().snapshot(), before_target);
+    });
+    assert_eq!(source.account().snapshot(), before_source);
+    source
+        .with_exclusive_execution::<_, StoreInvocationError>(|context| {
+            context.services().validate_live_owner(&reservation)
+        })
+        .unwrap();
+    reservation.release_storage(payload);
+    let finished = source
+        .finish_without_output(None, test_final_progress())
+        .unwrap();
+    assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
+    drop(finished);
+    assert_eq!(source_factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -778,11 +772,16 @@ fn service_regions_poll_only_at_actual_service_frontiers() {
 #[test]
 fn direct_service_admission_retains_attempts_and_latches_limit_failure() {
     with_operation(|operation, key, polls, _storage| {
-        operation.admit_service_work([key, key], [2, 3]).unwrap();
-        let context = operation.invocation_context(None).unwrap();
+        operation
+            .admit_service_work([key, key], [2, 3], [usize::MAX; 2])
+            .unwrap();
+        let context = bind_invocation_context(
+            operation.raw.as_mut().unwrap().exclusive_parts().unwrap(),
+            None,
+        );
         assert_eq!(context.work_counters(key).unwrap(), (5, 0, 0));
         assert!(matches!(
-            operation.admit_service_work([key], [508]),
+            operation.admit_service_work([key], [508], [usize::MAX]),
             Err(StoreRuntimeError::Ledger(crate::LedgerCause::LimitExceeded {
                 class: crate::CounterClass::Attempted,
                 dimension,
@@ -792,8 +791,8 @@ fn direct_service_admission_retains_attempts_and_latches_limit_failure() {
         ));
         let after_failure = polls.load(Ordering::SeqCst);
         assert!(matches!(
-            operation.admit_service_work([], []),
-            Err(StoreRuntimeError::FallbackOnly)
+            operation.admit_service_work([], [], []),
+            Err(StoreRuntimeError::ExecutionStopped)
         ));
         assert_eq!(polls.load(Ordering::SeqCst), after_failure);
     });
@@ -805,7 +804,7 @@ fn direct_service_admission_checks_control_before_work() {
     with_cancellable_operation(token.clone(), |operation, key, polls, _storage| {
         token.cancel();
         assert!(matches!(
-            operation.admit_service_work([key], [513]),
+            operation.admit_service_work([key], [513], [usize::MAX]),
             Err(StoreRuntimeError::Control(
                 crate::ControlCause::Cancelled { .. }
             ))
@@ -819,7 +818,10 @@ fn service_return_does_not_classify_unwind_owned_by_the_registry() {
     with_operation(|operation, key, _polls, _storage| {
         let boundary = StoreImporterBoundary::default();
         assert!(boundary.begin());
-        let context = operation.invocation_context(Some(&boundary)).unwrap();
+        let context = bind_invocation_context(
+            operation.raw.as_mut().unwrap().exclusive_parts().unwrap(),
+            Some(&boundary),
+        );
         let state = context.parts.ordinary.execution_state;
         let failure = context.parts.ordinary.failure;
         let result = execute_invocation_region(context, RegionPolicy::Service, |context| {
@@ -834,7 +836,7 @@ fn service_return_does_not_classify_unwind_owned_by_the_registry() {
             assert_eq!(failure.get(), None);
             Ok::<_, StoreInvocationError>(())
         });
-        assert!(matches!(result, Err(StoreRuntimeError::FallbackOnly)));
+        assert!(matches!(result, Err(StoreRuntimeError::ExecutionStopped)));
         assert_eq!(state.get(), StoreExecutionState::UnwindPending);
         assert_eq!(failure.get(), None);
         boundary.finish_panicked();
@@ -842,6 +844,10 @@ fn service_return_does_not_classify_unwind_owned_by_the_registry() {
 }
 
 #[test]
+#[allow(
+    clippy::result_large_err,
+    reason = "the fixture preserves the original semantic owner and inline runtime failure"
+)]
 fn service_semantic_error_keeps_its_owner_and_stops_later_borrows_without_polling() {
     #[derive(Debug)]
     enum Error {
@@ -872,7 +878,7 @@ fn service_semantic_error_keeps_its_owner_and_stops_later_borrows_without_pollin
             entered = true;
             Ok(())
         });
-        assert!(matches!(denied, Err(StoreRuntimeError::FallbackOnly)));
+        assert!(matches!(denied, Err(StoreRuntimeError::ExecutionStopped)));
         assert!(!entered);
         assert_eq!(polls.load(Ordering::SeqCst), 0);
     });
@@ -883,7 +889,10 @@ fn service_region_guard_records_unwind_before_any_action_without_classifying_it(
     with_operation(|operation, _key, _polls, _storage| {
         let boundary = StoreImporterBoundary::default();
         assert!(boundary.begin());
-        let context = operation.invocation_context(Some(&boundary)).unwrap();
+        let context = bind_invocation_context(
+            operation.raw.as_mut().unwrap().exclusive_parts().unwrap(),
+            Some(&boundary),
+        );
         let state = context.parts.ordinary.execution_state;
         let failure = context.parts.ordinary.failure;
         let panic = catch_unwind(AssertUnwindSafe(|| {

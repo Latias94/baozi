@@ -56,24 +56,29 @@ fn conversion_cancellation_during_planning_validation_and_publication_releases_a
             assert_eq!(scene.space().unit_scale_to_meters, None);
             let PostProcessRunError::SpaceConversion { failure } = &error else {
                 if let PostProcessRunError::Invocation { failure } = &error {
-                    use baozi_operation::__retained_store_integration::authority::{
-                        FiniteStoreExitCause, FiniteStoreFinalizeCause, RetainedStoreStartError,
-                    };
                     assert!(
                         matches!(
                             failure.cause(),
-                            FiniteStoreExitCause::Start(RetainedStoreStartError::Runtime(
+                            crate::PostProcessInvocationCause::Runtime(
                                 baozi_operation::StoreRuntimeError::Control(_)
-                            )) | FiniteStoreExitCause::Finalize(
-                                FiniteStoreFinalizeCause::PublicationOpen(
-                                    baozi_operation::StoreRuntimeError::Control(_)
-                                )
                             )
                         ),
                         "{failure:?}"
                     );
-                    assert!(failure.domain().is_some());
-                    assert!(failure.has_residue());
+                    assert!(matches!(
+                        failure.control_cause(),
+                        Some(baozi_operation::ControlCause::Cancelled { .. })
+                    ));
+                    assert_eq!(
+                        failure
+                            .domain()
+                            .expect("runtime failure retains its domain")
+                            .catalog(),
+                        crate::operation::runtime::dimension_semantic(
+                            crate::operation::runtime::RuntimeDimension::Work
+                        )
+                        .catalog()
+                    );
                     return polls.load(Ordering::Relaxed);
                 }
                 panic!("space conversion failure");
@@ -91,6 +96,7 @@ fn conversion_cancellation_during_planning_validation_and_publication_releases_a
             assert_eq!(resources.current_live_bytes(), 0);
             assert_eq!(resources.active_reservations(), 0);
             assert_eq!(resources.committed_scene_outputs(), 0);
+            assert_eq!(resources.published_outcome_evidence_members(), 0);
         }
         polls.load(Ordering::Relaxed)
     };

@@ -1,4 +1,3 @@
-use crate::direct_error::FailureOwner;
 use crate::error::project_control_cause;
 use crate::{PostProcessControlCause, PostProcessResourceEvidence};
 use baozi_core::SceneLookupError;
@@ -124,11 +123,6 @@ pub enum NormalCause {
     PrecisionLoss {
         semantic: baozi_core::AttributeSemanticKind,
     },
-    #[error("central validation rejected the geometry edit: {source}")]
-    CentralValidation {
-        #[source]
-        source: baozi_operation::StoreWorkError,
-    },
     #[error("the geometry edit could not publish its final generation; detail unavailable")]
     Publication,
     #[error("geometry edit publication failed: {class:?}, code {code}; further detail unavailable")]
@@ -157,14 +151,13 @@ impl NormalCause {
     }
 }
 
-/// A typed direct-operation error and the actual published terminal evidence, when available.
+/// A typed direct-operation error and actual terminal resource observations, when available.
 ///
 /// Startup and fatal containment have no fabricated ordinary terminal resource snapshot.
 /// Invocation failures are returned by the outer run boundary with their original owner.
 pub struct NormalFailure {
     cause: NormalCause,
     resources: Option<PostProcessResourceEvidence>,
-    _owner: FailureOwner,
 }
 
 impl NormalFailure {
@@ -172,19 +165,13 @@ impl NormalFailure {
         Self {
             cause,
             resources: None,
-            _owner: FailureOwner::None,
         }
     }
 
-    pub(crate) fn terminal(
-        cause: NormalCause,
-        resources: PostProcessResourceEvidence,
-        owner: FailureOwner,
-    ) -> Self {
+    pub(crate) fn terminal(cause: NormalCause, resources: PostProcessResourceEvidence) -> Self {
         Self {
             cause,
             resources: Some(resources),
-            _owner: owner,
         }
     }
 
@@ -255,7 +242,6 @@ impl From<crate::scene_edit::EditSemanticFailure> for NormalFailure {
         Self {
             cause,
             resources: failure.resources,
-            _owner: failure.owner,
         }
     }
 }

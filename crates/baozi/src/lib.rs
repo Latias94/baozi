@@ -127,7 +127,8 @@ pub use baozi_io::{
     MemoryAssetInsertError, MemoryAssetIo, OpenedAsset, PathError, PathErrorCode,
 };
 pub use baozi_operation::{
-    CancellationOrigin, CancellationSignal, CancellationToken, ControlCause, LedgerLimitsError,
-    MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS, ProgressDecision, ProgressDeliveryLimits, ProgressEvent,
-    ProgressObserver, ProgressStorageError, ProgressViolation,
+    CancellationOrigin, CancellationSignal, CancellationToken, ControlCause, LedgerEvidenceError,
+    LedgerLimitsError, MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS, ProgressDecision,
+    ProgressDeliveryLimits, ProgressEvent, ProgressObserver, ProgressStorageError,
+    ProgressViolation,
 };

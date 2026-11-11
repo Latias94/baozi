@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-08-19
-updated: 2026-11-11
+updated: 2026-11-12
 authors:
   - Codex
 decision_type: architecture
@@ -36,7 +36,7 @@ related:
 ## Status and Authority
 
 This accepted ADR is the sole authority for operation attempted, consumed, live, peak, committed,
-terminal-evidence, and phase-accounting semantics. It supersedes ADR 0022, whose private typestates,
+outcome observations, and phase-accounting semantics. It supersedes ADR 0022, whose private typestates,
 complete dimension enumerations, byte transcripts, and migration-era command sequences remain
 historical implementation context rather than architectural authority.
 
@@ -134,7 +134,7 @@ reservations; parser scratch is released before terminal freeze. Retained failur
 storage keep their actual owners. Submission uses the same dormant operation and the common
 authoring completion path, without a second construction ledger.
 
-### Evidence Planes
+### Work, Storage and Outcome Observations
 
 ```mermaid
 flowchart TB
@@ -145,8 +145,8 @@ flowchart TB
     Reserve[Live reservation] --> Live[Current live]
     Live --> Peak[Monotonic peak]
     Live -->|verified release| Released[Decrease current live]
-    Publish[Prepared terminal publication] --> Committed[Committed canonical output]
-    Publish --> Evidence[Published outcome evidence]
+    Finish[Consuming direct completion] --> Output[Actual accepted Scene: zero or one]
+    Finish --> Evidence[Owned typed result observations]
 ```
 
 The planes are non-interchangeable:
@@ -157,11 +157,11 @@ The planes are non-interchangeable:
 | Consumed | host-observed action units that completed, including a completed semantic rejection | never decreases |
 | Live | currently owned temporary or attributable storage | decreases only after verified release |
 | Peak | greatest live amount observed | never decreases |
-| Committed output | logical canonical output published by the operation | written only at terminal preparation |
-| Outcome evidence | protected terminal evidence published by the operation | written only through the terminal owner |
+| Scene output | actual accepted replacement: zero or one | derived from the consuming completion's owned output |
+| Domain evidence | actual owned report/remap buffers | derived from concrete payloads, independently of their bytes |
 
-Attempted and consumed are not reservations. Live storage is not work. Committed logical output is
-not a physical allocation owner. Published failure evidence is not ordinary parser capacity.
+Attempted and consumed are not reservations. Live storage is not work. A Scene count is not a
+physical allocation owner. Result observations never substitute for the actual retained buffers.
 
 ### Admission and Completed Prefixes
 
@@ -233,8 +233,8 @@ Allocation-bound output attribution keeps its original phase/dimension placement
 accumulates it in its existing rows while owners retain their physical leases. A weak
 edge to that existing ledger allocation permits exact pre-publication rollback without allocating a
 shared header per payload. No terminal reservation array grows with the maximum resource-relation
-count. The joint terminal transition validates these amounts with its existing batches, then retires
-operation attribution. The immutable terminal snapshot can therefore report zero operation-live
+count. Direct completion checks actual temporary storage and work quiescence, then retires operation
+attribution. The immutable terminal snapshot can therefore report zero operation-live
 bytes while retained data remains truthfully charged to its physical account. An early token drop
 without an allocation-bound physical owner is not a transfer.
 
@@ -268,54 +268,52 @@ a Store evidence projection. Their physical lifetime is admitted under
 `LedgerStorage` or `ScenePublications` dimension; the public publication count is the actual
 completed Scene's zero/one fact. Canonical output bytes retain their real storage attribution.
 
-The retained edit path still pre-admits a bounded protected terminal allowance inside the caller's
-hard total. Ordinary work cannot spend that authority. Terminal preparation consumes it to publish
-rich failure evidence or the minimal fail-closed fallback. Handoff exposes already prepared owners
-and performs no new accounting mutation.
+Edits use that same direct completion implementation. Derived startup obtains a single account
+handle through the original admitted sharing kernel and binds the exact source publication, without
+issuing a destination publication ID. Sequential action and source-bound output loans borrow the
+same coordinator and counters. No output is a successful request in its own right; it still checks
+quiescent work, handled failures, final control, control-owner disposal and changing-account health.
+It reserves neither a generation nor a publication ID. Missing required import output still fails.
 
-Recoverable central evidence-construction or validation failures return an unprepared linear
-fallback owner when the call may still borrow caller-owned charged scratch. The caller ends those
-borrows, destroys scratch, and only then prepares the protected terminal evidence. Deferring that
-freeze preserves the original failure and cleanup protocol; it does not refund work, relax terminal
-eligibility, or turn uncertain cleanup into an ordinary failure. Geometry edits release their
-generated values before using this retained-path continuation.
+The closed edit candidate owns actual tables and complete evidence before terminal completion.
+Selected evidence owns typed target rows, corner origins and face offsets in one allocation-bound
+storage owner. Each real nonempty buffer contributes one evidence member. Space report facts are
+inline and contribute zero. The final generation binds these facts by ownership moves only; no
+post-completion remap allocation is allowed. The caller constructs its report before swapping its
+Scene root. Every returned failure and unchanged success leaves the original root in place.
 
-Terminal cause is sticky and monotonic. A later contract, control, product-graph, or ledger failure
-cannot be hidden by an earlier requested rejection. Public snapshots expose domain-owned semantic
-views, not raw mutable ledger keys or control internals.
+Postprocess copies its bounded scalar resource observations from the original admitted snapshot,
+then destroys that snapshot through its physical lease. Its administrative and live/peak values
+refer to terminal capture, before that backing was released. Import retains its snapshot because
+its public evidence exposes dimension/phase rows. Neither path publishes a separate numerical
+record, reserves protected work for a synthetic record, or owns a fallback publication graph.
+
+Terminal cause is sticky under the existing precedence rule: Requested is provisional and can be
+replaced by the first trusted Control, Ledger or ProductGraph cause; later trusted causes cannot
+replace that first cause. Original typed body detail and detailed final control stay available at
+the owning domain boundary. A handled normal error can request rejection; swallowing a known error,
+leaving work unresolved or unwinding cannot yield successful no-output completion. Startup and
+fatal physical containment expose their original causes and do not fabricate a normal snapshot.
 
 ### Runtime Keys and Stable Semantics
 
-The following domain-key protocol remains for actual retained edit/publication consumers. It is
-not the ordinary import path. Common execution views validate membership against their original
-ledger rows, without borrowing a Store domain; retained entry points still validate their actual
-domain-specific plans. An absent/foreign execution label is rejected as Unknown before its work
-or payload action, and physical reservations additionally retain their operation identity.
+Postprocess keeps a small runtime vocabulary for its public diagnostic keys. Ordinary import
+uses fixed enums. Common execution validates phase/dimension membership against original ledger
+rows before effects, without borrowing a second catalog. Missing or foreign labels return Unknown;
+physical reservations and candidates additionally retain their actual operation identity.
 
 `StorePhaseKey` and `StoreDimensionKey` contain a private process-local domain brand and nonzero
-local ID. The 16-byte runtime key carries no catalog. Its equality, hashing and ordering identify
-runtime keys; Debug is not a stable semantic encoding. Autonomous key `semantic_id()` accessors
-are removed without a compatibility facade. Full semantic IDs, namespace/revision checks and
-canonical byte encodings remain unchanged.
+local ID. Equality, hashing and ordering identify those runtime keys. The original `StoreKeyDomain`
+admits complete semantic IDs and resolves only its own keys. Foreign keys resolve to `None` even
+when their stable semantic IDs match. Local IDs may be sparse; they are not ledger ordinals.
 
-The original `StoreKeyDomain` admits full semantic IDs and resolves its own keys through
-`resolve_phase` and `resolve_dimension`. Foreign keys resolve to `None`, even when their semantic
-IDs match. Domain resolution does not establish frozen-ledger membership or spending authority:
-same-domain absent rows still return Unknown, while foreign ledger queries retain their typed
-domain errors. Local IDs may be sparse and are not ledger ordinals.
-
-`StoreLedgerPlan::domain()`, `StoreLedgerEvidence::domain()` and `FiniteStoreFacts::domain()`
-borrow the original authority. `FiniteStoreFacts::into_domain()` consumes its fixed facts and
-moves that authority; callers copy needed snapshots first. Public terminal headers and snapshots
-own full semantic IDs and survive the final domain owner's lifetime. A bare runtime key cannot
-recover stable meaning after its last domain owner ends. A present terminal completed phase must
-resolve through its original domain or fail the internal invariant; it cannot silently disappear.
-
-Postprocess resource evidence projects its counters before moving the facts' original domain
-into the evidence. Its `resolve_dimension` interprets the operation's error keys after producer
-release. Preparation-only evidence carries no domain; preparation prefixes preserve the terminal
-domain. Counter equality does not imply interchangeable keys. No registry, intern table, pointer
-key, cloned authority or extra allocation supplies this resolution.
+Postprocess moves that original domain into its scalar observations or startup/fatal failure.
+`PostProcessResourceEvidence::resolve_dimension` continues interpreting numeric error keys after
+source and runtime destruction. Preparation-only observations carry no domain. Vocabulary creation
+failure legitimately has no domain; a later policy failure keeps the original domain and the actual
+`LedgerLimitsError`. `PostProcessInvocationCause` distinguishes Vocabulary, Limits, Runtime and
+Finalization without retaining a root solely for a residue boolean. No registry, cloned authority,
+full catalog projection or separate evidence product supplies this resolution.
 
 ## Alternatives Considered
 
@@ -339,17 +337,15 @@ Ordinary retained-handle cloning and construction consume the operation's genera
 Their envelope is independent of the number of Scene publications: resource acquisition,
 resource-record ownership, report ownership and inherited domain data also share retained handles. A
 changed import or edit commits one actual Scene output. A read-only operation commits zero Scene
-outputs. Outcome-evidence commitments count retained evidence members, never bytes. Logical
+outputs. Domain evidence member observations count actual retained buffers, never bytes. Logical
 initialized bytes, live allocation envelopes and process RSS remain distinct measurements.
 
-The retained edit typed-output terminal path uses the original numerical invocation and physical account. It
-checks the candidate's non-reused operation identity, real evidence closure, destination commitments,
-final control and account eligibility. It contains no Scene directory or count-mirror allocation and
-cannot classify a changed Scene as evidence-only success. Removing those records also removes their
-construction and validation work; it does not erase work for unrelated retained owners. Ordinary
-import instead consumes its direct operation and moves the original typed terminal backing.
-It uses fixed Import enum rows and no Store accounting catalog or terminal-only dimensions. The
-preparation action contract is `typed-scene-preparation-actions/v13`: geometry final validation
+Import and edits consume the same direct mechanism and original numerical invocation/account.
+The candidate's actual operation identity, work/storage quiescence, final control and account
+eligibility remain mandatory. Removing generic evidence records removes only their construction
+and validation work; actual sharing and typed evidence copying remain. Import uses fixed enum
+rows and no Store accounting catalog or terminal-only dimensions. The
+preparation action contract is `typed-scene-preparation-actions/v14`: geometry final validation
 charges actual material/instance relations, and animation charges target/width/uniqueness relations
 plus their scratch initialization. Appearance charges actual texture targets, material binding
 ranges, each owned binding and final coverage; local scalar/text/image checks belong to actual
@@ -368,14 +364,12 @@ planning; stricter original limits, byte/commitment policies and terminal-cause 
 A narrowed invocation allowance also covers its subsequent real completion work and is never
 restored to a looser ceiling.
 
-Retained edit publication stages one invocation-bound Scene/evidence commitment pair in its original
-assembly. Complete destination qualification precedes final control and generation; transactional
-binding into the admitted baseline follows them. A zero domain-evidence count still requires a
-valid destination and participates in aggregate policy checks with numerical evidence. An absent
-domain table has no source batch, capacity cover or deferred empty shell. Real edit evidence keeps
-its actual table and attribution. The final exact-account eligibility and joint commit remain the
-only authority to apply those commitments; rejected generation or control cannot leave a Scene
-success row in fallback.
+The v14 edit contract additionally removes encoded evidence root words, generic record validation,
+finite publication startup and protected terminal-record construction. Actual account/allocation
+sharing and concrete evidence copying keep their real work units. A successful exact work budget
+covers all actual actions without a hidden terminal-record reserve. Changed construction, source
+correspondence, relation sizing, initialization and final relations remain cumulative on the
+original ledger. Structural output count remains at most one per consuming completion.
 
 ## Consequences
 
@@ -405,7 +399,7 @@ Negative:
 | A region leaks work or silently closes a forgotten scope | Critical | use higher-ranked region lifetimes and verify outstanding ownership before region success and terminal freeze |
 | Live bytes are refunded while storage remains reachable | Critical | release only after verified owner destruction; contain uncertain release |
 | Shared retained storage is charged once per Scene | High | separate operation attribution from ADR 0044 physical ownership |
-| Ordinary work exhausts failure reporting | High | protect a bounded terminal allowance inside the hard total |
+| Failure reporting allocates after exhausted work | High | admit actual bounded error/snapshot backing before callbacks and move owning facts at finish |
 | Raw ledger keys become public policy | High | expose only domain-owned dimensions and immutable snapshots |
 
 ## Success Metrics
@@ -422,7 +416,7 @@ Negative:
 | Parser scope completion | forgotten zero/full scopes and incomplete callbacks cannot yield success | parser work and finalization contract tests |
 | Container lifetime | same-session growth remains admitted; foreign-session growth has no allocation side effects; payload drops before reservation | metered-storage identity, growth, and drop tests |
 | Physical/logical separation | shared payload is physically charged once without changing operation evidence | multi-generation lineage tests |
-| Terminal availability | bounded rich failure or minimal fallback exists for every safely finalizable operation | terminal-budget matrix |
+| Terminal availability | every safely finalizable operation moves its admitted snapshot; startup/fatal containment remains distinct | exact-limit, cancellation and containment tests |
 
 ## Acceptance Criteria
 
@@ -433,12 +427,12 @@ Negative:
   completed prefixes, parent/child rules, failure precedence, and outstanding-scope detection.
 - Containers retain independent session identity and actual reservations, receive the current
   context for growth, and retain no work or control authority.
-- Attempted, consumed, live, peak, committed output, and outcome evidence remain distinct.
+- Attempted, consumed, live and peak stay distinct from actual output/evidence observations.
 - Attempted and consumed counters never decrease; completed work is never refunded.
 - An action consumes only after normal return, including a returned semantic rejection.
 - Live storage is admitted before allocation and released only after verified destruction.
 - Semantic work comes from one sealed description and cannot be paired with arbitrary execution.
-- Protected terminal work is bounded, included in the hard total, and inaccessible to ordinary work.
+- Actual terminal/error backing is admitted inside the hard total; no separate record/fallback product is created.
 - Retained physical ownership follows ADR 0044 and cannot be reconstructed from ledger counters.
 - Public outcomes expose immutable semantic evidence, not raw ledger or retained-store authority.
 

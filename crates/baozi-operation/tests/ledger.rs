@@ -1,10 +1,20 @@
+#![allow(
+    clippy::result_large_err,
+    reason = "the actual ledger and direct fixtures preserve allocation-free inline failures"
+)]
+
+use baozi_operation::__retained_store_integration::authority::{
+    DirectStoreOperation, RetainedStorage, RetainedStoreSharePlan, StoreExecutionPolicy,
+};
 use baozi_operation::{
-    CancellationOrigin, CancellationSignal, CancellationToken, CapacityPlan, Commitment,
-    ControlCause, CounterClass, DimensionPolicy, FinalProgress, LedgerCause, LedgerEvidenceError,
+    CancellationOrigin, CancellationSignal, CancellationToken, CapacityPlan, ControlCause,
+    CounterClass, DimensionPolicy, FinalProgress, LedgerCause, LedgerEvidenceError,
     LedgerEvidencePurpose, LedgerLimits, LedgerLimitsError, LedgerSnapshot, LiveReservation,
-    OperationControl, OperationCoordinator, OperationOwner, OperationPoll, ProgressDecision,
-    ProgressDeliveryLimits, ProgressEvent, ProgressObserver, ProgressPhase, ProgressUnit,
-    PublicationCause, PublicationReservationBatch, PublicationReservationBatchErrorKind,
+    OperationControl, OperationCoordinator, OperationOwner, OperationPoll,
+    PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
+    PhysicalStorageAccountLimits, ProgressDecision, ProgressDeliveryLimits, ProgressEvent,
+    ProgressObserver, ProgressPhase, ProgressUnit, PublicationCause, StoreRuntimeError,
+    StoreTerminalCause,
 };
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -64,7 +74,7 @@ enum Dimension {
 
 type Coordinator = OperationCoordinator<TestOwner, Phase, ObserverPhase, Unit, Dimension>;
 type Reservation = LiveReservation<TestOwner, Phase, Dimension>;
-type PublicationBatch = PublicationReservationBatch<TestOwner, Phase, Dimension>;
+type Direct = DirectStoreOperation<TestOwner, ObserverPhase, Unit, Phase, Dimension>;
 
 const COMPLETE_PHASES: &[Phase] = &[Phase::Snapshot, Phase::Decode, Phase::Output];
 
@@ -75,55 +85,81 @@ fn coordinator_with(
     Coordinator::try_new(control, limits, COMPLETE_PHASES).expect("complete test phase catalog")
 }
 
-fn publication_capacity_bytes() -> u64 {
-    CapacityPlan::for_type::<Reservation>(0, 0, 1)
-        .and_then(CapacityPlan::envelope_delta_bytes)
-        .expect("one publication reservation must have a representable capacity envelope")
-}
-
-fn publication_limits(payload_live_bytes: u64) -> LedgerLimits<Dimension> {
-    limits(
-        payload_live_bytes
-            .checked_add(publication_capacity_bytes())
-            .expect("publication test live limit must be representable"),
+fn direct_owner(
+    control: OperationControl<ObserverPhase, Unit>,
+) -> (Direct, PhysicalStorageAccountFactory) {
+    let factory = PhysicalStorageAccountFactory::try_new(
+        PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
     )
-}
-
-fn publication_coordinator(payload_live_bytes: u64) -> Coordinator {
-    coordinator_with(
-        OperationControl::default(),
-        publication_limits(payload_live_bytes),
+    .unwrap();
+    let account = factory
+        .try_create_account(PhysicalStorageAccountLimits::new(16_384, 32).unwrap())
+        .unwrap();
+    let operation = Direct::try_new(
+        control,
+        LedgerLimits::new(
+            16_384,
+            [
+                (
+                    Dimension::AssetBytes,
+                    DimensionPolicy::reservable_bytes(0, 0, 0, 16_384),
+                ),
+                (
+                    Dimension::OutputBytes,
+                    DimensionPolicy::reservable_bytes(0, 0, 0, 128),
+                ),
+                (Dimension::Records, DimensionPolicy::counter(256, 256, 0)),
+            ],
+        )
+        .unwrap(),
+        COMPLETE_PHASES,
+        account,
+        RetainedStoreSharePlan::new(Dimension::Records, Dimension::Records),
+        StoreExecutionPolicy {
+            phase: Phase::Output,
+            work_dimension: Dimension::Records,
+            scratch_dimension: Dimension::AssetBytes,
+            retained_dimension: Dimension::OutputBytes,
+            semantic_bytes_dimension: None,
+        },
+        Phase::Snapshot,
     )
+    .unwrap();
+    (operation, factory)
 }
 
-fn publication_batch(
-    coordinator: &mut Coordinator,
-    reservations: [Reservation; 1],
-) -> PublicationBatch {
-    let plan = CapacityPlan::for_type::<Reservation>(0, 0, reservations.len())
-        .expect("publication batch capacity plan");
-    let envelope = plan
-        .envelope_delta_bytes()
-        .expect("publication batch capacity envelope");
-    let mut capacity_reservation = coordinator
-        .checkpoint()
-        .reserve(Phase::Snapshot, Dimension::AssetBytes, envelope)
-        .expect("publication batch capacity reservation");
-    let mut values = Vec::new();
-    plan.verify_preflight(values.len(), values.capacity())
-        .expect("fresh publication batch capacity plan");
-    values
-        .try_reserve_exact(plan.allocator_additional())
-        .expect("publication batch capacity allocation");
-    let actual = plan
-        .finish(values.len(), values.capacity())
-        .expect("qualified publication batch capacity");
-    coordinator
-        .resize_reservation(&mut capacity_reservation, actual)
-        .expect("publication batch actual capacity reservation");
-    values.extend(reservations);
-    PublicationReservationBatch::try_new(values, Some(capacity_reservation))
-        .expect("publication batch allocation is covered")
+fn direct_operation(control: OperationControl<ObserverPhase, Unit>) -> Direct {
+    direct_owner(control).0
+}
+
+fn direct_progress(operation: &mut Direct, phase: ObserverPhase, completed: u64, total: u64) {
+    operation
+        .with_exclusive_execution::<_, StoreRuntimeError<Dimension>>(|context| {
+            context.report_progress(phase, Unit::Work, completed, Some(total))
+        })
+        .unwrap();
+}
+
+fn direct_storage(operation: &mut Direct, length: usize) -> RetainedStorage<Vec<u8>> {
+    let plan = CapacityPlan::for_type::<u8>(0, 0, length).unwrap();
+    operation
+        .with_action_execution::<_, StoreRuntimeError<Dimension>>(|actions| {
+            let mut reservation = actions.reserve_retained(
+                Phase::Output,
+                Dimension::OutputBytes,
+                plan.envelope_delta_bytes().unwrap(),
+                1,
+            )?;
+            let mut values = Vec::new();
+            values
+                .try_reserve_exact(plan.allocator_additional())
+                .unwrap();
+            let actual = plan.finish(values.len(), values.capacity()).unwrap();
+            actions.resize(&mut reservation, actual)?;
+            values.resize(length, 42);
+            reservation.bind_storage(values)
+        })
+        .unwrap()
 }
 
 trait SnapshotTestExt {
@@ -160,14 +196,7 @@ fn limits(operation_live_bytes: u64) -> LedgerLimits<Dimension> {
         [
             (
                 Dimension::AssetBytes,
-                DimensionPolicy::reservable_bytes(
-                    10,
-                    8,
-                    0,
-                    publication_capacity_bytes()
-                        .checked_add(20)
-                        .expect("test asset live limit must be representable"),
-                ),
+                DimensionPolicy::reservable_bytes(10, 8, 0, 20),
             ),
             (
                 Dimension::OutputBytes,
@@ -195,7 +224,7 @@ fn coordinator_with_tight_evidence_limit(
             .expect("the frozen dimension evidence must fit its observed bound");
         match Coordinator::try_new(OperationControl::default(), limits, COMPLETE_PHASES) {
             Ok(mut coordinator) => {
-                // This fixture exercises publication after a real independently releasable
+                // This fixture exercises accounting after a real independently releasable
                 // token exists. Its tight bound includes that token's actual Shared payload.
                 let reservation =
                     coordinator
@@ -253,9 +282,9 @@ fn run_with_timeout<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static
 mod accounting;
 #[path = "ledger/control.rs"]
 mod control;
+#[path = "ledger/direct.rs"]
+mod direct;
 #[path = "ledger/evidence.rs"]
 mod evidence;
-#[path = "ledger/publication.rs"]
-mod publication;
 #[path = "ledger/reservation.rs"]
 mod reservation;

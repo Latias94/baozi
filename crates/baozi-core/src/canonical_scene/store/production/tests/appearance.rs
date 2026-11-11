@@ -4,15 +4,13 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use baozi_operation::__retained_store_integration::authority::{
-    RetainedStoreOperation, RetainedStoreSharePlan, RetainedStoreStartPlan,
-    RetainedStoreWriterPlan, StoreInvocationRoot, StoreOutputExecution, StoreOutputPolicy,
+    DirectStoreOperation, RetainedStoreSharePlan, StoreExecutionPolicy,
 };
 use baozi_operation::{
-    DimensionPolicy, LedgerLimits, OperationControl, PhysicalStorageAccount,
+    DimensionPolicy, FinalProgress, LedgerLimits, OperationControl, PhysicalStorageAccount,
     PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
-    PhysicalStorageAccountLimits, RetainedStoreBatchLimits, RetainedStoreFailureTerminalWorkPlan,
-    StoreDimensionSemanticId, StoreFallbackEnvelope, StoreKeyDomain, StoreLedgerPlan,
-    StorePhaseSemanticId, StoreSemanticCatalogId,
+    PhysicalStorageAccountLimits, StoreDimensionSemanticId, StoreKeyDomain, StorePhaseSemanticId,
+    StoreSemanticCatalogId, StoreTerminalCause,
 };
 
 use crate::SCENE_VALIDATION_POLL_INTERVAL;
@@ -143,106 +141,86 @@ fn relation_error(rows: &AppearanceRows) -> AppearanceAuthoringSemanticError {
         .into_authoring()
 }
 
-type AppearanceExecution<'op> = StoreOutputExecution<
-    'op,
-    SceneConstructionOwner,
-    SceneConstructionPhase,
-    SceneConstructionUnit,
->;
+type AppearanceOperation =
+    DirectStoreOperation<SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit>;
 
 #[allow(
     clippy::result_large_err,
     reason = "the physical harness preserves the bounded original construction rejection inline"
 )]
-fn with_retained_execution<R>(
-    account: &PhysicalStorageAccount,
-    action: impl for<'op> FnOnce(&mut AppearanceExecution<'op>) -> Result<R, SceneConstructionRejection>,
+fn with_direct_execution<R>(
+    factory: &PhysicalStorageAccountFactory,
+    maximum: u64,
+    action: impl FnOnce(&mut AppearanceOperation) -> Result<R, SceneConstructionRejection>,
 ) -> Result<R, SceneConstructionRejection> {
     let catalog = StoreSemanticCatalogId::new(*b"appearance-tests", NonZeroU32::MIN);
     let domain = StoreKeyDomain::try_new(catalog).unwrap();
     let dimension = domain
         .try_admit_dimension(StoreDimensionSemanticId::new(catalog, NonZeroU64::MIN))
         .unwrap();
-    let failure_dimension = domain
-        .try_admit_dimension(StoreDimensionSemanticId::new(
-            catalog,
-            NonZeroU64::new(2).unwrap(),
-        ))
-        .unwrap();
     let phase = domain
         .try_admit_phase(StorePhaseSemanticId::new(catalog, NonZeroU64::MIN))
         .unwrap();
-    let failure = RetainedStoreFailureTerminalWorkPlan::with_evidence_work(
-        failure_dimension,
-        1,
-        0,
-        0,
-        u64::MAX,
-        u64::MAX,
-    )
-    .unwrap();
-    let ordinary = DimensionPolicy::reservable_bytes(
-        failure.ordinary_attempted_work_limit(),
-        failure.ordinary_consumed_work_limit(),
-        u64::MAX,
-        u64::MAX,
-    )
-    .with_published_outcome_evidence_limit(u64::MAX);
     let limits = LedgerLimits::new(
         u64::MAX,
-        [
-            (dimension, ordinary),
-            (failure_dimension, failure.requirement().dimension_policy()),
-        ],
+        [(
+            dimension,
+            DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, 0, u64::MAX),
+        )],
     )
     .unwrap();
-    let ledger = StoreLedgerPlan::try_new(domain, limits, &[phase]).unwrap();
-    let writer = RetainedStoreWriterPlan::new(
-        phase,
-        dimension,
-        dimension,
-        RetainedStoreBatchLimits::new(8, 8).unwrap(),
-    );
-    let start = RetainedStoreStartPlan::new(
-        writer,
-        RetainedStoreSharePlan::new(dimension, dimension),
-        StoreFallbackEnvelope::new(0x5343_2001),
-        dimension,
-        1,
-        dimension,
-        1,
-        failure,
-    );
-    let policy = StoreOutputPolicy {
+    let policy = StoreExecutionPolicy {
         phase,
         work_dimension: dimension,
         scratch_dimension: dimension,
         retained_dimension: dimension,
-        output_dimension: dimension,
-        evidence_dimension: dimension,
         semantic_bytes_dimension: None,
     };
-    let mut root = StoreInvocationRoot::<
-        SceneConstructionOwner,
-        SceneConstructionPhase,
-        SceneConstructionUnit,
-    >::new();
-    let mut operation = RetainedStoreOperation::try_start(
-        &mut root,
+    let mut operation = AppearanceOperation::try_new(
         OperationControl::default(),
-        ledger,
-        account,
-        start,
+        limits,
+        &[phase],
+        physical_account(factory, maximum),
+        RetainedStoreSharePlan::new(dimension, dimension),
+        policy,
+        phase,
     )
     .unwrap();
-    let result = operation.with_output_execution(policy, None, action);
+    let baseline = operation.account().snapshot();
+    let result = action(&mut operation);
     // Every test releases the actual appearance owners before closing the operation.
-    let terminal = operation
-        .prepare_minimal_fallback(0x5343_2001)
-        .unwrap()
-        .handoff();
-    drop(terminal);
-    drop(root);
+    let released = operation.account().snapshot();
+    assert!(!released.poisoned());
+    assert_eq!(
+        released.live_retained_bytes(),
+        baseline.live_retained_bytes()
+    );
+    assert_eq!(
+        released.live_retained_allocations(),
+        baseline.live_retained_allocations(),
+    );
+    let requested = result.as_ref().err().map(|error| error.stable_code());
+    let finished = operation
+        .finish_without_output(
+            requested,
+            FinalProgress::new(
+                SceneConstructionPhase::Publication,
+                SceneConstructionUnit::Scene,
+                1,
+            ),
+        )
+        .unwrap();
+    assert!(finished.output.is_none());
+    assert!(finished.control_cause.is_none());
+    assert_eq!(finished.snapshot.as_ref().active_reservations(), 0);
+    assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
+    assert_eq!(
+        matches!(finished.terminal_cause, StoreTerminalCause::Failure(_)),
+        requested.is_some(),
+    );
+    assert_eq!(factory.snapshot().live_accounts(), 1);
+    drop(finished);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
     result
 }
 
@@ -1724,9 +1702,8 @@ fn retained_appearance_keeps_two_independent_physical_owners_and_releases_each_o
     .unwrap();
     let mut owner_counts = None;
     for payload_first in [false, true] {
-        let account = physical_account(&factory, 256);
-        let counts = with_retained_execution(&account, |execution| {
-            let baseline = account.snapshot();
+        let counts = with_direct_execution(&factory, 256, |operation| {
+            let baseline = operation.account().snapshot();
             let storage = with_input(|input, snapshots| {
                 let construction = AppearanceConstruction::measure(
                     input,
@@ -1735,7 +1712,8 @@ fn retained_appearance_keeps_two_independent_physical_owners_and_releases_each_o
                     &mut TestControl::default(),
                 )
                 .unwrap();
-                retain_appearance(execution, construction)
+                operation
+                    .with_output_execution(|execution| retain_appearance(execution, construction))
             })?;
             // Source byte owners and the snapshot table have already left scope.
             assert_eq!(
@@ -1753,11 +1731,11 @@ fn retained_appearance_keeps_two_independent_physical_owners_and_releases_each_o
                     .validate_relations(&mut RelationControl::default()),
                 Ok(Ok(true))
             ));
-            let complete = account.snapshot();
+            let complete = operation.account().snapshot();
             let AppearanceStorage { rows, payloads } = storage;
             let (row_allocations, payload_allocations) = if payload_first {
                 drop(payloads);
-                let remaining = account.snapshot();
+                let remaining = operation.account().snapshot();
                 assert!(remaining.live_retained_bytes() > baseline.live_retained_bytes());
                 assert!(remaining.live_retained_bytes() < complete.live_retained_bytes());
                 assert_eq!(rows.as_ref().images.len(), 2);
@@ -1769,7 +1747,7 @@ fn retained_appearance_keeps_two_independent_physical_owners_and_releases_each_o
                 counts
             } else {
                 drop(rows);
-                let remaining = account.snapshot();
+                let remaining = operation.account().snapshot();
                 assert!(remaining.live_retained_bytes() > baseline.live_retained_bytes());
                 assert!(remaining.live_retained_bytes() < complete.live_retained_bytes());
                 assert_eq!(payloads.as_ref().image_bytes, [0, 255, 2, 0, 255, 2]);
@@ -1782,11 +1760,11 @@ fn retained_appearance_keeps_two_independent_physical_owners_and_releases_each_o
             };
             assert!(row_allocations > 0 && payload_allocations > 0);
             assert_eq!(
-                account.snapshot().live_retained_bytes(),
+                operation.account().snapshot().live_retained_bytes(),
                 baseline.live_retained_bytes()
             );
             assert_eq!(
-                account.snapshot().live_retained_allocations(),
+                operation.account().snapshot().live_retained_allocations(),
                 baseline.live_retained_allocations()
             );
             Ok((
@@ -1801,9 +1779,7 @@ fn retained_appearance_keeps_two_independent_physical_owners_and_releases_each_o
         } else {
             owner_counts = Some(counts);
         }
-        assert!(!account.snapshot().poisoned());
-        assert_eq!(account.snapshot().live_retained_bytes(), 0);
-        assert_eq!(account.snapshot().live_retained_allocations(), 0);
+        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 
     let (startup, rows, payloads) = owner_counts.unwrap();
@@ -1811,9 +1787,8 @@ fn retained_appearance_keeps_two_independent_physical_owners_and_releases_each_o
         (startup + rows - 1, false),
         (startup + rows + payloads - 1, true),
     ] {
-        let account = physical_account(&factory, maximum);
-        let result: Result<(), _> = with_retained_execution(&account, |execution| {
-            let baseline = account.snapshot();
+        let result: Result<(), _> = with_direct_execution(&factory, maximum, |operation| {
+            let baseline = operation.account().snapshot();
             let result = with_input(|input, snapshots| {
                 let construction = AppearanceConstruction::measure(
                     input,
@@ -1822,7 +1797,8 @@ fn retained_appearance_keeps_two_independent_physical_owners_and_releases_each_o
                     &mut TestControl::default(),
                 )
                 .unwrap();
-                retain_appearance(execution, construction)
+                operation
+                    .with_output_execution(|execution| retain_appearance(execution, construction))
             });
             let error = result
                 .err()
@@ -1830,7 +1806,7 @@ fn retained_appearance_keeps_two_independent_physical_owners_and_releases_each_o
             assert!(error.runtime_error().is_some());
             assert!(!error.is_authoring_rejection());
             assert!(!error.is_draft_built());
-            let released = account.snapshot();
+            let released = operation.account().snapshot();
             assert_eq!(
                 released.live_retained_bytes(),
                 baseline.live_retained_bytes()
@@ -1848,9 +1824,7 @@ fn retained_appearance_keeps_two_independent_physical_owners_and_releases_each_o
             Err(error)
         });
         assert!(result.is_err());
-        assert!(!account.snapshot().poisoned());
-        assert_eq!(account.snapshot().live_retained_bytes(), 0);
-        assert_eq!(account.snapshot().live_retained_allocations(), 0);
+        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
     assert_eq!(factory.snapshot().live_accounts(), 0);
 }
@@ -1865,9 +1839,8 @@ fn retained_local_semantic_failure_releases_its_owner_without_claiming_complete_
         PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
     )
     .unwrap();
-    let account = physical_account(&factory, 256);
-    let result: Result<(), _> = with_retained_execution(&account, |execution| {
-        let baseline = account.snapshot();
+    let result: Result<(), _> = with_direct_execution(&factory, 256, |operation| {
+        let baseline = operation.account().snapshot();
         let result = with_input(|input, snapshots| {
             let materials = [
                 input.materials()[0],
@@ -1887,7 +1860,7 @@ fn retained_local_semantic_failure_releases_its_owner_without_claiming_complete_
                 &mut TestControl::default(),
             )
             .expect("local name semantics are checked by the actual writer");
-            retain_appearance(execution, construction)
+            operation.with_output_execution(|execution| retain_appearance(execution, construction))
         });
         let error = result
             .err()
@@ -1897,17 +1870,15 @@ fn retained_local_semantic_failure_releases_its_owner_without_claiming_complete_
         assert!(!error.is_draft_built());
         assert!(error.runtime_error().is_none());
         assert_eq!(
-            account.snapshot().live_retained_bytes(),
+            operation.account().snapshot().live_retained_bytes(),
             baseline.live_retained_bytes()
         );
         assert_eq!(
-            account.snapshot().live_retained_allocations(),
+            operation.account().snapshot().live_retained_allocations(),
             baseline.live_retained_allocations()
         );
         Err(error)
     });
     assert!(result.is_err());
-    assert!(!account.snapshot().poisoned());
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }

@@ -56,10 +56,6 @@ pub enum PostProcessRunError {
         #[source]
         failure: crate::PostProcessInvocationFailure,
     },
-    /// The bounded resource policy could not be prepared before operation startup.
-    #[error("post-process resource policy could not be initialized")]
-    ResourcePolicyInitialization,
-
     /// Triangulation failed without replacing the input Scene.
     #[error("triangulation failed: {failure}")]
     Triangulation {

@@ -19,7 +19,7 @@ use super::{NodeSceneConstructionRejection, SceneConstructionRejection};
 pub(in crate::canonical_scene::store) fn retain_deformation<O, PP, U, P, D>(
     execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
     construction: DeformationConstruction<'_, '_>,
-) -> Result<SharedRetainedStorage<DeformationStorage>, SceneConstructionRejection<P, D>>
+) -> Result<SharedRetainedStorage<DeformationStorage>, SceneConstructionRejection<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
@@ -37,9 +37,9 @@ where
         .map_err(map_rejection)
 }
 
-fn map_deformation_build<P, D>(
-    error: DeformationStorageBuildError<StoreRuntimeError<P, D>>,
-) -> StoreOutputStorageBuildError<DeformationAuthoringSemanticError, P, D> {
+fn map_deformation_build<D>(
+    error: DeformationStorageBuildError<StoreRuntimeError<D>>,
+) -> StoreOutputStorageBuildError<DeformationAuthoringSemanticError, D> {
     match error {
         DeformationStorageBuildError::Storage(error) => {
             StoreOutputStorageBuildError::Runtime(map_build(error))
@@ -50,11 +50,10 @@ fn map_deformation_build<P, D>(
     }
 }
 
-fn map_rejection<P, D>(
-    error: StoreOutputStorageBuildError<DeformationAuthoringSemanticError, P, D>,
-) -> SceneConstructionRejection<P, D>
+fn map_rejection<D>(
+    error: StoreOutputStorageBuildError<DeformationAuthoringSemanticError, D>,
+) -> SceneConstructionRejection<D>
 where
-    P: Copy + Ord + Debug + Send + Sync + 'static,
     D: Copy + Ord + Debug + Send + Sync + 'static,
 {
     match error {

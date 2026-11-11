@@ -1,11 +1,9 @@
 use super::super::cleanup_tests::Event as CleanupEvent;
 use super::*;
-use crate::operation::runtime::{MAX_WORK, with_execution, with_test_operation};
-use baozi_operation::__retained_store_integration::authority::PreparedFiniteStoreEvidenceOnlyOutcome;
-use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
+use crate::operation::runtime::{MAX_WORK, with_test_operation};
 use baozi_operation::{
     CancellationSignal, CapacityPlan, CounterClass, DimensionPolicy, LedgerCause,
-    MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS, StoreRuntimeError,
+    MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS, StoreRuntimeError, StoreTerminalCause,
 };
 use std::cell::RefCell;
 
@@ -54,6 +52,7 @@ struct Trace {
     events: Vec<Event>,
     polls: usize,
     cancelled: bool,
+    startup_scratch_bytes: Option<u64>,
 }
 
 thread_local! {
@@ -246,6 +245,9 @@ pub(super) fn validation_started() {
 pub(in crate::prepare) fn record_cleanup(event: CleanupEvent) {
     TRACE.with_borrow_mut(|trace| {
         if let Some(trace) = trace {
+            if let CleanupEvent::StartupScratch { bytes } = event {
+                assert!(trace.startup_scratch_bytes.replace(bytes).is_none());
+            }
             trace.events.push(Event::Cleanup(event));
         }
     });
@@ -269,6 +271,7 @@ impl Recording {
                         events: Vec::new(),
                         polls: 0,
                         cancelled: false,
+                        startup_scratch_bytes: None,
                     })
                     .is_none()
             );
@@ -311,12 +314,12 @@ fn denied_reader_sort_swap_keeps_the_completed_comparison_and_original_order() {
     assert_eq!(primitives.len(), 2);
     let original = [primitives[0].id(), primitives[1].id()];
     assert!(original[0] < original[1]);
-    let (publication, (keys, before)) = with_test_operation(
+    let (finished, (keys, before)) = with_test_operation(
         &scene,
         crate::PostProcessControl::default(),
         |operation, keys| {
             let mut before = (0, 0, 0);
-            let result = with_execution(operation, keys, |active| {
+            let result = operation.with_action_execution(|active| {
                 before = active.work_counters(keys.work)?;
                 assert_eq!(before.0, before.1);
                 assert_eq!(before.2, 0);
@@ -349,17 +352,19 @@ fn denied_reader_sort_swap_keeps_the_completed_comparison_and_original_order() {
             (keys, before)
         },
     );
-    let PreparedFiniteStoreEvidenceOnlyOutcome::MinimalFallback(fallback) = publication else {
-        panic!("the original numerical rejection must prevent successful publication");
-    };
-    let facts = fallback.handoff().facts;
+    assert!(matches!(
+        finished.terminal_cause,
+        StoreTerminalCause::Failure(_)
+    ));
+    assert!(finished.output.is_none());
+    let facts = finished.snapshot.as_ref();
     let work = facts.dimension(keys.work).unwrap();
     assert_eq!(
         (work.attempted(), work.consumed()),
         (before.0 + 2, before.1 + 1)
     );
-    assert_eq!(facts.header().current_live_bytes(), 0);
-    assert_eq!(facts.header().active_reservations(), 0);
+    assert_eq!(facts.current_live_bytes(), 0);
+    assert_eq!(facts.active_reservations(), 0);
 }
 
 #[test]
@@ -383,17 +388,18 @@ fn denied_many_reader_storage_precedes_the_first_invalid_lookup() {
         .unwrap()
         .id();
     assert_ne!(valid.generation(), invalid.generation());
-    let (publication, keys) = with_test_operation(
+    let (finished, keys) = with_test_operation(
         &scene,
         crate::PostProcessControl::default(),
         |operation, keys| {
             let live = operation
-                .with_exclusive_execution::<_, StoreInvocationError>(|context| {
+                .direct
+                .with_exclusive_execution::<_, StoreRuntimeError>(|context| {
                     context.dimension_state(keys.scratch)
                 })
                 .unwrap()
                 .live_bytes();
-            let result = with_execution(operation, keys, |active| {
+            let result = operation.with_action_execution(|active| {
                 let before = active.work_counters(keys.work)?;
                 active.tighten_dimension_policy(
                     keys.scratch,
@@ -418,12 +424,14 @@ fn denied_many_reader_storage_precedes_the_first_invalid_lookup() {
             keys
         },
     );
-    let PreparedFiniteStoreEvidenceOnlyOutcome::MinimalFallback(fallback) = publication else {
-        panic!("the original denied storage admission must retain its own failure");
-    };
-    let facts = fallback.handoff().facts;
-    assert_eq!(facts.header().current_live_bytes(), 0);
-    assert_eq!(facts.header().active_reservations(), 0);
+    assert!(matches!(
+        finished.terminal_cause,
+        StoreTerminalCause::Failure(_)
+    ));
+    assert!(finished.output.is_none());
+    let facts = finished.snapshot.as_ref();
+    assert_eq!(facts.current_live_bytes(), 0);
+    assert_eq!(facts.active_reservations(), 0);
     let scratch = facts.dimension(keys.scratch).unwrap();
     assert_eq!(scratch.current_live_bytes(), 0);
 }
@@ -495,33 +503,55 @@ fn owned_unattached_failure(
     let crate::PostProcessRunError::Preparation { failure } = error else {
         panic!("selection rejection retains its typed preparation error");
     };
-    assert!(matches!(
-        &failure.owner,
-        crate::direct_error::FailureOwner::None
-    ));
     let resources = failure.resources().expect("owned original operation facts");
     assert_eq!(resources.current_live_bytes(), 0);
     assert_eq!(resources.active_reservations(), 0);
     assert_eq!(resources.committed_scene_outputs(), 0);
     assert_eq!(resources.published_outcome_evidence_members(), 0);
-    assert_eq!(resources.published_terminal_evidence_records(), 0);
     failure
 }
 
-fn canonical_selection_failure(
+pub(in crate::prepare) fn canonical_selection_failure(
     scene: &mut ValidatedScene,
     targets: &[PrimitiveId],
     control: crate::PostProcessControl,
 ) -> crate::PostProcessRunError {
-    // These injected leaves belong to the canonical resolver. Public lean discovery has
-    // separate exact-budget and cancellation coverage without a runtime policy injection.
-    super::super::run_canonical(
+    // Exercise the real canonical producer and direct rejection on one source-bound operation.
+    // Public lean discovery has separate exact-budget and cancellation coverage.
+    let options = TrianglePreparationOptions::default();
+    let generation = scene.generation();
+    let plan = crate::operation::runtime::plan_selected_runtime(options.budgets).unwrap();
+    let keys = plan.keys();
+    let mut operation = plan.start(scene, control.into_runtime()).unwrap();
+    let startup = operation
+        .direct
+        .with_exclusive_execution::<_, StoreRuntimeError>(|context| {
+            context.dimension_state(keys.scratch)
+        })
+        .unwrap();
+    super::super::cleanup_tests::record(CleanupEvent::StartupScratch {
+        bytes: startup.live_bytes(),
+    });
+    let cause = match operation
+        .with_action_execution(|active| prepare(scene, targets, options, active, keys))
+    {
+        Err(cause) => cause,
+        Ok(_) => panic!("the designated canonical preparation leaf must reject"),
+    };
+    let mut invocation_error = None;
+    let result = crate::scene_edit::finish_read_only(
+        operation,
+        Some(crate::operation::runtime::REJECTION_CODE),
+        &mut invocation_error,
+    );
+    super::super::finish_preparation(
         scene,
-        targets,
-        TrianglePreparationOptions::default(),
-        control.into_runtime(),
         super::super::Invocation::Preparation,
-        crate::PostProcessResourceEvidence::preparation(0, 0, 0),
+        options,
+        generation,
+        result,
+        &mut invocation_error,
+        Some(cause),
     )
     .expect_err("the designated canonical selection leaf must reject")
 }
@@ -616,7 +646,10 @@ fn actual_many_selection_denies_each_remaining_leaf_before_its_closure() {
             .unwrap();
         let actual =
             (trace.storage.as_ref().unwrap().capacity * size_of::<PrimitiveRef<'_>>()) as u64;
-        assert_eq!(resources.peak_staging_bytes(), requested.max(actual));
+        assert_eq!(
+            resources.peak_staging_bytes(),
+            trace.startup_scratch_bytes.unwrap() + requested.max(actual)
+        );
     }
 }
 
@@ -666,7 +699,10 @@ fn actual_many_lookup_cancellation_preserves_the_completed_reader_prefix() {
         .envelope_delta_bytes()
         .unwrap();
     let actual = (storage.capacity * size_of::<PrimitiveRef<'_>>()) as u64;
-    assert_eq!(resources.peak_staging_bytes(), requested.max(actual));
+    assert_eq!(
+        resources.peak_staging_bytes(),
+        trace.startup_scratch_bytes.unwrap() + requested.max(actual)
+    );
 }
 
 #[test]
@@ -691,13 +727,13 @@ fn actual_many_semantic_lookup_error_completes_before_projection_without_cleanup
     assert_ne!(scene.generation(), invalid.generation());
     let targets = [original[0].target, invalid, original[2].target];
     let recording = Recording::start(Fault::CancelLookupError);
-    let (publication, (keys, completed)) = with_test_operation(
+    let (finished, (keys, completed)) = with_test_operation(
         &scene,
         crate::PostProcessControl::default().with_cancellation_signal(SelectionCancellation),
         |operation, keys| {
             let mut completed = (0, 0, 0);
             let mut polls_at_error = 0;
-            let result = with_execution(operation, keys, |active| {
+            let result = operation.with_action_execution(|active| {
                 let result = SelectedPrimitives::resolve(&scene, &targets, active, keys);
                 assert!(matches!(
                     &result,
@@ -754,17 +790,19 @@ fn actual_many_semantic_lookup_error_completes_before_projection_without_cleanup
     drop(scene);
     drop(import);
     drop(foreign);
-    let PreparedFiniteStoreEvidenceOnlyOutcome::MinimalFallback(fallback) = publication else {
-        panic!("the original failed execution cannot publish success");
-    };
-    let facts = fallback.handoff().facts;
+    assert!(matches!(
+        finished.terminal_cause,
+        StoreTerminalCause::Failure(_)
+    ));
+    assert!(finished.output.is_none());
+    let facts = finished.snapshot.as_ref();
     let work = facts.dimension(keys.work).unwrap();
     assert_eq!(
         (work.attempted(), work.consumed()),
         (completed.0, completed.1)
     );
-    assert_eq!(facts.header().current_live_bytes(), 0);
-    assert_eq!(facts.header().active_reservations(), 0);
+    assert_eq!(facts.current_live_bytes(), 0);
+    assert_eq!(facts.active_reservations(), 0);
     assert_eq!(
         facts.dimension(keys.scratch).unwrap().current_live_bytes(),
         0

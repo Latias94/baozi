@@ -663,7 +663,6 @@ fn normal_edits_reject_dependent_morph_deltas_without_publishing() {
                 PostProcessRunError::Normals { failure }
                     if matches!(failure.cause(), NormalCause::MorphDeltas { semantic: actual } if *actual == semantic)
             ));
-            drop(failure);
             assert_eq!(scene.generation(), generation);
             assert_eq!(snapshot(&scene).digest(), before.digest());
             assert!(import_evidence.matches_scene(&scene));

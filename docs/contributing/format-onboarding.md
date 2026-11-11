@@ -63,6 +63,11 @@ Use this checklist before adding or promoting a `baozi-format-*` crate.
   Formats construct no Store publication assembly, fallback, or terminal numerical product.
   A submission followed by error or panic is
   still a failed import; catching a terminal capability failure cannot restore success.
+- Preserve checks against original source coordinates and widths before projection discards data.
+  Core's closed writers qualify local values and actual destination relations; parsers construct no
+  retained validation proof or encoded record directory. The original operation owns bounded work,
+  cancellation, cleanup and final account eligibility. Temporary authoring storage ends before its
+  consuming completion; live retained backing stays physically charged until storage-first release.
 - Animation submission uses the same checked writer for built-in and independent formats. It
   retains f64 times, f32 samples, exact names and declared time/interpolation/extrapolation values.
   Core checks local values while writing, then actual target, width and uniqueness relations after
@@ -107,5 +112,13 @@ Use this checklist before adding or promoting a `baozi-format-*` crate.
 - `cargo check -p baozi --examples --all-features`
 - `cargo bench -p baozi --bench import_baseline --no-run --all-features`
 - If the format needs sidecars, add an in-memory capability/resolver example or test.
-- If the format participates in post-processing, add a pipeline example or benchmark case that
-  exercises the supported pass sequence.
+- If the format participates in post-processing, exercise the supported direct operations on its
+  imported Scene. Changed completion constructs an owning report before swapping the Scene once;
+  unchanged and returned errors preserve the original root and generation. Selected remaps use
+  admitted typed target/Corner/Face buffers, while Space facts are inline. Resource evidence projects
+  the original snapshot scalars and releases its backing; nonempty buffers alone count as evidence
+  members. Use the current `typed-scene-preparation-actions/v14` contract (catalog revision 2).
+  Invocation errors retain their typed vocabulary/limits/runtime/finalization source chain, original
+  domain when created, available detailed control and any real preparation prefix.
+  Record executed qualification and measurements separately;
+  current source descriptions alone establish neither build acceptance nor a performance gain.

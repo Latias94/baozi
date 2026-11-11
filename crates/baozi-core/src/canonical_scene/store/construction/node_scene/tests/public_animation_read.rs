@@ -19,12 +19,12 @@ use crate::{
     SceneValidationLimits, ValidatedScene,
 };
 
-fn build_animation_scene(account: &PhysicalStorageAccount) -> NodeSceneSuccessParts {
+fn build_animation_scene(account: PhysicalStorageAccount) -> NodeSceneSuccessParts {
     build_animation_scene_with_names(account, [Some("步行"), Some(""), None, Some("Run")])
 }
 
 fn build_animation_scene_with_names(
-    account: &PhysicalStorageAccount,
+    account: PhysicalStorageAccount,
     names: [Option<&str>; 4],
 ) -> NodeSceneSuccessParts {
     let roots = [NodeLocalId::new(0), NodeLocalId::new(1)];
@@ -130,11 +130,8 @@ fn build_animation_scene_with_names(
     let geometry = GeometryAuthoringBatch::empty();
     let deformation = DeformationAuthoringBatch::empty();
     let profile = profile_fixture(spatial, nodes, appearance, geometry, deformation, animation);
-    let mut construction_root_1 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
-    let parts = successful_parts(
+    successful_parts(
         NodeSceneTestTransaction::with_account(
-            &mut construction_root_1,
             account,
             test_limits(),
             SceneAuthoringBatch::new(
@@ -151,18 +148,16 @@ fn build_animation_scene_with_names(
         .expect("animation fixture admission")
         .finish_draft()
         .expect("animation fixture activation")
-        .publish_for_test()
+        .complete_for_test()
         .expect("animation fixture publication"),
-    );
-    drop(construction_root_1);
-    parts
+    )
 }
 
 #[test]
 fn animation_readers_preserve_names_time_domains_and_exact_payloads_without_allocation() {
     let factory = test_factory();
-    let account = test_account(&factory, 1024);
-    let parts = build_animation_scene(&account);
+
+    let parts = build_animation_scene(test_account(&factory, 1024));
     let scene = ValidatedScene::from_node_scene(parts.scene);
     let allocations = allocation_counter::measure(|| {
         assert_eq!(scene.animation_clip_count(), 4);
@@ -306,15 +301,15 @@ fn animation_readers_preserve_names_time_domains_and_exact_payloads_without_allo
     assert_eq!(allocations.bytes_total, 0);
     drop(scene);
     drop(parts.report);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn animation_clip_lookup_checks_generation_and_range() {
     let factory = test_factory();
-    let account = test_account(&factory, 2048);
-    let parts = build_animation_scene(&account);
-    let other_parts = build_animation_scene(&account);
+
+    let parts = build_animation_scene(test_account(&factory, 2048));
+    let other_parts = build_animation_scene(test_account(&factory, 2048));
     let scene = ValidatedScene::from_node_scene(parts.scene);
     let other = ValidatedScene::from_node_scene(other_parts.scene);
     let clip = scene.animation_clips().next().unwrap();
@@ -340,16 +335,19 @@ fn animation_clip_lookup_checks_generation_and_range() {
     drop(other);
     drop(parts.report);
     drop(other_parts.report);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn animation_name_digest_distinguishes_absence_empty_and_utf8_contents() {
     let factory = test_factory();
-    let account = test_account(&factory, 2048);
+
     let names = [None, Some(""), Some("步行"), Some("步跑")];
     let digests: [[u8; 32]; 4] = std::array::from_fn(|index| {
-        let parts = build_animation_scene_with_names(&account, [names[index], None, None, None]);
+        let parts = build_animation_scene_with_names(
+            test_account(&factory, 2048),
+            [names[index], None, None, None],
+        );
         let scene = ValidatedScene::from_node_scene(parts.scene);
         let allocations = allocation_counter::measure(|| {
             assert_eq!(scene.animation_clips().next().unwrap().name(), names[index]);
@@ -368,14 +366,15 @@ fn animation_name_digest_distinguishes_absence_empty_and_utf8_contents() {
             assert_ne!(digests[index], digests[previous]);
         }
     }
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn animation_morph_targets_resolve_mesh_instance_ids_and_borrow_cubic_payloads() {
     let factory = test_factory();
-    let account = test_account(&factory, 4096);
-    let parts = build_gltf_capability_scene_for_probe(&account, &AtomicU64::new(0));
+
+    let parts =
+        build_gltf_capability_scene_for_probe(test_account(&factory, 4096), &AtomicU64::new(0));
     let scene = ValidatedScene::from_node_scene(parts.scene);
     let clip = scene.animation_clips().next().unwrap();
     assert_eq!(clip.id().index(), 0);
@@ -407,13 +406,13 @@ fn animation_morph_targets_resolve_mesh_instance_ids_and_borrow_cubic_payloads()
     );
     drop(scene);
     drop(parts.report);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn animation_pipeline_preserves_finite_key_times_outside_declared_duration() {
     let factory = test_factory();
-    let account = test_account(&factory, 1024);
+
     let roots = [NodeLocalId::new(0)];
     let node_rows = [NodeAuthoringNode::new(
         Presence::Absent,
@@ -448,12 +447,9 @@ fn animation_pipeline_preserves_finite_key_times_outside_declared_duration() {
     let geometry = GeometryAuthoringBatch::empty();
     let deformation = DeformationAuthoringBatch::empty();
     let profile = profile_fixture(spatial, nodes, appearance, geometry, deformation, animation);
-    let mut construction_root_2 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let parts = successful_parts(
         NodeSceneTestTransaction::with_account(
-            &mut construction_root_2,
-            &account,
+            test_account(&factory, 1024),
             test_limits(),
             SceneAuthoringBatch::new(
                 spatial,
@@ -469,7 +465,7 @@ fn animation_pipeline_preserves_finite_key_times_outside_declared_duration() {
         .expect("out-of-duration animation admission")
         .finish_draft()
         .expect("out-of-duration animation activation and central validation")
-        .publish_for_test()
+        .complete_for_test()
         .expect("out-of-duration animation publication"),
     );
     let scene = ValidatedScene::from_node_scene(parts.scene);
@@ -490,6 +486,5 @@ fn animation_pipeline_preserves_finite_key_times_outside_declared_duration() {
     assert_eq!(channel.values(), values.as_slice());
     drop(scene);
     drop(parts.report);
-    drop(construction_root_2);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }

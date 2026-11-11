@@ -4,6 +4,7 @@ use std::sync::atomic::AtomicU64;
 use baozi_operation::{PhysicalStorageAccount, PhysicalStorageAccountSnapshot, StoreRuntimeError};
 
 use crate::attribute::{AttributeDomain, AttributeSemantic};
+use crate::canonical_scene::store::construction::SceneConstructionError;
 use crate::canonical_scene::store::construction::node_scene::semantic::geometry::{
     NodeSceneGeometryAttributePayload, NodeSceneGeometryAttributeSemantic,
     NodeSceneGeometryTangentBasis, NodeSceneGeometryTangentEncoding,
@@ -17,9 +18,8 @@ use crate::canonical_scene::store::construction::node_scene::snapshot::{
 };
 use crate::canonical_scene::store::construction::node_scene::{
     NodeSceneConstructionRejection, NodeSceneConstructionTerminal, NodeSceneDraftBuild,
-    NodeSceneSuccessParts, NodeSceneTestTransaction, PreparedNodeSceneFailure, SceneStorage,
+    NodeSceneSuccessParts, NodeSceneTestTransaction, SceneDirectCompletion, SceneStorage,
 };
-use crate::canonical_scene::store::construction::{STORE_DIMENSION, SceneConstructionError};
 use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, AuthoringRange, CameraLocalId,
     CanonicalProfileOwner, DeformationAuthoringBatch, GeometryAttributeAuthoring,
@@ -128,38 +128,37 @@ pub(in crate::canonical_scene::store) struct ProfileClosurePreflightStorageObser
     pub(in crate::canonical_scene::store) total_admitted_retained_allocations_delta: u64,
     pub(in crate::canonical_scene::store) live_retained_bytes_delta: u64,
     pub(in crate::canonical_scene::store) live_retained_allocations_delta: u64,
-    pub(in crate::canonical_scene::store) final_live_retained_bytes: u64,
-    pub(in crate::canonical_scene::store) final_live_retained_allocations: u64,
+    pub(in crate::canonical_scene::store) final_live_accounts: u64,
 }
 
 enum ProfileClosureAuthoringPreflightDisposition {
     Rejected {
         rejection: NodeSceneConstructionRejection<StoreRuntimeError>,
         // Keep the physical failure owner last so it remains the final containment boundary.
-        prepared: PreparedNodeSceneFailure,
+        completed: SceneDirectCompletion,
     },
 }
 
 impl ProfileClosureAuthoringPreflightDisposition {
     fn from_build_result(
         scenario_id: &'static str,
-        result: Result<NodeSceneDraftBuild<'_>, SceneConstructionError>,
+        result: Result<NodeSceneDraftBuild, SceneConstructionError>,
     ) -> Self {
         match result.unwrap_or_else(|error| {
             panic!("profile-closure negative case {scenario_id} failed to finish: {error:?}")
         }) {
             NodeSceneDraftBuild::Failure {
                 authoring_rejection: Some(rejection),
-                prepared,
+                completed,
             } => Self::Rejected {
                 rejection,
-                prepared,
+                completed,
             },
             NodeSceneDraftBuild::Failure {
                 authoring_rejection: None,
-                prepared,
+                completed,
             } => {
-                drop(prepared.handoff_for_test());
+                drop(NodeSceneConstructionTerminal::from_completion(completed));
                 panic!(
                     "profile-closure negative case {scenario_id} lost its typed authoring rejection"
                 )
@@ -191,9 +190,11 @@ impl ProfileClosureAuthoringPreflightDisposition {
         }
     }
 
-    fn handoff(self) -> NodeSceneConstructionTerminal {
+    fn into_terminal(self) -> NodeSceneConstructionTerminal {
         match self {
-            Self::Rejected { prepared, .. } => prepared.handoff_for_test(),
+            Self::Rejected { completed, .. } => {
+                NodeSceneConstructionTerminal::from_completion(completed)
+            }
         }
     }
 }
@@ -207,7 +208,7 @@ fn retained_counter_delta(after: u64, before: u64, counter: &str) -> u64 {
 fn freeze_preflight_storage(
     before_preflight: PhysicalStorageAccountSnapshot,
     while_rejected: PhysicalStorageAccountSnapshot,
-    after_rejection_drop: PhysicalStorageAccountSnapshot,
+    final_live_accounts: u64,
 ) -> ProfileClosurePreflightStorageObservation {
     ProfileClosurePreflightStorageObservation {
         peak_retained_bytes_delta: retained_counter_delta(
@@ -240,8 +241,7 @@ fn freeze_preflight_storage(
             before_preflight.live_retained_allocations(),
             "live retained allocations",
         ),
-        final_live_retained_bytes: after_rejection_drop.live_retained_bytes(),
-        final_live_retained_allocations: after_rejection_drop.live_retained_allocations(),
+        final_live_accounts,
     }
 }
 
@@ -425,7 +425,7 @@ fn with_profile_closure_input_variant<R>(
 }
 
 fn build_profile_closure_scene(
-    account: &PhysicalStorageAccount,
+    account: PhysicalStorageAccount,
     generation_source: &AtomicU64,
     use_mutated_metadata: bool,
 ) -> NodeSceneSuccessParts {
@@ -438,15 +438,12 @@ fn build_profile_closure_scene(
 }
 
 fn build_profile_closure_scene_variant(
-    account: &PhysicalStorageAccount,
+    account: PhysicalStorageAccount,
     generation_source: &AtomicU64,
     variant: ProfileClosureInputVariant,
 ) -> NodeSceneSuccessParts {
     with_profile_closure_input_variant(variant, |input| {
-        let mut invocation_root_1 =
-            crate::canonical_scene::store::construction::SceneInvocationRoot::new();
         let build = NodeSceneTestTransaction::with_account(
-            &mut invocation_root_1,
             account,
             test_limits(),
             input,
@@ -456,7 +453,7 @@ fn build_profile_closure_scene_variant(
         .finish_draft()
         .expect("profile-closure Scene draft build");
         let terminal = build
-            .publish_with_generation_source_for_test(|| {
+            .complete_with_generation_source_for_test(|| {
                 SceneGenerationId::reserve_from(generation_source)
             })
             .expect("profile-closure Scene publication");
@@ -470,7 +467,7 @@ fn build_profile_closure_scene_variant(
 }
 
 pub(in crate::canonical_scene::store) fn build_profile_closure_scene_for_probe(
-    account: &PhysicalStorageAccount,
+    account: PhysicalStorageAccount,
     generation_source: &AtomicU64,
 ) -> NodeSceneSuccessParts {
     build_profile_closure_scene(account, generation_source, false)
@@ -984,16 +981,12 @@ fn observe_profile_closure_negative_case(
     case: ProfileClosureNegativeCase,
 ) -> ProfileClosureNegativeCaseObservation {
     let factory = super::test_factory();
-    let account = super::test_account(&factory, 512);
 
-    let (disposition, before_preflight) = with_profile_closure_input_variant(
+    let (disposition, before_preflight, after_preflight) = with_profile_closure_input_variant(
         case.input_variant(),
         |input| {
-            let mut invocation_root_2 =
-                crate::canonical_scene::store::construction::SceneInvocationRoot::new();
             let operation = NodeSceneTestTransaction::with_account(
-                &mut invocation_root_2,
-                &account,
+                super::test_account(&factory, 512),
                 test_limits(),
                 input,
                 case.validation_limits(),
@@ -1004,43 +997,38 @@ fn observe_profile_closure_negative_case(
                     case.scenario_id()
                 )
             });
-            let mut before_preflight = None;
-            let build = operation.finish_draft_with_observer(|| {
-                before_preflight = Some(account.snapshot());
+            let mut observations = Vec::new();
+            let build = operation.finish_draft_with_observer(|account| {
+                observations.push(account.snapshot());
             });
+            let [before_preflight, after_preflight]: [_; 2] = observations
+                .try_into()
+                .expect("the fixture observes the actual preflight boundaries");
             (
                 ProfileClosureAuthoringPreflightDisposition::from_build_result(
                     case.scenario_id(),
                     build,
                 ),
-                before_preflight
-                    .expect("the admitted operation must observe its preflight baseline"),
+                before_preflight,
+                after_preflight,
             )
         },
     );
-    let while_rejected = account.snapshot();
 
     let (failure_class, failure_kind) =
         classify_profile_closure_rejection(case, disposition.rejection());
     let failure_code = disposition.rejection().stable_code();
     let preflight_disposition = disposition.report_name();
     let activation_eligibility_reached = disposition.activation_eligibility_reached();
-    match disposition.handoff() {
+    match disposition.into_terminal() {
         NodeSceneConstructionTerminal::Rejected(failure) => {
             assert_eq!(
-                terminal_failure_code(failure.ledger_evidence()),
+                terminal_failure_code(failure.terminal_cause),
                 failure_code,
-                "profile-closure fallback must preserve the typed authoring rejection code"
+                "direct completion must preserve the typed authoring rejection code"
             );
-            assert_eq!(
-                failure
-                    .ledger_evidence()
-                    .dimension_by_semantic(STORE_DIMENSION)
-                    .expect("profile-closure rejection ordinary dimension")
-                    .committed_canonical_output(),
-                0,
-                "authoring rejection must not commit canonical output"
-            );
+            assert!(failure.scene.is_none());
+            assert_eq!(failure.snapshot.as_ref().active_reservations(), 0);
             drop(failure);
         }
 
@@ -1053,10 +1041,12 @@ fn observe_profile_closure_negative_case(
         }
     }
 
-    let preflight_storage =
-        freeze_preflight_storage(before_preflight, while_rejected, account.snapshot());
-    assert_eq!(preflight_storage.final_live_retained_bytes, 0);
-    assert_eq!(preflight_storage.final_live_retained_allocations, 0);
+    let preflight_storage = freeze_preflight_storage(
+        before_preflight,
+        after_preflight,
+        factory.snapshot().live_accounts(),
+    );
+    assert_eq!(preflight_storage.final_live_accounts, 0);
     let observation = ProfileClosureNegativeCaseObservation {
         scenario_id: case.scenario_id(),
         preflight_disposition,
@@ -1066,7 +1056,7 @@ fn observe_profile_closure_negative_case(
         failure_code,
         preflight_storage,
     };
-    drop(account);
+
     assert_eq!(factory.snapshot().live_accounts(), 0);
     observation
 }
@@ -1166,9 +1156,12 @@ fn classify_profile_closure_rejection(
 #[test]
 fn profile_closure_round_trips_spatial_lineage_and_metadata() {
     let factory = super::test_factory();
-    let account = super::test_account(&factory, 512);
+
     let generation_source = AtomicU64::new(0);
-    let parts = build_profile_closure_scene_for_probe(&account, &generation_source);
+    let parts = build_profile_closure_scene_for_probe(
+        super::test_account(&factory, 512),
+        &generation_source,
+    );
     let observation = inspect_profile_closure_semantics_for_probe(&parts.scene);
     assert_eq!(observation.node_count, 1);
     assert_eq!(observation.root_count, 1);
@@ -1193,37 +1186,37 @@ fn profile_closure_round_trips_spatial_lineage_and_metadata() {
     assert_eq!(full.totals.profile_metadata_entry_count, 4);
     assert!(bounded.preview.bytes_truncated || bounded.preview.items_truncated);
     assert_eq!(
-        parts
-            .report
-            .ledger_evidence()
-            .dimension_by_semantic(STORE_DIMENSION)
-            .expect("profile-closure ordinary dimension")
-            .committed_canonical_output(),
-        1,
-        "the typed Scene is one committed output",
+        parts.report.terminal_cause,
+        baozi_operation::StoreTerminalCause::Success
+    );
+    assert_eq!(
+        generation_source.load(std::sync::atomic::Ordering::Relaxed),
+        1
     );
 
     drop(parts);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    drop(account);
     assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn profile_scene_space_and_tangent_attribute_mutations_change_semantic_receipts() {
     let factory = super::test_factory();
-    let account = super::test_account(&factory, 512);
+
     let generation_source = AtomicU64::new(0);
-    let baseline = build_profile_closure_scene(&account, &generation_source, false);
-    let mutation = build_profile_closure_scene(&account, &generation_source, true);
+    let baseline = build_profile_closure_scene(
+        super::test_account(&factory, 512),
+        &generation_source,
+        false,
+    );
+    let mutation =
+        build_profile_closure_scene(super::test_account(&factory, 512), &generation_source, true);
     let scene_space_mutation = build_profile_closure_scene_variant(
-        &account,
+        super::test_account(&factory, 512),
         &generation_source,
         ProfileClosureInputVariant::SceneSpaceMutation,
     );
     let tangent_mutation = build_profile_closure_scene_variant(
-        &account,
+        super::test_account(&factory, 512),
         &generation_source,
         ProfileClosureInputVariant::TangentConventionsMutation,
     );
@@ -1279,21 +1272,19 @@ fn profile_scene_space_and_tangent_attribute_mutations_change_semantic_receipts(
     drop(scene_space_mutation);
     drop(mutation);
     drop(baseline);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn preflight_storage_observation_detects_nonzero_admission_deltas() {
     let factory = super::test_factory();
     let account = super::test_account(&factory, 512);
-    let generation_source = AtomicU64::new(0);
     let before = account.snapshot();
-    let parts = build_profile_closure_scene_for_probe(&account, &generation_source);
-    let while_retained = account.snapshot();
+    let parts = build_profile_closure_scene_for_probe(account, &AtomicU64::new(0));
+    let while_retained = parts.scene.account().snapshot();
     drop(parts);
-    let after_release = account.snapshot();
-    let storage = freeze_preflight_storage(before, while_retained, after_release);
+    let storage =
+        freeze_preflight_storage(before, while_retained, factory.snapshot().live_accounts());
 
     assert!(storage.peak_retained_bytes_delta > 0);
     assert!(storage.peak_retained_allocations_delta > 0);
@@ -1301,8 +1292,7 @@ fn preflight_storage_observation_detects_nonzero_admission_deltas() {
     assert!(storage.total_admitted_retained_allocations_delta > 0);
     assert!(storage.live_retained_bytes_delta > 0);
     assert!(storage.live_retained_allocations_delta > 0);
-    assert_eq!(storage.final_live_retained_bytes, 0);
-    assert_eq!(storage.final_live_retained_allocations, 0);
+    assert_eq!(storage.final_live_accounts, 0);
 }
 
 #[test]
@@ -1312,13 +1302,7 @@ fn profile_closure_negative_cases_reject_before_activation_and_release_failure_p
     for observation in observations {
         assert_eq!(observation.preflight_disposition, "rejected");
         assert!(!observation.activation_eligibility_reached);
-        assert_eq!(observation.preflight_storage.final_live_retained_bytes, 0);
-        assert_eq!(
-            observation
-                .preflight_storage
-                .final_live_retained_allocations,
-            0
-        );
+        assert_eq!(observation.preflight_storage.final_live_accounts, 0);
         assert!(matches!(
             observation.failure_class,
             "spatial-authoring" | "profile-authoring"
@@ -1392,7 +1376,7 @@ mod actual_profile {
         Phase,
         Dimension,
     >;
-    type RuntimeError = StoreRuntimeError<Phase, Dimension>;
+    type RuntimeError = StoreRuntimeError<Dimension>;
     type Rejection = NodeSceneConstructionRejection<RuntimeError>;
 
     fn operation(

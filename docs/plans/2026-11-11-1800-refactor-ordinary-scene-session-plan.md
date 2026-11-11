@@ -39,7 +39,10 @@ S2 now uses fixed Import enum rows on that original operation. Its
 regression and a final two-round subset with zero repeated gains or regressions; 23/55 then 22/55
 endpoints remain above 3x Assimp. S3 now completes checked construction and actual relations;
 its final integrated subset has no repeated gains or regressions and 19/55 endpoints above 3x
-in both rounds. S5 and final S6 acceptance remain open.
+in both rounds. S5 now uses direct edits and removes the retired generic publication products;
+its two affected comparisons establish one repeated OBJ preparation gain and no repeated regression,
+with 19/55 paths still over 3x in each. Four zero-only numerical columns and their policy remnants
+remain for a bounded cleanup before final S6 acceptance.
 Until each affected route switches, its current ADR describes the current implementation. Amend
 ADRs 0044–0047 and the format onboarding material with the corresponding implementation change.
 
@@ -316,6 +319,23 @@ general Store APIs with no product consumer. Tests of those APIs are not product
 Delete their generic block-directory, arbitrary publication/retry, detached proof and fallback
 machinery when the last actual consumer exits. Preserve the minimal capacity, numeric, control,
 physical storage and sharing mechanisms used by Scene/import/edit.
+
+S5's direct-edit replacement and generic-product deletion are implemented and qualified in the
+[direct-edit review](../reviews/2026-11-12-direct-scene-edits.md). The same original owner handles
+changed and started-unchanged edits; concrete target/corner/face buffers replace encoded evidence.
+The obsolete finite backend, fallback graphs, block directories, detached publication APIs and
+protocol-only fixtures are removed. The workspace passes 2,990 tests (six manual skips), 52 docs,
+strict lint/format, assets 142/one skip, scene nine, fuzz 16/all binaries, ten extracted archives and
+the independent-format application. Two memory55 comparisons establish one repeated OBJ preparation
+gain and no repeated regression; 19 paths still exceed 3x in each round.
+
+The final numeric census finds four publication-only dimension columns with no production nonzero
+writer, two unused policy axes and a one-value private work grant left after backend deletion.
+Remove these coherently, including getters/constructor arguments/checks and obsolete injected
+fixtures. Preserve actual Scene/evidence counts, work pending-consumption, ordinary sealing,
+storage shape/live/physical/evidence budgets and typed causes. This last bounded S5 cleanup precedes
+the final integrated-source S6 timing/RSS campaign; zero-valued compatibility accessors are not a
+reason to retain dead state.
 
 ### S6. Qualify the integrated source without changing the target
 

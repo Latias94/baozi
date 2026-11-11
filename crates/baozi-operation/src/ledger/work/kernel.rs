@@ -6,6 +6,7 @@ use super::{
     CounterClass, LedgerCause, LinearWorkCompletion, WorkDimensionState, WorkEntry, WorkGrant,
     WorkHeader, WorkLane, WorkPolicy,
 };
+#[cfg(test)]
 use std::num::NonZeroU64;
 
 pub(crate) struct WorkView<'a, D> {
@@ -35,9 +36,7 @@ impl<D> WorkReadView<'_, D> {
         match self.header.mode {
             super::WorkMode::Ordinary => Ok(()),
             super::WorkMode::OrdinarySealed => Err(LedgerCause::PublicationAlreadyPending),
-            super::WorkMode::Protected | super::WorkMode::Closed => {
-                Err(LedgerCause::PublicationAlreadyCompleted)
-            }
+            super::WorkMode::Closed => Err(LedgerCause::PublicationAlreadyCompleted),
         }
     }
 
@@ -55,7 +54,6 @@ impl<D: Copy + Ord> WorkReadView<'_, D> {
     ) -> Result<WorkLayout<N>, LedgerCause<D>> {
         let layout = WorkLayout::bind(self.catalog, &dimensions, grant)?;
         self.ensure_active(grant)?;
-        layout.validate_binding(self.header, &dimensions)?;
         Ok(layout)
     }
 }
@@ -107,9 +105,6 @@ impl<D: Copy + Ord> WorkView<'_, D> {
                     .binary_search(&dimension)
                     .map_err(|_| LedgerCause::UnknownDimension { dimension })?
             };
-            if Some(position) == self.header.protected_dimension {
-                return Err(LedgerCause::UnknownDimension { dimension });
-            }
             positions[index] = position;
         }
         for (index, amount) in amounts.into_iter().enumerate() {
@@ -195,59 +190,12 @@ impl<const N: usize> WorkLayout<N> {
         Ok(totals)
     }
 
-    pub(in crate::ledger) fn validate_role_header<D: Copy>(
-        &self,
-        catalog: &[D],
-        header: &WorkHeader,
-    ) -> Result<(), LedgerCause<D>> {
-        self.validate_role_with(header, |index| self.dimension(catalog, index))
-    }
-
     pub(in crate::ledger) fn validate_active<D: Copy>(
         &self,
         state: &WorkView<'_, D>,
     ) -> Result<(), LedgerCause<D>> {
         state.as_read().check_integrity()?;
-        check_active_mode(state.header, self.grant)?;
-        self.validate_role_header(state.catalog, state.header)
-    }
-
-    pub(in crate::ledger) fn validate_binding<D: Copy>(
-        &self,
-        header: &WorkHeader,
-        supplied: &[D; N],
-    ) -> Result<(), LedgerCause<D>> {
-        self.validate_role_with(header, |index| supplied[index])
-    }
-
-    fn validate_role_with<D>(
-        &self,
-        header: &WorkHeader,
-        dimension: impl FnOnce(usize) -> D,
-    ) -> Result<(), LedgerCause<D>> {
-        match self.grant {
-            WorkGrant::Ordinary => {
-                if let Some(index) = self
-                    .positions
-                    .iter()
-                    .position(|position| Some(*position) == header.protected_dimension)
-                {
-                    return Err(LedgerCause::UnknownDimension {
-                        dimension: dimension(index),
-                    });
-                }
-            }
-            WorkGrant::Protected => {
-                if self
-                    .positions
-                    .iter()
-                    .any(|position| Some(*position) != header.protected_dimension)
-                {
-                    return Err(LedgerCause::InactiveLinearWorkPermit);
-                }
-            }
-        }
-        Ok(())
+        check_active_mode(state.header, self.grant)
     }
 
     pub(crate) fn charge_attempted_in_order<D: Copy>(
@@ -335,15 +283,15 @@ impl<const N: usize> WorkLayout<N> {
     }
 
     /// Checks a prebound startup group in the owner's existing joint observation interval.
+    #[cfg(test)]
     pub(in crate::ledger) fn preflight_repeated_observed<D: Copy>(
         &self,
         catalog: &[D],
         rows: &[WorkEntry<D>],
-        header: &WorkHeader,
+        _header: &WorkHeader,
         amounts: [u64; N],
         repetitions: NonZeroU64,
     ) -> Result<(), LedgerCause<D>> {
-        self.validate_role_header(catalog, header)?;
         let mut repeated = amounts;
         for (index, amount) in repeated.iter_mut().enumerate() {
             *amount = amount.checked_mul(repetitions.get()).ok_or_else(|| {
@@ -395,7 +343,6 @@ impl<const N: usize> WorkLayout<N> {
     ) -> Result<WorkFrame<N>, LedgerCause<D>> {
         match (self.grant, lane) {
             (WorkGrant::Ordinary, WorkLane::Producer) if !state.header.producer_open => {}
-            (WorkGrant::Protected, WorkLane::Protected) if !state.header.protected_open => {}
             (_, WorkLane::Internal) => {}
             _ => return Err(LedgerCause::InactiveLinearWorkPermit),
         }
@@ -409,7 +356,6 @@ impl<const N: usize> WorkLayout<N> {
         state.header.open_envelopes = open_envelopes;
         match lane {
             WorkLane::Producer => state.header.producer_open = true,
-            WorkLane::Protected => state.header.protected_open = true,
             WorkLane::Internal => {}
         }
         Ok(WorkFrame {
@@ -483,16 +429,9 @@ pub(super) fn check_active_mode<D>(
     grant: WorkGrant,
 ) -> Result<(), LedgerCause<D>> {
     match (header.mode, grant) {
-        (super::WorkMode::Ordinary, WorkGrant::Ordinary)
-        | (super::WorkMode::Protected, WorkGrant::Protected) => Ok(()),
+        (super::WorkMode::Ordinary, WorkGrant::Ordinary) => Ok(()),
         (super::WorkMode::Closed, _) => Err(LedgerCause::PublicationAlreadyCompleted),
-        (super::WorkMode::OrdinarySealed, _)
-        | (super::WorkMode::Protected, WorkGrant::Ordinary) => {
-            Err(LedgerCause::PublicationAlreadyPending)
-        }
-        (super::WorkMode::Ordinary, WorkGrant::Protected) => {
-            Err(LedgerCause::InactiveLinearWorkPermit)
-        }
+        (super::WorkMode::OrdinarySealed, _) => Err(LedgerCause::PublicationAlreadyPending),
     }
 }
 
@@ -650,7 +589,6 @@ impl<const N: usize> WorkFrame<N> {
         state.header.open_envelopes -= 1;
         match self.lane {
             WorkLane::Producer => state.header.producer_open = false,
-            WorkLane::Protected => state.header.protected_open = false,
             WorkLane::Internal => {}
         }
         self.active = false;
@@ -737,7 +675,6 @@ fn lane_is_open<D>(state: &WorkView<'_, D>, lane: WorkLane) -> bool {
     state.header.open_envelopes != 0
         && match lane {
             WorkLane::Producer => state.header.producer_open,
-            WorkLane::Protected => state.header.protected_open,
             WorkLane::Internal => true,
         }
 }
@@ -879,7 +816,6 @@ pub(in crate::ledger) fn check_quiescent<D>(
     }
     if header.open_envelopes != 0
         || header.producer_open
-        || header.protected_open
         || rows.iter().any(|row| row.state.pending_consumed != 0)
     {
         return Err(LedgerCause::OutstandingLinearWorkPermits {

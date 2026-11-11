@@ -23,14 +23,12 @@ use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
 
 pub use super::super::construction::node_scene::edit::SceneEditCompileError;
 pub use super::super::construction::node_scene::edit::transaction::{
-    FiniteSceneEditPublication, FiniteSceneEditPublishedSuccess, ResolvedSceneSpaceConversion,
-    SceneEditCandidate, SceneEditEvidence, SceneEditEvidenceTag, SceneEditGenerationRejection,
-    SceneEditLimitUnit, SceneEditRejection, SceneEditTarget, SceneEditTransaction,
-    SceneGeometryCornerOriginsTag, SceneGeometryFaceOffsetsTag, SceneGeometryPlanScratch,
-    SceneGeometryPlanStorage, SceneGeometryReplacement, SceneGeometrySelectionEvidence,
-    SceneGeometryTargetEvidence, SceneSpaceConversionEvidence, SceneSpaceConversionIssue,
-    SceneTriangleOrigins, build_finite_scene_edit, publish_finite_scene_edit,
-    resolve_scene_space_conversion,
+    ResolvedSceneSpaceConversion, SceneEditCandidate, SceneEditDirectCompletion, SceneEditEvidence,
+    SceneEditGenerationRejection, SceneEditLimitUnit, SceneEditRejection, SceneEditTarget,
+    SceneEditTransaction, SceneGeometryPlanScratch, SceneGeometryPlanStorage,
+    SceneGeometryReplacement, SceneGeometrySelectionEvidence, SceneGeometryTargetEvidence,
+    SceneSpaceConversionEvidence, SceneSpaceConversionIssue, SceneTriangleOrigins,
+    build_direct_scene_edit, resolve_scene_space_conversion,
 };
 pub use super::super::construction::node_scene::{
     SceneCandidate, SceneConstructionRejection, SceneDirectCompletion,
@@ -54,7 +52,7 @@ impl SceneConstruction<'_> {
         execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
         validation_phase: PP,
         validation_unit: U,
-    ) -> Result<SceneCandidate, SceneConstructionRejection<P, D>>
+    ) -> Result<SceneCandidate, SceneConstructionRejection<D>>
     where
         O: OperationOwner,
         PP: ProgressPhase,

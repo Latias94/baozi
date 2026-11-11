@@ -64,13 +64,6 @@ fn direct_admission_checks_all_membership_before_mutating_work() {
         Err(LedgerCause::UnknownDimension { dimension: 3 })
     ));
     assert_eq!(counters::<2>(&work), [(0, 0, 0); 2]);
-    work.header.protected_dimension = Some(1);
-    assert!(matches!(
-        work.view(&catalog)
-            .charge_attempted_dimensions([1, 2], [1, 1]),
-        Err(LedgerCause::UnknownDimension { dimension: 2 })
-    ));
-    assert_eq!(counters::<2>(&work), [(0, 0, 0); 2]);
 }
 
 #[test]
@@ -84,12 +77,6 @@ fn admission_position_hints_preserve_keys_and_sparse_catalog_membership() {
         work.view(&catalog)
             .charge_attempted_indexed([1, 2], [1, 1], [0, 1]),
         Err(LedgerCause::UnknownDimension { dimension: 2 })
-    ));
-    assert_eq!(counters::<2>(&work), [(3, 0, 0), (3, 0, 0)]);
-    work.header.protected_dimension = Some(1);
-    assert!(matches!(
-        work.view(&catalog).charge_attempted_indexed([9], [1], [1]),
-        Err(LedgerCause::UnknownDimension { dimension: 9 })
     ));
     assert_eq!(counters::<2>(&work), [(3, 0, 0), (3, 0, 0)]);
 }
@@ -1104,12 +1091,8 @@ fn refill_counts_internal_pending_and_current_policy_without_refunding_attempts(
 }
 
 #[test]
-fn layout_validation_rechecks_revoked_mode_and_protected_position_without_work() {
-    for mode in [
-        WorkMode::OrdinarySealed,
-        WorkMode::Protected,
-        WorkMode::Closed,
-    ] {
+fn layout_validation_rechecks_revoked_mode_without_work() {
+    for mode in [WorkMode::OrdinarySealed, WorkMode::Closed] {
         let (catalog, mut work) = owner([(10, 20, 20), (90, 20, 20)]);
         let layout = work
             .as_read(&catalog)
@@ -1131,28 +1114,10 @@ fn layout_validation_rechecks_revoked_mode_and_protected_position_without_work()
         frame.resolve(&layout, &mut view, false).unwrap();
         kernel::check_quiescent(view.rows, view.header).unwrap();
     }
-    let (catalog, mut work) = owner([(10, 20, 20), (90, 20, 20)]);
-    let layout = work
-        .as_read(&catalog)
-        .bind_layout([90], WorkGrant::Ordinary)
-        .unwrap();
-    let mut view = work.view(&catalog);
-    let mut frame = layout
-        .admit_observed(&mut view, [0], WorkLane::Producer)
-        .unwrap();
-    view.header.protected_dimension = Some(1);
-    assert_eq!(
-        layout.validate_active(&view),
-        Err(LedgerCause::UnknownDimension { dimension: 90 })
-    );
-    assert_eq!(frame.remaining, [0]);
-    assert_eq!(row_counters(view.rows), [(0, 0, 0); 2]);
-    frame.resolve(&layout, &mut view, false).unwrap();
-    kernel::check_quiescent(view.rows, view.header).unwrap();
 }
 
 #[test]
-fn internal_protected_and_faulted_frames_cannot_replenish() {
+fn internal_and_faulted_frames_cannot_replenish() {
     let (catalog, mut work) = owner([(90, 20, 20)]);
     let ordinary_layout = work
         .as_read(&catalog)
@@ -1169,22 +1134,6 @@ fn internal_protected_and_faulted_frames_cannot_replenish() {
     internal
         .resolve(&ordinary_layout, &mut view, false)
         .unwrap();
-    view.header.mode = WorkMode::Protected;
-    view.header.protected_dimension = Some(0);
-    let protected_layout = WorkLayout::bind(view.catalog, &[90], WorkGrant::Protected).unwrap();
-    protected_layout.validate_active(&view).unwrap();
-    let mut protected = protected_layout
-        .admit_observed(&mut view, [0], WorkLane::Protected)
-        .unwrap();
-    assert_eq!(
-        protected.replenish_one(&protected_layout, &mut view),
-        Err(LedgerCause::InactiveLinearWorkPermit)
-    );
-    protected
-        .resolve(&protected_layout, &mut view, false)
-        .unwrap();
-    assert_eq!(row_counters(view.rows), [(0, 0, 0)]);
-
     let (catalog, mut work) = owner([(90, 20, 20)]);
     let layout = work
         .as_read(&catalog)
@@ -1311,73 +1260,6 @@ fn interim_integrity_retains_header_fault_after_pending_cleanup() {
         work.check_integrity(catalog.len()),
         Err(LedgerCause::FinalSnapshotShapeMismatch)
     );
-}
-
-#[test]
-fn modes_invalidate_old_layouts_and_protected_work_needs_private_grant_and_lane() {
-    let (catalog, mut work) = owner([(1, 20, 20)]);
-    let ordinary = work
-        .as_read(&catalog)
-        .bind_layout([1], WorkGrant::Ordinary)
-        .unwrap();
-    assert!(matches!(
-        work.as_read(&catalog)
-            .bind_layout([1], WorkGrant::Protected),
-        Err(LedgerCause::InactiveLinearWorkPermit)
-    ));
-    work.as_read(&catalog).check_quiescent().unwrap();
-    work.header.mode = WorkMode::OrdinarySealed;
-    assert_eq!(
-        ordinary.validate_active(&work.view(&catalog)),
-        Err(LedgerCause::PublicationAlreadyPending)
-    );
-    work.header.protected_dimension = Some(0);
-    work.header.mode = WorkMode::Protected;
-    assert_eq!(
-        ordinary.validate_active(&work.view(&catalog)),
-        Err(LedgerCause::PublicationAlreadyPending)
-    );
-    let protected_layout = work
-        .as_read(&catalog)
-        .bind_layout([1], WorkGrant::Protected)
-        .unwrap();
-    {
-        let mut view = work.view(&catalog);
-        protected_layout.validate_active(&view).unwrap();
-        assert!(matches!(
-            protected_layout.admit_observed(&mut view, [1], WorkLane::Producer),
-            Err(LedgerCause::InactiveLinearWorkPermit)
-        ));
-        let mut frame = protected_layout
-            .admit_observed(&mut view, [2], WorkLane::Protected)
-            .unwrap();
-        assert!(matches!(
-            protected_layout.admit_observed(&mut view, [0], WorkLane::Protected),
-            Err(LedgerCause::InactiveLinearWorkPermit)
-        ));
-        let mut internal = protected_layout
-            .admit_observed(&mut view, [1], WorkLane::Internal)
-            .unwrap();
-        internal
-            .resolve(&protected_layout, &mut view, false)
-            .unwrap();
-        assert!(matches!(
-            frame.complete_batch_with_outcome(&protected_layout, &mut view, [2]),
-            LinearWorkCompletion::Completed
-        ));
-        frame.resolve(&protected_layout, &mut view, false).unwrap();
-    }
-    work.as_read(&catalog).check_quiescent().unwrap();
-    let protected = work
-        .as_read(&catalog)
-        .bind_layout([1], WorkGrant::Protected)
-        .unwrap();
-    work.header.mode = WorkMode::Closed;
-    assert_eq!(
-        protected.validate_active(&work.view(&catalog)),
-        Err(LedgerCause::PublicationAlreadyCompleted)
-    );
-    assert_eq!(counters(&work), [(3, 2, 0)]);
 }
 
 #[test]
@@ -1650,32 +1532,6 @@ fn numeric_helper_errors_resolve_their_exact_key_once() {
 }
 
 #[test]
-fn duplicate_bound_lanes_recheck_noncontiguous_protected_keys_without_work() {
-    let (catalog, mut work) = owner([(10, 20, 20), (30, 20, 20), (90, 20, 20)]);
-    let roles = work
-        .as_read(&catalog)
-        .bind_layout([30, 90, 30, 10], WorkGrant::Ordinary)
-        .unwrap();
-    work.header.protected_dimension = Some(2);
-    assert_eq!(
-        roles.validate_active(&work.view(&catalog)),
-        Err(LedgerCause::UnknownDimension { dimension: 90 })
-    );
-    assert_eq!(
-        roles.preflight_repeated_observed(
-            &catalog,
-            &work.rows,
-            &work.header,
-            [0; 4],
-            NonZeroU64::new(1).unwrap(),
-        ),
-        Err(LedgerCause::UnknownDimension { dimension: 90 })
-    );
-    assert_eq!(counters(&work), [(0, 0, 0); 3]);
-    work.as_read(&catalog).check_quiescent().unwrap();
-}
-
-#[test]
 fn bound_numeric_errors_name_registered_keys_and_binding_errors_keep_caller_keys() {
     #[derive(Debug, Clone, Copy)]
     struct DiagnosticKey {
@@ -1738,21 +1594,6 @@ fn bound_numeric_errors_name_registered_keys_and_binding_errors_keep_caller_keys
     };
     assert_eq!(dimension.id, registered.id);
     assert_eq!(dimension.label, registered.label);
-
-    work.header.protected_dimension = Some(0);
-    let Err(LedgerCause::UnknownDimension { dimension }) =
-        roles.validate_active(&work.view(&catalog))
-    else {
-        panic!("expected the revoked bound role");
-    };
-    assert_eq!(dimension.label, registered.label);
-    let Err(LedgerCause::UnknownDimension { dimension }) = work
-        .as_read(&catalog)
-        .bind_layout([caller], WorkGrant::Ordinary)
-    else {
-        panic!("expected the protected role to reject binding");
-    };
-    assert_eq!(dimension.label, caller.label);
 
     let missing = DiagnosticKey {
         id: 30,

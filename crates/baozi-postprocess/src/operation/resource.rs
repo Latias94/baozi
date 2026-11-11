@@ -1,18 +1,19 @@
 use std::fmt;
 
 use baozi_operation::{
-    FiniteStoreFacts, StoreDimensionKey, StoreDimensionSemanticId, StoreDimensionSnapshot,
-    StoreKeyDomain,
+    LedgerSnapshot, StoreDimensionKey, StoreDimensionSemanticId, StoreKeyDomain, StorePhaseKey,
 };
 
-use super::runtime::{RuntimeDimension, dimension_semantic};
+use baozi_operation::__retained_store_integration::authority::RetainedStorage;
+
+use super::runtime::RuntimeKeys;
 
 /// Bounded resource facts owned independently of the invocation and its local runtime.
 ///
 /// Frozen scalar facts remain usable after the original runtime and source are released.
-/// Finite terminal evidence also retains its original domain to resolve runtime keys.
+/// Direct terminal observations retain the original domain to resolve runtime keys.
 pub struct PostProcessResourceEvidence {
-    counters: [u64; 11],
+    counters: [u64; 10],
     domain: Option<StoreKeyDomain>,
 }
 
@@ -22,11 +23,38 @@ impl PostProcessResourceEvidence {
         super::runtime::WORK_ACTION_CONTRACT
     }
 
-    pub(crate) fn from_facts(facts: FiniteStoreFacts) -> Self {
-        let counters = Self::project(&facts);
+    pub(crate) fn from_snapshot(
+        snapshot: RetainedStorage<LedgerSnapshot<StorePhaseKey, StoreDimensionKey>>,
+        domain: StoreKeyDomain,
+        keys: RuntimeKeys,
+        scene_outputs: u64,
+        evidence_members: u64,
+    ) -> Self {
+        let facts = snapshot.as_ref();
+        let work = facts
+            .dimension(keys.work)
+            .expect("the original work role exists");
+        let scratch = facts
+            .dimension(keys.scratch)
+            .expect("the original scratch role exists");
+        let counters = [
+            facts.current_live_bytes(),
+            facts.peak_live_bytes(),
+            facts.active_reservations(),
+            work.attempted(),
+            work.consumed(),
+            scratch.peak_live_bytes(),
+            scene_outputs,
+            facts.current_administrative_bytes(),
+            facts.peak_administrative_bytes(),
+            evidence_members,
+        ];
+        // These are terminal-boundary observations. Release the actual snapshot backing now;
+        // its copied scalars never claim ownership of the original allocation.
+        drop(snapshot);
         Self {
             counters,
-            domain: Some(facts.into_domain()),
+            domain: Some(domain),
         }
     }
 
@@ -34,30 +62,6 @@ impl PostProcessResourceEvidence {
     /// Preparation-only evidence and foreign runtime keys resolve to `None`.
     pub fn resolve_dimension(&self, key: StoreDimensionKey) -> Option<StoreDimensionSemanticId> {
         self.domain.as_ref()?.resolve_dimension(key)
-    }
-
-    fn project(facts: &FiniteStoreFacts) -> [u64; 11] {
-        let dimension = |kind| -> StoreDimensionSnapshot {
-            facts
-                .dimension_by_semantic(dimension_semantic(kind))
-                .expect("the frozen direct-operation dimension catalog is complete")
-        };
-        let header = facts.header();
-        let work = dimension(RuntimeDimension::Work);
-        let terminal = dimension(RuntimeDimension::FailureTerminalWork);
-        [
-            header.current_live_bytes(),
-            header.peak_live_bytes(),
-            header.active_reservations(),
-            work.attempted() + terminal.attempted(),
-            work.consumed() + terminal.consumed(),
-            dimension(RuntimeDimension::ScratchBytes).peak_live_bytes(),
-            dimension(RuntimeDimension::SceneOutput).committed_canonical_output(),
-            header.current_administrative_bytes(),
-            header.peak_administrative_bytes(),
-            dimension(RuntimeDimension::OutcomeEvidence).published_outcome_evidence(),
-            dimension(RuntimeDimension::TerminalEvidenceRecords).published_outcome_evidence(),
-        ]
     }
 
     pub(crate) fn preparation(attempted: u64, consumed: u64, peak_staging: u64) -> Self {
@@ -69,7 +73,6 @@ impl PostProcessResourceEvidence {
                 attempted,
                 consumed,
                 peak_staging,
-                0,
                 0,
                 0,
                 0,
@@ -91,7 +94,7 @@ impl PostProcessResourceEvidence {
         self.counters[5] = self.counters[5].max(prefix.counters[5]);
     }
 
-    fn counter_values(&self) -> [u64; 11] {
+    fn counter_values(&self) -> [u64; 10] {
         self.counters
     }
 
@@ -110,14 +113,13 @@ impl PostProcessResourceEvidence {
         self.counters[2]
     }
 
-    /// Returns representable attempted semantic actions, including denied admission and
-    /// protected terminal work. Delegated core/share actions retain their defined units.
+    /// Returns attempted real actions, including denied admission and delegated Core/share work.
     pub fn attempted_work_actions(&self) -> u64 {
         self.counters[3]
     }
 
-    /// Returns normally returned semantic actions, including semantic-error returns and
-    /// protected terminal work. It does not count successful normal tuples or control credits.
+    /// Returns normally returned real actions, including semantic-error returns.
+    /// It does not count successful normal tuples or control credits.
     pub fn consumed_work_actions(&self) -> u64 {
         self.counters[4]
     }
@@ -132,7 +134,7 @@ impl PostProcessResourceEvidence {
         self.counters[6]
     }
 
-    /// Returns retained ledger evidence capacity at the terminal boundary.
+    /// Returns ledger evidence capacity at terminal capture, before its backing was released.
     pub fn current_administrative_bytes(&self) -> u64 {
         self.counters[7]
     }
@@ -142,17 +144,10 @@ impl PostProcessResourceEvidence {
         self.counters[8]
     }
 
-    /// Returns the number of published domain evidence members, including retained remaps.
-    ///
-    /// This terminal total counts the actual retained evidence graph, independently of its byte
-    /// capacity. Terminal ledger records and fallback envelopes are counted separately.
+    /// Returns retained typed evidence buffers: target rows, corner origins and face offsets.
+    /// Empty buffers and inline Space facts contribute zero.
     pub fn published_outcome_evidence_members(&self) -> u64 {
         self.counters[9]
-    }
-
-    /// Returns the number of published terminal ledger records and fallback envelopes.
-    pub fn published_terminal_evidence_records(&self) -> u64 {
-        self.counters[10]
     }
 }
 

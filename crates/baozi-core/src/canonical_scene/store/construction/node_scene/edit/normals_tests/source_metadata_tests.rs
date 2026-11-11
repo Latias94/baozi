@@ -9,7 +9,7 @@ use crate::space_conversion::{SpaceConversion, TargetSpace};
 
 const JSON: &[u8] = br#" { "array": [1e+02, null, {"escaped":"\u0061"}] } "#;
 
-fn source_scene(account: &PhysicalStorageAccount, polygon: bool) -> NodeSceneSuccessParts {
+fn source_scene(account: PhysicalStorageAccount, polygon: bool) -> NodeSceneSuccessParts {
     let positions = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0];
     let normals = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
     let tangents = [
@@ -99,11 +99,8 @@ fn source_scene(account: &PhysicalStorageAccount, polygon: bool) -> NodeSceneSuc
         ),
         MetadataAuthoringBatch::new(&metadata),
     );
-    let mut construction_root_1 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
-    let parts = successful_parts(
+    successful_parts(
         NodeSceneTestTransaction::with_account(
-            &mut construction_root_1,
             account,
             test_limits(),
             SceneAuthoringBatch::new(
@@ -120,11 +117,9 @@ fn source_scene(account: &PhysicalStorageAccount, polygon: bool) -> NodeSceneSuc
         .unwrap()
         .finish_draft()
         .unwrap()
-        .publish_for_test()
+        .complete_for_test()
         .unwrap(),
-    );
-    drop(construction_root_1);
-    parts
+    )
 }
 
 fn assert_source_payload(profile: &ProfileStorage, expected_entries: usize) {
@@ -172,7 +167,7 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json_after_source_
     let NodeSceneSuccessParts {
         scene,
         report: source_report,
-    } = source_scene(&account, false);
+    } = source_scene(account, false);
     let input = ValidatedScene::from_node_scene(scene);
     assert_eq!(
         input.as_node_scene().read_geometry().names.as_slice(),
@@ -227,11 +222,19 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json_after_source_
             .any(|entry| entry.owner
                 == CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Attribute(2)))
     );
+    assert!(
+        !input
+            .as_node_scene()
+            .lineage()
+            .account()
+            .snapshot()
+            .poisoned()
+    );
     drop(input);
     drop(source_report);
     assert_source_payload(&output.output().profile, 1);
     drop(output);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -241,7 +244,7 @@ fn triangulation_shares_source_json_and_keeps_direct_lookup_past_empty_tail_segm
     let NodeSceneSuccessParts {
         scene,
         report: source_report,
-    } = source_scene(&account, true);
+    } = source_scene(account, true);
     let input = ValidatedScene::from_node_scene(scene);
     let triangles = [[0, 1, 2], [0, 2, 3]];
     let geometry = GeometryTriangulationPlan::try_new(
@@ -279,11 +282,19 @@ fn triangulation_shares_source_json_and_keeps_direct_lookup_past_empty_tail_segm
         input.as_node_scene().tables.profile.metadata.as_ref(),
         output.output().profile.metadata.as_ref()
     ));
+    assert!(
+        !input
+            .as_node_scene()
+            .lineage()
+            .account()
+            .snapshot()
+            .poisoned()
+    );
     drop(input);
     drop(source_report);
     assert_source_payload(&output.output().profile, 2);
     drop(output);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -293,7 +304,7 @@ fn space_conversion_shares_exact_source_json_and_keeps_source_rows_independent_o
     let NodeSceneSuccessParts {
         scene,
         report: source_report,
-    } = source_scene(&account, false);
+    } = source_scene(account, false);
     let input = ValidatedScene::from_node_scene(scene);
     let target = TargetSpace::try_new(
         crate::Handedness::Right,
@@ -327,9 +338,17 @@ fn space_conversion_shares_exact_source_json_and_keeps_source_rows_independent_o
         input.as_node_scene().tables.profile.metadata.as_ref(),
         output.output().profile.metadata.as_ref()
     ));
+    assert!(
+        !input
+            .as_node_scene()
+            .lineage()
+            .account()
+            .snapshot()
+            .poisoned()
+    );
     drop(input);
     drop(source_report);
     assert_source_payload(&output.output().profile, 2);
     drop(output);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }

@@ -16,7 +16,7 @@ use crate::{LocalAxes, SceneValidationLimits};
 use baozi_operation::PhysicalStorageAccount;
 use std::sync::atomic::AtomicU64;
 pub(super) fn build_single_trs_scene(
-    account: &PhysicalStorageAccount,
+    account: PhysicalStorageAccount,
     generation_source: &AtomicU64,
 ) -> NodeSceneSuccessParts {
     try_build_single_trs_scene(account, || {
@@ -26,7 +26,7 @@ pub(super) fn build_single_trs_scene(
 }
 
 pub(super) fn try_build_single_trs_scene(
-    account: &PhysicalStorageAccount,
+    account: PhysicalStorageAccount,
     reserve_generation: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
 ) -> Option<NodeSceneSuccessParts> {
     let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
@@ -52,10 +52,7 @@ pub(super) fn try_build_single_trs_scene(
         animations,
         profile.batch(),
     );
-    let mut invocation_root_1 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let build = NodeSceneTestTransaction::with_account(
-        &mut invocation_root_1,
         account,
         test_limits(),
         input,
@@ -65,7 +62,7 @@ pub(super) fn try_build_single_trs_scene(
     .finish_draft()
     .ok()?;
     let terminal = build
-        .publish_with_generation_source_for_test(reserve_generation)
+        .complete_with_generation_source_for_test(reserve_generation)
         .ok()?;
     match terminal {
         super::super::NodeSceneConstructionTerminal::Success(parts) => Some(parts),
@@ -77,7 +74,7 @@ pub(super) fn try_build_single_trs_scene(
 }
 
 fn build_spatial_scene(
-    account: &PhysicalStorageAccount,
+    account: PhysicalStorageAccount,
     generation_source: &AtomicU64,
     projection: CameraProjection,
     light_kind: LightKind,
@@ -120,10 +117,7 @@ fn build_spatial_scene(
         animations,
         profile.batch(),
     );
-    let mut invocation_root_2 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let build = NodeSceneTestTransaction::with_account(
-        &mut invocation_root_2,
         account,
         test_limits(),
         input,
@@ -133,7 +127,7 @@ fn build_spatial_scene(
     .finish_draft()
     .expect("spatial edit fixture construction");
     let terminal = build
-        .publish_with_generation_source_for_test(|| {
+        .complete_with_generation_source_for_test(|| {
             SceneGenerationId::reserve_from(generation_source)
         })
         .expect("spatial edit fixture publication");
@@ -154,39 +148,41 @@ fn spatial_fixture_values() -> (CameraProjection, LightKind, LightEmission) {
 }
 
 pub(super) fn build_populated_spatial_scene(
-    account: &PhysicalStorageAccount,
+    account: PhysicalStorageAccount,
     generation_source: &AtomicU64,
 ) -> NodeSceneSuccessParts {
     let (projection, light_kind, emission) = spatial_fixture_values();
     build_spatial_scene(account, generation_source, projection, light_kind, emission)
 }
 
-use baozi_operation::__retained_store_integration::authority::{
-    FiniteRetainedStoreStartPlan, FiniteStoreLedgerPlan, StoreOutputPolicy,
+use crate::canonical_scene::store::construction::{
+    SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit, final_progress,
 };
-use baozi_operation::{StoreDimensionKey, StorePhaseKey};
+use baozi_operation::__retained_store_integration::authority::{
+    DirectStoreOperation, RetainedStorage, RetainedStoreSharePlan, StoreExecutionPolicy,
+};
+use baozi_operation::{
+    DimensionPolicy, LedgerLimits, LedgerSnapshot, OperationControl, StoreDimensionKey,
+    StoreDimensionSemanticId, StoreKeyDomain, StorePhaseKey, StorePhaseSemanticId,
+    StoreSemanticCatalogId, StoreTerminalCause,
+};
 
-pub(super) fn finite_scene_edit_plans(
-    reject_evidence: bool,
+pub(super) type EditOperation =
+    DirectStoreOperation<SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit>;
+
+pub(super) fn direct_scene_edit_operation(
+    input: &crate::ValidatedScene,
+    control: OperationControl<SceneConstructionPhase, SceneConstructionUnit>,
 ) -> (
-    FiniteStoreLedgerPlan,
-    FiniteRetainedStoreStartPlan,
-    [StoreDimensionKey; 6],
-    [StorePhaseKey; 3],
+    EditOperation,
+    StoreExecutionPolicy<StorePhaseKey, StoreDimensionKey>,
+    StoreDimensionKey,
 ) {
-    use baozi_operation::__retained_store_integration::authority::{
-        RetainedStoreSharePlan, RetainedStoreWriterPlan,
-    };
-    use baozi_operation::{
-        DimensionPolicy, RetainedStoreBatchLimits, RetainedStoreFailureTerminalWorkPlan,
-        StoreDimensionSemanticId, StoreFallbackEnvelope, StoreKeyDomain, StorePhaseSemanticId,
-        StoreSemanticCatalogId,
-    };
     use std::num::{NonZeroU32, NonZeroU64};
 
-    let catalog = StoreSemanticCatalogId::new(*b"baozi-unit-store", NonZeroU32::MIN);
+    let catalog = StoreSemanticCatalogId::new(*b"baozi-unit-edit-", NonZeroU32::MIN);
     let domain = StoreKeyDomain::try_new(catalog).unwrap();
-    let dimensions = [1, 2, 3, 4, 5, 6].map(|local| {
+    let dimensions = [1, 2, 3, 4, 5].map(|local| {
         domain
             .try_admit_dimension(StoreDimensionSemanticId::new(
                 catalog,
@@ -194,7 +190,7 @@ pub(super) fn finite_scene_edit_plans(
             ))
             .unwrap()
     });
-    let phases = [1, 2, 3].map(|local| {
+    let phases = [1, 2].map(|local| {
         domain
             .try_admit_phase(StorePhaseSemanticId::new(
                 catalog,
@@ -202,65 +198,40 @@ pub(super) fn finite_scene_edit_plans(
             ))
             .unwrap()
     });
-    let requirement =
-        RetainedStoreFailureTerminalWorkPlan::requirement_for_evidence_work(3, 4096, 4096).unwrap();
-    let failure = RetainedStoreFailureTerminalWorkPlan::with_evidence_work(
-        dimensions[5],
-        3,
-        4096,
-        4096,
-        (5 << 20) + requirement.attempted_work_limit(),
-        (5 << 20) + requirement.consumed_work_limit(),
+    let limits = LedgerLimits::new(
+        8 << 20,
+        dimensions.map(|dimension| {
+            (
+                dimension,
+                DimensionPolicy::reservable_bytes(8 << 20, 8 << 20, 0, 8 << 20),
+            )
+        }),
     )
     .unwrap();
-    let mut policies = dimensions.map(|dimension| {
-        (
-            dimension,
-            DimensionPolicy::reservable_bytes(1 << 20, 1 << 20, 1 << 20, 8 << 20)
-                .with_published_outcome_evidence_limit(1 << 20),
-        )
-    });
-    if reject_evidence {
-        policies[4].1 = policies[4].1.with_published_outcome_evidence_limit(1);
-    }
-    policies[5].1 = requirement.dimension_policy();
-    let ledger =
-        FiniteStoreLedgerPlan::try_new(domain, 8 << 20, 8 << 20, policies, phases).unwrap();
-    let plan = FiniteRetainedStoreStartPlan::new(
-        RetainedStoreWriterPlan::new(
-            phases[2],
-            dimensions[0],
-            dimensions[1],
-            RetainedStoreBatchLimits::new(4, 4).unwrap(),
-        ),
-        RetainedStoreSharePlan::new(dimensions[2], dimensions[3]),
-        StoreFallbackEnvelope::new(23),
-        dimensions[4],
-        1,
-        failure,
-    );
-    (ledger, plan, dimensions, phases)
-}
-
-pub(super) fn finite_output_policy(
-    dimensions: [StoreDimensionKey; 6],
-    phases: [StorePhaseKey; 3],
-) -> StoreOutputPolicy {
-    StoreOutputPolicy {
-        phase: phases[2],
+    let policy = StoreExecutionPolicy {
+        phase: phases[0],
         work_dimension: dimensions[2],
         scratch_dimension: dimensions[0],
         retained_dimension: dimensions[1],
-        output_dimension: dimensions[3],
-        evidence_dimension: dimensions[4],
         semantic_bytes_dimension: None,
-    }
+    };
+    let operation = EditOperation::try_new_derived(
+        control,
+        limits,
+        &phases,
+        input.as_node_scene().lineage(),
+        RetainedStoreSharePlan::new(dimensions[4], dimensions[4]),
+        policy,
+        phases[1],
+    )
+    .unwrap();
+    (operation, policy, dimensions[3])
 }
 
 pub(super) struct PublishedEdit {
     pub(super) scene: crate::ValidatedScene,
     pub(super) evidence: super::transaction::SceneEditEvidence,
-    pub(super) facts: baozi_operation::FiniteStoreFacts,
+    pub(super) snapshot: RetainedStorage<LedgerSnapshot<StorePhaseKey, StoreDimensionKey>>,
 }
 
 impl PublishedEdit {
@@ -282,60 +253,46 @@ pub(super) fn try_publish_selected_edit(
     replacements: &[super::transaction::SceneGeometryReplacement<'_>],
     digest: crate::provenance::OptionsDigest,
 ) -> Result<PublishedEdit, super::transaction::SceneEditRejection> {
-    use super::transaction::{SceneEditTransaction, SceneGeometryPlanStorage};
-    use crate::canonical_scene::store::construction::{
-        SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit,
+    use super::transaction::{
+        SceneEditTransaction, SceneGeometryPlanStorage, build_direct_scene_edit,
     };
-    use baozi_operation::__retained_store_integration::authority::FiniteStoreInvocationRoot;
 
-    let (ledger, start, dimensions, phases) = finite_scene_edit_plans(false);
-    let policy = finite_output_policy(dimensions, phases);
-    FiniteStoreInvocationRoot::<
-        SceneConstructionOwner,
-        SceneConstructionPhase,
-        SceneConstructionUnit,
-    >::run_output_operation(
-        baozi_operation::OperationControl::default(),
-        ledger,
-        input.as_node_scene().lineage().account(),
-        start,
-        |mut operation| {
-            let mut mappings = operation
-                .with_action_execution(policy.work_dimension, |execution| {
-                    SceneGeometryPlanStorage::try_new(
-                        execution,
-                        policy.phase,
-                        policy.scratch_dimension,
-                        replacements.len(),
-                    )
-                })
-                .unwrap();
-            let mut assembly = operation
-                .try_output_assembly(policy, Some(finite_evidence_plan(policy)))
-                .unwrap();
-            let candidate = match super::transaction::build_finite_scene_edit(
-                SceneEditTransaction::geometry(
-                    input,
-                    replacements,
-                    mappings.scratch(),
-                    digest,
-                    SceneValidationLimits::default(),
-                ),
-                &mut assembly,
-                policy,
-            ) {
-                Ok(candidate) => candidate,
-                Err(cause) => {
-                    drop(mappings);
-                    drop(assembly.reject(cause.stable_code()).unwrap().handoff());
-                    return Err(cause);
-                }
-            };
-            drop(mappings);
-            Ok(finish_edit(candidate, assembly))
-        },
-    )
-    .unwrap()
+    let (mut operation, policy, evidence_dimension) =
+        direct_scene_edit_operation(input, OperationControl::default());
+    let mut mappings = operation
+        .with_action_execution(|execution| {
+            SceneGeometryPlanStorage::try_new(
+                execution,
+                policy.phase,
+                policy.scratch_dimension,
+                replacements.len(),
+            )
+        })
+        .unwrap();
+    let result = build_direct_scene_edit(
+        SceneEditTransaction::geometry(
+            input,
+            replacements,
+            mappings.scratch(),
+            digest,
+            SceneValidationLimits::default(),
+        ),
+        &mut operation,
+        policy.phase,
+        evidence_dimension,
+    );
+    drop(mappings);
+    match result {
+        Ok(candidate) => Ok(finish_edit(candidate, operation)),
+        Err(cause) => {
+            drop(
+                operation
+                    .finish_without_output(Some(cause.stable_code()), final_progress())
+                    .unwrap(),
+            );
+            Err(cause)
+        }
+    }
 }
 
 pub(super) fn publish_space_edit(
@@ -343,81 +300,37 @@ pub(super) fn publish_space_edit(
     target: crate::space_conversion::TargetSpace,
     assumptions: Option<crate::space_conversion::TargetSpace>,
 ) -> PublishedEdit {
-    use super::transaction::{SceneEditTransaction, resolve_scene_space_conversion};
-    use crate::canonical_scene::store::construction::{
-        SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit,
+    use super::transaction::{
+        SceneEditTransaction, build_direct_scene_edit, resolve_scene_space_conversion,
     };
-    use baozi_operation::__retained_store_integration::authority::FiniteStoreInvocationRoot;
 
     let resolved = resolve_scene_space_conversion(input, target, assumptions).unwrap();
-    let (ledger, start, dimensions, phases) = finite_scene_edit_plans(false);
-    let policy = finite_output_policy(dimensions, phases);
-    FiniteStoreInvocationRoot::<
-        SceneConstructionOwner,
-        SceneConstructionPhase,
-        SceneConstructionUnit,
-    >::run_output_operation(
-        baozi_operation::OperationControl::default(),
-        ledger,
-        input.as_node_scene().lineage().account(),
-        start,
-        |operation| {
-            let mut assembly = operation
-                .try_output_assembly(policy, Some(finite_evidence_plan(policy)))
-                .unwrap();
-            let candidate = super::transaction::build_finite_scene_edit(
-                SceneEditTransaction::space(resolved, SceneValidationLimits::default()),
-                &mut assembly,
-                policy,
-            )
-            .unwrap();
-            finish_edit(candidate, assembly)
-        },
+    let (mut operation, policy, evidence_dimension) =
+        direct_scene_edit_operation(input, OperationControl::default());
+    let candidate = build_direct_scene_edit(
+        SceneEditTransaction::space(resolved, SceneValidationLimits::default()),
+        &mut operation,
+        policy.phase,
+        evidence_dimension,
     )
-    .unwrap()
-}
-
-pub(super) fn finite_evidence_plan(
-    policy: StoreOutputPolicy,
-) -> baozi_operation::RetainedStoreBlockTablePlan {
-    use baozi_operation::__retained_store_integration::authority::RetainedStoreWriterPlan;
-    use baozi_operation::{RetainedStoreBatchLimits, RetainedStoreBlockTablePlan};
-
-    let members = super::transaction::SceneEditTransaction::max_evidence_members();
-    RetainedStoreBlockTablePlan::new(
-        RetainedStoreWriterPlan::new(
-            policy.phase,
-            policy.scratch_dimension,
-            policy.retained_dimension,
-            RetainedStoreBatchLimits::new(members + 1, 4).unwrap(),
-        ),
-        members,
-        members,
-    )
-    .unwrap()
+    .unwrap();
+    finish_edit(candidate, operation)
 }
 
 fn finish_edit(
     candidate: super::transaction::SceneEditCandidate,
-    assembly: baozi_operation::__retained_store_integration::authority::FiniteStoreOutputAssembly<
-        '_,
-        crate::canonical_scene::store::construction::SceneConstructionOwner,
-        crate::canonical_scene::store::construction::SceneConstructionPhase,
-        crate::canonical_scene::store::construction::SceneConstructionUnit,
-    >,
+    operation: EditOperation,
 ) -> PublishedEdit {
-    use super::transaction::{FiniteSceneEditPublication, publish_finite_scene_edit};
-    use crate::canonical_scene::store::construction::final_progress;
-
-    let FiniteSceneEditPublication::Success(prepared) =
-        publish_finite_scene_edit(candidate, assembly, final_progress()).unwrap()
-    else {
-        panic!("the actual edit must publish success")
-    };
-    let (scene, evidence, facts) = prepared.into_parts();
+    let completion = candidate
+        .complete_direct(operation, final_progress())
+        .unwrap();
+    assert_eq!(completion.terminal_cause, StoreTerminalCause::Success);
+    let (scene, evidence) = completion
+        .output
+        .expect("the changed edit returns one Scene");
     PublishedEdit {
         scene,
         evidence,
-        facts,
+        snapshot: completion.snapshot,
     }
 }

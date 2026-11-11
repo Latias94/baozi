@@ -1,5 +1,6 @@
-use super::startup::ReadyStartupPhysicalSplitAuthority;
 use super::*;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct FactoryControlLeaseGuard {
     lease: Option<FactoryControlLease>,
@@ -407,265 +408,6 @@ pub(super) struct PendingAccountActionAdmission<'account> {
     pub(super) account: &'account PhysicalStorageAccount,
 }
 
-/// Single-use proof that final publication eligibility linearized on one exact account before
-/// account poison.
-///
-/// This proof never leaves the physical-account module. It is converted immediately into the
-/// account-branded permit consumed by the detached ledger commit, so no caller can retain or replace
-/// the eligibility result between the physical and ledger halves of the joint commit.
-struct PublicationEligibility<'account> {
-    account: &'account PhysicalStorageAccount,
-}
-
-/// Unforgeable bridge consumed by the detached ledger's no-fail commit.
-///
-/// The borrowed account keeps the exact account selected by the physical manifest alive and
-/// immovable until the ledger commit returns. Only `PublicationEligibility` can mint this permit.
-pub(crate) struct DetachedLedgerCommitPermit<'account> {
-    _account: &'account PhysicalStorageAccount,
-}
-
-/// Exact physical owner accepted by the final account-bound joint commit.
-///
-/// Implementations live beside the success, rich-failure, and minimal-failure terminal states. The
-/// trait is retained-private so no other crate subsystem can introduce an alternate account lookup
-/// or containment path.
-pub(super) trait AccountBoundPublicationManifest {
-    fn publication_account(&self) -> &PhysicalStorageAccount;
-
-    fn contain_uncommitted(self, reason: AccountPoisonReason) -> FinalizationContainmentError;
-
-    fn contain_after_quarantine(self, quarantine: AccountPoisoned) -> FinalizationContainmentError;
-}
-
-/// Single-use owner of one exact physical terminal graph and its detached ledger proof.
-///
-/// Final eligibility is read only from the physical graph's own account. Success immediately
-/// consumes the resulting account-branded permit in the detached ledger's unique no-fail commit.
-/// Every pre-commit drop or poison rejection contains physical storage before retaining the ledger
-/// proof.
-#[must_use = "the account-bound terminal graph must be jointly committed or contained"]
-pub(super) struct AccountBoundJointCommit<Physical, O, P, D>
-where
-    Physical: AccountBoundPublicationManifest,
-    O: OperationOwner,
-    P: Copy + Ord,
-    D: Copy + Ord,
-{
-    physical: Option<Physical>,
-    proof: Option<crate::ledger::DetachedTypedFreezeProof<O, P, D>>,
-}
-
-impl<'account> PublicationEligibility<'account> {
-    fn into_ledger_commit_permit(self) -> DetachedLedgerCommitPermit<'account> {
-        DetachedLedgerCommitPermit {
-            _account: self.account,
-        }
-    }
-}
-
-impl<Physical, O, P, D> AccountBoundJointCommit<Physical, O, P, D>
-where
-    Physical: AccountBoundPublicationManifest,
-    O: OperationOwner,
-    P: Copy + Ord,
-    D: Copy + Ord,
-{
-    pub(super) fn new(
-        physical: Physical,
-        proof: crate::ledger::DetachedTypedFreezeProof<O, P, D>,
-    ) -> Self {
-        Self {
-            physical: Some(physical),
-            proof: Some(proof),
-        }
-    }
-
-    pub(super) fn try_commit(mut self) -> Result<Physical, FinalizationContainmentError> {
-        let proof = &mut self.proof;
-        let (physical, ()) = try_commit_fields(&mut self.physical, |permit| {
-            proof
-                .take()
-                .unwrap_or_else(|| unreachable_final_owner_state())
-                .commit_account_bound(permit)
-        })?;
-        Ok(physical)
-    }
-}
-
-#[cfg(test)]
-thread_local! {
-    static REJECT_NEXT_ACCOUNT_COMMIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-#[cfg(test)]
-pub(crate) fn reject_next_account_bound_commit() {
-    REJECT_NEXT_ACCOUNT_COMMIT.with(|pending| assert!(!pending.replace(true)));
-}
-
-/// Eligibility belongs to the physical graph; numerical ownership stays in the concrete guard.
-fn try_commit_fields<Physical, Facts>(
-    physical: &mut Option<Physical>,
-    commit: impl for<'permit> FnOnce(DetachedLedgerCommitPermit<'permit>) -> Facts,
-) -> Result<(Physical, Facts), FinalizationContainmentError>
-where
-    Physical: AccountBoundPublicationManifest,
-{
-    #[cfg(test)]
-    if REJECT_NEXT_ACCOUNT_COMMIT.with(|pending| pending.replace(false)) {
-        let _ = physical
-            .as_ref()
-            .unwrap_or_else(|| unreachable_final_owner_state())
-            .publication_account()
-            .record_poison(AccountPoisonReason::OwnershipGraphUnverified);
-    }
-    let eligibility = physical
-        .as_ref()
-        .unwrap_or_else(|| unreachable_final_owner_state())
-        .publication_account()
-        .try_publication_eligibility();
-    let eligibility = match eligibility {
-        Ok(eligibility) => eligibility,
-        Err(quarantine) => {
-            return Err(physical
-                .take()
-                .unwrap_or_else(|| unreachable_final_owner_state())
-                .contain_after_quarantine(quarantine));
-        }
-    };
-    let facts = commit(eligibility.into_ledger_commit_permit());
-    Ok((
-        physical
-            .take()
-            .unwrap_or_else(|| unreachable_final_owner_state()),
-        facts,
-    ))
-}
-
-/// The finite consumer keeps its real fixed projection and numerical cover in their own guard.
-#[must_use = "the finite physical graph must be jointly committed or contained"]
-pub(super) struct FiniteAccountBoundJointCommit<Physical, O, P, D>
-where
-    Physical: AccountBoundPublicationManifest,
-    O: OperationOwner,
-    P: Copy + Ord,
-    D: Copy + Ord,
-{
-    pub(super) physical: Option<Physical>,
-    proof: Option<crate::ledger::finite::FiniteDetachedTypedFreezeProof<O, P, D>>,
-}
-
-/// Normal rejection transfers the original numerical owner after physical containment.
-pub(super) struct FiniteCommitFailure<O, P, D>
-where
-    O: OperationOwner,
-    P: Copy + Ord,
-    D: Copy + Ord,
-{
-    pub(super) cause: FinalizationContainmentError,
-    pub(super) proof: crate::ledger::finite::FiniteDetachedTypedFreezeProof<O, P, D>,
-}
-
-type FiniteJointCommitResult<Physical, O, P, D> = Result<
-    (Physical, crate::ledger::finite::FiniteLedgerSnapshot<P, D>),
-    FiniteCommitFailure<O, P, D>,
->;
-
-impl<O: OperationOwner, P: Copy + Ord, D: Copy + Ord> std::fmt::Debug
-    for FiniteCommitFailure<O, P, D>
-{
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("FiniteCommitFailure")
-            .field("cause", &self.cause)
-            .finish_non_exhaustive()
-    }
-}
-
-impl<Physical, O, P, D> FiniteAccountBoundJointCommit<Physical, O, P, D>
-where
-    Physical: AccountBoundPublicationManifest,
-    O: OperationOwner,
-    P: Copy + Ord,
-    D: Copy + Ord,
-{
-    pub(super) fn new(
-        physical: Physical,
-        proof: crate::ledger::finite::FiniteDetachedTypedFreezeProof<O, P, D>,
-    ) -> Self {
-        Self {
-            physical: Some(physical),
-            proof: Some(proof),
-        }
-    }
-
-    pub(super) fn try_commit(mut self) -> FiniteJointCommitResult<Physical, O, P, D> {
-        let proof = &mut self.proof;
-        let result = try_commit_fields(&mut self.physical, |permit| {
-            proof
-                .take()
-                .unwrap_or_else(|| unreachable_final_owner_state())
-                .commit_account_bound(permit)
-        });
-        result.map_err(|cause| self.into_error(cause))
-    }
-
-    pub(super) fn into_error(
-        mut self,
-        cause: FinalizationContainmentError,
-    ) -> FiniteCommitFailure<O, P, D> {
-        assert!(
-            self.physical.is_none(),
-            "physical containment must finish before transferring numerical residue"
-        );
-        FiniteCommitFailure {
-            cause,
-            proof: self
-                .proof
-                .take()
-                .unwrap_or_else(|| unreachable_final_owner_state()),
-        }
-    }
-}
-
-impl<Physical, O, P, D> Drop for FiniteAccountBoundJointCommit<Physical, O, P, D>
-where
-    Physical: AccountBoundPublicationManifest,
-    O: OperationOwner,
-    P: Copy + Ord,
-    D: Copy + Ord,
-{
-    fn drop(&mut self) {
-        if let Some(physical) = self.physical.take() {
-            let _ = physical.contain_uncommitted(AccountPoisonReason::OwnershipGraphUnverified);
-        }
-        if let Some(proof) = self.proof.take() {
-            proof.retain_fail_closed();
-        }
-    }
-}
-
-impl<Physical, O, P, D> Drop for AccountBoundJointCommit<Physical, O, P, D>
-where
-    Physical: AccountBoundPublicationManifest,
-    O: OperationOwner,
-    P: Copy + Ord,
-    D: Copy + Ord,
-{
-    fn drop(&mut self) {
-        if let Some(physical) = self.physical.take() {
-            let _ = physical.contain_uncommitted(AccountPoisonReason::OwnershipGraphUnverified);
-        }
-        if let Some(proof) = self.proof.take() {
-            proof.retain_fail_closed();
-        }
-    }
-}
-
-/// Holds the account linearization lock while a caller performs non-mutating table/source
-/// preflight.  The action admission is minted only after that preflight succeeds, so invalid
-/// structure cannot consume account admission-domain evidence and a concurrent poison cannot slip
-/// between the health check and the action transition.
 pub(super) struct AccountPreflightGuard<'account> {
     account: &'account PhysicalStorageAccount,
     state: MutexGuard<'account, AccountLinearState>,
@@ -677,12 +419,6 @@ pub(super) enum AccountActionAdmissionError {
     AccountingOverflow,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PublicationOpenAdmissionError {
-    Account(AccountActionAdmissionError),
-    MembershipExhausted,
-}
-
 impl PendingAccountActionAdmission<'_> {
     pub(super) fn account(&self) -> &PhysicalStorageAccount {
         self.account
@@ -691,8 +427,6 @@ impl PendingAccountActionAdmission<'_> {
     pub(super) fn run<T>(self, action: impl FnOnce(&PhysicalStorageAccount) -> T) -> T {
         action(self.account)
     }
-
-    pub(super) fn release(self) {}
 
     pub(super) fn complete(self) {
         let Self { account: _ } = self;
@@ -737,73 +471,16 @@ enum PendingRetainedAdmissionState {
     Pending,
     RolledBack,
     Transferred,
-    Contained(RetainedLeaseGuard),
+    Contained { _lease: RetainedLeaseGuard },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PendingRetainedRollback {
     Clean,
     FaultRecorded(AccountPoisoned),
-    ChargeReleaseUnverified(AccountPoisoned),
+    ChargeReleaseUnverified,
     /// The admission linearized before an external poison event; its charge is not refundable.
     ChargeRetainedAfterPoison(AccountPoisoned),
-}
-
-impl PendingRetainedRollback {
-    const fn charge_released(self) -> bool {
-        matches!(self, Self::Clean | Self::FaultRecorded(_))
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct RetainedAdmissionPairPlan {
-    pub(super) first: AdmissionCharge,
-    pub(super) second: AdmissionCharge,
-    pub(super) aggregate: AdmissionCharge,
-}
-
-impl RetainedAdmissionPairPlan {
-    #[cfg(test)]
-    pub(super) fn try_new(
-        first: AdmissionCharge,
-        second: AdmissionCharge,
-    ) -> Result<Self, RetainedAllocationError> {
-        let bytes = first
-            .bytes
-            .checked_add(second.bytes)
-            .ok_or(RetainedAllocationError::AccountingOverflow)?;
-        let allocations = first
-            .allocations
-            .checked_add(second.allocations)
-            .ok_or(RetainedAllocationError::AccountingOverflow)?;
-        Ok(Self {
-            first,
-            second,
-            aggregate: AdmissionCharge::new(bytes, allocations),
-        })
-    }
-}
-
-pub(super) struct PendingStartRetainedAdmissions<'account> {
-    account: &'account PhysicalStorageAccount,
-    pub(super) plan: RetainedAdmissionPairPlan,
-    state: PendingStartRetainedAdmissionState,
-    containment_owner: Option<PhysicalStorageAccount>,
-}
-
-enum PendingStartRetainedAdmissionState {
-    Pending,
-    Transferred,
-    RolledBack,
-    Contained(RetainedLeaseGuard),
-}
-
-pub(super) struct StartupAdmissionGuard<'account> {
-    pub(super) account: &'account PhysicalStorageAccount,
-    pub(super) admissions: Option<PendingStartRetainedAdmissions<'account>>,
-    pub(super) evidence_account: Option<PhysicalStorageAccount>,
-    pub(super) fallback_lease_owner: Option<PhysicalStorageAccount>,
-    pub(super) evidence_lease_owner: Option<PhysicalStorageAccount>,
 }
 
 /// Test-only proof for physical-account fixtures that bypass operation-ledger work.
@@ -820,19 +497,6 @@ pub(super) enum RetainedShareAdmissionError<D> {
     Physical(RetainedAllocationError),
 }
 
-pub(super) struct StartupAccountOwners {
-    pub(super) fallback_account: PhysicalStorageAccount,
-    pub(super) evidence_account: PhysicalStorageAccount,
-    pub(super) fallback_lease_owner: PhysicalStorageAccount,
-    pub(super) evidence_lease_owner: PhysicalStorageAccount,
-}
-
-pub(super) struct FiniteStartupAccountOwners {
-    pub(super) fallback_account: PhysicalStorageAccount,
-    pub(super) fallback_lease_owner: PhysicalStorageAccount,
-    pub(super) terminal_account: PhysicalStorageAccount,
-}
-
 #[cfg(test)]
 impl AdmittedRetainedShareWork {
     pub(super) fn consume_account(
@@ -842,213 +506,6 @@ impl AdmittedRetainedShareWork {
         let Self { private: () } = self;
         PhysicalStorageAccount {
             inner: account.inner.share(),
-        }
-    }
-}
-
-impl<'account> StartupAdmissionGuard<'account> {
-    pub(super) fn from_precommitted(
-        account: &'account PhysicalStorageAccount,
-        plan: RetainedAdmissionPairPlan,
-        owners: StartupAccountOwners,
-        _authority: ReadyStartupPhysicalSplitAuthority,
-    ) -> Self {
-        let StartupAccountOwners {
-            fallback_account,
-            evidence_account,
-            fallback_lease_owner,
-            evidence_lease_owner,
-        } = owners;
-        Self {
-            account,
-            admissions: Some(PendingStartRetainedAdmissions {
-                account,
-                plan,
-                state: PendingStartRetainedAdmissionState::Pending,
-                containment_owner: Some(fallback_account),
-            }),
-            evidence_account: Some(evidence_account),
-            fallback_lease_owner: Some(fallback_lease_owner),
-            evidence_lease_owner: Some(evidence_lease_owner),
-        }
-    }
-
-    #[allow(
-        dead_code,
-        reason = "the Ready guard keeps an explicit recoverable exit for pre-handoff failures"
-    )]
-    pub(super) fn rollback(
-        mut self,
-        outer_reason: Option<AccountPoisonReason>,
-    ) -> PendingRetainedRollback {
-        match self.admissions.take() {
-            Some(admissions) => admissions.rollback_with_fault(outer_reason),
-            None => unreachable_final_owner_state(),
-        }
-    }
-}
-
-impl Drop for StartupAdmissionGuard<'_> {
-    fn drop(&mut self) {
-        let Some(admissions) = self.admissions.take() else {
-            return;
-        };
-        let _ = self
-            .account
-            .record_poison(AccountPoisonReason::OwnershipGraphUnverified);
-        std::mem::forget(admissions);
-        if let Some(account) = self.evidence_account.take() {
-            std::mem::forget(account);
-        }
-        if let Some(owner) = self.fallback_lease_owner.take() {
-            std::mem::forget(owner);
-        }
-        if let Some(owner) = self.evidence_lease_owner.take() {
-            std::mem::forget(owner);
-        }
-    }
-}
-
-impl<'account> PendingStartRetainedAdmissions<'account> {
-    #[cfg(test)]
-    pub(super) fn try_admit_for_test(
-        account: &'account PhysicalStorageAccount,
-        plan: RetainedAdmissionPairPlan,
-    ) -> Result<Self, RetainedAllocationError> {
-        let containment_owner = PhysicalStorageAccount {
-            inner: account.inner.share(),
-        };
-        let mut state = lock_recovering_poison(&account.inner.value().linear);
-        if let Some(error) = state.poisoned_error() {
-            return Err(RetainedAllocationError::AccountPoisoned(error));
-        }
-        let admitted_retained_owners = state
-            .admitted_retained_owners
-            .checked_add(2)
-            .ok_or(RetainedAllocationError::AccountingOverflow)?;
-        let limits = account.limits().counter_limits();
-        try_admit_locked(&mut state.counters, limits, plan.aggregate)
-            .map_err(map_retained_admission_error)?;
-        state.admitted_retained_owners = admitted_retained_owners;
-        drop(state);
-        Ok(Self {
-            account,
-            plan,
-            state: PendingStartRetainedAdmissionState::Pending,
-            containment_owner: Some(containment_owner),
-        })
-    }
-
-    pub(super) fn into_parts(
-        mut self,
-        second_account: PhysicalStorageAccount,
-        first_lease_owner: PhysicalStorageAccount,
-        second_lease_owner: PhysicalStorageAccount,
-    ) -> (
-        PhysicalStorageAccount,
-        PendingRetainedAdmission<'account>,
-        PhysicalStorageAccount,
-        PendingRetainedAdmission<'account>,
-    ) {
-        let first_account = match self.containment_owner.take() {
-            Some(owner) => owner,
-            None => unreachable_final_owner_state(),
-        };
-        self.state = PendingStartRetainedAdmissionState::Transferred;
-        (
-            first_account,
-            PendingRetainedAdmission {
-                account: self.account,
-                charge: self.plan.first,
-                state: PendingRetainedAdmissionState::Pending,
-                lease_owner: Some(first_lease_owner),
-            },
-            second_account,
-            PendingRetainedAdmission {
-                account: self.account,
-                charge: self.plan.second,
-                state: PendingRetainedAdmissionState::Pending,
-                lease_owner: Some(second_lease_owner),
-            },
-        )
-    }
-
-    fn rollback(self) -> bool {
-        self.rollback_with_fault(None).charge_released()
-    }
-
-    pub(super) fn transfer_to_containment(mut self) -> RetainedLeaseGuard {
-        let owner = self.containment_owner.take();
-        self.state = PendingStartRetainedAdmissionState::Transferred;
-        RetainedLeaseGuard {
-            lease: owner.map(|owner| AdmissionLease::new(owner, self.plan.aggregate)),
-        }
-    }
-
-    pub(super) fn rollback_with_fault(
-        mut self,
-        outer_reason: Option<AccountPoisonReason>,
-    ) -> PendingRetainedRollback {
-        let rollback = self
-            .account
-            .rollback_pending_retained_charge(self.plan.aggregate, outer_reason);
-        match rollback {
-            PendingRetainedRollback::ChargeReleaseUnverified(_)
-            | PendingRetainedRollback::ChargeRetainedAfterPoison(_) => {
-                self.state = PendingStartRetainedAdmissionState::Contained(RetainedLeaseGuard {
-                    lease: self
-                        .containment_owner
-                        .take()
-                        .map(|owner| AdmissionLease::new(owner, self.plan.aggregate)),
-                });
-            }
-            PendingRetainedRollback::Clean | PendingRetainedRollback::FaultRecorded(_) => {
-                self.state = PendingStartRetainedAdmissionState::RolledBack;
-                drop(self.containment_owner.take());
-            }
-        }
-        rollback
-    }
-}
-
-impl Drop for PendingStartRetainedAdmissions<'_> {
-    fn drop(&mut self) {
-        if matches!(&self.state, PendingStartRetainedAdmissionState::Pending) {
-            let rollback = self
-                .account
-                .rollback_pending_retained_charge(self.plan.aggregate, None);
-            if matches!(
-                rollback,
-                PendingRetainedRollback::ChargeReleaseUnverified(_)
-                    | PendingRetainedRollback::ChargeRetainedAfterPoison(_)
-            ) {
-                self.state = PendingStartRetainedAdmissionState::Contained(RetainedLeaseGuard {
-                    lease: self
-                        .containment_owner
-                        .take()
-                        .map(|owner| AdmissionLease::new(owner, self.plan.aggregate)),
-                });
-            } else {
-                self.state = PendingStartRetainedAdmissionState::RolledBack;
-                drop(self.containment_owner.take());
-            }
-        }
-    }
-}
-
-impl<'account> PendingRetainedAdmission<'account> {
-    /// The sole finite physical Ready transition already committed this one real owner.
-    pub(super) fn from_precommitted_startup_single(
-        account: &'account PhysicalStorageAccount,
-        charge: AdmissionCharge,
-        lease_owner: PhysicalStorageAccount,
-        _authority: ReadyStartupPhysicalSplitAuthority,
-    ) -> Self {
-        Self {
-            account,
-            charge,
-            state: PendingRetainedAdmissionState::Pending,
-            lease_owner: Some(lease_owner),
         }
     }
 }
@@ -1074,10 +531,6 @@ impl PendingRetainedAdmission<'_> {
         AdmissionLease::new(owner, self.charge)
     }
 
-    pub(super) fn rollback(self) -> bool {
-        self.rollback_with_fault(None).charge_released()
-    }
-
     pub(super) fn rollback_with_fault(
         mut self,
         outer_reason: Option<AccountPoisonReason>,
@@ -1097,11 +550,13 @@ impl PendingRetainedAdmission<'_> {
             .account
             .rollback_pending_retained_charge(self.charge, outer_reason);
         match rollback {
-            PendingRetainedRollback::ChargeReleaseUnverified(_)
+            PendingRetainedRollback::ChargeReleaseUnverified
             | PendingRetainedRollback::ChargeRetainedAfterPoison(_) => {
-                self.state = PendingRetainedAdmissionState::Contained(RetainedLeaseGuard {
-                    lease: Some(AdmissionLease::new(owner, self.charge)),
-                });
+                self.state = PendingRetainedAdmissionState::Contained {
+                    _lease: RetainedLeaseGuard {
+                        lease: Some(AdmissionLease::new(owner, self.charge)),
+                    },
+                };
             }
             PendingRetainedRollback::Clean | PendingRetainedRollback::FaultRecorded(_) => {
                 self.state = PendingRetainedAdmissionState::RolledBack;
@@ -1109,65 +564,6 @@ impl PendingRetainedAdmission<'_> {
             }
         }
         rollback
-    }
-
-    /// Releases a startup charge without manufacturing a new account handle. On an unverified
-    /// release the admission remains pending so the enclosing side owner can move its pre-held
-    /// account witness and typed batch into one containment object.
-    pub(super) fn rollback_startup_in_place(
-        &mut self,
-        outer_reason: Option<AccountPoisonReason>,
-    ) -> PendingRetainedRollback {
-        if !self.is_pending() {
-            unreachable_final_owner_state();
-        }
-        let rollback = self
-            .account
-            .rollback_pending_retained_charge(self.charge, outer_reason);
-        if matches!(
-            rollback,
-            PendingRetainedRollback::Clean | PendingRetainedRollback::FaultRecorded(_)
-        ) {
-            self.state = PendingRetainedAdmissionState::RolledBack;
-        }
-        rollback
-    }
-
-    pub(super) fn mark_released_by_aggregate_rollback(&mut self) {
-        if self.is_pending() {
-            self.state = PendingRetainedAdmissionState::RolledBack;
-        }
-    }
-
-    pub(super) fn transfer_to_aggregate_containment(&mut self) -> PhysicalStorageAccount {
-        if self.is_pending() {
-            let owner = self.take_lease_owner();
-            self.state = PendingRetainedAdmissionState::Transferred;
-            return owner;
-        }
-        unreachable_final_owner_state();
-    }
-
-    pub(super) fn contain_with_lease_owner(&mut self) -> RetainedLeaseGuard {
-        if !self.is_pending() {
-            unreachable_final_owner_state();
-        }
-        let owner = self.take_lease_owner();
-        self.state = PendingRetainedAdmissionState::Transferred;
-        RetainedLeaseGuard {
-            lease: Some(AdmissionLease::new(owner, self.charge)),
-        }
-    }
-
-    pub(super) fn take_contained_lease(&mut self) -> Option<RetainedLeaseGuard> {
-        let state = std::mem::replace(&mut self.state, PendingRetainedAdmissionState::Transferred);
-        match state {
-            PendingRetainedAdmissionState::Contained(lease) => Some(lease),
-            state => {
-                self.state = state;
-                None
-            }
-        }
     }
 }
 
@@ -1188,12 +584,14 @@ impl Drop for PendingRetainedAdmission<'_> {
                 .rollback_pending_retained_charge(self.charge, None);
             if matches!(
                 rollback,
-                PendingRetainedRollback::ChargeReleaseUnverified(_)
+                PendingRetainedRollback::ChargeReleaseUnverified
                     | PendingRetainedRollback::ChargeRetainedAfterPoison(_)
             ) {
-                self.state = PendingRetainedAdmissionState::Contained(RetainedLeaseGuard {
-                    lease: Some(AdmissionLease::new(owner, self.charge)),
-                });
+                self.state = PendingRetainedAdmissionState::Contained {
+                    _lease: RetainedLeaseGuard {
+                        lease: Some(AdmissionLease::new(owner, self.charge)),
+                    },
+                };
             } else {
                 self.state = PendingRetainedAdmissionState::RolledBack;
                 drop(owner);
@@ -1206,36 +604,6 @@ impl Drop for PendingRetainedAdmission<'_> {
 ///
 /// Account identity is observable only through same-account predicates. It is not a semantic Scene
 /// value and is intentionally absent from equality, ordering, serialization, and digest APIs.
-/// Generic retained construction authority remains crate-private until a concrete canonical store
-/// owns that seam:
-///
-/// ```compile_fail,E0432
-/// use baozi_operation::RetainedOperation;
-/// ```
-///
-/// ```compile_fail,E0432
-/// use baozi_operation::RetainedAllocationPlan;
-/// ```
-///
-/// ```compile_fail,E0432
-/// use baozi_operation::BlockEmplacer;
-/// ```
-///
-/// ```compile_fail,E0432
-/// use baozi_operation::RetainedPart;
-/// ```
-///
-/// ```compile_fail,E0432
-/// use baozi_operation::RetainedClosureValidationError;
-/// ```
-///
-/// ```compile_fail,E0432
-/// use baozi_operation::PublishedRetainedAggregate;
-/// ```
-///
-/// ```compile_fail,E0432
-/// use baozi_operation::RetainedSuccessClosureProof;
-/// ```
 pub struct PhysicalStorageAccount {
     pub(super) inner: FinalOwnerAllocation<AccountControlInner>,
 }
@@ -1251,20 +619,6 @@ impl PhysicalStorageAccount {
 
     pub fn is_same_account(&self, other: &Self) -> bool {
         self.inner.ptr_eq(&other.inner)
-    }
-
-    fn unverified_drop_count(&self) -> Option<u128> {
-        Some(self.snapshot().poison_event_count())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_unverified_drop_count(&self) -> Option<u128> {
-        self.unverified_drop_count()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_record_poison(&self, reason: AccountPoisonReason) -> AccountPoisoned {
-        self.record_poison(reason)
     }
 
     pub(super) fn record_poison(&self, reason: AccountPoisonReason) -> AccountPoisoned {
@@ -1290,37 +644,6 @@ impl PhysicalStorageAccount {
             account: self,
             state,
         })
-    }
-
-    pub(super) fn try_admit_publication_open(
-        &self,
-    ) -> Result<(PendingAccountActionAdmission<'_>, RetainedSetId), PublicationOpenAdmissionError>
-    {
-        let mut state = lock_recovering_poison(&self.inner.value().linear);
-        if let Some(error) = state.poisoned_error() {
-            return Err(PublicationOpenAdmissionError::Account(
-                AccountActionAdmissionError::AccountPoisoned(error),
-            ));
-        }
-        let admitted_account_actions = state.admitted_account_actions.checked_add(1).ok_or(
-            PublicationOpenAdmissionError::Account(AccountActionAdmissionError::AccountingOverflow),
-        )?;
-        let set_id =
-            try_next_retained_set_id().ok_or(PublicationOpenAdmissionError::MembershipExhausted)?;
-        state.admitted_account_actions = admitted_account_actions;
-        Ok((PendingAccountActionAdmission { account: self }, set_id))
-    }
-
-    fn try_publication_eligibility(&self) -> Result<PublicationEligibility<'_>, AccountPoisoned> {
-        let state = lock_recovering_poison(&self.inner.value().linear);
-        if let Some(error) = state.poisoned_error() {
-            return Err(error);
-        }
-        let eligibility = PublicationEligibility { account: self };
-        drop(state);
-        #[cfg(test)]
-        pause_after_publication_eligibility();
-        Ok(eligibility)
     }
 
     #[cfg(test)]
@@ -1413,7 +736,7 @@ impl PhysicalStorageAccount {
                             RetainedAllocationError::AccountPoisoned(poisoned),
                         )
                     }
-                    PendingRetainedRollback::ChargeReleaseUnverified(_) => {
+                    PendingRetainedRollback::ChargeReleaseUnverified => {
                         RetainedShareAdmissionError::Physical(
                             RetainedAllocationError::ChargeReleaseUnverified,
                         )
@@ -1438,14 +761,11 @@ impl PhysicalStorageAccount {
     pub(super) fn release_retained_charge(
         &self,
         charge: AdmissionCharge,
-    ) -> Result<(), AccountPoisonEventWitness> {
+    ) -> Result<(), AccountPoisoned> {
         let mut state = lock_recovering_poison(&self.inner.value().linear);
         if !release_locked(&mut state.counters, charge) {
             let reason = AccountPoisonReason::CounterInvariantViolated;
-            return Err(AccountPoisonEventWitness::new(
-                state.record_poison(reason),
-                reason,
-            ));
+            return Err(state.record_poison(reason));
         }
         Ok(())
     }
@@ -1467,9 +787,8 @@ impl PhysicalStorageAccount {
             return PendingRetainedRollback::ChargeRetainedAfterPoison(poisoned);
         }
         if !release_locked(&mut state.counters, charge) {
-            return PendingRetainedRollback::ChargeReleaseUnverified(
-                state.record_poison(AccountPoisonReason::CounterInvariantViolated),
-            );
+            let _ = state.record_poison(AccountPoisonReason::CounterInvariantViolated);
+            return PendingRetainedRollback::ChargeReleaseUnverified;
         }
         match outer_reason {
             Some(reason) => PendingRetainedRollback::FaultRecorded(state.record_poison(reason)),
@@ -1507,17 +826,5 @@ impl fmt::Debug for PhysicalStorageAccount {
             .field("limits", &self.limits())
             .field("snapshot", &self.snapshot())
             .finish_non_exhaustive()
-    }
-}
-
-fn record_poison_on_forgotten_edges<const N: usize>(
-    accounts: [Option<&PhysicalStorageAccount>; N],
-    reason: AccountPoisonReason,
-) {
-    for account in accounts {
-        let Some(account) = account else {
-            continue;
-        };
-        let _ = account.record_poison(reason);
     }
 }

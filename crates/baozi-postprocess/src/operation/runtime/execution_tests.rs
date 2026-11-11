@@ -3,12 +3,14 @@
     reason = "tests retain the exact inline callback and accounting errors"
 )]
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    convert::Infallible,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
-use baozi_operation::__retained_store_integration::authority::PreparedFiniteStoreEvidenceOnlyOutcome;
 use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
 use baozi_operation::{
     CancellationOrigin, CancellationSignal, ControlCause, CounterClass, LedgerCause,
@@ -18,7 +20,6 @@ use baozi_operation::{
 use super::*;
 use crate::{PostProcessControl, PostProcessResourceEvidence, test_fixtures};
 use baozi_core::__scene_integration::integration::scene_output_lineage;
-use baozi_operation::__retained_store_integration::authority::FiniteStoreEntry;
 
 struct CountPolls {
     polls: Arc<AtomicUsize>,
@@ -46,23 +47,26 @@ impl From<StoreRuntimeError> for TestError {
 
 fn with_operation<T>(
     polls: &Arc<AtomicUsize>,
-    body: impl for<'inv> FnMut(&mut EditOperation<'inv>, RuntimeKeys, u64) -> T,
-) -> (PreparedFiniteStoreEvidenceOnlyOutcome, T) {
+    body: impl FnOnce(&mut EditOperation, RuntimeKeys, u64) -> T,
+) -> (DirectStoreFinished<Infallible, Infallible>, T) {
     with_operation_and_cancel_at(polls, &Arc::new(AtomicUsize::new(usize::MAX)), body)
 }
 
 fn with_operation_and_cancel_at<T>(
     polls: &Arc<AtomicUsize>,
     cancel_at: &Arc<AtomicUsize>,
-    mut body: impl for<'inv> FnMut(&mut EditOperation<'inv>, RuntimeKeys, u64) -> T,
-) -> (PreparedFiniteStoreEvidenceOnlyOutcome, T) {
+    body: impl FnOnce(&mut EditOperation, RuntimeKeys, u64) -> T,
+) -> (DirectStoreFinished<Infallible, Infallible>, T) {
     let scene = test_fixtures::canonical_triangle_scene();
     let control = PostProcessControl::default().with_cancellation_signal(CountPolls {
         polls: Arc::clone(polls),
         cancel_at: Arc::clone(cancel_at),
     });
-    with_test_operation(&scene, control, move |operation, keys| {
+    let account = scene_output_lineage(&scene).account();
+    let result = with_test_operation(&scene, control, move |operation, keys| {
+        assert!(operation.direct.account().is_same_account(account));
         let initial = operation
+            .direct
             .with_exclusive_execution::<_, StoreInvocationError>(|active| {
                 active.dimension_state(keys.work)
             })
@@ -70,31 +74,36 @@ fn with_operation_and_cancel_at<T>(
         assert_eq!(initial.attempted(), initial.consumed());
         let completed = initial.consumed();
         body(operation, keys, completed)
-    })
+    });
+    assert!(!account.snapshot().poisoned());
+    result
 }
 
 fn assert_failed_prefix(
-    operation: PreparedFiniteStoreEvidenceOnlyOutcome,
+    operation: DirectStoreFinished<Infallible, Infallible>,
     keys: RuntimeKeys,
     class: StorePreparationFailureClass,
     attempted: u64,
     consumed: u64,
 ) {
-    // An ignored adapter failure must still refuse success and retain usable evidence.
-    let prepared = operation;
-    let PreparedFiniteStoreEvidenceOnlyOutcome::MinimalFallback(fallback) = prepared else {
-        panic!("unfinished or rejected runtime work must prevent success");
-    };
-    let handoff = fallback.handoff();
-    let facts = &handoff.facts;
-    let StoreTerminalCause::Failure(cause) = facts.header().terminal_cause() else {
+    assert!(operation.output.is_none());
+    let StoreTerminalCause::Failure(cause) = operation.terminal_cause else {
         panic!("the terminal owner must retain its failure");
     };
     assert_eq!(cause.class(), class);
+    if class == StorePreparationFailureClass::Control {
+        assert_eq!(
+            operation.control_cause,
+            Some(ControlCause::Cancelled {
+                origin: CancellationOrigin::Signal
+            })
+        );
+    }
+    let facts = operation.snapshot.as_ref();
     let work = facts.dimension(keys.work).unwrap();
     assert_eq!((work.attempted(), work.consumed()), (attempted, consumed));
-    assert_eq!(facts.header().current_live_bytes(), 0);
-    assert_eq!(facts.header().active_reservations(), 0);
+    assert_eq!(facts.current_live_bytes(), 0);
+    assert_eq!(facts.active_reservations(), 0);
 }
 
 #[test]
@@ -103,7 +112,7 @@ fn pending_callback_error_survives_cleanup_with_its_completed_prefix() {
     let (operation, (keys, initial)) = with_operation(&polls, |operation, keys, initial| {
         let mut physical = [0; 2];
         let mut polls_at_exit = 0;
-        let result = with_execution(operation, keys, |active| {
+        let result = operation.with_action_execution(|active| {
             run_unit(active, || physical[0] = 1)?;
             active.begin_action(1)?;
             physical[1] = 2;
@@ -138,7 +147,7 @@ fn actual_leaf_unwind_releases_pending_without_completing_or_polling() {
         let mut physical = [0; 2];
         let mut polls_at_exit = 0;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            with_execution(operation, keys, |active| {
+            operation.with_action_execution(|active| {
                 run_unit(active, || physical[0] = 1)?;
                 run_unit(active, || -> () {
                     physical[1] = 2;
@@ -175,7 +184,7 @@ fn successful_return_with_pending_ownership_is_a_sticky_contract_failure() {
     let (operation, (keys, initial)) = with_operation(&polls, |operation, keys, initial| {
         let physical = 0;
         let mut polls_at_exit = 0;
-        let result = with_execution(operation, keys, |active| {
+        let result = operation.with_action_execution(|active| {
             active.begin_action(1)?;
             assert_eq!(
                 active.work_counters(keys.work).unwrap(),
@@ -214,7 +223,7 @@ fn failed_completion_keeps_the_actual_write_and_original_ledger_cause() {
             value: initial + 1,
             limit: initial,
         });
-        let result = with_execution(operation, keys, |active| {
+        let result = operation.with_action_execution(|active| {
             active.begin_action(118)?;
             assert_eq!(
                 active.work_counters(keys.work).unwrap(),
@@ -255,26 +264,23 @@ fn failed_completion_keeps_the_actual_write_and_original_ledger_cause() {
 }
 
 #[test]
-fn idle_success_and_known_error_explicitly_close_without_abandonment() {
-    for known_error in [false, true] {
+fn idle_success_and_known_errors_keep_completed_work_after_owner_exit() {
+    for (known_error, requested) in [(false, None), (true, Some(41)), (true, None)] {
         let polls = Arc::new(AtomicUsize::new(0));
-        let (mut resources, work_key, semantic) = {
+        let (resources, work_key, semantic) = {
             let scene = test_fixtures::canonical_triangle_scene();
             let control = PostProcessControl::default().with_cancellation_signal(CountPolls {
                 polls: Arc::clone(&polls),
                 cancel_at: Arc::new(AtomicUsize::new(usize::MAX)),
             });
-            let writer = writer_limits().unwrap();
-            let (keys, ledger, plan) =
-                plan_selected_runtime(writer, crate::PostProcessBudgets::default()).unwrap();
-            let mut root = EditRoot::new();
-            let mut entry = FiniteStoreEntry::new(scene_output_lineage(&scene).account());
-            let mut operation = root
-                .bind_output(&mut entry, control.into_runtime(), ledger, plan)
-                .unwrap()
-                .attach()
-                .unwrap();
+            let plan = plan_selected_runtime(crate::PostProcessBudgets::default()).unwrap();
+            let keys = plan.keys();
+            let account = scene_output_lineage(&scene).account();
+            let before = account.snapshot();
+            let generation = scene.generation();
+            let mut operation = plan.start(&scene, control.into_runtime()).unwrap();
             let baseline = operation
+                .direct
                 .with_exclusive_execution::<_, StoreInvocationError>(|active| {
                     active.dimension_state(keys.work)
                 })
@@ -283,7 +289,7 @@ fn idle_success_and_known_error_explicitly_close_without_abandonment() {
             let initial = baseline.consumed();
             let mut physical = [0; 3];
             let mut polls_at_exit = 0;
-            let result = with_execution(&mut operation, keys, |active| {
+            let result = operation.with_action_execution(|active| {
                 assert_eq!(
                     active.work_counters(keys.work).unwrap(),
                     (initial, initial, 0)
@@ -313,53 +319,74 @@ fn idle_success_and_known_error_explicitly_close_without_abandonment() {
                 polls.load(Ordering::Relaxed),
                 polls_at_exit + usize::from(!known_error)
             );
-            let publication = if known_error {
-                PreparedFiniteStoreEvidenceOnlyOutcome::MinimalFallback(
-                    operation.prepare_minimal_fallback(41).unwrap(),
-                )
-            } else {
-                operation
-                    .prepare_evidence_only_success(final_progress())
-                    .unwrap()
-            };
-            let (facts, _terminal_account) = match (known_error, publication) {
-                (false, PreparedFiniteStoreEvidenceOnlyOutcome::Success(success)) => {
-                    let handoff = success.handoff();
-                    (handoff.facts, handoff.terminal_account)
-                }
-                (true, PreparedFiniteStoreEvidenceOnlyOutcome::MinimalFallback(fallback)) => {
-                    let handoff = fallback.handoff();
-                    let StoreTerminalCause::Failure(cause) =
-                        handoff.facts.header().terminal_cause()
-                    else {
-                        panic!("a handled semantic error retains its requested failure");
-                    };
+            let EditOperation {
+                direct,
+                domain,
+                keys,
+            } = operation;
+            let finished = direct
+                .finish_without_output(requested, final_progress())
+                .unwrap();
+            assert!(finished.output.is_none());
+            assert_eq!(finished.control_cause, None);
+            if known_error {
+                let StoreTerminalCause::Failure(cause) = finished.terminal_cause else {
+                    panic!("a known callback error cannot become success");
+                };
+                if let Some(code) = requested {
                     assert_eq!(cause.class(), StorePreparationFailureClass::Requested);
-                    assert_eq!(cause.code(), 41);
-                    (handoff.facts, handoff.terminal_account)
+                    assert_eq!(cause.code(), code);
+                } else {
+                    assert_eq!(cause.class(), StorePreparationFailureClass::ProductGraph);
                 }
-                _ => panic!("resolved success and handled failure must not become abandonment"),
-            };
-            if !known_error {
-                assert_eq!(facts.header().terminal_cause(), StoreTerminalCause::Success);
+            } else {
+                assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
             }
+            let facts = finished.snapshot.as_ref();
+            assert_eq!(facts.current_live_bytes(), 0);
+            assert_eq!(facts.active_reservations(), 0);
             let work = facts.dimension(keys.work).unwrap();
             assert_eq!(
                 (work.attempted(), work.consumed()),
                 (initial + 3, initial + 3)
             );
-            let semantic = facts
-                .domain()
+            let semantic = domain
                 .resolve_dimension(keys.work)
-                .expect("the terminal facts retain the original work dimension");
+                .expect("the original domain retains its work dimension");
             assert_eq!(semantic, dimension_semantic(RuntimeDimension::Work));
-            let resources = PostProcessResourceEvidence::from_facts(facts);
+            let at_finish = account.snapshot();
+            assert!(at_finish.live_retained_bytes() > before.live_retained_bytes());
+            assert!(at_finish.live_retained_allocations() > before.live_retained_allocations());
+            assert!(!at_finish.poisoned());
+            let expected = (
+                facts.current_administrative_bytes(),
+                facts.peak_administrative_bytes(),
+            );
+            let resources =
+                PostProcessResourceEvidence::from_snapshot(finished.snapshot, domain, keys, 0, 0);
+            assert_eq!(resources.attempted_work_actions(), initial + 3);
+            assert_eq!(resources.consumed_work_actions(), initial + 3);
+            assert_eq!(resources.current_administrative_bytes(), expected.0);
+            assert_eq!(resources.peak_administrative_bytes(), expected.1);
+            assert_eq!(resources.committed_scene_outputs(), 0);
+            assert_eq!(resources.published_outcome_evidence_members(), 0);
+            assert_eq!(
+                resources.work_action_contract(),
+                "typed-scene-preparation-actions/v14"
+            );
+            let after = account.snapshot();
+            assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
+            assert_eq!(
+                after.live_retained_allocations(),
+                before.live_retained_allocations()
+            );
+            assert!(!after.poisoned());
+            assert_eq!(scene.generation(), generation);
             (resources, keys.work, semantic)
         };
-        let prefix = PostProcessResourceEvidence::preparation(0, 0, 0);
-        assert_eq!(prefix.resolve_dimension(work_key), None);
-        resources.prepend_preparation(&prefix);
         assert_eq!(resources.resolve_dimension(work_key), Some(semantic));
+        let foreign = plan_runtime().unwrap().keys();
+        assert_eq!(resources.resolve_dimension(foreign.work), None);
     }
 }
 
@@ -370,7 +397,7 @@ fn panic_between_completed_leaves_keeps_abandonment_without_polling() {
         let mut physical = 0;
         let mut polls_at_exit = 0;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            with_execution(operation, keys, |active| -> Result<(), StoreRuntimeError> {
+            operation.with_action_execution(|active| -> Result<(), StoreRuntimeError> {
                 run_unit(active, || physical = 1)?;
                 assert_eq!(
                     active.work_counters(keys.work).unwrap(),
@@ -419,20 +446,16 @@ fn callback_capture_drop_unwinds_through_idle_sequence_without_polling() {
         let observed_polls = &mut polls_at_exit;
         let counter = Arc::clone(&polls);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            with_execution(
-                operation,
-                keys,
-                move |active| -> Result<(), StoreRuntimeError> {
-                    run_unit(active, || *destination = 1)?;
-                    assert_eq!(
-                        active.work_counters(keys.work).unwrap(),
-                        (initial + 1, initial + 1, 0)
-                    );
-                    *observed_polls = counter.load(Ordering::Relaxed);
-                    std::hint::black_box(&captured);
-                    Ok(())
-                },
-            )
+            operation.with_action_execution(move |active| -> Result<(), StoreRuntimeError> {
+                run_unit(active, || *destination = 1)?;
+                assert_eq!(
+                    active.work_counters(keys.work).unwrap(),
+                    (initial + 1, initial + 1, 0)
+                );
+                *observed_polls = counter.load(Ordering::Relaxed);
+                std::hint::black_box(&captured);
+                Ok(())
+            })
         }));
         let payload = result.expect_err("the owned callback capture must unwind at return");
         assert_eq!(
@@ -469,7 +492,7 @@ fn completed_leaf_value_drop_unwinds_through_idle_sequence_without_polling() {
         let mut physical = 0;
         let mut polls_at_exit = 0;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            with_execution(operation, keys, |active| -> Result<(), StoreRuntimeError> {
+            operation.with_action_execution(|active| -> Result<(), StoreRuntimeError> {
                 let returned = run_unit(active, || {
                     physical = 1;
                     ReturnedDrop(Arc::clone(&drops))
@@ -516,7 +539,7 @@ fn runtime_refill_denial_keeps_the_literal_write_prefix_and_original_ledger_caus
                 value: initial + 2,
                 limit: initial + 1,
             });
-            let result = with_execution(operation, keys, |active| {
+            let result = operation.with_action_execution(|active| {
                 run_unit(active, || physical[0] = 1)?;
                 let attempted = if class == CounterClass::Attempted {
                     initial + 1
@@ -558,26 +581,27 @@ fn runtime_refill_denial_keeps_the_literal_write_prefix_and_original_ledger_caus
 fn scratch_share_between_leaves_keeps_one_authority_and_releases_physical_storage() {
     let polls = Arc::new(AtomicUsize::new(0));
     let (operation, (keys, initial)) = with_operation(&polls, |operation, keys, initial| {
-        let before = operation.physical_storage_snapshot();
+        let before = operation.direct.account().snapshot();
         let mut physical = [0; 2];
-        with_execution(operation, keys, |active| -> Result<(), StoreRuntimeError> {
-            run_unit(active, || physical[0] = 1)?;
-            let mut scratch = ScratchVec::<u8>::new(active, keys, 3)?;
-            run_unit(active, || {
-                scratch.values_mut().extend_from_slice(&[4, 5, 6])
-            })?;
-            assert_eq!(scratch.values().as_slice(), [4, 5, 6]);
-            assert_eq!(
-                active.work_counters(keys.work).unwrap(),
-                (initial + 4, initial + 4, 0)
-            );
-            drop(scratch);
-            run_unit(active, || physical[1] = 2)?;
-            Ok(())
-        })
-        .unwrap();
+        operation
+            .with_action_execution(|active| -> Result<(), StoreRuntimeError> {
+                run_unit(active, || physical[0] = 1)?;
+                let mut scratch = ScratchVec::<u8>::new(active, keys, 3)?;
+                run_unit(active, || {
+                    scratch.values_mut().extend_from_slice(&[4, 5, 6])
+                })?;
+                assert_eq!(scratch.values().as_slice(), [4, 5, 6]);
+                assert_eq!(
+                    active.work_counters(keys.work).unwrap(),
+                    (initial + 4, initial + 4, 0)
+                );
+                drop(scratch);
+                run_unit(active, || physical[1] = 2)?;
+                Ok(())
+            })
+            .unwrap();
         assert_eq!(physical, [1, 2]);
-        let after = operation.physical_storage_snapshot();
+        let after = operation.direct.account().snapshot();
         assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
         assert_eq!(
             after.live_retained_allocations(),
@@ -586,12 +610,13 @@ fn scratch_share_between_leaves_keeps_one_authority_and_releases_physical_storag
         assert!(!after.poisoned());
         (keys, initial)
     });
-    let prepared = operation;
-    let PreparedFiniteStoreEvidenceOnlyOutcome::Success(success) = prepared else {
-        panic!("scratch sharing must not abandon the idle producer sequence");
-    };
-    let handoff = success.handoff();
-    let work = handoff.facts.dimension(keys.work).unwrap();
+    assert!(operation.output.is_none());
+    assert_eq!(operation.terminal_cause, StoreTerminalCause::Success);
+    assert_eq!(operation.control_cause, None);
+    let facts = operation.snapshot.as_ref();
+    assert_eq!(facts.current_live_bytes(), 0);
+    assert_eq!(facts.active_reservations(), 0);
+    let work = facts.dimension(keys.work).unwrap();
     assert_eq!(
         (work.attempted(), work.consumed()),
         (initial + 5, initial + 5)
@@ -602,10 +627,10 @@ fn scratch_share_between_leaves_keeps_one_authority_and_releases_physical_storag
 fn scratch_share_rejection_closes_idle_sequence_without_completing_future_work() {
     let polls = Arc::new(AtomicUsize::new(0));
     let (operation, (keys, initial)) = with_operation(&polls, |operation, keys, initial| {
-        let before = operation.physical_storage_snapshot();
+        let before = operation.direct.account().snapshot();
         let mut physical = 0;
         let mut polls_at_exit = 0;
-        let result = with_execution(operation, keys, |active| {
+        let result = operation.with_action_execution(|active| {
             run_unit(active, || physical = 1)?;
             active.tighten_dimension_policy(
                 keys.work,
@@ -626,7 +651,7 @@ fn scratch_share_rejection_closes_idle_sequence_without_completing_future_work()
         ));
         assert_eq!(physical, 1);
         assert_eq!(polls.load(Ordering::Relaxed), polls_at_exit);
-        let after = operation.physical_storage_snapshot();
+        let after = operation.direct.account().snapshot();
         assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
         assert_eq!(
             after.live_retained_allocations(),
@@ -654,7 +679,7 @@ fn final_cancellation_closes_idle_sequences_and_preserves_short_and_full_prefixe
                 with_operation_and_cancel_at(&polls, &cancel_at, |operation, keys, initial| {
                     let mut physical = [0_u8; 257];
                     let mut polls_at_exit = 0;
-                    let result = with_execution(operation, keys, |active| {
+                    let result = operation.with_action_execution(|active| {
                         for destination in physical.iter_mut().take(actions) {
                             run_unit(active, || *destination = 1)?;
                         }
@@ -697,7 +722,7 @@ fn weighted_begin_counts_one_action_and_denied_refill_keeps_prefix() {
     let polls = Arc::new(AtomicUsize::new(0));
     let (operation, (keys, initial)) = with_operation(&polls, |operation, keys, initial| {
         let mut physical = [0; 2];
-        let result = with_execution(operation, keys, |active| {
+        let result = operation.with_action_execution(|active| {
             active.begin_action(118)?;
             assert_eq!(
                 active.work_counters(keys.work).unwrap(),
@@ -745,7 +770,7 @@ fn weighted_next_action_polls_before_reading_and_idle_error_cleanup_adds_no_poll
         with_operation_and_cancel_at(&polls, &cancel_at, |operation, keys, initial| {
             let mut physical = [0; 3];
             let mut before = 0;
-            let result = with_execution(operation, keys, |active| {
+            let result = operation.with_action_execution(|active| {
                 for destination in physical.iter_mut().take(2) {
                     active.begin_action(118)?;
                     *destination = 1;
@@ -789,29 +814,23 @@ fn mapping_scratch_observes_entry_reservation_and_exit_control_before_returning_
         (1, false, 3),
     ] {
         let scene = test_fixtures::canonical_triangle_scene();
-        let writer = writer_limits().unwrap();
-        let (keys, ledger, start) =
-            plan_selected_runtime(writer, crate::PostProcessBudgets::default()).unwrap();
-        let (foreign, _, _) =
-            plan_selected_runtime(writer, crate::PostProcessBudgets::default()).unwrap();
+        let plan = plan_selected_runtime(crate::PostProcessBudgets::default()).unwrap();
+        let keys = plan.keys();
+        let foreign = plan_selected_runtime(crate::PostProcessBudgets::default())
+            .unwrap()
+            .keys();
         let polls = Arc::new(AtomicUsize::new(0));
         let cancel_at = Arc::new(AtomicUsize::new(usize::MAX));
         let control = crate::PostProcessControl::default().with_cancellation_signal(CountPolls {
             polls: Arc::clone(&polls),
             cancel_at: Arc::clone(&cancel_at),
         });
-        let mut root = EditRoot::new();
-        let mut entry = FiniteStoreEntry::new(scene_output_lineage(&scene).account());
-        let mut operation = root
-            .bind_output(&mut entry, control.into_runtime(), ledger, start)
-            .unwrap()
-            .attach()
-            .unwrap();
-        let before = operation.physical_storage_snapshot();
+        let mut operation = plan.start(&scene, control.into_runtime()).unwrap();
+        let before = operation.direct.account().snapshot();
         polls.store(0, Ordering::Relaxed);
         cancel_at.store(cancel_poll, Ordering::Relaxed);
         let entered = std::cell::Cell::new(false);
-        let result = with_execution(&mut operation, keys, |runtime| {
+        let result = operation.with_action_execution(|runtime| {
             entered.set(true);
             SceneGeometryPlanStorage::try_new(
                 runtime,
@@ -837,16 +856,33 @@ fn mapping_scratch_observes_entry_reservation_and_exit_control_before_returning_
             _ => panic!("the actual mapping boundary must retain control precedence"),
         }
         assert_eq!(polls.load(Ordering::Relaxed), cancel_poll.min(3));
-        let after = operation.physical_storage_snapshot();
+        let after = operation.direct.account().snapshot();
         assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
         assert_eq!(
             after.live_retained_allocations(),
             before.live_retained_allocations()
         );
         assert!(!after.poisoned());
-        let _publication = operation
-            .prepare_evidence_only_success(final_progress())
+        let finished = operation
+            .direct
+            .finish_without_output(None, final_progress())
             .unwrap();
+        assert!(finished.output.is_none());
+        if cancel_poll == usize::MAX {
+            assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
+            assert_eq!(finished.control_cause, None);
+        } else {
+            assert!(
+                matches!(finished.terminal_cause, StoreTerminalCause::Failure(cause)
+                if cause.class() == StorePreparationFailureClass::Control)
+            );
+            assert_eq!(
+                finished.control_cause,
+                Some(ControlCause::Cancelled {
+                    origin: CancellationOrigin::Signal
+                })
+            );
+        }
     }
 }
 
@@ -854,38 +890,37 @@ fn mapping_scratch_observes_entry_reservation_and_exit_control_before_returning_
 fn invocation_classification_leaves_the_original_error_owned_after_host_and_source_exit() {
     let (error, keys, foreign) = {
         let scene = test_fixtures::canonical_triangle_scene();
-        let writer = writer_limits().unwrap();
-        let (keys, ledger, start) =
-            plan_selected_runtime(writer, crate::PostProcessBudgets::default()).unwrap();
-        let (foreign, _, _) =
-            plan_selected_runtime(writer, crate::PostProcessBudgets::default()).unwrap();
-        let mut root = EditRoot::new();
-        let mut entry = FiniteStoreEntry::new(scene_output_lineage(&scene).account());
-        let operation = root
-            .bind_output(
-                &mut entry,
-                PostProcessControl::default().into_runtime(),
-                ledger,
-                start,
-            )
+        let plan = plan_selected_runtime(crate::PostProcessBudgets {
+            max_work_actions: 0,
+            ..crate::PostProcessBudgets::default()
+        })
+        .unwrap();
+        let keys = plan.keys();
+        let foreign = plan_selected_runtime(crate::PostProcessBudgets::default())
             .unwrap()
-            .attach()
-            .unwrap();
-        let error = match operation.try_output_assembly(foreign.output_policy(), None) {
+            .keys();
+        let error = match plan.start(&scene, PostProcessControl::default().into_runtime()) {
             Err(error) => error,
-            Ok(_) => panic!("a foreign policy cannot own the original invocation"),
+            Ok(_) => panic!("the source-account share cannot exceed its original work budget"),
         };
         (error, keys, foreign)
     };
     let mut destination = None;
-    let status = crate::scene_edit::EditFailure::invocation(error, &mut destination);
-    assert!(matches!(status, crate::scene_edit::EditFailure::Invocation));
-    drop(status);
+    {
+        let status = crate::scene_edit::EditFailure::invocation(error, &mut destination);
+        assert!(matches!(status, crate::scene_edit::EditFailure::Invocation));
+    }
     let error = destination
         .take()
         .expect("dropping the classification cannot retire the entry-owned error");
-    assert!(error.has_residue());
-    let domain = error.domain().unwrap();
+    assert!(
+        matches!(error.cause(), crate::PostProcessInvocationCause::Runtime(
+        StoreRuntimeError::Ledger(LedgerCause::LimitExceeded { dimension, limit: 0, .. })
+    ) if *dimension == keys.work)
+    );
+    let domain = error
+        .domain()
+        .expect("runtime failure owns its original vocabulary");
     let semantic = domain
         .resolve_dimension(keys.work)
         .expect("the entry-owned error retains its original work dimension");
@@ -893,8 +928,6 @@ fn invocation_classification_leaves_the_original_error_owned_after_host_and_sour
     assert_eq!(domain.try_admit_dimension(semantic), Some(keys.work),);
     assert_eq!(domain.resolve_dimension(foreign.work), None);
     assert_eq!(domain.resolve_phase(foreign.validation), None);
-    assert!(error.original_freeze_control().is_none());
-    let public = crate::PostProcessInvocationFailure::new(error);
-    assert!(public.has_residue());
-    assert!(std::error::Error::source(&public).is_some());
+    assert!(error.control_cause().is_none());
+    assert!(std::error::Error::source(&error).is_some());
 }

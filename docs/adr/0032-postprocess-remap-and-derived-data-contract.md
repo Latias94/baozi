@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-10
-updated: 2026-11-03
+updated: 2026-11-12
 authors:
   - Codex
 decision_type: architecture
@@ -31,186 +31,122 @@ cached bounds and tangents became stale. It also risks publishing a partial scen
 ADR 0013 owns direct-operation, composition, and preset policy. This ADR is authoritative for
 structural mutation, transactionality, remaps, and derived-data validity.
 
-ADR 0047 remains the normative authority for `Attempted`, `Consumed`, live attribution with its
-peak, `CommittedCanonicalOutput`, and `PublishedOutcomeEvidence` accounting invariants. Import and
-postprocess own their domain ledger semantics, policy, dimensions, phase vocabulary, and evidence.
-This ADR owns the postprocess edit meanings for replacement, scratch, and remap reservations; it
-cannot refund monotonic work or reinterpret either committed destination. ADR 0047 applies those
-destination commitments during preparation. Exact postprocess wrappers privately own the already
-qualified but domain-unexposed canonical and outcome-evidence owners; pure handoff only exposes/moves
-them into report-facing values and performs no attribution transition.
+ADR 0047 owns work admission, attempted/consumed actions, live attribution, peaks, and terminal
+snapshot semantics. Postprocess supplies its own phases, dimensions and concrete resource projection.
+`baozi-operation` supplies the existing direct operation, control, ledger, reservations and physical
+owners. Scene construction, remap meaning and invalidation remain core/postprocess responsibilities.
+Scalar output observations describe accepted results; they do not authorize publication or own storage.
 
-The runtime-neutral leaf crate `baozi-operation` owns the reusable reservation/ledger state-machine
-mechanism together with operation-control and effect-descriptor mechanics. It performs checked state
-transitions but owns no import/postprocess policy, dimensions, phase semantics, evidence schema, or
-Scene meaning. This ADR supplies the scene-specific read/write, remap, invalidation, loss, and edit
-ledger semantics to that shared mechanism rather than defining a second mechanism.
+The current direct edit implementation and its verification are recorded in the
+[S5 review](../reviews/2026-11-12-direct-scene-edits.md). Historical delivery and measurement records
+retain their original scope; the architecture itself does not establish a performance improvement.
 
 ## Decision
 
-`SceneEdit` is the only canonical mutation capability. It starts from a
-`ValidatedScene`, shares unchanged storage, and owns all replacement buffers and scratch state. The
-input remains a valid generation throughout the operation. Final publication runs central validation,
-then atomically reserves exactly one private never-reused generation nonce for the final Scene through
-ADR 0045's `ReservedSceneGeneration` as the final fallible pre-freeze identity acquisition. Ordered
-per-step report evidence does not consume generation nonces. Preparation attempts to freeze
-canonical/remap/report attribution only after that one reservation succeeds and returns exact
-`PreparedSuccess` only after the freeze and final control classification complete. Its pure handoff
-consumes the one reservation into one fresh collision-free `SceneGenerationId`, constructs the new
-`ValidatedScene`, and publishes the edit report/remaps. Branched edits from one input never share an
-output generation token.
-Direct operations exclusively borrow the caller's `ValidatedScene` and return
-`Result<PostProcessReport, PostProcessRunError>`. Construction reads the existing generation;
-the complete report is formed before replacing the caller's root with the published candidate.
-No fallible operation follows that replacement. An unchanged result leaves the root in place.
-Failure, resource exhaustion, or cancellation publishes no candidate Scene and leaves the exact
-original Scene in the caller's variable. The error owns its actual invocation evidence without
-carrying another Scene owner or requiring a recovery/unpacking step. Verified candidate cleanup and
-ordinary failure evidence follow the existing operation protocol; uncertain retained ownership
-remains fatal containment rather than a clean fallback.
+### One Consuming Direct Edit
 
-Concrete executors keep activation, central validation, and terminal publication in separate
-private phase functions. Their linear owners still follow this single protocol. Mutually exclusive
-failure continuations must not force every successful caller to reserve all their debug stack
-temporaries. Caller-owned scratch remains alive through construction and central validation and
-is released before ordinary terminal preparation. Ordinary-stack acceptance runs the complete public workflow
-in debug and release, including the unpacked-package consumer; isolated operation tests alone do
-not establish that composed caller footprint.
+Direct operations borrow `&mut ValidatedScene` and return
+`Result<PostProcessReport, PostProcessRunError>`. The caller's original root remains in place during
+inspection, construction and completion. A changed result constructs its complete owning report
+before the public entry frame swaps in the accepted Scene once. No fallible operation follows that
+swap. An unchanged result or any returned error preserves the original root, generation and contents.
 
-Before a direct operation or compiled postprocess plan opens `SceneEdit`, derived-operation start
-linearizes against the input Scene account's shared ADR 0044 poison/counter state. Poison-first
-returns typed `AccountPoisoned` before step work, attempted/consumed charging, share/refcount/range access, scratch,
-remap, diagnostic, or replacement allocation. If start or retain/share admission linearizes first and
-another account clone later poisons the account, admitted charge remains coupled, every later
-retain/share attempt rejects, and final publication eligibility returns
-`FinalizationContainmentError` with no exact prepared report, output generation, remap, or handoff.
-Neither plan execution nor `SceneEdit` exposes reset, ignore, reuse, or account replacement.
+Canonical execution uses one `DirectStoreOperation` and its original invocation, coordinator,
+ledger, execution policy, control and physical account. `try_new_derived` acquires the source account
+through admitted share work and records the exact source publication identity. Account equality
+alone cannot substitute another source. `build_direct_scene_edit` takes short source-bound output
+and action loans of that same operation. Its private `SceneEditCandidate` owns the actual validated
+tables, operation origin and complete concrete evidence; it borrows no source or preparation scratch
+on return. A candidate cannot complete through a foreign operation.
 
-The edit operation's pre-admitted fallback/evidence startup pair follows ADR 0044 before any exact
-postprocess terminal can exist. A startup builder panic returns a start error with no accepted edit
-invocation or terminal; successful startup instead preserves the exact baseline required by later
-fallback preparation. A later retained candidate/report builder panic returns fatal containment and
-never becomes a clean postprocess failure or minimal fallback. The unchanged input generation remains
-valid and no report/remap is published. ADR 0044 exclusively owns physical pair admission, side and
-pre-attribution containment, attribution coupling, cleanup evidence/precedence, and retained
-allocation membership; this ADR owns only the edit-visible input/output and report consequences.
+Selected construction qualifies source coordinates, origin domains, shape, precision and generated
+field conventions at its closed writer boundary. Space conversion retains explicit source/result
+correspondence. Both close actual destination relations before completion. No retained Scene proof,
+encoded evidence record, detached publication permit, bind/attach assembly or fallback publication
+product participates in this route.
 
-ADR 0013 decides whether a direct operation or compiled postprocess plan requires a canonical write
-before opening a `SceneEdit`. `NotRequested` and successfully executed `Unchanged` outcomes do not
-publish an edit and therefore preserve the input proof, digest, and `SceneGenerationId`. `Changed`
-is the only successful postprocess outcome that publishes; every such handoff still consumes a distinct reserved generation,
-including a value-only edit whose entity identities remain logically unchanged. A fresh generation is
-evidence of a new immutable state, not a side effect of merely invoking postprocess.
+Before completion, preparation releases generated values, mappings, temporary descriptors, validation
+scratch and rejected partial outputs. All model-sized report/remap buffers already have their
+admitted owner. `SceneEditCandidate::complete_direct` consumes the original operation once:
 
-```mermaid
-sequenceDiagram
-    participant Caller
-    participant Input as ValidatedScene G
-    participant Edit as SceneEdit
-    participant Validator
-    Caller->>Input: begin edit
-    Input-->>Edit: shared unchanged storage
-    Edit->>Edit: build affected replacements and remaps
-    Edit->>Validator: generation-free candidate
-    alt valid
-        Validator->>Edit: reserve one final token; freeze publication
-        Edit-->>Caller: pure handoff as ValidatedScene G' + report
-    else error or cancellation
-        Validator-->>Caller: failure evidence
-        Caller->>Input: continue using unchanged G
-    end
-```
+1. Settle execution, seal work and check cleanup. Requested semantic rejection remains provisional;
+   the first trusted runtime cause can supersede it, and later causes cannot replace that cause.
+2. Observe final control and destroy its owners while the candidate remains private. Cancellation,
+   deadlines and control failures expose no replacement.
+3. Reserve one never-reused `ReservedSceneGeneration` only for a still-accepted changed candidate.
+   Exhaustion returns the typed generation rejection. A later rejection may burn that private token,
+   but exposes no output generation. A generation-source panic poisons the original account, destroys
+   the candidate and resumes unwind.
+4. Check final account eligibility after callbacks and control-owner disposal, holding the real
+   account preflight interval over numerical commit. Retire operation attribution while keeping live
+   physical backing charged. Destroy the common ledger before returned physical owners can drop
+   their weak attribution edges, and move the originally admitted snapshot backing.
+5. Bind the accepted generation and lineage to the actual Scene and evidence by ownership moves.
+   Construct the public report, then swap the caller's root.
 
-ADR 0013 permits a direct typed operation to derive its concrete plan before replacement construction;
-a general dependency compiler is needed only when implemented composition requires one. This ADR
-requires every operation to declare entity/domain read sets, write sets, invalidation sets, remap
-obligations, and structural loss classes. A concrete closed edit plan may carry those effects
-without a generic descriptor registry. `SceneEdit` accepts writes only through those declared
-effects and charges replacement/remap storage before constructing it.
-User-facing edit methods are typed adapters over the same effect descriptors; there is no raw
-mutable collection escape hatch that can omit remap or invalidation obligations.
+Before share/admission effects, the original account's poison state can reject derived start.
+Admission before poison keeps its real charge; later admission rejects and late poison prevents
+completion. Uncertain physical cleanup remains typed containment with conservative charges under
+ADR 0044. No route resets or replaces the account to regain success.
 
-After each operation constructs its affected replacements, the edit validates that operation's
-postconditions, every affected canonical invariant, remap completeness, and derived-data outcome in
-a private candidate state. Only a passing candidate is atomically swapped into the transaction's
-working state for the next operation to observe. This is not public publication and constructs
-neither a public generation nor a `ValidatedScene` proof; final preparation still performs full
-central validation for the complete plan. A step failure discards its candidate and prevents all
-later steps from running.
+An edit that has entered canonical execution and discovers no change consumes that same operation
+with `finish_without_output`. It still settles work, final control, cleanup and account eligibility,
+but reserves neither generation nor output lineage. The earlier read-only selection route keeps its
+own bounded discovery facts and consumes `OperationControl::finish_read_only`; it creates no canonical
+ledger or candidate. These are actual unchanged exits, not retries after changed-edit failure.
 
-In a multi-step edit, each passing immutable private step state uses a transaction-local typed step
-path/ordinal, not a generation nonce. Preparation seals those paths into report-branded
-`ReportStepStateId` values. A step-state ID is meaningful only inside its owning report: it cannot be compared across reports,
-persisted as Scene identity, converted into `SceneGenerationId`, used for Scene lookup, or used as a
-validation proof. The report brand plus typed path prevents staged per-step remap endpoints from being
-confused while avoiding public identities for states that never had a queryable Scene.
+### Invocation Errors and Resource Evidence
 
-After final central validation, preparation freezes the exact destination pair and final control
-into Ready. Admission of the original rejection slot and both proven roots precedes generation
-execution. Core then reserves exactly one `ReservedSceneGeneration` for the final Scene, before
-opening the invariant joint-commit binder. Exhaustion or collision rejection leaves the generation
-domain unchanged and returns the existing Frozen minimal fallback without another control poll or
-evidence staging. This failure publishes no candidate output generation and preserves the input.
-Exact prepared success owns the single reservation and staged report. A caught unwind, failed joint
-preparation, or prepared drop after reservation burns one invisible never-reused gap and publishes
-no generation, proof, or remap. Cancellation requested after Ready does not reopen final control or
-invalidate an otherwise exact frozen success. Final handoff converts the one reservation into the
-only public output generation, constructs the new `ValidatedScene`, and atomically exposes the report.
-No API exposes a private candidate Scene or a partial generation identity.
+`PostProcessRunError::Invocation` owns `PostProcessInvocationFailure` when no qualified terminal
+snapshot is available. Its `cause()` preserves the original source chain:
 
-### First F Increment: Direct Single-Primitive Triangulation
+| Cause | Original evidence |
+| --- | --- |
+| `Vocabulary(StoreKeyDomainCreateError)` | Key-domain creation failed; `domain()` is `None` |
+| `Limits(LedgerLimitsError<StoreDimensionKey>)` | The typed limits error and its original created domain |
+| `Runtime(StoreRuntimeError)` | The actual startup/runtime error and original domain |
+| `Finalization(StorePrepareError)` | Physical finalization containment and original domain |
 
-`triangulate_primitive` exclusively borrows an input Scene and targets one generation- and
-logical-mesh-qualified `PrimitiveId`. It converts all faces of that `Polygons` primitive into a
-`TriangleList`; a triangle list or empty polygon returns the input as `Unchanged`. Other topologies
-are rejected in this increment. Repeated caller invocations may address other primitives using
-the preceding result's generation; no selection scheduler is required.
+`domain()` returns `Option<&StoreKeyDomain>` and preserves runtime-key resolution after the Scene and
+runtime drop. `control_cause()` retains detailed startup or unstarted-control cleanup rejection when
+available. `preparation_resources()` retains a real earlier discovery prefix. Startup and fatal
+containment do not fabricate ordinary terminal counters. Domain operation failures retain their
+specific source/precision/limit cause and any successfully captured resource evidence.
 
-Postprocess owns one same-account derived runtime, admitted scratch/origins, geometric preflight
-and independent postflight, and its report projection. Core extends the existing closed `SceneEdit`
-program and rebuilds the existing typed `GeometryStorage` owner. Unchanged nodes and other eligible
-storage are shared through existing retained-owner mechanisms. The current geometry owner is a
-whole table, so this increment does not promise primitive-granular sharing. It introduces no second
-Scene representation or roundtrip through fresh authoring.
+`PostProcessResourceEvidence` copies scalar observations from the original admitted
+`RetainedStorage<LedgerSnapshot<...>>`, retains the original key domain, and immediately drops that
+snapshot owner. Administrative byte values describe terminal capture before backing release; they
+are not current physical-account readings. Work counters retain non-refundable attempts and actual
+normally completed prefixes. A normally returned semantic error completes its admitted action;
+an unwind does not fabricate completion. Read-only discovery has no key domain and foreign runtime
+keys resolve to `None`.
 
-The report identifies `PostProcessOperation::Triangulate { target }` and its input/output
-generations directly. The removed empty request compiler, compiled-plan/step wrappers, separate
-coordinator ledger, and unused diagnostic/loss placeholders have no role in this edit boundary.
-`Unchanged` keeps the input root and returns real invocation evidence without a remap. Failure
-keeps the original root and returns the existing typed cause and available real terminal evidence.
+`committed_scene_outputs()` is one only for accepted changed output and zero otherwise.
+`published_outcome_evidence_members()` counts actual nonempty target, corner-origin and face-offset
+buffers, not an encoded record graph or terminal record count. Inline Space facts count zero.
+The current work contract is `typed-scene-preparation-actions/v14`, with semantic catalog revision 2.
+Earlier numeric work vocabularies have no supported conversion or compatibility alias.
 
-The replacement keeps Vertex identity/order, primitive and mesh ownership slots, material binding,
-and unrelated primitive values. It remaps every present supported Corner/Face attribute through the
-actual origin relation, retaining dense/sparse shape, scalar kind and bits, and explicit sparse
-entries/defaults. Each affected primitive or attribute retains its own lineage parents; unrelated
-owners do not acquire a common fabricated parent set.
+### Direct Single-Primitive Triangulation
 
-Success evidence is one rooted four-member graph: the edit root, Scene-count child, flattened
-source-corner origins, and source-face output-triangle prefix offsets. The operation admits capacity
-for that complete graph before writing it. Ordinary rich failure still has its actual two-member
-root/count payload and absent origin references; a capacity bound does not change that failure
-schema or authorize partial successful remaps. Construction and validation work must cover the
-actual graph and origin sizes under the shared operation authority.
+`triangulate_primitive` delegates to the selected engine for one generation- and logical-mesh-qualified
+`PrimitiveId`. It lowers Polygons, TriangleStrip or TriangleFan to TriangleList; triangle lists are an
+exact no-op. Polygon triangulation requires simple planar rings without holes.
 
-Before publication, core compares the retained destination indices and attribute values against
-the exact source/origin relation and centrally validates the actual candidate and rooted evidence.
-The existing joint generation/freeze/handoff pairs the one output generation with that validated
-evidence. Describing an intended relation in a report is not a substitute for this comparison.
+The replacement preserves Vertex identity/order, primitive and mesh ownership, material binding and
+unrelated values. Corner/Face attributes follow the actual origin relation, retaining dense/sparse
+shape, scalar kind and bits, and explicit sparse entries/defaults. Each affected owner retains its own
+lineage parents. The existing whole geometry-table owner is rebuilt; primitive-granular sharing is
+not promised.
 
-This is the first operation increment of plan F. Flat/smooth normal generation, explicit
-coordinate/unit conversion, corner-to-application-vertex unification, general scheduling, and
-cross-invocation replay are not implemented by it. The direct triangulation increment passed its
-workspace, extracted-package consumer, native release, and WASI integration checks on 2026-10-30;
-the delivery progress record identifies their scope and evidence. This does not complete plan F.
+`TriangulationRemap` owns selected evidence independently of both Scene lifetimes. Its typed target
+row addresses the actual retained Corner origins and Face offsets. The same checked source mapping
+supplies construction and evidence; selected edits do not replay the constructor as another value
+validator. Actual destination relations and source-field precision obligations remain mandatory.
 
-The operation reports published domain-evidence bytes separately from terminal ledger/fallback
-record counts. Each commitment uses the dimension with its own declared unit. Frozen live/evidence
-counters describe the terminal operation boundary; they are not dynamic measurements of later
-Scene or report teardown.
+### Selected Geometry Preparation
 
-### Selected Geometry Preparation (2026-11-02)
-
-`prepare_triangles` owns the finite order of topology lowering, optional Normal generation and
+`prepare_triangles` owns the fixed order of topology lowering, optional Normal generation and
 one Tangent policy for an explicit selection. It accepts input-generation `PrimitiveId` values,
 rejects duplicates and stale handles, and returns an exact no-op for an unchanged selection.
 `TriangleLowering::Lists` lowers Polygons, TriangleStrip and TriangleFan into TriangleList;
@@ -218,7 +154,7 @@ rejects duplicates and stale handles, and returns an exact no-op for an unchange
 including degenerate assembly elements. Corner and Face origins transport all retained attributes,
 including sparse defaults and F64 bits; Vertex identities preserve influences and morph ordering.
 
-One admitted selection plan counts, reconstructs and compares the geometry table. Primitive-local
+One admitted source-bound selection constructs the geometry table once. Primitive-local
 projected inputs feed the numeric kernels without intermediate Scenes. The common transaction
 rebuilds affected profile mappings once, centrally validates the candidate once and publishes at
 most one generation. A later target failure, exhausted work/storage or cancellation preserves the
@@ -232,29 +168,29 @@ capacity, checks cancellation and deadlines, and delivers the final observer eve
 success. Its counters report only the work and capacity that existed. If an edit is needed,
 discovery scratch is released first, its work is deducted from the remaining budget, and its
 counters are combined with the canonical result. An invocation failure retains the original
-finite error owner and exposes discovery-only counters through `preparation_resources()`.
+typed cause and domain and exposes discovery-only counters through `preparation_resources()`.
 
 `PostProcessBudgets::max_work_actions` and `storage_bytes` supply hard operation action and storage
 limits. Resource evidence names attempted/consumed work actions and exposes
-`work_action_contract() == "bounded-preparation-actions/v6"`. A normally returned bounded action
-is consumed even on semantic error; an unwind does not fabricate completion. Numeric normal
-loops admit chunks of at most 64 rows, tightened for sparse lookups and face arithmetic so each
+`work_action_contract() == "typed-scene-preparation-actions/v14"` (catalog revision 2). A normally
+returned bounded action is consumed even on semantic error; an unwind does not fabricate completion.
+Numeric normal loops admit chunks of at most 64 rows, tightened for sparse lookups and face arithmetic so each
 chunk stays within the fixed cancellation frontier. Flat face chunks include their three-corner
-output; Copy scans retain their at-most-32-record bound. Generated normal and tangent checks
+output; Copy scans retain their at-most-32-row bound. Generated normal and tangent checks
 and writes process at most eight three- or four-scalar vectors per action. Every vector retains
 its finite, unit-length and handedness checks; the finite tuple writer rejects the whole write
 before mutation when any scalar is invalid. Unchanged primitive indices copy at most 32 values
 per action from the same immutable source owner that sealed their vertex domain. New or remapped
 indices still check every value against the primitive-local domain. Selected geometry has one
 private constructor over immutable source/replacement borrows; its output moves directly into retained
-storage exposing shared reads only. Source projection and precision are construction behavior,
-covered by literal source-to-output tests. Replaying that constructor would repeat the same
+storage exposing shared reads only. Source projection and precision are construction obligations.
+Replaying that constructor would repeat the same
 mapping algorithm and adds no independent check, so selected edits do not perform value
 correspondence replay. Origin domains, vector shape and conventions qualify before writing;
 central validation still establishes topology, sparse-index order and uniqueness, descriptor
-cardinality, cross-table relations and publication bindings. Space conversion retains its
-separate correspondence contract. The catalog also includes actual
-selection/core/share/protected-terminal work. Conservative control debt is separate from this
+cardinality and cross-table relations. The direct operation checks source and operation bindings.
+Space conversion retains its separate correspondence contract. The catalog also includes actual
+selection, core construction/relations, account/table sharing and typed evidence copying. Conservative control debt is separate from this
 budget. Earlier action vocabularies have no supported numeric conversion or compatibility alias.
 `NormalOptions` contains only
 mode and existing-field policy; `TangentPolicy::{Preserve, Remove, Generate}` is the sole Tangent
@@ -265,8 +201,12 @@ unknown-winding assumption. This affects generated Normal direction, retaining t
 indices and SceneSpace declaration. Whole-Scene basis/winding conversion remains a separate
 `convert_scene_space` transaction.
 
-The selected evidence graph owns the edit root, Scene counts, flattened Corner origins and
-per-target headers with Face offsets. Its bounded counts derive from the actual prepared selection.
+One `RetainedStorage<SelectionEvidenceBuffers>` owns typed target rows, flattened `Vec<u32>` Corner
+origins and `Vec<u32>` Face offsets. Each row carries checked optional ranges into those arrays.
+Capacity admission and reconciliation use their actual element types and observed Vec capacities;
+partial failure destroys the buffers before releasing their reservation. Evidence copying is bounded,
+metered and cancellable on the same direct operation. Lengths and member counts derive from the
+actual buffers, without a root/count record or encoded header.
 Every selected target exposes input/output IDs and its Changed/Unchanged disposition, with
 origins and generated-field indices only for actual effects. In a mixed selection, an unchanged
 target receives its final-generation ID without acquiring fabricated edit provenance. An entirely
@@ -326,11 +266,11 @@ same mapping. Pure reindexing shares immutable payload pools; actual deletion co
 pools under separately admitted storage and work. Removed metadata entry counts describe real
 deleted descriptors.
 
-Postprocess retains generated values in charged scratch until core compares every candidate value
-with that exact borrowed replacement and centrally validates the candidate. It then drops scratch
-before final preparation. The operation reuses the selected geometry transaction, generation
-reservation and publication protocol. `NormalGenerationReport` owns selected preparation evidence
-and exposes its actual Normal and Tangent effects without duplicating decoded payloads. Targets
+Postprocess retains generated values in charged scratch while the closed selected writer consumes
+that exact borrowed replacement and validates actual destination relations. It drops scratch before
+consuming direct completion. Source projection, scalar bits and precision remain writer obligations;
+no duplicate value-correspondence replay is performed. `NormalGenerationReport` owns selected
+preparation evidence and exposes its actual Normal and Tangent effects without duplicating decoded payloads. Targets
 whose topology did not change have no Corner/Face origin range.
 
 ### Direct Tangent Generation
@@ -362,7 +302,7 @@ coordinates, normals and UVs remain unchanged, with no implicit UV-origin adjust
 
 Output scratch and retained overlap use existing fallible capacity admission. Domain reads,
 sparse lookup comparisons and bounded face kernels use the existing work/control lane. The
-core validates the candidate against the exact borrowed replacement before publication.
+closed writer consumes the exact borrowed replacement and closes destination relations before completion.
 Ordinary failure or cancellation returns the original readable Scene and generation. Changed
 evidence exposes the input/output target, replacement fact and generated attribute index, and
 remains owned after the Scene is dropped. No empty remap or general pass scheduler is created.
@@ -372,8 +312,8 @@ remains owned after the Scene is dropped. No empty remap or general pass schedul
 `convert_scene_space` exclusively borrows one Scene and accepts a validated complete `TargetSpace`, with
 optional explicit complete source assumptions. Resolution borrows the exact Scene used to derive
 the plan. No transaction API accepts an independently replaceable input alongside that resolved
-value. Its closed program extends the existing transaction, central validation, fallback,
-generation, and publication path rather than defining a second edit protocol.
+value. Its closed program uses the same transaction, actual relation closure and consuming direct
+completion as selected geometry.
 
 The conversion transports every F32/F64 Position, Normal, and Tangent across every authored
 domain, including sparse defaults and explicit entries. ADR 0008 supplies the arithmetic. Dense
@@ -449,11 +389,10 @@ and permute opaque Corner tuples.
 Reflection with a present Tangent requires `SignInW`. Each rejection retains its object location
 and typed reason. No rejected domain is silently inherited under a new target declaration.
 
-The public report directly owns `SceneSpaceConversionEvidence`, whose input/output generations,
-source/target facts, assumption mask, and winding effect are backed by the validated evidence
-root. It creates no empty Corner/Face origin sequences. The current common root schema is draft
-revision 1; non-conversion evidence has zeroed conversion fields. Runtime success/failure capacity and work
-requirements cover the real schema. No independently cached decoded report facts are authoritative.
+The public report owns inline `SceneSpaceConversionEvidence`: input/output generations, complete
+source/target facts, the assumption mask and winding effect from the source-bound conversion. It
+allocates no synthetic root or empty Corner/Face sequences and contributes zero retained evidence
+members. Generation binding only moves those already checked facts.
 
 Application tuple extraction has a separate read-only ownership boundary from the coordinate
 conversion transaction. It does not require another canonical edit or retained output artifact.
@@ -506,168 +445,47 @@ executed-test result.
 
 ### Remap Contract
 
-Every successful structural operation records private remaps for each affected entity and
-attribute domain. A direct operation owns its actual input-to-final relation without a synthetic
-report step, intermediate Scene identity, or general composition engine. For a multi-step edit,
-successful final handoff publishes ordered per-step remaps
-with report-scoped `ReportStepStateId` endpoints and one composed generation-qualified input-to-final
-remap. It does not relabel intermediate step states as Scene generations. A value-only edit marks
-the corresponding identities unchanged while still reporting invalidation. An entity remap is a
-relation, not a one-to-one map:
+A direct structural edit owns its actual input-to-final relation. `TriangulationRemap` and selected
+preparation evidence borrow their typed origin buffers, independently of either Scene and temporary
+kernel scratch. Dropping input and output Scenes in either order leaves report-owned origins usable;
+final evidence destruction releases its storage through ADR 0044.
 
-- one old ID may map to zero IDs when deleted
-- one old ID may map to many ordered IDs when split
-- many old IDs may map to one ID when merged
-- a generated ID has no old ID but carries derivation provenance
+Corner origins retain one input Corner ordinal per output Corner in triangle order, including repeated
+occurrences. Face offsets retain one endpoint per source Face plus the final endpoint, describing each
+contiguous output-triangle range, including empty ranges. Target rows retain input IDs, source/output
+domain counts, generated Normal/Tangent indices and actual lowering/replacement/removal/smooth flags.
+Every selected target receives the final output generation when any target changes, including targets
+whose own geometry is unchanged.
 
-Domain remaps cover vertex, corner, face, and instance elements. In ordered per-step evidence, an
-endpoint is a sealed typed tuple of `(ReportStepStateId, complete owner-local typed identity)`; the
-primitive/logical-mesh ownership chain remains explicit, but no component is a public Scene handle.
-In the composed input-to-final remap, Vertex, Corner, and Face endpoints are exactly
-`(PrimitiveId, domain_index)`, where `PrimitiveId` contains the public Scene generation,
-logical-mesh owner, and primitive-local index. A composed Instance endpoint is exactly the owning
-generation-qualified `MeshInstanceId`; the domain has one element for that instance and does not add
-an unqualified numeric component. These shapes provide both old-to-new relations for external
-references and deterministic new-to-old origins for copying attributes and diagnostics.
-Interpolated/generated elements include a typed derivation record rather than a fake source index.
-Identity remaps for unaffected kinds are omitted only when prepared report staging explicitly marks
-that kind unchanged between its input and final output state; the marking becomes public only with
-final handoff.
+Vertex, Corner and Face query endpoints are `(PrimitiveId, domain_index)`; the primitive includes
+its Scene generation, logical-mesh owner and local identity. Foreign-generation/owner queries and
+out-of-range indices reject. Whole-Scene conversion instead reports its checked triangle lane order
+and complete source/target declarations; it does not fabricate primitive-local remap buffers.
 
-Every ordered per-step remap envelope names exact `from_step_state` and `to_step_state` values from
-the same report brand. Those endpoints are report evidence only. The one composed remap envelope names
-the exact public `from_generation` and `to_generation`. Its Scene-wide entity endpoints contain typed
-dense IDs; primitive and morph-target endpoints also contain their logical-mesh owner. Vertex,
-corner, and face endpoints additionally identify their owning primitive through `PrimitiveId`. A
-numeric index without the applicable report step state or public generation and complete required
-owner chain is not a remap endpoint.
-
-For direct triangulation, the changed report owns `TriangulationRemap`, backed by core's published
-`SceneTriangulationEvidence`. The retained root owns the actual origin leaves, independently of both
-input and output Scene lifetimes. Borrowed relation views borrow that evidence owner, not either
-Scene or temporary kernel scratch. Dropping either Scene, or both Scenes, must leave the retained
-relation queryable; dropping the report/evidence releases its physical ownership through ADR 0044.
-
-Corner origins contain one input corner ordinal per output corner in triangle order, including
-repeated occurrences. Face offsets have one entry per source face plus the final endpoint and
-identify each face's contiguous output-triangle range. Complete `PrimitiveId` endpoints bind these
-ordinals to the input and final output. Foreign-generation/owner queries and out-of-range indices
-are rejected. The report's concrete operation identifies this relation directly; no generic step-ID
-allocator or inverse-map allocation is required.
-
-Replay evidence is invocation-local. An `Unchanged` replay publishes no generation, remap,
-provenance, derived-data producer, or committed-output change; its scene digest, proof, and producer
-records remain identical even when attempted work is non-zero. A replay that changes state creates a
-fresh generation and fresh remaps from the immediately preceding input generation. Earlier remaps
-are never copied under new endpoints; a cross-invocation relation exists only through explicit
-composition.
-
-When an executor implements cross-invocation replay, every executed step emits an invocation-local
-application record containing the full normalized operation identity (operation ID, semantic version,
-and normalized parameter digest), stamp-schema version, pre-write semantic-input stamp,
-post-write semantic-input stamp, and postcondition
-version/result. The post-write stamp is recomputed over the same declared read set on the step's
-validated output; it equals the pre-write stamp for `Unchanged`. Cross-invocation replay compares the
-current pre-invocation stamp with the prior record's post-write stamp. The pre-write stamp records
-what the earlier execution consumed and is audit evidence, not skip authority.
-
-Prior-record lookup is conservative and deterministic. It scans records attached to extant owners
-in the descriptor's declared provenance-carrying write domains in canonical owner order; detached
-reports and deleted owners are not lookup authority. A candidate must match the complete normalized
-operation identity, stamp-schema version, postcondition version, and current pre-invocation stamp to
-recorded post-write stamp. Matching records may collapse only when their normalized records are
-identical. No candidate, conflicting matching candidates, or an unavailable former owner forces
-reevaluation; generation order, timestamps, insertion order, and a notion of "latest" never select a
-winner. Even one matching record is only replay evidence: the executor recomputes the current
-postcondition before returning `Unchanged`.
-
-`Unchanged` retains this record only in the report. For a changed invocation, the edit report retains
-it and only actually changed or generated owners attach it to provenance; this is the comparable
-history carrier for non-derived structural and value writes. Recomputed derived values receive the
-same full producer identity plus their post-write input stamp; preserved derived values retain their
-producer while following the generation-rebinding rule below.
-
-The direct first F operation reevaluates the live target instead of consulting prior application
-records. A triangle list or empty polygon has a live unchanged postcondition. History lookup,
-application-stamp machinery, and generic multi-step remap composition are not prerequisites for
-that behavior.
-
-A multi-step edit report contains both report-state-qualified ordered per-step remaps and one
-generation-qualified composed input-to-final remap for every affected kind/domain. Composition is
-relational in execution order: deletion terminates an old origin, split order remains stable, merges
-retain all ordered old origins, and generated elements remain originless while carrying typed
-derivation provenance. An explicitly unchanged kind composes as the identity relation across the
-input and final generation tokens. Private failed-step or prepared-drop remaps are never included in
-either published form.
-
-An operation that writes topology must either remap every present affected-domain attribute in the
-same transaction or fail with an unsupported-domain error. It cannot drop a corner or face stream
-merely because the algorithm originally handled only vertex attributes.
+An operation that changes topology must transport every supported affected-domain attribute or reject
+unsupported present data. Normal/Tangent generation must preserve source widths and explicit field
+dependencies. No current API supplies generic multi-step remap composition, report-step identities,
+vertex merging or history-based replay; these are not prerequisites for the direct operations.
 
 ### Derived Data
 
-Published optional derived fields use one state model:
+Authored Normals and Tangents are canonical attributes. Triangulation preserves their exact source
+domain values and scalar bits through the origin relation; it neither normalizes nor regenerates
+them. `TriangulationRemap::invalidates_bounds()` reports an effect, not the existence or computation
+of a bounds cache. Current borrowed queries and reports do not publish a generic `Derived<T>` cache
+or producer-stamp protocol.
 
-```text
-Derived<T> =
-    Absent { reason }
-  | Valid { value, generation, input_stamp, producer }
-```
+Normal replacement applies the explicit Tangent policy: preserve only when valid, remove with actual
+owner-local metadata effects, or generate the selected stream. Morph dependencies reject unsupported
+base-field changes, including present-empty sparse descriptors. Space conversion preserves or
+transforms every supported spatial value according to its exact source-bound contract. Unsupported
+present semantics reject without exposing a partially converted Scene.
 
-`generation` equals the owning `ValidatedScene` generation. `input_stamp` is a deterministic digest
-of the field's declared semantic inputs and dependency-schema version; `producer` distinguishes a
-source-preserved value from the complete normalized operation identity including semantic version
-and parameter digest. `Absent` contains no stale value.
-An edit may use a private dirty/invalidated staging marker, but final preparation must turn it into
-  `Absent` or a new `Valid` staged against the one reserved final output generation; `Invalidated` is an edit-
-report outcome, not a third publishable value-bearing state. When an unchanged derived value is
-preserved, preparation verifies its input stamp and stages the small state wrapper for output-
-generation rebinding; pure handoff exposes that binding, while immutable value storage may remain
-shared.
-
-The bounds owners are fixed: each primitive may own primitive-local bounds, each logical mesh may own
-logical-mesh-local bounds under an explicit morph-bounds policy, and Scene may own scene-space bounds
-over node transforms and mesh instances. No owner reuses another owner's cache as if the spaces were
-equal. Derived fields carry validity tied to scene generation and declared inputs. The minimum
-dependency rules are:
-
-| Derived data | Invalidated by |
-| --- | --- |
-| primitive bounds | positions, morph bounds policy, topology/vertex deletion |
-| logical-mesh bounds | primitive bounds, primitive membership, logical-mesh morph bounds policy |
-| normals | positions, topology, smoothing/crease data |
-| tangents | positions, topology, normals, selected UV stream, tangent-basis convention |
-| scene bounds | logical-mesh/primitive bounds, node transforms, mesh instances, skin/morph bounds policy |
-| renderer influence palette | skin palette, influences, compaction options |
-
-Operations may preserve, invalidate, or recompute a derived field. Preservation requires a proof
-declared by that operation; otherwise a matching write set invalidates it. A validated output may
-contain an explicitly absent optional cache, but never a stale value marked valid. Normals and
-tangents are canonical attributes rather than hidden caches: when their dependencies change, an
-operation must prove preservation, remap or recompute them, or remove them with structured
-invalidation/loss evidence before final preparation. A validated scene never exposes an attribute marked
-invalid for ordinary reads.
-
-The first triangulation operation declares source-field preservation. Authored normals and tangents
-remain canonical attributes: Vertex values keep their identity/order, and Corner/Face values are
-copied through their exact origins with their supported encoding and scalar bits. This is not
-normal/tangent generation, normalization, or a claim that each triangle's geometric normal equals an
-authored value. A future producer-stamped derived field whose dependency contract cannot prove this
-preservation must be rejected, recomputed, or explicitly removed with evidence before publication.
-Affected bounds are reported as invalidated; the absence of a value-bearing bounds cache is not a
-new valid cache or an invented computed value.
-
-Postprocess success reports its `Unchanged` or `Changed` outcome, ordered steps, diagnostics, losses,
-resource statistics, entity remaps, domain remaps, and derived-data outcomes. `Unchanged` has no
-committed output or remaps and names the preserved input generation. Resource semantics are owned by
-ADR 0047: attempted and consumed work remain monotonic on success or failure; peak-live records the
-transaction high-water; final preparation applies canonical and report/remap destination commitments
-with operation-live attribution at zero; and pure handoff only exposes/moves the already qualified
-owners as committed/published evidence. Failure evidence includes the last completed step plus attempted, consumed,
-peak-live, zero newly committed canonical output, and bounded published outcome evidence without
-presenting private candidate remaps as committed. A failure may identify the already published input
-generation that remains valid, but it exposes no candidate output generation or generation-qualified
-candidate remap.
+Successful reports name the concrete operation, accepted disposition, input/output generation,
+resource facts and actual operation effects/remaps. Unchanged results retain the original generation
+and publish no remap. Failure evidence exposes no private candidate generation or remap. New cached
+fields or structural operations must define their real dependencies and invalidation behavior at their
+writer boundary before they can be published.
 
 ## Considered Options
 
@@ -683,109 +501,66 @@ implicit. Rejected.
 
 ### Option C: Affected-set transaction with explicit remaps and invalidation
 
-This preserves the input proof, bounds temporary storage, and makes structural effects consumable by
-tools. Chosen.
+This preserves the input generation, bounds temporary storage, and makes structural effects
+consumable by tools. Chosen.
 
 ## Consequences
 
-- All postprocess implementations and user edits use the same commit boundary.
-- Algorithms must be domain-complete or reject unsupported present data before mutation.
-- Dense IDs never silently survive a generation change; provenance persists separately.
-- Reservation rejection or exhaustion consumes no nonce. Any later freeze/ledger/product-graph
-  preparation failure, cancellation, caught unwind, or prepared drop after the one successful reservation
-  may burn one private generation nonce gap, but never publishes or reuses it.
-- A retained-builder panic is a pre-prepared containment result, not a caught-unwind fallback; it
-  preserves the input Scene while retaining the exact affected physical/accounting owners.
-- Some operations need extra remap storage, which is budgeted as required output evidence rather
-  than optional debug data.
+- Direct operations share one construction/completion boundary and preserve the original Scene on
+  every returned error or unchanged result.
+- Model-sized evidence is real admitted storage with its own lifetime; scalar resource projections
+  cannot keep an already released snapshot backing alive.
+- Generation reservation happens once for a still-accepted changed candidate. Later rejection can
+  consume an invisible token gap, but cannot expose or reuse it.
+- Account poison and uncertain cleanup retain their actual physical obligations through failure.
+- Unsupported source domains and dependencies reject rather than silently dropping data.
 
 ## Risks and Mitigations
 
-| Risk | Severity | Mitigation |
-| --- | --- | --- |
-| Copy-on-write still exceeds peak-live budget | High | Reserve affected replacement and remap capacities before execution and release step scratch promptly. |
-| Remap relations become too large | Medium | Use compact ranges/CSR representations while preserving complete semantics and limits. |
-| Operation forgets a derived dependency | High | Central dependency registry plus mutation tests that compare declared write sets to cache outcomes. |
-| Failure reports imply partial commit | High | Separate attempted step evidence from committed remaps; a failure may retain its public input identity but exposes no candidate output generation. |
-| Replay fabricates a new generation or provenance without a write | High | Make unchanged replay invocation-local and assert bit-identical scene/proof/producer state. |
-| Generation exhaustion occurs after attribution freeze | Critical | Reserve exactly one final-Scene nonce as the final fallible pre-freeze identity acquisition; intermediate step states use report-scoped typed paths and never consume nonces. |
-| Prepared drop exposes a private remap endpoint or reuses its nonce | Critical | Keep the one reservation and staged remaps private and linear; drop burns the one gap, while only pure final handoff converts the final identity and publishes the report. |
-| Postprocess starts or publishes through a poisoned account clone | Critical | derived start and final eligibility use ADR 0044's shared linearization state; poison-first has zero work/evidence/refcount/allocation effects, start/retain/share-admission-first retains charge but returns fatal containment before handoff, and no reset/reuse bypass exists |
-| A retained edit/evidence builder panic is downgraded to an ordinary failure | Critical | startup panic returns a start error with side containment; later candidate/report panic returns fatal containment; fallback requires verified candidate cleanup and intact `StartupBaselineOwner` |
-| A report step ID is mistaken for persistent Scene identity | Critical | Brand every typed step-state path to its owning report and expose no conversion, cross-report comparison, Scene lookup, persistence, or proof API. |
+| Risk | Mitigation |
+| --- | --- |
+| Replacement/evidence exceeds storage limits | Admit actual capacities before allocation, reconcile observed capacities and destroy scratch before completion |
+| Remap endpoints drift from output | Derive rows/ranges from the same source-bound construction and bind the accepted final generation |
+| Late control or poison exposes a Scene | Keep the candidate private through final control-owner disposal and locked account eligibility |
+| Resource evidence implies storage ownership | Copy original snapshot scalars, release its backing and label observations at terminal capture |
+| Typed error details are lost | Retain original cause/source chain, optional domain, detailed control and real preparation prefix |
 
 ## Success Metrics
 
-| Metric | Target | Measurement |
+These are integration obligations, not results claimed by this document update.
+
+| Metric | Target | Evidence boundary |
 | --- | --- | --- |
-| Atomicity | Every injected failure leaves input generation, digest, and proof unchanged and publishes zero remaps | failure/cancellation/resource matrix |
-| Reserved generation atomicity | exactly one final reservation is attempted; exhaustion consumes no nonce and fails before freeze; any later freeze/ledger/product-graph preparation failure, cancellation/caught-unwind/prepared drop may burn that one gap; no failed path publishes a generation/proof/remap | reservation and publication typestate probes |
-| Poisoned edit containment | all account/Scene clones reject new changed operations after poison; a pre-admitted invocation cannot publish when poison wins final eligibility | two-order start/retain/share/finalization barriers, work/evidence/refcount/allocator deltas, account snapshots, and no-bypass scans |
-| Retained failure isolation | failed startup accepts no edit invocation; a later retained builder panic publishes no fallback, generation, proof, report, or remap; the input remains unchanged | postprocess integration against ADR 0044 terminal outcomes and input-preservation probes |
-| Remap completeness | A direct operation owns its complete input/final relation; multi-step remaps additionally cover exact same-report step-state endpoints and compose to exact input/final generations | direct Corner/Face relation and split/merge/delete/generate composition tests |
-| Operation-local complexity | Private candidate validation and remap composition are `O(affected entities + affected edges + affected cells + remap cells)` | deterministic per-step scale counters |
-| Publication validation complexity | Final central validation is `O(total graph edges + total entities + total references + total payload cells)` under ADR 0045 | deterministic full-validator work counters |
+| Atomicity | Returned failures and unchanged results preserve root, generation and digest | Public selected/space entry points |
+| Generation isolation | At most one accepted output; foreign candidates and exhaustion expose none | Consuming core/direct completion |
+| Remap completeness | Exact origins, ranges and final target IDs survive both Scene drops | Typed evidence readers |
+| Resource truth | Original work prefixes and actual nonempty members; no invented terminal snapshot | Direct ledger capture and scalar projection |
+| Physical lifetime | Each allocation stays charged until its last real owner releases storage | Original account and Scene/report drop order |
 
 ## Acceptance Criteria
 
-- Injected failure, cancellation, and budget exhaustion preserve the input generation and full-data
-  digest. Direct-operation failures return that original immutable Scene, including startup failure
-  and containment, without exposing candidate remaps.
-- Direct triangulation targets exactly one qualified polygon primitive. Triangle lists and empty
-  polygons return `Unchanged` without new generation, lineage, or fabricated remaps.
-- Published Corner/Face origins match the actual retained destination and remain queryable after
-  dropping the input and output Scenes in either order; final evidence drop releases its storage.
-  Relation queries reject foreign-generation/owner endpoints and out-of-range indices.
-- Poisoned-account tests force both linearization orders across sibling Scene/account clones.
-  Poison-first changed-operation start returns typed `AccountPoisoned` with zero step, ledger,
-  share/refcount/range, scratch/remap/diagnostic, and allocator effects. Start/retain-first keeps its
-  charge, rejects later retain/share, and final preparation returns `FinalizationContainmentError`
-  with no exact wrapper, generation, proof, derived binding, report, remap, or handoff. Every clone's
-  account snapshot exposes the same poison/count/evidence; source/API gates find no reset, ignore,
-  reuse, or account-replacement path.
-- Retained failure integration tests prove startup failure returns no accepted invocation or
-  postprocess terminal, while successful startup preserves the baseline required by later terminal
-  downgrade. A later candidate/report builder panic publishes no failure/fallback/report/remap. ADR
-  0044's physical and attribution tests own the exact containment mechanics. The input generation,
-  proof, and digest remain unchanged throughout.
-- Exact/exhausted generation-domain tests prove exactly one final reservation is attempted, atomic
-  reservation failure consumes no nonce, and the failure precedes attribution freeze. Separate later-
-  preparation-failure, cancellation, caught-unwind, and prepared-drop tests prove any path after that one
-  successful reservation may burn one never-reused gap, while
-  no failed path publishes a `SceneGenerationId`, `ValidatedScene`, derived-data binding, or remap.
-- An invalid affected replacement fails private step validation before any later operation can read
-  it, while the original validated generation remains unchanged.
-- Triangulation remaps face and corner attributes; vertex joining remaps vertex attributes and skin
-  influences; split/merge publishes one-to-many/many-to-one entity relations.
-- Every operation with present unsupported domains fails before allocating its output replacement.
-- Coordinate/topology changes prove source-field preservation, invalidate, or recompute affected
-  dependent values. Direct triangulation preserves authored normals/tangents through their exact
-  domain origins and reports bounds invalidation; it does not generate replacement normals.
-- Published derived fields are either `Absent` or generation/input-stamped `Valid`; no private dirty
-  marker or stale normal/tangent survives commit.
-- Multi-step reports compose their input-to-final relation exactly, and sibling commits from one
-  input use different output generation endpoints.
-- In multi-step edits, private step/candidate remaps refer only to transaction-local typed paths.
-  Final handoff publishes ordered remaps with owning-report `ReportStepStateId` endpoints and one
-  generation-qualified composed input-to-final remap. Step-state API tests reject Scene lookup, persistence, cross-report
-  comparison/conversion, and proof construction; no intermediate state receives a generation.
-- A direct or compiled plan cannot construct replacements unless its concrete operation effects
-  cover writes, remaps, invalidation, preservation, and structural loss obligations; no generic
-  scheduler or descriptor registry is needed for the one-operation case.
-- In a history-based executor, a second state-idempotent invocation with equal operation identity, a
-  current pre-invocation stamp matching the prior record's post-write stamp, and a satisfied postcondition is `Unchanged` with
-  identical digest, proof, generation, provenance, and derived producers; changing parameters,
-  semantic version, or declared input reevaluates the operation. Tests include an operation that
-  changes its own read set so replay cannot accidentally compare against its prior pre-write stamp.
-- History-based prior-record lookup fixtures prove canonical traversal, equivalent-record collapse, and
-  reevaluation after carrier deletion, missing evidence, or conflicting matching records; detached
-  reports and recency never authorize a skip.
-- Intentionally repeatable operations are not suppressed by prior history; when they change state,
-  their remaps start at the immediately preceding input generation rather than relabeling old remaps.
-- External code cannot publish a candidate scene or mark derived data valid without final validation,
-  generation reservation, preparation freeze, and handoff.
+- Preparation scratch and rejected partial buffers are destroyed before consuming completion.
+- Selected source domains, sparse defaults, scalar bits, dependency widths and generated conventions
+  qualify at the writer; Space retains its exact source/result correspondence.
+- Bounded work and cancellation cover preparation, evidence copying and actual relation validation.
+  Requested rejection cannot overwrite a first trusted runtime cause.
+- Final control rejection, generation exhaustion, foreign candidate or late account poison exposes
+  no replacement Scene or private remap. The public entry constructs an owning report before swap.
+- An unchanged canonical invocation still settles work, cleanup, control and account eligibility
+  without a generation or lineage. The earlier lean route consumes read-only control directly.
+- Mixed selections rebind every selected output target; repeated Corner images, empty Face ranges
+  and endpoint rejection retain their actual semantics.
+- Typed limits/runtime/finalization source chains and original key-domain resolution remain usable
+  after source/runtime drop. Startup and containment have no fabricated terminal resource snapshot.
+- Scene and report/evidence owners release physical storage correctly in either drop order; uncertain
+  cleanup retains charge and poison instead of reporting a clean release.
 
 ## Amendment History
+
+Entries below record earlier source and design decisions. Their freeze/fallback, encoded-root,
+retained-proof and planned multi-step/replay terminology is superseded by the current consuming
+direct contract above. Historical qualification statements retain their original scope and do not
+qualify the present S5 source.
 
 ### 2026-11-02: Rebase current edit and normal-option encodings to draft v1
 

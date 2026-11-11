@@ -5,17 +5,13 @@
 //! shared header is unnecessary for each owned path or vector.
 
 use super::{
-    AccountPoisonReason, AdmissionCharge, FinalOwnerReleaseOutcome, LeafRetainedPolicy,
-    MAX_RETAINED_INLINE_BYTES, PendingRetainedAdmission, PhysicalStorageAccount,
-    RetainedAllocation, RetainedAllocationError, RetainedAllocationPlan, RetainedBuildFailureCode,
-    RetainedFinalOwnerInner, RetainedLeaseGuard, RetainedPayload, RetainedReleaseMode,
-    UnarmedRetainedFinalOwner, map_faulted_pending_rollback, map_pending_rollback_or,
-    map_retained_final_owner_error,
+    AccountPoisonReason, AdmissionCharge, FinalOwnerReleaseOutcome, MAX_RETAINED_INLINE_BYTES,
+    PhysicalStorageAccount, RetainedAllocation, RetainedAllocationError, RetainedFinalOwnerInner,
+    RetainedLeaseGuard, RetainedPayload, UnarmedRetainedFinalOwner, map_retained_final_owner_error,
 };
-use crate::control::discard_untrusted_panic_payload;
 use crate::ledger::{RetainedStorageAttribution, RetainedStorageAttributionError};
+use crate::retained::physical::PendingRetainedAdmission;
 use std::mem::size_of;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// An inline storage header inseparable from its physical lease.
 ///
@@ -28,7 +24,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 /// its operation attribution must remain coupled by the enclosing operation-owned output.
 #[must_use = "retained storage must keep its payload and physical lease together"]
 pub struct RetainedStorage<T> {
-    inner: RetainedFinalOwnerInner<RetainedPayload<T>, LeafRetainedPolicy>,
+    inner: RetainedFinalOwnerInner<RetainedPayload<T>>,
     attribution: Option<RetainedStorageAttribution>,
 }
 
@@ -50,7 +46,7 @@ impl<T> SharedRetainedStorage<T> {
                 limit: MAX_RETAINED_INLINE_BYTES,
             });
         }
-        super::FinalOwnerAllocation::<RetainedFinalOwnerInner<RetainedPayload<T>, LeafRetainedPolicy>>::checked_layout_bytes()
+        super::FinalOwnerAllocation::<RetainedFinalOwnerInner<RetainedPayload<T>>>::checked_layout_bytes()
             .map_err(map_retained_final_owner_error)
     }
 
@@ -123,19 +119,17 @@ impl RetainedStorageLease {
     where
         T: Send + Sync + 'static,
     {
-        let unarmed =
-            match UnarmedRetainedFinalOwner::<RetainedPayload<T>, LeafRetainedPolicy>::try_allocate(
-            ) {
-                Ok(unarmed) => unarmed,
-                Err(cause) => {
-                    let release = self.bind(value).release_before_attribution();
-                    return Err(if matches!(release, FinalOwnerReleaseOutcome::Clean) {
-                        map_retained_final_owner_error(cause)
-                    } else {
-                        RetainedAllocationError::ConstructionInvariantUnverified
-                    });
-                }
-            };
+        let unarmed = match UnarmedRetainedFinalOwner::<RetainedPayload<T>>::try_allocate() {
+            Ok(unarmed) => unarmed,
+            Err(cause) => {
+                let release = self.bind(value).release_before_attribution();
+                return Err(if matches!(release, FinalOwnerReleaseOutcome::Clean) {
+                    map_retained_final_owner_error(cause)
+                } else {
+                    RetainedAllocationError::ConstructionInvariantUnverified
+                });
+            }
+        };
         let lease = self
             .guard
             .lease
@@ -149,10 +143,7 @@ impl RetainedStorageLease {
             lease,
         );
         Ok(SharedRetainedStorage {
-            allocation: Some(RetainedAllocation {
-                inner,
-                membership: None,
-            }),
+            allocation: Some(RetainedAllocation { inner }),
             attribution: None,
         })
     }
@@ -228,78 +219,6 @@ impl RetainedStorageLease {
 }
 
 impl<T> RetainedStorage<T> {
-    /// Computes the physical charge for backing storage without a second shared header.
-    ///
-    /// The plan must come from the same qualified capacity plans consumed by the trusted builder.
-    /// This is a physical-subsystem helper, not a caller-declared footprint API.
-    pub(in crate::retained) fn checked_charge(
-        plan: RetainedAllocationPlan,
-    ) -> Result<AdmissionCharge, RetainedAllocationError> {
-        let inline_bytes = size_of::<RetainedPayload<T>>();
-        if inline_bytes > MAX_RETAINED_INLINE_BYTES {
-            return Err(RetainedAllocationError::InlinePayloadTooLarge {
-                bytes: inline_bytes,
-                limit: MAX_RETAINED_INLINE_BYTES,
-            });
-        }
-        Ok(AdmissionCharge::new(
-            plan.nested_bytes,
-            plan.nested_allocations,
-        ))
-    }
-
-    /// Builds storage only after its operation and physical admissions have succeeded.
-    ///
-    /// Production callers obtain `admission` through the existing operation-owned writer path.
-    /// The builder may allocate only its qualified backing storage, and a returned build failure
-    /// certifies that every partially constructed allocation was destroyed. A builder panic has
-    /// no such guarantee and uses the existing conservative containment path.
-    pub(in crate::retained) fn try_build(
-        account: &PhysicalStorageAccount,
-        admission: &mut PendingRetainedAdmission<'_>,
-        plan: RetainedAllocationPlan,
-        build: impl FnOnce() -> Result<T, RetainedBuildFailureCode>,
-    ) -> Result<Self, RetainedAllocationError> {
-        let charge = match Self::checked_charge(plan) {
-            Ok(charge) => charge,
-            Err(cause) => {
-                return Err(map_pending_rollback_or(
-                    admission.rollback_in_place(None),
-                    cause,
-                ));
-            }
-        };
-        if charge != admission.charge || !account.is_same_account(admission.account) {
-            return Err(map_faulted_pending_rollback(admission.rollback_in_place(
-                Some(AccountPoisonReason::OwnershipGraphUnverified),
-            )));
-        }
-
-        let value = match catch_unwind(AssertUnwindSafe(build)) {
-            Ok(Ok(value)) => value,
-            Ok(Err(cause)) => {
-                return Err(map_pending_rollback_or(
-                    admission.rollback_in_place(None),
-                    RetainedAllocationError::Build(cause),
-                ));
-            }
-            Err(payload) => {
-                let _ = account.record_poison(AccountPoisonReason::RetainedBuilderPanicked);
-                drop(admission.contain_with_lease_owner());
-                discard_untrusted_panic_payload(payload);
-                return Err(RetainedAllocationError::BuilderPanicked);
-            }
-        };
-
-        let mut inner = RetainedFinalOwnerInner::unarmed();
-        inner.lease.arm(admission.commit_lease());
-        inner.value = Some(RetainedPayload { value, charge });
-        Ok(Self {
-            inner,
-            attribution: None,
-        })
-    }
-
     pub(crate) fn with_attribution(mut self, attribution: RetainedStorageAttribution) -> Self {
         self.attribution = Some(attribution);
         self
@@ -313,23 +232,24 @@ impl<T> RetainedStorage<T> {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn belongs_to(&self, account: &PhysicalStorageAccount) -> bool {
         self.inner.lease().owner.is_same_account(account)
     }
 
+    #[cfg(test)]
     pub(crate) fn charged_bytes(&self) -> u64 {
         self.inner.value().charge.bytes
     }
 
+    #[cfg(test)]
     pub(crate) fn charged_allocations(&self) -> u64 {
         self.inner.value().charge.allocations
     }
 
     /// Destroys backing storage before the enclosing operation releases its attribution.
     pub(in crate::retained) fn release_before_attribution(mut self) -> FinalOwnerReleaseOutcome {
-        let outcome = self
-            .inner
-            .release_retained(RetainedReleaseMode::BeforeAttribution);
+        let outcome = self.inner.release_retained();
         if !matches!(outcome, FinalOwnerReleaseOutcome::Clean)
             && let Some(attribution) = self.attribution.take()
         {
@@ -347,9 +267,7 @@ impl<T> AsRef<T> for RetainedStorage<T> {
 
 impl<T> Drop for RetainedStorage<T> {
     fn drop(&mut self) {
-        let outcome = self
-            .inner
-            .release_retained(RetainedReleaseMode::OrdinarySharedDrop);
+        let outcome = self.inner.release_retained();
         if !matches!(outcome, FinalOwnerReleaseOutcome::Clean)
             && let Some(attribution) = self.attribution.take()
         {

@@ -100,7 +100,7 @@ where
     P: Copy + Ord + Debug + Send + Sync + 'static,
     D: Copy + Ord + Debug + Send + Sync + 'static,
 {
-    type Error = StoreRuntimeError<P, D>;
+    type Error = StoreRuntimeError<D>;
     type Reservation = RetainedStoreReservation<O, P, D>;
 
     fn poll(&mut self) -> Result<(), Self::Error> {

@@ -16,7 +16,7 @@ use crate::{
 
 const JSON: &[u8] = br#" { "exact": [null, 1e+02, "\u0061"] } "#;
 
-fn provenance_scene(account: &PhysicalStorageAccount) -> ValidatedScene {
+fn provenance_scene(account: PhysicalStorageAccount) -> ValidatedScene {
     let resource = ResourceIdentity::new("fixtures/provenance.scene").unwrap();
     let resources = [ObservedResourceAuthoring::session_opaque(
         &resource,
@@ -76,11 +76,8 @@ fn provenance_scene(account: &PhysicalStorageAccount) -> ValidatedScene {
             payload: JSON,
         },
     )];
-    let mut construction_root_1 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let parts = successful_parts(
         NodeSceneTestTransaction::with_account(
-            &mut construction_root_1,
             account,
             test_limits(),
             SceneAuthoringBatch::new(
@@ -100,7 +97,7 @@ fn provenance_scene(account: &PhysicalStorageAccount) -> ValidatedScene {
         .unwrap()
         .finish_draft()
         .unwrap()
-        .publish_for_test()
+        .complete_for_test()
         .unwrap(),
     );
     ValidatedScene::from_node_scene(parts.scene)
@@ -109,8 +106,8 @@ fn provenance_scene(account: &PhysicalStorageAccount) -> ValidatedScene {
 #[test]
 fn retained_relations_summaries_and_source_metadata_reads_allocate_nothing() {
     let factory = test_factory();
-    let account = test_account(&factory, 1024);
-    let scene = provenance_scene(&account);
+
+    let scene = provenance_scene(test_account(&factory, 1024));
     let allocations = allocation_counter::measure(|| {
         assert_eq!(scene.provenance_node_count(), 4);
         let mut all = scene.provenance_nodes();

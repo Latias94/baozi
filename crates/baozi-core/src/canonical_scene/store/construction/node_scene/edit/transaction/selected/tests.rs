@@ -1,34 +1,24 @@
 //! Exercise shared request composition and dependency refusal through the real core transaction.
 
-use super::super::{
-    FiniteSceneEditPublication, SceneEditEvidence, build_finite_scene_edit,
-    publish_finite_scene_edit,
-};
+use super::super::{SceneEditEvidence, build_direct_scene_edit};
 use super::*;
 use crate::attribute::{AttributeDomain, AttributeSemantic};
-use crate::canonical_scene::store::construction::node_scene::edit::tests::{
-    finite_output_policy, finite_scene_edit_plans,
-};
+use crate::canonical_scene::store::construction::final_progress;
+use crate::canonical_scene::store::construction::node_scene::edit::tests::direct_scene_edit_operation;
 use crate::canonical_scene::store::construction::node_scene::tests::{
     profile_fixture, single_trs_batch, successful_parts, test_account, test_factory, test_limits,
 };
 use crate::canonical_scene::store::construction::node_scene::{
     NodeSceneSuccessParts, NodeSceneTestTransaction,
 };
-use crate::canonical_scene::store::construction::{
-    SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit, final_progress,
-};
 use crate::canonical_scene::store::production::*;
 use crate::deform::MorphDeltaSemantic;
 use crate::geometry::TopologyKind;
 use crate::identity::SceneGenerationId;
-use baozi_operation::__retained_store_integration::authority::{
-    FiniteStoreInvocationRoot, RetainedStoreWriterPlan,
-};
-use baozi_operation::{OperationControl, RetainedStoreBatchLimits, RetainedStoreBlockTablePlan};
+use baozi_operation::OperationControl;
 
 fn source(
-    account: &baozi_operation::PhysicalStorageAccount,
+    account: baozi_operation::PhysicalStorageAccount,
     directions: bool,
     tangent_morph: bool,
 ) -> NodeSceneSuccessParts {
@@ -151,10 +141,7 @@ fn source(
         animation,
         profile.batch(),
     );
-    let mut invocation_root_1 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let draft = NodeSceneTestTransaction::with_account(
-        &mut invocation_root_1,
         account,
         test_limits(),
         input,
@@ -165,7 +152,7 @@ fn source(
     .unwrap();
     successful_parts(
         draft
-            .publish_with_generation_source_for_test(SceneGenerationId::reserve)
+            .complete_with_generation_source_for_test(SceneGenerationId::reserve)
             .unwrap(),
     )
 }
@@ -193,56 +180,118 @@ fn run(
     replan: bool,
     expected_rejection: Option<bool>,
 ) -> Option<(ValidatedScene, SceneEditEvidence)> {
-    let (ledger, start, dimensions, phases) = finite_scene_edit_plans(false);
-    let policy = finite_output_policy(dimensions, phases);
-    FiniteStoreInvocationRoot::<SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit>::run_output_operation(
-        OperationControl::default(), ledger, scene.as_node_scene().lineage().account(), start,
-        |mut operation| {
-            let mut mappings = operation.with_action_execution(policy.work_dimension, |execution| {
-                SceneGeometryPlanStorage::try_new(execution, policy.phase, policy.scratch_dimension, edits.len())
-            }).unwrap();
-            let mut secondary = operation.with_action_execution(policy.work_dimension, |execution| {
-                SceneGeometryPlanStorage::try_new(execution, policy.phase, policy.scratch_dimension, usize::from(replan))
-            }).unwrap();
-            let mut rejected = operation.with_action_execution(policy.work_dimension, |execution| {
-                SceneGeometryPlanStorage::try_new(execution, policy.phase, policy.scratch_dimension, usize::from(replan))
-            }).unwrap();
-            let writer = RetainedStoreWriterPlan::new(policy.phase, policy.scratch_dimension, policy.retained_dimension, RetainedStoreBatchLimits::new(4, 4).unwrap());
-            let evidence = RetainedStoreBlockTablePlan::new(writer, 3, 3).unwrap();
-            let mut assembly = operation.try_output_assembly(policy, Some(evidence)).unwrap();
-            let transaction = SceneEditTransaction::geometry(scene, edits, mappings.scratch(), OptionsDigest::sha256([91;32]), SceneValidationLimits::default());
-            let candidate = match build_finite_scene_edit(transaction, &mut assembly, policy) {
-                Ok(candidate) => { assert!(expected_rejection.is_none()); candidate },
-                Err(cause) => {
-                    match expected_rejection {
-                        Some(false) => assert!(matches!(cause, SceneEditRejection::TangentDependency)),
-                        Some(true) => assert!(matches!(cause, SceneEditRejection::MorphDependency { semantic: MorphDeltaSemantic::Tangent })),
-                        None => panic!("unexpected selected rejection: {cause:?}"),
+    let (mut operation, policy, evidence_dimension) =
+        direct_scene_edit_operation(scene, OperationControl::default());
+    let mut mappings = operation
+        .with_action_execution(|execution| {
+            SceneGeometryPlanStorage::try_new(
+                execution,
+                policy.phase,
+                policy.scratch_dimension,
+                edits.len(),
+            )
+        })
+        .unwrap();
+    let mut secondary = operation
+        .with_action_execution(|execution| {
+            SceneGeometryPlanStorage::try_new(
+                execution,
+                policy.phase,
+                policy.scratch_dimension,
+                usize::from(replan),
+            )
+        })
+        .unwrap();
+    let mut rejected = operation
+        .with_action_execution(|execution| {
+            SceneGeometryPlanStorage::try_new(
+                execution,
+                policy.phase,
+                policy.scratch_dimension,
+                usize::from(replan),
+            )
+        })
+        .unwrap();
+    let transaction = SceneEditTransaction::geometry(
+        scene,
+        edits,
+        mappings.scratch(),
+        OptionsDigest::sha256([91; 32]),
+        SceneValidationLimits::default(),
+    );
+    let candidate = match build_direct_scene_edit(
+        transaction,
+        &mut operation,
+        policy.phase,
+        evidence_dimension,
+    ) {
+        Ok(candidate) => {
+            assert!(expected_rejection.is_none());
+            candidate
+        }
+        Err(cause) => {
+            match expected_rejection {
+                Some(false) => assert!(matches!(cause, SceneEditRejection::TangentDependency)),
+                Some(true) => assert!(matches!(
+                    cause,
+                    SceneEditRejection::MorphDependency {
+                        semantic: MorphDeltaSemantic::Tangent
                     }
-                    drop(mappings); drop(secondary); drop(rejected);
-                    drop(assembly.reject(cause.stable_code()).unwrap().handoff());
-                    return None;
-                }
-            };
-            if replan {
-                assembly.with_output_execution(policy, Some(scene.as_node_scene().lineage()), |execution| {
-                    let b = GeometrySelectionPlan::try_new(scene.as_node_scene().read_geometry(), &edits[1..2], secondary.scratch(), execution).unwrap();
-                    assert_eq!(target_words(b, 0)[11], 1);
-                    assert_eq!(target_words(b, 0)[12], 18);
-                    assert!(GeometrySelectionPlan::try_new(scene.as_node_scene().read_geometry(), &edits[1..2], rejected.scratch(), &mut FailAfter(5)).is_err());
-                    Ok::<_, StoreRuntimeError>(())
-                }).unwrap();
+                )),
+                None => panic!("unexpected selected rejection: {cause:?}"),
             }
-            drop(mappings); drop(secondary); drop(rejected);
-            let FiniteSceneEditPublication::Success(published) = publish_finite_scene_edit(candidate, assembly, final_progress()).unwrap() else { panic!("selected publication") };
-            let (scene, evidence, _) = published.into_parts();
-            Some((scene, evidence))
-        },
-    ).unwrap()
+            drop(mappings);
+            drop(secondary);
+            drop(rejected);
+            drop(
+                operation
+                    .finish_without_output(Some(cause.stable_code()), final_progress())
+                    .unwrap(),
+            );
+            return None;
+        }
+    };
+    if replan {
+        operation
+            .with_output_execution_from(scene.as_node_scene().lineage(), |execution| {
+                let b = GeometrySelectionPlan::try_new(
+                    scene.as_node_scene().read_geometry(),
+                    &edits[1..2],
+                    secondary.scratch(),
+                    execution,
+                )
+                .unwrap();
+                let row = target_row(b, 0).unwrap();
+                assert_eq!(row.corner_range, Some(0..6));
+                assert_eq!(row.face_range, Some(0..3));
+                assert!(
+                    GeometrySelectionPlan::try_new(
+                        scene.as_node_scene().read_geometry(),
+                        &edits[1..2],
+                        rejected.scratch(),
+                        &mut FailAfter(5)
+                    )
+                    .is_err()
+                );
+                Ok::<_, StoreRuntimeError>(())
+            })
+            .unwrap();
+    }
+    drop(mappings);
+    drop(secondary);
+    drop(rejected);
+    let completion = candidate
+        .complete_direct(operation, final_progress())
+        .unwrap();
+    assert_eq!(
+        completion.terminal_cause,
+        baozi_operation::StoreTerminalCause::Success
+    );
+    completion.output
 }
 
 #[test]
-fn evidence_writer_charges_real_fields_and_preserves_the_cancelled_origin_prefix() {
+fn evidence_writer_charges_actual_typed_rows_and_preserves_cancelled_copy_prefix() {
     use super::super::evidence;
     use baozi_operation::{
         CancellationOrigin, CancellationSignal, ControlCause, StorePreparationFailureClass,
@@ -262,60 +311,44 @@ fn evidence_writer_charges_real_fields_and_preserves_the_cancelled_origin_prefix
             self.polls.fetch_add(1, Ordering::Relaxed) >= self.at.load(Ordering::Relaxed)
         }
     }
-
+    let mut cancellation_at = usize::MAX;
     for cancelled in [false, true] {
         let factory = test_factory();
-        let account = test_account(&factory, 2048);
-        let source = source(&account, false, false);
+        let source = source(test_account(&factory, 2048), false, false);
         let input = ValidatedScene::from_node_scene(source.scene);
-        let baseline = account.snapshot();
-        let target = input
+        let baseline = input.as_node_scene().lineage().account().snapshot();
+        let targets: Vec<_> = input
             .meshes()
-            .next()
-            .unwrap()
-            .primitives()
-            .next()
-            .unwrap()
-            .id();
-        let edits = [SceneGeometryReplacement {
-            origins: Some(SceneTriangleOrigins {
-                triangles: &[[0, 1, 2], [1, 3, 2]],
-                face_offsets: &[0, 1, 2],
-            }),
-            ..SceneGeometryReplacement::new(target)
-        }];
+            .flat_map(|mesh| mesh.primitives().map(|primitive| primitive.id()))
+            .take(2)
+            .collect();
+        let edits = [
+            SceneGeometryReplacement {
+                origins: Some(SceneTriangleOrigins {
+                    triangles: &[[0, 1, 2], [1, 3, 2]],
+                    face_offsets: &[0, 1, 2],
+                }),
+                ..SceneGeometryReplacement::new(targets[0])
+            },
+            SceneGeometryReplacement {
+                origins: Some(SceneTriangleOrigins {
+                    triangles: &[[1, 2, 0], [2, 3, 0]],
+                    face_offsets: &[0, 1, 2],
+                }),
+                ..SceneGeometryReplacement::new(targets[1])
+            },
+        ];
         let polls = Arc::new(AtomicUsize::new(0));
         let at = Arc::new(AtomicUsize::new(usize::MAX));
-        let (ledger, start, dimensions, phases) = finite_scene_edit_plans(false);
-        // Keep scalar work separate from both fixture handle-share dimensions.
-        let policy = baozi_operation::__retained_store_integration::authority::StoreOutputPolicy {
-            work_dimension: dimensions[0],
-            ..finite_output_policy(dimensions, phases)
-        };
-        let mut root = FiniteStoreInvocationRoot::<
-            SceneConstructionOwner,
-            SceneConstructionPhase,
-            SceneConstructionUnit,
-        >::new();
-        let mut entry =
-            baozi_operation::__retained_store_integration::authority::FiniteStoreEntry::new(
-                &account,
-            );
-        let mut operation = root
-            .bind_output(
-                &mut entry,
-                OperationControl::default().with_cancellation(Stop {
-                    polls: Arc::clone(&polls),
-                    at: Arc::clone(&at),
-                }),
-                ledger,
-                start,
-            )
-            .unwrap()
-            .attach()
-            .unwrap();
+        let (mut operation, policy, evidence_dimension) = direct_scene_edit_operation(
+            &input,
+            OperationControl::default().with_cancellation(Stop {
+                polls: Arc::clone(&polls),
+                at: Arc::clone(&at),
+            }),
+        );
         let mut mappings = operation
-            .with_action_execution(policy.work_dimension, |execution| {
+            .with_action_execution(|execution| {
                 SceneGeometryPlanStorage::try_new(
                     execution,
                     policy.phase,
@@ -325,7 +358,7 @@ fn evidence_writer_charges_real_fields_and_preserves_the_cancelled_origin_prefix
             })
             .unwrap();
         let built = operation
-            .with_output_execution(policy, Some(input.as_node_scene().lineage()), |execution| {
+            .with_output_execution_from(input.as_node_scene().lineage(), |execution| {
                 SceneEditTransaction::geometry(
                     &input,
                     &edits,
@@ -337,85 +370,86 @@ fn evidence_writer_charges_real_fields_and_preserves_the_cancelled_origin_prefix
             })
             .unwrap();
         let before_work = operation
-            .with_action_execution::<_, StoreRuntimeError>(policy.work_dimension, |execution| {
+            .with_action_execution::<_, StoreRuntimeError>(|execution| {
                 execution.work_counters(policy.work_dimension)
             })
             .unwrap();
-        let writer = RetainedStoreWriterPlan::new(
-            policy.phase,
-            policy.scratch_dimension,
-            policy.retained_dimension,
-            RetainedStoreBatchLimits::new(4, 4).unwrap(),
-        );
-        let mut assembly = operation
-            .try_output_assembly(
-                policy,
-                Some(RetainedStoreBlockTablePlan::new(writer, 3, 3).unwrap()),
-            )
-            .unwrap();
-        let recipe =
-            evidence::SceneEditEvidenceRecipe::new(built.facts, built.replacement).unwrap();
         polls.store(0, Ordering::Relaxed);
         if cancelled {
-            at.store(5, Ordering::Relaxed);
+            at.store(cancellation_at, Ordering::Relaxed);
         }
-        let result = evidence::build_evidence(
-            &mut assembly.ordinary(),
-            &recipe,
-            built.storage,
-            policy.work_dimension,
-        );
+        let result = operation.with_action_execution(|execution| {
+            evidence::build_evidence(
+                execution,
+                built.storage,
+                built.facts,
+                built.source_generation,
+                policy.phase,
+                evidence_dimension,
+            )
+        });
         if cancelled {
             assert!(matches!(
                 result,
-                Err(StoreRuntimeError::Control(ControlCause::Cancelled {
-                    origin: CancellationOrigin::Signal
-                }))
+                Err(SceneEditRejection::Runtime(StoreRuntimeError::Control(
+                    ControlCause::Cancelled {
+                        origin: CancellationOrigin::Signal
+                    }
+                )))
             ));
-            assert_eq!(assembly.ordinary().outcome_evidence_len(), 0);
         } else {
-            let receipt = result.unwrap();
-            assert_eq!(receipt.origin_fields(), (7, 21));
-            assert_eq!(assembly.ordinary().outcome_evidence_len(), 3);
+            let evidence::SceneEditEvidenceDraft::Selection { buffers, .. } = result.unwrap()
+            else {
+                panic!("selected evidence buffers")
+            };
+            assert_eq!(buffers.as_ref().retained_members(), 3);
+            assert_eq!(
+                buffers.as_ref().corners,
+                [0, 1, 2, 1, 3, 2, 1, 2, 0, 2, 3, 0]
+            );
+            assert_eq!(buffers.as_ref().faces, [0, 1, 2, 0, 1, 2]);
+            cancellation_at = polls.load(Ordering::Relaxed) - 2;
+            drop(buffers);
         }
         drop(built);
         drop(mappings);
-        let failure = assembly.reject(0x5343_1201).unwrap().handoff();
-        drop(root);
-        let work = failure.facts.dimension(policy.work_dimension).unwrap();
+        let finished = operation
+            .finish_without_output(Some(0x5343_1201), final_progress())
+            .unwrap();
+        let work = finished
+            .snapshot
+            .as_ref()
+            .dimension(policy.work_dimension)
+            .unwrap();
         let completed = work.consumed() - before_work.1;
         if cancelled {
             assert!(
-                completed > 0 && completed < 7,
-                "copied corner prefix: {completed}"
+                completed > 0 && completed < 20,
+                "completed typed copy prefix: {completed}"
             );
-            assert_eq!(work.attempted() - before_work.0, completed);
-            let StoreTerminalCause::Failure(cause) = failure.facts.header().terminal_cause() else {
-                panic!("the original control failure must survive cleanup")
+            let StoreTerminalCause::Failure(cause) = finished.terminal_cause else {
+                panic!("the original cancellation must survive cleanup")
             };
             assert_eq!(cause.class(), StorePreparationFailureClass::Control);
         } else {
-            assert_eq!(completed, 7 + 21 + 24);
-            assert_eq!(work.attempted() - before_work.0, completed);
+            assert_eq!(completed, 2 + 12 + 6);
         }
-        assert_eq!(failure.fallback.value().code(), 23);
-        drop(failure);
+        assert_eq!(work.attempted() - before_work.0, completed);
+        drop(finished);
+        let after = input.as_node_scene().lineage().account().snapshot();
+        assert_eq!(after.live_retained_bytes(), baseline.live_retained_bytes());
         assert_eq!(
-            account.snapshot().live_retained_bytes(),
-            baseline.live_retained_bytes()
-        );
-        assert_eq!(
-            account.snapshot().live_retained_allocations(),
+            after.live_retained_allocations(),
             baseline.live_retained_allocations()
         );
+        assert!(!after.poisoned());
         assert_eq!(
-            input.primitive(target).unwrap().topology(),
+            input.primitive(targets[0]).unwrap().topology(),
             TopologyKind::TriangleStrip
         );
         drop(input);
         drop(source.report);
-        assert_eq!(account.snapshot().live_retained_allocations(), 0);
-        assert!(!account.snapshot().poisoned());
+        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 }
 
@@ -423,7 +457,7 @@ fn evidence_writer_charges_real_fields_and_preserves_the_cancelled_origin_prefix
 fn shared_strip_fan_requests_survive_successful_and_rejected_secondary_plans_through_publication() {
     let factory = test_factory();
     let account = test_account(&factory, 2048);
-    let source = source(&account, false, false);
+    let source = source(account, false, false);
     let scene = ValidatedScene::from_node_scene(source.scene);
     let ids: Vec<_> = scene
         .meshes()
@@ -472,8 +506,7 @@ fn shared_strip_fan_requests_survive_successful_and_rejected_secondary_plans_thr
         fan.as_flattened()
     );
     drop(evidence);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert!(!account.snapshot().poisoned());
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -481,7 +514,7 @@ fn common_normal_change_refuses_preserved_tangent_and_its_morph_before_publicati
     for morph in [false, true] {
         let factory = test_factory();
         let account = test_account(&factory, 2048);
-        let source = source(&account, true, morph);
+        let source = source(account, true, morph);
         let scene = ValidatedScene::from_node_scene(source.scene);
         let target = scene
             .meshes()
@@ -501,7 +534,7 @@ fn common_normal_change_refuses_preserved_tangent_and_its_morph_before_publicati
             .iter()
             .map(|v| v.to_bits())
             .collect();
-        let physical = account.snapshot();
+        let physical = scene.as_node_scene().lineage().account().snapshot();
         let mut edits = [SceneGeometryReplacement::new(target)];
         edits[0].normals = Some(VectorValues::F64(&[[1.0, 0.0, 0.0]; 3]));
         assert!(run(&scene, &edits, false, Some(morph)).is_none());
@@ -531,17 +564,34 @@ fn common_normal_change_refuses_preserved_tangent_and_its_morph_before_publicati
             scene.as_node_scene().read_geometry()
         ));
         assert_eq!(
-            account.snapshot().live_retained_bytes(),
+            scene
+                .as_node_scene()
+                .lineage()
+                .account()
+                .snapshot()
+                .live_retained_bytes(),
             physical.live_retained_bytes()
         );
         assert_eq!(
-            account.snapshot().live_retained_allocations(),
+            scene
+                .as_node_scene()
+                .lineage()
+                .account()
+                .snapshot()
+                .live_retained_allocations(),
             physical.live_retained_allocations()
         );
-        assert!(!account.snapshot().poisoned());
+        assert!(
+            !scene
+                .as_node_scene()
+                .lineage()
+                .account()
+                .snapshot()
+                .poisoned()
+        );
         drop(scene);
         drop(source.report);
-        assert_eq!(account.snapshot().live_retained_bytes(), 0);
+        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 }
 
@@ -549,7 +599,7 @@ fn common_normal_change_refuses_preserved_tangent_and_its_morph_before_publicati
 fn selected_unchanged_fan_and_empty_list_keep_source_lineage_and_final_identity() {
     let factory = test_factory();
     let account = test_account(&factory, 2048);
-    let source = source(&account, false, false);
+    let source = source(account, false, false);
     let scene = ValidatedScene::from_node_scene(source.scene);
     let ids: Vec<_> = scene
         .meshes()
@@ -589,16 +639,16 @@ fn selected_unchanged_fan_and_empty_list_keep_source_lineage_and_final_identity(
     drop(evidence);
     drop(scene);
     drop(source.report);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert!(!account.snapshot().poisoned());
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn selected_plan_rejects_an_equal_shape_foreign_geometry_before_profile_work() {
     let factory = test_factory();
     let account = test_account(&factory, 2048);
-    let first = source(&account, false, false);
-    let second = source(&account, false, false);
+    let first = source(account, false, false);
+    let second_factory = test_factory();
+    let second = source(test_account(&second_factory, 2048), false, false);
     let input = ValidatedScene::from_node_scene(first.scene);
     let foreign = ValidatedScene::from_node_scene(second.scene);
     let target = input
@@ -623,7 +673,7 @@ fn selected_plan_rejects_an_equal_shape_foreign_geometry_before_profile_work() {
         &mut FailAfter(u64::MAX),
     )
     .unwrap();
-    let retained = account.snapshot();
+    let retained = input.as_node_scene().lineage().account().snapshot();
     let mut profile_polls = 0;
     let result = BoundPendingNodeSceneEdit::try_selected_geometry(
         foreign.as_node_scene(),
@@ -640,11 +690,21 @@ fn selected_plan_rejects_an_equal_shape_foreign_geometry_before_profile_work() {
     ));
     assert_eq!(profile_polls, 0);
     assert_eq!(
-        account.snapshot().live_retained_bytes(),
+        input
+            .as_node_scene()
+            .lineage()
+            .account()
+            .snapshot()
+            .live_retained_bytes(),
         retained.live_retained_bytes()
     );
     assert_eq!(
-        account.snapshot().live_retained_allocations(),
+        input
+            .as_node_scene()
+            .lineage()
+            .account()
+            .snapshot()
+            .live_retained_allocations(),
         retained.live_retained_allocations()
     );
     drop(result);
@@ -652,6 +712,291 @@ fn selected_plan_rejects_an_equal_shape_foreign_geometry_before_profile_work() {
     drop(foreign);
     drop(first.report);
     drop(second.report);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert!(!account.snapshot().poisoned());
+    assert_eq!(factory.snapshot().live_accounts(), 0);
+    assert_eq!(second_factory.snapshot().live_accounts(), 0);
+}
+
+#[test]
+fn field_only_evidence_retains_only_the_target_buffer_in_either_scene_drop_order() {
+    for evidence_first in [false, true] {
+        let factory = test_factory();
+        let original = source(test_account(&factory, 2048), true, false);
+        let input = ValidatedScene::from_node_scene(original.scene);
+        let target = input
+            .meshes()
+            .next()
+            .unwrap()
+            .primitives()
+            .next()
+            .unwrap()
+            .id();
+        let normals = [[0.0_f64, 0.0, 1.0]; 3];
+        let edits = [SceneGeometryReplacement {
+            normals: Some(VectorValues::F64(&normals)),
+            remove_tangents: true,
+            ..SceneGeometryReplacement::new(target)
+        }];
+        let (output, evidence) = run(&input, &edits, false, None).unwrap();
+        assert_eq!(evidence.retained_members(), 1);
+        let SceneEditEvidence::Selection(evidence) = evidence else {
+            panic!("selected evidence")
+        };
+        let row = evidence.target(0).unwrap();
+        assert!(row.changed());
+        assert!(row.removed_tangent());
+        assert!(row.normal_attribute_index().is_some());
+        assert!(row.corner_origins().is_none());
+        assert!(row.face_offsets().is_none());
+        if evidence_first {
+            drop(evidence);
+            assert!(output.primitive(target.rebind(output.generation())).is_ok());
+            drop(output);
+            drop(input);
+            drop(original.report);
+        } else {
+            let output_generation = output.generation();
+            drop(output);
+            drop(input);
+            drop(original.report);
+            assert_eq!(factory.snapshot().live_accounts(), 1);
+            assert_eq!(
+                evidence.target(0).unwrap().output_target().generation(),
+                output_generation
+            );
+            drop(evidence);
+        }
+        assert_eq!(factory.snapshot().live_accounts(), 0);
+    }
+}
+
+#[test]
+fn an_empty_lowered_target_keeps_the_real_face_endpoint_without_a_corner_buffer() {
+    let factory = test_factory();
+    let original = source(test_account(&factory, 2048), false, false);
+    let input = ValidatedScene::from_node_scene(original.scene);
+    let target = input
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .nth(2)
+        .unwrap()
+        .id();
+    let edits = [SceneGeometryReplacement {
+        origins: Some(SceneTriangleOrigins {
+            triangles: &[],
+            face_offsets: &[0],
+        }),
+        ..SceneGeometryReplacement::new(target)
+    }];
+    let (output, evidence) = run(&input, &edits, false, None).unwrap();
+    assert_eq!(evidence.retained_members(), 2);
+    let SceneEditEvidence::Selection(evidence) = evidence else {
+        panic!("selected evidence")
+    };
+    let row = evidence.target(0).unwrap();
+    assert!(row.changed());
+    assert!(row.lowered());
+    assert_eq!(row.source_corner_count(), 0);
+    assert_eq!(row.source_face_count(), 0);
+    assert_eq!(row.output_corner_count(), 0);
+    assert_eq!(row.output_face_count(), 0);
+    assert_eq!(row.corner_origins(), Some([].as_slice()));
+    assert_eq!(row.face_offsets(), Some([0].as_slice()));
+    assert!(evidence.target(1).is_none());
+    drop(output);
+    drop(input);
+    drop(original.report);
+    assert_eq!(
+        evidence.target(0).unwrap().face_offsets(),
+        Some([0].as_slice())
+    );
+    drop(evidence);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
+}
+
+#[test]
+fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
+    use baozi_operation::{
+        DimensionPolicy, LedgerCause, StorePreparationFailureClass, StoreTerminalCause,
+    };
+
+    let factory = test_factory();
+    let original = source(test_account(&factory, 2048), false, false);
+    let input = ValidatedScene::from_node_scene(original.scene);
+    let generation = input.generation();
+    let baseline = input.as_node_scene().lineage().account().snapshot();
+    let target = input
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .next()
+        .unwrap()
+        .id();
+    let edits = [SceneGeometryReplacement {
+        origins: Some(SceneTriangleOrigins {
+            triangles: &[[0, 1, 2], [1, 3, 2]],
+            face_offsets: &[0, 1, 2],
+        }),
+        ..SceneGeometryReplacement::new(target)
+    }];
+    let (mut operation, policy, evidence_dimension) =
+        direct_scene_edit_operation(&input, OperationControl::default());
+    let mut mappings = operation
+        .with_action_execution(|execution| {
+            execution.tighten_dimension_policy(
+                evidence_dimension,
+                DimensionPolicy::reservable_bytes(8 << 20, 8 << 20, 0, 0),
+            )?;
+            SceneGeometryPlanStorage::try_new(
+                execution,
+                policy.phase,
+                policy.scratch_dimension,
+                edits.len(),
+            )
+        })
+        .unwrap();
+    let result = build_direct_scene_edit(
+        SceneEditTransaction::geometry(
+            &input,
+            &edits,
+            mappings.scratch(),
+            OptionsDigest::sha256([93; 32]),
+            SceneValidationLimits::default(),
+        ),
+        &mut operation,
+        policy.phase,
+        evidence_dimension,
+    );
+    let cause = match result {
+        Ok(_) => panic!("evidence backing must fit its admitted byte role"),
+        Err(cause) => cause,
+    };
+    assert!(
+        matches!(cause, SceneEditRejection::Runtime(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded { dimension, .. })) if dimension == evidence_dimension)
+    );
+    drop(mappings);
+    let completed = operation
+        .finish_without_output(Some(cause.stable_code()), final_progress())
+        .unwrap();
+    assert!(completed.output.is_none());
+    assert!(
+        matches!(completed.terminal_cause, StoreTerminalCause::Failure(cause) if cause.class() == StorePreparationFailureClass::Ledger)
+    );
+    assert_eq!(input.generation(), generation);
+    assert_eq!(
+        input.primitive(target).unwrap().topology(),
+        TopologyKind::TriangleStrip
+    );
+    drop(completed);
+    let after = input.as_node_scene().lineage().account().snapshot();
+    assert_eq!(after.live_retained_bytes(), baseline.live_retained_bytes());
+    assert_eq!(
+        after.live_retained_allocations(),
+        baseline.live_retained_allocations()
+    );
+    assert!(!after.poisoned());
+    drop(input);
+    drop(original.report);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
+}
+
+#[test]
+fn final_cancellation_drops_retained_remaps_before_the_terminal_snapshot() {
+    use baozi_operation::{CancellationOrigin, CancellationSignal, ControlCause};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    struct Stop(Arc<AtomicBool>);
+    impl CancellationSignal for Stop {
+        fn is_cancelled(&self) -> bool {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+    let factory = test_factory();
+    let original = source(test_account(&factory, 2048), false, false);
+    let input = ValidatedScene::from_node_scene(original.scene);
+    let generation = input.generation();
+    let baseline = input.as_node_scene().lineage().account().snapshot();
+    let target = input
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .next()
+        .unwrap()
+        .id();
+    let edits = [SceneGeometryReplacement {
+        origins: Some(SceneTriangleOrigins {
+            triangles: &[[0, 1, 2], [1, 3, 2]],
+            face_offsets: &[0, 1, 2],
+        }),
+        ..SceneGeometryReplacement::new(target)
+    }];
+    let stop = Arc::new(AtomicBool::new(false));
+    let (mut operation, policy, evidence_dimension) = direct_scene_edit_operation(
+        &input,
+        OperationControl::default().with_cancellation(Stop(Arc::clone(&stop))),
+    );
+    let mut mappings = operation
+        .with_action_execution(|execution| {
+            SceneGeometryPlanStorage::try_new(
+                execution,
+                policy.phase,
+                policy.scratch_dimension,
+                edits.len(),
+            )
+        })
+        .unwrap();
+    let candidate = build_direct_scene_edit(
+        SceneEditTransaction::geometry(
+            &input,
+            &edits,
+            mappings.scratch(),
+            OptionsDigest::sha256([94; 32]),
+            SceneValidationLimits::default(),
+        ),
+        &mut operation,
+        policy.phase,
+        evidence_dimension,
+    )
+    .unwrap();
+    drop(mappings);
+    stop.store(true, Ordering::Relaxed);
+    let completed = candidate
+        .complete_direct(operation, final_progress())
+        .unwrap();
+    assert!(completed.output.is_none());
+    assert!(matches!(
+        completed.control_cause,
+        Some(ControlCause::Cancelled {
+            origin: CancellationOrigin::Signal
+        })
+    ));
+    let evidence = completed
+        .snapshot
+        .as_ref()
+        .dimension(evidence_dimension)
+        .unwrap();
+    assert!(evidence.peak_live_bytes() > 0);
+    assert_eq!(evidence.current_live_bytes(), 0);
+    assert_eq!(input.generation(), generation);
+    assert_eq!(
+        input.primitive(target).unwrap().topology(),
+        TopologyKind::TriangleStrip
+    );
+    drop(completed);
+    let after = input.as_node_scene().lineage().account().snapshot();
+    assert_eq!(after.live_retained_bytes(), baseline.live_retained_bytes());
+    assert_eq!(
+        after.live_retained_allocations(),
+        baseline.live_retained_allocations()
+    );
+    assert!(!after.poisoned());
+    drop(input);
+    drop(original.report);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }

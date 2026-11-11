@@ -43,7 +43,7 @@ impl NodeStorageShape {
         name_bytes: u64,
     ) -> Result<Self, StorePlanError> {
         if canonical_nodes.checked_sub(1) != Some(children) {
-            return Err(StorePlanError::InvalidBlockTable);
+            return Err(StorePlanError::InvalidStorageShape);
         }
         Ok(Self {
             nodes: capacity::<StoredNode>(canonical_nodes)?,

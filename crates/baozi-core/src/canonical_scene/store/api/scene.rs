@@ -27,6 +27,11 @@ impl ValidatedScene {
         &self.0
     }
 
+    #[cfg(test)]
+    pub(in crate::canonical_scene::store) fn into_node_scene(self) -> SceneStorage {
+        self.0
+    }
+
     /// Captures a bounded semantic snapshot without exposing retained storage or validation proof.
     pub fn capture_snapshot(
         &self,

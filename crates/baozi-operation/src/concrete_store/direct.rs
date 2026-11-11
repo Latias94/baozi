@@ -1,5 +1,6 @@
 use super::*;
 use crate::LedgerLimits;
+use std::convert::Infallible;
 
 /// One coordinator and physical account, consumed by its domain's eventual completion.
 pub struct DirectStoreOperation<O, PP, U, P = StorePhaseKey, D = StoreDimensionKey>
@@ -38,7 +39,48 @@ where
         share: RetainedStoreSharePlan<D>,
         policy: StoreExecutionPolicy<P, D>,
         snapshot_phase: P,
-    ) -> Result<Self, StoreRuntimeError<P, D>> {
+    ) -> Result<Self, StoreRuntimeError<D>> {
+        Self::validate_start(&limits, phases, share, policy, snapshot_phase)?;
+        let raw = crate::retained::DirectOperation::try_new(
+            control,
+            limits,
+            phases,
+            account,
+            share.into_raw(),
+        )
+        .map_err(StoreRuntimeError::Ledger)?;
+        Self::from_raw(raw, policy, snapshot_phase)
+    }
+
+    /// Starts one metered invocation on the exact immutable source's physical account.
+    pub fn try_new_derived(
+        control: OperationControl<PP, U>,
+        limits: LedgerLimits<D>,
+        phases: &[P],
+        source: &crate::retained::StoreOutputLineage,
+        share: RetainedStoreSharePlan<D>,
+        policy: StoreExecutionPolicy<P, D>,
+        snapshot_phase: P,
+    ) -> Result<Self, StoreRuntimeError<D>> {
+        Self::validate_start(&limits, phases, share, policy, snapshot_phase)?;
+        let raw = crate::retained::DirectOperation::try_new_derived(
+            control,
+            limits,
+            phases,
+            source,
+            share.into_raw(),
+        )
+        .map_err(|cause| map_writer_error(&cause))?;
+        Self::from_raw(raw, policy, snapshot_phase)
+    }
+
+    fn validate_start(
+        limits: &LedgerLimits<D>,
+        phases: &[P],
+        share: RetainedStoreSharePlan<D>,
+        policy: StoreExecutionPolicy<P, D>,
+        snapshot_phase: P,
+    ) -> Result<(), StoreRuntimeError<D>> {
         if !phases.contains(&policy.phase) || !phases.contains(&snapshot_phase) {
             return Err(StoreRuntimeError::Ledger(LedgerCause::UnknownPhase));
         }
@@ -50,6 +92,7 @@ where
         ]
         .into_iter()
         .flatten()
+        .chain(share.into_raw().charges().map(|(dimension, _)| dimension))
         {
             if limits.dimension(dimension).is_none() {
                 return Err(StoreRuntimeError::Ledger(LedgerCause::UnknownDimension {
@@ -57,14 +100,14 @@ where
                 }));
             }
         }
-        let raw = crate::retained::DirectOperation::try_new(
-            control,
-            limits,
-            phases,
-            account,
-            share.into_raw(),
-        )
-        .map_err(StoreRuntimeError::Ledger)?;
+        Ok(())
+    }
+
+    fn from_raw(
+        raw: crate::retained::DirectOperation<O, P, PP, U, D>,
+        policy: StoreExecutionPolicy<P, D>,
+        snapshot_phase: P,
+    ) -> Result<Self, StoreRuntimeError<D>> {
         let mut owner = Self {
             raw: Some(raw),
             policy,
@@ -89,7 +132,7 @@ where
         self.raw.as_ref().expect("live direct operation").account()
     }
 
-    pub fn poll(&mut self) -> Result<(), StoreRuntimeError<P, D>> {
+    pub fn poll(&mut self) -> Result<(), StoreRuntimeError<D>> {
         self.raw
             .as_mut()
             .expect("live direct operation")
@@ -97,7 +140,7 @@ where
             .map_err(StoreRuntimeError::Control)
     }
 
-    pub fn check_execution_running(&self) -> Result<(), StoreRuntimeError<P, D>> {
+    pub fn check_execution_running(&self) -> Result<(), StoreRuntimeError<D>> {
         self.raw
             .as_ref()
             .expect("live direct operation")
@@ -124,7 +167,7 @@ where
         dimensions: [D; N],
         amounts: [u64; N],
         hints: [usize; N],
-    ) -> Result<(), StoreRuntimeError<P, D>> {
+    ) -> Result<(), StoreRuntimeError<D>> {
         self.raw
             .as_mut()
             .expect("live direct operation")
@@ -136,7 +179,7 @@ where
     fn dimension_state(
         &self,
         dimension: D,
-    ) -> Result<RetainedStoreDimensionState, StoreRuntimeError<P, D>> {
+    ) -> Result<RetainedStoreDimensionState, StoreRuntimeError<D>> {
         let snapshot = self
             .raw
             .as_ref()
@@ -152,12 +195,48 @@ where
         })
     }
 
+    #[allow(
+        clippy::result_large_err,
+        reason = "terminal containment must return its original inline evidence without allocation"
+    )]
     pub fn finish_output<T, G>(
-        mut self,
+        self,
         candidate: Option<(StoreOutputOrigin, T)>,
         requested: Option<u32>,
         progress: FinalProgress<PP, U>,
         reserve_generation: impl FnOnce() -> Result<G, u32>,
+    ) -> Result<DirectStoreFinished<T, G, P, D>, StorePrepareError> {
+        self.finish(candidate, requested, progress, Some(reserve_generation))
+    }
+
+    /// Settles the original invocation without reserving a generation or publication identity.
+    #[allow(
+        clippy::result_large_err,
+        reason = "terminal containment must return its original inline evidence without allocation"
+    )]
+    pub fn finish_without_output(
+        self,
+        requested: Option<u32>,
+        progress: FinalProgress<PP, U>,
+    ) -> Result<DirectStoreFinished<Infallible, Infallible, P, D>, StorePrepareError> {
+        self.finish(
+            None,
+            requested,
+            progress,
+            None::<fn() -> Result<Infallible, u32>>,
+        )
+    }
+
+    #[allow(
+        clippy::result_large_err,
+        reason = "terminal containment must return its original inline evidence without allocation"
+    )]
+    fn finish<T, G>(
+        mut self,
+        candidate: Option<(StoreOutputOrigin, T)>,
+        requested: Option<u32>,
+        progress: FinalProgress<PP, U>,
+        reserve_generation: Option<impl FnOnce() -> Result<G, u32>>,
     ) -> Result<DirectStoreFinished<T, G, P, D>, StorePrepareError> {
         let candidate = match candidate {
             Some((origin, value))

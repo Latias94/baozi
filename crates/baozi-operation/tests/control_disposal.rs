@@ -1,9 +1,13 @@
+use baozi_operation::__retained_store_integration::authority::{
+    DirectStoreOperation, RetainedStoreSharePlan, StoreExecutionPolicy,
+};
 use baozi_operation::{
-    CancellationOrigin, CancellationSignal, Commitment, ControlCause, DimensionPolicy,
-    FinalProgress, LedgerCause, LedgerLimits, LiveReservation, OperationControl,
-    OperationCoordinator, OperationFinishError, OperationOwner, PendingPublication,
-    ProgressDecision, ProgressEvent, ProgressObserver, ProgressPhase, ProgressUnit,
-    PublicationCause, PublicationReservationBatch,
+    CancellationOrigin, CancellationSignal, ControlCause, DimensionPolicy, FinalProgress,
+    LedgerCause, LedgerLimits, LiveReservation, OperationControl, OperationCoordinator,
+    OperationFinishError, OperationOwner, PhysicalStorageAccountFactory,
+    PhysicalStorageAccountFactoryLimits, PhysicalStorageAccountLimits, ProgressDecision,
+    ProgressEvent, ProgressObserver, ProgressPhase, ProgressUnit, PublicationCause,
+    StoreRuntimeError, StoreTerminalCause,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -47,7 +51,7 @@ enum Dimension {
 
 type Coordinator = OperationCoordinator<Owner, Phase, Phase, Unit, Dimension>;
 type Reservation = LiveReservation<Owner, Phase, Dimension>;
-type Pending = PendingPublication<Owner, Phase, Dimension>;
+type Direct = DirectStoreOperation<Owner, Phase, Unit, Phase, Dimension>;
 
 fn coordinator(control: OperationControl<Phase, Unit>) -> Coordinator {
     let limits = LedgerLimits::new(
@@ -64,13 +68,39 @@ fn coordinator(control: OperationControl<Phase, Unit>) -> Coordinator {
     Coordinator::try_new(control, limits, &[Phase::Final]).expect("complete phase catalog")
 }
 
-fn pending(coordinator: &mut Coordinator) -> Pending {
-    coordinator
-        .prepare_publication(
-            &mut PublicationReservationBatch::default(),
-            &[Commitment::new(Dimension::Work, 1)],
+fn direct_operation(control: OperationControl<Phase, Unit>) -> Direct {
+    let account = PhysicalStorageAccountFactory::try_new(
+        PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
+    )
+    .unwrap()
+    .try_create_account(PhysicalStorageAccountLimits::new(4096, 16).unwrap())
+    .unwrap();
+    Direct::try_new(
+        control,
+        LedgerLimits::new(
+            4096,
+            [
+                (
+                    Dimension::Bytes,
+                    DimensionPolicy::reservable_bytes(0, 0, 0, 4096),
+                ),
+                (Dimension::Work, DimensionPolicy::counter(64, 64, 0)),
+            ],
         )
-        .expect("empty live graph can stage one output commitment")
+        .unwrap(),
+        &[Phase::Final],
+        account,
+        RetainedStoreSharePlan::new(Dimension::Work, Dimension::Work),
+        StoreExecutionPolicy {
+            phase: Phase::Final,
+            work_dimension: Dimension::Work,
+            scratch_dimension: Dimension::Bytes,
+            retained_dimension: Dimension::Bytes,
+            semantic_bytes_dimension: None,
+        },
+        Phase::Final,
+    )
+    .unwrap()
 }
 
 fn final_progress() -> FinalProgress<Phase, Unit> {
@@ -144,66 +174,44 @@ impl Drop for ReleasingObserver {
 }
 
 #[test]
-fn observer_disposal_failure_rejects_publication_without_replaying_the_final_event() {
+fn observer_disposal_failure_rejects_direct_completion_and_drops_once() {
     let events = Arc::new(AtomicUsize::new(0));
     let drops = Arc::new(AtomicUsize::new(0));
     let control = OperationControl::default().with_progress_observer(PanickingDropObserver {
         events: Arc::clone(&events),
         drops: Arc::clone(&drops),
     });
-    let mut coordinator = coordinator(control);
-    let mut pending = pending(&mut coordinator);
-    let expected = PublicationCause::Control(ControlCause::ObserverPanicked);
-
-    assert_eq!(
-        coordinator.publish(&mut pending, final_progress()),
-        Err(expected.clone())
-    );
+    let finished = direct_operation(control)
+        .finish_without_output(None, final_progress())
+        .unwrap();
+    assert_eq!(finished.control_cause, Some(ControlCause::ObserverPanicked));
+    assert!(matches!(
+        finished.terminal_cause,
+        StoreTerminalCause::Failure(_)
+    ));
+    assert!(finished.output.is_none());
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     assert_eq!(events.load(Ordering::SeqCst), 1);
-    let evidence = coordinator
-        .dimension_evidence(Dimension::Work)
-        .expect("work evidence");
-    assert_eq!(evidence.pending_publication(), 1);
-    assert_eq!(evidence.committed(), 0);
-
+    assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
+    assert_eq!(finished.snapshot.as_ref().active_reservations(), 0);
     assert_eq!(
-        coordinator.publish(&mut pending, final_progress()),
-        Err(expected.clone())
-    );
-    assert_eq!(events.load(Ordering::SeqCst), 1);
-    assert_eq!(drops.load(Ordering::SeqCst), 1);
-    pending.rollback();
-
-    let expected_administrative_bytes = coordinator
-        .try_ledger_snapshot()
-        .expect("post-rollback evidence")
-        .current_administrative_bytes();
-    let failure = coordinator
-        .finish()
-        .expect_err("disposed observer failure remains terminal");
-    assert_eq!(failure.cause(), &expected);
-    assert_eq!(failure.snapshot().current_live_bytes(), 0);
-    assert_eq!(
-        failure.snapshot().current_administrative_bytes(),
-        expected_administrative_bytes
-    );
-    assert_eq!(
-        failure
-            .snapshot()
+        finished
+            .snapshot
+            .as_ref()
             .dimension(Dimension::Work)
             .unwrap()
             .committed(),
         0
     );
-    assert_eq!(events.load(Ordering::SeqCst), 1);
+    drop(finished);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
+    assert_eq!(events.load(Ordering::SeqCst), 1);
 }
 
 #[test]
-fn cancellation_disposal_failure_rejects_publication_and_retry_performs_no_more_callbacks() {
+fn cancellation_disposal_failure_rejects_direct_completion_and_drops_once() {
     let events = Arc::new(AtomicUsize::new(0));
-    let event_calls = Arc::clone(&events);
+    let observed = Arc::clone(&events);
     let polls = Arc::new(AtomicUsize::new(0));
     let drops = Arc::new(AtomicUsize::new(0));
     let control = OperationControl::default()
@@ -212,48 +220,39 @@ fn cancellation_disposal_failure_rejects_publication_and_retry_performs_no_more_
             drops: Arc::clone(&drops),
         })
         .with_progress_observer(move |_: ProgressEvent<Phase, Unit>| {
-            event_calls.fetch_add(1, Ordering::SeqCst);
+            observed.fetch_add(1, Ordering::SeqCst);
             ProgressDecision::Continue
         });
-    let mut coordinator = coordinator(control);
-    let mut pending = pending(&mut coordinator);
-    let expected = PublicationCause::Control(ControlCause::CancellationSignalPanicked);
-
+    let finished = direct_operation(control)
+        .finish_without_output(None, final_progress())
+        .unwrap();
     assert_eq!(
-        coordinator.publish(&mut pending, final_progress()),
-        Err(expected.clone())
+        finished.control_cause,
+        Some(ControlCause::CancellationSignalPanicked)
     );
-    let polls_after_failure = polls.load(Ordering::SeqCst);
-    assert!(polls_after_failure > 0);
+    assert!(matches!(
+        finished.terminal_cause,
+        StoreTerminalCause::Failure(_)
+    ));
+    assert!(finished.output.is_none());
+    assert!(polls.load(Ordering::SeqCst) > 0);
+    let final_polls = polls.load(Ordering::SeqCst);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     assert_eq!(events.load(Ordering::SeqCst), 1);
+    assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
     assert_eq!(
-        coordinator.publish(&mut pending, final_progress()),
-        Err(expected.clone())
-    );
-    assert_eq!(polls.load(Ordering::SeqCst), polls_after_failure);
-    assert_eq!(events.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        coordinator
-            .dimension_evidence(Dimension::Work)
+        finished
+            .snapshot
+            .as_ref()
+            .dimension(Dimension::Work)
             .unwrap()
             .committed(),
         0
     );
-    pending.rollback();
-    let expected_administrative_bytes = coordinator
-        .try_ledger_snapshot()
-        .expect("post-rollback evidence")
-        .current_administrative_bytes();
-    let failure = coordinator
-        .finish()
-        .expect_err("cancellation disposal failure remains terminal");
-    assert_eq!(failure.cause(), &expected);
-    assert_eq!(
-        failure.snapshot().current_administrative_bytes(),
-        expected_administrative_bytes
-    );
+    drop(finished);
+    assert_eq!(polls.load(Ordering::SeqCst), final_polls);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
+    assert_eq!(events.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -387,83 +386,58 @@ fn finish_preserves_ledger_failure_and_its_non_normalized_snapshot() {
 }
 
 #[test]
-fn failed_publish_rollback_cannot_resume_ordinary_accounting_or_allocation() {
+#[allow(
+    clippy::result_large_err,
+    reason = "the fixture observes the original prefix without allocating error wrappers"
+)]
+fn final_cancellation_preserves_the_ordinary_completed_prefix_without_output() {
     let events = Arc::new(AtomicUsize::new(0));
-    let event_calls = Arc::clone(&events);
+    let observed = Arc::clone(&events);
     let control =
         OperationControl::default().with_progress_observer(move |_: ProgressEvent<Phase, Unit>| {
-            event_calls.fetch_add(1, Ordering::SeqCst);
+            observed.fetch_add(1, Ordering::SeqCst);
             ProgressDecision::Cancel
         });
-    let mut coordinator = coordinator(control);
-    coordinator
-        .checkpoint()
-        .charge_observed_batch(&[(Dimension::Work, 2)])
-        .expect("ordinary completed prefix before sealing");
-    let mut pending = pending(&mut coordinator);
-    let cause = PublicationCause::Control(ControlCause::Cancelled {
-        origin: CancellationOrigin::Observer,
-    });
+    let mut operation = direct_operation(control);
+    let initial = operation
+        .with_action_execution::<_, StoreRuntimeError<Dimension>>(|actions| {
+            actions.work_counters(Dimension::Work)
+        })
+        .unwrap();
+    operation
+        .with_action_execution::<_, StoreRuntimeError<Dimension>>(|actions| {
+            for _ in 0..2 {
+                actions.begin_action(1)?;
+                actions.complete_action()?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let finished = operation
+        .finish_without_output(None, final_progress())
+        .unwrap();
     assert_eq!(
-        coordinator.publish(&mut pending, final_progress()),
-        Err(cause.clone())
+        finished.control_cause,
+        Some(ControlCause::Cancelled {
+            origin: CancellationOrigin::Observer
+        })
     );
-    pending.rollback();
-
-    assert_eq!(
-        coordinator
-            .checkpoint()
-            .charge_attempted(Dimension::Work, 1),
-        Err(LedgerCause::PublicationAlreadyPending)
-    );
-    assert_eq!(
-        coordinator.checkpoint().charge_consumed(Dimension::Work, 1),
-        Err(LedgerCause::PublicationAlreadyPending)
-    );
-    assert_eq!(
-        coordinator
-            .checkpoint()
-            .charge_observed_batch(&[(Dimension::Work, 1)]),
-        Err(LedgerCause::PublicationAlreadyPending)
-    );
+    assert!(finished.output.is_none());
     assert!(matches!(
-        coordinator
-            .checkpoint()
-            .reserve(Phase::Final, Dimension::Bytes, 1),
-        Err(LedgerCause::PublicationAlreadyPending)
+        finished.terminal_cause,
+        StoreTerminalCause::Failure(_)
     ));
-    assert!(matches!(
-        coordinator.prepare_publication(
-            &mut PublicationReservationBatch::default(),
-            &[Commitment::new(Dimension::Work, 1)],
-        ),
-        Err(LedgerCause::PublicationAlreadyPending)
-    ));
-    let work = coordinator.dimension_evidence(Dimension::Work).unwrap();
-    assert_eq!((work.attempted(), work.consumed()), (2, 2));
+    let work = finished
+        .snapshot
+        .as_ref()
+        .dimension(Dimension::Work)
+        .unwrap();
+    assert_eq!(
+        (work.attempted(), work.consumed()),
+        (initial.0 + 2, initial.1 + 2)
+    );
     assert_eq!(work.pending_publication(), 0);
     assert_eq!(work.committed(), 0);
-    assert_eq!(events.load(Ordering::SeqCst), 1);
-
-    let expected_administrative_bytes = coordinator
-        .try_ledger_snapshot()
-        .expect("evidence after rejected accounting mutations")
-        .current_administrative_bytes();
-    let failure = coordinator
-        .finish()
-        .expect_err("final control rejection remains authoritative");
-    assert_eq!(failure.cause(), &cause);
-    assert_eq!(
-        failure
-            .snapshot()
-            .dimension(Dimension::Work)
-            .unwrap()
-            .consumed(),
-        2
-    );
-    assert_eq!(
-        failure.snapshot().current_administrative_bytes(),
-        expected_administrative_bytes
-    );
+    assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
     assert_eq!(events.load(Ordering::SeqCst), 1);
 }

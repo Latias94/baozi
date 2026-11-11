@@ -49,7 +49,7 @@ pub(in crate::canonical_scene::store) fn validate_scene_relations<O, PP, U, P, D
     tables: &SceneTables,
     limits: SceneValidationLimits,
     construction_work: u64,
-) -> Result<(), SceneRelationFailure<StoreRuntimeError<P, D>>>
+) -> Result<(), SceneRelationFailure<StoreRuntimeError<D>>>
 where
     O: OperationOwner,
     PP: ProgressPhase,

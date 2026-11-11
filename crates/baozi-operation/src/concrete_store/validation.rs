@@ -1,207 +1,10 @@
-use std::fmt;
+//! Original typed work, storage and control failures.
 
-use super::{
-    CanonicalBytesRef, CanonicalRecordRef, CanonicalRecordView, CanonicalSequenceRef,
-    CanonicalUtf8Ref, OutcomeEvidenceBytesRef, OutcomeEvidenceRecordRef, OutcomeEvidenceRecordView,
-    OutcomeEvidenceSequenceRef, OutcomeEvidenceUtf8Ref, SequenceView, StoreBuildError,
-    StoreDimensionKey, StorePhaseKey, StorePlanError, StoredBlock, StoredScalar, sealed,
-};
+use super::{StoreDimensionKey, StorePlanError};
 use crate::control::ControlCause;
-use crate::ledger::{LedgerCause, PhaseCompletionError};
-use crate::retained::{
-    AccountPoisoned, RetainedAllocationError, RetainedClosureSession,
-    RetainedEvidenceClosureSession, RetainedPublicationError, RetainedWriterError,
-    retained_publication_error_requires_containment,
-};
-
-pub(super) fn sequence_view<T: StoredScalar>(block: &StoredBlock) -> Option<SequenceView<'_, T>> {
-    if !sequence_kind_matches::<T>(block) {
-        return None;
-    }
-    let StoredBlock::Sequence(storage) = block else {
-        return None;
-    };
-    let values = <T as sealed::StoredScalar>::as_slice(storage)?;
-    Some(SequenceView { values })
-}
-
-pub(super) fn sequence_kind_matches<T: StoredScalar>(block: &StoredBlock) -> bool {
-    let StoredBlock::Sequence(storage) = block else {
-        return false;
-    };
-    storage.kind() == <T as sealed::StoredScalar>::KIND
-}
-
-pub(super) fn bytes_view(block: &StoredBlock) -> Option<&[u8]> {
-    match block {
-        StoredBlock::Bytes(values) => Some(values),
-        _ => None,
-    }
-}
-
-pub(super) fn utf8_view(block: &StoredBlock) -> Option<&str> {
-    match block {
-        StoredBlock::Utf8(value) => Some(value),
-        _ => None,
-    }
-}
-
-pub(super) fn canonical_record_view(block: &StoredBlock) -> Option<CanonicalRecordView<'_>> {
-    match block {
-        StoredBlock::Records(storage) => Some(CanonicalRecordView { storage }),
-        _ => None,
-    }
-}
-
-pub(super) fn outcome_evidence_record_view(
-    block: &StoredBlock,
-) -> Option<OutcomeEvidenceRecordView<'_>> {
-    match block {
-        StoredBlock::Records(storage) => Some(OutcomeEvidenceRecordView { storage }),
-        _ => None,
-    }
-}
-
-/// Read-only candidate session used to prove exact canonical and evidence reachability.
-pub struct StoreValidationSession<'session, 'storage> {
-    pub(super) raw: &'session mut RetainedClosureSession<'storage, StoredBlock, StoredBlock>,
-}
-
-impl<'storage> StoreValidationSession<'_, 'storage> {
-    /// Visits one canonical scalar sequence.
-    pub fn canonical_sequence<T: StoredScalar, Tag>(
-        &mut self,
-        slot: CanonicalSequenceRef<T, Tag>,
-    ) -> Option<SequenceView<'storage, T>>
-    where
-        Tag: Copy + Send + Sync + 'static,
-    {
-        sequence_view(self.raw.canonical(slot.raw)?)
-    }
-
-    /// Visits one canonical binary block.
-    pub fn canonical_bytes<Tag>(&mut self, slot: CanonicalBytesRef<Tag>) -> Option<&'storage [u8]>
-    where
-        Tag: Copy + Send + Sync + 'static,
-    {
-        bytes_view(self.raw.canonical(slot.raw)?)
-    }
-
-    /// Visits one canonical UTF-8 block.
-    pub fn canonical_utf8<Tag>(&mut self, slot: CanonicalUtf8Ref<Tag>) -> Option<&'storage str>
-    where
-        Tag: Copy + Send + Sync + 'static,
-    {
-        utf8_view(self.raw.canonical(slot.raw)?)
-    }
-
-    /// Visits one canonical record block.
-    pub fn canonical_records<Tag>(
-        &mut self,
-        slot: CanonicalRecordRef<Tag>,
-    ) -> Option<CanonicalRecordView<'storage>>
-    where
-        Tag: Copy + Send + Sync + 'static,
-    {
-        canonical_record_view(self.raw.canonical(slot.raw)?)
-    }
-
-    /// Visits one outcome-evidence scalar sequence.
-    pub fn outcome_evidence_sequence<T: StoredScalar, Tag>(
-        &mut self,
-        slot: OutcomeEvidenceSequenceRef<T, Tag>,
-    ) -> Option<SequenceView<'storage, T>>
-    where
-        Tag: Copy + Send + Sync + 'static,
-    {
-        sequence_view(self.raw.outcome_evidence(slot.raw)?)
-    }
-
-    /// Visits one outcome-evidence binary block.
-    pub fn outcome_evidence_bytes<Tag>(
-        &mut self,
-        slot: OutcomeEvidenceBytesRef<Tag>,
-    ) -> Option<&'storage [u8]>
-    where
-        Tag: Copy + Send + Sync + 'static,
-    {
-        bytes_view(self.raw.outcome_evidence(slot.raw)?)
-    }
-
-    /// Visits one outcome-evidence UTF-8 block.
-    pub fn outcome_evidence_utf8<Tag>(
-        &mut self,
-        slot: OutcomeEvidenceUtf8Ref<Tag>,
-    ) -> Option<&'storage str>
-    where
-        Tag: Copy + Send + Sync + 'static,
-    {
-        utf8_view(self.raw.outcome_evidence(slot.raw)?)
-    }
-
-    /// Visits one outcome-evidence record block.
-    pub fn outcome_evidence_records<Tag>(
-        &mut self,
-        slot: OutcomeEvidenceRecordRef<Tag>,
-    ) -> Option<OutcomeEvidenceRecordView<'storage>>
-    where
-        Tag: Copy + Send + Sync + 'static,
-    {
-        outcome_evidence_record_view(self.raw.outcome_evidence(slot.raw)?)
-    }
-}
-
-/// Read-only candidate session used to prove exact outcome-evidence reachability.
-pub struct StoreEvidenceValidationSession<'session, 'storage> {
-    pub(super) raw: &'session mut RetainedEvidenceClosureSession<'storage, StoredBlock>,
-}
-
-impl<'storage> StoreEvidenceValidationSession<'_, 'storage> {
-    /// Visits one outcome-evidence scalar sequence.
-    pub fn sequence<T: StoredScalar, Tag>(
-        &mut self,
-        slot: OutcomeEvidenceSequenceRef<T, Tag>,
-    ) -> Option<SequenceView<'storage, T>>
-    where
-        Tag: Copy + Send + Sync + 'static,
-    {
-        sequence_view(self.raw.outcome_evidence(slot.raw)?)
-    }
-
-    /// Visits one outcome-evidence binary block.
-    pub fn bytes<Tag>(&mut self, slot: OutcomeEvidenceBytesRef<Tag>) -> Option<&'storage [u8]>
-    where
-        Tag: Copy + Send + Sync + 'static,
-    {
-        bytes_view(self.raw.outcome_evidence(slot.raw)?)
-    }
-
-    /// Visits one outcome-evidence UTF-8 block.
-    pub fn utf8<Tag>(&mut self, slot: OutcomeEvidenceUtf8Ref<Tag>) -> Option<&'storage str>
-    where
-        Tag: Copy + Send + Sync + 'static,
-    {
-        utf8_view(self.raw.outcome_evidence(slot.raw)?)
-    }
-
-    /// Visits one outcome-evidence record block.
-    pub fn records<Tag>(
-        &mut self,
-        slot: OutcomeEvidenceRecordRef<Tag>,
-    ) -> Option<OutcomeEvidenceRecordView<'storage>>
-    where
-        Tag: Copy + Send + Sync + 'static,
-    {
-        outcome_evidence_record_view(self.raw.outcome_evidence(slot.raw)?)
-    }
-}
-
-/// Destination that rejected a concrete retained store action.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StoreDestination {
-    Canonical,
-    OutcomeEvidence,
-}
+use crate::ledger::LedgerCause;
+use crate::retained::{AccountPoisoned, RetainedAllocationError, RetainedWriterError};
+use std::fmt;
 
 /// Failure issued by one borrowed operation-work capability.
 ///
@@ -210,31 +13,19 @@ pub enum StoreDestination {
 /// cause captured from another operation from being replayed as current cancellation or budget
 /// evidence.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StoreWorkError<P = StorePhaseKey, D = StoreDimensionKey> {
-    cause: StoreRuntimeError<P, D>,
+pub struct StoreWorkError<D = StoreDimensionKey> {
+    cause: StoreRuntimeError<D>,
 }
 
-impl<P, D> StoreWorkError<P, D> {
-    pub(in crate::concrete_store) fn from_runtime(cause: StoreRuntimeError<P, D>) -> Self {
+impl<D> StoreWorkError<D> {
+    pub(in crate::concrete_store) fn from_runtime(cause: StoreRuntimeError<D>) -> Self {
         Self { cause }
     }
 
-    pub fn runtime_cause(&self) -> Option<&StoreRuntimeError<P, D>> {
+    pub fn runtime_cause(&self) -> Option<&StoreRuntimeError<D>> {
         match &self.cause {
             StoreRuntimeError::Control(_) | StoreRuntimeError::Ledger(_) => None,
             cause => Some(cause),
-        }
-    }
-
-    pub(super) const fn control(cause: ControlCause) -> Self {
-        Self {
-            cause: StoreRuntimeError::Control(cause),
-        }
-    }
-
-    pub(super) const fn ledger(cause: LedgerCause<D>) -> Self {
-        Self {
-            cause: StoreRuntimeError::Ledger(cause),
         }
     }
 
@@ -254,12 +45,12 @@ impl<P, D> StoreWorkError<P, D> {
         }
     }
 
-    pub(super) fn into_runtime(self) -> StoreRuntimeError<P, D> {
+    pub(super) fn into_runtime(self) -> StoreRuntimeError<D> {
         self.cause
     }
 }
 
-impl<P: fmt::Debug, D: fmt::Debug> fmt::Display for StoreWorkError<P, D> {
+impl<D: fmt::Debug> fmt::Display for StoreWorkError<D> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.cause {
             StoreRuntimeError::Control(cause) => {
@@ -273,7 +64,7 @@ impl<P: fmt::Debug, D: fmt::Debug> fmt::Display for StoreWorkError<P, D> {
     }
 }
 
-impl<P: fmt::Debug + 'static, D: fmt::Debug + 'static> std::error::Error for StoreWorkError<P, D> {
+impl<D: fmt::Debug + 'static> std::error::Error for StoreWorkError<D> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match &self.cause {
             StoreRuntimeError::Control(cause) => Some(cause),
@@ -283,121 +74,20 @@ impl<P: fmt::Debug + 'static, D: fmt::Debug + 'static> std::error::Error for Sto
     }
 }
 
-impl<P, D> From<StoreWorkError<P, D>> for StoreRuntimeError<P, D> {
-    fn from(cause: StoreWorkError<P, D>) -> Self {
+impl<D> From<StoreWorkError<D>> for StoreRuntimeError<D> {
+    fn from(cause: StoreWorkError<D>) -> Self {
         cause.into_runtime()
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum StoreControlledErrorCause {
-    Build(StoreBuildError),
-    Work(StoreWorkError),
-}
-
-/// Failure vocabulary available inside one operation-controlled store callback.
-///
-/// Downstream code can create only ordinary writer failures through [`StoreBuildError`].
-/// Cancellation and budget failures originate from the borrowed retained-store work control as
-/// [`StoreWorkError`] values and remain subject to sticky same-capability verification.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StoreControlledError {
-    cause: StoreControlledErrorCause,
-}
-
-impl StoreControlledError {
-    /// Returns the ordinary writer failure, when construction rejected its input.
-    pub const fn build_cause(&self) -> Option<&StoreBuildError> {
-        match &self.cause {
-            StoreControlledErrorCause::Build(cause) => Some(cause),
-            StoreControlledErrorCause::Work(_) => None,
-        }
-    }
-
-    /// Returns the operation control failure, when polling observed a terminal state.
-    pub const fn control_cause(&self) -> Option<&ControlCause> {
-        match &self.cause {
-            StoreControlledErrorCause::Work(cause) => cause.control_cause(),
-            StoreControlledErrorCause::Build(_) => None,
-        }
-    }
-
-    /// Returns the work-ledger failure, when observed work could not be charged.
-    pub const fn ledger_cause(&self) -> Option<&LedgerCause<StoreDimensionKey>> {
-        match &self.cause {
-            StoreControlledErrorCause::Work(cause) => cause.ledger_cause(),
-            StoreControlledErrorCause::Build(_) => None,
-        }
-    }
-
-    pub(super) fn into_build_or_work(self) -> Result<StoreBuildError, StoreWorkError> {
-        match self.cause {
-            StoreControlledErrorCause::Build(cause) => Ok(cause),
-            StoreControlledErrorCause::Work(cause) => Err(cause),
-        }
-    }
-}
-
-impl From<StoreBuildError> for StoreControlledError {
-    fn from(cause: StoreBuildError) -> Self {
-        Self {
-            cause: StoreControlledErrorCause::Build(cause),
-        }
-    }
-}
-
-impl From<StoreWorkError> for StoreControlledError {
-    fn from(cause: StoreWorkError) -> Self {
-        Self {
-            cause: StoreControlledErrorCause::Work(cause),
-        }
-    }
-}
-
-impl fmt::Display for StoreControlledError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.cause {
-            StoreControlledErrorCause::Build(cause) => cause.fmt(formatter),
-            StoreControlledErrorCause::Work(cause) => cause.fmt(formatter),
-        }
-    }
-}
-
-impl std::error::Error for StoreControlledError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match &self.cause {
-            StoreControlledErrorCause::Build(cause) => Some(cause),
-            StoreControlledErrorCause::Work(cause) => Some(cause),
-        }
     }
 }
 
 /// Public failure vocabulary for the concrete retained store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum StoreRuntimeError<P = StorePhaseKey, D = StoreDimensionKey> {
+pub enum StoreRuntimeError<D = StoreDimensionKey> {
     Plan(StorePlanError),
-    BatchCapacity,
     BatchAllocationFailed,
     Control(ControlCause),
     Ledger(LedgerCause<D>),
-    ForeignPhaseDomain {
-        phase: P,
-    },
-    ForeignDimensionDomain {
-        dimension: D,
-    },
-    /// Semantic phase completion attempted to move backward in the frozen catalog.
-    PhaseCompletionRegression {
-        last_completed_phase: P,
-        phase: P,
-    },
-    /// A reversible publication transaction currently seals semantic phase completion.
-    PhaseCompletionPublicationPending,
-    /// Durable publication permanently sealed semantic phase completion.
-    PhaseCompletionPublicationCompleted,
-    /// The frozen semantic phase catalog violated its internal position invariant.
-    PhaseCompletionCatalogShapeMismatch,
     /// The physical account is permanently quarantined; the snapshot retains its first evidence.
     AccountPoisoned(AccountPoisoned),
     /// The account was quarantined after this action's physical admission. The retained charge
@@ -412,27 +102,14 @@ pub enum StoreRuntimeError<P = StorePhaseKey, D = StoreDimensionKey> {
         requested: u64,
         limit: u64,
     },
-    Build(StoreBuildError),
     BuilderPanicked,
     /// Trusted retained-store construction violated a prequalified internal invariant.
     ConstructionInvariantUnverified,
     AllocationFailed,
-    SlotLimit {
-        destination: StoreDestination,
-    },
-    WrongOutcomeMode,
     InvalidSourceSlot,
     ForeignAccount,
     MembershipExhausted,
-    InvalidPublicationPlan,
-    /// Retained storage destruction could not prove that its storage, attribution, and admission
-    /// lease were released.
-    ///
-    /// The assembly is poisoned and cannot be retried. No success, rich-failure, or fallback
-    /// owner can subsequently be produced from it. The affected physical account and operation
-    /// runtime must be quarantined because the uncertain charge is deliberately retained
-    /// fail-closed.
-    StorageDropUnverified,
+    InvalidStoragePlan,
     /// The retained ownership graph could not be proven before attribution. The affected account
     /// is quarantined and any structurally coupled storage remains fail-closed.
     OwnershipUnverified,
@@ -441,53 +118,25 @@ pub enum StoreRuntimeError<P = StorePhaseKey, D = StoreDimensionKey> {
     ChargeReleaseUnverified,
     /// A controlled callback rejected the success path while preserving evidence publication.
     SuccessOutcomeRejected,
-    /// Metered canonical validation could not prove the root-derived closure or visit protocol.
-    CanonicalValidationContractRejected,
-    /// A callback returned a control or ledger cause that its current capability did not issue.
-    UnverifiedControlledCause,
     /// Another producer observed-work owner is still unresolved.
     ObservedWorkOutstanding,
     /// Producer completion exceeded the action's admitted observed-work envelope.
     ObservedWorkExceedsAdmitted,
     /// Exact producer work completion left part of the admitted envelope unfinished.
     ObservedWorkIncomplete,
-    FallbackOnly,
-    Poisoned,
+    ExecutionStopped,
 }
 
-impl<P: fmt::Debug, D: fmt::Debug> fmt::Display for StoreRuntimeError<P, D> {
+impl<D: fmt::Debug> fmt::Display for StoreRuntimeError<D> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Plan(cause) => write!(formatter, "invalid retained store plan: {cause}"),
-            Self::BatchCapacity => formatter.write_str("retained store batch capacity is invalid"),
             Self::BatchAllocationFailed => {
                 formatter.write_str("retained store batch allocation failed")
             }
             Self::Control(cause) => write!(formatter, "retained store control rejected work: {cause}"),
             Self::Ledger(cause) => {
                 write!(formatter, "retained store ledger rejected action: {cause}")
-            }
-            Self::ForeignPhaseDomain { phase } => write!(
-                formatter,
-                "retained store phase {phase:?} belongs to another key domain"
-            ),
-            Self::ForeignDimensionDomain { dimension } => write!(
-                formatter,
-                "retained store dimension {dimension:?} belongs to another key domain"
-            ),
-            Self::PhaseCompletionRegression {
-                last_completed_phase,
-                phase,
-            } => write!(
-                formatter,
-                "retained store phase {phase:?} precedes completed phase {last_completed_phase:?}"
-            ),
-            Self::PhaseCompletionPublicationPending => formatter
-                .write_str("retained store phase completion is sealed by pending publication"),
-            Self::PhaseCompletionPublicationCompleted => formatter
-                .write_str("retained store phase completion is sealed by durable publication"),
-            Self::PhaseCompletionCatalogShapeMismatch => {
-                formatter.write_str("retained store phase completion catalog shape is inconsistent")
             }
             Self::AccountPoisoned(cause) => cause.fmt(formatter),
             Self::AccountPoisonedWithRetainedCharge(cause) => write!(
@@ -503,7 +152,6 @@ impl<P: fmt::Debug, D: fmt::Debug> fmt::Display for StoreRuntimeError<P, D> {
                 formatter,
                 "retained store requested {requested} allocations above limit {limit}"
             ),
-            Self::Build(cause) => cause.fmt(formatter),
             Self::BuilderPanicked => formatter.write_str(
                 "retained store builder panicked; its physical charge remains fail-closed",
             ),
@@ -513,22 +161,13 @@ impl<P: fmt::Debug, D: fmt::Debug> fmt::Display for StoreRuntimeError<P, D> {
             Self::AllocationFailed => {
                 formatter.write_str("retained store allocation failed before payload construction")
             }
-            Self::SlotLimit { destination } => {
-                write!(formatter, "retained {destination:?} block table is full")
-            }
-            Self::WrongOutcomeMode => {
-                formatter.write_str("canonical storage requires a success-capable publication")
-            }
             Self::InvalidSourceSlot => formatter.write_str("retained source reference is invalid"),
             Self::ForeignAccount => formatter.write_str("retained source uses a foreign account"),
             Self::MembershipExhausted => {
                 formatter.write_str("retained publication identity space is exhausted")
             }
-            Self::InvalidPublicationPlan => {
-                formatter.write_str("retained publication plan is inconsistent")
-            }
-            Self::StorageDropUnverified => {
-                formatter.write_str("retained storage release could not be verified")
+            Self::InvalidStoragePlan => {
+                formatter.write_str("retained storage plan is inconsistent")
             }
             Self::OwnershipUnverified => {
                 formatter.write_str("retained ownership could not be verified")
@@ -539,12 +178,6 @@ impl<P: fmt::Debug, D: fmt::Debug> fmt::Display for StoreRuntimeError<P, D> {
             Self::SuccessOutcomeRejected => {
                 formatter.write_str("retained store success outcome was already rejected")
             }
-            Self::CanonicalValidationContractRejected => formatter.write_str(
-                "retained store canonical validation contract was not satisfied",
-            ),
-            Self::UnverifiedControlledCause => formatter.write_str(
-                "retained store callback returned an unverified control or ledger cause",
-            ),
             Self::ObservedWorkOutstanding => {
                 formatter.write_str("retained store producer has unresolved observed work")
             }
@@ -553,23 +186,19 @@ impl<P: fmt::Debug, D: fmt::Debug> fmt::Display for StoreRuntimeError<P, D> {
             ),
             Self::ObservedWorkIncomplete => formatter
                 .write_str("retained store observed work did not complete its admitted envelope"),
-            Self::FallbackOnly => {
-                formatter.write_str("retained store is restricted to minimal fallback")
+            Self::ExecutionStopped => {
+                formatter.write_str("the original operation no longer admits execution")
             }
-            Self::Poisoned => formatter.write_str("retained store ownership is poisoned"),
         }
     }
 }
 
-impl<P: fmt::Debug + 'static, D: fmt::Debug + 'static> std::error::Error
-    for StoreRuntimeError<P, D>
-{
+impl<D: fmt::Debug + 'static> std::error::Error for StoreRuntimeError<D> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Plan(cause) => Some(cause),
             Self::Control(cause) => Some(cause),
             Self::Ledger(cause) => Some(cause),
-            Self::Build(cause) => Some(cause),
             Self::AccountPoisoned(cause) | Self::AccountPoisonedWithRetainedCharge(cause) => {
                 Some(cause)
             }
@@ -578,12 +207,10 @@ impl<P: fmt::Debug + 'static, D: fmt::Debug + 'static> std::error::Error
     }
 }
 
-pub(super) fn map_allocation_error<P, D>(
-    error: &RetainedAllocationError,
-) -> StoreRuntimeError<P, D> {
+pub(super) fn map_allocation_error<D>(error: &RetainedAllocationError) -> StoreRuntimeError<D> {
     match error {
         RetainedAllocationError::InlinePayloadTooLarge { .. } => {
-            StoreRuntimeError::InvalidPublicationPlan
+            StoreRuntimeError::InvalidStoragePlan
         }
         RetainedAllocationError::AccountPoisoned(cause) => {
             StoreRuntimeError::AccountPoisoned(*cause)
@@ -604,10 +231,6 @@ pub(super) fn map_allocation_error<P, D>(
                 limit: *limit,
             }
         }
-        RetainedAllocationError::Build(code) => {
-            StoreRuntimeError::Build(StoreBuildError::from_raw(code.code()))
-        }
-        RetainedAllocationError::BuilderPanicked => StoreRuntimeError::BuilderPanicked,
         RetainedAllocationError::ConstructionInvariantUnverified => {
             StoreRuntimeError::ConstructionInvariantUnverified
         }
@@ -618,75 +241,12 @@ pub(super) fn map_allocation_error<P, D>(
     }
 }
 
-pub(super) fn map_writer_error<P, D: Clone>(
-    error: &RetainedWriterError<D>,
-) -> StoreRuntimeError<P, D> {
+pub(super) fn map_writer_error<D: Clone>(error: &RetainedWriterError<D>) -> StoreRuntimeError<D> {
     match error {
-        RetainedWriterError::BatchCapacity => StoreRuntimeError::BatchCapacity,
-        RetainedWriterError::BatchAllocationFailed => StoreRuntimeError::BatchAllocationFailed,
         RetainedWriterError::Ledger(cause) => StoreRuntimeError::Ledger(cause.clone()),
         RetainedWriterError::AccountPoisoned(cause) => StoreRuntimeError::AccountPoisoned(*cause),
         RetainedWriterError::Physical(cause) => map_allocation_error(cause),
-        RetainedWriterError::AttributionBatchFull
-        | RetainedWriterError::CommitmentBatchFull
-        | RetainedWriterError::InvalidPublicationPlan => StoreRuntimeError::InvalidPublicationPlan,
         RetainedWriterError::ForeignAccount => StoreRuntimeError::ForeignAccount,
-        RetainedWriterError::MembershipExhausted => StoreRuntimeError::MembershipExhausted,
-        RetainedWriterError::StorageDropUnverified => StoreRuntimeError::StorageDropUnverified,
         RetainedWriterError::OwnershipUnverified => StoreRuntimeError::OwnershipUnverified,
-        RetainedWriterError::ChargeReleaseUnverified => StoreRuntimeError::ChargeReleaseUnverified,
     }
-}
-
-pub(super) fn map_phase_completion_error<P, D>(
-    error: PhaseCompletionError<P>,
-) -> StoreRuntimeError<P, D> {
-    match error {
-        PhaseCompletionError::PublicationPending => {
-            StoreRuntimeError::PhaseCompletionPublicationPending
-        }
-        PhaseCompletionError::PublicationCompleted => {
-            StoreRuntimeError::PhaseCompletionPublicationCompleted
-        }
-        PhaseCompletionError::UnknownPhase { .. } => {
-            StoreRuntimeError::Ledger(LedgerCause::UnknownPhase)
-        }
-        PhaseCompletionError::Regression {
-            last_completed_phase,
-            phase,
-        } => StoreRuntimeError::PhaseCompletionRegression {
-            last_completed_phase,
-            phase,
-        },
-        PhaseCompletionError::CatalogShapeMismatch => {
-            StoreRuntimeError::PhaseCompletionCatalogShapeMismatch
-        }
-    }
-}
-
-pub(super) fn map_publication_error(
-    error: &RetainedPublicationError<StoreDimensionKey>,
-) -> StoreRuntimeError {
-    match error {
-        RetainedPublicationError::Writer(cause) => map_writer_error(cause),
-        RetainedPublicationError::CanonicalSlotLimit => StoreRuntimeError::SlotLimit {
-            destination: StoreDestination::Canonical,
-        },
-        RetainedPublicationError::OutcomeEvidenceSlotLimit => StoreRuntimeError::SlotLimit {
-            destination: StoreDestination::OutcomeEvidence,
-        },
-        RetainedPublicationError::WrongOutcomeMode => StoreRuntimeError::WrongOutcomeMode,
-        RetainedPublicationError::SuccessOutcomeRejected => {
-            StoreRuntimeError::SuccessOutcomeRejected
-        }
-        RetainedPublicationError::InvalidSourceSlot => StoreRuntimeError::InvalidSourceSlot,
-        RetainedPublicationError::FailureTerminalWorkSealed => StoreRuntimeError::FallbackOnly,
-        RetainedPublicationError::Poisoned => StoreRuntimeError::Poisoned,
-    }
-}
-
-pub(super) fn publication_error_requires_containment(
-    error: &RetainedPublicationError<StoreDimensionKey>,
-) -> bool {
-    retained_publication_error_requires_containment(error)
 }

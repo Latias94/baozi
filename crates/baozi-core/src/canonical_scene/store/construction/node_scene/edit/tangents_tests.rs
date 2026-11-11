@@ -43,7 +43,7 @@ impl TypedStorageBuildControl for Control {
     }
 }
 
-fn source_scene(account: &PhysicalStorageAccount, had_tangent: bool) -> NodeSceneSuccessParts {
+fn source_scene(account: PhysicalStorageAccount, had_tangent: bool) -> NodeSceneSuccessParts {
     let positions = [0.0; 12];
     let second_positions = [0.0; 9];
     let vertex_normals = [0.0, 0.0, 1.0].repeat(4);
@@ -186,10 +186,7 @@ fn source_scene(account: &PhysicalStorageAccount, had_tangent: bool) -> NodeScen
         AnimationAuthoringBatch::empty(),
         profile,
     );
-    let mut invocation_root_1 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let draft = NodeSceneTestTransaction::with_account(
-        &mut invocation_root_1,
         account,
         test_limits(),
         input,
@@ -200,7 +197,7 @@ fn source_scene(account: &PhysicalStorageAccount, had_tangent: bool) -> NodeScen
     .unwrap();
     successful_parts(
         draft
-            .publish_with_generation_source_for_test(SceneGenerationId::reserve)
+            .complete_with_generation_source_for_test(SceneGenerationId::reserve)
             .unwrap(),
     )
 }
@@ -210,7 +207,7 @@ fn retained_tangent_ancestry_uses_only_the_selected_domains_and_maps_all_owners(
     for had_tangent in [false, true] {
         let factory = test_factory();
         let account = test_account(&factory, 1_024);
-        let source = source_scene(&account, had_tangent);
+        let source = source_scene(account, had_tangent);
         let input = ValidatedScene::from_node_scene(source.scene);
         let mut replacement = SceneGeometryReplacement::new(
             input
@@ -329,13 +326,20 @@ fn retained_tangent_ancestry_uses_only_the_selected_domains_and_maps_all_owners(
             input.as_node_scene().tables.profile.metadata.as_ref(),
             output.output().profile.metadata.as_ref()
         ));
+        assert!(
+            !input
+                .as_node_scene()
+                .lineage()
+                .account()
+                .snapshot()
+                .poisoned()
+        );
         drop(input);
         drop(source.report);
         for parent in expected {
             assert!(output.output().profile.resolve(parent).is_some());
         }
         drop(output);
-        assert_eq!(account.snapshot().live_retained_bytes(), 0);
-        assert_eq!(account.snapshot().live_retained_allocations(), 0);
+        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 }

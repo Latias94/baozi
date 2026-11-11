@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-08-19
-updated: 2026-11-11
+updated: 2026-11-12
 authors:
   - Codex
 decision_type: architecture
@@ -141,7 +141,7 @@ The public parser contract is `Format::parse(...) -> ParseResult<()>`. The outer
 return `ParseResult<()>`; they install the session's private pending owner rather than returning a
 descriptor. There is no public `SceneDraft` or parser-held candidate to return, clone, or pair later.
 Execution regions end before submission consumes the dormant construction authority. Parser-local
-storage may remain alive to supply borrowed authoring input and is released before terminal freeze.
+storage may remain alive to supply borrowed authoring input and is released before direct completion.
 
 Submission and parser acceptance remain independent. Missing or repeated submission, a latched
 failure, parser error or panic after submission, and extension poison cannot publish. The concrete
@@ -169,10 +169,27 @@ members, or physical-account authority.
 
 ### Immutability and Edits
 
-A published Scene is immutable. A mutation request compiles into one transaction against an exact
-source generation. Success publishes a new generation; failure leaves the source generation
-unchanged. Storage sharing may be used internally only when ADR 0044's lineage and final-owner rules
-hold. ADR 0032 owns operation-specific remaps, invalidation, and reports.
+A published Scene is immutable. A mutation request uses one source-bound transaction against an exact
+source generation. `build_direct_scene_edit` constructs the real tables and complete evidence through
+short loans of the original `DirectStoreOperation`. Its private `SceneEditCandidate` owns those
+tables, the original operation origin and typed evidence without source or scratch borrows.
+`complete_direct` consumes that same operation; a foreign operation cannot publish the candidate.
+
+Final control and control-owner disposal precede generation reservation and locked account
+eligibility/commit. Changed success binds one accepted generation and lineage by moving the actual
+owners. Postprocess forms its complete owning report before swapping the caller's Scene once.
+Returned errors preserve the original root and generation. Canonical execution that discovers no
+change uses `finish_without_output`, still checking work, cleanup, control and account health while
+issuing no generation or lineage. The earlier lean selection path consumes read-only control without
+starting a canonical operation.
+
+Selected evidence owns admitted typed target rows, Corner origins and Face offsets, with checked
+ranges from the same source mapping. Counts include only nonempty real buffers. Space facts remain
+inline and contribute zero retained evidence members. Selected source projection/precision checks
+belong to its closed writer; Space keeps explicit source/result correspondence. Both use actual
+destination relations. No retained proof, encoded root, assembly, fallback or detached permit
+authorizes completion. ADR 0032 owns operation-specific remaps, invalidation and reports; ADR 0044
+owns lineage and storage-first final release.
 
 ### Private Typed Storage
 
@@ -294,8 +311,8 @@ their existing admitted action before initializing the contiguous F32/F64 pool. 
 slices escape that pool; neither a mutable slice nor an unchecked Vec conversion is available.
 The geometry writer also owns source ranges, coverage, attribute shape/schema, topology,
 sparse index order and primitive index bounds. Final geometry validation closes material and
-instance mesh/node targets against actual destination owners. Other unmigrated domains retain
-their current local checks. Generated unit normals, tangent signs, exact
+instance mesh/node targets against actual destination owners. Other domains likewise qualify local
+values at their actual writers. Generated unit normals, tangent signs, exact
 bit correspondence and spatial overflow/underflow remain separate obligations.
 
 Appearance construction binds the original immutable appearance input and resource snapshot table.
@@ -336,7 +353,8 @@ attempt while retaining original primitive/corner or attribute/scalar/element co
 polling follow the same operation's bounded action frontier; deleted preparation scans do not keep
 their historical counts. Geometry, appearance and animation final relation work is derived from actual output
 rows per invocation instead of inherited scalar/layout schedules. The selected-edit
-`typed-scene-preparation-actions/v13` contract describes the concrete construction, validation and publication actions.
+`typed-scene-preparation-actions/v14` contract (catalog revision 2) describes the concrete
+construction, relation, sharing and typed evidence actions.
 
 A node-transform edit replaces its node table and shares the unchanged geometry, spatial,
 deformation, and animation owners and both appearance children.
@@ -375,12 +393,15 @@ no record directory, serialized count mirror, canonical slot map, or second owne
 uses that receipt together with the sealed source borrow and the actual closed table fields. Account
 equality alone does not authorize a different source generation.
 
-Successful construction commits one actual Scene output. Real edit evidence retains its operation
-facts and Corner/Face origin relations separately; fresh import does not create an evidence record
-that merely repeats Scene counts. Changed output uses operation's typed-output terminal branch;
-read-only evidence-only success remains available only when there is no changed Scene. The existing
-numerical roots, work controls, physical owners, final eligibility checks, and owned finite failures
-remain responsible for accounting and cleanup.
+Successful construction yields one actual Scene output. Edit evidence owns its real target rows and
+Corner/Face origin buffers, or inline Space facts; fresh import creates no evidence record repeating
+Scene counts. Changed and no-output completion use the same direct operation and original numerical
+ledger. Requested semantic rejection remains provisional under the first trusted runtime cause.
+Completion retires retained attribution, destroys the common ledger before returned physical owners
+can drop weak attribution edges, and moves the originally admitted snapshot backing. Postprocess
+copies scalar resource facts and releases that snapshot owner immediately; table and evidence backing
+remain charged until their last real owners release storage. Startup or finalization containment
+retains its original typed cause and domain when created, without fabricating a terminal snapshot.
 
 The draft revision-1 semantic snapshot continues to use the core-owned encoder consumed through
 `ValidatedScene`, retaining assignment presence, current material groups and emission strength,
@@ -431,7 +452,7 @@ the cutover is reported as accepted; the storage design and this ADR alone are n
 | Construction description and continuation | `baozi-core` | Binds one complete authoring input to its sealed construction and consumes it once |
 | Pending canonical candidate | `baozi-import` session with actual accepted tables | Keeps unpublished ownership private and separate from parser acceptance |
 | Validated Scene | `baozi-core` | Owns one immutable, centrally validated generation |
-| Import orchestration | ADR 0046 | Holds the sole outcome owner and reconciles `ParseResult<()>` before freeze/handoff |
+| Import orchestration | ADR 0046 | Holds the sole outcome owner and reconciles `ParseResult<()>` before consuming direct completion |
 | Ledger accounting | ADR 0047 | Admits and records work, temporary storage, and committed output |
 | Physical retained storage | ADR 0044 | Owns allocation lifetime and cross-generation lineage |
 
@@ -473,7 +494,7 @@ Negative:
 | Risk | Severity | Mitigation |
 | --- | --- | --- |
 | Description, work, and execution drift | Critical | derive all three from one opaque sealed description and contain mismatches |
-| Parser obtains publication authority | Critical | expose outer submission of typed authoring values; keep the candidate and freeze/handoff owners private |
+| Parser obtains publication authority | Critical | expose outer submission of typed authoring values; keep the candidate and consuming completion private |
 | Validation becomes optional | Critical | make publication consume the central validation result structurally |
 | Generation is burned on ordinary rejection | High | reserve only after validation and preserve zero-publication failure paths |
 | Public inspection leaks raw storage | High | expose bounded semantic methods and typed views, never retained blocks |
@@ -504,6 +525,10 @@ Negative:
 - Format, import, facade, snapshot, fuzz, and postprocess consumers use this same Scene model.
 
 ## Amendment History
+
+Entries below retain their source-era terminology. Directory, retained-proof and freeze/handoff
+descriptions are superseded by the current concrete-owner/direct-completion sections above. Historical
+qualification statements do not establish compilation, correctness or performance of the S5 source.
 
 ### 2026-11-02: Rebase the typed directory and current snapshot to draft v1
 
@@ -574,6 +599,7 @@ reservation. Late semantic/limit/control failures retain DraftBuilt and publish 
 The Scene stores actual owners, generation and lineage only. The private candidate has no proof
 slot; readers derive count/target bounds from the same immutable owners. Removed layout/grammar/
 scalar replay and private-corruption tests do not authorize skipping actual source qualification,
-mechanical range checks, public generation lookup or snapshot traversal/digest work. S5's retained
-finite-edit publication mechanism remains until its actual consumers migrate. This amendment
-records implementation design, not final correctness or performance acceptance.
+mechanical range checks, public generation lookup or snapshot traversal/digest work. The retained
+finite-edit publication mechanism described at that checkpoint is superseded by the consuming direct
+edit route above. This amendment records implementation design, not final correctness or performance
+acceptance.

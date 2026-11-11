@@ -2,17 +2,12 @@
 
 mod evidence;
 mod publication;
-mod schema;
 mod selected;
 mod space;
 #[cfg(test)]
 mod tangents_tests;
-mod validation;
 
 pub use publication::*;
-pub use schema::{
-    SceneEditEvidenceTag, SceneGeometryCornerOriginsTag, SceneGeometryFaceOffsetsTag,
-};
 pub use selected::{
     SceneGeometryPlanScratch, SceneGeometryPlanStorage, SceneGeometryReplacement,
     SceneTriangleOrigins,
@@ -44,15 +39,13 @@ use crate::canonical_scene::store::validation::{SceneRelationFailure, validate_s
 use crate::identity::{PrimitiveId, SceneGenerationId};
 use crate::provenance::OptionsDigest;
 use baozi_operation::__retained_store_integration::authority::{
-    FiniteStoreOutputAssembly, StoreOutputExecution, StoreOutputOrigin, StoreOutputPolicy,
-    TypedStoreOutputEvidenceSeal,
+    DirectStoreOperation, StoreOutputExecution, StoreOutputOrigin,
 };
 use baozi_operation::{
-    OperationOwner, ProgressPhase, ProgressUnit, RecordBlock, RetainedStoreFailureTerminalWorkPlan,
-    RetainedStoreFailureTerminalWorkRequirement, StorePlanError, StoreRuntimeError, StoreWorkError,
+    OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey, StorePhaseKey,
+    StoreRuntimeError, StoreWorkError,
 };
 use thiserror::Error;
-use validation::SceneEditHandoffFacts;
 
 #[derive(Clone, Copy)]
 enum EditRequest<'a> {
@@ -68,17 +61,6 @@ enum EditRequest<'a> {
 pub enum SceneEditTarget {
     Primitive(PrimitiveId),
     WholeScene(SceneGenerationId),
-}
-
-impl EditRequest<'_> {
-    fn target(self) -> SceneEditTarget {
-        match self {
-            Self::Selection { replacements, .. } => {
-                SceneEditTarget::WholeScene(replacements[0].target.generation())
-            }
-            Self::ConvertSpace(v) => SceneEditTarget::WholeScene(v.input.generation()),
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -101,21 +83,20 @@ impl EditStoragePlan<'_> {
         output: &crate::canonical_scene::store::typed_storage::SceneTables,
     ) -> Option<evidence::SceneEditFacts> {
         match (self, replacement) {
-            (
-                Self::Selection(plan),
-                EditRequest::Selection {
-                    replacements,
-                    digest,
-                },
-            ) => {
-                let (corners, faces) = selected::evidence_counts(plan)?;
-                Some(evidence::SceneEditFacts {
-                    words: [
-                        schema::OPERATION_SELECTION,
-                        replacements.len() as u32,
-                        1,
-                        plan.source_geometry().primitives.len() as u32,
-                        u32::try_from(
+            (Self::Selection(plan), EditRequest::Selection { replacements, .. }) => {
+                if !std::ptr::eq(plan.source_geometry(), input.read_geometry())
+                    || !std::ptr::eq(plan.edits(), replacements)
+                {
+                    return None;
+                }
+                Some(evidence::SceneEditFacts::Selection(
+                    evidence::SelectionFacts {
+                        reconstruction_work_items: plan.work(),
+                        reconstructed_primitive_count: u32::try_from(
+                            plan.source_geometry().primitives.len(),
+                        )
+                        .ok()?,
+                        removed_metadata: u32::try_from(
                             input
                                 .tables
                                 .profile
@@ -128,20 +109,8 @@ impl EditStoragePlan<'_> {
                                 )?,
                         )
                         .ok()?,
-                        0,
-                        0,
-                        corners as u32,
-                        faces as u32,
-                        plan.output_attribute_count(),
-                        schema::PRESERVE_VERTEX_IDENTITY
-                            | schema::PRESERVE_SOURCE_FIELDS_BY_ORIGIN
-                            | schema::PRESERVE_SCALAR_BITS_AND_SPARSE_ENCODING,
-                        schema::INVALIDATE_PRIMITIVE_MESH_SCENE_BOUNDS,
-                        0,
-                    ],
-                    digest: evidence::digest_words(digest),
-                    units: [plan.work(), 0],
-                })
+                    },
+                ))
             }
             (Self::ConvertSpace(plan), EditRequest::ConvertSpace(resolved)) => {
                 (std::ptr::eq(input, resolved.input.as_node_scene())
@@ -356,15 +325,13 @@ pub struct SceneEditTransaction<'a> {
 pub struct SceneEditCandidate {
     scene: NodeSceneCandidate,
     origin: StoreOutputOrigin,
-    evidence: TypedStoreOutputEvidenceSeal<RecordBlock, SceneEditEvidenceTag>,
-    handoff: SceneEditHandoffFacts,
+    evidence: evidence::SceneEditEvidenceDraft,
 }
 
 struct BuiltSceneEdit<'a> {
     scene: NodeSceneCandidate,
     origin: StoreOutputOrigin,
     facts: evidence::SceneEditFacts,
-    replacement: EditRequest<'a>,
     storage: EditStoragePlan<'a>,
     source_generation: SceneGenerationId,
 }
@@ -398,27 +365,6 @@ impl<'a> SceneEditTransaction<'a> {
             limits,
             selection_scratch: None,
         }
-    }
-
-    pub const fn max_evidence_members() -> usize {
-        3
-    }
-
-    pub const fn failure_evidence_members() -> usize {
-        1
-    }
-
-    pub const fn failure_field_work() -> u64 {
-        schema::ROOT_FIELDS as u64
-    }
-
-    pub fn failure_terminal_work_requirement()
-    -> Result<RetainedStoreFailureTerminalWorkRequirement, StorePlanError> {
-        RetainedStoreFailureTerminalWorkPlan::requirement_for_evidence_work(
-            Self::failure_evidence_members(),
-            Self::failure_field_work(),
-            Self::failure_field_work(),
-        )
     }
 
     fn require_limit(
@@ -519,43 +465,36 @@ impl<'a> SceneEditTransaction<'a> {
             scene: NodeSceneCandidate::from_tables(tables),
             origin: semantic.origin(),
             facts,
-            replacement: self.replacement,
             storage: plan,
             source_generation: input.generation(),
         })
     }
 }
 
-/// Builds the actual tables and evidence without borrowing source buffers into the candidate.
-pub fn build_finite_scene_edit<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>(
+/// Builds the actual tables and retained evidence on the original source-bound operation.
+pub fn build_direct_scene_edit<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>(
     transaction: SceneEditTransaction<'_>,
-    assembly: &mut FiniteStoreOutputAssembly<'_, O, PP, U>,
-    policy: StoreOutputPolicy,
+    operation: &mut DirectStoreOperation<O, PP, U>,
+    evidence_phase: StorePhaseKey,
+    evidence_dimension: StoreDimensionKey,
 ) -> Result<SceneEditCandidate, SceneEditRejection> {
-    let source = &transaction.input.as_node_scene().lineage;
-    let built = assembly.with_output_execution(policy, Some(source), |execution| {
-        transaction.build(execution)
-    })?;
-    let recipe = evidence::SceneEditEvidenceRecipe::new(built.facts, built.replacement)
-        .map_err(StoreRuntimeError::Plan)?;
-    let receipt = evidence::build_evidence(
-        &mut assembly.ordinary(),
-        &recipe,
-        built.storage,
-        policy.work_dimension,
-    )?;
-    let root = receipt.root();
-    let mut handoff = None;
-    let seal = assembly.validate_typed_evidence(root, |session, root| {
-        handoff =
-            validation::validate_changed_root(session, root, &receipt, built.source_generation);
-        handoff.is_some()
+    let source = transaction.input.as_node_scene().lineage();
+    let built =
+        operation.with_output_execution_from(source, |execution| transaction.build(execution))?;
+    let evidence = operation.with_action_execution(|execution| {
+        evidence::build_evidence(
+            execution,
+            built.storage,
+            built.facts,
+            built.source_generation,
+            evidence_phase,
+            evidence_dimension,
+        )
     })?;
     Ok(SceneEditCandidate {
         scene: built.scene,
         origin: built.origin,
-        evidence: seal,
-        handoff: handoff.ok_or_else(SceneEditRejection::construction_invariant)?,
+        evidence,
     })
 }
 
@@ -665,19 +604,13 @@ mod tests {
     }
 
     #[test]
-    fn evidence_budget_counts_only_actual_edit_members() {
-        assert_eq!(SceneEditTransaction::max_evidence_members(), 3);
-        assert_eq!(SceneEditTransaction::failure_evidence_members(), 1);
-        assert_eq!(SceneEditTransaction::failure_field_work(), 24);
-        let _ = SceneEditTransaction::failure_terminal_work_requirement().unwrap();
-    }
-
-    #[test]
     fn resolved_request_keeps_the_exact_same_generation_source_borrow() {
         let factory = test_factory();
         let account = test_account(&factory, 1_024);
-        let first = build_populated_spatial_scene(&account, &AtomicU64::new(1));
-        let second = build_populated_spatial_scene(&account, &AtomicU64::new(1));
+        let first = build_populated_spatial_scene(account, &AtomicU64::new(1));
+        let second_factory = test_factory();
+        let second =
+            build_populated_spatial_scene(test_account(&second_factory, 1_024), &AtomicU64::new(1));
         let first_scene = ValidatedScene::from_node_scene(first.scene);
         let second_scene = ValidatedScene::from_node_scene(second.scene);
         assert_eq!(first_scene.generation(), second_scene.generation());
@@ -700,10 +633,6 @@ mod tests {
             SceneEditTransaction::space(resolved.unwrap(), SceneValidationLimits::default());
         assert!(std::ptr::eq(transaction.input, &first_scene));
         assert!(!std::ptr::eq(transaction.input, &second_scene));
-        assert_eq!(
-            transaction.replacement.target(),
-            SceneEditTarget::WholeScene(first_scene.generation())
-        );
         let mut control = Control::default();
         let storage = SceneSpacePlan::try_new(
             &first_scene.as_node_scene().tables,
@@ -731,15 +660,15 @@ mod tests {
         drop(second_scene);
         drop(first.report);
         drop(second.report);
-        assert_eq!(account.snapshot().live_retained_bytes(), 0);
-        assert_eq!(account.snapshot().live_retained_allocations(), 0);
+        assert_eq!(factory.snapshot().live_accounts(), 0);
+        assert_eq!(second_factory.snapshot().live_accounts(), 0);
     }
 
     #[test]
     fn explicit_source_assumptions_are_a_changed_declaration_with_a_fixed_options_digest() {
         let factory = test_factory();
         let account = test_account(&factory, 1_024);
-        let source = build_single_trs_scene(&account, &AtomicU64::new(1));
+        let source = build_single_trs_scene(account, &AtomicU64::new(1));
         let scene = ValidatedScene::from_node_scene(source.scene);
         assert!(matches!(
             resolve_scene_space_conversion(&scene, TargetSpace::STANDARD, None),
@@ -777,36 +706,25 @@ mod tests {
                 0x29, 0xc9, 0xeb, 0x2a,
             ]
         );
-        let facts = evidence::SceneEditFacts::space(resolved);
-        assert_eq!(facts.units, [1.0_f64.to_bits(); 2]);
-        assert_eq!(
-            facts.words,
-            [
-                schema::OPERATION_SPACE_CONVERSION,
-                1,
-                3,
-                6,
-                2,
-                1,
-                3,
-                6,
-                2,
-                31,
-                0,
-                0,
-                0
-            ]
-        );
+        let evidence::SceneEditFacts::SpaceConversion(facts) =
+            evidence::SceneEditFacts::space(resolved)
+        else {
+            panic!("space conversion facts")
+        };
+        assert_eq!(facts.source, TargetSpace::STANDARD);
+        assert_eq!(facts.target, TargetSpace::STANDARD);
+        assert_eq!(facts.assumed_mask, 31);
+        assert!(!facts.reverse_winding);
         drop(scene);
         drop(source.report);
-        assert_eq!(account.snapshot().live_retained_bytes(), 0);
+        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 
     #[test]
     fn numeric_conversion_admits_camera_frames_and_winding_only_preserves_values() {
         let factory = test_factory();
         let account = test_account(&factory, 1_024);
-        let source = build_populated_spatial_scene(&account, &AtomicU64::new(1));
+        let source = build_populated_spatial_scene(account, &AtomicU64::new(1));
         let scene = ValidatedScene::from_node_scene(source.scene);
         let scale = TargetSpace::try_new(
             Handedness::Right,
@@ -864,6 +782,6 @@ mod tests {
         );
         drop(scene);
         drop(source.report);
-        assert_eq!(account.snapshot().live_retained_bytes(), 0);
+        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 }

@@ -27,8 +27,8 @@ pub(in crate::canonical_scene::store) mod snapshot;
 mod test_support;
 #[cfg(test)]
 pub(in crate::canonical_scene::store) use test_support::{
-    NodeSceneConstructionTerminal, NodeSceneDraftBuild, NodeSceneFailure, NodeSceneSuccessParts,
-    NodeSceneTestTransaction, PendingNodeSceneDraft, PreparedNodeSceneFailure, SceneParseOutcome,
+    NodeSceneConstructionTerminal, NodeSceneDraftBuild, NodeSceneSuccessParts,
+    NodeSceneTestTransaction, PendingNodeSceneDraft,
 };
 #[cfg(test)]
 mod tests;

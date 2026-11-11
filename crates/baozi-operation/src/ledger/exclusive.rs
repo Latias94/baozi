@@ -73,8 +73,9 @@ impl<O, P, D> Ledger<O, P, D> {
         LedgerReadView {
             identity: self.identity,
             work: self.work.as_read(&self.work_catalog),
-            storage: storage::StorageRef::Dynamic(&self.state),
+            storage: storage::StorageRef(&self.state),
             phases: &self.phase_catalogue,
+            #[cfg(test)]
             operation_live_byte_limit: self.operation_live_byte_limit,
             owner: PhantomData,
         }
@@ -87,7 +88,7 @@ impl<O: OperationOwner, P: Copy + Ord, D: Copy + Ord + fmt::Debug> Ledger<O, P, 
             self.identity,
             self.work.view(&self.work_catalog),
             ExclusiveStorage::new(
-                StorageOwner::Dynamic(&mut self.state),
+                StorageOwner(&mut self.state),
                 &self.phase_catalogue,
                 &self.work_catalog,
                 self.operation_live_byte_limit,
@@ -95,6 +96,7 @@ impl<O: OperationOwner, P: Copy + Ord, D: Copy + Ord + fmt::Debug> Ledger<O, P, 
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn split_internal(
         &mut self,
     ) -> (InternalWork<'_, D>, ExclusiveStorage<'_, O, P, D>) {
@@ -125,48 +127,6 @@ impl<D: Copy + Ord + fmt::Debug> ExclusiveWork<'_, D> {
         self.work.charge_attempted_dimensions(dimensions, amounts)
     }
 
-    pub(crate) fn reserve_operation_attribution<
-        Destination: PublicationDestination,
-        O: OperationOwner,
-        P: Copy + Ord,
-    >(
-        &self,
-        storage: &mut ExclusiveStorage<'_, O, P, D>,
-        phase: P,
-        dimension: D,
-        bytes: u64,
-    ) -> Result<OperationAttributionReservation<O, P, D, Destination>, LedgerCause<D>> {
-        if self.work.header.integrity_fault || self.work.rows.len() != self.work.catalog.len() {
-            return Err(LedgerCause::FinalSnapshotShapeMismatch);
-        }
-        let admission =
-            Ledger::<O, P, D>::storage_admission_for_mode::<Destination>(self.work.header.mode)?;
-        Ledger::<O, P, D>::reserve_selected_core(
-            storage.state.reborrow(),
-            storage.operation_live_byte_limit,
-            phase,
-            dimension,
-            bytes,
-            admission,
-            ReservationPositions {
-                dimension: storage
-                    .catalog
-                    .binary_search(&dimension)
-                    .map_err(|_| LedgerCause::UnknownDimension { dimension }),
-                phase: storage
-                    .phases
-                    .iter()
-                    .find(|entry| entry.phase == phase)
-                    .map(|entry| entry.state_position)
-                    .ok_or(LedgerCause::UnknownPhase),
-            },
-        )
-        .map(|core| OperationAttributionReservation {
-            core,
-            destination: PhantomData,
-        })
-    }
-
     pub(crate) fn bind<const N: usize>(
         &self,
         dimensions: [D; N],
@@ -177,15 +137,6 @@ impl<D: Copy + Ord + fmt::Debug> ExclusiveWork<'_, D> {
     }
 
     #[cfg(test)]
-    pub(crate) fn bind_protected<const N: usize>(
-        &self,
-        dimensions: [D; N],
-    ) -> Result<WorkLayout<N>, LedgerCause<D>> {
-        let layout = WorkLayout::bind(self.catalog, &dimensions, WorkGrant::Protected)?;
-        layout.validate_active(&self.work)?;
-        Ok(layout)
-    }
-
     pub(crate) fn validate_layout<const N: usize>(
         &self,
         layout: WorkLayout<N>,

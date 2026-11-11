@@ -10,17 +10,13 @@ pub use error::{SpaceConversionCause, SpaceConversionFailure};
 pub use report::SpaceConversionReport;
 
 use baozi_core::__scene_integration::integration::{
-    SceneEditEvidence, resolve_scene_space_conversion, scene_output_lineage,
+    SceneEditEvidence, resolve_scene_space_conversion,
 };
 use baozi_core::{TargetSpace, ValidatedScene};
-use baozi_operation::__retained_store_integration::authority::{
-    FiniteRetainedStoreStartPlan, FiniteStoreEntry, FiniteStoreLedgerPlan,
-};
 
 use crate::operation::runtime::{EditInvocationError, REJECTION_CODE, plan_runtime, run_unit};
 use crate::scene_edit::{
-    EditCause, EditFailure, EditTerminal, PreparedEdit, build_changed, finish_changed, finish_step,
-    reject_operation,
+    EditCause, EditFailure, EditTerminal, PreparedEdit, build_changed, finish_changed,
 };
 use crate::{PostProcessControl, PostProcessReport, PostProcessRunError};
 
@@ -64,10 +60,13 @@ pub fn convert_scene_space(
 ) -> Result<PostProcessReport, PostProcessRunError> {
     #[cfg(feature = "tracing")]
     let _span = tracing::info_span!("baozi.postprocess.convert_space").entered();
-    let writer_limits = crate::operation::runtime::writer_limits()
-        .map_err(|_| PostProcessRunError::ResourcePolicyInitialization)?;
-    let Some((keys, ledger, start)) = plan_runtime(writer_limits) else {
-        return Err(PostProcessRunError::ResourcePolicyInitialization);
+    let plan = match plan_runtime() {
+        Ok(plan) => plan,
+        Err(failure) => {
+            return Err(PostProcessRunError::Invocation {
+                failure: failure.finish_unstarted(control.into_runtime()),
+            });
+        }
     };
     let source_generation = input.generation();
     let mut invocation_error = None;
@@ -76,9 +75,7 @@ pub fn convert_scene_space(
         input,
         options,
         control,
-        keys,
-        ledger,
-        start,
+        plan,
         &mut invocation_error,
         &mut body_cause,
     );
@@ -97,24 +94,16 @@ fn execute_conversion(
     source: &ValidatedScene,
     options: SpaceConversionOptions,
     control: PostProcessControl,
-    keys: crate::operation::runtime::RuntimeKeys,
-    ledger: FiniteStoreLedgerPlan,
-    start: FiniteRetainedStoreStartPlan,
+    plan: crate::operation::runtime::RuntimePlan,
     invocation_error: &mut Option<EditInvocationError>,
     body_cause: &mut Option<SpaceConversionCause>,
 ) -> Result<EditTerminal, EditFailure> {
-    let mut root = crate::operation::runtime::EditRoot::new();
-    let mut entry = FiniteStoreEntry::new(scene_output_lineage(source).account());
-    let mut startup = match root.bind_output(&mut entry, control.into_runtime(), ledger, start) {
-        Ok(startup) => startup,
-        Err(cause) => {
-            return Err(EditFailure::invocation(
-                root.capture_start_error(cause),
-                invocation_error,
-            ));
-        }
+    let keys = plan.keys();
+    let mut operation = match plan.start(source, control.into_runtime()) {
+        Ok(operation) => operation,
+        Err(cause) => return Err(EditFailure::invocation(cause, invocation_error)),
     };
-    let resolved = startup.with_action_execution(keys.work, |runtime| {
+    let resolved = operation.with_action_execution(|runtime| {
         run_unit(runtime, || {
             resolve_scene_space_conversion(source, options.target, options.source_assumptions)
         })
@@ -133,47 +122,22 @@ fn execute_conversion(
                     Some(REJECTION_CODE)
                 }
             };
-            let pending = startup.defer_until_body_cleanup(requested);
-            let facts = finish_step(
-                || crate::operation::runtime::finish_unattached(&mut root, &mut entry, pending),
-                invocation_error,
-            )?;
-            return crate::scene_edit::finish_read_only(facts);
+            return crate::scene_edit::finish_read_only(operation, requested, invocation_error);
         }
     };
-    let operation = match startup.attach() {
-        Ok(operation) => operation,
-        Err(cause) => {
-            return Err(EditFailure::invocation(
-                root.capture_start_error(cause),
-                invocation_error,
-            ));
-        }
-    };
-    let evidence_plan = match keys.evidence_plan() {
-        Ok(plan) => plan,
-        Err(cause) => {
-            *body_cause = Some(baozi_operation::StoreRuntimeError::Plan(cause).into());
-            return reject_operation(operation, invocation_error);
-        }
-    };
-    let mut assembly = finish_step(
-        || operation.try_output_assembly(keys.output_policy(), Some(evidence_plan)),
-        invocation_error,
-    )?;
     let candidate = build_changed(
         source,
-        &mut assembly,
+        &mut operation,
         keys,
         PreparedEdit::Space { resolved },
     );
-    finish_changed(candidate, assembly, invocation_error)
+    finish_changed(candidate, operation, invocation_error)
 }
 
 // Build the public result after materialization releases its nested stack frames.
 #[expect(
     clippy::result_large_err,
-    reason = "the public error owns its original invocation residue without allocating"
+    reason = "the public error owns its original invocation failure without allocating"
 )]
 fn finish_conversion(
     input: &mut ValidatedScene,
@@ -215,11 +179,9 @@ fn finish_conversion(
             SpaceConversionCause::Publication,
         ))),
         Err(EditFailure::Invocation) => Err(PostProcessRunError::Invocation {
-            failure: crate::PostProcessInvocationFailure::new(
-                invocation_error
-                    .take()
-                    .expect("the entry owns its original invocation error"),
-            ),
+            failure: invocation_error
+                .take()
+                .expect("the entry owns its original invocation error"),
         }),
         Err(EditFailure::Semantic(error)) => {
             let error = match body_cause {
@@ -242,7 +204,6 @@ fn local_failure(
     let crate::scene_edit::EditSemanticFailure {
         cause: terminal_cause,
         resources,
-        owner,
     } = error;
     let cause = match terminal_cause {
         EditCause::Publication | EditCause::PublicationRejected { .. } => cause,
@@ -251,16 +212,11 @@ fn local_failure(
             _ => SpaceConversionCause::FinalControl,
         },
         cause => {
-            return crate::scene_edit::EditSemanticFailure {
-                cause,
-                resources,
-                owner,
-            }
-            .into();
+            return crate::scene_edit::EditSemanticFailure { cause, resources }.into();
         }
     };
     match resources {
-        Some(resources) => SpaceConversionFailure::terminal(cause, resources, owner),
+        Some(resources) => SpaceConversionFailure::terminal(cause, resources),
         None => SpaceConversionFailure::new(cause),
     }
 }

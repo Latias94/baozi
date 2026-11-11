@@ -1,7 +1,5 @@
 use std::num::NonZeroU32;
 
-use baozi_operation::StoredScalar;
-
 use crate::attribute::AttributeDomain;
 use crate::canonical_scene::store::typed_storage::{
     GeometryStorage, StoredAttributePayload, StoredAttributeSemantic, StoredTangentBasis,
@@ -321,7 +319,7 @@ impl<'scene> NodeSceneGeometryTables<'scene> {
     }
 }
 
-fn leaf<'a, T: StoredScalar>(
+fn leaf<'a, T: Copy>(
     range: TableRange<T>,
     values: &'a [T],
 ) -> NodeSceneSemanticResult<NodeSceneGeometryLeafCursor<'a, T>> {
@@ -750,7 +748,7 @@ impl NodeSceneGeometryMeshInstance {
 
 /// Exact, allocation-free traversal of one typed scalar-sequence leaf.
 #[must_use = "the payload leaf cursor must be consumed or deliberately discarded"]
-pub(in crate::canonical_scene::store) struct NodeSceneGeometryLeafCursor<'scene, T: StoredScalar> {
+pub(in crate::canonical_scene::store) struct NodeSceneGeometryLeafCursor<'scene, T: Copy> {
     values: &'scene [T],
     next: usize,
 }
@@ -762,7 +760,7 @@ pub(in crate::canonical_scene::store) type NodeSceneGeometryU32Cursor<'scene> =
 pub(in crate::canonical_scene::store) type NodeSceneGeometryI32Cursor<'scene> =
     NodeSceneGeometryLeafCursor<'scene, i32>;
 
-impl<'scene, T: StoredScalar> NodeSceneGeometryLeafCursor<'scene, T> {
+impl<'scene, T: Copy> NodeSceneGeometryLeafCursor<'scene, T> {
     const fn new(values: &'scene [T]) -> Self {
         Self { values, next: 0 }
     }

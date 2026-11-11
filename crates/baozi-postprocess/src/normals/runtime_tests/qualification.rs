@@ -5,40 +5,39 @@
 
 use baozi_core::__scene_integration::integration::SceneVectorValues;
 use baozi_core::{AttributeData, AttributeDomain, ValidatedScene};
-use baozi_operation::__retained_store_integration::authority::PreparedFiniteStoreEvidenceOnlyOutcome;
+use baozi_operation::__retained_store_integration::authority::DirectStoreFinished;
 use baozi_operation::{
-    CancellationOrigin, ControlCause, CounterClass, DimensionPolicy, FiniteStoreFacts, LedgerCause,
+    CancellationOrigin, ControlCause, CounterClass, DimensionPolicy, LedgerCause,
     StorePreparationFailureClass, StoreRuntimeError, StoreTerminalCause,
 };
+use std::convert::Infallible;
 
 use super::{Arc, AtomicUsize, Ordering, StopAtPoll, common};
 use crate::PostProcessControl;
 use crate::normals::{NormalMode, input, kernel};
 use crate::operation::runtime;
 
-// Finite startup keeps fallback storage, its lease, and the original terminal account:
-// three owners each complete one clone and one typed handle. The terminal account replaces
-// the dynamic evidence account and lease, and finish moves it without another share.
-// Later prefixes and limits drop by two; scratch, kernel, and polling boundaries are unchanged.
-const ENTRY_WORK: u64 = 6;
+// Direct startup shares the source account and the actual terminal snapshot lease.
+// Each owner completes one reference clone and one typed handle on the original work role.
+const ENTRY_WORK: u64 = 4;
 
 fn with_operation<T>(
     scene: &ValidatedScene,
     control: PostProcessControl,
-    mut body: impl for<'inv> FnMut(&mut runtime::EditOperation<'inv>, runtime::RuntimeKeys) -> T,
-) -> (PreparedFiniteStoreEvidenceOnlyOutcome, T) {
+    body: impl FnOnce(&mut runtime::EditOperation, runtime::RuntimeKeys) -> T,
+) -> (DirectStoreFinished<Infallible, Infallible>, T) {
     runtime::with_test_operation(scene, control, move |operation, keys| {
-        assert!(!operation.physical_storage_snapshot().poisoned());
+        assert!(!operation.direct.account().snapshot().poisoned());
         body(operation, keys)
     })
 }
 
-fn with_execution<R, E: From<StoreRuntimeError>>(
-    operation: &mut runtime::EditOperation<'_>,
+fn with_initial_work<R, E: From<StoreRuntimeError>>(
+    operation: &mut runtime::EditOperation,
     keys: runtime::RuntimeKeys,
     body: impl FnOnce(&mut runtime::ActiveRuntime<'_>) -> Result<R, E>,
 ) -> Result<R, E> {
-    runtime::with_execution(operation, keys, |active| {
+    operation.with_action_execution(|active| {
         assert_eq!(
             active.work_counters(keys.work).unwrap(),
             (ENTRY_WORK, ENTRY_WORK, 0)
@@ -48,7 +47,7 @@ fn with_execution<R, E: From<StoreRuntimeError>>(
 }
 
 fn live_storage(operation: &mut runtime::EditOperation) -> (u64, u64, bool) {
-    let physical = operation.physical_storage_snapshot();
+    let physical = operation.direct.account().snapshot();
     (
         physical.live_retained_bytes(),
         physical.live_retained_allocations(),
@@ -57,33 +56,33 @@ fn live_storage(operation: &mut runtime::EditOperation) -> (u64, u64, bool) {
 }
 
 fn finish(
-    operation: PreparedFiniteStoreEvidenceOnlyOutcome,
+    operation: DirectStoreFinished<Infallible, Infallible>,
     keys: runtime::RuntimeKeys,
     failure: Option<StorePreparationFailureClass>,
     attempted: u64,
     consumed: u64,
 ) {
-    let prepared = operation;
-    let (facts, _terminal_account): (FiniteStoreFacts, _) = match (prepared, failure) {
-        (PreparedFiniteStoreEvidenceOnlyOutcome::Success(success), None) => {
-            let handoff = success.handoff();
-            (handoff.facts, handoff.terminal_account)
-        }
-        (PreparedFiniteStoreEvidenceOnlyOutcome::MinimalFallback(fallback), Some(_)) => {
-            let handoff = fallback.handoff();
-            (handoff.facts, handoff.terminal_account)
-        }
-        _ => panic!("an ignored normal execution failure must prevent success"),
-    };
-    match (facts.header().terminal_cause(), failure) {
+    assert!(operation.output.is_none());
+    match (operation.terminal_cause, failure) {
         (StoreTerminalCause::Success, None) => {}
         (StoreTerminalCause::Failure(cause), Some(expected)) => assert_eq!(cause.class(), expected),
         _ => panic!("normal execution must keep the selected terminal cause"),
     }
+    if failure == Some(StorePreparationFailureClass::Control) {
+        assert_eq!(
+            operation.control_cause,
+            Some(ControlCause::Cancelled {
+                origin: CancellationOrigin::Signal
+            })
+        );
+    } else {
+        assert_eq!(operation.control_cause, None);
+    }
+    let facts = operation.snapshot.as_ref();
     let work = facts.dimension(keys.work).unwrap();
     assert_eq!((work.attempted(), work.consumed()), (attempted, consumed));
-    assert_eq!(facts.header().current_live_bytes(), 0);
-    assert_eq!(facts.header().active_reservations(), 0);
+    assert_eq!(facts.current_live_bytes(), 0);
+    assert_eq!(facts.active_reservations(), 0);
     let scratch = facts.dimension(keys.scratch).unwrap();
     assert_eq!(scratch.current_live_bytes(), 0);
     assert_eq!(scratch.pending_publication(), 0);
@@ -152,8 +151,8 @@ fn projected_flat_cancellation_keeps_periodic_and_final_short_region_prefixes() 
     // The next chunk polls before its reads, including the final three-face tail.
     const FACES: usize = 66;
     const CORNERS: u64 = 198;
-    const BEFORE_FACES: u64 = 16; // startup6 + share2 + init7 + validation1
-    const COMPLETE: u64 = 20; // BEFORE_FACES + four face/output chunks
+    const BEFORE_FACES: u64 = ENTRY_WORK + 2 + 7 + 1;
+    const COMPLETE: u64 = BEFORE_FACES + 4;
     let mut obj = b"v 0 0 0\nv 1 0 0\nv 0 1 0\n".to_vec();
     for _ in 0..FACES {
         obj.extend_from_slice(b"f 1 2 3\n");
@@ -175,11 +174,11 @@ fn projected_flat_cancellation_keeps_periodic_and_final_short_region_prefixes() 
     for (stop, completed) in [
         (0, ENTRY_WORK),
         (1, ENTRY_WORK),
-        (2, 15),
+        (2, ENTRY_WORK + 9),
         (3, BEFORE_FACES),
-        (4, 17),
-        (5, 18),
-        (6, 19),
+        (4, BEFORE_FACES + 1),
+        (5, BEFORE_FACES + 2),
+        (6, BEFORE_FACES + 3),
         (7, COMPLETE),
         (8, COMPLETE),
         (usize::MAX, COMPLETE),
@@ -196,7 +195,7 @@ fn projected_flat_cancellation_keeps_periodic_and_final_short_region_prefixes() 
                 polls.store(0, Ordering::Relaxed);
                 let physical = live_storage(operation);
                 let mut returned_output = false;
-                let result = with_execution(operation, keys, |active| {
+                let result = with_initial_work(operation, keys, |active| {
                     let generated = input::generate(
                         input::NormalInput::projected(
                             positions,
@@ -254,11 +253,11 @@ fn projected_smooth_cancellation_keeps_ordering_and_final_short_prefixes() {
     const FACES: usize = 90;
     const CORNERS: u64 = 3 * FACES as u64;
     // 9 output +9 order/tail +3 cache chunks, three shares, one position chunk,
-    // and four face chunks: 6+6+21+1+4=38 before ordering.
-    const BEFORE_ORDER: u64 = 38;
+    // and four face chunks complete before ordering.
+    const BEFORE_ORDER: u64 = ENTRY_WORK + 6 + 21 + 1 + 4;
     // Ordering adds3 group +1 reset +9 histogram +1 prefix +9 scatter chunks =23 actions.
     // Each of three buckets has two candidate chunks, two output chunks, a start and finish.
-    const COMPLETE: u64 = 79;
+    const COMPLETE: u64 = BEFORE_ORDER + 23 + 18;
     let mut obj = b"v 0 0 0\nv 1 0 0\nv 0 1 0\ns 1\n".to_vec();
     for _ in 0..FACES {
         obj.extend_from_slice(b"f 1 2 3\n");
@@ -275,12 +274,12 @@ fn projected_smooth_cancellation_keeps_ordering_and_final_short_prefixes() {
     // another eight fit before poll13; poll14 begins accumulation.
     for (stop, completed) in [
         (11, BEFORE_ORDER),
-        (12, 46),
-        (13, 54),
-        (14, 61),
-        (15, 63),
-        (16, 65),
-        (19, 71),
+        (12, BEFORE_ORDER + 8),
+        (13, BEFORE_ORDER + 16),
+        (14, BEFORE_ORDER + 23),
+        (15, BEFORE_ORDER + 25),
+        (16, BEFORE_ORDER + 27),
+        (19, BEFORE_ORDER + 33),
         (23, COMPLETE),
         (24, COMPLETE),
         (usize::MAX, COMPLETE),
@@ -297,7 +296,7 @@ fn projected_smooth_cancellation_keeps_ordering_and_final_short_prefixes() {
                 polls.store(0, Ordering::Relaxed);
                 let physical = live_storage(operation);
                 let mut returned_output = false;
-                let result = with_execution(operation, keys, |active| {
+                let result = with_initial_work(operation, keys, |active| {
                     let generated = input::generate(
                         input::NormalInput::projected(
                             positions,
@@ -350,34 +349,44 @@ fn enlarged_order_admission_rejects_without_retrying_the_general_algorithm() {
     let ids = [0_u32, 1, 2, 0, 1, 2];
     // Six output rows admit an eight-row envelope. C=6 used eight order slots;
     // C+V=9 now requires sixteen. Even the smallest output backing rejects the latter.
-    let limit =
+    let workspace_limit =
         8 * std::mem::size_of::<[f32; 3]>() as u64 + 8 * std::mem::size_of::<usize>() as u64;
     let (operation, (keys, completed)) =
         with_operation(&scene, PostProcessControl::default(), |operation, keys| {
             let physical = live_storage(operation);
+            // The terminal snapshot already occupies this invocation's scratch role.
+            let snapshot_bytes = operation
+                .direct
+                .with_exclusive_execution::<_, StoreRuntimeError>(|active| {
+                    active.dimension_state(keys.scratch)
+                })
+                .unwrap()
+                .live_bytes();
+            let limit = snapshot_bytes + workspace_limit;
             let mut returned_output = false;
-            let result: Result<(), input::InputError> = with_execution(operation, keys, |active| {
-                active
-                    .tighten_dimension_policy(
-                        keys.scratch,
-                        DimensionPolicy::reservable_bytes(0, 0, 0, limit),
-                    )
-                    .unwrap();
-                input::generate(
-                    input::NormalInput::projected(
-                        positions,
-                        Some(&ids),
-                        None,
-                        6,
-                        NormalMode::Smooth,
-                        false,
-                    ),
-                    active,
-                    keys,
-                )?;
-                returned_output = true;
-                Ok(())
-            });
+            let result: Result<(), input::InputError> =
+                with_initial_work(operation, keys, |active| {
+                    active
+                        .tighten_dimension_policy(
+                            keys.scratch,
+                            DimensionPolicy::reservable_bytes(0, 0, 0, limit),
+                        )
+                        .unwrap();
+                    input::generate(
+                        input::NormalInput::projected(
+                            positions,
+                            Some(&ids),
+                            None,
+                            6,
+                            NormalMode::Smooth,
+                            false,
+                        ),
+                        active,
+                        keys,
+                    )?;
+                    returned_output = true;
+                    Ok(())
+                });
             assert!(
                 !returned_output,
                 "storage rejection must not retry the general workspace"
@@ -399,7 +408,7 @@ fn enlarged_order_admission_rejects_without_retrying_the_general_algorithm() {
             assert!(value > limit);
             assert_eq!(live_storage(operation), physical);
             // Only output storage's two share units and its one six-row chunk completed.
-            let completed = 9;
+            let completed = ENTRY_WORK + 3;
             (keys, completed)
         });
     finish(
@@ -420,28 +429,54 @@ fn projected_dense_action_denial_keeps_sort_and_output_prefixes() {
     let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
     let positions = primitive.positions().unwrap();
     let generation = scene.generation();
-    // Flat: startup6+share2+one output chunk=9; validation10, face/output11.
-    // Smooth: startup/share/init=15; validation16, face17, ordering18..21;
-    // first bucket output25, next29, final33. A hard group instead uses one proof,
-    // one identity chunk, and bounded heap levels/extractions before the same candidate protocol.
+    // Flat: after startup, share2+init1+validation1+face/output1 complete five actions.
+    // Smooth: three shares and three initialization chunks precede validation and face work.
+    // Ordering adds four actions; each of three buckets completes four more.
+    // A hard group uses one proof, one identity chunk, and bounded heap levels/extractions
+    // before the same candidate protocol.
     let hard_groups = [0_u32];
     for (mode, groups, allowed, complete) in [
-        (NormalMode::Flat, None, 8, 11),  // Denied initialization.
-        (NormalMode::Flat, None, 9, 11),  // Denied position chunk.
-        (NormalMode::Flat, None, 10, 11), // Denied face/output chunk.
-        (NormalMode::Flat, None, 11, 11),
-        (NormalMode::Smooth, None, 17, 33), // Denied reset chunk.
-        (NormalMode::Smooth, None, 18, 33), // Denied histogram chunk.
-        (NormalMode::Smooth, None, 19, 33), // Denied prefix chunk.
-        (NormalMode::Smooth, None, 20, 33), // Denied scatter chunk.
-        (NormalMode::Smooth, None, 24, 33), // Denied first bucket output.
-        (NormalMode::Smooth, None, 32, 33),
-        (NormalMode::Smooth, None, 33, 33),
-        (NormalMode::Smooth, Some(hard_groups.as_slice()), 17, 35),
-        (NormalMode::Smooth, Some(hard_groups.as_slice()), 18, 35),
-        (NormalMode::Smooth, Some(hard_groups.as_slice()), 19, 35),
-        (NormalMode::Smooth, Some(hard_groups.as_slice()), 34, 35),
-        (NormalMode::Smooth, Some(hard_groups.as_slice()), 35, 35),
+        (NormalMode::Flat, None, ENTRY_WORK + 2, ENTRY_WORK + 5), // Denied initialization.
+        (NormalMode::Flat, None, ENTRY_WORK + 3, ENTRY_WORK + 5), // Denied position chunk.
+        (NormalMode::Flat, None, ENTRY_WORK + 4, ENTRY_WORK + 5), // Denied face/output chunk.
+        (NormalMode::Flat, None, ENTRY_WORK + 5, ENTRY_WORK + 5),
+        (NormalMode::Smooth, None, ENTRY_WORK + 11, ENTRY_WORK + 27), // Denied reset chunk.
+        (NormalMode::Smooth, None, ENTRY_WORK + 12, ENTRY_WORK + 27), // Denied histogram chunk.
+        (NormalMode::Smooth, None, ENTRY_WORK + 13, ENTRY_WORK + 27), // Denied prefix chunk.
+        (NormalMode::Smooth, None, ENTRY_WORK + 14, ENTRY_WORK + 27), // Denied scatter chunk.
+        (NormalMode::Smooth, None, ENTRY_WORK + 18, ENTRY_WORK + 27), // Denied first bucket output.
+        (NormalMode::Smooth, None, ENTRY_WORK + 26, ENTRY_WORK + 27),
+        (NormalMode::Smooth, None, ENTRY_WORK + 27, ENTRY_WORK + 27),
+        (
+            NormalMode::Smooth,
+            Some(hard_groups.as_slice()),
+            ENTRY_WORK + 11,
+            ENTRY_WORK + 29,
+        ),
+        (
+            NormalMode::Smooth,
+            Some(hard_groups.as_slice()),
+            ENTRY_WORK + 12,
+            ENTRY_WORK + 29,
+        ),
+        (
+            NormalMode::Smooth,
+            Some(hard_groups.as_slice()),
+            ENTRY_WORK + 13,
+            ENTRY_WORK + 29,
+        ),
+        (
+            NormalMode::Smooth,
+            Some(hard_groups.as_slice()),
+            ENTRY_WORK + 28,
+            ENTRY_WORK + 29,
+        ),
+        (
+            NormalMode::Smooth,
+            Some(hard_groups.as_slice()),
+            ENTRY_WORK + 29,
+            ENTRY_WORK + 29,
+        ),
     ] {
         for class in [CounterClass::Attempted, CounterClass::Consumed] {
             let polls = Arc::new(AtomicUsize::new(0));
@@ -456,7 +491,7 @@ fn projected_dense_action_denial_keeps_sort_and_output_prefixes() {
                     polls.store(0, Ordering::Relaxed);
                     let physical = live_storage(operation);
                     let mut returned_output = false;
-                    let result = with_execution(operation, keys, |active| {
+                    let result = with_initial_work(operation, keys, |active| {
                         restrict_work(active, keys, class, allowed);
                         let generated = input::generate(
                             input::NormalInput::projected(
@@ -525,7 +560,7 @@ fn real_runtime_kernel_output_rejection_preserves_the_written_prefix() {
                 let physical = live_storage(operation);
                 let allowed = ENTRY_WORK + 1 + chunks;
                 let mut output = [[73.0; 3]; 129];
-                let result = with_execution(operation, keys, |active| {
+                let result = with_initial_work(operation, keys, |active| {
                     if chunks < 3 {
                         restrict_work(active, keys, CounterClass::Attempted, allowed);
                     }
@@ -684,8 +719,13 @@ fn projected_sparse_action_denial_keeps_logical_read_face_and_output_prefixes() 
     assert!(!kernel::PositionSource::is_f64(&positions));
     let generation = scene.generation();
     // Sparse comparisons are pure internal reads. The semantic sequence equals the dense
-    // triangle: startup6+share2+init1, one position chunk and one face/output chunk.
-    for allowed in [8, 9, 10, 11] {
+    // triangle: after startup, share2+init1, one position chunk and one face/output chunk.
+    for allowed in [
+        ENTRY_WORK + 2,
+        ENTRY_WORK + 3,
+        ENTRY_WORK + 4,
+        ENTRY_WORK + 5,
+    ] {
         for class in [CounterClass::Attempted, CounterClass::Consumed] {
             let polls = Arc::new(AtomicUsize::new(0));
             let (operation, (keys, failure)) = with_operation(
@@ -699,7 +739,7 @@ fn projected_sparse_action_denial_keeps_logical_read_face_and_output_prefixes() 
                     polls.store(0, Ordering::Relaxed);
                     let physical = live_storage(operation);
                     let mut returned_output = false;
-                    let result = with_execution(operation, keys, |active| {
+                    let result = with_initial_work(operation, keys, |active| {
                         restrict_work(active, keys, class, allowed);
                         let generated = input::generate(
                             input::NormalInput::projected(
@@ -720,8 +760,8 @@ fn projected_sparse_action_denial_keeps_logical_read_face_and_output_prefixes() 
                         returned_output = true;
                         Ok::<_, input::InputError>(())
                     });
-                    assert_eq!(returned_output, allowed == 11);
-                    let failure = if allowed == 11 {
+                    assert_eq!(returned_output, allowed == ENTRY_WORK + 5);
+                    let failure = if allowed == ENTRY_WORK + 5 {
                         result.unwrap();
                         None
                     } else {

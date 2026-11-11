@@ -52,30 +52,25 @@ pub(super) struct WorkEntry<D> {
 pub(super) enum WorkMode {
     Ordinary,
     OrdinarySealed,
-    Protected,
     Closed,
 }
 
-/// Only the invocation owner can select the protected role at binding.
+/// Work layouts bind ordinary execution before its terminal seal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum WorkGrant {
     Ordinary,
-    Protected,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WorkLane {
     Producer,
     Internal,
-    Protected,
 }
 
 pub(super) struct WorkHeader {
     pub(super) mode: WorkMode,
     pub(super) open_envelopes: u64,
     pub(super) producer_open: bool,
-    pub(super) protected_open: bool,
-    pub(super) protected_dimension: Option<usize>,
     pub(super) integrity_fault: bool,
 }
 
@@ -85,8 +80,6 @@ impl WorkHeader {
             mode: WorkMode::Ordinary,
             open_envelopes: 0,
             producer_open: false,
-            protected_open: false,
-            protected_dimension: None,
             integrity_fault: false,
         }
     }
@@ -139,10 +132,12 @@ impl<'op, D> InternalWork<'op, D> {
         Self { state }
     }
 
+    #[cfg(test)]
     pub(super) fn catalog(&self) -> &[D] {
         self.state.catalog
     }
 
+    #[cfg(test)]
     pub(crate) fn loan(&mut self) -> InternalWork<'_, D> {
         InternalWork::new(self.state.reborrow())
     }
@@ -161,6 +156,7 @@ impl<'op, D> InternalWork<'op, D> {
 }
 
 impl<D: Copy> InternalWork<'_, D> {
+    #[cfg(test)]
     pub(crate) fn resolve<const N: usize>(
         &mut self,
         layout: WorkLayout<N>,
@@ -181,6 +177,7 @@ impl<D: Copy> InternalWork<'_, D> {
 }
 
 impl<D: Copy + Ord> InternalWork<'_, D> {
+    #[cfg(test)]
     pub(crate) fn bind_ordinary<const N: usize>(
         &self,
         dimensions: [D; N],
@@ -189,23 +186,12 @@ impl<D: Copy + Ord> InternalWork<'_, D> {
             .bind_layout(dimensions, WorkGrant::Ordinary)
     }
 
-    pub(crate) fn bind_protected<const N: usize>(
-        &self,
-        dimensions: [D; N],
-    ) -> Result<WorkLayout<N>, LedgerCause<D>> {
-        self.read_state()
-            .bind_layout(dimensions, WorkGrant::Protected)
-    }
-
     pub(crate) fn bind_share<const N: usize>(
         &self,
         dimensions: [D; N],
     ) -> Result<WorkLayout<N>, LedgerCause<D>> {
-        let grant = match self.read_state().header.mode {
-            WorkMode::Protected => WorkGrant::Protected,
-            _ => WorkGrant::Ordinary,
-        };
-        self.read_state().bind_layout(dimensions, grant)
+        self.read_state()
+            .bind_layout(dimensions, WorkGrant::Ordinary)
     }
 }
 

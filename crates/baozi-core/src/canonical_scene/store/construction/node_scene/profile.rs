@@ -24,7 +24,7 @@ use super::{NodeSceneConstructionRejection, SceneConstructionRejection};
 pub(in crate::canonical_scene::store) fn retain_profile<O, PP, U, P, D>(
     execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
     construction: ProfileConstruction<'_, '_>,
-) -> Result<ProfileStorage, SceneConstructionRejection<P, D>>
+) -> Result<ProfileStorage, SceneConstructionRejection<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
@@ -32,12 +32,12 @@ where
     P: Copy + Ord + Debug + Send + Sync + 'static,
     D: Copy + Ord + Debug + Send + Sync + 'static,
 {
-    let nonce = issue_profile_segment_nonce()
-        .map_err(|_| StoreRuntimeError::<P, D>::MembershipExhausted)?;
+    let nonce =
+        issue_profile_segment_nonce().map_err(|_| StoreRuntimeError::<D>::MembershipExhausted)?;
     let lineage_plan = construction.lineage_plan();
     let metadata_plan = construction.metadata_plan();
     let state_plan = construction.state_plan();
-    let plan_error = StoreRuntimeError::<P, D>::Plan;
+    let plan_error = StoreRuntimeError::<D>::Plan;
     let mut maximum_depth = 0;
     let lineage = execution
         .try_retain_storage(
@@ -119,7 +119,7 @@ where
     fn allocate<PP: ProgressPhase, U: ProgressUnit>(
         execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
         construction: &ProfileConstruction<'_, '_>,
-    ) -> Result<Self, StoreRuntimeError<P, D>> {
+    ) -> Result<Self, StoreRuntimeError<D>> {
         let plan = construction.bucket_plan();
         if plan.desired_capacity() == 0 {
             return Ok(Self {
@@ -160,9 +160,9 @@ impl<O: OperationOwner, P: Copy + Ord, D: Copy + Ord> Drop for NormalizationScra
     }
 }
 
-fn map_profile_build<P, D>(
-    error: ProfileStorageBuildError<StoreRuntimeError<P, D>>,
-) -> StoreOutputStorageBuildError<ProfileAuthoringSemanticError, P, D> {
+fn map_profile_build<D>(
+    error: ProfileStorageBuildError<StoreRuntimeError<D>>,
+) -> StoreOutputStorageBuildError<ProfileAuthoringSemanticError, D> {
     match error {
         ProfileStorageBuildError::Storage(error) => {
             StoreOutputStorageBuildError::Runtime(map_build(error))
@@ -171,11 +171,10 @@ fn map_profile_build<P, D>(
     }
 }
 
-fn map_rejection<P, D>(
-    error: StoreOutputStorageBuildError<ProfileAuthoringSemanticError, P, D>,
-) -> NodeSceneConstructionRejection<StoreRuntimeError<P, D>>
+fn map_rejection<D>(
+    error: StoreOutputStorageBuildError<ProfileAuthoringSemanticError, D>,
+) -> NodeSceneConstructionRejection<StoreRuntimeError<D>>
 where
-    P: Copy + Ord + Debug + Send + Sync + 'static,
     D: Copy + Ord + Debug + Send + Sync + 'static,
 {
     match error {

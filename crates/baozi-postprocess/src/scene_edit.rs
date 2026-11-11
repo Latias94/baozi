@@ -1,31 +1,19 @@
-//! Shared publication transaction for the closed set of concrete Scene operations.
+//! One source-bound edit, complete evidence and a consuming direct finish.
 
-#![allow(
-    clippy::result_large_err,
-    reason = "exact terminal errors retain their bounded evidence owners without a rejection-path allocation"
-)]
-
-use crate::direct_error::FailureOwner;
 use crate::operation::PostProcessOwner;
 use crate::operation::runtime::{
-    EditInvocationError, EditOperation, EditOutputAssembly, REJECTION_CODE, RuntimeKeys,
-    final_progress,
+    EditInvocationError, EditOperation, REJECTION_CODE, RuntimeKeys, final_progress,
 };
 #[cfg(test)]
 use crate::prepare::cleanup_tests::{self, Branch, Event};
 use crate::{PostProcessControlCause, PostProcessResourceEvidence};
 use baozi_core::__scene_integration::integration::{
-    FiniteSceneEditPublication, ResolvedSceneSpaceConversion, SceneEditCandidate,
-    SceneEditCompileError, SceneEditEvidence, SceneEditGenerationRejection, SceneEditRejection,
-    SceneEditTransaction, SceneSpaceConversionIssue, build_finite_scene_edit,
-    publish_finite_scene_edit,
+    ResolvedSceneSpaceConversion, SceneEditCandidate, SceneEditCompileError, SceneEditEvidence,
+    SceneEditGenerationRejection, SceneEditRejection, SceneEditTransaction,
+    SceneSpaceConversionIssue, build_direct_scene_edit,
 };
 use baozi_core::{SceneValidationLimits, ValidatedScene};
-use baozi_operation::__retained_store_integration::authority::PreparedFiniteStoreFallback;
-use baozi_operation::{
-    FiniteStoreFacts, PublishedFiniteStoreFallbackParts, StorePreparationFailureClass,
-    StoreRuntimeError, StoreTerminalCause,
-};
+use baozi_operation::{StorePreparationFailureClass, StoreRuntimeError, StoreTerminalCause};
 
 #[allow(
     clippy::large_enum_variant,
@@ -126,9 +114,9 @@ impl From<StoreRuntimeError> for EditCause {
     }
 }
 
-#[expect(
+#[allow(
     clippy::large_enum_variant,
-    reason = "semantic rejection retains its exact facts and physical owner inline; invocation ownership stays in the entry"
+    reason = "semantic rejection preserves its original inline cause and resources without allocating"
 )]
 pub(crate) enum EditFailure {
     Invocation,
@@ -138,10 +126,9 @@ pub(crate) enum EditFailure {
 pub(crate) struct EditSemanticFailure {
     pub(crate) cause: EditCause,
     pub(crate) resources: Option<PostProcessResourceEvidence>,
-    pub(crate) owner: FailureOwner,
 }
+
 impl EditFailure {
-    // Finalization stores the original owner only after preparation buffers have been released.
     pub(crate) fn invocation(
         error: EditInvocationError,
         destination: &mut Option<EditInvocationError>,
@@ -154,22 +141,17 @@ impl EditFailure {
         Self::Invocation
     }
 
-    fn terminal(
-        cause: EditCause,
-        resources: PostProcessResourceEvidence,
-        owner: FailureOwner,
-    ) -> Self {
+    fn terminal(cause: EditCause, resources: PostProcessResourceEvidence) -> Self {
         Self::Semantic(EditSemanticFailure {
             cause,
             resources: Some(resources),
-            owner,
         })
     }
 }
 
 #[allow(
     clippy::large_enum_variant,
-    reason = "terminal alternatives transfer their exact Scene and evidence owners without allocation"
+    reason = "changed completion moves the staged Scene and evidence without another physical allocation"
 )]
 pub(crate) enum EditTerminal {
     Unchanged {
@@ -184,104 +166,163 @@ pub(crate) enum EditTerminal {
 
 type EditResult = Result<EditTerminal, EditFailure>;
 
-// Construct an owning Operation result in this frame, then leave its error in the entry.
-pub(crate) fn finish_step<T>(
-    complete: impl FnOnce() -> Result<T, EditInvocationError>,
-    invocation_error: &mut Option<EditInvocationError>,
-) -> Result<T, EditFailure> {
-    match complete() {
-        Ok(value) => Ok(value),
-        Err(error) => Err(EditFailure::invocation(error, invocation_error)),
-    }
-}
-
+#[allow(
+    clippy::result_large_err,
+    reason = "completion moves original bounded causes and resources without allocating wrappers"
+)]
 pub(crate) fn build_changed(
     input: &ValidatedScene,
-    assembly: &mut EditOutputAssembly<'_>,
+    operation: &mut EditOperation,
     keys: RuntimeKeys,
     mut data: PreparedEdit<'_>,
 ) -> Result<SceneEditCandidate, SceneEditRejection> {
     #[cfg(test)]
     cleanup_tests::record(Event::BuildStarted);
-    let candidate =
-        build_finite_scene_edit(data.transaction(input), assembly, keys.output_policy());
+    let candidate = build_direct_scene_edit(
+        data.transaction(input),
+        &mut operation.direct,
+        keys.publication,
+        keys.evidence,
+    );
     drop(data);
     #[cfg(test)]
     cleanup_tests::record(Event::PreparedEditDropped);
     candidate
 }
 
+#[allow(
+    clippy::result_large_err,
+    reason = "completion moves original bounded causes and resources without allocating wrappers"
+)]
 pub(crate) fn finish_changed(
     candidate: Result<SceneEditCandidate, SceneEditRejection>,
-    assembly: EditOutputAssembly<'_>,
+    operation: EditOperation,
     invocation_error: &mut Option<EditInvocationError>,
 ) -> EditResult {
     let candidate = match candidate {
         Ok(candidate) => candidate,
         Err(rejection) => {
+            let code = rejection.stable_code();
             let cause = core_requested(&rejection);
             #[cfg(test)]
             cleanup_tests::record(Event::Preparing(Branch::Rejected));
-            return match finish_step(|| assembly.reject(REJECTION_CODE), invocation_error) {
-                Ok(prepared) => Err(publish_fallback(prepared, cause)),
-                Err(error) => Err(error),
-            };
+            return finish_no_output(operation, Some(code), Some(cause), invocation_error);
         }
     };
     #[cfg(test)]
     cleanup_tests::record(Event::Preparing(Branch::Candidate));
-    match finish_step(
-        || publish_finite_scene_edit(candidate, assembly, final_progress()),
-        invocation_error,
-    )? {
-        FiniteSceneEditPublication::Success(published) => {
-            let (scene, evidence, facts) = published.into_parts();
-            #[cfg(test)]
-            cleanup_tests::record(Event::Frozen(facts.header().terminal_cause()));
-            Ok(EditTerminal::Changed {
-                scene,
-                evidence,
-                resources: PostProcessResourceEvidence::from_facts(facts),
-            })
+    let EditOperation {
+        direct,
+        domain,
+        keys,
+    } = operation;
+    let completed = match candidate.complete_direct(direct, final_progress()) {
+        Ok(completed) => completed,
+        Err(cause) => {
+            return Err(EditFailure::invocation(
+                EditInvocationError::finalization(cause, domain),
+                invocation_error,
+            ));
         }
-        FiniteSceneEditPublication::MinimalFallback { store } => Err(publish_fallback(
-            store,
+    };
+    #[cfg(test)]
+    cleanup_tests::record(Event::Frozen(completed.terminal_cause));
+    let members = completed
+        .output
+        .as_ref()
+        .map_or(0, |(_, evidence)| evidence.retained_members());
+    let resources = PostProcessResourceEvidence::from_snapshot(
+        completed.snapshot,
+        domain,
+        keys,
+        u64::from(completed.output.is_some()),
+        members,
+    );
+    if let StoreTerminalCause::Failure(failure) = completed.terminal_cause {
+        let cause = if failure.code() == SceneEditGenerationRejection.stable_code() {
             EditCause::GenerationExhausted {
-                code: SceneEditGenerationRejection.stable_code(),
-            },
-        )),
-    }
-}
-
-pub(crate) fn finish_read_only(facts: FiniteStoreFacts) -> EditResult {
-    let cause = facts.header().terminal_cause();
-    let resources = PostProcessResourceEvidence::from_facts(facts);
-    match cause {
-        StoreTerminalCause::Success => Ok(EditTerminal::Unchanged { resources }),
-        StoreTerminalCause::Failure(cause) => Err(EditFailure::terminal(
-            if cause.class() == StorePreparationFailureClass::Control {
-                EditCause::FinalControl
-            } else {
-                EditCause::PublicationRejected {
-                    class: cause.class(),
-                    code: cause.code(),
-                }
-            },
+                code: failure.code(),
+            }
+        } else {
+            EditCause::Publication
+        };
+        return Err(EditFailure::terminal(
+            terminal_cause(cause, completed.terminal_cause, completed.control_cause),
             resources,
-            FailureOwner::None,
-        )),
+        ));
+    }
+    match completed.output {
+        Some((scene, evidence)) => Ok(EditTerminal::Changed {
+            scene,
+            evidence,
+            resources,
+        }),
+        None => Err(EditFailure::terminal(EditCause::Publication, resources)),
     }
 }
 
-pub(crate) fn reject_operation(
-    operation: EditOperation<'_>,
+#[allow(
+    clippy::result_large_err,
+    reason = "completion moves original bounded causes and resources without allocating wrappers"
+)]
+pub(crate) fn finish_read_only(
+    operation: EditOperation,
+    requested: Option<u32>,
     invocation_error: &mut Option<EditInvocationError>,
 ) -> EditResult {
-    let prepared = finish_step(
-        || operation.prepare_minimal_fallback(REJECTION_CODE),
-        invocation_error,
-    )?;
-    Err(publish_fallback(prepared, EditCause::Publication))
+    finish_no_output(operation, requested, None, invocation_error)
+}
+
+#[allow(
+    clippy::result_large_err,
+    reason = "completion moves original bounded causes and resources without allocating wrappers"
+)]
+fn finish_no_output(
+    operation: EditOperation,
+    requested: Option<u32>,
+    original: Option<EditCause>,
+    invocation_error: &mut Option<EditInvocationError>,
+) -> EditResult {
+    let EditOperation {
+        direct,
+        domain,
+        keys,
+    } = operation;
+    let finished = match direct.finish_without_output(requested, final_progress()) {
+        Ok(finished) => finished,
+        Err(cause) => {
+            return Err(EditFailure::invocation(
+                EditInvocationError::finalization(cause, domain),
+                invocation_error,
+            ));
+        }
+    };
+    #[cfg(test)]
+    cleanup_tests::record(Event::Frozen(finished.terminal_cause));
+    let resources =
+        PostProcessResourceEvidence::from_snapshot(finished.snapshot, domain, keys, 0, 0);
+    match finished.terminal_cause {
+        StoreTerminalCause::Success => Ok(EditTerminal::Unchanged { resources }),
+        cause @ StoreTerminalCause::Failure(_) => Err(EditFailure::terminal(
+            terminal_cause(
+                original.unwrap_or(EditCause::Publication),
+                cause,
+                finished.control_cause,
+            ),
+            resources,
+        )),
+    }
+}
+
+#[allow(
+    clippy::result_large_err,
+    reason = "completion moves original bounded causes and resources without allocating wrappers"
+)]
+pub(crate) fn reject_operation(
+    operation: EditOperation,
+    invocation_error: &mut Option<EditInvocationError>,
+) -> EditResult {
+    finish_no_output(operation, Some(REJECTION_CODE), None, invocation_error)
 }
 
 fn core_requested(cause: &SceneEditRejection) -> EditCause {
@@ -315,18 +356,21 @@ fn core_requested(cause: &SceneEditRejection) -> EditCause {
     }
 }
 
-fn terminal_cause(cause: EditCause, terminal: StoreTerminalCause) -> EditCause {
+fn terminal_cause(
+    cause: EditCause,
+    terminal: StoreTerminalCause,
+    control: Option<baozi_operation::ControlCause>,
+) -> EditCause {
     match terminal {
         StoreTerminalCause::Failure(failure)
             if failure.class() == StorePreparationFailureClass::Control =>
         {
-            match cause {
-                cause @ EditCause::Control { .. }
-                | cause @ EditCause::PublicationRejected {
-                    class: StorePreparationFailureClass::Control,
-                    ..
-                } => cause,
-                _ => EditCause::FinalControl,
+            match control {
+                Some(control) => EditCause::control(control),
+                None => match cause {
+                    cause @ EditCause::Control { .. } => cause,
+                    _ => EditCause::FinalControl,
+                },
             }
         }
         StoreTerminalCause::Failure(failure) => match cause {
@@ -340,35 +384,6 @@ fn terminal_cause(cause: EditCause, terminal: StoreTerminalCause) -> EditCause {
     }
 }
 
-fn publish_fallback(prepared: PreparedFiniteStoreFallback, cause: EditCause) -> EditFailure {
-    published_fallback(prepared.handoff(), cause)
-}
-
-fn published_fallback(
-    published: PublishedFiniteStoreFallbackParts,
-    cause: EditCause,
-) -> EditFailure {
-    let PublishedFiniteStoreFallbackParts {
-        fallback,
-        facts,
-        terminal_account,
-    } = published;
-    #[cfg(test)]
-    cleanup_tests::record(Event::Frozen(facts.header().terminal_cause()));
-    let cause = match facts.original_freeze_control() {
-        Some(control) => EditCause::control(control.clone()),
-        None => terminal_cause(cause, facts.header().terminal_cause()),
-    };
-    EditFailure::terminal(
-        cause,
-        PostProcessResourceEvidence::from_facts(facts),
-        FailureOwner::Fallback {
-            _owner: fallback,
-            _terminal_account: terminal_account,
-        },
-    )
-}
-
 #[cfg(test)]
 mod error_tests {
     use super::*;
@@ -378,7 +393,6 @@ mod error_tests {
         EditSemanticFailure {
             cause: core_requested(rejection),
             resources: None,
-            owner: FailureOwner::None,
         }
     }
 
@@ -387,9 +401,9 @@ mod error_tests {
         use crate::SceneEditLimitUnit;
 
         for (resource, unit) in [
-            ("central validation scratch", SceneEditLimitUnit::Bytes),
+            ("relation scratch", SceneEditLimitUnit::Bytes),
             ("provenance depth", SceneEditLimitUnit::Depth),
-            ("central validation work", SceneEditLimitUnit::WorkActions),
+            ("Scene work", SceneEditLimitUnit::WorkActions),
         ] {
             let rejection = SceneEditRejection::Limit {
                 resource,

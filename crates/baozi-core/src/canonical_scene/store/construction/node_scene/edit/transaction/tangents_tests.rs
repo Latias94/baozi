@@ -115,7 +115,7 @@ fn tangent_preflight_rejects_every_geometric_morph_delta_only_on_the_selected_ta
 }
 
 fn precision_source(
-    account: &baozi_operation::PhysicalStorageAccount,
+    account: baozi_operation::PhysicalStorageAccount,
     wide: Option<crate::attribute::AttributeSemanticKind>,
     sparse: bool,
 ) -> crate::canonical_scene::store::construction::node_scene::NodeSceneSuccessParts {
@@ -223,10 +223,7 @@ fn precision_source(
         animation,
         profile.batch(),
     );
-    let mut invocation_root_1 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let draft = NodeSceneTestTransaction::with_account(
-        &mut invocation_root_1,
         account,
         test_limits(),
         input,
@@ -237,7 +234,7 @@ fn precision_source(
     .unwrap();
     successful_parts(
         draft
-            .publish_with_generation_source_for_test(SceneGenerationId::reserve)
+            .complete_with_generation_source_for_test(SceneGenerationId::reserve)
             .unwrap(),
     )
 }
@@ -268,7 +265,7 @@ fn actual_candidate_width_rejects_each_f64_dependency_without_changing_the_sourc
         ] {
             let factory = test_factory();
             let account = test_account(&factory, 512);
-            let source = precision_source(&account, Some(wide), sparse);
+            let source = precision_source(account, Some(wide), sparse);
             let scene = ValidatedScene::from_node_scene(source.scene);
             let target = scene
                 .meshes()
@@ -285,7 +282,7 @@ fn actual_candidate_width_rejects_each_f64_dependency_without_changing_the_sourc
                 .iter()
                 .map(|value| value.to_bits())
                 .collect();
-            let baseline = account.snapshot();
+            let baseline = scene.as_node_scene().lineage().account().snapshot();
             for is_f64 in [false, true] {
                 let mut replacement = SceneGeometryReplacement::new(target);
                 if tangent {
@@ -369,18 +366,27 @@ fn actual_candidate_width_rejects_each_f64_dependency_without_changing_the_sourc
                     bits
                 );
                 assert_eq!(
-                    account.snapshot().live_retained_bytes(),
+                    scene
+                        .as_node_scene()
+                        .lineage()
+                        .account()
+                        .snapshot()
+                        .live_retained_bytes(),
                     baseline.live_retained_bytes()
                 );
                 assert_eq!(
-                    account.snapshot().live_retained_allocations(),
+                    scene
+                        .as_node_scene()
+                        .lineage()
+                        .account()
+                        .snapshot()
+                        .live_retained_allocations(),
                     baseline.live_retained_allocations()
                 );
             }
             drop(scene);
             drop(source.report);
-            assert_eq!(account.snapshot().live_retained_bytes(), 0);
-            assert!(!account.snapshot().poisoned());
+            assert_eq!(factory.snapshot().live_accounts(), 0);
         }
     }
 }
@@ -397,7 +403,7 @@ fn unrelated_f64_uv_set_does_not_reject_f32_normal_or_tangent_candidates() {
 
     let factory = test_factory();
     let account = test_account(&factory, 512);
-    let source = precision_source(&account, None, false);
+    let source = precision_source(account, None, false);
     let scene = ValidatedScene::from_node_scene(source.scene);
     let target = scene
         .meshes()
@@ -449,6 +455,5 @@ fn unrelated_f64_uv_set_does_not_reject_f32_normal_or_tangent_candidates() {
     }
     drop(scene);
     drop(source.report);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert!(!account.snapshot().poisoned());
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }

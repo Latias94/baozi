@@ -30,10 +30,6 @@ impl<I: FinalOwnerInnerDrop> FinalOwnerAllocation<I> {
         }
     }
 
-    pub(super) fn inner_mut_if_unique(&mut self) -> Option<&mut I> {
-        Arc::get_mut(self.shared.as_mut()?)
-    }
-
     pub(super) fn checked_layout_bytes() -> Result<u64, FinalOwnerAllocationError> {
         let (layout, _) = Layout::new::<AtomicUsize>()
             .extend(Layout::new::<I>())
@@ -68,29 +64,10 @@ impl<I: FinalOwnerInnerDrop> FinalOwnerAllocation<I> {
             .map_or(0, |shared| shared.share_call_count())
     }
 
-    #[cfg(test)]
-    pub(super) fn allocation_identity(&self) -> *const I {
-        self.shared.as_ref().map_or(std::ptr::null(), Arc::as_ptr)
-    }
-
     pub(super) fn into_unique_inner(mut self) -> Option<I> {
         let shared = self.shared.take()?;
         let unique = Arc::into_unique(shared)?;
         Some(UniqueArc::into_inner(unique))
-    }
-
-    pub(super) fn try_into_unique_inner(mut self) -> Result<Option<I>, Self> {
-        let Some(shared) = self.shared.take() else {
-            return Ok(None);
-        };
-        let unique = match Arc::try_unique(shared) {
-            Ok(unique) => unique,
-            Err(shared) => {
-                self.shared = Some(shared);
-                return Err(self);
-            }
-        };
-        Ok(Some(UniqueArc::into_inner(unique)))
     }
 
     fn release_for_drop(&mut self) {

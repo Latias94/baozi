@@ -5,7 +5,6 @@ use baozi_operation::StoreRuntimeError;
 use thiserror::Error;
 
 use super::SpaceConversionIssue;
-use crate::direct_error::FailureOwner;
 use crate::{PostProcessControlCause, PostProcessResourceEvidence};
 
 /// Why a complete Scene conversion could not publish.
@@ -61,11 +60,6 @@ pub enum SpaceConversionCause {
     MorphDependency {
         semantic: baozi_core::MorphDeltaSemantic,
     },
-    #[error("central validation rejected the Scene edit: {source}")]
-    CentralValidation {
-        #[source]
-        source: baozi_operation::StoreWorkError,
-    },
     #[error("the Scene edit could not publish its final generation; detail unavailable")]
     Publication,
     #[error("Scene edit publication failed: {class:?}, code {code}; further detail unavailable")]
@@ -94,7 +88,6 @@ impl From<StoreRuntimeError> for SpaceConversionCause {
 pub struct SpaceConversionFailure {
     cause: SpaceConversionCause,
     resources: Option<PostProcessResourceEvidence>,
-    _owner: FailureOwner,
 }
 
 impl SpaceConversionFailure {
@@ -102,18 +95,15 @@ impl SpaceConversionFailure {
         Self {
             cause,
             resources: None,
-            _owner: FailureOwner::None,
         }
     }
     pub(crate) fn terminal(
         cause: SpaceConversionCause,
         resources: PostProcessResourceEvidence,
-        owner: FailureOwner,
     ) -> Self {
         Self {
             cause,
             resources: Some(resources),
-            _owner: owner,
         }
     }
     pub const fn cause(&self) -> &SpaceConversionCause {
@@ -165,7 +155,6 @@ impl From<crate::scene_edit::EditSemanticFailure> for SpaceConversionFailure {
         Self {
             cause,
             resources: failure.resources,
-            _owner: failure.owner,
         }
     }
 }

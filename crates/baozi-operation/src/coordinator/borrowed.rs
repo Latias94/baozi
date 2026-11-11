@@ -2,11 +2,13 @@
 
 use super::{
     CoordinatorControlState, FinalProgress, OperationPollCheckpoint, OperationProgressFields,
-    ProgressDelivery, ProgressRows, PublicationCause,
+    ProgressRows, PublicationCause,
 };
 use crate::OperationOwner;
 use crate::control::{ControlCause, ProgressPhase, ProgressUnit};
-use crate::ledger::{LedgerReadView, LedgerView};
+#[cfg(test)]
+use crate::ledger::LedgerReadView;
+use crate::ledger::LedgerView;
 use std::fmt;
 
 pub(crate) struct CoordinatorView<'op, O, LP, PP, U, D> {
@@ -50,6 +52,7 @@ where
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn ledger_read(&self) -> LedgerReadView<'_, O, LP, D> {
         self.ledger.as_read()
     }
@@ -83,27 +86,14 @@ where
         )
     }
 
-    pub(crate) fn try_prepare_typed_control(
-        &mut self,
-        final_progress: FinalProgress<PP, U>,
-    ) -> Result<(), PublicationCause<D>> {
-        self.control_state.try_prepare_typed_control(
-            &mut self.ledger,
-            self.progress.reborrow(),
-            final_progress,
-            ProgressDelivery::Final,
-        )
-    }
-
     pub(crate) fn try_prepare_terminal_control(
         &mut self,
         final_progress: FinalProgress<PP, U>,
     ) -> Result<(), PublicationCause<D>> {
-        self.control_state.try_prepare_typed_control(
+        self.control_state.try_prepare_terminal_control(
             &mut self.ledger,
             self.progress.reborrow(),
             final_progress,
-            ProgressDelivery::Terminal,
         )
     }
 
@@ -119,6 +109,7 @@ where
         (poll, progress, self.ledger)
     }
 
+    #[cfg(test)]
     pub(crate) fn into_poll_and_ledger(
         self,
     ) -> (
@@ -130,6 +121,7 @@ where
 
     /// A previously accepted control failure cannot cancel its selected bounded cleanup.
     /// When control was live at this split, later cancellation and deadline failures remain visible.
+    #[cfg(test)]
     pub(crate) fn into_terminal_poll_and_ledger(
         self,
     ) -> (

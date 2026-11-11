@@ -1,9 +1,7 @@
 use std::fmt;
 
 use baozi_core::{SceneLookupError, TopologyKind};
-use baozi_operation::{
-    ControlCause, PhysicalStorageAccount, PublishedStoreFallbackOutput, StoreRuntimeError,
-};
+use baozi_operation::{ControlCause, StoreRuntimeError};
 use thiserror::Error;
 
 use crate::error::project_control_cause;
@@ -73,11 +71,6 @@ pub enum TriangulationCause {
         #[source]
         issue: crate::SpaceConversionIssue,
     },
-    #[error("central validation rejected the geometry edit: {source}")]
-    CentralValidation {
-        #[source]
-        source: baozi_operation::StoreWorkError,
-    },
     #[error("the geometry edit could not publish its final generation; detail unavailable")]
     Publication,
     #[error("geometry edit publication failed: {class:?}, code {code}; further detail unavailable")]
@@ -106,22 +99,13 @@ impl TriangulationCause {
     }
 }
 
-pub(crate) enum FailureOwner {
-    None,
-    Fallback {
-        _owner: PublishedStoreFallbackOutput,
-        _terminal_account: PhysicalStorageAccount,
-    },
-}
-
-/// A typed direct-operation error and the actual published terminal evidence, when available.
+/// A typed direct-operation error and actual terminal resource observations, when available.
 ///
 /// Startup and fatal containment have no fabricated ordinary terminal resource snapshot.
 /// Invocation failures are returned by the outer run boundary with their original owner.
 pub struct TriangulationFailure {
     cause: TriangulationCause,
     resources: Option<PostProcessResourceEvidence>,
-    _owner: FailureOwner,
 }
 
 impl TriangulationFailure {
@@ -129,19 +113,16 @@ impl TriangulationFailure {
         Self {
             cause,
             resources: None,
-            _owner: FailureOwner::None,
         }
     }
 
     pub(crate) fn terminal(
         cause: TriangulationCause,
         resources: PostProcessResourceEvidence,
-        owner: FailureOwner,
     ) -> Self {
         Self {
             cause,
             resources: Some(resources),
-            _owner: owner,
         }
     }
 
@@ -217,7 +198,6 @@ impl From<crate::scene_edit::EditSemanticFailure> for TriangulationFailure {
         Self {
             cause,
             resources: failure.resources,
-            _owner: failure.owner,
         }
     }
 }

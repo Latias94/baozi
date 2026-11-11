@@ -271,7 +271,6 @@ fn empty_and_unchanged_preparation_finish_without_retained_terminal_publication(
         assert_eq!(resources.active_reservations(), 0);
         assert_eq!(resources.committed_scene_outputs(), 0);
         assert_eq!(resources.published_outcome_evidence_members(), 0);
-        assert_eq!(resources.published_terminal_evidence_records(), 0);
         assert_eq!(resources.peak_staging_bytes(), 0);
         assert_eq!(
             resources.attempted_work_actions(),
@@ -319,7 +318,6 @@ fn unchanged_preparation_needs_only_its_actual_work_and_selection_storage() {
         assert_eq!(resources.active_reservations(), 0);
         assert_eq!(resources.committed_scene_outputs(), 0);
         assert_eq!(resources.published_outcome_evidence_members(), 0);
-        assert_eq!(resources.published_terminal_evidence_records(), 0);
         assert!(resources.peak_staging_bytes() <= storage_bytes);
     }
 }
@@ -377,8 +375,6 @@ fn unchanged_preparation_records_each_denied_action_and_releases_selection_stora
             assert_eq!(resources.current_live_bytes(), 0);
             assert_eq!(resources.active_reservations(), 0);
             assert_eq!(resources.committed_scene_outputs(), 0);
-            assert_eq!(resources.published_terminal_evidence_records(), 0);
-            drop(failure);
         }
         let outcome = prepare_triangles(
             &mut scene,
@@ -445,7 +441,6 @@ fn preparation_error_releases_prework_and_keeps_original_cause_without_retained_
         assert_eq!(resources.active_reservations(), 0);
         assert_eq!(resources.committed_scene_outputs(), 0);
         assert_eq!(resources.published_outcome_evidence_members(), 0);
-        assert_eq!(resources.published_terminal_evidence_records(), 0);
         assert_eq!(
             resources.attempted_work_actions(),
             resources.consumed_work_actions()
@@ -505,7 +500,6 @@ fn foreign_and_stale_handles_reject_before_no_effect_duplicate_selection() {
         assert_eq!(resources.active_reservations(), 0);
         assert_eq!(resources.committed_scene_outputs(), 0);
         assert_eq!(resources.published_outcome_evidence_members(), 0);
-        assert_eq!(resources.published_terminal_evidence_records(), 0);
     }
 }
 
@@ -608,8 +602,6 @@ fn caller_order_lookup_failures_precede_valid_duplicates_and_unsupported_topolog
         assert_eq!(resources.active_reservations(), 0);
         assert_eq!(resources.committed_scene_outputs(), 0);
         assert_eq!(resources.published_outcome_evidence_members(), 0);
-        assert_eq!(resources.published_terminal_evidence_records(), 0);
-        drop(rejection);
     }
 }
 
@@ -665,7 +657,6 @@ fn zero_face_selection_still_requires_supported_topology_and_lowering_policy() {
             assert_eq!(resources.active_reservations(), 0);
             assert_eq!(resources.committed_scene_outputs(), 0);
             assert_eq!(resources.published_outcome_evidence_members(), 0);
-            assert_eq!(resources.published_terminal_evidence_records(), 0);
         } else {
             let failure = result.expect_err("zero faces do not waive topology rejection");
             assert_eq!(scene.generation(), generation);
@@ -686,7 +677,6 @@ fn zero_face_selection_still_requires_supported_topology_and_lowering_policy() {
             assert_eq!(resources.active_reservations(), 0);
             assert_eq!(resources.committed_scene_outputs(), 0);
             assert_eq!(resources.published_outcome_evidence_members(), 0);
-            assert_eq!(resources.published_terminal_evidence_records(), 0);
         }
     }
 }
@@ -1303,7 +1293,6 @@ fn pre_cancelled_selection_preserves_the_original_scene() {
         assert_eq!(resources.active_reservations(), 0);
         assert_eq!(resources.committed_scene_outputs(), 0);
         assert_eq!(resources.published_outcome_evidence_members(), 0);
-        assert_eq!(resources.published_terminal_evidence_records(), 0);
     }
 }
 

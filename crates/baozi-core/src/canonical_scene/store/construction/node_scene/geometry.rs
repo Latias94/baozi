@@ -25,7 +25,7 @@ where
     P: Copy + Ord + Debug + Send + Sync + 'static,
     D: Copy + Ord + Debug + Send + Sync + 'static,
 {
-    type Error = StoreRuntimeError<P, D>;
+    type Error = StoreRuntimeError<D>;
 
     fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
         StoreOutputStorageBuildControl::run_unit(self, action).map_err(StoreRuntimeError::from)
@@ -52,7 +52,7 @@ pub(super) fn retain_geometry<O, PP, U, P, D>(
     canonical_index_by_local: &[u32],
 ) -> Result<
     RetainedStorage<GeometryStorage>,
-    StoreOutputStorageBuildError<GeometryAuthoringSemanticError, P, D>,
+    StoreOutputStorageBuildError<GeometryAuthoringSemanticError, D>,
 >
 where
     O: OperationOwner,
@@ -80,9 +80,9 @@ where
     )
 }
 
-pub(super) fn map_build<P, D>(
-    error: TypedStorageBuildError<StoreRuntimeError<P, D>>,
-) -> StoreRuntimeError<P, D> {
+pub(super) fn map_build<D>(
+    error: TypedStorageBuildError<StoreRuntimeError<D>>,
+) -> StoreRuntimeError<D> {
     match error {
         TypedStorageBuildError::AllocationFailed => StoreRuntimeError::BatchAllocationFailed,
         TypedStorageBuildError::Capacity(cause) => StoreRuntimeError::Plan(cause.into()),
@@ -91,8 +91,8 @@ pub(super) fn map_build<P, D>(
     }
 }
 
-pub(super) fn map_storage_build<P, D>(
-    error: TypedStorageBuildError<StoreRuntimeError<P, D>>,
-) -> StoreOutputStorageBuildError<std::convert::Infallible, P, D> {
+pub(super) fn map_storage_build<D>(
+    error: TypedStorageBuildError<StoreRuntimeError<D>>,
+) -> StoreOutputStorageBuildError<std::convert::Infallible, D> {
     StoreOutputStorageBuildError::Runtime(map_build(error))
 }

@@ -1,11 +1,12 @@
 mod common;
 
 use baozi_core::{PrimitiveId, TopologyKind, ValidatedScene};
+use baozi_operation::{LedgerEvidenceError, LedgerEvidencePurpose, LedgerLimitsError};
 use baozi_postprocess::{
     PostProcessCancellationOrigin, PostProcessCancellationToken, PostProcessControl,
-    PostProcessControlCause, PostProcessOperation, PostProcessReport, PostProcessResourceEvidence,
-    PostProcessRunDisposition, PostProcessRunError, TriangulationCause, TriangulationFailure,
-    TriangulationRemap, triangulate_primitive,
+    PostProcessControlCause, PostProcessInvocationCause, PostProcessOperation, PostProcessReport,
+    PostProcessResourceEvidence, PostProcessRunDisposition, PostProcessRunError,
+    TriangulationCause, TriangulationFailure, TriangulationRemap, triangulate_primitive,
 };
 use common::{canonical_quad_import, canonical_triangle_import};
 use std::error::Error;
@@ -36,7 +37,7 @@ fn unchanged_operation_preserves_input_identity_and_import_evidence() {
     assert_no_scene_publication(report.resources());
     assert_eq!(
         report.resources().work_action_contract(),
-        "typed-scene-preparation-actions/v13"
+        "typed-scene-preparation-actions/v14"
     );
     assert!(report.resources().consumed_work_actions() > 0);
 
@@ -46,7 +47,6 @@ fn unchanged_operation_preserves_input_identity_and_import_evidence() {
     assert_eq!(report.resources().peak_administrative_bytes(), 0);
     assert_eq!(report.resources().peak_staging_bytes(), 0);
     assert_eq!(report.resources().published_outcome_evidence_members(), 0);
-    assert_eq!(report.resources().published_terminal_evidence_records(), 0);
 }
 
 #[test]
@@ -95,6 +95,8 @@ fn changed_budget_rejection_keeps_actual_work_after_input_is_released() {
     let (mut scene, evidence) = canonical_quad_import().into_parts();
     let generation = scene.generation();
     let target = primitive_id(&scene);
+    let snapshot_limits = baozi_core::SceneSnapshotLimits::try_new(4096, 16, 100_000).unwrap();
+    let before = scene.capture_snapshot(snapshot_limits).unwrap();
     let failure = baozi_postprocess::prepare_triangles(
         &mut scene,
         &[target],
@@ -107,45 +109,82 @@ fn changed_budget_rejection_keeps_actual_work_after_input_is_released() {
         },
         PostProcessControl::default(),
     )
-    .expect_err("real quad lowering must reject its first staging allocation without storage");
+    .expect_err("a changed invocation cannot admit its real ledger storage with a zero budget");
     let error = failure;
     assert_eq!(scene.generation(), generation);
     assert!(evidence.matches_scene(&scene));
+    let after = scene.capture_snapshot(snapshot_limits).unwrap();
+    assert_eq!(after.digest(), before.digest());
+    assert_eq!(after.preview(), before.preview());
     assert_eq!(
         scene.primitive(target).unwrap().topology(),
         TopologyKind::Polygons
     );
     drop(scene);
     drop(evidence);
-    let PostProcessRunError::Preparation { failure } = error else {
-        panic!("the actual lowering budget rejection remains typed: {error:?}");
+    let PostProcessRunError::Invocation { failure } = &error else {
+        panic!("the pre-invocation planning rejection must remain typed: {error:?}");
     };
-    assert!(matches!(
-        failure.cause(),
-        baozi_postprocess::PreparationCause::Triangulation(TriangulationCause::Runtime {
-            source: baozi_postprocess::StoreRuntimeError::Ledger(
-                baozi_postprocess::LedgerCause::LimitExceeded {
-                    class: baozi_postprocess::CounterClass::Live,
-                    value: 24,
-                    limit: 0,
-                    ..
-                }
-            ),
-        })
-    ));
-    assert!(failure.source().is_some());
+    let invocation = error
+        .source()
+        .unwrap()
+        .downcast_ref::<baozi_postprocess::PostProcessInvocationFailure>()
+        .expect("the run error keeps the original invocation failure");
+    assert!(std::ptr::eq(failure, invocation));
+    let original = failure
+        .source()
+        .unwrap()
+        .downcast_ref::<PostProcessInvocationCause>()
+        .expect("the public invocation failure keeps its original cause");
+    assert!(std::ptr::eq(failure.cause(), original));
+    let PostProcessInvocationCause::Limits(limits) = original else {
+        panic!("zero storage must retain the actual ledger policy rejection: {failure:?}");
+    };
+    let original_limits = original
+        .source()
+        .unwrap()
+        .downcast_ref::<LedgerLimitsError<baozi_postprocess::StoreDimensionKey>>()
+        .expect("the invocation cause keeps the original ledger limits error");
+    assert!(std::ptr::eq(limits, original_limits));
+    let LedgerLimitsError::Evidence { cause } = original_limits else {
+        panic!("the first frozen dimension row must exceed the zero storage budget");
+    };
+    let evidence_cause = original_limits
+        .source()
+        .unwrap()
+        .downcast_ref::<LedgerEvidenceError>()
+        .expect("the ledger limits error keeps its original evidence cause");
+    assert!(std::ptr::eq(cause, evidence_cause));
+    // The first frozen policy row admits 104 bytes before entering the allocator.
+    assert_eq!(
+        *evidence_cause,
+        LedgerEvidenceError::LimitExceeded {
+            purpose: LedgerEvidencePurpose::Dimensions,
+            value: 104,
+            limit: 0,
+        }
+    );
+    assert!(evidence_cause.source().is_none());
+    let domain = failure
+        .domain()
+        .expect("limits failures retain their original domain");
+    assert_eq!(domain.catalog().namespace(), *b"baozi-postproc-3");
+    assert_eq!(domain.catalog().revision().get(), 2);
+    assert!(failure.control_cause().is_none());
     let resources = failure
-        .resources()
-        .expect("the consumed failure keeps actual preparation and canonical counters");
+        .preparation_resources()
+        .expect("the original read-only preparation counters survive planning rejection");
     assert_eq!(
         resources.work_action_contract(),
-        "typed-scene-preparation-actions/v13"
+        "typed-scene-preparation-actions/v14"
     );
-    // Two read-only discovery actions precede the six actual geometry preparation actions.
-    assert_eq!(resources.attempted_work_actions(), 8);
-    assert_eq!(resources.consumed_work_actions(), 8);
+    // The target and topology reads complete before the real ledger allocation is denied.
+    assert_eq!(resources.attempted_work_actions(), 2);
+    assert_eq!(resources.consumed_work_actions(), 2);
     assert_no_scene_publication(resources);
+    assert_eq!(resources.peak_live_bytes(), 0);
     assert_eq!(resources.peak_staging_bytes(), 0);
+    assert_eq!(resources.current_administrative_bytes(), 0);
     assert_eq!(resources.peak_administrative_bytes(), 0);
 }
 
@@ -183,16 +222,14 @@ fn public_direct_operation_types_preserve_thread_transfer_contracts() {
     assert_send_sync::<baozi_postprocess::SceneEditLimitUnit>();
     assert_send_sync::<baozi_postprocess::StorePreparationFailureClass>();
     assert_send_sync::<baozi_postprocess::StoreRuntimeError>();
-    assert_send_sync::<baozi_postprocess::StoreWorkError>();
     assert_send_sync::<PostProcessOperation>();
     assert_send_sync::<PostProcessCancellationToken>();
     assert_send_sync::<PostProcessControlCause>();
     assert_send_sync::<PostProcessReport>();
     assert_send_sync::<PostProcessResourceEvidence>();
-    // Failure owners retain invocation-local cells and Send-only control extensions.
-    // They transfer intact between threads; detached reports and facts remain shared.
-    assert_send::<baozi_postprocess::PostProcessInvocationFailure>();
-    assert_send::<PostProcessRunError>();
+    assert_send_sync::<PostProcessInvocationCause>();
+    assert_send_sync::<baozi_postprocess::PostProcessInvocationFailure>();
+    assert_send_sync::<PostProcessRunError>();
     assert_send_sync::<TriangulationCause>();
     assert_send_sync::<TriangulationFailure>();
     assert_send_sync::<TriangulationRemap>();
@@ -246,7 +283,7 @@ fn direct_operation_and_detached_report_can_move_between_threads() {
         assert_eq!(remap.output_target().generation(), output_generation);
         assert_eq!(remap.source_corner_origins().len(), 6);
         assert_eq!(remap.source_face_triangle_offsets(), &[0, 2]);
-        assert!(report.resources().published_outcome_evidence_members() > 0);
+        assert_eq!(report.resources().published_outcome_evidence_members(), 3);
         assert_eq!(report.resources().current_live_bytes(), 0);
         assert_eq!(report.resources().active_reservations(), 0);
     })
@@ -305,6 +342,5 @@ fn assert_no_scene_publication(resources: &PostProcessResourceEvidence) {
     assert_eq!(resources.active_reservations(), 0);
     assert_eq!(resources.committed_scene_outputs(), 0);
     assert_eq!(resources.published_outcome_evidence_members(), 0);
-    assert_eq!(resources.published_terminal_evidence_records(), 0);
     assert!(resources.peak_administrative_bytes() >= resources.current_administrative_bytes());
 }

@@ -82,7 +82,7 @@ where
     pub(in crate::canonical_scene::store) fn try_allocate<PP, U>(
         execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
         capacities: [CapacityPlan; 5],
-    ) -> Result<Self, StoreRuntimeError<P, D>>
+    ) -> Result<Self, StoreRuntimeError<D>>
     where
         PP: ProgressPhase,
         U: ProgressUnit,
@@ -166,7 +166,7 @@ fn capacity<T>(count: usize) -> Result<CapacityPlan, StorePlanError> {
     CapacityPlan::for_type::<T>(0, 0, count).map_err(|_| StorePlanError::SizeOverflow)
 }
 
-fn allocate<T, P, D>(plan: CapacityPlan) -> Result<Vec<T>, StoreRuntimeError<P, D>> {
+fn allocate<T, D>(plan: CapacityPlan) -> Result<Vec<T>, StoreRuntimeError<D>> {
     plan.verify_preflight(0, 0)
         .map_err(|_| StoreRuntimeError::Plan(StorePlanError::SizeOverflow))?;
     let mut values = Vec::new();
@@ -176,10 +176,7 @@ fn allocate<T, P, D>(plan: CapacityPlan) -> Result<Vec<T>, StoreRuntimeError<P, 
     Ok(values)
 }
 
-fn qualified_bytes<T, P, D>(
-    plan: CapacityPlan,
-    values: &Vec<T>,
-) -> Result<u64, StoreRuntimeError<P, D>> {
+fn qualified_bytes<T, D>(plan: CapacityPlan, values: &Vec<T>) -> Result<u64, StoreRuntimeError<D>> {
     plan.finish(values.len(), values.capacity())
         .map_err(|_| StoreRuntimeError::Plan(StorePlanError::SizeOverflow))
 }

@@ -15,11 +15,11 @@ pub use output::{StoreOutputExecution, StoreOutputStorageBuildControl};
 /// Owned results can leave the execution region:
 /// ```
 /// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey, StoreRuntimeError};
-/// use baozi_operation::__retained_store_integration::authority::RetainedStoreOperation;
+/// use baozi_operation::__retained_store_integration::authority::DirectStoreOperation;
 /// fn owned<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-///     operation: &mut RetainedStoreOperation<'_, O, P, U>, key: StoreDimensionKey,
+///     operation: &mut DirectStoreOperation<O, P, U>, key: StoreDimensionKey,
 /// ) -> Result<u64, StoreRuntimeError> {
-///     operation.with_action_execution(key, |execution| {
+///     operation.with_action_execution( |execution| {
 ///         execution.begin_action(1)?;
 ///         let value = 7;
 ///         execution.complete_action()?;
@@ -31,11 +31,11 @@ pub use output::{StoreOutputExecution, StoreOutputStorageBuildControl};
 /// The host's mutable loan cannot escape the region:
 /// ```compile_fail
 /// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey, StoreRuntimeError};
-/// use baozi_operation::__retained_store_integration::authority::RetainedStoreOperation;
+/// use baozi_operation::__retained_store_integration::authority::DirectStoreOperation;
 /// fn escape<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-///     operation: &mut RetainedStoreOperation<'_, O, P, U>, key: StoreDimensionKey,
+///     operation: &mut DirectStoreOperation<O, P, U>, key: StoreDimensionKey,
 /// ) {
-///     let _ = operation.with_action_execution::<_, StoreRuntimeError>(key, |execution| Ok(execution));
+///     let _ = operation.with_action_execution::<_, StoreRuntimeError>( |execution| Ok(execution));
 /// }
 /// ```
 pub struct StoreActionExecution<
@@ -61,7 +61,7 @@ impl<
 > StoreActionExecution<'_, O, PP, U, P, D>
 {
     /// Polls the invocation's existing cancellation and deadline owner.
-    pub fn checkpoint(&mut self) -> Result<(), StoreRuntimeError<P, D>> {
+    pub fn checkpoint(&mut self) -> Result<(), StoreRuntimeError<D>> {
         self.context
             .parts
             .ordinary
@@ -70,7 +70,7 @@ impl<
     }
 
     /// Admits exactly one real action, capturing its control cost before physical execution.
-    pub fn begin_action(&mut self, max_cost: u16) -> Result<(), StoreRuntimeError<P, D>> {
+    pub fn begin_action(&mut self, max_cost: u16) -> Result<(), StoreRuntimeError<D>> {
         if self.action_pending.is_some() {
             return Err(StoreRuntimeError::ObservedWorkOutstanding);
         }
@@ -101,7 +101,7 @@ impl<
     }
 
     /// Records the literal completed prefix before advancing the captured control debt.
-    pub fn complete_action(&mut self) -> Result<(), StoreRuntimeError<P, D>> {
+    pub fn complete_action(&mut self) -> Result<(), StoreRuntimeError<D>> {
         let cost = self
             .action_pending
             .ok_or(StoreRuntimeError::ObservedWorkIncomplete)?;
@@ -141,7 +141,7 @@ impl<
         &mut self,
         dimension: D,
         policy: DimensionPolicy,
-    ) -> Result<(), StoreRuntimeError<P, D>> {
+    ) -> Result<(), StoreRuntimeError<D>> {
         self.validate_dimension(dimension)?;
         self.context
             .parts
@@ -159,7 +159,7 @@ impl<
     }
 
     /// Copies current work facts without an alias to the numeric state.
-    pub fn work_counters(&self, dimension: D) -> Result<(u64, u64, u64), StoreRuntimeError<P, D>> {
+    pub fn work_counters(&self, dimension: D) -> Result<(u64, u64, u64), StoreRuntimeError<D>> {
         self.validate_dimension(dimension)?;
         runtime_ledger(
             self.context.parts.ordinary.failure,
@@ -174,7 +174,7 @@ impl<
         dimension: D,
         bytes: u64,
         allocations: u64,
-    ) -> Result<RetainedStoreReservation<O, P, D>, StoreRuntimeError<P, D>> {
+    ) -> Result<RetainedStoreReservation<O, P, D>, StoreRuntimeError<D>> {
         runtime_ledger(
             self.context.parts.ordinary.failure,
             self.context
@@ -202,7 +202,7 @@ impl<
         &self,
         reservation: &mut RetainedStoreReservation<O, P, D>,
         bytes: u64,
-    ) -> Result<(), StoreRuntimeError<P, D>> {
+    ) -> Result<(), StoreRuntimeError<D>> {
         super::super::resize_store_reservation(
             &self.context.parts.ordinary.storage,
             self.context.parts.ordinary.failure,
@@ -211,7 +211,7 @@ impl<
         )
     }
 
-    fn validate_dimension(&self, dimension: D) -> Result<(), StoreRuntimeError<P, D>> {
+    fn validate_dimension(&self, dimension: D) -> Result<(), StoreRuntimeError<D>> {
         runtime_ledger(
             self.context.parts.ordinary.failure,
             self.context
@@ -223,7 +223,7 @@ impl<
         .map(|_| ())
     }
 
-    fn resolve_pending(&mut self) -> Result<(), StoreRuntimeError<P, D>> {
+    fn resolve_pending(&mut self) -> Result<(), StoreRuntimeError<D>> {
         match self.pending.take() {
             Some(mut frame) => runtime_ledger(
                 self.context.parts.ordinary.failure,
@@ -233,7 +233,7 @@ impl<
         }
     }
 
-    fn finish(&mut self, successful: bool) -> Result<(), StoreRuntimeError<P, D>> {
+    fn finish(&mut self, successful: bool) -> Result<(), StoreRuntimeError<D>> {
         if self.action_pending.is_some() {
             return Err(StoreRuntimeError::ObservedWorkIncomplete);
         }
@@ -273,57 +273,26 @@ impl<
     }
 }
 
-impl<'inv, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, L>
-    RetainedStoreOperation<'inv, O, PP, U, L>
+impl<
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+> DirectStoreOperation<O, PP, U, P, D>
 {
-    /// Lends a host for literal geometry action events, using the existing work kernel.
-    /// Entry and successful exit poll once; known errors and unwind never add an exit poll.
-    pub fn with_action_execution<R, E: From<StoreRuntimeError>>(
+    /// Lends the existing action host with this operation's admitted work role.
+    pub fn with_action_execution<R, E: From<StoreRuntimeError<D>>>(
         &mut self,
-        work_dimension: StoreDimensionKey,
-        body: impl for<'op> FnOnce(&mut StoreActionExecution<'op, O, PP, U>) -> Result<R, E>,
+        body: impl for<'op> FnOnce(&mut StoreActionExecution<'op, O, PP, U, P, D>) -> Result<R, E>,
     ) -> Result<R, E> {
-        execute_action_region(self.invocation_context(None)?, work_dimension, body)
-    }
-}
-
-impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, L>
-    BoundStoreOperation<'_, '_, O, PP, U, L>
-{
-    /// Lends the same action host before attachment, retaining the original work and control.
-    ///
-    /// ```
-    /// use baozi_operation::__retained_store_integration::authority::BoundStoreOperation;
-    /// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey, StoreRuntimeError};
-    /// fn prework<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-    ///     entry: &mut BoundStoreOperation<'_, '_, O, P, U>, key: StoreDimensionKey,
-    /// ) -> Result<u64, StoreRuntimeError> {
-    ///     entry.with_action_execution(key, |actions| {
-    ///         actions.begin_action(1)?;
-    ///         let value = 7;
-    ///         actions.complete_action()?;
-    ///         Ok(value)
-    ///     })
-    /// }
-    /// ```
-    ///
-    /// The action host cannot escape its callback:
-    ///
-    /// ```compile_fail
-    /// use baozi_operation::__retained_store_integration::authority::BoundStoreOperation;
-    /// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey, StoreRuntimeError};
-    /// fn escape<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-    ///     entry: &mut BoundStoreOperation<'_, '_, O, P, U>, key: StoreDimensionKey,
-    /// ) {
-    ///     let _ = entry.with_action_execution::<_, StoreRuntimeError>(key, |actions| Ok(actions));
-    /// }
-    /// ```
-    pub fn with_action_execution<R, E: From<StoreRuntimeError>>(
-        &mut self,
-        work_dimension: StoreDimensionKey,
-        body: impl for<'op> FnOnce(&mut StoreActionExecution<'op, O, PP, U>) -> Result<R, E>,
-    ) -> Result<R, E> {
-        execute_action_region(self.invocation_context()?, work_dimension, body)
+        let parts = self
+            .raw
+            .as_mut()
+            .expect("live direct operation")
+            .exclusive_parts()
+            .map_err(map_execution_error)?;
+        execute_store_action_parts(parts, self.policy.work_dimension, body)
     }
 }
 
@@ -338,7 +307,7 @@ where
     U: ProgressUnit,
     P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
     D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
-    E: From<StoreRuntimeError<P, D>>,
+    E: From<StoreRuntimeError<D>>,
 {
     execute_action_region(bind_invocation_context(parts, None), work_dimension, body)
 }
@@ -358,7 +327,7 @@ fn execute_action_region<
     body: impl FnOnce(&mut StoreActionExecution<'op, O, PP, U, P, D>) -> Result<R, E>,
 ) -> Result<R, E>
 where
-    E: From<StoreRuntimeError<P, D>>,
+    E: From<StoreRuntimeError<D>>,
 {
     let mut guard = InvocationRegionGuard::new(&context);
     // Bind after the real entry checkpoint, matching the existing action contract.

@@ -4,8 +4,7 @@ use baozi_operation::__retained_store_integration::authority::{
     StoreOutputExecution, StoreOutputStorageBuildError,
 };
 use baozi_operation::{
-    OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey, StorePhaseKey,
-    StoreRuntimeError,
+    OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey, StoreRuntimeError,
 };
 
 use crate::SceneValidationLimits;
@@ -119,16 +118,14 @@ pub(super) fn test_scene_authoring_batch<'input>(
 
 /// Semantic or physical rejection of the concrete Scene construction.
 #[derive(Debug)]
-pub struct SceneConstructionRejection<P = StorePhaseKey, D = StoreDimensionKey>(
-    NodeSceneConstructionRejection<StoreRuntimeError<P, D>>,
+pub struct SceneConstructionRejection<D = StoreDimensionKey>(
+    NodeSceneConstructionRejection<StoreRuntimeError<D>>,
 )
 where
-    P: fmt::Debug + Send + Sync + 'static,
     D: fmt::Debug + Send + Sync + 'static;
 
-impl<P, D> SceneConstructionRejection<P, D>
+impl<D> SceneConstructionRejection<D>
 where
-    P: fmt::Debug + Send + Sync + 'static,
     D: fmt::Debug + Send + Sync + 'static,
 {
     /// Rejects actual tables that do not satisfy mandatory destination relations.
@@ -165,7 +162,7 @@ where
         )
     }
 
-    fn central_interrupted(cause: StoreRuntimeError<P, D>) -> Self {
+    fn central_interrupted(cause: StoreRuntimeError<D>) -> Self {
         Self(NodeSceneConstructionRejection::CentralValidationInterrupted(cause))
     }
 
@@ -183,7 +180,7 @@ where
     }
 
     /// Returns the original runtime failure from authoring, materialization or central validation.
-    pub fn runtime_error(&self) -> Option<&StoreRuntimeError<P, D>> {
+    pub fn runtime_error(&self) -> Option<&StoreRuntimeError<D>> {
         use crate::canonical_scene::store::production::{
             AnimationAuthoringFailure, AppearanceAuthoringFailure, DeformationAuthoringFailure,
             GeometryAuthoringFailure, NodeAuthoringFailure, ProfileAuthoringFailure,
@@ -217,14 +214,13 @@ where
     }
 
     #[cfg(test)]
-    pub(super) fn into_inner(self) -> NodeSceneConstructionRejection<StoreRuntimeError<P, D>> {
+    pub(super) fn into_inner(self) -> NodeSceneConstructionRejection<StoreRuntimeError<D>> {
         self.0
     }
 }
 
-impl<P, D> fmt::Display for SceneConstructionRejection<P, D>
+impl<D> fmt::Display for SceneConstructionRejection<D>
 where
-    P: fmt::Debug + Send + Sync + 'static,
     D: fmt::Debug + Send + Sync + 'static,
 {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -232,9 +228,8 @@ where
     }
 }
 
-impl<P, D> std::error::Error for SceneConstructionRejection<P, D>
+impl<D> std::error::Error for SceneConstructionRejection<D>
 where
-    P: fmt::Debug + Send + Sync + 'static,
     D: fmt::Debug + Send + Sync + 'static,
 {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
@@ -242,23 +237,20 @@ where
     }
 }
 
-impl<P, D> From<NodeSceneConstructionRejection<StoreRuntimeError<P, D>>>
-    for SceneConstructionRejection<P, D>
+impl<D> From<NodeSceneConstructionRejection<StoreRuntimeError<D>>> for SceneConstructionRejection<D>
 where
-    P: fmt::Debug + Send + Sync + 'static,
     D: fmt::Debug + Send + Sync + 'static,
 {
-    fn from(rejection: NodeSceneConstructionRejection<StoreRuntimeError<P, D>>) -> Self {
+    fn from(rejection: NodeSceneConstructionRejection<StoreRuntimeError<D>>) -> Self {
         Self(rejection)
     }
 }
 
-impl<P, D> From<StoreRuntimeError<P, D>> for SceneConstructionRejection<P, D>
+impl<D> From<StoreRuntimeError<D>> for SceneConstructionRejection<D>
 where
-    P: fmt::Debug + Send + Sync + 'static,
     D: fmt::Debug + Send + Sync + 'static,
 {
-    fn from(cause: StoreRuntimeError<P, D>) -> Self {
+    fn from(cause: StoreRuntimeError<D>) -> Self {
         NodeSceneConstructionRejection::Materialization(cause).into()
     }
 }
@@ -282,7 +274,7 @@ impl<'input> NodeSceneConstruction<'input> {
         execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
         validation_phase: PP,
         validation_unit: U,
-    ) -> Result<NodeSceneCandidate, SceneConstructionRejection<P, D>>
+    ) -> Result<NodeSceneCandidate, SceneConstructionRejection<D>>
     where
         O: OperationOwner,
         PP: ProgressPhase,
@@ -305,7 +297,7 @@ impl<'input> NodeSceneConstruction<'input> {
         validation_phase: PP,
         validation_unit: U,
         #[cfg(test)] faults: NodeSceneBuildFaults,
-    ) -> Result<NodeSceneCandidate, SceneConstructionRejection<P, D>>
+    ) -> Result<NodeSceneCandidate, SceneConstructionRejection<D>>
     where
         O: OperationOwner,
         PP: ProgressPhase,
@@ -328,12 +320,11 @@ impl<'input> NodeSceneConstruction<'input> {
     }
 }
 
-fn map_relation_failure<P, D>(
-    failure: SceneRelationFailure<StoreRuntimeError<P, D>>,
+fn map_relation_failure<D>(
+    failure: SceneRelationFailure<StoreRuntimeError<D>>,
     input: SceneAuthoringBatch<'_>,
-) -> SceneConstructionRejection<P, D>
+) -> SceneConstructionRejection<D>
 where
-    P: fmt::Debug + Send + Sync + 'static,
     D: fmt::Debug + Send + Sync + 'static,
 {
     use crate::canonical_scene::store::production::{
@@ -395,7 +386,7 @@ pub(super) fn build_scene_tables<O, PP, U, P, D>(
     input: SceneAuthoringBatch<'_>,
     limits: SceneValidationLimits,
     execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
-) -> Result<(SceneTables, u64), SceneConstructionRejection<P, D>>
+) -> Result<(SceneTables, u64), SceneConstructionRejection<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,

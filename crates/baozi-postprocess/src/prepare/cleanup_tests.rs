@@ -44,6 +44,9 @@ pub(crate) enum Event {
         attempted: u64,
         consumed: u64,
     },
+    StartupScratch {
+        bytes: u64,
+    },
     PreparationCancellationObserved,
     FinalProgressCancelled,
     ObserverDropped,
@@ -55,7 +58,6 @@ enum Frontier {
     BackfillAppend,
     PreparationReturn,
     FinalProgress,
-    OutputPolicy,
 }
 
 struct Buffer {
@@ -80,6 +82,7 @@ struct Trace {
     pending_target: Option<PrimitiveId>,
     prefix_targets: Vec<PrimitiveId>,
     preparation_prefix: Option<(u64, u64)>,
+    startup_scratch_bytes: u64,
 }
 
 thread_local! {
@@ -97,6 +100,9 @@ pub(crate) fn record(event: Event) {
             } = event
             {
                 trace.preparation_prefix = Some((attempted, consumed));
+            }
+            if let Event::StartupScratch { bytes } = event {
+                trace.startup_scratch_bytes = bytes;
             }
             trace.events.push(event);
         }
@@ -143,13 +149,14 @@ pub(super) fn before_prepared_output(
             .corner_origins
             .extend(origins.triangles.values().iter().flatten());
         trace.face_offsets.extend(origins.face_offsets.values());
-        trace.live_capacity_bytes = u64::try_from(
+        let payload_capacity_bytes = u64::try_from(
             selected.scratch_values().map_or(0, |values| {
                 values.capacity() * size_of::<baozi_core::PrimitiveRef<'_>>()
             }) + origins.triangles.values().capacity() * size_of::<[u32; 3]>()
                 + origins.face_offsets.values().capacity() * size_of::<u32>(),
         )
         .unwrap();
+        trace.live_capacity_bytes = trace.startup_scratch_bytes + payload_capacity_bytes;
         trace.output_reservation_bytes =
             CapacityPlan::for_type::<input::PreparedPrimitive>(0, 0, selected.as_slice().len())
                 .unwrap()
@@ -236,14 +243,6 @@ pub(super) fn preparation_returned(prepared: &input::PreparedSelection) {
         };
         trace.events.push(Event::PreparationReturned(changed));
     });
-}
-
-pub(super) fn use_foreign_output_policy() -> bool {
-    TRACE.with_borrow(|trace| {
-        trace
-            .as_ref()
-            .is_some_and(|trace| trace.frontier == Some(Frontier::OutputPolicy))
-    })
 }
 
 pub(super) fn selection_ready(
@@ -546,69 +545,10 @@ fn changed_selection_drops_real_scratch_before_candidate_publication_and_freeze(
             trace.corner_origins
         );
         assert_eq!(selected.source_face_triangle_offsets().unwrap(), &[0, 2]);
-        assert!(report.resources().published_outcome_evidence_members() > 0);
+        assert_eq!(report.resources().published_outcome_evidence_members(), 3);
     })
     .join()
     .unwrap();
-}
-
-#[test]
-fn foreign_output_policy_keeps_original_owner_and_preparation_after_input_is_released() {
-    let (mut scene, import) = crate::test_fixtures::canonical_quad_import().into_parts();
-    let input_target = target(&scene);
-    let original = primitive_snapshots(&scene);
-    let recording = Recording::start_at(Frontier::OutputPolicy);
-    let failure = prepare_triangles(
-        &mut scene,
-        &[input_target],
-        TrianglePreparationOptions::default(),
-        PostProcessControl::default(),
-    )
-    .unwrap_err();
-    let trace = recording.finish();
-    let returned = trace.at(Event::PreparationReturned(true));
-    assert!(trace.at(Event::BeforePreparedOutput) < returned);
-    for name in ["triangles", "face_offsets", "prepared"] {
-        assert!(returned < trace.dropped(name));
-    }
-    assert_eq!(trace.preparation_prefix(), (2, 2));
-    assert_eq!(primitive_snapshots(&scene), original);
-    assert!(import.matches_scene(&scene));
-    let error = failure;
-    drop(scene);
-    drop(import);
-
-    let PostProcessRunError::Invocation { failure } = error else {
-        panic!("the original finite output policy must reject its foreign domain: {error:?}");
-    };
-    let original = std::error::Error::source(&failure)
-        .unwrap()
-        .downcast_ref::<crate::operation::runtime::EditInvocationError>()
-        .expect("the public failure retains the original finite error owner");
-    assert!(matches!(
-        original.cause(),
-        baozi_operation::__retained_store_integration::authority::FiniteStoreExitCause::Finalize(_)
-    ));
-    assert!(std::ptr::eq(failure.cause(), original.cause()));
-    assert!(failure.domain().is_some());
-    assert!(failure.has_residue());
-    assert_eq!(failure.has_residue(), original.has_residue());
-    let preparation = failure.preparation_resources().unwrap();
-    assert_eq!(
-        preparation.attempted_work_actions(),
-        trace.preparation_prefix().0
-    );
-    assert_eq!(
-        preparation.consumed_work_actions(),
-        trace.preparation_prefix().1
-    );
-    assert_eq!(preparation.current_live_bytes(), 0);
-    assert_eq!(preparation.active_reservations(), 0);
-    assert_eq!(preparation.peak_staging_bytes(), 0);
-    assert_eq!(preparation.peak_administrative_bytes(), 0);
-    assert_eq!(preparation.committed_scene_outputs(), 0);
-    assert_eq!(preparation.published_outcome_evidence_members(), 0);
-    assert_eq!(preparation.published_terminal_evidence_records(), 0);
 }
 
 #[test]
@@ -647,13 +587,11 @@ fn changed_selection_drops_real_scratch_before_rejected_build_publication() {
             origin: crate::PostProcessCancellationOrigin::Signal,
         })
     ));
-    assert!(matches!(&failure.owner, FailureOwner::Fallback { .. }));
     let resources = failure
         .resources()
-        .expect("the actual fallback retains its ledger");
+        .expect("the direct completion retains its terminal facts");
     assert_eq!(resources.committed_scene_outputs(), 0);
     assert_eq!(resources.published_outcome_evidence_members(), 0);
-    assert_eq!(resources.published_terminal_evidence_records(), 1);
     assert_eq!(resources.current_live_bytes(), 0);
     assert_eq!(resources.active_reservations(), 0);
 }
@@ -678,6 +616,14 @@ fn final_publication_cancellation_retains_original_error_after_scratch_and_sourc
     )
     .unwrap_err();
     let trace = recording.finish();
+    let StoreTerminalCause::Failure(terminal) = trace.assert_cleanup(Branch::Candidate) else {
+        panic!("final observer cancellation must retain terminal failure facts")
+    };
+    assert_eq!(
+        terminal.class(),
+        baozi_operation::StorePreparationFailureClass::Control
+    );
+    assert_eq!(terminal.code(), 1);
     let preparing = trace.at(Event::Preparing(Branch::Candidate));
     assert!(trace.at(Event::PreparedEditDropped) < trace.dropped("replacements"));
     for name in [
@@ -694,29 +640,42 @@ fn final_publication_cancellation_retains_original_error_after_scratch_and_sourc
     assert!(import.matches_scene(&scene));
     drop(scene);
     drop(import);
-    let PostProcessRunError::Invocation { failure } = error else {
-        panic!("the finite finalization error must retain its original owner: {error:?}")
+    let PostProcessRunError::Preparation { failure } = error else {
+        panic!("the direct final control rejection must keep its typed cause: {error:?}")
     };
     let original = std::error::Error::source(&failure)
         .unwrap()
-        .downcast_ref::<crate::operation::runtime::EditInvocationError>()
+        .downcast_ref::<PreparationCause>()
         .unwrap();
-    assert!(std::ptr::eq(failure.cause(), original.cause()));
+    assert!(std::ptr::eq(failure.cause(), original));
     assert!(matches!(
-        failure.original_freeze_control(),
-        Some(baozi_operation::ControlCause::Cancelled {
-            origin: baozi_operation::CancellationOrigin::Observer,
+        original,
+        PreparationCause::Control(crate::PostProcessControlCause::Cancelled {
+            origin: crate::PostProcessCancellationOrigin::Observer,
         })
     ));
-    assert!(failure.domain().is_some());
-    assert!(failure.has_residue());
-    assert_eq!(failure.has_residue(), original.has_residue());
-    let prefix = failure.preparation_resources().unwrap();
-    assert_eq!(
-        prefix.attempted_work_actions(),
-        trace.preparation_prefix().0
-    );
-    assert_eq!(prefix.consumed_work_actions(), trace.preparation_prefix().1);
+    let control = std::error::Error::source(original)
+        .unwrap()
+        .downcast_ref::<crate::PostProcessControlCause>()
+        .unwrap();
+    assert!(matches!(
+        control,
+        crate::PostProcessControlCause::Cancelled {
+            origin: crate::PostProcessCancellationOrigin::Observer,
+        }
+    ));
+    let resources = failure
+        .resources()
+        .expect("the original direct terminal facts");
+    let prefix = trace.preparation_prefix();
+    assert_eq!(prefix, (2, 2));
+    assert!(resources.attempted_work_actions() > prefix.0);
+    assert!(resources.consumed_work_actions() > prefix.1);
+    assert!(resources.attempted_work_actions() >= resources.consumed_work_actions());
+    assert_eq!(resources.current_live_bytes(), 0);
+    assert_eq!(resources.active_reservations(), 0);
+    assert_eq!(resources.committed_scene_outputs(), 0);
+    assert_eq!(resources.published_outcome_evidence_members(), 0);
 }
 
 fn delayed_output_fixture() -> baozi_import::ImportReport {
@@ -780,13 +739,11 @@ fn unattached_failure_after_source_drop(
     let PostProcessRunError::Preparation { failure } = error else {
         panic!("typed preparation failure");
     };
-    assert!(matches!(&failure.owner, FailureOwner::None));
     let resources = failure.resources().expect("the original unattached ledger");
     assert_eq!(resources.current_live_bytes(), 0);
     assert_eq!(resources.active_reservations(), 0);
     assert_eq!(resources.committed_scene_outputs(), 0);
     assert_eq!(resources.published_outcome_evidence_members(), 0);
-    assert_eq!(resources.published_terminal_evidence_records(), 0);
     assert_eq!(resources.peak_staging_bytes() > 0, expect_staging);
     failure
 }
@@ -861,13 +818,11 @@ fn first_lowered_payload_drops_when_actual_delayed_output_storage_is_denied() {
     assert_eq!(original[2].topology, baozi_core::TopologyKind::Polygons);
     let targets = [original[2].target, original[0].target, original[1].target];
     let recording = Recording::start_at(Frontier::OutputStorage);
-    let failure = prepare_triangles(
+    let failure = input::selection_tests::canonical_selection_failure(
         &mut scene,
         &targets,
-        TrianglePreparationOptions::default(),
         PostProcessControl::default(),
-    )
-    .unwrap_err();
+    );
     let trace = recording.finish();
     trace.assert_unattached();
     assert_eq!(trace.pending_target, Some(original[2].target));
@@ -900,9 +855,9 @@ fn first_lowered_payload_drops_when_actual_delayed_output_storage_is_denied() {
     assert_eq!(before.2, 0);
     assert_eq!(trace.work_after_tightening, Some(before));
     let resources = failure.resources().unwrap();
-    let prefix = trace.preparation_prefix();
-    assert_eq!(resources.attempted_work_actions(), prefix.0 + before.0);
-    assert_eq!(resources.consumed_work_actions(), prefix.1 + before.1);
+    assert!(trace.startup_scratch_bytes > 0);
+    assert_eq!(resources.attempted_work_actions(), before.0);
+    assert_eq!(resources.consumed_work_actions(), before.1);
 }
 
 #[test]
@@ -911,13 +866,11 @@ fn denied_second_backfill_append_drops_real_initialized_prefix_and_pending_lower
     let original = primitive_snapshots(&scene);
     let targets = [original[2].target, original[1].target, original[0].target];
     let recording = Recording::start_at(Frontier::BackfillAppend);
-    let failure = prepare_triangles(
+    let failure = input::selection_tests::canonical_selection_failure(
         &mut scene,
         &targets,
-        TrianglePreparationOptions::default(),
         PostProcessControl::default(),
-    )
-    .unwrap_err();
+    );
     let trace = recording.finish();
     trace.assert_unattached();
     assert_eq!(trace.pending_target, Some(original[2].target));
@@ -952,9 +905,9 @@ fn denied_second_backfill_append_drops_real_initialized_prefix_and_pending_lower
     assert_eq!(*class, CounterClass::Consumed);
     assert_eq!((*value, *limit), (before.1 + 2, before.1 + 1));
     let resources = failure.resources().unwrap();
-    let prefix = trace.preparation_prefix();
-    assert_eq!(resources.attempted_work_actions(), prefix.0 + before.0 + 2);
-    assert_eq!(resources.consumed_work_actions(), prefix.1 + before.1 + 1);
+    assert!(trace.startup_scratch_bytes > 0);
+    assert_eq!(resources.attempted_work_actions(), before.0 + 2);
+    assert_eq!(resources.consumed_work_actions(), before.1 + 1);
 }
 
 struct CancelAfterPreparation;

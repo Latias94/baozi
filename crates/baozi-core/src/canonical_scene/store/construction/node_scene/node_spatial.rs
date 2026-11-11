@@ -33,7 +33,7 @@ pub(in crate::canonical_scene::store) fn retain_spatial<O, PP, U, P, D>(
     construction: SpatialConstruction<'_>,
 ) -> Result<
     RetainedStorage<SpatialStorage>,
-    StoreOutputStorageBuildError<SpatialAuthoringSemanticError, P, D>,
+    StoreOutputStorageBuildError<SpatialAuthoringSemanticError, D>,
 >
 where
     O: OperationOwner,
@@ -64,10 +64,7 @@ pub(in crate::canonical_scene::store) fn retain_nodes<O, PP, U, R, P, D>(
     execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
     construction: &NodeConstruction<'_, R>,
     spatial: &SpatialStorage,
-) -> Result<
-    RetainedStorage<NodeStorage>,
-    StoreOutputStorageBuildError<NodeSpatialSemanticError, P, D>,
->
+) -> Result<RetainedStorage<NodeStorage>, StoreOutputStorageBuildError<NodeSpatialSemanticError, D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,

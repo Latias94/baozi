@@ -183,12 +183,15 @@ fn processing_result<T>(result: Result<T>, options: Options) -> Result<T> {
         LedgerCause, PostProcessRunError, PreparationCause, StoreDimensionKey, StoreRuntimeError,
     };
     if let Err(error) = &result
-        && let Some(failure) = error.downcast_ref::<PostProcessRunError>()
+        && error.downcast_ref::<PostProcessRunError>().is_some()
     {
         let mut source = Some(error.as_ref());
-        let mut budget_denied =
-            matches!(failure, PostProcessRunError::ResourcePolicyInitialization);
+        let mut budget_denied = false;
         while let Some(cause) = source {
+            budget_denied |= matches!(
+                cause.downcast_ref::<baozi::LedgerEvidenceError>(),
+                Some(baozi::LedgerEvidenceError::LimitExceeded { .. })
+            );
             budget_denied |= matches!(
                 cause.downcast_ref::<PreparationCause>(),
                 Some(PreparationCause::Limit {

@@ -84,7 +84,7 @@ impl<'a> DeformationSpacePlan<'a> {
             || !source.morph_values.len().is_multiple_of(3)
         {
             return Err(DeformationSpacePlanError::Plan(
-                StorePlanError::InvalidBlockTable,
+                StorePlanError::InvalidStorageShape,
             ));
         }
         let shape = DeformationStorageShape::for_storage(source)
