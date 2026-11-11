@@ -31,7 +31,6 @@ use super::{
 /// Corrupts retained appearance rows or bytes after authoring admission.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum AppearanceBuildFault {
-    ImageCount,
     EmptyImage,
     ImagePartition,
     InvalidMediaType,
@@ -48,8 +47,7 @@ pub(super) enum AppearanceBuildFault {
 }
 
 impl AppearanceBuildFault {
-    pub(super) const ALL: [Self; 14] = [
-        Self::ImageCount,
+    pub(super) const ALL: [Self; 13] = [
         Self::EmptyImage,
         Self::ImagePartition,
         Self::InvalidMediaType,
@@ -78,7 +76,6 @@ impl AppearanceBuildFault {
         };
 
         match self {
-            Self::ImageCount => storage.images.clear(),
             Self::EmptyImage => storage.images[0].payload = TableRange::new(0, 0),
             Self::ImagePartition => {
                 let range = storage.images[0].payload;
@@ -120,7 +117,6 @@ impl AppearanceBuildFault {
 /// Corrupts real deformation rows and payloads before the central validator observes them.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum DeformationBuildFault {
-    SkinCount,
     SyntheticJoint,
     ProjectiveInverseBind,
     DefinitionRange,
@@ -131,8 +127,7 @@ pub(super) enum DeformationBuildFault {
 }
 
 impl DeformationBuildFault {
-    pub(super) const ALL: [Self; 8] = [
-        Self::SkinCount,
+    pub(super) const ALL: [Self; 7] = [
         Self::SyntheticJoint,
         Self::ProjectiveInverseBind,
         Self::DefinitionRange,
@@ -150,7 +145,6 @@ impl DeformationBuildFault {
         use crate::canonical_scene::store::typed_storage::deformation::StoredSkinIndex;
 
         match self {
-            Self::SkinCount => storage.skins.clear(),
             Self::SyntheticJoint => storage.joints[0].0 = 0,
             Self::ProjectiveInverseBind => storage.inverse_bind_matrices[0].cols[0][3] = 0.5,
             Self::DefinitionRange => {
@@ -170,8 +164,6 @@ impl DeformationBuildFault {
 /// Mutates actual admitted values after trusted construction and before central validation.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum SpatialBuildFault {
-    CameraCount,
-    LightCount,
     InvalidUnitScale,
     CoincidentAxes,
     NonFiniteLightTint,
@@ -183,9 +175,7 @@ pub(super) enum SpatialBuildFault {
 }
 
 impl SpatialBuildFault {
-    pub(super) const ALL: [Self; 10] = [
-        Self::CameraCount,
-        Self::LightCount,
+    pub(super) const ALL: [Self; 8] = [
         Self::InvalidUnitScale,
         Self::CoincidentAxes,
         Self::NonFiniteLightTint,
@@ -201,8 +191,6 @@ impl SpatialBuildFault {
         storage: &mut crate::canonical_scene::store::typed_storage::spatial::SpatialStorage,
     ) {
         match self {
-            Self::CameraCount => storage.cameras.clear(),
-            Self::LightCount => storage.lights.clear(),
             Self::InvalidUnitScale => storage.space.unit_scale_to_meters = Some(0.0),
             Self::CoincidentAxes => storage.space.front_axis = storage.space.up_axis,
             Self::NonFiniteLightTint => {
@@ -675,7 +663,7 @@ pub(in crate::canonical_scene::store) fn revalidate_scene_for_test(
 ) -> Option<super::NodeSceneValidationProof> {
     use super::super::super::validation::{
         AnimationValidationScratch, AnimationValidationScratchRequirements,
-        DeformationValidationScratch, ProfileMeteredScratch, validate_scene_tables_metered,
+        DeformationValidationScratch, validate_scene_tables_metered,
     };
     let plan = scene.read_proof().central_validation_plan();
     let scratch_plan = plan.scratch_plan();
@@ -691,13 +679,11 @@ pub(in crate::canonical_scene::store) fn revalidate_scene_for_test(
     let mut palette_maxima = vec![None; deformation.palette_maxima];
     let mut uniqueness_marks = vec![0; deformation.uniqueness_marks];
     let mut target_marks = vec![0; animation.target_marks];
-    let mut provenance_depths = vec![0; scratch_plan.profile_counts().provenance_count as usize];
     let mut scratch = super::NodeSceneMeteredValidationScratch {
         camera_placement_counts: &mut cameras,
         light_placement_counts: &mut lights,
         deformation: DeformationValidationScratch::new(&mut palette_maxima, &mut uniqueness_marks),
         animation: AnimationValidationScratch::new(&mut target_marks),
-        profile: ProfileMeteredScratch::new(&mut provenance_depths),
     };
     validate_scene_tables_metered(
         control,

@@ -327,7 +327,7 @@ attempt while retaining original primitive/corner or attribute/scalar/element co
 polling follow the same operation's bounded action frontier; deleted preparation scans do not keep
 their historical counts. Geometry and animation final relation work is derived from actual output
 rows per invocation instead of inherited scalar/layout schedules. The selected-edit
-`typed-scene-preparation-actions/v10` contract describes the concrete construction, validation and publication actions.
+`typed-scene-preparation-actions/v11` contract describes the concrete construction, validation and publication actions.
 
 A node-transform edit replaces its node table and shares the unchanged geometry, spatial,
 deformation, and animation owners and both appearance children.
@@ -381,16 +381,31 @@ and set-value encoding. Removing the private record directory does not change sn
 Profile state owns the current typed owner/attachment table, immutable lineage segment handles,
 and owner-bearing metadata descriptors. Each lineage segment and the metadata payload pools have
 independent retained owners. Operation digests are inline typed values. Lineage text and metadata
-text are `String` values, retaining UTF-8 validity through construction and cancellation. The central
-profile validator borrows these actual tables and pools, allocating only one depth value per
-provenance node. There is no parallel scalar-record encoding or full immutable-payload projection.
+text are `String` values, retaining UTF-8 validity through construction and cancellation. A single
+source-bound profile construction measures descriptor lengths and consumes that input to write
+the three actual owners. It compiles DAG depth from preceding actual provenance rows, checks local
+source/resource/evidence references and metadata values at their writes, and scatters final owner
+and metadata descriptors directly. Only genuine owner-bucket normalization scratch is allocated;
+there is no validated batch, metadata-entry permutation, owner-plan mirror or separate depth array.
+
+Payload pools may follow producer order while semantic entries remain canonically grouped. Readers
+and metadata compaction use their actual checked ranges. Semantic attachment offsets describe the
+canonical enumeration prefix, keeping snapshots independent of physical pool placement. With no
+metadata deletion, edits share the exact payload owner and preserve its existing ranges. Final
+profile validation closes destination owner coverage, metadata membership and nonce-qualified
+provenance addresses against actual output. It does not parse copied grammar, rescan scalar values
+or re-prove writer layout/depth. Relation work is derived from the actual output on every import
+and edit. Missing coverage retains typed detail and the real DraftBuilt boundary; malformed local
+input rejected before complete tables cannot claim that boundary.
 
 An edit derives its owner catalog from its concrete final domain layout. Every changed owner gets
 its own operation node with its actual parent attachments; unaffected attachments preserve their
 segment qualification. Existing node-transform and triangulation edits share ancestor lineage and
 metadata payloads. New operations that change owner coordinates must update the same concrete
 mapping for attachments and metadata descriptors before publication. Neither a fixed input-owner
-row count nor an independent optional geometry plan authorizes the output layout.
+row count nor an independent optional geometry plan authorizes the output layout. Profile maximum
+depth is factual data in its owning state; the central Scene proof carries no profile count, depth
+scratch or inherited work schedule.
 
 The D1 behavior gates cover borrowed Vertex/Corner/Face data, dense F64 values, sparse defaults and
 ordered indices, malformed ranges and references, interruption before a validation or copy action,

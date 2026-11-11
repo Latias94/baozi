@@ -87,8 +87,8 @@ fn source_scene(account: &PhysicalStorageAccount, polygon: bool) -> NodeSceneSuc
         payload: JSON,
     };
     let metadata = [
-        MetadataAuthoringEntry::new(ProfileOwner::Attribute(2), &key, value),
         MetadataAuthoringEntry::for_source(SourceIdentityLocalId::new(2), &key, value),
+        MetadataAuthoringEntry::new(ProfileOwner::Attribute(2), &key, value),
     ];
     let profile = ProfileAuthoringBatch::new(
         LineageAuthoringBatch::new(
@@ -214,7 +214,7 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json_after_source_
             .iter()
             .all(|attribute| attribute.tangent_conventions.is_none())
     );
-    assert_valid_profile(&output.output().profile, plan);
+    assert_valid_profile(output.output(), plan);
     assert_source_payload(&output.output().profile, 1);
     assert!(
         !output
@@ -274,7 +274,7 @@ fn triangulation_shares_source_json_and_keeps_direct_lookup_past_empty_tail_segm
     let mut mappings = Vec::with_capacity(1);
     let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings, options);
     let output = publish_selected_edit(&input, &edits, options);
-    assert_valid_profile(&output.output().profile, plan);
+    assert_valid_profile(output.output(), plan);
     assert!(std::ptr::eq(
         input.as_node_scene().tables.profile.metadata.as_ref(),
         output.output().profile.metadata.as_ref()
@@ -323,7 +323,7 @@ fn space_conversion_shares_exact_source_json_and_keeps_source_rows_independent_o
     .counts
     .profile;
     let output = publish_space_edit(&input, target, None);
-    assert_valid_profile(&output.output().profile, plan);
+    assert_valid_profile(output.output(), plan);
     assert!(std::ptr::eq(
         input.as_node_scene().tables.profile.metadata.as_ref(),
         output.output().profile.metadata.as_ref()

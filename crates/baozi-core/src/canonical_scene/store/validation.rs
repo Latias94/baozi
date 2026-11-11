@@ -10,5 +10,5 @@ pub(in crate::canonical_scene::store) use super::typed_storage::deformation::val
 };
 pub(in crate::canonical_scene::store) use node_scene::{
     NodeSceneValidationFailure, NodeSceneValidationProof, NodeSceneValidationScratch,
-    ProfileMeteredCounts, ProfileMeteredScratch, validate_scene_tables_metered,
+    validate_scene_tables_metered,
 };

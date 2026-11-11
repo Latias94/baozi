@@ -389,21 +389,6 @@ fn with_profile_closure_input_variant<R>(
     let version = variant.metadata_version();
     let metadata = [
         MetadataAuthoringEntry::new(
-            ProfileOwner::Scene,
-            &metadata_keys[0],
-            ExtensionValueRef::String("profile-closure"),
-        ),
-        MetadataAuthoringEntry::new(
-            ProfileOwner::Scene,
-            &metadata_keys[1],
-            ExtensionValueRef::U64(version),
-        ),
-        MetadataAuthoringEntry::new(
-            ProfileOwner::Node(NodeLocalId::new(0)),
-            &metadata_keys[2],
-            ExtensionValueRef::Bool(true),
-        ),
-        MetadataAuthoringEntry::new(
             ProfileOwner::Camera(0),
             &metadata_keys[3],
             ExtensionValueRef::Bytes {
@@ -411,7 +396,23 @@ fn with_profile_closure_input_variant<R>(
                 payload: &metadata_payload,
             },
         ),
+        MetadataAuthoringEntry::new(
+            ProfileOwner::Scene,
+            &metadata_keys[0],
+            ExtensionValueRef::String("profile-closure"),
+        ),
+        MetadataAuthoringEntry::new(
+            ProfileOwner::Node(NodeLocalId::new(0)),
+            &metadata_keys[2],
+            ExtensionValueRef::Bool(true),
+        ),
+        MetadataAuthoringEntry::new(
+            ProfileOwner::Scene,
+            &metadata_keys[1],
+            ExtensionValueRef::U64(version),
+        ),
     ];
+    profile.owners.reverse();
     inspect(SceneAuthoringBatch::new(
         spatial,
         node_batch,
@@ -1330,5 +1331,1685 @@ fn profile_closure_negative_cases_reject_before_activation_and_release_failure_p
                 _ => unreachable!("failure class was checked above"),
             }
         );
+    }
+}
+
+mod actual_profile {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::FormatId;
+    use crate::canonical_scene::store::construction::{
+        SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit,
+    };
+    use crate::canonical_scene::store::production::{
+        LineageAuthoringBatch, ObservedResourceAuthoring, ProfileAuthoringBatch,
+        ProfileOwnerCatalog, ProfileOwnerCounts, ProfileOwnerLayout, ProvenanceOperationAuthoring,
+        ResourceIdentityStability, ScopedAuthoringControl, StableResourceIdentityFixture,
+        classify_stable_resource_identity_fixture,
+    };
+    use crate::canonical_scene::store::typed_storage::profile::construction::ProfileConstruction;
+    use crate::canonical_scene::store::typed_storage::profile::relations::{
+        ProfileRelationError, profile_relation_work,
+    };
+    use crate::canonical_scene::store::typed_storage::profile::{
+        ProfileStorage, StoredMetadataValue, StoredOperationKind, StoredProvenanceKind,
+        StoredResourceStability, StoredSourceLocator,
+    };
+    use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
+    use crate::extension::ExtensionArrayRef;
+    use crate::math::{Mat4, Vec2, Vec3, Vec4};
+    use crate::provenance::{
+        ContentDigest, EvidenceDigest, MAX_OPERATION_EVIDENCE_SUMMARIES, OperationEvidenceSummary,
+        OperationKind, OptionsDigest, ResourceIdentity, SourceDisplayName, SourceObjectLocator,
+    };
+    use baozi_operation::__retained_store_integration::authority::{
+        DirectStoreOperation, RetainedStoreSharePlan, StoreExecutionPolicy,
+    };
+    use baozi_operation::{
+        CancellationSignal, DimensionPolicy, LedgerLimits, OperationControl,
+        PhysicalStorageAccountFactory,
+    };
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    enum Phase {
+        Build,
+        Finish,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    enum Dimension {
+        Work,
+        Scratch,
+        Retained,
+    }
+
+    type Operation = DirectStoreOperation<
+        SceneConstructionOwner,
+        SceneConstructionPhase,
+        SceneConstructionUnit,
+        Phase,
+        Dimension,
+    >;
+    type RuntimeError = StoreRuntimeError<Phase, Dimension>;
+    type Rejection = NodeSceneConstructionRejection<RuntimeError>;
+
+    fn operation(
+        control: OperationControl<SceneConstructionPhase, SceneConstructionUnit>,
+        work: u64,
+    ) -> (PhysicalStorageAccountFactory, Operation) {
+        let factory = super::super::test_factory();
+        let account = super::super::test_account(&factory, 256);
+        let limits = LedgerLimits::new(
+            u64::MAX,
+            [
+                (
+                    Dimension::Work,
+                    DimensionPolicy::counter(work, work, u64::MAX),
+                ),
+                (
+                    Dimension::Scratch,
+                    DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, 0, u64::MAX),
+                ),
+                (
+                    Dimension::Retained,
+                    DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX, u64::MAX),
+                ),
+            ],
+        )
+        .unwrap();
+        let operation = DirectStoreOperation::try_new(
+            control,
+            limits,
+            &[Phase::Build, Phase::Finish],
+            account,
+            RetainedStoreSharePlan::new(Dimension::Work, Dimension::Work),
+            StoreExecutionPolicy {
+                phase: Phase::Build,
+                work_dimension: Dimension::Work,
+                scratch_dimension: Dimension::Scratch,
+                retained_dimension: Dimension::Retained,
+                semantic_bytes_dimension: None,
+            },
+            Phase::Finish,
+        )
+        .unwrap();
+        (factory, operation)
+    }
+
+    fn layout(nodes: usize) -> ProfileOwnerLayout {
+        ProfileOwnerLayout::try_new(ProfileOwnerCounts {
+            nodes: u32::try_from(nodes).unwrap(),
+            cameras: 0,
+            lights: 0,
+            images: 0,
+            samplers: 0,
+            textures: 0,
+            texture_bindings: 0,
+            materials: 0,
+            logical_meshes: 0,
+            primitives: 0,
+            attributes: 0,
+            mesh_instances: 0,
+            skins: 0,
+            morph_definitions: 0,
+            morph_deltas: 0,
+            animation_clips: 0,
+            animation_channels: 0,
+        })
+        .unwrap()
+    }
+
+    fn retain(
+        operation: &mut Operation,
+        input: ProfileAuthoringBatch<'_>,
+        map: &[u32],
+        limits: SceneValidationLimits,
+    ) -> Result<ProfileStorage, Rejection> {
+        operation
+            .with_output_execution(|execution| {
+                let construction = match ProfileConstruction::measure(
+                    input,
+                    ProfileOwnerCatalog::new(map, layout(map.len())),
+                    limits,
+                    &mut ScopedAuthoringControl::new(execution),
+                ) {
+                    Ok(construction) => construction,
+                    Err(error) => return Ok(Err(Rejection::ProfileAuthoring(error))),
+                };
+                Ok::<_, RuntimeError>(
+                crate::canonical_scene::store::construction::node_scene::profile::retain_profile(
+                    execution, construction,
+                ).map_err(|rejection| rejection.into_inner())
+            )
+            })
+            .map_err(Rejection::Materialization)?
+    }
+
+    #[derive(Default)]
+    struct Relations {
+        completed: u64,
+        deny_before: Option<u64>,
+    }
+
+    impl TypedStorageValidationControl for Relations {
+        type Error = u64;
+        fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<Option<R>, u64> {
+            if self.deny_before == Some(self.completed) {
+                return Err(self.completed);
+            }
+            let value = action();
+            self.completed += 1;
+            Ok(Some(value))
+        }
+    }
+
+    fn with_retained<R>(
+        input: ProfileAuthoringBatch<'_>,
+        map: &[u32],
+        body: impl FnOnce(&ProfileStorage) -> R,
+    ) -> R {
+        let (factory, mut operation) = operation(OperationControl::default(), u64::MAX);
+        let storage = retain(&mut operation, input, map, SceneValidationLimits::default())
+            .expect("the real profile writer must accept the fixture");
+        let mut control = Relations::default();
+        assert_eq!(
+            storage.validate_relations(&mut control, layout(map.len())),
+            Ok(Ok(true))
+        );
+        assert_eq!(
+            Some(control.completed),
+            profile_relation_work(&storage, layout(map.len()))
+        );
+        let result = body(&storage);
+        drop(storage);
+        drop(operation);
+        assert_eq!(factory.snapshot().live_accounts(), 0);
+        result
+    }
+
+    fn rejection(
+        input: ProfileAuthoringBatch<'_>,
+        map: &[u32],
+        limits: SceneValidationLimits,
+    ) -> ProfileAuthoringSemanticError {
+        let (factory, mut operation) = operation(OperationControl::default(), u64::MAX);
+        let error = match retain(&mut operation, input, map, limits) {
+            Err(Rejection::ProfileAuthoring(ProfileAuthoringFailure::Semantic(error))) => error,
+            Err(error) => panic!("expected original profile semantic rejection: {error:?}"),
+            Ok(storage) => {
+                drop(storage);
+                panic!("invalid authored profile was retained")
+            }
+        };
+        drop(operation);
+        assert_eq!(factory.snapshot().live_accounts(), 0);
+        error
+    }
+
+    fn with_input<R>(body: impl FnOnce(ProfileAuthoringBatch<'_>) -> R) -> R {
+        let identity = ResourceIdentity::new("fixtures/profile/model.glb").unwrap();
+        let resources = [ObservedResourceAuthoring::session_opaque(
+            &identity,
+            SessionOpaqueReason::CallerLabel,
+        )];
+        let format = FormatId::new("org.baozi.gltf").unwrap();
+        let locator = SourceObjectLocator::indexed(SourceObjectKind::Document, u64::MAX);
+        let display = SourceDisplayName::new("profile fixture").unwrap();
+        let sources =
+            [
+                SourceIdentityAuthoring::new(ResourceIdentityLocalId::new(0), &format, &locator)
+                    .with_display_name(&display)
+                    .with_content_digest(ContentDigest::sha256([7; 32])),
+            ];
+        let parents = [ProvenanceLocalId::new(0)];
+        let provenance = [
+            ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(0)),
+            ProvenanceNodeAuthoring::operation(ProvenanceOperationAuthoring::new(
+                &OperationKind::Generated,
+                OptionsDigest::sha256([11; 32]),
+                &parents,
+                &[],
+            )),
+        ];
+        let generated = [ProvenanceLocalId::new(1)];
+        let owners = [
+            OwnerProvenanceAuthoring::new(ProfileOwner::Node(NodeLocalId::new(0)), &parents),
+            OwnerProvenanceAuthoring::new(ProfileOwner::SyntheticRoot, &generated),
+            OwnerProvenanceAuthoring::new(ProfileOwner::Scene, &generated),
+        ];
+        body(ProfileAuthoringBatch::new(
+            LineageAuthoringBatch::new(&resources, &sources, &provenance, &owners),
+            MetadataAuthoringBatch::empty(),
+        ))
+    }
+
+    fn with_rows<'a>(
+        input: ProfileAuthoringBatch<'a>,
+        sources: &'a [SourceIdentityAuthoring<'a>],
+        provenance: &'a [ProvenanceNodeAuthoring<'a>],
+        owners: &'a [OwnerProvenanceAuthoring<'a>],
+    ) -> ProfileAuthoringBatch<'a> {
+        ProfileAuthoringBatch::new(
+            LineageAuthoringBatch::new(input.lineage().resources(), sources, provenance, owners),
+            input.metadata(),
+        )
+    }
+
+    #[test]
+    fn full_profile_preserves_identity_lineage_owners_and_metadata() {
+        with_input(|input| {
+            let key = NamespacedName::new("gltf:generator_version").unwrap();
+            let entries = [MetadataAuthoringEntry::new(
+                ProfileOwner::Node(NodeLocalId::new(0)),
+                &key,
+                ExtensionValueRef::F64(2.0),
+            )];
+            with_retained(
+                input.with_metadata(MetadataAuthoringBatch::new(&entries)),
+                &[1],
+                |profile| {
+                    let state = profile.state.as_ref();
+                    let lineage = state.segments[0].lineage.as_ref();
+                    assert_eq!(
+                        (
+                            lineage.resources.len(),
+                            lineage.sources.len(),
+                            lineage.provenance.len(),
+                            lineage.operations.len()
+                        ),
+                        (1, 1, 2, 1)
+                    );
+                    assert_eq!(
+                        (
+                            lineage.parents.len(),
+                            state.owners.len(),
+                            state.attachments.len(),
+                            state.metadata_entries.len()
+                        ),
+                        (1, 3, 3, 1)
+                    );
+                    assert_eq!(state.maximum_provenance_depth, 2);
+                    assert_eq!(
+                        lineage.resources[0].identity.get_str(&lineage.text),
+                        Some("fixtures/profile/model.glb")
+                    );
+                    assert!(matches!(
+                        lineage.resources[0].stability,
+                        StoredResourceStability::SessionOpaque(SessionOpaqueReason::CallerLabel)
+                    ));
+                    let source = lineage.sources[0];
+                    assert_eq!(source.resource, 0);
+                    assert_eq!(source.format.get_str(&lineage.text), Some("org.baozi.gltf"));
+                    assert_eq!(
+                        source
+                            .display_name
+                            .and_then(|name| name.get_str(&lineage.text)),
+                        Some("profile fixture")
+                    );
+                    assert_eq!(source.content_digest, Some(ContentDigest::sha256([7; 32])));
+                    assert!(matches!(
+                        source.locator,
+                        StoredSourceLocator::Indexed {
+                            kind: SourceObjectKind::Document,
+                            index: u64::MAX
+                        }
+                    ));
+                    assert_eq!(lineage.provenance[0].depth, 1);
+                    assert!(matches!(
+                        lineage.provenance[0].kind,
+                        StoredProvenanceKind::Source(0)
+                    ));
+                    assert_eq!(lineage.provenance[1].depth, 2);
+                    assert!(matches!(
+                        lineage.operations[0].kind,
+                        StoredOperationKind::Generated
+                    ));
+                    assert_eq!(
+                        lineage.operations[0].options,
+                        OptionsDigest::sha256([11; 32])
+                    );
+                    assert_eq!(profile.resolve(lineage.parents[0]).unwrap().0, 0);
+                    for (row, expected_owner, expected_provenance) in [
+                        (0, CanonicalProfileOwner::Scene, 1),
+                        (1, CanonicalProfileOwner::SyntheticRoot, 1),
+                        (2, CanonicalProfileOwner::Node(1), 0),
+                    ] {
+                        assert_eq!(state.owners[row].owner, expected_owner);
+                        let references = state.owners[row]
+                            .attachments
+                            .get(&state.attachments)
+                            .unwrap();
+                        assert_eq!(references.len(), 1);
+                        assert_eq!(
+                            profile.resolve(references[0]).unwrap().0,
+                            expected_provenance
+                        );
+                    }
+                    let entry = state.metadata_entries[0];
+                    assert_eq!(
+                        entry.owner,
+                        CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Node(1))
+                    );
+                    assert_eq!(
+                        entry.key.get_str(&profile.metadata.as_ref().text),
+                        Some("gltf:generator_version")
+                    );
+                    let StoredMetadataValue::F64(range) = entry.value else {
+                        panic!("f64 metadata tag changed")
+                    };
+                    assert_eq!(
+                        range.get(&profile.metadata.as_ref().f64s),
+                        Some([2.0].as_slice())
+                    );
+                },
+            );
+        });
+    }
+
+    #[test]
+    fn stable_resource_authority_survives_the_actual_writer() {
+        with_input(|input| {
+            let resources = [ObservedResourceAuthoring::stable(
+                classify_stable_resource_identity_fixture(
+                    StableResourceIdentityFixture::ProfileModelV1,
+                ),
+            )];
+            assert!(matches!(
+                resources[0].stability(),
+                ResourceIdentityStability::Stable { .. }
+            ));
+            let lineage = input.lineage();
+            let input = ProfileAuthoringBatch::new(
+                LineageAuthoringBatch::new(
+                    &resources,
+                    lineage.source_identities(),
+                    lineage.provenance_nodes(),
+                    lineage.owner_provenance(),
+                ),
+                input.metadata(),
+            );
+            with_retained(input, &[1], |profile| {
+                let lineage = profile.state.as_ref().segments[0].lineage.as_ref();
+                assert_eq!(
+                    lineage.resources[0].identity.get_str(&lineage.text),
+                    Some("fixtures/profile/stable-model.glb")
+                );
+                let StoredResourceStability::Stable {
+                    owner,
+                    schema,
+                    version,
+                } = lineage.resources[0].stability
+                else {
+                    panic!("lost stable authority")
+                };
+                assert_eq!(
+                    owner.get_str(&lineage.text).unwrap(),
+                    "baozi-tests:profile-authority"
+                );
+                assert_eq!(
+                    schema.get_str(&lineage.text).unwrap(),
+                    "baozi-tests:profile-resource"
+                );
+                assert_eq!(version.get(), 1);
+            });
+        });
+    }
+
+    #[test]
+    fn unreachable_invalid_sources_and_provenance_rows_are_still_rejected() {
+        with_input(|input| {
+            let lineage = input.lineage();
+            let source = lineage.source_identities()[0];
+            let sources = [
+                source,
+                SourceIdentityAuthoring::new(
+                    ResourceIdentityLocalId::new(1),
+                    source.format(),
+                    source.locator(),
+                ),
+            ];
+            assert!(matches!(
+                rejection(
+                    with_rows(
+                        input,
+                        &sources,
+                        lineage.provenance_nodes(),
+                        lineage.owner_provenance()
+                    ),
+                    &[1],
+                    SceneValidationLimits::default()
+                ),
+                ProfileAuthoringSemanticError::ResourceOutOfRange {
+                    source_index: 1,
+                    resource: 1,
+                    resource_count: 1
+                }
+            ));
+            let provenance = [
+                lineage.provenance_nodes()[0],
+                lineage.provenance_nodes()[1],
+                ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(1)),
+            ];
+            assert!(matches!(
+                rejection(
+                    with_rows(
+                        input,
+                        lineage.source_identities(),
+                        &provenance,
+                        lineage.owner_provenance()
+                    ),
+                    &[1],
+                    SceneValidationLimits::default()
+                ),
+                ProfileAuthoringSemanticError::SourceIdentityOutOfRange {
+                    node: 2,
+                    source_index: 1,
+                    source_count: 1
+                }
+            ));
+            let invalid = [ProvenanceLocalId::new(2)];
+            let owners = [OwnerProvenanceAuthoring::new(ProfileOwner::Scene, &invalid)];
+            assert!(matches!(
+                rejection(
+                    with_rows(
+                        input,
+                        lineage.source_identities(),
+                        lineage.provenance_nodes(),
+                        &owners
+                    ),
+                    &[1],
+                    SceneValidationLimits::default()
+                ),
+                ProfileAuthoringSemanticError::ProvenanceOutOfRange {
+                    usage: "owner provenance attachment",
+                    provenance: 2,
+                    provenance_count: 2
+                }
+            ));
+        });
+    }
+
+    #[test]
+    fn actual_dag_rejects_duplicate_forward_and_descending_parents_even_when_unattached() {
+        with_input(|input| {
+            let lineage = input.lineage();
+            for (parents, expected) in [
+                (
+                    [ProvenanceLocalId::new(0), ProvenanceLocalId::new(0)],
+                    "duplicate",
+                ),
+                (
+                    [ProvenanceLocalId::new(0), ProvenanceLocalId::new(2)],
+                    "forward",
+                ),
+                (
+                    [ProvenanceLocalId::new(1), ProvenanceLocalId::new(0)],
+                    "order",
+                ),
+            ] {
+                let provenance = [
+                    lineage.provenance_nodes()[0],
+                    lineage.provenance_nodes()[1],
+                    ProvenanceNodeAuthoring::operation(ProvenanceOperationAuthoring::new(
+                        &OperationKind::Generated,
+                        OptionsDigest::sha256([0; 32]),
+                        &parents,
+                        &[],
+                    )),
+                ];
+                let error = rejection(
+                    with_rows(
+                        input,
+                        lineage.source_identities(),
+                        &provenance,
+                        lineage.owner_provenance(),
+                    ),
+                    &[1],
+                    SceneValidationLimits::default(),
+                );
+                match (expected, error) {
+                    (
+                        "duplicate",
+                        ProfileAuthoringSemanticError::DuplicateParent { node: 2, parent: 0 },
+                    )
+                    | (
+                        "forward",
+                        ProfileAuthoringSemanticError::ParentNotBeforeChild { node: 2, parent: 2 },
+                    )
+                    | (
+                        "order",
+                        ProfileAuthoringSemanticError::ParentOrder { node: 2, parent: 0 },
+                    ) => {}
+                    pair => panic!("lost authored DAG coordinates: {pair:?}"),
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn actual_owner_rows_reject_empty_duplicate_and_nonincreasing_attachments() {
+        with_input(|input| {
+            let lineage = input.lineage();
+            let attachment = [ProvenanceLocalId::new(0)];
+            let empty = [OwnerProvenanceAuthoring::new(ProfileOwner::Scene, &[])];
+            assert!(matches!(
+                rejection(
+                    with_rows(
+                        input,
+                        lineage.source_identities(),
+                        lineage.provenance_nodes(),
+                        &empty
+                    ),
+                    &[1],
+                    SceneValidationLimits::default()
+                ),
+                ProfileAuthoringSemanticError::EmptyOwnerProvenance {
+                    owner: CanonicalProfileOwner::Scene
+                }
+            ));
+            let duplicate = [OwnerProvenanceAuthoring::new(ProfileOwner::Scene, &attachment); 2];
+            assert!(matches!(
+                rejection(
+                    with_rows(
+                        input,
+                        lineage.source_identities(),
+                        lineage.provenance_nodes(),
+                        &duplicate
+                    ),
+                    &[1],
+                    SceneValidationLimits::default()
+                ),
+                ProfileAuthoringSemanticError::DuplicateOwnerProvenance {
+                    owner: CanonicalProfileOwner::Scene
+                }
+            ));
+            for attachments in [
+                [ProvenanceLocalId::new(1), ProvenanceLocalId::new(0)],
+                [ProvenanceLocalId::new(0); 2],
+            ] {
+                let owners = [OwnerProvenanceAuthoring::new(
+                    ProfileOwner::Scene,
+                    &attachments,
+                )];
+                assert!(
+                    matches!(rejection(with_rows(input, lineage.source_identities(), lineage.provenance_nodes(), &owners), &[1], SceneValidationLimits::default()),
+                    ProfileAuthoringSemanticError::OwnerProvenanceOrder { owner: CanonicalProfileOwner::Scene, previous, current }
+                        if previous == attachments[0].index() && current == attachments[1].index())
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn reordered_node_mapping_preserves_original_owner_errors_and_canonical_attachments() {
+        with_input(|input| {
+            let lineage = input.lineage();
+            let first = [ProvenanceLocalId::new(0)];
+            let second = [ProvenanceLocalId::new(1)];
+            let owners = [
+                OwnerProvenanceAuthoring::new(ProfileOwner::Node(NodeLocalId::new(0)), &first),
+                OwnerProvenanceAuthoring::new(ProfileOwner::Scene, &first),
+                OwnerProvenanceAuthoring::new(ProfileOwner::Node(NodeLocalId::new(1)), &second),
+                OwnerProvenanceAuthoring::new(ProfileOwner::SyntheticRoot, &second),
+            ];
+            with_retained(
+                with_rows(
+                    input,
+                    lineage.source_identities(),
+                    lineage.provenance_nodes(),
+                    &owners,
+                ),
+                &[2, 1],
+                |profile| {
+                    let state = profile.state.as_ref();
+                    for (ordinal, expected) in [(2, 1), (3, 0)] {
+                        let attachment = state.owners[ordinal]
+                            .attachments
+                            .get(&state.attachments)
+                            .unwrap()[0];
+                        assert_eq!(profile.resolve(attachment).unwrap().0, expected);
+                    }
+                },
+            );
+            let invalid = [OwnerProvenanceAuthoring::new(
+                ProfileOwner::Node(NodeLocalId::new(2)),
+                &first,
+            )];
+            assert!(
+                matches!(rejection(with_rows(input, lineage.source_identities(), lineage.provenance_nodes(), &invalid), &[2, 1], SceneValidationLimits::default()),
+                ProfileAuthoringSemanticError::OwnerOutOfRange { owner: ProfileOwner::Node(local) } if local == NodeLocalId::new(2))
+            );
+        });
+    }
+
+    #[test]
+    fn evidence_order_count_and_inline_occurrences_are_checked_at_actual_writes() {
+        with_input(|input| {
+            let lineage = input.lineage();
+            let a = OperationEvidenceSummary::new(
+                NamespacedName::new("test:a").unwrap(),
+                u64::MAX,
+                Some(EvidenceDigest::sha256([13; 32])),
+            )
+            .unwrap();
+            let z = OperationEvidenceSummary::new(NamespacedName::new("test:z").unwrap(), 1, None)
+                .unwrap();
+            assert!(
+                OperationEvidenceSummary::new(NamespacedName::new("test:zero").unwrap(), 0, None)
+                    .is_err()
+            );
+            let parents = [ProvenanceLocalId::new(0)];
+            let ordered = [a.clone(), z.clone()];
+            let provenance = [
+                lineage.provenance_nodes()[0],
+                ProvenanceNodeAuthoring::operation(ProvenanceOperationAuthoring::new(
+                    &OperationKind::Generated,
+                    OptionsDigest::sha256([11; 32]),
+                    &parents,
+                    &ordered,
+                )),
+            ];
+            with_retained(
+                with_rows(
+                    input,
+                    lineage.source_identities(),
+                    &provenance,
+                    lineage.owner_provenance(),
+                ),
+                &[1],
+                |profile| {
+                    let evidence = &profile.state.as_ref().segments[0].lineage.as_ref().evidence;
+                    assert_eq!(evidence.len(), 2);
+                    assert_eq!(evidence[0].occurrences.get(), u64::MAX);
+                    assert_eq!(evidence[0].digest, Some(EvidenceDigest::sha256([13; 32])));
+                    assert_eq!(evidence[1].occurrences.get(), 1);
+                    assert_eq!(evidence[1].digest, None);
+                },
+            );
+            for evidence in [vec![a.clone(), a.clone()], vec![z, a.clone()]] {
+                let provenance = [
+                    lineage.provenance_nodes()[0],
+                    ProvenanceNodeAuthoring::operation(ProvenanceOperationAuthoring::new(
+                        &OperationKind::Generated,
+                        OptionsDigest::sha256([11; 32]),
+                        &parents,
+                        &evidence,
+                    )),
+                ];
+                assert!(matches!(
+                    rejection(
+                        with_rows(
+                            input,
+                            lineage.source_identities(),
+                            &provenance,
+                            lineage.owner_provenance()
+                        ),
+                        &[1],
+                        SceneValidationLimits::default()
+                    ),
+                    ProfileAuthoringSemanticError::EvidenceOrder {
+                        node: 1,
+                        evidence: 1
+                    }
+                ));
+            }
+            let evidence = vec![a; MAX_OPERATION_EVIDENCE_SUMMARIES + 1];
+            let provenance = [
+                lineage.provenance_nodes()[0],
+                ProvenanceNodeAuthoring::operation(ProvenanceOperationAuthoring::new(
+                    &OperationKind::Generated,
+                    OptionsDigest::sha256([11; 32]),
+                    &parents,
+                    &evidence,
+                )),
+            ];
+            assert!(
+                matches!(rejection(with_rows(input, lineage.source_identities(), &provenance, lineage.owner_provenance()), &[1], SceneValidationLimits::default()),
+                ProfileAuthoringSemanticError::EvidenceLimitExceeded { node: 1, actual, maximum }
+                    if actual == MAX_OPERATION_EVIDENCE_SUMMARIES + 1 && maximum == MAX_OPERATION_EVIDENCE_SUMMARIES)
+            );
+        });
+    }
+
+    #[test]
+    fn interleaved_entity_and_source_metadata_keep_independent_ordered_buckets_and_values() {
+        with_input(|input| {
+            let a = NamespacedName::new("test:a").unwrap();
+            let z = NamespacedName::new("test:z").unwrap();
+            let entries = [
+                MetadataAuthoringEntry::for_source(
+                    SourceIdentityLocalId::new(0),
+                    &a,
+                    ExtensionValueRef::String("source-a"),
+                ),
+                MetadataAuthoringEntry::new(
+                    ProfileOwner::Node(NodeLocalId::new(0)),
+                    &a,
+                    ExtensionValueRef::String("node-a"),
+                ),
+                MetadataAuthoringEntry::new(
+                    ProfileOwner::Scene,
+                    &a,
+                    ExtensionValueRef::String("scene-a"),
+                ),
+                MetadataAuthoringEntry::for_source(
+                    SourceIdentityLocalId::new(0),
+                    &z,
+                    ExtensionValueRef::String("source-z"),
+                ),
+                MetadataAuthoringEntry::new(
+                    ProfileOwner::Scene,
+                    &z,
+                    ExtensionValueRef::String("scene-z"),
+                ),
+                MetadataAuthoringEntry::new(
+                    ProfileOwner::Node(NodeLocalId::new(0)),
+                    &z,
+                    ExtensionValueRef::String("node-z"),
+                ),
+            ];
+            with_retained(
+                input.with_metadata(MetadataAuthoringBatch::new(&entries)),
+                &[1],
+                |profile| {
+                    let state = profile.state.as_ref();
+                    let payload = profile.metadata.as_ref();
+                    let actual: Vec<_> = state
+                        .metadata_entries
+                        .iter()
+                        .map(|entry| {
+                            let StoredMetadataValue::String(value) = entry.value else {
+                                panic!("string tag changed")
+                            };
+                            (
+                                entry.owner,
+                                entry.key.get_str(&payload.text).unwrap(),
+                                value.get_str(&payload.text).unwrap(),
+                            )
+                        })
+                        .collect();
+                    assert_eq!(
+                        actual,
+                        [
+                            (
+                                CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Scene),
+                                "test:a",
+                                "scene-a"
+                            ),
+                            (
+                                CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Scene),
+                                "test:z",
+                                "scene-z"
+                            ),
+                            (
+                                CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Node(1)),
+                                "test:a",
+                                "node-a"
+                            ),
+                            (
+                                CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Node(1)),
+                                "test:z",
+                                "node-z"
+                            ),
+                            (
+                                CanonicalMetadataOwner::SourceObject(0),
+                                "test:a",
+                                "source-a"
+                            ),
+                            (
+                                CanonicalMetadataOwner::SourceObject(0),
+                                "test:z",
+                                "source-z"
+                            ),
+                        ]
+                    );
+                    assert_eq!(
+                        state.owners.len(),
+                        3,
+                        "source-object buckets never add entity provenance owners"
+                    );
+                    assert!(
+                        state.metadata_entries[1].key.0.start()
+                            > state.metadata_entries[2].key.0.start(),
+                        "the fixture must exercise canonical descriptors over nonmonotone physical pools"
+                    );
+                },
+            );
+            for (bad_entry, expected) in [
+                (
+                    MetadataAuthoringEntry::for_source(
+                        SourceIdentityLocalId::new(0),
+                        &a,
+                        ExtensionValueRef::Bool(true),
+                    ),
+                    "source-duplicate",
+                ),
+                (
+                    MetadataAuthoringEntry::for_source(
+                        SourceIdentityLocalId::new(1),
+                        &a,
+                        ExtensionValueRef::Bool(true),
+                    ),
+                    "source-bounds",
+                ),
+                (
+                    MetadataAuthoringEntry::new(
+                        ProfileOwner::Node(NodeLocalId::new(1)),
+                        &a,
+                        ExtensionValueRef::Bool(true),
+                    ),
+                    "entity-bounds",
+                ),
+            ] {
+                let entries = [entries[0], entries[2], entries[1], bad_entry];
+                let error = rejection(
+                    input.with_metadata(MetadataAuthoringBatch::new(&entries)),
+                    &[1],
+                    SceneValidationLimits::default(),
+                );
+                match (expected, error) {
+                    (
+                        "source-duplicate",
+                        ProfileAuthoringSemanticError::DuplicateMetadataKey {
+                            first: 0,
+                            duplicate: 3,
+                        },
+                    )
+                    | (
+                        "source-bounds",
+                        ProfileAuthoringSemanticError::MetadataSourceOutOfRange {
+                            entry: 3,
+                            source_index: 1,
+                            source_count: 1,
+                        },
+                    ) => {}
+                    (
+                        "entity-bounds",
+                        ProfileAuthoringSemanticError::OwnerOutOfRange {
+                            owner: ProfileOwner::Node(local),
+                        },
+                    ) if local == NodeLocalId::new(1) => {}
+                    pair => panic!("lost original interleaved metadata coordinates: {pair:?}"),
+                }
+            }
+            for owner in [None, Some(ProfileOwner::Scene)] {
+                let (first, last) = match owner {
+                    Some(owner) => (
+                        MetadataAuthoringEntry::new(owner, &z, ExtensionValueRef::U64(1)),
+                        MetadataAuthoringEntry::new(owner, &a, ExtensionValueRef::U64(2)),
+                    ),
+                    None => (
+                        MetadataAuthoringEntry::for_source(
+                            SourceIdentityLocalId::new(0),
+                            &z,
+                            ExtensionValueRef::U64(1),
+                        ),
+                        MetadataAuthoringEntry::for_source(
+                            SourceIdentityLocalId::new(0),
+                            &a,
+                            ExtensionValueRef::U64(2),
+                        ),
+                    ),
+                };
+                let entries = [
+                    first,
+                    MetadataAuthoringEntry::new(
+                        ProfileOwner::SyntheticRoot,
+                        &a,
+                        ExtensionValueRef::Bool(true),
+                    ),
+                    last,
+                ];
+                let error = rejection(
+                    input.with_metadata(MetadataAuthoringBatch::new(&entries)),
+                    &[1],
+                    SceneValidationLimits::default(),
+                );
+                assert!(
+                    matches!(error, ProfileAuthoringSemanticError::MetadataKeyOrder { previous: 0, entry: 2, owner: actual }
+                    if actual == owner.map_or(CanonicalMetadataOwner::SourceObject(0), |_| CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Scene)))
+                );
+            }
+            let duplicate = [entries[2], entries[0], entries[2]];
+            assert!(matches!(
+                rejection(
+                    input.with_metadata(MetadataAuthoringBatch::new(&duplicate)),
+                    &[1],
+                    SceneValidationLimits::default()
+                ),
+                ProfileAuthoringSemanticError::DuplicateMetadataKey {
+                    first: 0,
+                    duplicate: 2
+                }
+            ));
+        });
+    }
+
+    #[test]
+    fn every_nonfinite_metadata_shape_reports_the_original_interleaved_entry() {
+        with_input(|input| {
+            let a = NamespacedName::new("test:a").unwrap();
+            let z = NamespacedName::new("test:z").unwrap();
+            for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let v2 = [Vec2::new(1.0, invalid)];
+                let v3 = [Vec3::new(1.0, invalid, 3.0)];
+                let v4 = [Vec4::new(1.0, 2.0, invalid, 4.0)];
+                let colors = [Color::linear_rgba(1.0, 2.0, 3.0, invalid)];
+                let matrices = [Mat4 {
+                    cols: [[invalid, 0.0, 0.0, 0.0]; 4],
+                }];
+                let f64s = [f64::from(invalid)];
+                for value in [
+                    ExtensionValueRef::F64(f64::from(invalid)),
+                    ExtensionValueRef::Vec2(v2[0]),
+                    ExtensionValueRef::Vec3(v3[0]),
+                    ExtensionValueRef::Vec4(v4[0]),
+                    ExtensionValueRef::Color(colors[0]),
+                    ExtensionValueRef::Mat4(matrices[0]),
+                    ExtensionValueRef::DenseArray(ExtensionArrayRef::F64(&f64s)),
+                    ExtensionValueRef::DenseArray(ExtensionArrayRef::Vec2(&v2)),
+                    ExtensionValueRef::DenseArray(ExtensionArrayRef::Vec3(&v3)),
+                    ExtensionValueRef::DenseArray(ExtensionArrayRef::Vec4(&v4)),
+                    ExtensionValueRef::DenseArray(ExtensionArrayRef::Color(&colors)),
+                    ExtensionValueRef::DenseArray(ExtensionArrayRef::Mat4(&matrices)),
+                ] {
+                    let entries = [
+                        MetadataAuthoringEntry::new(
+                            ProfileOwner::Scene,
+                            &a,
+                            ExtensionValueRef::Bool(true),
+                        ),
+                        MetadataAuthoringEntry::for_source(
+                            SourceIdentityLocalId::new(0),
+                            &a,
+                            ExtensionValueRef::U64(1),
+                        ),
+                        MetadataAuthoringEntry::new(
+                            ProfileOwner::Node(NodeLocalId::new(0)),
+                            &a,
+                            ExtensionValueRef::I64(-1),
+                        ),
+                        MetadataAuthoringEntry::new(ProfileOwner::Scene, &z, value),
+                    ];
+                    assert!(matches!(
+                        rejection(
+                            input.with_metadata(MetadataAuthoringBatch::new(&entries)),
+                            &[1],
+                            SceneValidationLimits::default()
+                        ),
+                        ProfileAuthoringSemanticError::MetadataNonFinite { entry: 3 }
+                    ));
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn provenance_depth_is_independent_of_scene_hierarchy_limits_and_includes_unreachable_nodes() {
+        with_input(|input| {
+            let (factory, mut operation) = operation(OperationControl::default(), u64::MAX);
+            let profile = retain(
+                &mut operation,
+                input,
+                &[1],
+                SceneValidationLimits::default()
+                    .with_max_nodes(0)
+                    .with_max_depth(0)
+                    .with_max_provenance_depth(2),
+            )
+            .unwrap();
+            assert_eq!(profile.state.as_ref().maximum_provenance_depth, 2);
+            drop(profile);
+            drop(operation);
+            assert_eq!(factory.snapshot().live_accounts(), 0);
+            assert!(matches!(
+                rejection(
+                    input,
+                    &[1],
+                    SceneValidationLimits::default().with_max_provenance_depth(1)
+                ),
+                ProfileAuthoringSemanticError::LimitExceeded {
+                    limit: ProfileAuthoringLimit::Depth,
+                    actual: 2,
+                    maximum: 1
+                }
+            ));
+            let lineage = input.lineage();
+            let source_attachment = [ProvenanceLocalId::new(0)];
+            let owner_rows: Vec<_> = lineage
+                .owner_provenance()
+                .iter()
+                .map(|row| OwnerProvenanceAuthoring::new(row.owner(), &source_attachment))
+                .collect();
+            assert!(matches!(
+                rejection(
+                    with_rows(
+                        input,
+                        lineage.source_identities(),
+                        lineage.provenance_nodes(),
+                        &owner_rows
+                    ),
+                    &[1],
+                    SceneValidationLimits::default().with_max_provenance_depth(1)
+                ),
+                ProfileAuthoringSemanticError::LimitExceeded {
+                    limit: ProfileAuthoringLimit::Depth,
+                    actual: 2,
+                    maximum: 1
+                }
+            ));
+        });
+    }
+
+    #[test]
+    fn missing_owner_coverage_is_closed_over_actual_output_with_cancellable_prefix_work() {
+        const NODES: usize = 300;
+        with_input(|input| {
+            let lineage = input.lineage();
+            let attachment = [ProvenanceLocalId::new(0)];
+            let map: Vec<_> = (1..=NODES as u32).collect();
+            let owners: Vec<_> = [ProfileOwner::Scene, ProfileOwner::SyntheticRoot]
+                .into_iter()
+                .chain((0..NODES as u32).map(|node| ProfileOwner::Node(NodeLocalId::new(node))))
+                .map(|owner| OwnerProvenanceAuthoring::new(owner, &attachment))
+                .collect();
+            let (factory, mut operation) = operation(OperationControl::default(), u64::MAX);
+            let first_missing = retain(
+                &mut operation,
+                with_rows(
+                    input,
+                    lineage.source_identities(),
+                    lineage.provenance_nodes(),
+                    &owners[1..],
+                ),
+                &map,
+                SceneValidationLimits::default(),
+            )
+            .expect("missing coverage belongs to final relations");
+            let last_missing = retain(
+                &mut operation,
+                with_rows(
+                    input,
+                    lineage.source_identities(),
+                    lineage.provenance_nodes(),
+                    &owners[..owners.len() - 1],
+                ),
+                &map,
+                SceneValidationLimits::default(),
+            )
+            .expect("missing coverage belongs to final relations");
+            let mut first = Relations::default();
+            assert_eq!(
+                first_missing.validate_relations(&mut first, layout(NODES)),
+                Ok(Err(ProfileRelationError::MissingOwner {
+                    owner: CanonicalProfileOwner::Scene
+                }))
+            );
+            let mut last = Relations::default();
+            assert_eq!(
+                last_missing.validate_relations(&mut last, layout(NODES)),
+                Ok(Err(ProfileRelationError::MissingOwner {
+                    owner: CanonicalProfileOwner::Node(NODES as u32)
+                }))
+            );
+            assert!(
+                last.completed > first.completed + NODES as u64,
+                "matched actual owners and their attachments must consume relation work"
+            );
+            let denied = first.completed + NODES as u64;
+            let mut cancelled = Relations {
+                deny_before: Some(denied),
+                ..Relations::default()
+            };
+            assert_eq!(
+                last_missing.validate_relations(&mut cancelled, layout(NODES)),
+                Err(denied)
+            );
+            assert_eq!(cancelled.completed, denied);
+            assert_eq!(last_missing.state.as_ref().owners.len(), NODES + 2);
+            drop(first_missing);
+            drop(last_missing);
+            drop(operation);
+            assert_eq!(factory.snapshot().live_accounts(), 0);
+        });
+    }
+
+    #[test]
+    fn missing_synthetic_root_rejects_at_final_scene_relations_as_draft_built() {
+        use crate::canonical_scene::store::construction::node_scene::NodeSceneConstruction;
+        with_input(|input| {
+            let lineage = input.lineage();
+            let owners: Vec<_> = lineage
+                .owner_provenance()
+                .iter()
+                .copied()
+                .filter(|row| row.owner() != ProfileOwner::SyntheticRoot)
+                .collect();
+            let input = with_rows(
+                input,
+                lineage.source_identities(),
+                lineage.provenance_nodes(),
+                &owners,
+            );
+            let roots = [NodeLocalId::new(0)];
+            let nodes = [NodeAuthoringNode::new(
+                Presence::Absent,
+                AuthoredTransform::identity_trs(),
+                Presence::Absent,
+                Presence::Absent,
+            )];
+            let scene = SceneAuthoringBatch::new(
+                SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
+                NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
+                AppearanceAuthoringBatch::empty(),
+                GeometryAuthoringBatch::empty(),
+                DeformationAuthoringBatch::empty(),
+                AnimationAuthoringBatch::empty(),
+                input,
+            );
+            let (factory, mut operation) = operation(OperationControl::default(), u64::MAX);
+            let before = operation.account().snapshot();
+            let construction =
+                NodeSceneConstruction::try_new(scene, SceneValidationLimits::default()).unwrap();
+            let rejection = operation
+                .with_output_execution(|execution| {
+                    construction.materialize(
+                        execution,
+                        SceneConstructionPhase::Validation,
+                        SceneConstructionUnit::WorkUnits,
+                    )
+                })
+                .err()
+                .expect("missing root coverage must reject the final actual tables");
+            assert!(rejection.is_draft_built());
+            assert_eq!(rejection.stable_code(), 0x5343_1108);
+            assert!(matches!(
+                rejection.scene_validation_error(),
+                Some(crate::SceneValidationError::MissingOwnerProvenance {
+                    owner: crate::SceneProfileOwner::SyntheticRoot,
+                })
+            ));
+            let after = operation.account().snapshot();
+            assert!(after.total_admitted_retained_bytes() > before.total_admitted_retained_bytes());
+            assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
+            assert_eq!(
+                after.live_retained_allocations(),
+                before.live_retained_allocations()
+            );
+            drop(operation);
+            assert_eq!(factory.snapshot().live_accounts(), 0);
+        });
+    }
+
+    #[test]
+    fn retained_profile_outlives_source_storage_and_releases_in_both_drop_orders() {
+        for storage_first in [false, true] {
+            let (factory, mut operation) = operation(OperationControl::default(), u64::MAX);
+            let before = operation.account().snapshot();
+            let profile = with_input(|input| {
+                let key = NamespacedName::new("test:owned").unwrap();
+                let value = String::from("retained 世界 😀");
+                let entries = [MetadataAuthoringEntry::new(
+                    ProfileOwner::Scene,
+                    &key,
+                    ExtensionValueRef::String(&value),
+                )];
+                retain(
+                    &mut operation,
+                    input.with_metadata(MetadataAuthoringBatch::new(&entries)),
+                    &[1],
+                    SceneValidationLimits::default(),
+                )
+                .unwrap()
+            });
+            let retained = operation.account().snapshot();
+            assert!(retained.live_retained_bytes() > before.live_retained_bytes());
+            assert!(retained.live_retained_allocations() > before.live_retained_allocations());
+            let inspect = |profile: &ProfileStorage| {
+                let lineage = profile.state.as_ref().segments[0].lineage.as_ref();
+                assert_eq!(
+                    lineage.resources[0].identity.get_str(&lineage.text),
+                    Some("fixtures/profile/model.glb")
+                );
+                let entry = profile.state.as_ref().metadata_entries[0];
+                assert_eq!(
+                    entry.key.get_str(&profile.metadata.as_ref().text),
+                    Some("test:owned")
+                );
+                let StoredMetadataValue::String(range) = entry.value else {
+                    panic!("string tag changed")
+                };
+                assert_eq!(
+                    range.get_str(&profile.metadata.as_ref().text),
+                    Some("retained 世界 😀")
+                );
+            };
+            inspect(&profile);
+            if storage_first {
+                drop(profile);
+                let released = operation.account().snapshot();
+                assert_eq!(released.live_retained_bytes(), before.live_retained_bytes());
+                assert_eq!(
+                    released.live_retained_allocations(),
+                    before.live_retained_allocations()
+                );
+                drop(operation);
+            } else {
+                drop(operation);
+                assert_eq!(factory.snapshot().live_accounts(), 1);
+                inspect(&profile);
+                drop(profile);
+            }
+            assert_eq!(factory.snapshot().live_accounts(), 0);
+        }
+    }
+
+    #[derive(Clone)]
+    struct CancelOnPoll {
+        polls: Arc<AtomicUsize>,
+        at: Arc<AtomicUsize>,
+    }
+
+    impl CancellationSignal for CancelOnPoll {
+        fn is_cancelled(&self) -> bool {
+            self.polls.fetch_add(1, Ordering::SeqCst) + 1 >= self.at.load(Ordering::SeqCst)
+        }
+    }
+
+    #[test]
+    fn actual_normalization_initialization_is_cancellable_and_releases_partial_owners() {
+        const NODES: usize = 300;
+        with_input(|input| {
+            let key = NamespacedName::new("test:value").unwrap();
+            let entries = [MetadataAuthoringEntry::new(
+                ProfileOwner::Scene,
+                &key,
+                ExtensionValueRef::Bool(true),
+            )];
+            let input = input.with_metadata(MetadataAuthoringBatch::new(&entries));
+            let map: Vec<_> = (1..=NODES as u32).collect();
+            let polls = Arc::new(AtomicUsize::new(0));
+            let signal = CancelOnPoll {
+                polls: Arc::clone(&polls),
+                at: Arc::new(AtomicUsize::new(usize::MAX)),
+            };
+            let (factory, mut baseline) = operation(
+                OperationControl::default().with_cancellation(signal),
+                u64::MAX,
+            );
+            let before_polls = polls.load(Ordering::SeqCst);
+            let profile =
+                retain(&mut baseline, input, &map, SceneValidationLimits::default()).unwrap();
+            let total = polls.load(Ordering::SeqCst) - before_polls;
+            assert!(
+                total > 2,
+                "the real dense output and bucket initialization must poll during work"
+            );
+            drop(profile);
+            drop(baseline);
+            assert_eq!(factory.snapshot().live_accounts(), 0);
+            for at in [1, total / 2, total - 1] {
+                let polls = Arc::new(AtomicUsize::new(0));
+                let cancel_at = Arc::new(AtomicUsize::new(usize::MAX));
+                let signal = CancelOnPoll {
+                    polls: Arc::clone(&polls),
+                    at: Arc::clone(&cancel_at),
+                };
+                let (factory, mut cancelled) = operation(
+                    OperationControl::default().with_cancellation(signal),
+                    u64::MAX,
+                );
+                let before = cancelled.account().snapshot();
+                cancel_at.store(polls.load(Ordering::SeqCst) + at, Ordering::SeqCst);
+                assert!(
+                    matches!(
+                        retain(
+                            &mut cancelled,
+                            input,
+                            &map,
+                            SceneValidationLimits::default()
+                        ),
+                        Err(Rejection::ProfileAuthoring(
+                            ProfileAuthoringFailure::Control(RuntimeError::Control(_))
+                        )) | Err(Rejection::Materialization(RuntimeError::Control(_)))
+                    ),
+                    "the real writer must preserve cancellation at poll {at}"
+                );
+                assert_eq!(
+                    cancelled.account().snapshot().live_retained_bytes(),
+                    before.live_retained_bytes()
+                );
+                assert_eq!(
+                    cancelled.account().snapshot().live_retained_allocations(),
+                    before.live_retained_allocations()
+                );
+                drop(cancelled);
+                assert_eq!(factory.snapshot().live_accounts(), 0);
+            }
+        });
+    }
+
+    fn assert_f32_bits(actual: &[f32], expected: impl IntoIterator<Item = f32>) {
+        assert_eq!(
+            actual
+                .iter()
+                .map(|value| value.to_bits())
+                .collect::<Vec<_>>(),
+            expected.into_iter().map(f32::to_bits).collect::<Vec<_>>()
+        );
+    }
+
+    fn assert_value(
+        profile: &ProfileStorage,
+        actual: StoredMetadataValue,
+        expected: ExtensionValueRef<'_>,
+    ) {
+        let pools = profile.metadata.as_ref();
+        match (actual, expected) {
+            (StoredMetadataValue::Bool(range), ExtensionValueRef::Bool(value)) => {
+                assert_eq!(range.get(&pools.bools), Some([u8::from(value)].as_slice()))
+            }
+            (StoredMetadataValue::I64(range), ExtensionValueRef::I64(value)) => {
+                assert_eq!(range.get(&pools.i64s), Some([value].as_slice()))
+            }
+            (StoredMetadataValue::U64(range), ExtensionValueRef::U64(value)) => {
+                assert_eq!(range.get(&pools.u64s), Some([value].as_slice()))
+            }
+            (StoredMetadataValue::F64(range), ExtensionValueRef::F64(value)) => assert_eq!(
+                range.get(&pools.f64s).unwrap()[0].to_bits(),
+                value.to_bits()
+            ),
+            (StoredMetadataValue::String(range), ExtensionValueRef::String(value)) => {
+                assert_eq!(range.get_str(&pools.text), Some(value))
+            }
+            (
+                StoredMetadataValue::Bytes {
+                    media_type,
+                    payload,
+                },
+                ExtensionValueRef::Bytes {
+                    media_type: expected_media,
+                    payload: expected,
+                },
+            ) => {
+                assert_eq!(
+                    media_type.get_str(&pools.text),
+                    Some(expected_media.as_str())
+                );
+                assert_eq!(payload.get(&pools.bytes), Some(expected));
+            }
+            (StoredMetadataValue::Vec2(range), ExtensionValueRef::Vec2(v)) => {
+                assert_f32_bits(range.get(&pools.f32s).unwrap(), [v.x, v.y])
+            }
+            (StoredMetadataValue::Vec3(range), ExtensionValueRef::Vec3(v)) => {
+                assert_f32_bits(range.get(&pools.f32s).unwrap(), [v.x, v.y, v.z])
+            }
+            (StoredMetadataValue::Vec4(range), ExtensionValueRef::Vec4(v)) => {
+                assert_f32_bits(range.get(&pools.f32s).unwrap(), [v.x, v.y, v.z, v.w])
+            }
+            (StoredMetadataValue::Color(range), ExtensionValueRef::Color(v)) => {
+                assert_f32_bits(range.get(&pools.f32s).unwrap(), [v.r, v.g, v.b, v.a])
+            }
+            (StoredMetadataValue::Mat4(range), ExtensionValueRef::Mat4(v)) => assert_f32_bits(
+                range.get(&pools.f32s).unwrap(),
+                v.cols.into_iter().flatten(),
+            ),
+            (
+                StoredMetadataValue::BoolArray(range),
+                ExtensionValueRef::DenseArray(ExtensionArrayRef::Bool(v)),
+            ) => assert_eq!(
+                range.get(&pools.bools).unwrap(),
+                v.iter().copied().map(u8::from).collect::<Vec<_>>()
+            ),
+            (
+                StoredMetadataValue::I64Array(range),
+                ExtensionValueRef::DenseArray(ExtensionArrayRef::I64(v)),
+            ) => assert_eq!(range.get(&pools.i64s), Some(v)),
+            (
+                StoredMetadataValue::U64Array(range),
+                ExtensionValueRef::DenseArray(ExtensionArrayRef::U64(v)),
+            ) => assert_eq!(range.get(&pools.u64s), Some(v)),
+            (
+                StoredMetadataValue::F64Array(range),
+                ExtensionValueRef::DenseArray(ExtensionArrayRef::F64(v)),
+            ) => assert_eq!(
+                range
+                    .get(&pools.f64s)
+                    .unwrap()
+                    .iter()
+                    .map(|value| value.to_bits())
+                    .collect::<Vec<_>>(),
+                v.iter().map(|value| value.to_bits()).collect::<Vec<_>>()
+            ),
+            (
+                StoredMetadataValue::Vec2Array(range),
+                ExtensionValueRef::DenseArray(ExtensionArrayRef::Vec2(v)),
+            ) => assert_f32_bits(
+                range.get(&pools.f32s).unwrap(),
+                v.iter().flat_map(|v| [v.x, v.y]),
+            ),
+            (
+                StoredMetadataValue::Vec3Array(range),
+                ExtensionValueRef::DenseArray(ExtensionArrayRef::Vec3(v)),
+            ) => assert_f32_bits(
+                range.get(&pools.f32s).unwrap(),
+                v.iter().flat_map(|v| [v.x, v.y, v.z]),
+            ),
+            (
+                StoredMetadataValue::Vec4Array(range),
+                ExtensionValueRef::DenseArray(ExtensionArrayRef::Vec4(v)),
+            ) => assert_f32_bits(
+                range.get(&pools.f32s).unwrap(),
+                v.iter().flat_map(|v| [v.x, v.y, v.z, v.w]),
+            ),
+            (
+                StoredMetadataValue::ColorArray(range),
+                ExtensionValueRef::DenseArray(ExtensionArrayRef::Color(v)),
+            ) => assert_f32_bits(
+                range.get(&pools.f32s).unwrap(),
+                v.iter().flat_map(|v| [v.r, v.g, v.b, v.a]),
+            ),
+            (
+                StoredMetadataValue::Mat4Array(range),
+                ExtensionValueRef::DenseArray(ExtensionArrayRef::Mat4(v)),
+            ) => assert_f32_bits(
+                range.get(&pools.f32s).unwrap(),
+                v.iter().flat_map(|v| v.cols.into_iter().flatten()),
+            ),
+            pair => panic!("metadata value tag changed: {pair:?}"),
+        }
+    }
+
+    #[test]
+    fn all_twenty_metadata_tags_empty_arrays_and_exact_numeric_bits_survive_interleaved_writes() {
+        with_input(|input| {
+            let media = ExtensionMediaType::new("application/octet-stream").unwrap();
+            let bools = [true, false, true];
+            let i64s = [i64::MIN, -1, 0, i64::MAX];
+            let u64s = [0, 1, u64::MAX];
+            let f64s = [
+                f64::from_bits(1),
+                -0.0,
+                f64::from_bits(0x3ff0_0000_0000_0001),
+                f64::MAX,
+            ];
+            let v2 = [Vec2::new(-0.0, f32::from_bits(1))];
+            let v3 = [Vec3::new(f32::from_bits(1), -0.0, f32::MAX)];
+            let v4 = [Vec4::new(-0.0, f32::from_bits(1), -1.0, f32::MAX)];
+            let colors = [Color::linear_rgba(-0.0, f32::from_bits(1), 0.5, 1.0)];
+            let matrices = [Mat4 {
+                cols: [[-0.0, f32::from_bits(1), f32::MAX, -1.0]; 4],
+            }];
+            let values = [
+                ExtensionValueRef::Bool(true),
+                ExtensionValueRef::I64(i64::MIN),
+                ExtensionValueRef::U64(u64::MAX),
+                ExtensionValueRef::F64(-0.0),
+                ExtensionValueRef::String("retained 世界 😀\0"),
+                ExtensionValueRef::Bytes {
+                    media_type: &media,
+                    payload: &[0, 255, 19, 128],
+                },
+                ExtensionValueRef::Vec2(v2[0]),
+                ExtensionValueRef::Vec3(v3[0]),
+                ExtensionValueRef::Vec4(v4[0]),
+                ExtensionValueRef::Color(colors[0]),
+                ExtensionValueRef::Mat4(matrices[0]),
+                ExtensionValueRef::DenseArray(ExtensionArrayRef::Bool(&bools)),
+                ExtensionValueRef::DenseArray(ExtensionArrayRef::I64(&i64s)),
+                ExtensionValueRef::DenseArray(ExtensionArrayRef::U64(&u64s)),
+                ExtensionValueRef::DenseArray(ExtensionArrayRef::F64(&f64s)),
+                ExtensionValueRef::DenseArray(ExtensionArrayRef::Vec2(&v2)),
+                ExtensionValueRef::DenseArray(ExtensionArrayRef::Vec3(&v3)),
+                ExtensionValueRef::DenseArray(ExtensionArrayRef::Vec4(&v4)),
+                ExtensionValueRef::DenseArray(ExtensionArrayRef::Color(&colors)),
+                ExtensionValueRef::DenseArray(ExtensionArrayRef::Mat4(&matrices)),
+                ExtensionValueRef::DenseArray(ExtensionArrayRef::Bool(&[])),
+                ExtensionValueRef::DenseArray(ExtensionArrayRef::I64(&[])),
+                ExtensionValueRef::DenseArray(ExtensionArrayRef::U64(&[])),
+                ExtensionValueRef::DenseArray(ExtensionArrayRef::F64(&[])),
+                ExtensionValueRef::DenseArray(ExtensionArrayRef::Vec2(&[])),
+                ExtensionValueRef::DenseArray(ExtensionArrayRef::Vec3(&[])),
+                ExtensionValueRef::DenseArray(ExtensionArrayRef::Vec4(&[])),
+                ExtensionValueRef::DenseArray(ExtensionArrayRef::Color(&[])),
+                ExtensionValueRef::DenseArray(ExtensionArrayRef::Mat4(&[])),
+            ];
+            let keys: Vec<_> = (0..values.len())
+                .map(|index| NamespacedName::new(format!("test:{index:02}")).unwrap())
+                .collect();
+            let entries: Vec<_> = keys
+                .iter()
+                .zip(values)
+                .flat_map(|(key, value)| {
+                    [
+                        MetadataAuthoringEntry::for_source(
+                            SourceIdentityLocalId::new(0),
+                            key,
+                            value,
+                        ),
+                        MetadataAuthoringEntry::new(ProfileOwner::Scene, key, value),
+                    ]
+                })
+                .collect();
+            with_retained(
+                input.with_metadata(MetadataAuthoringBatch::new(&entries)),
+                &[1],
+                |profile| {
+                    let state = profile.state.as_ref();
+                    assert_eq!(state.metadata_entries.len(), 2 * values.len());
+                    for (index, entry) in state.metadata_entries.iter().enumerate() {
+                        assert_eq!(
+                            entry.owner,
+                            if index < values.len() {
+                                CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Scene)
+                            } else {
+                                CanonicalMetadataOwner::SourceObject(0)
+                            }
+                        );
+                        assert_eq!(
+                            entry.key.get_str(&profile.metadata.as_ref().text),
+                            Some(keys[index % values.len()].as_str())
+                        );
+                        assert_value(profile, entry.value, values[index % values.len()]);
+                    }
+                },
+            );
+        });
+    }
+
+    #[test]
+    fn actual_retention_work_admission_accepts_the_exact_cost_and_rejects_before_partial_effects() {
+        with_input(|input| {
+            let key = NamespacedName::new("test:budget").unwrap();
+            let values = [Vec3::new(-0.0, f32::from_bits(1), 1.0); 128];
+            let entries = [MetadataAuthoringEntry::new(
+                ProfileOwner::Scene,
+                &key,
+                ExtensionValueRef::DenseArray(ExtensionArrayRef::Vec3(&values)),
+            )];
+            let input = input.with_metadata(MetadataAuthoringBatch::new(&entries));
+            let counters = |operation: &mut Operation| {
+                operation
+                    .with_exclusive_execution(|execution| execution.work_counters(Dimension::Work))
+                    .unwrap()
+            };
+            let (factory, mut baseline) = operation(OperationControl::default(), u64::MAX);
+            let before = counters(&mut baseline);
+            let profile =
+                retain(&mut baseline, input, &[1], SceneValidationLimits::default()).unwrap();
+            let after = counters(&mut baseline);
+            let attempted = after.0 - before.0;
+            let consumed = after.1 - before.1;
+            assert_eq!(
+                attempted, consumed,
+                "healthy profile work must report its actual completed actions"
+            );
+            assert!(
+                consumed > 128 * 3,
+                "real dense scalar copies are charged in addition to descriptors"
+            );
+            drop(profile);
+            drop(baseline);
+            assert_eq!(factory.snapshot().live_accounts(), 0);
+            for allowed in [consumed, consumed - 1, 0] {
+                let (factory, mut operation) = operation(OperationControl::default(), u64::MAX);
+                let before = counters(&mut operation);
+                let storage_before = operation.account().snapshot();
+                operation
+                    .with_exclusive_execution(|execution| {
+                        execution.tighten_dimension_policy(
+                            Dimension::Work,
+                            DimensionPolicy::counter(
+                                before.0 + allowed,
+                                before.1 + allowed,
+                                u64::MAX,
+                            ),
+                        )
+                    })
+                    .unwrap();
+                let result = retain(
+                    &mut operation,
+                    input,
+                    &[1],
+                    SceneValidationLimits::default(),
+                );
+                if allowed == consumed {
+                    let profile =
+                        result.expect("the exact real operation budget must be inclusive");
+                    assert_eq!(counters(&mut operation).1 - before.1, consumed);
+                    drop(profile);
+                } else {
+                    assert!(matches!(
+                        result,
+                        Err(Rejection::ProfileAuthoring(
+                            ProfileAuthoringFailure::Control(RuntimeError::Ledger(_))
+                        )) | Err(Rejection::Materialization(RuntimeError::Ledger(_)))
+                    ));
+                    if allowed == 0 {
+                        assert_eq!(
+                            operation
+                                .account()
+                                .snapshot()
+                                .total_admitted_retained_bytes(),
+                            storage_before.total_admitted_retained_bytes(),
+                            "denial before the first descriptor must not admit output storage"
+                        );
+                    }
+                }
+                let released = operation.account().snapshot();
+                assert_eq!(
+                    released.live_retained_bytes(),
+                    storage_before.live_retained_bytes()
+                );
+                assert_eq!(
+                    released.live_retained_allocations(),
+                    storage_before.live_retained_allocations()
+                );
+                drop(operation);
+                assert_eq!(factory.snapshot().live_accounts(), 0);
+            }
+        });
     }
 }

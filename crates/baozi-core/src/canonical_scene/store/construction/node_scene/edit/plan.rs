@@ -71,7 +71,6 @@ pub(super) enum NodeSceneEditProgram<'scene> {
 /// semantic shape or perform a fallible integer conversion after mutation begins.
 #[derive(Clone, Copy)]
 pub(super) struct NodeSceneEditFixedCounts<'scene> {
-    pub(super) evidence: SceneEvidenceCounts,
     pub(super) central_validation_plan: NodeSceneCentralValidationPlan,
     pub(super) source_root_rows: CheckedCount,
     pub(super) profile: NodeSceneEditProfilePlan<'scene>,
@@ -92,27 +91,18 @@ impl<'scene> NodeSceneEditFixedCounts<'scene> {
                 ProfileEditTargets::Space(plan.conversion())
             }
         };
-        let source_evidence = input.proof.counts();
+        let source_evidence = SceneEvidenceCounts::from_tables(&input.tables).ok_or(
+            NodeSceneEditPlanError::InvalidSource {
+                reason: "source Scene lengths exceed the canonical count domain",
+            },
+        )?;
         // The concrete operation supplies the final domain counts before profile planning.
         let mut evidence = source_evidence;
         if let NodeSceneEditProgram::SelectedGeometry(plan) = program {
             evidence.attribute_count = plan.output_attribute_count();
         }
         let profile = NodeSceneEditProfilePlan::try_new(input, targets, evidence, poll)?;
-        let counts = profile.output_counts;
-        evidence.profile_segment_count = counts.segment_count;
-        evidence.profile_provenance_count = counts.provenance_count;
-        evidence.profile_operation_count = counts.operation_count;
-        evidence.profile_parent_count = counts.parent_count;
-        evidence.profile_owner_count = counts.owner_count;
-        evidence.profile_attachment_count = counts.attachment_count;
-        evidence.profile_metadata_entry_count = counts.metadata_entry_count;
-        let source_central_validation = input.proof.central_validation_plan();
-        let central_validation_plan = source_central_validation.try_rebind_profile_edit(
-            evidence,
-            counts,
-            profile.maximum_depth,
-        )?;
+        let central_validation_plan = input.proof.central_validation_plan();
         let source_node_rows =
             CheckedCount::try_from_usize(source_node_rows, "source node row count")?;
         let source_root_rows =
@@ -144,7 +134,6 @@ impl<'scene> NodeSceneEditFixedCounts<'scene> {
         )?;
 
         Ok(Self {
-            evidence,
             central_validation_plan,
             source_root_rows,
             profile,

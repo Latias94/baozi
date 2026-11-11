@@ -21,6 +21,7 @@ pub use space::{
     ResolvedSceneSpaceConversion, SceneSpaceConversionIssue, resolve_scene_space_conversion,
 };
 
+use super::super::SceneEvidenceCounts;
 use super::SceneEditCompileError;
 use super::plan::{BoundPendingNodeSceneEdit, NodeSceneEditPlanError};
 use crate::SceneValidationLimits;
@@ -105,7 +106,7 @@ impl EditStoragePlan<'_> {
         self,
         input: &super::super::SceneStorage,
         replacement: EditRequest<'_>,
-        counts: super::super::SceneEvidenceCounts,
+        output: &crate::canonical_scene::store::typed_storage::SceneTables,
     ) -> Option<evidence::SceneEditFacts> {
         match (self, replacement) {
             (
@@ -122,11 +123,19 @@ impl EditStoragePlan<'_> {
                         replacements.len() as u32,
                         1,
                         plan.source_geometry().primitives.len() as u32,
-                        input
-                            .proof
-                            .counts()
-                            .profile_metadata_entry_count
-                            .checked_sub(counts.profile_metadata_entry_count)?,
+                        u32::try_from(
+                            input
+                                .tables
+                                .profile
+                                .state
+                                .as_ref()
+                                .metadata_entries
+                                .len()
+                                .checked_sub(
+                                    output.profile.state.as_ref().metadata_entries.len(),
+                                )?,
+                        )
+                        .ok()?,
                         0,
                         0,
                         corners as u32,
@@ -477,14 +486,12 @@ impl<'a> SceneEditTransaction<'a> {
             self.limits.max_provenance_depth(),
         )?;
         let central = pending.counts.central_validation_plan;
-        let facts = plan
-            .facts(
-                input.as_node_scene(),
-                self.replacement,
-                pending.counts.evidence,
-            )
-            .ok_or_else(SceneEditRejection::construction_invariant)?;
         let tables = super::graph::try_rewrite_node_scene(semantic, &pending)?;
+        let actual_counts = SceneEvidenceCounts::from_tables(&tables)
+            .ok_or_else(SceneEditRejection::construction_invariant)?;
+        let facts = plan
+            .facts(input.as_node_scene(), self.replacement, &tables)
+            .ok_or_else(SceneEditRejection::construction_invariant)?;
         if let EditStoragePlan::ConvertSpace(plan) = plan
             && !plan.validate_correspondence(&tables, semantic)?
         {
@@ -518,7 +525,7 @@ impl<'a> SceneEditTransaction<'a> {
         }
         let proof = validate_scene_tables_metered(
             semantic,
-            pending.counts.evidence,
+            actual_counts,
             pending.counts.source_root_rows.as_usize(),
             &tables,
             central,
@@ -531,7 +538,8 @@ impl<'a> SceneEditTransaction<'a> {
             // Edit requests cannot change animation targets or target widths. A failed relation
             // here is an invalid reconstruction of the accepted source, not a new authoring input.
             crate::canonical_scene::store::validation::NodeSceneValidationFailure::Geometry(_)
-            | crate::canonical_scene::store::validation::NodeSceneValidationFailure::Animation(_) => {
+            | crate::canonical_scene::store::validation::NodeSceneValidationFailure::Animation(_)
+            | crate::canonical_scene::store::validation::NodeSceneValidationFailure::Profile(_) => {
                 SceneEditRejection::construction_invariant()
             }
         })?
@@ -822,77 +830,6 @@ mod tests {
         drop(scene);
         drop(source.report);
         assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    }
-
-    #[test]
-    fn rebound_validation_scratch_accepts_exact_limit_and_rejects_one_byte_less() {
-        let factory = test_factory();
-        let account = test_account(&factory, 1_024);
-        let source = build_single_trs_scene(&account, &AtomicU64::new(1));
-        let scene = ValidatedScene::from_node_scene(source.scene);
-        let resolved = resolve_scene_space_conversion(
-            &scene,
-            TargetSpace::STANDARD,
-            Some(TargetSpace::STANDARD),
-        )
-        .unwrap();
-        assert!(!resolved.is_unchanged());
-        let input = scene.as_node_scene();
-        let mut control = Control::default();
-        let plan =
-            SceneSpacePlan::try_new(&input.tables, resolved.conversion, &mut control).unwrap();
-        let pending = BoundPendingNodeSceneEdit::try_space_conversion(
-            input,
-            plan,
-            resolved.options_digest(),
-            &mut || Ok(()),
-        )
-        .unwrap();
-        let source_bytes = input
-            .proof
-            .central_validation_plan()
-            .scratch_plan()
-            .envelope_bytes_for(&input.tables)
-            .unwrap();
-        let required = pending
-            .counts
-            .central_validation_plan
-            .scratch_plan()
-            .envelope_bytes_for(&input.tables)
-            .unwrap();
-        assert!(
-            pending.counts.evidence.profile_provenance_count
-                > input.proof.counts().profile_provenance_count
-        );
-        assert!(required > source_bytes);
-        let one_below = required - 1;
-        assert!(one_below >= source_bytes);
-
-        for maximum in [required, one_below] {
-            let transaction = SceneEditTransaction::space(
-                resolved,
-                SceneValidationLimits::default().with_max_scratch_bytes(maximum),
-            );
-            let result = transaction.require_validation_scratch(required);
-            if maximum == required {
-                result.expect("the rebound validation scratch fits its exact byte limit");
-            } else {
-                assert!(matches!(
-                    result,
-                    Err(SceneEditRejection::Limit {
-                        resource: "central validation scratch",
-                        unit: SceneEditLimitUnit::Bytes,
-                        actual,
-                        maximum,
-                    }) if actual == required && maximum == one_below
-                ));
-            }
-        }
-
-        drop(scene);
-        drop(source.report);
-        assert_eq!(account.snapshot().live_retained_bytes(), 0);
-        assert_eq!(account.snapshot().live_retained_allocations(), 0);
     }
 
     #[test]

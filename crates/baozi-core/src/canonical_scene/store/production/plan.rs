@@ -5,7 +5,6 @@
 
 pub(super) mod appearance;
 pub(super) mod deformation;
-pub(super) mod profile;
 pub(super) mod spatial;
 
 use std::error::Error;

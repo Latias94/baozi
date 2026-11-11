@@ -44,7 +44,7 @@ use crate::canonical_scene::store::typed_storage::edit::VectorValues;
 use crate::canonical_scene::store::typed_storage::edit::normals::{
     GeometryNormalsPlan, NormalWritePolicy, TangentPolicy,
 };
-use crate::canonical_scene::store::typed_storage::profile::validation::ProfileMeteredScratch;
+use crate::canonical_scene::store::typed_storage::profile::relations::profile_relation_work;
 use crate::canonical_scene::store::typed_storage::profile::{
     ProfileStorage, StoredMetadataEntry, StoredMetadataValue, StoredOperationKind,
     StoredProvenanceKind,
@@ -320,6 +320,7 @@ fn source_scene_with_reservation(
             payload: &SECOND_PAYLOAD,
         },
     ));
+    metadata.reverse();
     let profile = ProfileAuthoringBatch::new(
         LineageAuthoringBatch::new(&resources, &sources, &provenance, &owners),
         MetadataAuthoringBatch::new(&metadata),
@@ -427,6 +428,8 @@ fn retain_controlled_edit(
         assembly.with_output_execution(policy, Some(pending.input.lineage()), |execution| {
             before_retention();
             let tables = try_rewrite_node_scene(execution, &pending)?;
+            let counts = super::SceneEvidenceCounts::from_tables(&tables)
+                .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
             let central = pending.counts.central_validation_plan;
             let mut scratch = ScopedNodeSceneValidationScratchOwner::try_allocate(
                 execution,
@@ -438,7 +441,7 @@ fn retain_controlled_edit(
             }
             let proof = validate_scene_tables_metered(
                 execution,
-                pending.counts.evidence,
+                counts,
                 pending.counts.source_root_rows.as_usize(),
                 &tables,
                 central,
@@ -446,6 +449,7 @@ fn retain_controlled_edit(
             ).map_err(|failure| match failure {
                 crate::canonical_scene::store::validation::NodeSceneValidationFailure::Control(cause) => cause.into(),
                 crate::canonical_scene::store::validation::NodeSceneValidationFailure::Geometry(_)
+            | crate::canonical_scene::store::validation::NodeSceneValidationFailure::Profile(_)
             | crate::canonical_scene::store::validation::NodeSceneValidationFailure::Animation(_) => StoreRuntimeError::ConstructionInvariantUnverified,
             })?
             .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
@@ -504,39 +508,39 @@ fn expected_parents(
 
 #[derive(Clone, Copy)]
 struct ProfileValidationFacts {
-    output_counts: crate::canonical_scene::store::validation::ProfileMeteredCounts,
     output_layout: crate::canonical_scene::store::production::ProfileOwnerLayout,
     maximum_depth: u32,
 }
 impl From<NodeSceneEditProfilePlan<'_>> for ProfileValidationFacts {
     fn from(plan: NodeSceneEditProfilePlan<'_>) -> Self {
         Self {
-            output_counts: plan.output_counts,
             output_layout: plan.output_layout,
             maximum_depth: plan.maximum_depth,
         }
     }
 }
-fn assert_valid_profile(profile: &ProfileStorage, plan: impl Into<ProfileValidationFacts>) {
+fn assert_valid_profile(tables: &SceneTables, plan: impl Into<ProfileValidationFacts>) {
     let plan = plan.into();
-    let mut depths = vec![0; plan.output_counts.provenance_count as usize];
+    let profile = &tables.profile;
+    let layout = super::SceneEvidenceCounts::from_tables(tables)
+        .expect("actual Scene counts")
+        .profile_owner_layout()
+        .expect("actual destination owner layout");
+    assert_eq!(layout.owner_count(), plan.output_layout.owner_count());
     let mut control = Control::default();
-    let proof = profile
-        .validate(
-            &mut control,
-            plan.output_counts,
-            plan.output_layout,
-            plan.maximum_depth,
-            &mut ProfileMeteredScratch::new(&mut depths),
-        )
-        .expect("infallible test control")
-        .expect("retained edited profile passes central validator");
-    assert_eq!(proof.maximum_provenance_depth, plan.maximum_depth);
+    assert!(
+        profile
+            .validate_relations(&mut control, layout)
+            .expect("infallible test control")
+            .expect("retained edited profile closes actual relations")
+    );
+    assert_eq!(
+        profile.state.as_ref().maximum_provenance_depth,
+        plan.maximum_depth
+    );
     assert_eq!(
         control.0,
-        plan.output_counts
-            .validation_work()
-            .expect("validation work")
+        profile_relation_work(profile, layout).expect("relation work")
     );
 }
 
@@ -735,20 +739,24 @@ fn smooth_replacement_retains_distinct_parent_sets_and_compacts_removed_tangent_
     assert_eq!(plan.target_count.as_u32(), 2);
     assert_eq!(plan.target_attachment_count.as_u32(), 9);
     assert_eq!(plan.maximum_depth, 4);
-    assert_eq!(
-        plan.output_counts.owner_count,
-        input.as_node_scene().proof.profile_counts().owner_count - 1
-    );
-    assert_eq!(plan.output_counts.metadata_entry_count, 3);
-    assert_eq!(
-        plan.output_counts.metadata_payload_bytes,
-        SECOND_PAYLOAD.len() as u32
-    );
     assert!(plan.metadata.rewrites_payloads());
     let output = publish_selected_edit(&input, &edits, options);
     let profile = &output.output().profile;
+    assert_eq!(
+        profile.state.as_ref().owners.len(),
+        input
+            .as_node_scene()
+            .tables
+            .profile
+            .state
+            .as_ref()
+            .owners
+            .len()
+            - 1
+    );
+    assert_eq!(profile.state.as_ref().metadata_entries.len(), 3);
     assert_generated_lineage(input.as_node_scene(), profile, &parents, 4, options);
-    assert_valid_profile(profile, plan);
+    assert_valid_profile(output.output(), plan);
     assert_metadata(profile, true, 2, 6);
     assert_eq!(profile.metadata.as_ref().bytes, SECOND_PAYLOAD);
     assert!(!std::ptr::eq(
@@ -790,7 +798,7 @@ fn smooth_replacement_retains_distinct_parent_sets_and_compacts_removed_tangent_
     let validation_facts = ProfileValidationFacts::from(plan);
     drop(input);
     drop(source_report);
-    assert_valid_profile(&output.output().profile, validation_facts);
+    assert_valid_profile(output.output(), validation_facts);
     assert_metadata(&output.output().profile, true, 2, 6);
     drop(output);
     assert!(!account.snapshot().poisoned());
@@ -849,16 +857,24 @@ fn adding_smooth_normals_reindexes_following_owners_without_copying_metadata_pay
     let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings, options);
     assert_eq!(plan.target_count.as_u32(), 2);
     assert_eq!(plan.target_attachment_count.as_u32(), 8);
-    assert_eq!(
-        plan.output_counts.owner_count,
-        input.as_node_scene().proof.profile_counts().owner_count + 1
-    );
-    assert_eq!(plan.output_counts.metadata_entry_count, 2);
     assert!(!plan.metadata.rewrites_payloads());
     let output = publish_selected_edit(&input, &edits, options);
     let profile = &output.output().profile;
+    assert_eq!(
+        profile.state.as_ref().owners.len(),
+        input
+            .as_node_scene()
+            .tables
+            .profile
+            .state
+            .as_ref()
+            .owners
+            .len()
+            + 1
+    );
+    assert_eq!(profile.state.as_ref().metadata_entries.len(), 2);
     assert_generated_lineage(input.as_node_scene(), profile, &parents, 4, options);
-    assert_valid_profile(profile, plan);
+    assert_valid_profile(output.output(), plan);
     assert_metadata(profile, false, 2, 6);
     assert!(std::ptr::eq(
         input.as_node_scene().tables.profile.metadata.as_ref(),
@@ -905,7 +921,7 @@ fn adding_smooth_normals_reindexes_following_owners_without_copying_metadata_pay
     let validation_facts = ProfileValidationFacts::from(plan);
     drop(input);
     drop(source_report);
-    assert_valid_profile(&output.output().profile, validation_facts);
+    assert_valid_profile(output.output(), validation_facts);
     assert_metadata(&output.output().profile, false, 2, 6);
     drop(output);
     assert!(!account.snapshot().poisoned());
@@ -968,14 +984,21 @@ fn flat_replacement_excludes_smoothing_group_and_unrelated_attribute_provenance(
         plan.maximum_depth, 3,
         "an unused smoothing ancestor must not deepen the new normal"
     );
-    assert_eq!(
-        plan.output_counts.owner_count,
-        input.as_node_scene().proof.profile_counts().owner_count
-    );
     let output = publish_selected_edit(&input, &edits, options);
     let profile = &output.output().profile;
+    assert_eq!(
+        profile.state.as_ref().owners.len(),
+        input
+            .as_node_scene()
+            .tables
+            .profile
+            .state
+            .as_ref()
+            .owners
+            .len()
+    );
     assert_generated_lineage(input.as_node_scene(), profile, &parents, 3, options);
-    assert_valid_profile(profile, plan);
+    assert_valid_profile(output.output(), plan);
     assert_metadata(profile, true, 2, 6);
     assert_eq!(
         attachments(profile, CanonicalProfileOwner::Attribute(3)),
@@ -1013,7 +1036,7 @@ fn flat_replacement_excludes_smoothing_group_and_unrelated_attribute_provenance(
     let validation_facts = ProfileValidationFacts::from(plan);
     drop(input);
     drop(source_report);
-    assert_valid_profile(&output.output().profile, validation_facts);
+    assert_valid_profile(output.output(), validation_facts);
     assert_metadata(&output.output().profile, true, 2, 6);
     drop(output);
     assert!(!account.snapshot().poisoned());
@@ -1113,7 +1136,7 @@ fn winding_conversion_keeps_owner_indices_and_unions_each_owners_scene_parents()
         input.as_node_scene().tables.profile.metadata.as_ref()
     ));
     assert_metadata(profile, false, 1, 5);
-    assert_valid_profile(profile, plan);
+    assert_valid_profile(output.output(), plan);
     assert!(
         geometry
             .validate_correspondence(output.output().geometry.as_ref(), &mut Control::default())
@@ -1179,7 +1202,7 @@ fn declaration_only_conversion_shares_node_geometry_and_metadata_owners() {
         input.as_node_scene().tables.profile.metadata.as_ref()
     ));
     assert_eq!(tables.spatial.as_ref().space, SceneSpace::STANDARD_TARGET);
-    assert_valid_profile(&tables.profile, plan);
+    assert_valid_profile(tables, plan);
     assert_eq!(
         input.as_node_scene().tables.spatial.as_ref().space,
         SceneSpace::UNKNOWN
@@ -1287,7 +1310,7 @@ fn space_conversion_rebinds_changed_deformation_and_curve_owners_with_exact_sele
             attachments(&input.as_node_scene().tables.profile, owner)
         );
     }
-    assert_valid_profile(profile, plan);
+    assert_valid_profile(output.output(), plan);
     let mut control = Control::default();
     assert!(space.validate_correspondence(tables, &mut control).unwrap());
     assert_eq!(control.0, space.correspondence_work());
@@ -1302,7 +1325,7 @@ fn space_conversion_rebinds_changed_deformation_and_curve_owners_with_exact_sele
     let validation_facts = ProfileValidationFacts::from(plan);
     drop(input);
     drop(source_report);
-    assert_valid_profile(&output.output().profile, validation_facts);
+    assert_valid_profile(output.output(), validation_facts);
     drop(output);
     assert!(!account.snapshot().poisoned());
     assert_eq!(account.snapshot().live_retained_allocations(), 0);
@@ -1373,7 +1396,7 @@ fn winding_and_declaration_edits_share_populated_deformation_and_animation_witho
             tables.nodes.as_ref(),
             input.as_node_scene().read_nodes()
         ));
-        assert_valid_profile(&tables.profile, plan);
+        assert_valid_profile(tables, plan);
         let mut control = Control::default();
         assert!(space.validate_correspondence(tables, &mut control).unwrap());
         assert_eq!(control.0, space.correspondence_work());
@@ -1651,14 +1674,14 @@ fn spatial_conversion_rebinds_camera_and_light_provenance_without_changing_node_
             CanonicalProfileOwner::SyntheticRoot
         )
     );
-    assert_valid_profile(profile, plan);
+    assert_valid_profile(output.output(), plan);
     let mut control = Control::default();
     assert!(space.validate_correspondence(tables, &mut control).unwrap());
     assert_eq!(control.0, space.correspondence_work());
     let validation_facts = ProfileValidationFacts::from(plan);
     drop(input);
     drop(source_report);
-    assert_valid_profile(&output.output().profile, validation_facts);
+    assert_valid_profile(output.output(), validation_facts);
     drop(output);
     assert!(!account.snapshot().poisoned());
     assert_eq!(account.snapshot().live_retained_bytes(), 0);

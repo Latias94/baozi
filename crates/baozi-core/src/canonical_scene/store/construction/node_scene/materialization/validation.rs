@@ -45,9 +45,8 @@ where
         Rejection::SpatialAuthoring(SpatialAuthoringFailure::Semantic(cause)) => {
             spatial_validation_error(cause)
         }
-        Rejection::ProfileAuthoring(ProfileAuthoringFailure::Semantic(cause)) => {
-            profile_validation_error(cause)
-        }
+        Rejection::ProfileAuthoring(ProfileAuthoringFailure::Semantic(cause))
+        | Rejection::ProfileRelations(cause) => profile_validation_error(cause),
         Rejection::Aggregate(cause) | Rejection::SceneRelations(cause) => {
             aggregate_validation_error(cause)
         }
@@ -1506,8 +1505,6 @@ pub(super) fn profile_validation_error(
             actual: *actual,
             maximum: *maximum,
         },
-        Source::AccountingOverflow { .. }
-        | Source::ScratchCapacity { .. }
-        | Source::ScratchAllocation { .. } => return None,
+        Source::AccountingOverflow { .. } | Source::ScratchCapacity { .. } => return None,
     })
 }

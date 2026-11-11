@@ -36,7 +36,6 @@ use crate::canonical_scene::store::typed_storage::profile::{
     StoredOperationKind, StoredProfileOwner, StoredProfileSegment, StoredProvenance,
     StoredProvenanceKind,
 };
-use crate::canonical_scene::store::validation::ProfileMeteredCounts;
 use crate::provenance::{DIGEST_LEN, OperationIdentity, OperationKind};
 
 use super::super::geometry::{map_build, map_storage_build};
@@ -369,7 +368,6 @@ pub(super) struct NodeSceneEditProfilePlan<'scene> {
     pub(super) target_count: CheckedCount,
     #[cfg(test)]
     pub(super) target_attachment_count: CheckedCount,
-    pub(super) output_counts: ProfileMeteredCounts,
     pub(super) maximum_depth: u32,
 }
 
@@ -383,9 +381,8 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
         let invalid = || NodeSceneEditPlanError::InvalidSource {
             reason: "profile owners disagree with the final Scene layout",
         };
-        let source_layout = input
-            .proof
-            .counts()
+        let source_layout = SceneEvidenceCounts::from_tables(&input.tables)
+            .ok_or_else(invalid)?
             .profile_owner_layout()
             .ok_or_else(invalid)?;
         let output_layout = output.profile_owner_layout().ok_or_else(invalid)?;
@@ -402,7 +399,7 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
         let mut targets_count = 0_u32;
         let mut parents = 0_u32;
         let mut attachments = 0_u32;
-        let mut maximum_depth = input.proof.profile_maximum_provenance_depth();
+        let mut maximum_depth = source.maximum_provenance_depth;
         for ordinal in 0..output_layout.owner_count() {
             poll()?;
             let owner = output_layout.owner_at(ordinal).ok_or_else(invalid)?;
@@ -443,35 +440,27 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
         if targets_count == 0 {
             return Err(invalid());
         }
-        let mut counts = input.proof.profile_counts();
-        counts.segment_count = counts
-            .segment_count
+        let source_segment_count =
+            CheckedCount::try_from_usize(source.segments.len(), "source segments")?;
+        let output_segments = source_segment_count
+            .as_u32()
             .checked_add(1)
             .ok_or(StorePlanError::SizeOverflow)?;
-        counts.provenance_count = counts
-            .provenance_count
-            .checked_add(targets_count)
+        let added_digests = (targets_count as usize)
+            .checked_mul(DIGEST_LEN)
             .ok_or(StorePlanError::SizeOverflow)?;
-        counts.operation_count = counts
-            .operation_count
-            .checked_add(targets_count)
-            .ok_or(StorePlanError::SizeOverflow)?;
-        counts.parent_count = counts
-            .parent_count
-            .checked_add(parents)
-            .ok_or(StorePlanError::SizeOverflow)?;
-        counts.lineage_digest_bytes = counts
-            .lineage_digest_bytes
-            .checked_add(
-                targets_count
-                    .checked_mul(DIGEST_LEN as u32)
-                    .ok_or(StorePlanError::SizeOverflow)?,
-            )
-            .ok_or(StorePlanError::SizeOverflow)?;
-        counts.owner_count =
-            u32::try_from(output_layout.owner_count()).map_err(|_| StorePlanError::SizeOverflow)?;
-        counts.attachment_count = attachments;
-        counts = metadata.output_counts(counts);
+        for (source_count, added) in [
+            (source.lineage_counts.provenance, targets_count as usize),
+            (source.lineage_counts.operations, targets_count as usize),
+            (source.lineage_counts.parents, parents as usize),
+            (source.lineage_counts.digests, added_digests),
+        ] {
+            let count = source_count
+                .checked_add(added)
+                .ok_or(StorePlanError::SizeOverflow)?;
+            u32::try_from(count).map_err(|_| StorePlanError::SizeOverflow)?;
+        }
+        u32::try_from(output_layout.owner_count()).map_err(|_| StorePlanError::SizeOverflow)?;
         Ok(Self {
             source_layout,
             output_layout,
@@ -484,22 +473,18 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
                 capacity::<ProfileProvenanceRef>(u64::from(parents))?,
             ],
             state: ProfileStatePlan::for_output(
-                u64::from(counts.segment_count),
-                u64::from(counts.owner_count),
+                u64::from(output_segments),
+                output_layout.owner_count(),
                 u64::from(attachments),
-                u64::from(counts.metadata_entry_count),
+                u64::from(metadata.output_entries()),
             )?,
-            source_segment_count: CheckedCount::try_from_usize(
-                source.segments.len(),
-                "source segments",
-            )?,
+            source_segment_count,
             target_count: CheckedCount::try_from_u32(targets_count, "changed profile owners")?,
             #[cfg(test)]
             target_attachment_count: CheckedCount::try_from_u32(
                 parents,
                 "changed owners' parents",
             )?,
-            output_counts: counts,
             maximum_depth,
         })
     }
@@ -745,6 +730,7 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
                 attachments,
                 metadata_entries,
                 lineage_counts,
+                maximum_provenance_depth: self.maximum_depth,
             },
             bytes,
             allocations,

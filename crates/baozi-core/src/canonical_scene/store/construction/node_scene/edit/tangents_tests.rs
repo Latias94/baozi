@@ -245,18 +245,6 @@ fn retained_tangent_ancestry_uses_only_the_selected_domains_and_maps_all_owners(
         .unwrap();
         let plan = pending.counts.profile;
         assert_eq!(plan.target_count.as_u32(), 2);
-        assert_eq!(
-            plan.output_counts.owner_count,
-            input.as_node_scene().proof.profile_counts().owner_count + u32::from(!had_tangent)
-        );
-        assert_eq!(
-            plan.output_counts.metadata_entry_count,
-            input
-                .as_node_scene()
-                .proof
-                .profile_counts()
-                .metadata_entry_count
-        );
         assert!(!plan.metadata.rewrites_payloads());
         let targets = ProfileEditTargets::Selection(geometry);
         let mut dependency_owners = vec![
@@ -310,6 +298,16 @@ fn retained_tangent_ancestry_uses_only_the_selected_domains_and_maps_all_owners(
             had_tangent.then_some(CanonicalProfileOwner::Attribute(3))
         );
         let output = publish_selected_edit(&input, &edits, options);
+        let source_state = input.as_node_scene().tables.profile.state.as_ref();
+        let output_state = output.output().profile.state.as_ref();
+        assert_eq!(
+            output_state.owners.len(),
+            source_state.owners.len() + usize::from(!had_tangent)
+        );
+        assert_eq!(
+            output_state.metadata_entries.len(),
+            source_state.metadata_entries.len()
+        );
         let output_lineage = output
             .output()
             .profile

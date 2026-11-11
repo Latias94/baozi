@@ -11,8 +11,7 @@ use crate::canonical_scene::store::typed_storage::validation::TypedStorageValida
 use crate::canonical_scene::store::validation::{
     AnimationValidationScratch, AnimationValidationScratchRequirements, AppearanceMeteredCounts,
     DeformationMeteredCounts, DeformationValidationScratch,
-    DeformationValidationScratchRequirements, NodeSceneValidationScratch, ProfileMeteredCounts,
-    ProfileMeteredScratch,
+    DeformationValidationScratchRequirements, NodeSceneValidationScratch,
 };
 
 use super::SceneEvidenceCounts;
@@ -51,13 +50,20 @@ impl NodeSceneCentralValidationPlan {
     ) -> Result<u64, StorePlanError> {
         let animation = tables.animation.as_ref();
         let requirements = animation_requirements(tables)?;
+        let profile_work = crate::canonical_scene::store::typed_storage::profile::relations::profile_relation_work(
+            &tables.profile,
+            SceneEvidenceCounts::from_tables(tables)
+                .and_then(SceneEvidenceCounts::profile_owner_layout)
+                .ok_or(StorePlanError::SizeOverflow)?,
+        ).ok_or(StorePlanError::SizeOverflow)?;
         let geometry_work =
             geometry_relation_work(tables.geometry.as_ref()).ok_or(StorePlanError::SizeOverflow)?;
         let animation_work = relation_work(animation.clips.len(), animation.channels.len())
             .ok_or(StorePlanError::SizeOverflow)?;
         self.work
             .get()
-            .checked_add(geometry_work)
+            .checked_add(profile_work)
+            .and_then(|work| work.checked_add(geometry_work))
             .and_then(|work| work.checked_add(animation_work))
             .and_then(|work| {
                 requirements
@@ -65,35 +71,6 @@ impl NodeSceneCentralValidationPlan {
                     .and_then(|initialization| work.checked_add(initialization))
             })
             .ok_or(StorePlanError::SizeOverflow)
-    }
-
-    pub(super) fn try_rebind_profile_edit(
-        self,
-        counts: SceneEvidenceCounts,
-        profile_counts: ProfileMeteredCounts,
-        maximum_depth: u32,
-    ) -> Result<Self, StorePlanError> {
-        let scratch =
-            self.scratch
-                .try_rebind_profile_edit(counts, profile_counts, maximum_depth)?;
-        let profile_work = |counts: ProfileMeteredCounts| {
-            counts
-                .validation_work()?
-                .checked_add(counts.scratch_initialization_work()?)
-        };
-        let source_profile_work =
-            profile_work(self.scratch.profile_counts()).ok_or(StorePlanError::SizeOverflow)?;
-        let output_profile_work =
-            profile_work(scratch.profile_counts()).ok_or(StorePlanError::SizeOverflow)?;
-        // Transform variants live inline in typed node rows; central validation performs
-        // one checked authored-transform action per node regardless of Matrix/TRS width.
-        let output_work = self
-            .work
-            .get()
-            .checked_sub(source_profile_work)
-            .and_then(|work| work.checked_add(output_profile_work))
-            .ok_or(StorePlanError::SizeOverflow)?;
-        Self::try_new(scratch, output_work)
     }
 }
 
@@ -104,12 +81,9 @@ pub(in crate::canonical_scene::store) struct NodeSceneValidationScratchPlan {
     light_placement_counts: ScratchCapacityPlan,
     deformation_palette_maxima: ScratchCapacityPlan,
     deformation_uniqueness_marks: ScratchCapacityPlan,
-    profile_provenance_depths: ScratchCapacityPlan,
     appearance_counts: AppearanceMeteredCounts,
     deformation_counts: DeformationMeteredCounts,
     deformation_requirements: DeformationValidationScratchRequirements,
-    profile_counts: ProfileMeteredCounts,
-    profile_maximum_depth: u32,
     envelope_bytes: u64,
     initialization_work: u64,
     semantic_validation_work: u64,
@@ -121,8 +95,6 @@ impl NodeSceneValidationScratchPlan {
         appearance_counts: AppearanceMeteredCounts,
         deformation_counts: DeformationMeteredCounts,
         deformation_uniqueness_capacity: usize,
-        profile_counts: ProfileMeteredCounts,
-        profile_maximum_depth: u32,
     ) -> Result<Self, StorePlanError> {
         let camera_count = NodeSceneValidationScratch::required_camera_placement_counts(counts)
             .ok_or(StorePlanError::SizeOverflow)?;
@@ -184,16 +156,11 @@ impl NodeSceneValidationScratchPlan {
             scratch_capacity_plan::<Option<u32>>(deformation_requirements.palette_maxima)?;
         let deformation_uniqueness_marks =
             scratch_capacity_plan::<u64>(deformation_requirements.uniqueness_marks)?;
-        let profile_provenance_depths = scratch_capacity_plan::<u32>(
-            ProfileMeteredScratch::required_provenance_depths(profile_counts.provenance_count)
-                .ok_or(StorePlanError::SizeOverflow)?,
-        )?;
         let envelope_bytes = [
             camera_placement_counts,
             light_placement_counts,
             deformation_palette_maxima,
             deformation_uniqueness_marks,
-            profile_provenance_depths,
         ]
         .into_iter()
         .try_fold(0_u64, |total, plan| {
@@ -214,11 +181,6 @@ impl NodeSceneValidationScratchPlan {
                     .initialization_work_units()
                     .ok_or(StorePlanError::SizeOverflow)?,
             )
-            .and_then(|work| {
-                profile_counts
-                    .scratch_initialization_work()
-                    .and_then(|additional| work.checked_add(additional))
-            })
             .ok_or(StorePlanError::SizeOverflow)?;
         let semantic_validation_work = appearance_counts
             .validation_work()
@@ -234,32 +196,13 @@ impl NodeSceneValidationScratchPlan {
             light_placement_counts,
             deformation_palette_maxima,
             deformation_uniqueness_marks,
-            profile_provenance_depths,
             appearance_counts,
             deformation_counts,
             deformation_requirements,
-            profile_counts,
-            profile_maximum_depth,
             envelope_bytes,
             initialization_work,
             semantic_validation_work,
         })
-    }
-
-    pub(super) fn try_rebind_profile_edit(
-        self,
-        counts: SceneEvidenceCounts,
-        profile_counts: ProfileMeteredCounts,
-        maximum_depth: u32,
-    ) -> Result<Self, StorePlanError> {
-        Self::try_new(
-            counts,
-            self.appearance_counts,
-            self.deformation_counts,
-            self.deformation_uniqueness_marks.desired_capacity(),
-            profile_counts,
-            maximum_depth,
-        )
     }
 
     pub(super) const fn initialization_work_units(&self) -> u64 {
@@ -294,14 +237,6 @@ impl NodeSceneValidationScratchPlan {
     ) -> DeformationMeteredCounts {
         self.deformation_counts
     }
-
-    pub(in crate::canonical_scene::store) const fn profile_counts(&self) -> ProfileMeteredCounts {
-        self.profile_counts
-    }
-
-    pub(in crate::canonical_scene::store) const fn profile_maximum_depth(&self) -> u32 {
-        self.profile_maximum_depth
-    }
 }
 
 /// Validation scratch whose storage is reserved before allocation and metered initialization.
@@ -313,7 +248,6 @@ pub(in crate::canonical_scene::store) struct ScopedNodeSceneValidationScratchOwn
     deformation_uniqueness_marks: Vec<u64>,
     animation_target_marks: Vec<u32>,
     animation_plan: ScratchCapacityPlan,
-    profile_provenance_depths: Vec<u32>,
     _reservation: R,
 }
 
@@ -322,7 +256,6 @@ pub(in crate::canonical_scene::store) struct NodeSceneMeteredValidationScratch<'
     pub(in crate::canonical_scene::store) light_placement_counts: &'scratch mut [u32],
     pub(in crate::canonical_scene::store) deformation: DeformationValidationScratch<'scratch>,
     pub(in crate::canonical_scene::store) animation: AnimationValidationScratch<'scratch>,
-    pub(in crate::canonical_scene::store) profile: ProfileMeteredScratch<'scratch>,
 }
 
 impl<O, P, D> ScopedNodeSceneValidationScratchOwner<RetainedStoreReservation<O, P, D>>
@@ -366,7 +299,6 @@ where
         actual = actual
             .checked_add(qualified_bytes(animation_plan, &animation_target_marks)?)
             .ok_or(StoreRuntimeError::Plan(StorePlanError::SizeOverflow))?;
-        let profile_provenance_depths = allocate!(profile_provenance_depths);
         execution.resize(&mut reservation, actual)?;
 
         Ok(Self {
@@ -376,7 +308,6 @@ where
             deformation_uniqueness_marks,
             animation_target_marks,
             animation_plan,
-            profile_provenance_depths,
             _reservation: reservation,
         })
     }
@@ -410,7 +341,6 @@ impl<R> ScopedNodeSceneValidationScratchOwner<R> {
         )? {
             return Ok(false);
         }
-        initialize!(profile_provenance_depths, 0);
         Ok(true)
     }
 
@@ -425,7 +355,6 @@ impl<R> ScopedNodeSceneValidationScratchOwner<R> {
                 &mut self.deformation_uniqueness_marks,
             ),
             animation: AnimationValidationScratch::new(&mut self.animation_target_marks),
-            profile: ProfileMeteredScratch::new(&mut self.profile_provenance_depths),
         }
     }
 }

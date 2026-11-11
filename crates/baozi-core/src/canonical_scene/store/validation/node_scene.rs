@@ -5,9 +5,9 @@
 
 use crate::canonical_scene::store::typed_storage::animation::validation::AnimationRelationError;
 use crate::canonical_scene::store::typed_storage::geometry::relations::GeometryRelationError;
+use crate::canonical_scene::store::typed_storage::profile::relations::ProfileRelationError;
 use crate::identity::SceneGenerationId;
 
-mod profile;
 #[cfg(test)]
 mod tests;
 
@@ -17,7 +17,6 @@ use super::super::construction::node_scene::{
 };
 use super::super::typed_storage::SceneTables;
 use super::super::typed_storage::validation::TypedStorageValidationControl;
-pub(in crate::canonical_scene::store) use profile::{ProfileMeteredCounts, ProfileMeteredScratch};
 pub(in crate::canonical_scene::store) struct NodeSceneValidationScratch;
 impl NodeSceneValidationScratch {
     pub(in crate::canonical_scene::store) fn required_camera_placement_counts(
@@ -37,8 +36,6 @@ impl NodeSceneValidationScratch {
 #[derive(Clone, Copy)]
 pub(in crate::canonical_scene::store) struct NodeSceneValidationProof {
     generation: Option<SceneGenerationId>,
-    profile: ProfileMeteredCounts,
-    maximum_provenance_depth: u32,
     source_node_count: usize,
     source_root_count: usize,
     source_edge_count: usize,
@@ -60,14 +57,6 @@ impl NodeSceneValidationProof {
         self.generation
     }
 
-    pub(in crate::canonical_scene::store) const fn profile_counts(&self) -> ProfileMeteredCounts {
-        self.profile
-    }
-
-    pub(in crate::canonical_scene::store) const fn profile_maximum_provenance_depth(&self) -> u32 {
-        self.maximum_provenance_depth
-    }
-
     pub(in crate::canonical_scene::store) const fn source_node_count(&self) -> usize {
         self.source_node_count
     }
@@ -80,6 +69,7 @@ impl NodeSceneValidationProof {
         self.source_edge_count
     }
 
+    #[cfg(test)]
     pub(in crate::canonical_scene::store) const fn counts(&self) -> SceneEvidenceCounts {
         self.counts
     }
@@ -212,6 +202,7 @@ pub(in crate::canonical_scene::store) enum NodeSceneValidationFailure<E> {
     Control(E),
     Animation(AnimationRelationError),
     Geometry(GeometryRelationError),
+    Profile(ProfileRelationError),
 }
 
 impl<E> From<E> for NodeSceneValidationFailure<E> {
@@ -303,20 +294,19 @@ where
         return Ok(None);
     }
 
-    let profile_counts = scratch_plan.profile_counts();
-    let Some(profile_owners) = expected_counts.profile_owner_layout() else {
+    let Some(actual_counts) = SceneEvidenceCounts::from_tables(tables) else {
         return Ok(None);
     };
-    let Some(profile) = tables.profile.validate(
-        control,
-        profile_counts,
-        profile_owners,
-        scratch_plan.profile_maximum_depth(),
-        &mut scratch.profile,
-    )?
-    else {
+    let Some(profile_owners) = actual_counts.profile_owner_layout() else {
         return Ok(None);
     };
+    if !tables
+        .profile
+        .validate_relations(control, profile_owners)?
+        .map_err(NodeSceneValidationFailure::Profile)?
+    {
+        return Ok(None);
+    }
     for (actual, expected) in [
         (appearance_counts.image_count, expected_counts.image_count),
         (
@@ -360,42 +350,6 @@ where
             deformation_counts.mesh_instance_count,
             expected_counts.mesh_instance_count,
         ),
-        (
-            profile_counts.segment_count,
-            expected_counts.profile_segment_count,
-        ),
-        (
-            profile_counts.resource_count,
-            expected_counts.profile_resource_count,
-        ),
-        (
-            profile_counts.source_count,
-            expected_counts.profile_source_count,
-        ),
-        (
-            profile_counts.provenance_count,
-            expected_counts.profile_provenance_count,
-        ),
-        (
-            profile_counts.operation_count,
-            expected_counts.profile_operation_count,
-        ),
-        (
-            profile_counts.parent_count,
-            expected_counts.profile_parent_count,
-        ),
-        (
-            profile_counts.owner_count,
-            expected_counts.profile_owner_count,
-        ),
-        (
-            profile_counts.attachment_count,
-            expected_counts.profile_attachment_count,
-        ),
-        (
-            profile_counts.metadata_entry_count,
-            expected_counts.profile_metadata_entry_count,
-        ),
     ] {
         if actual != expected {
             return Ok(None);
@@ -403,13 +357,11 @@ where
     }
     Ok(Some(NodeSceneValidationProof {
         generation: None,
-        profile: profile_counts,
-        maximum_provenance_depth: profile.maximum_provenance_depth,
         source_node_count: node.source_node_count,
         source_root_count: node.source_root_count,
         source_edge_count: node.source_edge_count,
         central_validation_plan: validation_plan,
-        counts: expected_counts,
+        counts: actual_counts,
     }))
 }
 

@@ -1,16 +1,17 @@
-//! Capacity-qualified construction of actual typed profile tables.
+//! Capacity-qualified checked writes into actual typed profile tables.
 
 use baozi_operation::{CapacityPlan, StorePlanError};
 
 use crate::canonical_scene::store::production::{
-    ProvenanceLocalId, ProvenanceNodeAuthoring, ResourceIdentityStability, ValidatedProfileBatch,
+    ProvenanceNodeAuthoring, ResourceIdentityStability,
 };
 use crate::canonical_scene::store::typed_storage::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_totals,
     capacity, count_work, finish, push,
 };
-use crate::provenance::{OperationKind, SourceObjectLocator};
+use crate::provenance::{MAX_OPERATION_EVIDENCE_SUMMARIES, OperationKind, SourceObjectLocator};
 
+use super::construction::{ProfileConstruction, require_limit};
 use super::*;
 
 mod metadata;
@@ -20,7 +21,28 @@ pub(in crate::canonical_scene::store) use metadata::{
 mod state;
 pub(in crate::canonical_scene::store) use state::ProfileStatePlan;
 
-#[derive(Clone, Copy)]
+#[cfg(test)]
+mod tests;
+
+#[derive(Debug)]
+pub(in crate::canonical_scene::store) enum ProfileStorageBuildError<E> {
+    Storage(TypedStorageBuildError<E>),
+    Semantic(ProfileAuthoringSemanticError),
+}
+
+impl<E> From<TypedStorageBuildError<E>> for ProfileStorageBuildError<E> {
+    fn from(error: TypedStorageBuildError<E>) -> Self {
+        Self::Storage(error)
+    }
+}
+impl<E> From<ProfileAuthoringSemanticError> for ProfileStorageBuildError<E> {
+    fn from(error: ProfileAuthoringSemanticError) -> Self {
+        Self::Semantic(error)
+    }
+}
+pub(super) type ProfileBuildResult<T, E> = Result<T, ProfileStorageBuildError<E>>;
+
+#[derive(Debug, Clone, Copy)]
 pub(in crate::canonical_scene::store) struct LineageStoragePlan {
     capacities: [CapacityPlan; 7],
     wide_values: usize,
@@ -28,22 +50,19 @@ pub(in crate::canonical_scene::store) struct LineageStoragePlan {
 }
 
 impl LineageStoragePlan {
-    pub(in crate::canonical_scene::store) fn for_batch<R>(
-        batch: &ValidatedProfileBatch<'_, R>,
-    ) -> Result<Self, StorePlanError> {
-        let shape = batch.retention_shape();
+    pub(super) fn new(lengths: [u64; 7], wide: u64, digests: u64) -> Result<Self, StorePlanError> {
         Ok(Self {
             capacities: [
-                capacity::<StoredResource>(u64::from(batch.resource_count()))?,
-                capacity::<StoredSource>(u64::from(batch.source_count()))?,
-                capacity::<StoredProvenance>(u64::from(batch.provenance_node_count()))?,
-                capacity::<StoredOperation>(u64::from(batch.operation_count()))?,
-                capacity::<StoredOperationEvidence>(u64::from(shape.evidence_count()))?,
-                capacity::<ProfileProvenanceRef>(u64::from(shape.parent_count()))?,
-                capacity::<u8>(u64::from(shape.lineage_text_bytes()))?,
+                capacity::<StoredResource>(lengths[0])?,
+                capacity::<StoredSource>(lengths[1])?,
+                capacity::<StoredProvenance>(lengths[2])?,
+                capacity::<StoredOperation>(lengths[3])?,
+                capacity::<StoredOperationEvidence>(lengths[4])?,
+                capacity::<ProfileProvenanceRef>(lengths[5])?,
+                capacity::<u8>(lengths[6])?,
             ],
-            wide_values: shape.wide_count() as usize,
-            digest_bytes: shape.lineage_digest_bytes() as usize,
+            wide_values: usize::try_from(wide).map_err(|_| StorePlanError::SizeOverflow)?,
+            digest_bytes: usize::try_from(digests).map_err(|_| StorePlanError::SizeOverflow)?,
         })
     }
 
@@ -52,20 +71,23 @@ impl LineageStoragePlan {
     }
 
     pub(in crate::canonical_scene::store) fn work(self) -> Result<u64, StorePlanError> {
-        count_work(self.capacities)
+        count_work(self.capacities)?
+            .checked_add(self.capacities[2].desired_capacity() as u64)
+            .ok_or(StorePlanError::SizeOverflow)
     }
 
     pub(in crate::canonical_scene::store) const fn text_bytes(self) -> usize {
         self.capacities[6].desired_capacity()
     }
 
-    pub(in crate::canonical_scene::store) fn build<R, C: TypedStorageBuildControl>(
+    pub(in crate::canonical_scene::store) fn build<C: TypedStorageBuildControl>(
         self,
-        batch: &ValidatedProfileBatch<'_, R>,
+        construction: &ProfileConstruction<'_, '_>,
         nonce: ProfileSegmentNonce,
         control: &mut C,
-    ) -> BuildResult<(LineageSegment, u64, u64), C::Error> {
+    ) -> ProfileBuildResult<(LineageSegment, u32, u64, u64), C::Error> {
         let p = self.capacities;
+        let batch = construction.input.lineage();
         let mut storage = LineageSegment {
             nonce,
             resources: allocate(p[0])?,
@@ -78,8 +100,14 @@ impl LineageStoragePlan {
             wide_value_count: self.wide_values,
             digest_byte_count: self.digest_bytes,
         };
-        let domain = ProfileSegmentAddressDomain::new(0, nonce, 0, batch.provenance_node_count());
-        for resource in batch.lineage().resources().iter().copied() {
+        let provenance_count = u32::try_from(p[2].desired_capacity())
+            .map_err(|_| TypedStorageBuildError::Invariant)?;
+        let source_count = u32::try_from(p[1].desired_capacity())
+            .map_err(|_| TypedStorageBuildError::Invariant)?;
+        let resource_count = u32::try_from(p[0].desired_capacity())
+            .map_err(|_| TypedStorageBuildError::Invariant)?;
+        let domain = ProfileSegmentAddressDomain::new(0, nonce, 0, provenance_count);
+        for resource in batch.resources().iter().copied() {
             let identity = text(
                 &mut storage.text,
                 p[6],
@@ -110,7 +138,7 @@ impl LineageStoragePlan {
                 control,
             )?;
         }
-        for source in batch.lineage().source_identities().iter().copied() {
+        for (source_index, source) in batch.source_identities().iter().copied().enumerate() {
             let format = text(&mut storage.text, p[6], source.format().as_str(), control)?;
             let locator = match source.locator() {
                 SourceObjectLocator::Indexed { kind, index } => StoredSourceLocator::Indexed {
@@ -135,54 +163,119 @@ impl LineageStoragePlan {
                 .display_name()
                 .map(|value| text(&mut storage.text, p[6], value.as_str(), control))
                 .transpose()?;
-            push(
-                &mut storage.sources,
-                p[1],
-                StoredSource {
+            ensure_room(&storage.sources, p[1])?;
+            semantic_unit(control, || {
+                if source.resource().index() >= resource_count {
+                    return Err(ProfileAuthoringSemanticError::ResourceOutOfRange {
+                        source_index,
+                        resource: source.resource().index(),
+                        resource_count,
+                    });
+                }
+                storage.sources.push(StoredSource {
                     resource: source.resource().index(),
                     format,
                     locator,
                     display_name,
                     content_digest: source.content_digest(),
-                },
-                control,
-            )?;
+                });
+                Ok(())
+            })?;
         }
-        for (index, node) in batch
-            .lineage()
-            .provenance_nodes()
-            .iter()
-            .copied()
-            .enumerate()
-        {
+        let mut maximum_depth = 0;
+        for (index, node) in batch.provenance_nodes().iter().copied().enumerate() {
             let index = u32::try_from(index).map_err(|_| TypedStorageBuildError::Invariant)?;
+            semantic_unit(control, || {
+                require_limit(
+                    ProfileAuthoringLimit::Depth,
+                    1,
+                    construction.limits.max_provenance_depth(),
+                )?;
+                match node {
+                    ProvenanceNodeAuthoring::Source(source) if source.index() >= source_count => {
+                        Err(ProfileAuthoringSemanticError::SourceIdentityOutOfRange {
+                            node: index,
+                            source_index: source.index(),
+                            source_count,
+                        })
+                    }
+                    ProvenanceNodeAuthoring::Operation(operation)
+                        if operation.evidence().len() > MAX_OPERATION_EVIDENCE_SUMMARIES =>
+                    {
+                        Err(ProfileAuthoringSemanticError::EvidenceLimitExceeded {
+                            node: index,
+                            actual: operation.evidence().len(),
+                            maximum: MAX_OPERATION_EVIDENCE_SUMMARIES,
+                        })
+                    }
+                    _ => Ok(()),
+                }
+            })?;
             let parents_start = storage.parents.len();
+            let mut parent_maximum = 0_u32;
             let kind = match node {
                 ProvenanceNodeAuthoring::Source(source) => {
                     StoredProvenanceKind::Source(source.index())
                 }
                 ProvenanceNodeAuthoring::Operation(operation) => {
+                    let mut previous = None;
                     for parent in operation.parents().iter().copied() {
-                        let parent = domain
-                            .reference(parent.index())
-                            .ok_or(TypedStorageBuildError::Invariant)?;
-                        push(&mut storage.parents, p[5], parent, control)?;
+                        ensure_room(&storage.parents, p[5])?;
+                        let depth = semantic_unit(control, || {
+                            if let Some(previous) = previous {
+                                if parent.index() == previous {
+                                    return Err(ProfileAuthoringSemanticError::DuplicateParent {
+                                        node: index,
+                                        parent: parent.index(),
+                                    });
+                                }
+                                if parent.index() < previous {
+                                    return Err(ProfileAuthoringSemanticError::ParentOrder {
+                                        node: index,
+                                        parent: parent.index(),
+                                    });
+                                }
+                            }
+                            if parent.index() >= index {
+                                return Err(ProfileAuthoringSemanticError::ParentNotBeforeChild {
+                                    node: index,
+                                    parent: parent.index(),
+                                });
+                            }
+                            let depth = storage.provenance[parent.index() as usize].depth;
+                            let reference = domain.reference(parent.index()).ok_or(
+                                ProfileAuthoringSemanticError::AccountingOverflow {
+                                    dimension: "fresh provenance address",
+                                },
+                            )?;
+                            storage.parents.push(reference);
+                            previous = Some(parent.index());
+                            Ok(depth)
+                        })?;
+                        parent_maximum = parent_maximum.max(depth);
                     }
                     let kind = operation_kind(&mut storage.text, p[6], operation.kind(), control)?;
                     let evidence_start = storage.evidence.len();
-                    for evidence in operation.evidence() {
+                    let mut previous = None;
+                    for (evidence_index, evidence) in operation.evidence().iter().enumerate() {
                         let code =
                             text(&mut storage.text, p[6], evidence.code().as_str(), control)?;
-                        push(
-                            &mut storage.evidence,
-                            p[4],
-                            StoredOperationEvidence {
+                        ensure_room(&storage.evidence, p[4])?;
+                        semantic_unit(control, || {
+                            if previous.is_some_and(|previous| previous >= evidence.code()) {
+                                return Err(ProfileAuthoringSemanticError::EvidenceOrder {
+                                    node: index,
+                                    evidence: evidence_index,
+                                });
+                            }
+                            previous = Some(evidence.code());
+                            storage.evidence.push(StoredOperationEvidence {
                                 code,
                                 occurrences: evidence.occurrence_count(),
                                 digest: evidence.digest().copied(),
-                            },
-                            control,
-                        )?;
+                            });
+                            Ok(())
+                        })?;
                     }
                     let local = u32::try_from(storage.operations.len())
                         .map_err(|_| TypedStorageBuildError::Invariant)?;
@@ -201,20 +294,25 @@ impl LineageStoragePlan {
                     StoredProvenanceKind::Operation(local)
                 }
             };
-            let depth = batch
-                .provenance_depth(ProvenanceLocalId::new(index))
+            let depth = parent_maximum
+                .checked_add(1)
                 .ok_or(TypedStorageBuildError::Invariant)?;
             let parents = TableRange::new(parents_start, storage.parents.len() - parents_start);
-            push(
-                &mut storage.provenance,
-                p[2],
-                StoredProvenance {
+            ensure_room(&storage.provenance, p[2])?;
+            semantic_unit(control, || {
+                require_limit(
+                    ProfileAuthoringLimit::Depth,
+                    u64::from(depth),
+                    construction.limits.max_provenance_depth(),
+                )?;
+                storage.provenance.push(StoredProvenance {
                     kind,
                     depth,
                     parents,
-                },
-                control,
-            )?;
+                });
+                maximum_depth = maximum_depth.max(depth);
+                Ok(())
+            })?;
         }
         let (bytes, allocations) = backing_totals([
             finish(&storage.resources, p[0])?,
@@ -225,7 +323,25 @@ impl LineageStoragePlan {
             finish(&storage.parents, p[5])?,
             finish_text(&storage.text, p[6])?,
         ])?;
-        Ok((storage, bytes, allocations))
+        Ok((storage, maximum_depth, bytes, allocations))
+    }
+}
+
+pub(super) fn semantic_unit<C: TypedStorageBuildControl, T>(
+    control: &mut C,
+    action: impl FnOnce() -> Result<T, ProfileAuthoringSemanticError>,
+) -> ProfileBuildResult<T, C::Error> {
+    control
+        .run_unit(action)
+        .map_err(TypedStorageBuildError::Control)?
+        .map_err(ProfileStorageBuildError::Semantic)
+}
+
+pub(super) fn ensure_room<T, E>(values: &Vec<T>, plan: CapacityPlan) -> BuildResult<(), E> {
+    if values.len() >= plan.desired_capacity() || values.len() == values.capacity() {
+        Err(TypedStorageBuildError::Invariant)
+    } else {
+        Ok(())
     }
 }
 

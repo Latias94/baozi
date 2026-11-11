@@ -420,8 +420,13 @@ fn late_profile_rejection_releases_geometry_built_before_deformation() {
         })
         .err()
         .expect("missing profile coverage must reject after actual geometry construction");
-    assert!(rejection.scene_validation_error().is_some());
-    assert!(!rejection.is_draft_built());
+    assert!(matches!(
+        rejection.scene_validation_error(),
+        Some(crate::SceneValidationError::MissingOwnerProvenance {
+            owner: crate::SceneProfileOwner::Scene,
+        })
+    ));
+    assert!(rejection.is_draft_built());
     assert_eq!(
         operation.account().snapshot().live_retained_bytes(),
         physical_before.live_retained_bytes()

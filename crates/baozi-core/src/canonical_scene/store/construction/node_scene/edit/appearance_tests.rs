@@ -248,7 +248,7 @@ fn changed_lengths_retain_only_rows_and_rebind_exact_owners_to_own_and_scene_par
             attachments(&source.scene.tables.profile, owner)
         );
     }
-    assert_valid_profile(&tables.profile, plan);
+    assert_valid_profile(tables, plan);
     let mut control = Control::default();
     assert!(space.validate_correspondence(tables, &mut control).unwrap());
     assert_eq!(control.0, space.correspondence_work());

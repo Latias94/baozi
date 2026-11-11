@@ -131,8 +131,8 @@ fn f64_times_cubic_pools_and_real_construction_work_obey_exact_limits() {
         .with_max_scratch_bytes(0);
     let mut control = TestControl::default();
     let construction = AnimationConstruction::measure(input, limits, &mut control).unwrap();
-    assert_eq!(construction.clip_count(), 1);
-    assert_eq!(construction.channel_count(), 1);
+    assert_eq!(construction.row_counts()[0], 1);
+    assert_eq!(construction.row_counts()[1], 1);
     assert_eq!(construction.entity_count(), 2);
     assert_eq!(construction.edge_count(), 2);
     assert_eq!(construction.reference_count(), 2);

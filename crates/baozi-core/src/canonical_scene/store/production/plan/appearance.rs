@@ -213,26 +213,6 @@ impl<'input, R> ValidatedAppearanceBatch<'input, R> {
         self.input
     }
 
-    pub(in crate::canonical_scene::store) const fn image_count(&self) -> u32 {
-        self.compiled.rows[0]
-    }
-
-    pub(in crate::canonical_scene::store) const fn sampler_count(&self) -> u32 {
-        self.compiled.rows[1]
-    }
-
-    pub(in crate::canonical_scene::store) const fn texture_count(&self) -> u32 {
-        self.compiled.rows[2]
-    }
-
-    pub(in crate::canonical_scene::store) const fn binding_count(&self) -> u32 {
-        self.compiled.rows[3]
-    }
-
-    pub(in crate::canonical_scene::store) const fn material_count(&self) -> u32 {
-        self.compiled.rows[4]
-    }
-
     /// Five initialized row counts in AppearanceStoragePlan order.
     pub(in crate::canonical_scene::store) fn row_counts(&self) -> [u64; 5] {
         self.compiled.rows.map(u64::from)

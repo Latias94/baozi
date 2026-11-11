@@ -1,7 +1,7 @@
 //! Concrete metadata compaction when an explicitly authorized edit removes one owner.
 //!
 //! Owner remapping belongs to the Scene edit. This plan only removes that owner's entries and
-//! keeps the surviving payload ranges canonical. A plan that removes no entries shares the
+//! gathers surviving actual ranges into compact pools. A plan that removes no entries shares the
 //! source payload owner instead of calling `build_payloads` or remapping descriptor ranges.
 
 use baozi_operation::{CapacityPlan, StorePlanError};
@@ -13,7 +13,6 @@ use crate::canonical_scene::store::typed_storage::build::{
 };
 
 use super::build::{allocate_text, finish_text, text};
-use super::validation::ProfileMeteredCounts;
 use super::{MetadataPayloads, ProfileStorage, StoredMetadataEntry, StoredMetadataValue};
 use super::{TableRange, TextRange};
 
@@ -37,7 +36,6 @@ pub(in crate::canonical_scene::store) struct MetadataEditPlan<D = Option<Canonic
     input_entries: u32,
     output_entries: u32,
     removed_entries: u32,
-    counts: MetadataCounts,
     capacities: [CapacityPlan; 7],
 }
 
@@ -65,7 +63,6 @@ impl<D: MetadataOwnerDeletion> MetadataEditPlan<D> {
     ) -> BuildResult<Self, C::Error> {
         let input_entries =
             u32::try_from(entries.len()).map_err(|_| TypedStorageBuildError::Invariant)?;
-        let mut source = MetadataEditCursor::new();
         let mut output = MetadataEditCursor::new();
         let mut output_entries = 0_u32;
         let mut removed_entries = 0_u32;
@@ -73,8 +70,7 @@ impl<D: MetadataOwnerDeletion> MetadataEditPlan<D> {
             control
                 .run_unit(|| {
                     let entry = *entry;
-                    source.remap_inner(entry, true)?;
-                    validate_text_ranges(entry, &payloads.text)?;
+                    validate_entry_ranges(entry, payloads)?;
                     if deleted.deletes(entry.owner) {
                         removed_entries = removed_entries.checked_add(1)?;
                     } else {
@@ -85,9 +81,6 @@ impl<D: MetadataOwnerDeletion> MetadataEditPlan<D> {
                 })
                 .map_err(TypedStorageBuildError::Control)?
                 .ok_or(TypedStorageBuildError::Invariant)?;
-        }
-        if !source.counts.matches(payloads) {
-            return Err(TypedStorageBuildError::Invariant);
         }
         let counts = output.counts;
         let capacities = [
@@ -110,7 +103,6 @@ impl<D: MetadataOwnerDeletion> MetadataEditPlan<D> {
             input_entries,
             output_entries,
             removed_entries,
-            counts,
             capacities: [text?, bytes?, bools?, i64s?, u64s?, f64s?, f32s?],
         })
     }
@@ -137,7 +129,6 @@ impl<D: MetadataOwnerDeletion> MetadataEditPlan<D> {
         self.removed_entries != 0
     }
 
-    #[cfg(test)]
     pub(in crate::canonical_scene::store) const fn output_entries(self) -> u32 {
         self.output_entries
     }
@@ -145,21 +136,6 @@ impl<D: MetadataOwnerDeletion> MetadataEditPlan<D> {
     #[cfg(test)]
     pub(in crate::canonical_scene::store) const fn removed_entries(self) -> u32 {
         self.removed_entries
-    }
-
-    pub(in crate::canonical_scene::store) fn output_counts(
-        self,
-        mut source: ProfileMeteredCounts,
-    ) -> ProfileMeteredCounts {
-        source.metadata_entry_count = self.output_entries;
-        source.metadata_text_bytes = self.counts.text;
-        source.metadata_payload_bytes = self.counts.bytes;
-        source.metadata_bool_count = self.counts.bools;
-        source.metadata_i64_count = self.counts.i64s;
-        source.metadata_u64_count = self.counts.u64s;
-        source.metadata_f64_count = self.counts.f64s;
-        source.metadata_f32_count = self.counts.f32s;
-        source
     }
 
     /// Builds only payload pools, inside the caller's central retained-storage admission.
@@ -236,6 +212,7 @@ struct MetadataCounts {
     f32s: u32,
 }
 
+#[cfg(test)]
 impl MetadataCounts {
     fn matches(self, pools: &MetadataPayloads) -> bool {
         u32::try_from(pools.text.len()).ok() == Some(self.text)
@@ -266,62 +243,36 @@ impl MetadataEditCursor {
         &mut self,
         entry: StoredMetadataEntry,
     ) -> Option<StoredMetadataEntry> {
-        self.remap_inner(entry, false)
-    }
-
-    fn remap_inner(
-        &mut self,
-        entry: StoredMetadataEntry,
-        canonical_source: bool,
-    ) -> Option<StoredMetadataEntry> {
         let mut c = self.counts;
-        let key = TextRange(take(&mut c.text, entry.key.0, 1, true, canonical_source)?);
+        let key = TextRange(take(&mut c.text, entry.key.0, 1, true)?);
         use StoredMetadataValue as Value;
         let value = match entry.value {
-            Value::Bool(r) => Value::Bool(take(&mut c.bools, r, 1, false, canonical_source)?),
-            Value::I64(r) => Value::I64(take(&mut c.i64s, r, 1, false, canonical_source)?),
-            Value::U64(r) => Value::U64(take(&mut c.u64s, r, 1, false, canonical_source)?),
-            Value::F64(r) => Value::F64(take(&mut c.f64s, r, 1, false, canonical_source)?),
-            Value::String(r) => Value::String(TextRange(take(
-                &mut c.text,
-                r.0,
-                1,
-                true,
-                canonical_source,
-            )?)),
+            Value::Bool(r) => Value::Bool(take(&mut c.bools, r, 1, false)?),
+            Value::I64(r) => Value::I64(take(&mut c.i64s, r, 1, false)?),
+            Value::U64(r) => Value::U64(take(&mut c.u64s, r, 1, false)?),
+            Value::F64(r) => Value::F64(take(&mut c.f64s, r, 1, false)?),
+            Value::String(r) => Value::String(TextRange(take(&mut c.text, r.0, 1, true)?)),
             Value::Bytes {
                 media_type,
                 payload,
             } => Value::Bytes {
-                media_type: TextRange(take(&mut c.text, media_type.0, 1, true, canonical_source)?),
-                payload: take(&mut c.bytes, payload, 1, true, canonical_source)?,
+                media_type: TextRange(take(&mut c.text, media_type.0, 1, true)?),
+                payload: take(&mut c.bytes, payload, 1, true)?,
             },
-            Value::Vec2(r) => Value::Vec2(take(&mut c.f32s, r, 2, false, canonical_source)?),
-            Value::Vec3(r) => Value::Vec3(take(&mut c.f32s, r, 3, false, canonical_source)?),
-            Value::Vec4(r) => Value::Vec4(take(&mut c.f32s, r, 4, false, canonical_source)?),
-            Value::Color(r) => Value::Color(take(&mut c.f32s, r, 4, false, canonical_source)?),
-            Value::Mat4(r) => Value::Mat4(take(&mut c.f32s, r, 16, false, canonical_source)?),
-            Value::BoolArray(r) => {
-                Value::BoolArray(take(&mut c.bools, r, 1, true, canonical_source)?)
-            }
-            Value::I64Array(r) => Value::I64Array(take(&mut c.i64s, r, 1, true, canonical_source)?),
-            Value::U64Array(r) => Value::U64Array(take(&mut c.u64s, r, 1, true, canonical_source)?),
-            Value::F64Array(r) => Value::F64Array(take(&mut c.f64s, r, 1, true, canonical_source)?),
-            Value::Vec2Array(r) => {
-                Value::Vec2Array(take(&mut c.f32s, r, 2, true, canonical_source)?)
-            }
-            Value::Vec3Array(r) => {
-                Value::Vec3Array(take(&mut c.f32s, r, 3, true, canonical_source)?)
-            }
-            Value::Vec4Array(r) => {
-                Value::Vec4Array(take(&mut c.f32s, r, 4, true, canonical_source)?)
-            }
-            Value::ColorArray(r) => {
-                Value::ColorArray(take(&mut c.f32s, r, 4, true, canonical_source)?)
-            }
-            Value::Mat4Array(r) => {
-                Value::Mat4Array(take(&mut c.f32s, r, 16, true, canonical_source)?)
-            }
+            Value::Vec2(r) => Value::Vec2(take(&mut c.f32s, r, 2, false)?),
+            Value::Vec3(r) => Value::Vec3(take(&mut c.f32s, r, 3, false)?),
+            Value::Vec4(r) => Value::Vec4(take(&mut c.f32s, r, 4, false)?),
+            Value::Color(r) => Value::Color(take(&mut c.f32s, r, 4, false)?),
+            Value::Mat4(r) => Value::Mat4(take(&mut c.f32s, r, 16, false)?),
+            Value::BoolArray(r) => Value::BoolArray(take(&mut c.bools, r, 1, true)?),
+            Value::I64Array(r) => Value::I64Array(take(&mut c.i64s, r, 1, true)?),
+            Value::U64Array(r) => Value::U64Array(take(&mut c.u64s, r, 1, true)?),
+            Value::F64Array(r) => Value::F64Array(take(&mut c.f64s, r, 1, true)?),
+            Value::Vec2Array(r) => Value::Vec2Array(take(&mut c.f32s, r, 2, true)?),
+            Value::Vec3Array(r) => Value::Vec3Array(take(&mut c.f32s, r, 3, true)?),
+            Value::Vec4Array(r) => Value::Vec4Array(take(&mut c.f32s, r, 4, true)?),
+            Value::ColorArray(r) => Value::ColorArray(take(&mut c.f32s, r, 4, true)?),
+            Value::Mat4Array(r) => Value::Mat4Array(take(&mut c.f32s, r, 16, true)?),
         };
         self.counts = c;
         Some(StoredMetadataEntry {
@@ -337,7 +288,6 @@ fn take<T>(
     source: TableRange<T>,
     width: usize,
     array: bool,
-    canonical_source: bool,
 ) -> Option<TableRange<T>> {
     let valid_length = if array {
         source.len().is_multiple_of(width)
@@ -350,26 +300,48 @@ fn take<T>(
     let source_start = u32::try_from(source.start()).ok()?;
     let length = u32::try_from(source.len()).ok()?;
     source_start.checked_add(length)?;
-    if canonical_source && source_start != *cursor {
-        return None;
-    }
     let start = usize::try_from(*cursor).ok()?;
     *cursor = cursor.checked_add(length)?;
     Some(TableRange::new(start, source.len()))
 }
 
-fn validate_text_ranges(entry: StoredMetadataEntry, text: &str) -> Option<()> {
-    entry.key.get_str(text)?;
+fn validate_entry_ranges(entry: StoredMetadataEntry, pools: &MetadataPayloads) -> Option<()> {
+    entry.key.get_str(&pools.text)?;
+    use StoredMetadataValue as Value;
     match entry.value {
-        StoredMetadataValue::String(value) => {
-            value.get_str(text)?;
+        Value::Bool(r) => checked_range(r, pools.bools.len(), 1, false),
+        Value::I64(r) => checked_range(r, pools.i64s.len(), 1, false),
+        Value::U64(r) => checked_range(r, pools.u64s.len(), 1, false),
+        Value::F64(r) => checked_range(r, pools.f64s.len(), 1, false),
+        Value::String(r) => r.get_str(&pools.text).map(|_| ()),
+        Value::Bytes {
+            media_type,
+            payload,
+        } => {
+            media_type.get_str(&pools.text)?;
+            checked_range(payload, pools.bytes.len(), 1, true)
         }
-        StoredMetadataValue::Bytes { media_type, .. } => {
-            media_type.get_str(text)?;
-        }
-        _ => {}
+        Value::Vec2(r) => checked_range(r, pools.f32s.len(), 2, false),
+        Value::Vec3(r) => checked_range(r, pools.f32s.len(), 3, false),
+        Value::Vec4(r) | Value::Color(r) => checked_range(r, pools.f32s.len(), 4, false),
+        Value::Mat4(r) => checked_range(r, pools.f32s.len(), 16, false),
+        Value::BoolArray(r) => checked_range(r, pools.bools.len(), 1, true),
+        Value::I64Array(r) => checked_range(r, pools.i64s.len(), 1, true),
+        Value::U64Array(r) => checked_range(r, pools.u64s.len(), 1, true),
+        Value::F64Array(r) => checked_range(r, pools.f64s.len(), 1, true),
+        Value::Vec2Array(r) => checked_range(r, pools.f32s.len(), 2, true),
+        Value::Vec3Array(r) => checked_range(r, pools.f32s.len(), 3, true),
+        Value::Vec4Array(r) | Value::ColorArray(r) => checked_range(r, pools.f32s.len(), 4, true),
+        Value::Mat4Array(r) => checked_range(r, pools.f32s.len(), 16, true),
     }
-    Some(())
+}
+
+fn checked_range<T>(range: TableRange<T>, length: usize, width: usize, array: bool) -> Option<()> {
+    if (array && range.len().is_multiple_of(width)) || (!array && range.len() == width) {
+        range.checked(length).map(|_| ())
+    } else {
+        None
+    }
 }
 
 fn copy_text<C: TypedStorageBuildControl>(

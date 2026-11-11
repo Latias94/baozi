@@ -37,7 +37,6 @@ use crate::provenance::{ResourceIdentity, SourceObjectKind, SourceObjectLocator}
 use crate::scene_space::SceneSpace;
 
 use super::materialization::test_scene_authoring_batch;
-use super::profile::ProfileBuildFault;
 use super::{
     NODE_SCENE_BUILD_INVARIANT_CODE, NODE_SCENE_GEOMETRY_AUTHORING_REJECTION_CODE,
     NODE_SCENE_NODE_AUTHORING_REJECTION_CODE, NodeSceneBuildFaults, NodeSceneConstructionRejection,
@@ -1849,70 +1848,6 @@ fn central_validation_rejects_each_corrupted_owner_attachment_component() {
             NODE_SCENE_BUILD_INVARIANT_CODE,
         );
         drop(invocation_root_18);
-        assert_released(failure, &account);
-    }
-}
-
-#[test]
-fn central_validation_rejects_each_corrupted_profile_structure() {
-    let factory = test_factory();
-    let account = test_account(&factory, 256);
-
-    for fault in ProfileBuildFault::ALL {
-        let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
-        let nodes = single_trs_batch();
-        let appearance = AppearanceAuthoringBatch::empty();
-        let geometry = GeometryAuthoringBatch::new(&[], &[], &[], &[]);
-        let deformation = DeformationAuthoringBatch::new(&[], &[], &[], &[], &[]);
-        let animations = AnimationAuthoringBatch::empty();
-        let profile = profile_fixture(
-            spatial,
-            nodes,
-            appearance,
-            geometry,
-            deformation,
-            animations,
-        );
-        let metadata_key =
-            NamespacedName::new("test:profile_fault").expect("profile fault metadata key");
-        let metadata = [MetadataAuthoringEntry::new(
-            ProfileOwner::Scene,
-            &metadata_key,
-            ExtensionValueRef::Bool(true),
-        )];
-        let input = SceneAuthoringBatch::new(
-            spatial,
-            nodes,
-            appearance,
-            geometry,
-            deformation,
-            animations,
-            profile.batch_with_metadata(MetadataAuthoringBatch::new(&metadata)),
-        );
-        let mut invocation_root_19 =
-            crate::canonical_scene::store::construction::SceneInvocationRoot::new();
-        let build = NodeSceneTestTransaction::with_account(
-            &mut invocation_root_19,
-            &account,
-            test_limits(),
-            input,
-            SceneValidationLimits::default(),
-        )
-        .unwrap_or_else(|_| panic!("{fault:?} profile fault operation must be admitted"))
-        .finish_draft_with_faults(NodeSceneBuildFaults::altered_profile(fault))
-        .unwrap_or_else(|_| panic!("{fault:?} must prepare an exact scoped outcome"));
-
-        let failure = rejected_scene(
-            build
-                .publish_for_test()
-                .unwrap_or_else(|_| panic!("{fault:?} must publish a numeric fallback")),
-        );
-        assert_eq!(
-            terminal_failure_code(failure.ledger_evidence()),
-            NODE_SCENE_BUILD_INVARIANT_CODE,
-            "{fault:?} must fail at the central canonical boundary",
-        );
-        drop(invocation_root_19);
         assert_released(failure, &account);
     }
 }

@@ -7,9 +7,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 
 use baozi_operation::__retained_store_integration::authority::SharedRetainedStorage;
 
-use crate::canonical_scene::store::production::{
-    CanonicalMetadataOwner, CanonicalProfileOwner, SessionOpaqueReason,
-};
+use crate::canonical_scene::store::production::SessionOpaqueReason;
 use crate::canonical_scene::store::profile_provenance::{
     ProfileProvenanceRef, ProfileSegmentAddressDomain, ProfileSegmentNonce,
 };
@@ -20,8 +18,18 @@ use crate::provenance::{
 use super::{TableRange, TextRange};
 
 pub(in crate::canonical_scene::store) mod build;
+pub(in crate::canonical_scene::store) mod construction;
 pub(in crate::canonical_scene::store) mod edit_metadata;
-pub(in crate::canonical_scene::store) mod validation;
+pub(in crate::canonical_scene::store) mod error;
+pub(in crate::canonical_scene::store) mod owner;
+pub(in crate::canonical_scene::store) mod relations;
+
+pub(in crate::canonical_scene::store) use error::{
+    ProfileAuthoringFailure, ProfileAuthoringLimit, ProfileAuthoringSemanticError,
+};
+pub(in crate::canonical_scene::store) use owner::{
+    CanonicalMetadataOwner, CanonicalProfileOwner, ProfileOwnerCatalog,
+};
 
 pub(in crate::canonical_scene::store) struct ProfileStorage {
     pub(in crate::canonical_scene::store) state: SharedRetainedStorage<ProfileState>,
@@ -34,6 +42,7 @@ pub(in crate::canonical_scene::store) struct ProfileState {
     pub(in crate::canonical_scene::store) attachments: Vec<ProfileProvenanceRef>,
     pub(in crate::canonical_scene::store) metadata_entries: Vec<StoredMetadataEntry>,
     pub(in crate::canonical_scene::store) lineage_counts: LineageCounts,
+    pub(in crate::canonical_scene::store) maximum_provenance_depth: u32,
 }
 
 pub(in crate::canonical_scene::store) struct StoredProfileSegment {

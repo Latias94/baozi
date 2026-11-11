@@ -3,11 +3,11 @@ use thiserror::Error;
 use crate::SceneValidationLimits;
 use crate::canonical_scene::store::typed_storage::animation::build::AnimationConstruction;
 use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConstruction;
+use crate::canonical_scene::store::typed_storage::profile::construction::ProfileConstruction;
 
 use super::input::{Presence, SceneAuthoringBatch};
 use super::{
-    ValidatedAppearanceBatch, ValidatedDeformationBatch, ValidatedNodeBatch, ValidatedProfileBatch,
-    ValidatedSpatialBatch,
+    ValidatedAppearanceBatch, ValidatedDeformationBatch, ValidatedNodeBatch, ValidatedSpatialBatch,
 };
 
 /// Checks top-level count domains and input-envelope limits.
@@ -281,26 +281,10 @@ pub(in crate::canonical_scene::store) fn profile_limits_after_animation(
     remaining_limits_after(animation_metrics(animation), remaining_limits)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(in crate::canonical_scene::store) fn validate_scene_aggregate<SR, NR, AR, DR, PR>(
-    spatial: &ValidatedSpatialBatch<'_, SR>,
-    nodes: &ValidatedNodeBatch<'_, NR>,
-    appearance: &ValidatedAppearanceBatch<'_, AR>,
-    geometry: SceneDomainMetrics,
-    deformation: &ValidatedDeformationBatch<'_, DR>,
-    animation: &AnimationConstruction<'_>,
-    profile: &ValidatedProfileBatch<'_, PR>,
+pub(in crate::canonical_scene::store) fn validate_scene_aggregate<const N: usize>(
+    metrics: [SceneDomainMetrics; N],
     limits: SceneValidationLimits,
 ) -> Result<(), SceneAuthoringAggregateError> {
-    let metrics = [
-        spatial_metrics(spatial),
-        node_metrics(nodes),
-        appearance_metrics(appearance),
-        geometry,
-        deformation_metrics(deformation),
-        animation_metrics(animation),
-        profile_metrics(profile),
-    ];
     require_total(
         SceneAuthoringAggregateLimit::Entities,
         metrics.map(|domain| domain.entities),
@@ -338,7 +322,9 @@ pub(in crate::canonical_scene::store) fn validate_scene_aggregate<SR, NR, AR, DR
     )
 }
 
-const fn spatial_metrics<R>(spatial: &ValidatedSpatialBatch<'_, R>) -> SceneDomainMetrics {
+pub(in crate::canonical_scene::store) const fn spatial_metrics<R>(
+    spatial: &ValidatedSpatialBatch<'_, R>,
+) -> SceneDomainMetrics {
     SceneDomainMetrics {
         entities: spatial.entity_count(),
         edges: spatial.edge_count(),
@@ -350,7 +336,9 @@ const fn spatial_metrics<R>(spatial: &ValidatedSpatialBatch<'_, R>) -> SceneDoma
     }
 }
 
-const fn node_metrics<R>(nodes: &ValidatedNodeBatch<'_, R>) -> SceneDomainMetrics {
+pub(in crate::canonical_scene::store) const fn node_metrics<R>(
+    nodes: &ValidatedNodeBatch<'_, R>,
+) -> SceneDomainMetrics {
     SceneDomainMetrics {
         entities: nodes.canonical_node_count(),
         edges: nodes.reference_count(),
@@ -362,7 +350,9 @@ const fn node_metrics<R>(nodes: &ValidatedNodeBatch<'_, R>) -> SceneDomainMetric
     }
 }
 
-const fn appearance_metrics<R>(appearance: &ValidatedAppearanceBatch<'_, R>) -> SceneDomainMetrics {
+pub(in crate::canonical_scene::store) const fn appearance_metrics<R>(
+    appearance: &ValidatedAppearanceBatch<'_, R>,
+) -> SceneDomainMetrics {
     SceneDomainMetrics {
         entities: appearance.entity_count(),
         edges: appearance.edge_count(),
@@ -388,7 +378,7 @@ pub(in crate::canonical_scene::store) fn geometry_metrics(
     }
 }
 
-const fn deformation_metrics<R>(
+pub(in crate::canonical_scene::store) const fn deformation_metrics<R>(
     deformation: &ValidatedDeformationBatch<'_, R>,
 ) -> SceneDomainMetrics {
     SceneDomainMetrics {
@@ -402,7 +392,9 @@ const fn deformation_metrics<R>(
     }
 }
 
-fn animation_metrics(animation: &AnimationConstruction<'_>) -> SceneDomainMetrics {
+pub(in crate::canonical_scene::store) fn animation_metrics(
+    animation: &AnimationConstruction<'_>,
+) -> SceneDomainMetrics {
     SceneDomainMetrics {
         entities: animation.entity_count(),
         edges: animation.edge_count(),
@@ -414,13 +406,15 @@ fn animation_metrics(animation: &AnimationConstruction<'_>) -> SceneDomainMetric
     }
 }
 
-const fn profile_metrics<R>(profile: &ValidatedProfileBatch<'_, R>) -> SceneDomainMetrics {
+pub(in crate::canonical_scene::store) fn profile_metrics(
+    profile: &ProfileConstruction<'_, '_>,
+) -> SceneDomainMetrics {
     SceneDomainMetrics {
         entities: profile.entity_count(),
         edges: profile.edge_count(),
         references: profile.reference_count(),
         semantic_cells: profile.payload_cell_count(),
-        work: profile.validation_work(),
+        work: profile.construction_work(),
         canonical_bytes: profile.canonical_bytes(),
         scratch_bytes: profile.scratch_bytes(),
     }

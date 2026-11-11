@@ -16,6 +16,13 @@ pub(super) use super::typed_storage::animation::error::{
 pub(super) use super::typed_storage::geometry::error::{
     GeometryAuthoringFailure, GeometryAuthoringLimit, GeometryAuthoringSemanticError,
 };
+pub(super) use super::typed_storage::profile::error::{
+    ProfileAuthoringFailure, ProfileAuthoringLimit, ProfileAuthoringSemanticError,
+};
+pub(super) use super::typed_storage::profile::owner::{
+    CanonicalMetadataOwner, CanonicalProfileOwner, ProfileOwnerCatalog, ProfileOwnerCatalogError,
+    ProfileOwnerCounts, ProfileOwnerLayout,
+};
 #[cfg(test)]
 pub(super) use crate::animation::{
     AnimationExtrapolation, AnimationInterpolation, AnimationTimeDomain,
@@ -23,7 +30,6 @@ pub(super) use crate::animation::{
 pub(super) use control::{CanonicalAuthoringControl, ScopedAuthoringControl};
 #[cfg(test)]
 pub(super) use input::NodeAuthoringBatch;
-#[cfg(test)]
 pub(super) use input::ProfileAuthoringBatch;
 #[cfg(test)]
 pub(super) use input::ResourceSnapshotAuthoring;
@@ -56,19 +62,21 @@ pub(super) use input::geometry::{
 };
 #[cfg(test)]
 pub(super) use input::geometry::{GeometryAttributePayloadAuthoring, GeometryTopologyAuthoring};
+pub(super) use input::lineage::ProfileOwner;
 #[cfg(test)]
 pub(super) use input::lineage::{
-    LineageAuthoringBatch, ObservedResourceAuthoring, OwnerProvenanceAuthoring, ProfileOwner,
+    LineageAuthoringBatch, ObservedResourceAuthoring, OwnerProvenanceAuthoring, ProvenanceLocalId,
     ProvenanceOperationAuthoring, ResourceIdentityLocalId, SourceIdentityAuthoring,
     SourceIdentityLocalId,
 };
 pub(super) use input::lineage::{
-    ProvenanceLocalId, ProvenanceNodeAuthoring, ResourceIdentityStability, SessionOpaqueReason,
+    ProvenanceNodeAuthoring, ResourceIdentityStability, SessionOpaqueReason,
 };
 #[cfg(test)]
 pub(super) use input::lineage::{
     StableResourceIdentityFixture, classify_stable_resource_identity_fixture,
 };
+pub(super) use input::metadata::MetadataAuthoringOwner;
 #[cfg(test)]
 pub(super) use input::metadata::{MetadataAuthoringBatch, MetadataAuthoringEntry};
 #[cfg(test)]
@@ -84,12 +92,6 @@ pub(super) use plan::deformation::{
     DeformationAuthoringFailure, ValidatedDeformationBatch, validate_deformation_batch_with_control,
 };
 pub(super) use plan::deformation::{DeformationAuthoringLimit, DeformationAuthoringSemanticError};
-pub(super) use plan::profile::{
-    CanonicalMetadataOwner, CanonicalProfileOwner, ProfileAuthoringFailure, ProfileOwnerCatalog,
-    ProfileOwnerCatalogError, ProfileOwnerCounts, ProfileOwnerLayout, ValidatedProfileBatch,
-    validate_profile_batch_with_control,
-};
-pub(super) use plan::profile::{ProfileAuthoringLimit, ProfileAuthoringSemanticError};
 pub(super) use plan::spatial::{
     SpatialAuthoringFailure, ValidatedSpatialBatch, validate_spatial_batch_with_control,
 };
@@ -103,4 +105,7 @@ pub(super) use scene::{
     profile_limits_after_animation, validate_scene_aggregate, validate_scene_input_envelope,
 };
 
-pub(super) use scene::geometry_metrics;
+pub(super) use scene::{
+    SceneDomainMetrics, animation_metrics, appearance_metrics, deformation_metrics,
+    geometry_metrics, node_metrics, profile_metrics, spatial_metrics,
+};

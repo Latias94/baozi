@@ -367,39 +367,13 @@ fn deletion_compacts_every_pool_and_preserves_all_twenty_variants_and_bits() {
         mapped.push(after);
     }
     assert!(cursor.counts.matches(&output));
-    // Re-reading the compact descriptors must consume every output pool without aliases or gaps.
+    // Compact output descriptors retain readable ranges and all original value tags.
     assert!(MetadataEditPlan::for_entries(&mapped, &output, None, &mut Control::default()).is_ok());
 }
 
-fn source_counts(entries: usize, p: &MetadataPayloads) -> ProfileMeteredCounts {
-    ProfileMeteredCounts {
-        segment_count: 1,
-        resource_count: 2,
-        source_count: 3,
-        provenance_count: 4,
-        operation_count: 5,
-        evidence_count: 6,
-        parent_count: 7,
-        wide_count: 8,
-        lineage_text_bytes: 9,
-        lineage_digest_bytes: 10,
-        owner_count: 11,
-        attachment_count: 12,
-        metadata_entry_count: entries as u32,
-        metadata_text_bytes: p.text.len() as u32,
-        metadata_payload_bytes: p.bytes.len() as u32,
-        metadata_bool_count: p.bools.len() as u32,
-        metadata_i64_count: p.i64s.len() as u32,
-        metadata_u64_count: p.u64s.len() as u32,
-        metadata_f64_count: p.f64s.len() as u32,
-        metadata_f32_count: p.f32s.len() as u32,
-    }
-}
-
 #[test]
-fn output_counts_change_only_metadata_and_pure_reindex_keeps_existing_ranges() {
+fn no_deletion_keeps_existing_payload_ranges_and_capacities() {
     let (entries, p, _, _) = mixed_fixture();
-    let counts = source_counts(entries.len(), &p);
     for deleted in [None, Some(CanonicalProfileOwner::Attribute(0))] {
         let mut plan = None;
         let allocations = allocation_counter::measure(|| {
@@ -413,17 +387,85 @@ fn output_counts_change_only_metadata_and_pure_reindex_keeps_existing_ranges() {
         assert!(!plan.rewrites_payloads());
         assert_eq!(plan.removed_entries(), 0);
         assert_eq!(plan.output_entries(), entries.len() as u32);
-        assert_eq!(plan.output_counts(counts), counts);
         assert_eq!(plan.capacities().map(|p| p.desired_capacity()), lengths(&p));
     }
-    let plan = MetadataEditPlan::for_entries(&entries, &p, Some(DELETED), &mut Control::default())
-        .unwrap();
+}
+
+#[test]
+fn canonical_descriptors_can_gather_interleaved_producer_pool_ranges() {
+    let mut source = empty_payloads();
+    let mut entries = vec![];
+    add(&mut entries, &mut source, KEPT, "test:a", |p| {
+        Value::F64(store(&mut p.f64s, &[-0.0]))
+    });
+    add(
+        &mut entries,
+        &mut source,
+        CanonicalProfileOwner::Scene,
+        "test:a",
+        |p| Value::F64(store(&mut p.f64s, &[f64::from_bits(1)])),
+    );
+    add(&mut entries, &mut source, DELETED, "test:a", |p| {
+        Value::String(store_text(&mut p.text, "remove"))
+    });
+    add(&mut entries, &mut source, KEPT, "test:b", |p| {
+        Value::U64(store(&mut p.u64s, &[u64::MAX]))
+    });
+    add(
+        &mut entries,
+        &mut source,
+        CanonicalProfileOwner::Scene,
+        "test:b",
+        |p| Value::String(store_text(&mut p.text, "keep α")),
+    );
+    entries.sort_by(|left, right| {
+        left.owner.cmp(&right.owner).then_with(|| {
+            left.key
+                .get_str(&source.text)
+                .cmp(&right.key.get_str(&source.text))
+        })
+    });
+    assert_ne!(entries[0].key.0.start(), 0);
+    let shared =
+        MetadataEditPlan::for_entries(&entries, &source, None, &mut Control::default()).unwrap();
+    assert!(!shared.rewrites_payloads());
+    assert_eq!(shared.output_entries(), 5);
+    assert_eq!(
+        shared.capacities().map(|plan| plan.desired_capacity()),
+        lengths(&source)
+    );
+    let plan =
+        MetadataEditPlan::for_entries(&entries, &source, Some(DELETED), &mut Control::default())
+            .unwrap();
+    let mut copying = Control::default();
     let output = plan
-        .build_entries(&entries, &p, &mut Control::default())
+        .build_entries(&entries, &source, &mut copying)
         .unwrap()
         .0;
-    let expected = source_counts(plan.output_entries() as usize, &output);
-    assert_eq!(plan.output_counts(counts), expected);
+    assert_eq!(copying.completed, plan.work().unwrap());
+    assert_eq!(plan.output_entries(), 4);
+    assert_eq!(
+        output
+            .f64s
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>(),
+        [1, (-0.0_f64).to_bits()]
+    );
+    assert_eq!(output.u64s, [u64::MAX]);
+    let mut cursor = MetadataEditCursor::new();
+    for &entry in entries
+        .iter()
+        .filter(|entry| entry.owner != CanonicalMetadataOwner::Entity(DELETED))
+    {
+        let compact = cursor.remap(entry).unwrap();
+        assert_eq!(
+            entry.key.get_str(&source.text),
+            compact.key.get_str(&output.text)
+        );
+        assert_same_value(entry.value, &source, compact.value, &output);
+    }
+    assert!(cursor.counts.matches(&output));
 }
 
 fn tiny_fixture() -> (Vec<StoredMetadataEntry>, MetadataPayloads) {
@@ -592,9 +634,9 @@ fn invalid_range_arithmetic_and_shapes_leave_the_descriptor_cursor_unchanged() {
 }
 
 #[test]
-fn planning_rejects_bad_utf8_boundaries_gaps_and_unreferenced_payload() {
+fn planning_rejects_unreadable_ranges_and_invalid_arities() {
     type Corruption = fn(&mut [StoredMetadataEntry], &mut MetadataPayloads);
-    let corruptions: [Corruption; 5] = [
+    let corruptions: [Corruption; 4] = [
         |entries, _| entries[0].key = TextRange(TableRange::new(usize::MAX, 2)),
         |entries, _| {
             let Value::String(range) = entries[1].value else {
@@ -602,9 +644,8 @@ fn planning_rejects_bad_utf8_boundaries_gaps_and_unreferenced_payload() {
             };
             entries[1].value = Value::String(TextRange(TableRange::new(range.0.start(), 1)));
         },
-        |entries, _| entries[2].value = Value::I64Array(TableRange::new(1, 1)),
-        |_, p| p.i64s.push(13),
-        |_, p| p.bytes.push(14),
+        |entries, _| entries[2].value = Value::I64Array(TableRange::new(2, 1)),
+        |entries, _| entries[2].value = Value::Vec3Array(TableRange::new(0, 4)),
     ];
     for corrupt in corruptions {
         let (mut entries, mut p) = tiny_fixture();

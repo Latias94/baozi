@@ -25,11 +25,6 @@ fn freshly_validated_tables_require_the_published_generation_before_semantic_rea
     assert_eq!(fresh.source_node_count(), published.source_node_count());
     assert_eq!(fresh.source_root_count(), published.source_root_count());
     assert_eq!(fresh.source_edge_count(), published.source_edge_count());
-    assert_eq!(fresh.profile_counts(), published.profile_counts());
-    assert_eq!(
-        fresh.profile_maximum_provenance_depth(),
-        published.profile_maximum_provenance_depth(),
-    );
 
     replace_scene_proof_for_test(&mut parts.scene, fresh);
     assert!(parts.scene.semantic_view().is_err());
@@ -68,26 +63,19 @@ fn actual_domain_validation_and_sealed_counts_must_agree_before_minting_a_proof(
     let (parts, _account) = central_validation_fixture_for_test();
     let proof = parts.scene.read_proof();
     let counts = proof.counts();
-    for mismatched in [
-        SceneEvidenceCounts {
-            skin_count: counts.skin_count + 1,
-            ..counts
-        },
-        SceneEvidenceCounts {
-            profile_parent_count: counts.profile_parent_count + 1,
-            ..counts
-        },
-    ] {
-        assert!(
-            revalidate(
-                &parts.scene,
-                &mut Control::default(),
-                mismatched,
-                proof.source_root_count(),
-            )
-            .is_none()
-        );
-    }
+    let mismatched = SceneEvidenceCounts {
+        skin_count: counts.skin_count + 1,
+        ..counts
+    };
+    assert!(
+        revalidate(
+            &parts.scene,
+            &mut Control::default(),
+            mismatched,
+            proof.source_root_count(),
+        )
+        .is_none()
+    );
 }
 
 #[test]

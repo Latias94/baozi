@@ -10,10 +10,6 @@ use crate::canonical_scene::store::production::plan::deformation::{
     DeformationAuthoringFailure, DeformationAuthoringLimit, DeformationAuthoringSemanticError,
     validate_deformation_batch_with_control,
 };
-use crate::canonical_scene::store::production::plan::profile::{
-    ProfileAuthoringFailure, ProfileAuthoringLimit, ProfileAuthoringSemanticError,
-    ProfileOwnerCatalog, validate_profile_batch_with_control,
-};
 use crate::canonical_scene::store::production::plan::spatial::{
     SpatialAuthoringFailure, SpatialAuthoringLimit, SpatialAuthoringSemanticError,
     validate_spatial_batch_with_control,
@@ -35,9 +31,14 @@ use crate::canonical_scene::store::production::{
     AnimationAuthoringFailure, AnimationAuthoringLimit, AnimationAuthoringSemanticError,
     GeometryAuthoringFailure, GeometryAuthoringLimit, GeometryAuthoringSemanticError,
 };
+use crate::canonical_scene::store::production::{
+    ProfileAuthoringFailure, ProfileAuthoringLimit, ProfileAuthoringSemanticError,
+    ProfileOwnerCatalog, ProfileOwnerCounts, ProfileOwnerLayout,
+};
 use crate::canonical_scene::store::typed_storage::animation::build::AnimationConstruction;
 use crate::canonical_scene::store::typed_storage::build::TypedStorageBuildControl;
 use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConstruction;
+use crate::canonical_scene::store::typed_storage::profile::construction::ProfileConstruction;
 use crate::deform::SkinMatrixSpaces;
 use crate::entity::{
     AuthoredTransform, CameraProjection, LightDefinition, LightEmission, LightKind,
@@ -514,114 +515,75 @@ fn spatial_relation_limits_reject_each_one_short() {
     ));
 }
 
-fn expect_profile_semantic(
-    result: Result<
-        super::super::plan::profile::ValidatedProfileBatch<'_, ()>,
-        ProfileAuthoringFailure<Infallible>,
-    >,
-) -> ProfileAuthoringSemanticError {
-    match result {
-        Err(ProfileAuthoringFailure::Semantic(error)) => error,
-        Err(ProfileAuthoringFailure::Control(error)) => match error {},
-        Ok(_) => panic!("expected profile semantic failure"),
-    }
-}
-
 #[test]
-fn profile_relation_limits_reject_each_one_short() {
+fn profile_measurement_accepts_exact_relation_limits_and_rejects_each_one_short() {
     let roots = [NodeLocalId::new(0)];
     let nodes = [trs(Presence::Absent)];
-    let spatial_input = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
-    let node_input = NodeAuthoringBatch::new(Presence::Present(&roots), &nodes);
-    let appearance_input = AppearanceAuthoringBatch::empty();
-    let geometry_input = GeometryAuthoringBatch::empty();
-    let deformation_input = DeformationAuthoringBatch::empty();
-    let animation_input = AnimationAuthoringBatch::empty();
+    let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
+    let nodes = NodeAuthoringBatch::new(Presence::Present(&roots), &nodes);
     let profile = profile_fixture(
-        spatial_input,
-        node_input,
-        appearance_input,
-        geometry_input,
-        deformation_input,
-        animation_input,
+        spatial,
+        nodes,
+        AppearanceAuthoringBatch::empty(),
+        GeometryAuthoringBatch::empty(),
+        DeformationAuthoringBatch::empty(),
+        AnimationAuthoringBatch::empty(),
     );
-    let mut setup_control = TestControl::default();
-    let validated_spatial = validate_spatial_batch_with_control(
-        spatial_input,
-        node_input,
-        SceneValidationLimits::default(),
-        &mut setup_control,
-    )
-    .expect("empty spatial input must validate for the profile owner catalog");
-    let validated_nodes = validate(
-        Presence::Present(&roots),
-        &nodes,
-        SceneValidationLimits::default(),
-        &mut setup_control,
-    )
-    .expect("the profile fixture node must validate");
-    let validated_appearance = validate_appearance_batch_with_control(
-        appearance_input,
-        crate::canonical_scene::store::production::ResourceSnapshotAuthoringTable::empty(),
-        SceneValidationLimits::default(),
-        &mut setup_control,
-    )
-    .expect("empty appearance must validate for the profile owner catalog");
-    let geometry = GeometryConstruction::measure(
-        geometry_input,
-        SceneValidationLimits::default(),
-        &mut setup_control,
-    )
-    .expect("empty geometry measurement must succeed for the profile owner catalog")
-    .build(validated_nodes.canonical_index_by_local(), RelationControl)
-    .expect("empty geometry storage must build for the profile owner catalog")
-    .0;
-    let validated_deformation = validate_deformation_batch_with_control(
-        deformation_input,
-        &validated_nodes,
-        &geometry,
-        SceneValidationLimits::default(),
-        &mut setup_control,
-    )
-    .expect("empty deformation must validate for the profile owner catalog");
-    let owners = ProfileOwnerCatalog::from_validated(
-        &validated_spatial,
-        &validated_nodes,
-        &validated_appearance,
-        &geometry,
-        &validated_deformation,
-        [0, 0],
-    )
-    .expect("the validated fixture domains must form one profile owner catalog");
-
-    let mut edge_control = RelationControl;
-    let edge_error = expect_profile_semantic(validate_profile_batch_with_control(
+    let layout = ProfileOwnerLayout::try_new(ProfileOwnerCounts {
+        nodes: 1,
+        cameras: 0,
+        lights: 0,
+        images: 0,
+        samplers: 0,
+        textures: 0,
+        texture_bindings: 0,
+        materials: 0,
+        logical_meshes: 0,
+        primitives: 0,
+        attributes: 0,
+        mesh_instances: 0,
+        skins: 0,
+        morph_definitions: 0,
+        morph_deltas: 0,
+        animation_clips: 0,
+        animation_channels: 0,
+    })
+    .expect("the actual fixture owner layout is representable");
+    let map = [1];
+    let owners = ProfileOwnerCatalog::new(&map, layout);
+    let baseline = ProfileConstruction::measure(
         profile.batch(),
         owners,
-        SceneValidationLimits::default().with_max_edges(0),
-        &mut edge_control,
-    ));
-    assert!(matches!(
-        edge_error,
-        ProfileAuthoringSemanticError::LimitExceeded {
-            limit: ProfileAuthoringLimit::Edges,
-            actual: 1,
-            maximum: 0,
-        }
-    ));
-    let mut reference_control = RelationControl;
-    let reference_error = expect_profile_semantic(validate_profile_batch_with_control(
-        profile.batch(),
-        owners,
-        SceneValidationLimits::default().with_max_references(0),
-        &mut reference_control,
-    ));
-    assert!(matches!(
-        reference_error,
-        ProfileAuthoringSemanticError::LimitExceeded {
-            limit: ProfileAuthoringLimit::References,
-            actual: 1,
-            maximum: 0,
-        }
-    ));
+        SceneValidationLimits::default(),
+        &mut RelationControl,
+    )
+    .expect("the profile descriptors must be measurable");
+    let edges = baseline.edge_count();
+    let references = baseline.reference_count();
+    assert!(edges > 0);
+    assert!(references > 0);
+    let exact = SceneValidationLimits::default()
+        .with_max_edges(edges)
+        .with_max_references(references);
+    ProfileConstruction::measure(profile.batch(), owners, exact, &mut RelationControl)
+        .expect("both exact relation limits must be inclusive");
+    for (limits, expected_limit, expected_actual) in [
+        (
+            exact.with_max_edges(edges - 1),
+            ProfileAuthoringLimit::Edges,
+            edges,
+        ),
+        (
+            exact.with_max_references(references - 1),
+            ProfileAuthoringLimit::References,
+            references,
+        ),
+    ] {
+        assert!(matches!(
+            ProfileConstruction::measure(profile.batch(), owners, limits, &mut RelationControl),
+            Err(ProfileAuthoringFailure::Semantic(
+                ProfileAuthoringSemanticError::LimitExceeded { limit, actual, maximum }
+            )) if limit == expected_limit && actual == expected_actual && maximum == expected_actual - 1
+        ));
+    }
 }

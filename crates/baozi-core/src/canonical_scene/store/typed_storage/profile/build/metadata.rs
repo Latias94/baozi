@@ -2,40 +2,46 @@
 
 use baozi_operation::{CapacityPlan, StorePlanError};
 
-use crate::canonical_scene::store::production::{CanonicalMetadataOwner, ValidatedProfileBatch};
 use crate::canonical_scene::store::typed_storage::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append,
-    backing_totals, capacity, count_work, finish, push,
+    TypedStorageBuildControl, TypedStorageBuildError, allocate, append, backing_totals, capacity,
+    count_work, finish, push,
+};
+use crate::canonical_scene::store::typed_storage::finite::FiniteScalar;
+use crate::canonical_scene::store::typed_storage::profile::construction::{
+    MetadataOwnerBucket, ProfileConstruction,
+};
+use crate::canonical_scene::store::typed_storage::profile::{
+    CanonicalMetadataOwner, ProfileAuthoringSemanticError,
 };
 use crate::extension::{ExtensionArrayRef, ExtensionValueRef};
 
 use super::super::{
     MetadataPayloads, StoredMetadataEntry, StoredMetadataValue, TableRange, TextRange,
 };
-use super::{allocate_text, finish_text, text};
+use super::{ProfileBuildResult, allocate_text, ensure_room, finish_text, semantic_unit, text};
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub(in crate::canonical_scene::store) struct MetadataStoragePlan {
     capacities: [CapacityPlan; 7],
     entries: usize,
 }
 
 impl MetadataStoragePlan {
-    pub(in crate::canonical_scene::store) fn for_batch<R>(
-        batch: &ValidatedProfileBatch<'_, R>,
+    pub(in crate::canonical_scene::store) fn new(
+        lengths: [u64; 7],
+        entries: u64,
     ) -> Result<Self, StorePlanError> {
-        let shape = batch.retention_shape();
         Ok(Self {
             capacities: [
-                capacity::<u8>(u64::from(shape.metadata_text_bytes()))?,
-                capacity::<u8>(u64::from(shape.metadata_payload_bytes()))?,
-                capacity::<u8>(u64::from(shape.metadata_bool_count()))?,
-                capacity::<i64>(u64::from(shape.metadata_i64_count()))?,
-                capacity::<u64>(u64::from(shape.metadata_u64_count()))?,
-                capacity::<f64>(u64::from(shape.metadata_f64_count()))?,
-                capacity::<f32>(u64::from(shape.metadata_f32_count()))?,
+                capacity::<u8>(lengths[0])?,
+                capacity::<u8>(lengths[1])?,
+                capacity::<u8>(lengths[2])?,
+                capacity::<i64>(lengths[3])?,
+                capacity::<u64>(lengths[4])?,
+                capacity::<f64>(lengths[5])?,
+                capacity::<f32>(lengths[6])?,
             ],
-            entries: batch.metadata_entry_count() as usize,
+            entries: usize::try_from(entries).map_err(|_| StorePlanError::SizeOverflow)?,
         })
     }
 
@@ -53,11 +59,12 @@ impl MetadataStoragePlan {
         self.capacities[0].desired_capacity()
     }
 
-    pub(in crate::canonical_scene::store) fn build<R, C: TypedStorageBuildControl>(
+    pub(in crate::canonical_scene::store) fn build<C: TypedStorageBuildControl>(
         self,
-        batch: &ValidatedProfileBatch<'_, R>,
+        construction: &ProfileConstruction<'_, '_>,
+        buckets: &mut [MetadataOwnerBucket],
         control: &mut C,
-    ) -> BuildResult<(MetadataPayloads, u64, u64), C::Error> {
+    ) -> ProfileBuildResult<(MetadataPayloads, u64, u64), C::Error> {
         let p = self.capacities;
         let mut pools = MetadataPayloads {
             text: allocate_text(p[0])?,
@@ -68,13 +75,53 @@ impl MetadataStoragePlan {
             f64s: allocate(p[5])?,
             f32s: allocate(p[6])?,
         };
-        for index in 0..self.entries {
-            let entry = control
-                .run_unit(|| batch.metadata_entry(index))
-                .map_err(TypedStorageBuildError::Control)?
-                .ok_or(TypedStorageBuildError::Invariant)?;
+        let entries = construction.input.metadata().entries();
+        let source_count = u32::try_from(construction.input.lineage().source_identities().len())
+            .map_err(|_| TypedStorageBuildError::Invariant)?;
+        for (index, entry) in entries.iter().copied().enumerate() {
+            semantic_unit(control, || {
+                let (owner, ordinal) =
+                    construction
+                        .owners
+                        .normalize_metadata(entry.owner(), source_count, index)?;
+                let bucket = buckets.get_mut(ordinal).ok_or(
+                    ProfileAuthoringSemanticError::AccountingOverflow {
+                        dimension: "metadata owner bucket",
+                    },
+                )?;
+                if let Some(previous) = bucket.last_input {
+                    let previous = previous as usize;
+                    match entries[previous].key().cmp(entry.key()) {
+                        std::cmp::Ordering::Less => {}
+                        std::cmp::Ordering::Equal => {
+                            return Err(ProfileAuthoringSemanticError::DuplicateMetadataKey {
+                                first: previous,
+                                duplicate: index,
+                            });
+                        }
+                        std::cmp::Ordering::Greater => {
+                            return Err(ProfileAuthoringSemanticError::MetadataKeyOrder {
+                                previous,
+                                entry: index,
+                                owner,
+                            });
+                        }
+                    }
+                }
+                bucket.count = bucket.count.checked_add(1).ok_or(
+                    ProfileAuthoringSemanticError::AccountingOverflow {
+                        dimension: "metadata owner entry count",
+                    },
+                )?;
+                bucket.last_input = Some(u32::try_from(index).map_err(|_| {
+                    ProfileAuthoringSemanticError::CountDomainTooLarge {
+                        collection: "metadata entries",
+                    }
+                })?);
+                Ok(())
+            })?;
             text(&mut pools.text, p[0], entry.key().as_str(), control)?;
-            copy_value(&mut pools, p, entry.value(), control)?;
+            copy_value(&mut pools, p, entry.value(), index, control)?;
         }
         let (bytes, allocations) = backing_totals([
             finish_text(&pools.text, p[0])?,
@@ -93,13 +140,16 @@ fn copy_value<C: TypedStorageBuildControl>(
     pools: &mut MetadataPayloads,
     p: [CapacityPlan; 7],
     value: ExtensionValueRef<'_>,
+    entry: usize,
     control: &mut C,
-) -> BuildResult<(), C::Error> {
+) -> ProfileBuildResult<(), C::Error> {
     match value {
         ExtensionValueRef::Bool(value) => push(&mut pools.bools, p[2], u8::from(value), control)?,
         ExtensionValueRef::I64(value) => push(&mut pools.i64s, p[3], value, control)?,
         ExtensionValueRef::U64(value) => push(&mut pools.u64s, p[4], value, control)?,
-        ExtensionValueRef::F64(value) => push(&mut pools.f64s, p[5], value, control)?,
+        ExtensionValueRef::F64(value) => {
+            finite_scalar(&mut pools.f64s, p[5], value, entry, control)?
+        }
         ExtensionValueRef::String(value) => {
             text(&mut pools.text, p[0], value, control)?;
         }
@@ -110,12 +160,16 @@ fn copy_value<C: TypedStorageBuildControl>(
             text(&mut pools.text, p[0], media_type.as_str(), control)?;
             append(&mut pools.bytes, p[1], payload, control)?;
         }
-        ExtensionValueRef::Vec2(v) => f32_values(pools, p[6], [v.x, v.y], control)?,
-        ExtensionValueRef::Vec3(v) => f32_values(pools, p[6], [v.x, v.y, v.z], control)?,
-        ExtensionValueRef::Vec4(v) => f32_values(pools, p[6], [v.x, v.y, v.z, v.w], control)?,
-        ExtensionValueRef::Color(v) => f32_values(pools, p[6], [v.r, v.g, v.b, v.a], control)?,
+        ExtensionValueRef::Vec2(v) => f32_values(pools, p[6], [v.x, v.y], entry, control)?,
+        ExtensionValueRef::Vec3(v) => f32_values(pools, p[6], [v.x, v.y, v.z], entry, control)?,
+        ExtensionValueRef::Vec4(v) => {
+            f32_values(pools, p[6], [v.x, v.y, v.z, v.w], entry, control)?
+        }
+        ExtensionValueRef::Color(v) => {
+            f32_values(pools, p[6], [v.r, v.g, v.b, v.a], entry, control)?
+        }
         ExtensionValueRef::Mat4(v) => {
-            f32_values(pools, p[6], v.cols.into_iter().flatten(), control)?
+            f32_values(pools, p[6], v.cols.into_iter().flatten(), entry, control)?
         }
         ExtensionValueRef::DenseArray(array) => match array {
             ExtensionArrayRef::Bool(values) => {
@@ -130,16 +184,25 @@ fn copy_value<C: TypedStorageBuildControl>(
                 append(&mut pools.u64s, p[4], values, control)?;
             }
             ExtensionArrayRef::F64(values) => {
-                append(&mut pools.f64s, p[5], values, control)?;
+                for &value in values {
+                    finite_scalar(&mut pools.f64s, p[5], value, entry, control)?;
+                }
             }
             ExtensionArrayRef::Vec2(values) => {
-                f32_values(pools, p[6], values.iter().flat_map(|v| [v.x, v.y]), control)?;
+                f32_values(
+                    pools,
+                    p[6],
+                    values.iter().flat_map(|v| [v.x, v.y]),
+                    entry,
+                    control,
+                )?;
             }
             ExtensionArrayRef::Vec3(values) => {
                 f32_values(
                     pools,
                     p[6],
                     values.iter().flat_map(|v| [v.x, v.y, v.z]),
+                    entry,
                     control,
                 )?;
             }
@@ -148,6 +211,7 @@ fn copy_value<C: TypedStorageBuildControl>(
                     pools,
                     p[6],
                     values.iter().flat_map(|v| [v.x, v.y, v.z, v.w]),
+                    entry,
                     control,
                 )?;
             }
@@ -156,6 +220,7 @@ fn copy_value<C: TypedStorageBuildControl>(
                     pools,
                     p[6],
                     values.iter().flat_map(|v| [v.r, v.g, v.b, v.a]),
+                    entry,
                     control,
                 )?;
             }
@@ -164,6 +229,7 @@ fn copy_value<C: TypedStorageBuildControl>(
                     pools,
                     p[6],
                     values.iter().flat_map(|v| v.cols.into_iter().flatten()),
+                    entry,
                     control,
                 )?;
             }
@@ -176,12 +242,30 @@ fn f32_values<C: TypedStorageBuildControl>(
     pools: &mut MetadataPayloads,
     plan: CapacityPlan,
     values: impl IntoIterator<Item = f32>,
+    entry: usize,
     control: &mut C,
-) -> BuildResult<(), C::Error> {
+) -> ProfileBuildResult<(), C::Error> {
     for value in values {
-        push(&mut pools.f32s, plan, value, control)?;
+        finite_scalar(&mut pools.f32s, plan, value, entry, control)?;
     }
     Ok(())
+}
+
+fn finite_scalar<T: FiniteScalar, C: TypedStorageBuildControl>(
+    pool: &mut Vec<T>,
+    plan: CapacityPlan,
+    value: T,
+    entry: usize,
+    control: &mut C,
+) -> ProfileBuildResult<(), C::Error> {
+    ensure_room(pool, plan)?;
+    semantic_unit(control, || {
+        if !value.is_finite() {
+            return Err(ProfileAuthoringSemanticError::MetadataNonFinite { entry });
+        }
+        pool.push(value);
+        Ok(())
+    })
 }
 
 #[derive(Default)]

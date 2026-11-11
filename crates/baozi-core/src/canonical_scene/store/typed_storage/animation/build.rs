@@ -137,14 +137,7 @@ impl<'input> AnimationConstruction<'input> {
         })
     }
 
-    pub(in crate::canonical_scene::store) const fn clip_count(&self) -> u32 {
-        self.lengths[CLIPS] as u32
-    }
-
-    pub(in crate::canonical_scene::store) const fn channel_count(&self) -> u32 {
-        self.lengths[CHANNELS] as u32
-    }
-
+    #[cfg(test)]
     pub(in crate::canonical_scene::store) const fn row_counts(&self) -> [u64; 2] {
         [self.lengths[CLIPS], self.lengths[CHANNELS]]
     }

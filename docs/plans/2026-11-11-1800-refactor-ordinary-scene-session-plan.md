@@ -222,9 +222,14 @@ actual geometry before deformation compilation, and closes only material/instanc
 destination. Its [qualification](../reviews/2026-11-12-checked-geometry-construction.md) records
 writer, edit and lifetime coverage, including a measured batching correction. The final two-round
 55-memory-endpoint subset has four repeated gains and no repeated regressions, with 20/55 still
-above 3x Assimp in each round. Remaining domains still use their
-current mechanisms until their own complete migration. The action contract is v10; full S3 and
-final performance acceptance stay open.
+above 3x Assimp in each round. Profile now checks its DAG and local metadata at actual writes,
+normalizes directly into final owner buckets, and closes actual destination addresses without
+depth/count mirrors or inherited validation work. Its
+[qualification](../reviews/2026-11-12-checked-profile-construction.md) records 3,702 passing
+workspace tests and two ordinary rounds with zero repeated gains or regressions; 19/55 endpoints
+remain above 3x Assimp in each round. Remaining domains still use their current mechanisms until
+their own complete migration. The action contract is v11; full S3 and final performance acceptance
+stay open.
 
 ### S4. Simplify resource and detection records at their product boundary
 

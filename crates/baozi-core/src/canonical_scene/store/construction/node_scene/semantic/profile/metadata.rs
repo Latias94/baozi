@@ -77,13 +77,6 @@ impl<'scene> NodeSceneProfileMetadataEntry<'scene> {
 #[derive(Default)]
 pub(super) struct MetadataCursor<'scene> {
     next_entry: usize,
-    text: usize,
-    bytes: usize,
-    bools: usize,
-    i64s: usize,
-    u64s: usize,
-    f64s: usize,
-    f32s: usize,
     previous_owner: Option<CanonicalMetadataOwner>,
     previous_key: Option<&'scene str>,
 }
@@ -101,7 +94,7 @@ impl<'scene> MetadataCursor<'scene> {
             .metadata_entries
             .get(self.next_entry)
             .ok_or_else(|| invariant("profile metadata cursor exceeds its typed rows"))?;
-        let key = consume_text(&pools.text, &mut self.text, entry.key)?;
+        let key = consume_text(&pools.text, entry.key)?;
         if key.is_empty() {
             return Err(invariant("validated profile metadata key is empty"));
         }
@@ -131,19 +124,11 @@ impl<'scene> MetadataCursor<'scene> {
     pub(super) fn finish(
         &self,
         state: &ProfileState,
-        pools: &MetadataPayloads,
+        _pools: &MetadataPayloads,
     ) -> NodeSceneSemanticResult<()> {
-        if self.next_entry != state.metadata_entries.len()
-            || self.text != pools.text.len()
-            || self.bytes != pools.bytes.len()
-            || self.bools != pools.bools.len()
-            || self.i64s != pools.i64s.len()
-            || self.u64s != pools.u64s.len()
-            || self.f64s != pools.f64s.len()
-            || self.f32s != pools.f32s.len()
-        {
+        if self.next_entry != state.metadata_entries.len() {
             return Err(invariant(
-                "profile cursor ended before all metadata rows and pools were exhausted",
+                "profile cursor ended before all metadata rows were exhausted",
             ));
         }
         Ok(())
@@ -159,29 +144,19 @@ impl<'scene> MetadataCursor<'scene> {
         use NodeSceneProfileMetadataValue as Value;
 
         Ok(match value {
-            StoredMetadataValue::Bool(range) => {
-                match consume(&pools.bools, &mut self.bools, range)? {
-                    [value] if *value <= 1 => Value::Bool(*value != 0),
-                    _ => return Err(invariant("validated profile metadata bool is unreadable")),
-                }
-            }
-            StoredMetadataValue::I64(range) => {
-                Value::I64(one(consume(&pools.i64s, &mut self.i64s, range)?)?)
-            }
-            StoredMetadataValue::U64(range) => {
-                Value::U64(one(consume(&pools.u64s, &mut self.u64s, range)?)?)
-            }
-            StoredMetadataValue::F64(range) => {
-                Value::F64(one(consume(&pools.f64s, &mut self.f64s, range)?)?)
-            }
-            StoredMetadataValue::String(range) => {
-                Value::String(consume_text(&pools.text, &mut self.text, range)?)
-            }
+            StoredMetadataValue::Bool(range) => match consume(&pools.bools, range)? {
+                [value] if *value <= 1 => Value::Bool(*value != 0),
+                _ => return Err(invariant("validated profile metadata bool is unreadable")),
+            },
+            StoredMetadataValue::I64(range) => Value::I64(one(consume(&pools.i64s, range)?)?),
+            StoredMetadataValue::U64(range) => Value::U64(one(consume(&pools.u64s, range)?)?),
+            StoredMetadataValue::F64(range) => Value::F64(one(consume(&pools.f64s, range)?)?),
+            StoredMetadataValue::String(range) => Value::String(consume_text(&pools.text, range)?),
             StoredMetadataValue::Bytes {
                 media_type,
                 payload,
             } => {
-                let media_type = consume_text(&pools.text, &mut self.text, media_type)?;
+                let media_type = consume_text(&pools.text, media_type)?;
                 if media_type.is_empty() {
                     return Err(invariant(
                         "validated profile metadata bytes have no media type",
@@ -189,7 +164,7 @@ impl<'scene> MetadataCursor<'scene> {
                 }
                 Value::Bytes {
                     media_type,
-                    payload: consume(&pools.bytes, &mut self.bytes, payload)?,
+                    payload: consume(&pools.bytes, payload)?,
                 }
             }
             StoredMetadataValue::Vec2(range) => Value::Vec2(self.fixed_f32(pools, range, 2)?),
@@ -200,22 +175,22 @@ impl<'scene> MetadataCursor<'scene> {
             StoredMetadataValue::BoolArray(range) => Value::DenseArray {
                 element_kind: Kind::Bool,
                 logical_element_count: range.len(),
-                values: Array::Bool(consume(&pools.bools, &mut self.bools, range)?),
+                values: Array::Bool(consume(&pools.bools, range)?),
             },
             StoredMetadataValue::I64Array(range) => Value::DenseArray {
                 element_kind: Kind::I64,
                 logical_element_count: range.len(),
-                values: Array::I64(consume(&pools.i64s, &mut self.i64s, range)?),
+                values: Array::I64(consume(&pools.i64s, range)?),
             },
             StoredMetadataValue::U64Array(range) => Value::DenseArray {
                 element_kind: Kind::U64,
                 logical_element_count: range.len(),
-                values: Array::U64(consume(&pools.u64s, &mut self.u64s, range)?),
+                values: Array::U64(consume(&pools.u64s, range)?),
             },
             StoredMetadataValue::F64Array(range) => Value::DenseArray {
                 element_kind: Kind::F64,
                 logical_element_count: range.len(),
-                values: Array::F64(consume(&pools.f64s, &mut self.f64s, range)?),
+                values: Array::F64(consume(&pools.f64s, range)?),
             },
             StoredMetadataValue::Vec2Array(range) => self.f32_array(pools, range, Kind::Vec2, 2)?,
             StoredMetadataValue::Vec3Array(range) => self.f32_array(pools, range, Kind::Vec3, 3)?,
@@ -240,7 +215,7 @@ impl<'scene> MetadataCursor<'scene> {
                 "validated profile metadata vector width is inconsistent",
             ));
         }
-        consume(&pools.f32s, &mut self.f32s, range)
+        consume(&pools.f32s, range)
     }
 
     fn f32_array(
@@ -258,55 +233,21 @@ impl<'scene> MetadataCursor<'scene> {
         Ok(NodeSceneProfileMetadataValue::DenseArray {
             element_kind,
             logical_element_count: range.len() / width,
-            values: NodeSceneProfileMetadataArray::F32(consume(
-                &pools.f32s,
-                &mut self.f32s,
-                range,
-            )?),
+            values: NodeSceneProfileMetadataArray::F32(consume(&pools.f32s, range)?),
         })
     }
 }
 
-fn consume<'scene, T>(
-    pool: &'scene [T],
-    cursor: &mut usize,
-    range: TableRange<T>,
-) -> NodeSceneSemanticResult<&'scene [T]> {
-    if range.start() != *cursor {
-        return Err(invariant(
-            "validated profile metadata pool range is not contiguous",
-        ));
-    }
-    let range = range
-        .checked(pool.len())
-        .ok_or_else(|| invariant("validated profile metadata pool range is unreadable"))?;
-    let end = range.end;
-    let values = pool
-        .get(range)
-        .ok_or_else(|| invariant("validated profile metadata pool range is unreadable"))?;
-    *cursor = end;
-    Ok(values)
+fn consume<T>(pool: &[T], range: TableRange<T>) -> NodeSceneSemanticResult<&[T]> {
+    range
+        .get(pool)
+        .ok_or_else(|| invariant("profile metadata pool range is unreadable"))
 }
 
-fn consume_text<'scene>(
-    pool: &'scene str,
-    cursor: &mut usize,
-    range: TextRange,
-) -> NodeSceneSemanticResult<&'scene str> {
-    if range.0.start() != *cursor {
-        return Err(invariant(
-            "validated profile metadata text range is not contiguous",
-        ));
-    }
-    let value = range
+fn consume_text(pool: &str, range: TextRange) -> NodeSceneSemanticResult<&str> {
+    range
         .get_str(pool)
-        .ok_or_else(|| invariant("validated profile metadata text range is unreadable"))?;
-    *cursor = range
-        .0
-        .start()
-        .checked_add(range.0.len())
-        .ok_or_else(|| invariant("validated profile metadata text range overflows"))?;
-    Ok(value)
+        .ok_or_else(|| invariant("profile metadata text range is unreadable"))
 }
 
 fn one<T: Copy>(values: &[T]) -> NodeSceneSemanticResult<T> {

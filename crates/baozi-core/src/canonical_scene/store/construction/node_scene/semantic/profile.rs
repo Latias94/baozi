@@ -510,21 +510,20 @@ impl<'scene> NodeSceneProfileCursor<'scene> {
             .get(self.next_owner)
             .ok_or_else(|| invariant("profile owner cursor exceeds its typed rows"))?;
         require_owner_order(self.next_owner, row.owner, self.previous_owner)?;
-        if row.attachments.is_empty() || row.attachments.start() != self.next_attachment {
-            return Err(invariant(
-                "validated profile attachment range is not canonical",
-            ));
+        if row.attachments.is_empty() {
+            return Err(invariant("profile owner has no attachments"));
         }
         let attachments = row
             .attachments
             .get(&self.tables.state.attachments)
             .ok_or_else(|| invariant("validated profile attachment range is unreadable"))?;
-        self.next_attachment = checked_add(row.attachments.start(), attachments.len())?;
+        let attachment_offset = self.next_attachment;
+        self.next_attachment = checked_add(attachment_offset, attachments.len())?;
         self.next_owner += 1;
         self.previous_owner = Some(row.owner);
         Ok(Some(NodeSceneProfileOwner {
             owner: row.owner,
-            attachment_offset: row.attachments.start(),
+            attachment_offset,
             attachments: NodeSceneProfileProvenanceIndices::new(self.tables.profile, attachments),
         }))
     }

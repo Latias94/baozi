@@ -61,12 +61,6 @@ where
             (nodes, geometry)
         }
     };
-    let profile = retain_edited_profile(
-        execution,
-        pending.input,
-        pending.counts.profile,
-        &pending.operation,
-    )?;
     let spatial = if let NodeSceneEditProgram::ConvertSpace(plan) = &pending.program {
         let spatial = plan.spatial();
         execution
@@ -126,6 +120,12 @@ where
     } else {
         execution.try_share_storage(&pending.input.tables.animation)?
     };
+    let profile = retain_edited_profile(
+        execution,
+        pending.input,
+        pending.counts.profile,
+        &pending.operation,
+    )?;
     Ok(SceneTables {
         nodes,
         spatial,

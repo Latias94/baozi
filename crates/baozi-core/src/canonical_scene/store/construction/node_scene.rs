@@ -57,7 +57,6 @@ struct NodeSceneBuildFaults {
     appearance: Option<test_support::AppearanceBuildFault>,
     spatial: Option<test_support::SpatialBuildFault>,
     deformation: Option<test_support::DeformationBuildFault>,
-    profile: profile::ProfileBuildFault,
     panic_central_validator: bool,
 }
 
@@ -69,7 +68,6 @@ impl NodeSceneBuildFaults {
             appearance: None,
             spatial: None,
             deformation: None,
-            profile: profile::ProfileBuildFault::none(),
             panic_central_validator: false,
         }
     }
@@ -77,13 +75,6 @@ impl NodeSceneBuildFaults {
     const fn altered_authored_transform() -> Self {
         Self {
             alter_first_authored_transform: true,
-            ..Self::none()
-        }
-    }
-
-    const fn altered_profile(fault: profile::ProfileBuildFault) -> Self {
-        Self {
-            profile: fault,
             ..Self::none()
         }
     }
@@ -150,6 +141,8 @@ where
     GeometryRelations(#[source] super::super::production::GeometryAuthoringSemanticError),
     #[error("animation relations rejected the actual Scene tables")]
     AnimationRelations(#[source] super::super::production::AnimationAuthoringSemanticError),
+    #[error("profile relations rejected the actual Scene tables")]
+    ProfileRelations(#[source] super::super::production::ProfileAuthoringSemanticError),
     #[error("central validation rejected the actual Scene tables")]
     CentralValidation,
     #[error("central validation of the materialized Scene was interrupted")]
@@ -173,7 +166,9 @@ where
                 NODE_SCENE_ANIMATION_AUTHORING_REJECTION_CODE
             }
             Self::ProfileOwnerCatalog(_) => NODE_SCENE_PROFILE_OWNER_CATALOG_REJECTION_CODE,
-            Self::ProfileAuthoring(_) => NODE_SCENE_PROFILE_AUTHORING_REJECTION_CODE,
+            Self::ProfileAuthoring(_) | Self::ProfileRelations(_) => {
+                NODE_SCENE_PROFILE_AUTHORING_REJECTION_CODE
+            }
             Self::Aggregate(_) | Self::SceneRelations(_) => {
                 NODE_SCENE_AGGREGATE_AUTHORING_REJECTION_CODE
             }
@@ -207,18 +202,41 @@ pub(in crate::canonical_scene::store) struct SceneEvidenceCounts {
     pub(in crate::canonical_scene::store) morph_delta_count: u32,
     pub(in crate::canonical_scene::store) animation_clip_count: u32,
     pub(in crate::canonical_scene::store) animation_channel_count: u32,
-    pub(in crate::canonical_scene::store) profile_segment_count: u32,
-    pub(in crate::canonical_scene::store) profile_resource_count: u32,
-    pub(in crate::canonical_scene::store) profile_source_count: u32,
-    pub(in crate::canonical_scene::store) profile_provenance_count: u32,
-    pub(in crate::canonical_scene::store) profile_operation_count: u32,
-    pub(in crate::canonical_scene::store) profile_parent_count: u32,
-    pub(in crate::canonical_scene::store) profile_owner_count: u32,
-    pub(in crate::canonical_scene::store) profile_attachment_count: u32,
-    pub(in crate::canonical_scene::store) profile_metadata_entry_count: u32,
 }
 
 impl SceneEvidenceCounts {
+    pub(in crate::canonical_scene::store) fn from_tables(tables: &SceneTables) -> Option<Self> {
+        let nodes = tables.nodes.as_ref();
+        let spatial = tables.spatial.as_ref();
+        let appearance = tables.appearance.rows.as_ref();
+        let geometry = tables.geometry.as_ref();
+        let deformation = tables.deformation.as_ref();
+        let animation = tables.animation.as_ref();
+        let count = |value: usize| u32::try_from(value).ok();
+        Some(Self {
+            node_count: count(nodes.nodes.len())?,
+            camera_count: count(spatial.cameras.len())?,
+            light_count: count(spatial.lights.len())?,
+            image_count: count(appearance.images.len())?,
+            sampler_count: count(appearance.samplers.len())?,
+            texture_count: count(appearance.textures.len())?,
+            material_count: count(appearance.materials.len())?,
+            material_binding_count: count(appearance.bindings.len())?,
+            logical_mesh_count: count(geometry.logical_meshes.len())?,
+            primitive_count: count(geometry.primitives.len())?,
+            attribute_count: count(geometry.attributes.len())?,
+            mesh_instance_count: count(geometry.mesh_instances.len())?,
+            skin_count: count(deformation.skins.len())?,
+            logical_morph_count: count(deformation.logical_morphs.len())?,
+            morph_definition_count: count(deformation.morph_definitions.len())?,
+            primitive_deformation_count: count(deformation.primitives.len())?,
+            morph_target_count: count(deformation.morph_targets.len())?,
+            morph_delta_count: count(deformation.morph_deltas.len())?,
+            animation_clip_count: count(animation.clips.len())?,
+            animation_channel_count: count(animation.channels.len())?,
+        })
+    }
+
     pub(in crate::canonical_scene::store) fn profile_owner_layout(
         self,
     ) -> Option<crate::canonical_scene::store::production::ProfileOwnerLayout> {
