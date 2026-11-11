@@ -293,10 +293,6 @@ impl<
         self.preserve(result)
     }
 
-    #[allow(
-        clippy::result_large_err,
-        reason = "failed physical sharing retains inline evidence without another allocation"
-    )]
     pub fn try_share_storage<T: Send + Sync + 'static>(
         &mut self,
         source: &SharedRetainedStorage<T>,

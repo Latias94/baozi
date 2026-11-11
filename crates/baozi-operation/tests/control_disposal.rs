@@ -368,10 +368,6 @@ fn finish_preserves_ledger_failure_and_its_non_normalized_snapshot() {
 }
 
 #[test]
-#[allow(
-    clippy::result_large_err,
-    reason = "the fixture observes the original prefix without allocating error wrappers"
-)]
 fn final_cancellation_preserves_the_ordinary_completed_prefix_without_output() {
     let events = Arc::new(AtomicUsize::new(0));
     let observed = Arc::clone(&events);

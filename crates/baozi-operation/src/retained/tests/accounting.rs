@@ -227,10 +227,13 @@ fn shared_handles_observe_one_latched_first_event_and_exact_event_count() {
 
     let before_rejected_share = account.snapshot();
     let rejected_share = account.share_after_test_admission().unwrap_err();
-    assert!(matches!(
-        rejected_share,
-        RetainedAllocationError::AccountPoisoned(_)
-    ));
+    let RetainedAllocationError::AccountPoisoned(quarantine) = rejected_share else {
+        panic!("the later share must retain its typed quarantine cause");
+    };
+    assert_eq!(
+        Some(quarantine.first_poison_evidence()),
+        after_first.first_poison_evidence()
+    );
     assert_eq!(account.snapshot(), before_rejected_share);
 }
 
@@ -245,8 +248,12 @@ fn an_admitted_typed_lease_can_bind_after_poison_but_a_later_admission_is_reject
             AdmittedRetainedShareWork { private: () },
         )
         .unwrap();
-    account.record_poison(AccountPoisonReason::OwnershipGraphUnverified);
+    let quarantine = account.record_poison(AccountPoisonReason::OwnershipGraphUnverified);
     let poisoned = account.snapshot();
+    assert_eq!(
+        Some(quarantine.first_poison_evidence()),
+        poisoned.first_poison_evidence()
+    );
     let storage = RetainedStorageLease::from_admission(&mut admission)
         .try_bind_shared(37_u64)
         .unwrap();

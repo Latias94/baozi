@@ -96,6 +96,12 @@ removed. `DimensionPolicy::counter(attempted, consumed)` and
 `reservable_bytes(attempted, consumed, live)` retain only enforceable limits. Import's accepted Scene
 count and postprocess's Scene/evidence-member counts derive from actual returned domain owners.
 
+`LedgerSnapshot` and `ImportLedgerSnapshot` expose no `last_completed_phase()` getter. The removed
+numerical field had no writer and always yielded `None`; no replacement completion field is
+inferred from accounting rows. Real per-phase current/peak live-byte attribution remains.
+Import's session-owned `last_completed()` evidence retains actual lifecycle boundaries, including
+`DraftBuilt` and `Validated`, independently of ledger attribution and progress events.
+
 Completion does not itself end scoped ownership. A fully completed envelope must still explicitly
 finish. Forgetting a permit, including one with zero remaining units, leaves persistent ownership
 that rejects terminal finalization. Trusted wrappers may explicitly resolve a verified unfinished
@@ -301,6 +307,14 @@ replace that first cause. Original typed body detail and detailed final control 
 the owning domain boundary. A handled normal error can request rejection; swallowing a known error,
 leaving work unresolved or unwinding cannot yield successful no-output completion. Startup and
 fatal physical containment expose their original causes and do not fabricate a normal snapshot.
+
+Physical quarantine diagnostics follow
+[ADR 0044](0044-retained-physical-storage-ownership-and-account-lineage.md#account-creation-shared-state-and-observation):
+`AccountPoisoned::first_poison_evidence(self) -> AccountPoisonEvidence` preserves mandatory actual
+first evidence with its original reason and `u128` ordinal. The error has no snapshot getter or
+frozen rejection-time statistics; a later explicit account snapshot cannot recover that observation.
+Retained-charge disposition, the independent finalization reason and original typed source chains
+remain intact.
 
 ### Runtime Keys and Stable Semantics
 

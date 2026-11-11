@@ -225,7 +225,6 @@ mod tests {
                 current_administrative_bytes: BASE_EVIDENCE,
                 peak_administrative_bytes: BASE_EVIDENCE,
                 publication: PublicationState::Open,
-                last_completed_phase: None,
             },
         })))
     }

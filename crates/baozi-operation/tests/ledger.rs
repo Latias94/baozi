@@ -1,8 +1,3 @@
-#![allow(
-    clippy::result_large_err,
-    reason = "the actual ledger and direct fixtures preserve allocation-free inline failures"
-)]
-
 use baozi_operation::__retained_store_integration::authority::{
     DirectStoreOperation, RetainedStorage, RetainedStoreSharePlan, StoreExecutionPolicy,
 };

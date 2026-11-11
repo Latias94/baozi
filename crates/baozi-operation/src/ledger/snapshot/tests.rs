@@ -45,7 +45,6 @@ fn fixture<K: Copy>(key: K) -> SnapshotFixture<K> {
             current_administrative_bytes: FROZEN_EVIDENCE,
             peak_administrative_bytes: FROZEN_EVIDENCE,
             publication: PublicationState::Open,
-            last_completed_phase: None,
         },
     })));
     let catalog = vec![key];

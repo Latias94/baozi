@@ -111,10 +111,32 @@ The required ordering is:
 3. Final publication eligibility and numerical commit before poison yield already accepted owners.
    Their final move performs no further account observation or mutation.
 
-A read-only account snapshot reports current physical bytes, peak physical bytes, live allocation
-count, poison state, poison-event count, and first inert poison evidence as one account-qualified
-observation. It cannot authorize work or reconstruct ownership. The operation ledger and physical
+An explicit `PhysicalStorageAccount::snapshot()` reports current and peak retained bytes and
+allocation counts, cumulative admitted bytes and allocations, poison state, checked `u128`
+poison-event count, `poison_event_count_exact()` and `poison_event_domain_valid()` flags, and optional
+first inert poison evidence as one account-qualified observation. The snapshot's
+`first_poison_evidence(self) -> Option<AccountPoisonEvidence>` returns `None` for a healthy account.
+Poison latches the original `AccountPoisonEvidence`; later actual containment events update the
+checked count and flags without replacing that evidence. A pure later rejection records no extra
+event.
+The snapshot cannot authorize work or reconstruct ownership. The operation ledger and physical
 account remain independently linearized and expose no combined atomic snapshot.
+
+`AccountPoisoned` carries mandatory actual first evidence copied from the poisoned state under the
+original checked transition. Its `first_poison_evidence(self) -> AccountPoisonEvidence` accessor
+returns the unchanged first reason and `u128` event ordinal. Construction requires an already
+poisoned state with that evidence; it invents no evidence or fallback reason. Error construction,
+copying and destruction remain allocation-free. `Display` reports quarantine and first evidence
+without a cumulative event count; the first ordinal never denotes the total event count.
+
+`AccountPoisoned::snapshot()` and its frozen atomic rejection-time statistics are removed. This is
+a breaking diagnostic contract change; `Debug` and derived equality now reflect only the retained
+first evidence. The complete shared account state and explicit snapshot interface retain their
+statistics, count, exactness, domain flags and original first evidence.
+A later explicit `account.snapshot()` acquires the account independently and may include later
+events or releases; it cannot reconstruct the removed observation. A failed consuming operation
+may leave its caller without an account handle, so that caller's error alone no longer supplies
+those statistics.
 
 ### One Deep Physical Subsystem
 
@@ -231,6 +253,14 @@ Release follows a conservative rule:
 - uncertainty poisons the account monotonically and rejects later admission; and
 - an uncertain path returns typed fatal containment rather than a clean fallback, retry, or zero-leak
   claim.
+
+`RetainedAllocationError::AccountPoisoned` and `AccountPoisonedWithRetainedCharge` remain distinct;
+`charge_retained()` preserves this action's admitted-charge disposition. The account's first reason
+does not determine that disposition. `FinalizationContainmentError::reason()` independently records
+the fault that forced finalization to fail closed. A rejection solely due to existing quarantine
+uses the actual first account reason; a newly observed finalization fault retains its own reason
+alongside the account's unchanged first evidence. Original typed causes and `source()` chains remain
+intact, including the finalization error's account-quarantine source.
 
 A caught unwind can only produce an ordinary domain outcome after the physical protocol proves the
 required cleanup and ownership state. Double panic, `panic = "abort"`, process termination, and OOM

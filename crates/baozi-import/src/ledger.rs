@@ -423,10 +423,6 @@ impl ImportLedgerSnapshot {
             .map(ImportDimensionSnapshot::from_snapshot)
     }
 
-    pub fn last_completed_phase(&self) -> Option<ImportLedgerPhase> {
-        self.snapshot.as_ref().last_completed_phase()
-    }
-
     #[cfg(test)]
     pub(crate) fn snapshot(&self) -> &LedgerSnapshot<ImportLedgerPhase, ImportDimension> {
         self.snapshot.as_ref()

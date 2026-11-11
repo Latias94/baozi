@@ -346,12 +346,21 @@ One source-established diagnostic cut precedes the final campaign. After S5, num
 `last_completed_phase` has no writer and always returns `None`; remove it while keeping actual
 phase-byte accounting and Import session completion. `AccountPoisoned` embeds an entire account
 statistics snapshot, but its sole product reader needs only original first evidence. Narrow it to
-that optional inert evidence without allocation, keeping all real account state, independent
+that original mandatory inert evidence without allocation, keeping all real account state, independent
 finalization reason, retained-charge classification and error-source ownership. This deliberately
 retires atomic rejection-time statistics from the error accessor/Display/Debug/Eq contract; a later
 explicit account snapshot is not the same observation. Qualify it as a separate source unit with
 actual poison/control/lifetime tests and ordinary comparison. A smaller error is not itself a
 runtime attribution or target win.
+
+This cut is implemented in the [compact runtime diagnostics review](../reviews/2026-11-12-compact-runtime-diagnostics.md).
+The existing Poisoned state already guarantees first evidence, so no absent-evidence state or
+fallback remains. Operation 342 and the integrated workspace 2,989/six skips pass. Actual native
+compiler layouts show default runtime errors 128 → 64 bytes and quarantine errors 112 → 32 bytes,
+with the explicit account snapshot unchanged at 112 bytes. Two ordinary55 rounds establish one
+repeated large-OBJ pipeline gain (about 5–6.5%) and no repeated regression, with 19/55 still over3x
+in each round. All workspace/docs/strict lint/consumer/fuzz/ten-archive checks pass. The diagnostic
+implementation is complete; its final full110/RSS comparison and absolute acceptance remain open.
 
 Run the parent workspace/consumer/doctest/strict Clippy/fmt/package checks once after the changed
 source stabilizes. Use the existing independent-format archive rehearsal. Update docs/examples and

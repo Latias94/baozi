@@ -195,10 +195,6 @@ where
         })
     }
 
-    #[allow(
-        clippy::result_large_err,
-        reason = "terminal containment must return its original inline evidence without allocation"
-    )]
     pub fn finish_output<T, G>(
         self,
         candidate: Option<(StoreOutputOrigin, T)>,
@@ -210,10 +206,6 @@ where
     }
 
     /// Settles the original invocation without reserving a generation or publication identity.
-    #[allow(
-        clippy::result_large_err,
-        reason = "terminal containment must return its original inline evidence without allocation"
-    )]
     pub fn finish_without_output(
         self,
         requested: Option<u32>,
@@ -227,10 +219,6 @@ where
         )
     }
 
-    #[allow(
-        clippy::result_large_err,
-        reason = "terminal containment must return its original inline evidence without allocation"
-    )]
     fn finish<T, G>(
         mut self,
         candidate: Option<(StoreOutputOrigin, T)>,

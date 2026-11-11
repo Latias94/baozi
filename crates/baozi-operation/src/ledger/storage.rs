@@ -103,22 +103,22 @@ impl<P, D> SelectedStorageRead<'_, P, D> {
             self.0.phase_snapshot_staging.len(),
         )
     }
-    pub(super) fn view(&self) -> StorageView<'_, P, D> {
+    pub(super) fn view(&self) -> StorageView<'_, D> {
         self.0.view()
     }
 }
 
 impl<P, D> SelectedStorageWrite<'_, P, D> {
-    pub(super) fn view(&self) -> StorageView<'_, P, D> {
+    pub(super) fn view(&self) -> StorageView<'_, D> {
         self.0.view()
     }
-    pub(super) fn view_mut(&mut self) -> StorageViewMut<'_, P, D> {
+    pub(super) fn view_mut(&mut self) -> StorageViewMut<'_, D> {
         self.0.view_mut()
     }
 }
 
 impl<P, D> Deref for SelectedStorageRead<'_, P, D> {
-    type Target = LedgerHeader<P>;
+    type Target = LedgerHeader;
 
     fn deref(&self) -> &Self::Target {
         self.view().header
@@ -126,7 +126,7 @@ impl<P, D> Deref for SelectedStorageRead<'_, P, D> {
 }
 
 impl<P, D> Deref for SelectedStorageWrite<'_, P, D> {
-    type Target = LedgerHeader<P>;
+    type Target = LedgerHeader;
 
     fn deref(&self) -> &Self::Target {
         self.view().header
@@ -293,42 +293,42 @@ impl<P, D> DynamicStorage<P, D> {
     }
 }
 
-pub(super) struct StorageView<'storage, P, D> {
+pub(super) struct StorageView<'storage, D> {
     pub(super) dimensions: &'storage [DimensionEntry<D>],
     pub(super) phase_states: &'storage [PhaseState],
-    pub(super) header: &'storage LedgerHeader<P>,
+    pub(super) header: &'storage LedgerHeader,
 }
 
-pub(super) struct StorageViewMut<'storage, P, D> {
+pub(super) struct StorageViewMut<'storage, D> {
     pub(super) dimensions: &'storage mut [DimensionEntry<D>],
     pub(super) phase_states: &'storage mut [PhaseState],
-    pub(super) header: &'storage mut LedgerHeader<P>,
+    pub(super) header: &'storage mut LedgerHeader,
 }
 
-impl<P, D> Deref for StorageView<'_, P, D> {
-    type Target = LedgerHeader<P>;
+impl<D> Deref for StorageView<'_, D> {
+    type Target = LedgerHeader;
 
     fn deref(&self) -> &Self::Target {
         self.header
     }
 }
 
-impl<P, D> Deref for StorageViewMut<'_, P, D> {
-    type Target = LedgerHeader<P>;
+impl<D> Deref for StorageViewMut<'_, D> {
+    type Target = LedgerHeader;
 
     fn deref(&self) -> &Self::Target {
         self.header
     }
 }
 
-impl<P, D> DerefMut for StorageViewMut<'_, P, D> {
+impl<D> DerefMut for StorageViewMut<'_, D> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.header
     }
 }
 
 impl<P, D> LedgerState<P, D> {
-    pub(super) fn view(&self) -> StorageView<'_, P, D> {
+    pub(super) fn view(&self) -> StorageView<'_, D> {
         StorageView {
             dimensions: &self.dimensions,
             phase_states: &self.phase_states,
@@ -336,7 +336,7 @@ impl<P, D> LedgerState<P, D> {
         }
     }
 
-    pub(super) fn view_mut(&mut self) -> StorageViewMut<'_, P, D> {
+    pub(super) fn view_mut(&mut self) -> StorageViewMut<'_, D> {
         StorageViewMut {
             dimensions: &mut self.dimensions,
             phase_states: &mut self.phase_states,
@@ -346,7 +346,7 @@ impl<P, D> LedgerState<P, D> {
 }
 
 impl<P, D> Deref for LedgerState<P, D> {
-    type Target = LedgerHeader<P>;
+    type Target = LedgerHeader;
 
     fn deref(&self) -> &Self::Target {
         &self.header

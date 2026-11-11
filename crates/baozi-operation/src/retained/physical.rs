@@ -361,41 +361,55 @@ impl AccountLinearState {
     }
 
     pub(super) fn poisoned_error(&self) -> Option<AccountPoisoned> {
-        matches!(self.poison, AccountPoisonState::Poisoned { .. })
-            .then(|| AccountPoisoned::new((*self).snapshot()))
+        match self.poison {
+            AccountPoisonState::Healthy => None,
+            AccountPoisonState::Poisoned { first_evidence, .. } => {
+                Some(AccountPoisoned::new(first_evidence))
+            }
+        }
     }
 
     pub(super) fn record_poison(&mut self, reason: AccountPoisonReason) -> AccountPoisoned {
         let event_limit =
             u128::from(self.admitted_retained_owners) + u128::from(self.admitted_account_actions);
-        self.poison = match self.poison {
-            AccountPoisonState::Healthy => AccountPoisonState::Poisoned {
-                event_count: 1,
-                count_exact: true,
-                event_domain_valid: event_limit >= 1,
-                first_evidence: AccountPoisonEvidence::new(reason, 1),
-            },
+        let (poison, first_evidence) = match self.poison {
+            AccountPoisonState::Healthy => {
+                let first_evidence = AccountPoisonEvidence::new(reason, 1);
+                (
+                    AccountPoisonState::Poisoned {
+                        event_count: 1,
+                        count_exact: true,
+                        event_domain_valid: event_limit >= 1,
+                        first_evidence,
+                    },
+                    first_evidence,
+                )
+            }
             AccountPoisonState::Poisoned {
                 event_count,
                 count_exact,
                 event_domain_valid,
                 first_evidence,
-            } => match event_count.checked_add(1) {
-                Some(next) => AccountPoisonState::Poisoned {
-                    event_count: next,
-                    count_exact,
-                    event_domain_valid: event_domain_valid && next <= event_limit,
-                    first_evidence,
-                },
-                None => AccountPoisonState::Poisoned {
-                    event_count,
-                    count_exact: false,
-                    event_domain_valid: false,
-                    first_evidence,
-                },
-            },
+            } => {
+                let poison = match event_count.checked_add(1) {
+                    Some(next) => AccountPoisonState::Poisoned {
+                        event_count: next,
+                        count_exact,
+                        event_domain_valid: event_domain_valid && next <= event_limit,
+                        first_evidence,
+                    },
+                    None => AccountPoisonState::Poisoned {
+                        event_count,
+                        count_exact: false,
+                        event_domain_valid: false,
+                        first_evidence,
+                    },
+                };
+                (poison, first_evidence)
+            }
         };
-        AccountPoisoned::new(self.snapshot())
+        self.poison = poison;
+        AccountPoisoned::new(first_evidence)
     }
 }
 

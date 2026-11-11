@@ -844,10 +844,6 @@ fn service_return_does_not_classify_unwind_owned_by_the_registry() {
 }
 
 #[test]
-#[allow(
-    clippy::result_large_err,
-    reason = "the fixture preserves the original semantic owner and inline runtime failure"
-)]
 fn service_semantic_error_keeps_its_owner_and_stops_later_borrows_without_polling() {
     #[derive(Debug)]
     enum Error {

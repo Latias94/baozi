@@ -519,9 +519,7 @@ fn aggregate_reservation_preflight_enforces_operation_headroom_without_mutation(
     assert_eq!(ledger.test_probe().current_live_bytes(), 0);
 }
 
-fn phase_shape_probe(
-    ledger: &Ledger<Owner, Phase, Dimension>,
-) -> (Vec<usize>, Option<Phase>, u64, u64) {
+fn phase_shape_probe(ledger: &Ledger<Owner, Phase, Dimension>) -> (Vec<usize>, u64, u64) {
     let state = ledger.state.read();
     (
         state
@@ -529,7 +527,6 @@ fn phase_shape_probe(
             .iter()
             .map(|entry| entry.state_position)
             .collect(),
-        state.last_completed_phase,
         state.current_administrative_bytes,
         state.peak_administrative_bytes,
     )

@@ -783,11 +783,11 @@ pub(crate) struct LedgerState<P, D> {
     phase_states: Vec<PhaseState>,
     dimension_snapshot_staging: Vec<(D, DimensionSnapshot)>,
     phase_snapshot_staging: Vec<(P, PhaseSnapshot)>,
-    header: LedgerHeader<P>,
+    header: LedgerHeader,
 }
 
 #[derive(Debug)]
-pub(crate) struct LedgerHeader<P> {
+pub(crate) struct LedgerHeader {
     current_live_bytes: u64,
     peak_live_bytes: u64,
     active_reservations: u64,
@@ -797,7 +797,6 @@ pub(crate) struct LedgerHeader<P> {
     current_administrative_bytes: u64,
     peak_administrative_bytes: u64,
     publication: PublicationState,
-    last_completed_phase: Option<P>,
 }
 
 struct ReservationPositions<D> {
@@ -970,7 +969,6 @@ where
                 current_administrative_bytes,
                 peak_administrative_bytes,
                 publication: PublicationState::Open,
-                last_completed_phase: None,
             },
         };
         for phase in phases {
@@ -1063,7 +1061,7 @@ where
 
     fn tighten_policy_in(
         work: &mut work::WorkView<'_, D>,
-        storage: &mut StorageViewMut<'_, P, D>,
+        storage: &mut StorageViewMut<'_, D>,
         position: usize,
         dimension: D,
         upper_bound: DimensionPolicy,
@@ -1108,7 +1106,7 @@ where
     }
 
     fn ensure_storage_admission_header(
-        state: &LedgerHeader<P>,
+        state: &LedgerHeader,
         admission: StorageAdmission,
     ) -> Result<(), LedgerCause<D>> {
         match (state.publication, admission) {
@@ -1215,7 +1213,7 @@ where
         ))
     }
 
-    fn apply_reservation(state: &mut StorageViewMut<'_, P, D>, projection: &ReservationProjection) {
+    fn apply_reservation(state: &mut StorageViewMut<'_, D>, projection: &ReservationProjection) {
         let ReservationProjection {
             dimension_position,
             dimension_live,
@@ -1238,7 +1236,7 @@ where
 
     fn project_reservation_in(
         operation_live_byte_limit: u64,
-        state: &StorageView<'_, P, D>,
+        state: &StorageView<'_, D>,
         dimension: D,
         bytes: u64,
         reservation_count: NonZeroU64,
@@ -1357,7 +1355,7 @@ where
     }
 
     fn resize_storage_in(
-        state: &mut StorageViewMut<'_, P, D>,
+        state: &mut StorageViewMut<'_, D>,
         operation_live_byte_limit: u64,
         reservation: &mut ReservationCore<O, P, D>,
         bytes: u64,
@@ -1570,7 +1568,7 @@ where
         reason = "one atomic storage transition receives its current limit and already-bound source and target positions"
     )]
     fn transition_storage_in(
-        state: &mut StorageViewMut<'_, P, D>,
+        state: &mut StorageViewMut<'_, D>,
         operation_live_byte_limit: u64,
         reservations: &mut [LiveReservation<O, P, D>],
         phase: P,
@@ -1847,7 +1845,7 @@ where
         Self::ensure_open_header(&state.header)
     }
 
-    fn ensure_open_header(state: &LedgerHeader<P>) -> Result<(), LedgerCause<D>> {
+    fn ensure_open_header(state: &LedgerHeader) -> Result<(), LedgerCause<D>> {
         match state.publication {
             PublicationState::Open => Ok(()),
             PublicationState::Closing => Err(LedgerCause::PublicationAlreadyPending),
@@ -1874,8 +1872,8 @@ fn release_positioned_locked<P, D>(
     );
 }
 
-fn release_positioned_in<P, D>(
-    state: &mut StorageViewMut<'_, P, D>,
+fn release_positioned_in<D>(
+    state: &mut StorageViewMut<'_, D>,
     phase_position: usize,
     dimension_position: usize,
     bytes: u64,
@@ -1890,8 +1888,8 @@ fn release_positioned_in<P, D>(
     }
 }
 
-fn release_positioned_bytes_in<P, D>(
-    state: &mut StorageViewMut<'_, P, D>,
+fn release_positioned_bytes_in<D>(
+    state: &mut StorageViewMut<'_, D>,
     phase_position: usize,
     dimension_position: usize,
     bytes: u64,
@@ -2140,14 +2138,14 @@ pub(crate) fn capacity_bytes<T>(values: &Vec<T>) -> Result<u64, CapacityPlanErro
     u64::try_from(bytes).map_err(|_| CapacityPlanError::CapacityOverflow)
 }
 
-fn release_evidence<P>(state: &mut LedgerHeader<P>, bytes: u64) {
+fn release_evidence(state: &mut LedgerHeader, bytes: u64) {
     state.current_administrative_bytes = state.current_administrative_bytes.saturating_sub(bytes);
 }
 
 /// Retires operation attribution at joint publication; allocation-bound physical leases remain
 /// inside the actual output owners. Classification is accumulated in the existing catalog rows,
 /// so terminal storage grows with neither dependency count nor path count.
-fn release_retained_output_attributions<P, D>(state: &mut StorageViewMut<'_, P, D>) {
+fn release_retained_output_attributions<D>(state: &mut StorageViewMut<'_, D>) {
     state.current_live_bytes -= state.retained_output_bytes;
     state.active_reservations -= state.retained_output_reservations;
     for entry in state.dimensions.iter_mut() {

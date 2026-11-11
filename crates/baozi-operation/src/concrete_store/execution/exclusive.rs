@@ -747,10 +747,6 @@ impl<
         })
     }
 
-    #[allow(
-        clippy::result_large_err,
-        reason = "failed physical admission retains inline evidence without another allocation"
-    )]
     fn reserve_backing(
         &mut self,
         phase: P,

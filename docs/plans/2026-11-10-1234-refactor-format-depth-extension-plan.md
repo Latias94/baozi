@@ -35,8 +35,10 @@ remain above 3x in both rounds. S5's qualified direct edits remove the generic p
 and establish one repeated OBJ preparation gain with no repeated regression, while 19/55 still
 exceed 3x in each round. The final numerical cleanup removes zero-only publication columns/limits
 and the single-value work role; all checks pass, and two affected comparisons establish no repeated
-time change with 20/19 paths still over 3x. S6 diagnostic-residue work and absolute acceptance remain
-outstanding; the active goal stays unfinished.
+time change with 20/19 paths still over 3x. S6's diagnostic cut retains original quarantine causes
+without copied full account statistics and removes empty phase metadata. All checks pass; its two
+affected rounds establish one large-OBJ pipeline gain and no repeated regression, still 19/19 over3x.
+Final integrated full110/RSS and absolute acceptance remain outstanding; the active goal is unfinished.
 
 ---
 

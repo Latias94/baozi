@@ -406,17 +406,17 @@ impl PhysicalStorageAccountSnapshot {
 /// Typed rejection returned when a physical account has been quarantined.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AccountPoisoned {
-    snapshot: PhysicalStorageAccountSnapshot,
+    first_evidence: AccountPoisonEvidence,
 }
 
 impl AccountPoisoned {
-    pub(super) const fn new(snapshot: PhysicalStorageAccountSnapshot) -> Self {
-        Self { snapshot }
+    pub(super) const fn new(first_evidence: AccountPoisonEvidence) -> Self {
+        Self { first_evidence }
     }
 
-    /// Returns the atomic account snapshot observed by the rejected transition.
-    pub const fn snapshot(self) -> PhysicalStorageAccountSnapshot {
-        self.snapshot
+    /// Returns the original first quarantine evidence captured by the checked transition.
+    pub const fn first_poison_evidence(self) -> AccountPoisonEvidence {
+        self.first_evidence
     }
 }
 
@@ -424,20 +424,14 @@ impl fmt::Display for AccountPoisoned {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "physical storage account is poisoned after {} containment event(s)",
-            self.snapshot.poison_event_count
+            "physical storage account is poisoned; first containment event {}: {:?}",
+            self.first_evidence.event_ordinal(),
+            self.first_evidence.reason(),
         )
     }
 }
 
 impl std::error::Error for AccountPoisoned {}
-
-pub(super) fn quarantined_account_reason(account: AccountPoisoned) -> AccountPoisonReason {
-    account.snapshot().first_poison_evidence().map_or(
-        AccountPoisonReason::OwnershipGraphUnverified,
-        AccountPoisonEvidence::reason,
-    )
-}
 
 /// Fatal finalization containment after the account became quarantined.
 ///
@@ -455,7 +449,7 @@ impl FinalizationContainmentError {
     }
 
     pub(super) fn from_quarantine(account: AccountPoisoned) -> Self {
-        let reason = quarantined_account_reason(account);
+        let reason = account.first_poison_evidence().reason();
         Self::new(account, reason)
     }
 

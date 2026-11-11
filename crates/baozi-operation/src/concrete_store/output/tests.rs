@@ -1,8 +1,3 @@
-#![allow(
-    clippy::result_large_err,
-    reason = "actual storage construction fixtures preserve allocation-free inline failures"
-)]
-
 use super::*;
 use crate::concrete_store::tests::{
     TestOperation, TestOwner, TestProgress, TestUnit, direct_limits, direct_operation,

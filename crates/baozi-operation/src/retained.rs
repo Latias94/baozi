@@ -1,10 +1,5 @@
 //! Physical storage and one consuming numerical invocation for retained Scene data.
 
-#![allow(
-    clippy::result_large_err,
-    reason = "bounded poison snapshots stay inline so containment never needs a failure-path allocation"
-)]
-
 mod account;
 mod allocation;
 mod evidence;

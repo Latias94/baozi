@@ -23,6 +23,10 @@ impl<T, D> RetainedShareWorkCompletionFailure<T, D> {
 /// Static completion adapter for the single physical clone/typed-handle implementation.
 /// Each caller lends its existing numeric frame through the admitted borrowed work.
 pub(crate) trait AdmittedShareWork<D>: Sized {
+    #[allow(
+        clippy::result_large_err,
+        reason = "failed completion owns the actual shared storage until its cleanup is resolved"
+    )]
     fn try_share_storage<T>(
         self,
         source: &crate::retained::SharedRetainedStorage<T>,

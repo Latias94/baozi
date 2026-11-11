@@ -23,6 +23,18 @@ last real owner releases storage. Physical release destroys storage before refun
 and uncertain cleanup retains charge and account poison. These source contracts do not establish
 integrated build acceptance or a performance result.
 
+Account quarantine exposes mandatory actual first evidence through
+`AccountPoisoned::first_poison_evidence(self) -> AccountPoisonEvidence`, preserving its original
+reason and `u128` ordinal. The error has no snapshot getter or rejection-time statistics; Display
+reports first evidence without a cumulative count. Full explicit account snapshots remain a
+separate observation and cannot recover the removed rejection-time facts. Retained-charge
+disposition, the independent finalization reason and original source chains remain intact under
+[the physical ownership contract](https://github.com/Latias94/baozi/blob/main/docs/adr/0044-retained-physical-storage-ownership-and-account-lineage.md).
+
+`LedgerSnapshot` and `ImportLedgerSnapshot` have no `last_completed_phase()` getter; the removed
+numerical field always contained `None`. Actual phase current/peak byte attribution and Import's
+session-owned `last_completed()` boundaries, including `DraftBuilt` and `Validated`, remain.
+
 See the [API tiers](https://github.com/Latias94/baozi/blob/main/docs/adr/0006-public-api-versioning-and-crate-stability-policy.md),
 [operation accounting contract](https://github.com/Latias94/baozi/blob/main/docs/adr/0047-operation-ledger-evidence-and-resource-accounting.md),
 [format support matrix](https://github.com/Latias94/baozi/blob/main/docs/formats/support-matrix.md), and

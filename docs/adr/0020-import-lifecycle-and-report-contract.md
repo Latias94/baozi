@@ -1,7 +1,7 @@
 ---
 status: superseded
 date: 2026-07-09
-updated: 2026-11-11
+updated: 2026-11-12
 authors:
   - Codex
 decision_type: architecture
@@ -188,7 +188,7 @@ Only the ready pair may enter the first retained allocator and fallibly
 allocate/bind the envelope. The session remains externally unaccepted until both planes succeed, so
 session acceptance is atomic even though the two accounting planes remain independently linearized.
 Its fixed `FallbackHeader<P>` carries `schema_revision`, Baozi-owned inert
-`terminal_cause`, optional `last_completed_phase`, `dimension_count`, `phase_count`, and the
+`terminal_cause`, `dimension_count`, `phase_count`, and the
 operation-wide `current_live_bytes`, `peak_live_bytes`, `active_reservations`,
 `current_evidence_bytes`, and `peak_evidence_bytes`. The global fields are stored facts; neither the
 per-dimension nor per-phase cells can reconstruct the operation-wide peaks or evidence-storage
@@ -365,7 +365,7 @@ The state diagram is internal authority flow, not a public mutable state machine
 Three sealed phase vocabularies are intentionally distinct:
 
 - `ImportPhaseEvidence` is the coarse authority boundary retained as `last_completed` in an outcome;
-- `ImportLedgerPhase` attributes current/high-water reservations and attempted/consumed work; and
+- `ImportLedgerPhase` attributes current/peak live bytes; and
 - `ImportProgressPhase` labels transient observer events.
 
 The session owns all three import vocabularies. `baozi-operation` stores owner-supplied phase keys but
@@ -384,6 +384,12 @@ Formats without a distinct backend or normalized model simply never enter those 
 phases; they do not fabricate lifecycle milestones. Failure retains the last boundary completed before
 the failing work. Outcome finalization does not create a later public phase because the report or
 failure itself proves finalization.
+
+The numerical `last_completed_phase()` getters on `LedgerSnapshot` and `ImportLedgerSnapshot` are
+removed with their never-written field, which always yielded `None`. Actual current/peak byte
+attribution by ledger phase remains. The session's `last_completed()` evidence still advances at
+real lifecycle boundaries, including `DraftBuilt` and `Validated`; it is not reconstructed from
+ledger rows or progress events.
 
 ### DetectionScope Capabilities
 
@@ -748,10 +754,10 @@ Final publication eligibility is still part of preparation and is the only falli
 closed `JointCommitIntent` exists. It checks the shared account poison latch under ADR 0044's
 linearization state before any destination commitment or exact wrapper is exposed. Poison-first,
 including a poison that follows an earlier successful start/retain admission, returns
-`FinalizationContainmentError`, exposes the shared account poison snapshot/count/evidence, publishes
-no prepared terminal, and makes handoff unreachable. If publication eligibility linearizes first,
-the same call infallibly returns the already authorized exact wrapper; pure handoff performs no new
-account check.
+`FinalizationContainmentError`, preserves the account's mandatory actual first poison evidence and
+the independent finalization reason, publishes no prepared terminal, and makes handoff unreachable.
+If publication eligibility linearizes first, the same call infallibly returns the already authorized
+exact wrapper; pure handoff performs no new account check.
 
 The session creates one assembly-independent minimal terminal envelope before primary IO. It is
 already allocated, bound to the session's physical account, and admitted for one fixed-size failure
@@ -783,9 +789,18 @@ deallocation, lease release, or attribution release cannot be verified, the fina
 one of those three exact prepared forms. It keeps the uncertain payload, physical lease, and operation
 attribution coupled, marks the affected operation/account/extension path poisoned, and returns a
 fixed Baozi-owned `FinalizationContainmentError`. The physical account latch/count/fixed first
-evidence is updated atomically under its counter lock. That error carries only a stable reason and
-read-only account-poison snapshot; it publishes no `ImportFailure`, minimal fallback, operation-ledger snapshot, or zero-leak
-claim, and it performs no optimistic refund. Double panic, `panic = "abort"`, process exit, and OOM
+evidence is updated atomically under its counter lock. The error preserves its independent
+`reason()` and original `source()` chain. Its `account_poisoned()` value exposes mandatory actual
+first evidence through `AccountPoisoned::first_poison_evidence(self) -> AccountPoisonEvidence`,
+preserving the original reason and `u128` ordinal without a fallback. `AccountPoisoned::snapshot()`
+and atomic rejection-time statistics are removed; Display no longer reports a cumulative event
+count, and the first ordinal is not a total count. Full shared account state, explicit statistics,
+count, exactness and domain flags remain under
+[ADR 0044](0044-retained-physical-storage-ownership-and-account-lineage.md#account-creation-shared-state-and-observation).
+A later explicit `account.snapshot()` may include later events or releases and cannot reproduce
+the removed observation; a failed consuming caller may no longer hold an account handle. The error
+publishes no `ImportFailure`, minimal fallback, operation-ledger snapshot, or zero-leak claim, and
+it performs no optimistic refund. Double panic, `panic = "abort"`, process exit, and OOM
 have no in-process terminal guarantee and require process isolation.
 
 ### Success Outcome
@@ -973,11 +988,11 @@ Negative:
 | Session-before-IO | Invalid requests create no session and perform zero IO; a primary-open failure observes one created session and one finalizer. |
 | Session bootstrap | Invalid/zero/exact account-factory and physical limits plus shared account-poison start admission, key normalization, count conversion, complete `FallbackDimensionCell<D>`/`FallbackPhaseCell<P>` `Layout::array`, ordered semantic `Layout::extend`/`pad_to_align`, per-actual-allocation `CapacityPlan`, and aggregate requested-envelope/block checked sum either return one allocation-free `SessionStartError` with zero accepted session/IO or produce a private ready pair. Tests prove one complete ledger aggregate admission, then one complete physical aggregate admission, no nested locks or shared cross-plane linearization point, deterministic first-plane rollback only on typed no-mutation second-plane rejection, coupled fail-closed containment on panic/post-mutation poison/uncertain disposition, and zero retained allocator entry until both succeed. A poison-first typed account rejection leaves no accepted ledger/work/IO/refcount/allocator state. No dimension-only, unchecked `size_of`, or aggregate-layout-as-single-backing formula is accepted. |
 | Startup retained outcome | Operation integration fixtures prove every retained-start failure returns one `SessionStartError` with no accepted session or terminal, while successful startup supplies the exact baseline required for later downgrade. Retained builder containment after startup returns `FinalizationContainmentError`; physical cleanup conformance remains ADR 0044's test authority. |
-| Fallback evidence ownership | Compile-fail, shape, and plugin-unload tests prove each cell contains one inert Baozi-owned copied key plus its snapshot; keys have no `Drop`, external/plugin object, trait object/vtable, or function pointer and are normalized before the first ledger entry. The Baozi-owned result/evidence owner keeps the process-local `StoreKeyDomain` anchor and immutable normalized mapping through query lifetime; plugins receive only host-minted keys. Brand variation leaves semantic transcripts, digests, wire values, cache/build identities, and user-visible meaning unchanged. `FallbackHeader<P>` retains schema revision, terminal cause, last completed phase, counts, operation-wide current/peak live bytes, active reservations, and current/peak evidence-storage bytes; no global field is reconstructed from cells. Prepared minimal fallback has zero current live, active reservations, and current evidence storage, preserves both peaks, and remains queryable without plugin code. |
+| Fallback evidence ownership | Compile-fail, shape, and plugin-unload tests prove each cell contains one inert Baozi-owned copied key plus its snapshot; keys have no `Drop`, external/plugin object, trait object/vtable, or function pointer and are normalized before the first ledger entry. The Baozi-owned result/evidence owner keeps the process-local `StoreKeyDomain` anchor and immutable normalized mapping through query lifetime; plugins receive only host-minted keys. Brand variation leaves semantic transcripts, digests, wire values, cache/build identities, and user-visible meaning unchanged. `FallbackHeader<P>` retains schema revision, terminal cause, counts, operation-wide current/peak live bytes, active reservations, and current/peak evidence-storage bytes; no global field is reconstructed from cells. Prepared minimal fallback has zero current live, active reservations, and current evidence storage, preserves both peaks, and remains queryable without plugin code. |
 | Pre-session panic | Submitted-layer codec panic is one bounded `RequestError`; default-codec panic prevents snapshot creation as `RegistryBuildError`; both have zero sessions, finalizers, import ledgers, diagnostic streams, and asset opens. |
 | Single finalization | After session creation, success, every failure phase, cancellation, and caught unwind call the outcome finalizer exactly once; it returns one report/failure when cleanup is proved or one fatal containment error when release remains uncertain. Abort/double-panic/exit/OOM are asserted only by the isolating parent process. |
 | Success report atomicity | Injected failures at every success-preparation allocation, validation, freeze-permit issue, core generation reservation/split, destination-intent/accounting, product-graph, account-brand/poison eligibility, cancellation, and transition point publish no partial field or generation. Rejection/exhaustion consumes no nonce and downgrades to rich failure; later failure drops the core handoff token and may burn a successful reservation. Poison-first eligibility returns fatal containment with no exact wrapper. Exact operation success applies canonical/evidence commitments and reaches zero operation live, then the import-private paired core token permits only pure consuming proof handoff. |
-| Account poison race | Barrier tests force poison-first and start/retain-first orderings across multiple explicit-account clones. Poison-first returns `SessionStartError::AccountPoisoned` with zero work/counter/IO/refcount/allocator deltas. Start/retain-first keeps the admitted charge, rejects every later retain/share, records the same account poison/count/evidence in all snapshots, and returns `FinalizationContainmentError` during final preparation with no report/failure prepared handoff. Source/API tests find no reset/unpoison/reuse/ignore route. |
+| Account poison race | Barrier tests force poison-first and start/retain-first orderings across multiple explicit-account clones. Poison-first returns `SessionStartError::AccountPoisoned` with zero work/counter/IO/refcount/allocator deltas. Start/retain-first keeps the admitted charge, rejects every later retain/share, preserves the shared latch/count/flags and original first evidence in explicit account snapshots, and returns `FinalizationContainmentError` during final preparation with no report/failure prepared handoff. Typed quarantine errors retain the mandatory original first reason and `u128` ordinal without rejection-time statistics. Source/API tests find no reset/unpoison/reuse/ignore route. |
 | Failure outcome atomicity | Ordinary failures, including generation rejection/exhaustion, prepare zero canonical commitment, one exact bounded outcome-evidence commitment, and zero operation live before one pure handoff exposes the domain-unexposed owner as `PublishedOutcomeEvidence`; their wrappers structurally contain no reservation. |
 | Failure-publication-failure atomicity | Injected failure to append/validate/prepare rich-failure evidence or invalid root/equivalent non-unwind integrity fault publishes only the assembly-independent pre-admitted minimal terminal envelope after verified candidate cleanup with intact `StartupBaselineOwner`, zero committed canonical output, zero operation live, no public generation, and no recursive allocation. A generation-reservation fault remains ordinary rich failure. Retained candidate/report builder panic, ownership mismatch, or uncertain release keeps the exact affected owners/charges/attributions coupled, poisons the path, and returns `FinalizationContainmentError` without fallback/refund/zero-leak claim. |
 | Prepared handoff API | API-shape and instrumentation prove safely completed operation preparation returns exact `PreparedSuccess`, `PreparedRichFailure`, or `PreparedMinimalFallback`, not one success-capable opaque wrapper. No operation wrapper owns pending/live/prepared-attribution tokens or a core generation value. Only the import-private exact success aggregate pairs operation success with one core handoff token. Its two consuming moves cannot allocate, classify terminal state, validate, poll control, invoke a callback, reclassify attribution, mutate a counter/account, return `Result`, or panic. Dropping that aggregate burns its gap and destroys domain-unexposed owners in storage-before-account order without reopening the ledger or exposing a terminal. `FinalizationContainmentError` is a distinct pre-prepared fatal result. |

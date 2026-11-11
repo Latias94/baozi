@@ -41,6 +41,10 @@ impl StoreOutputLineage {
         })
     }
 
+    #[allow(
+        clippy::result_large_err,
+        reason = "the sharing callback preserves the actual retained owner on failed completion"
+    )]
     pub(crate) fn share_storage_with<T, D, W>(
         &self,
         account: &PhysicalStorageAccount,

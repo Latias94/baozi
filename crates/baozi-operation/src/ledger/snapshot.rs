@@ -66,7 +66,6 @@ impl PhaseSnapshot {
 pub struct LedgerSnapshot<P, D> {
     dimensions: Vec<(D, DimensionSnapshot)>,
     phases: Vec<(P, PhaseSnapshot)>,
-    last_completed_phase: Option<P>,
     current_live_bytes: u64,
     peak_live_bytes: u64,
     active_reservations: u64,
@@ -84,11 +83,6 @@ impl<P: Copy + Ord, D: Copy + Ord> LedgerSnapshot<P, D> {
     #[cfg(test)]
     pub(crate) fn has_exact_administrative_coverage(&self) -> bool {
         self.covered_administrative_bytes == Some(self.current_administrative_bytes)
-    }
-
-    /// Returns the latest phase explicitly completed by the operation owner.
-    pub const fn last_completed_phase(&self) -> Option<P> {
-        self.last_completed_phase
     }
 
     /// Returns evidence for one owner-defined dimension.
@@ -377,7 +371,6 @@ where
     let snapshot = LedgerSnapshot {
         dimensions: std::mem::take(&mut assembly.dimensions),
         phases: std::mem::take(&mut assembly.phases),
-        last_completed_phase: state.last_completed_phase,
         current_live_bytes: state.current_live_bytes,
         peak_live_bytes: state.peak_live_bytes,
         active_reservations: state.active_reservations,
@@ -390,7 +383,7 @@ where
 }
 
 pub(super) struct SnapshotRows<'rows, P, D> {
-    pub(super) storage: StorageView<'rows, P, D>,
+    pub(super) storage: StorageView<'rows, D>,
     pub(super) phases: &'rows [PhaseEntry<P>],
     pub(super) work_rows: &'rows [WorkEntry<D>],
     pub(super) work_header: &'rows WorkHeader,
@@ -520,7 +513,6 @@ where
     LedgerSnapshot {
         dimensions: std::mem::take(&mut state.dimension_snapshot_staging),
         phases: std::mem::take(&mut state.phase_snapshot_staging),
-        last_completed_phase: state.last_completed_phase,
         current_live_bytes: state.current_live_bytes,
         peak_live_bytes: state.peak_live_bytes,
         active_reservations: state.active_reservations,
