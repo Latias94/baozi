@@ -275,15 +275,6 @@ impl<PP, U, D: Copy + Ord + fmt::Debug> RetainedFailureWorkBinding<'_, PP, U, D>
         self.0
             .build(root, |control| action(RetainedFailureWorkControl(control)))
     }
-
-    pub(crate) fn validate<O: OperationOwner, P: Copy + Ord>(
-        self,
-        root: &mut RetainedWorkRoot<'_, O, P, D>,
-        action: impl for<'a> FnOnce(RetainedFailureWorkControl<'a, O, P, PP, U, D>) -> bool,
-    ) -> bool {
-        self.0
-            .validate(root, |control| action(RetainedFailureWorkControl(control)))
-    }
 }
 
 impl<O: OperationOwner, P: Copy + Ord, PP, U, D: Copy + Ord + fmt::Debug>

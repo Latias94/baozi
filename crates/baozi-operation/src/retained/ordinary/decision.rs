@@ -204,26 +204,6 @@ where
             ClosureDecision::Evidence(self.loan.validate_rich_failure(evidence, validate));
         RetainedAssemblyDecision { set_id, closure }
     }
-
-    pub(crate) fn validate_evidence_controlled_decision<ET>(
-        &mut self,
-        evidence: OutcomeEvidenceRetainedSlot<EB, ET>,
-        validate: impl for<'session, 'control> FnOnce(
-            &mut RetainedEvidenceClosureSession<'session, EB>,
-            OutcomeEvidenceRetainedSlot<EB, ET>,
-            RetainedFailureWorkControl<'control, O, P, PP, U, D>,
-        ) -> bool,
-    ) -> RetainedAssemblyDecision<CB, EB>
-    where
-        ET: Copy + Send + Sync + 'static,
-    {
-        let set_id = self.loan.fields.set_id;
-        let closure = ClosureDecision::Evidence(
-            self.loan
-                .validate_rich_failure_controlled(evidence, validate),
-        );
-        RetainedAssemblyDecision { set_id, closure }
-    }
 }
 
 type SuccessBindingResult<'inv, O, P, PP, U, D, F, CB, EB> = Result<

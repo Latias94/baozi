@@ -1,7 +1,7 @@
 # Remove unused private ordinary owner adapters
 
-R11 retires seven zero-caller private methods and two dedicated aliases from two Operation
-files, deleting 99 lines and adding no implementation. No current public interface or runtime
+The first R11 unit retires seven zero-caller private methods and two dedicated aliases from two
+Operation files, deleting 99 lines and adding no implementation. No current public interface or runtime
 behavior changes. The existing operation identity, late rejection, wrong-binder, terminal cause,
 freeze and physical-owner tests remain unchanged. This cleanup claims no timing or RSS gain;
 the accepted `f3bc310` comparison still has 41 repeated timing breaches.
@@ -59,3 +59,34 @@ The worker's reachability/ownership assessment is
 `.git/baozi-review/format-depth-execution/ordinary-retirement-worker.md`.
 The independent review is `ordinary-retirement-review.md` in that same private review directory;
 both agents are closed.
+
+## Complete the separate controlled-evidence retirement
+
+The next bounded unit removes the previously retained pair together:
+`RetainedPublicationAssembly::validate_evidence_controlled_decision` in
+`retained/ordinary/decision.rs` and its sole private implementation,
+`RetainedOperationLoan::validate_rich_failure_controlled`, in `retained.rs`. The entry has no
+production, test, macro or cfg caller; the implementation is called only by that entry. Both
+are inaccessible outside Operation. This removes another 130 lines and three methods, with no
+new implementation, field/layout change or test migration.
+
+The shared `RetainedFailureWorkControl`, original reservation/control machinery and reserved
+rich-failure path remain used elsewhere and are retained. Uncontrolled evidence validation,
+current concrete success/evidence binders, actual closure sessions and physical owner/proof
+fields are unchanged. No current operation can select the removed entry, and no cause-recording
+or disposal step on a surviving path disappears. The complete parent/entry pair and its exclusive protected-binding `validate` forwarder are removed
+rather than leaving a dedicated helper orphaned. The protected `build` method and ordinary work
+validation remain used and are retained.
+
+Existing Operation nextest again passes all 1,061 tests without changing assertions. The original
+first unit's test run is not reused as execution evidence for this later source change. Exact
+three-file originals and verification logs use `controlled-evidence-retirement-*` under the same
+run root. No performance gain or new full-matrix qualification is inferred from either deletion.
+Final three-file strict Clippy and fmt pass. Independent review identified the exclusive forwarding
+method during the initial two-file pass; the final follow-up verifies its removal and reports zero
+remaining P1/P2 findings or material gaps. The actual retained rich-failure entries are
+`RetainedPublicationAssemblyLoan::{validate_rich_failure, try_validate_rich_failure}`. A historical
+reserved-validation name supplied in the review prompt does not exist in either baseline or
+current source and is not used as evidence. The final review is
+`.git/baozi-review/format-depth-execution/controlled-evidence-retirement-review.md`; its agent is
+closed.
