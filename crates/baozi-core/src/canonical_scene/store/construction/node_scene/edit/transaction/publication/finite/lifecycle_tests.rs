@@ -325,18 +325,19 @@ fn startup_rejection_preserves_owned_domain_without_issuing_nonce_or_generation(
         )) if *phase == foreign_phases[2]
     ));
     let domain = error.domain().expect("startup retains the original domain");
+    let dimension_semantic = domain
+        .resolve_dimension(dimensions[2])
+        .expect("startup retains the original dimension identity");
     assert_eq!(
-        domain.try_admit_dimension(dimensions[2].semantic_id()),
+        domain.try_admit_dimension(dimension_semantic),
         Some(dimensions[2])
     );
-    assert_ne!(
-        domain.try_admit_dimension(foreign_dimensions[2].semantic_id()),
-        Some(foreign_dimensions[2])
-    );
-    assert_eq!(
-        domain.try_admit_phase(phases[2].semantic_id()),
-        Some(phases[2])
-    );
+    assert_eq!(domain.resolve_dimension(foreign_dimensions[2]), None);
+    let phase_semantic = domain
+        .resolve_phase(phases[2])
+        .expect("startup retains the original phase identity");
+    assert_eq!(domain.try_admit_phase(phase_semantic), Some(phases[2]));
+    assert_eq!(domain.resolve_phase(foreign_phases[2]), None);
     assert!(error.has_residue());
     drop(error);
     assert_empty(&account);

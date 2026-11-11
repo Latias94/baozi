@@ -36,10 +36,10 @@ fn vocabulary() -> (StoreKeyDomain, [StoreDimensionKey; 6], [StorePhaseKey; 3]) 
 }
 
 fn policies(dimensions: [StoreDimensionKey; 6]) -> [(StoreDimensionKey, DimensionPolicy); 6] {
-    dimensions.map(|dimension| {
-        let local = dimension.semantic_id().local().get();
+    std::array::from_fn(|index| {
+        let local = u64::try_from(index + 1).expect("finite policy fixture fits u64");
         (
-            dimension,
+            dimensions[index],
             DimensionPolicy::reservable_bytes(local * 2, local, local * 3, local * 4)
                 .with_published_outcome_evidence_limit(local * 5),
         )
@@ -124,17 +124,27 @@ fn finite_plan_preserves_the_original_domain_and_exact_fixed_catalogs() {
 #[test]
 fn same_semantics_from_another_domain_never_match_a_finite_plan() {
     let (domain, dimensions, phases) = vocabulary();
-    let (_foreign_domain, foreign_dimensions, foreign_phases) = vocabulary();
+    let (foreign_domain, foreign_dimensions, foreign_phases) = vocabulary();
     let plan = FiniteStoreLedgerPlan::try_new(domain, 128, 0, policies(dimensions), phases)
         .expect("finite plan");
 
     for (owned, foreign) in dimensions.into_iter().zip(foreign_dimensions) {
-        assert_eq!(owned.semantic_id(), foreign.semantic_id());
+        let semantic = plan
+            .domain
+            .resolve_dimension(owned)
+            .expect("owned finite dimension identity");
+        assert_eq!(foreign_domain.resolve_dimension(foreign), Some(semantic));
+        assert_eq!(plan.domain.resolve_dimension(foreign), None);
         assert!(!plan.owns_dimension(foreign));
         assert!(!plan.contains_dimension(foreign));
     }
     for (owned, foreign) in phases.into_iter().zip(foreign_phases) {
-        assert_eq!(owned.semantic_id(), foreign.semantic_id());
+        let semantic = plan
+            .domain
+            .resolve_phase(owned)
+            .expect("owned finite phase identity");
+        assert_eq!(foreign_domain.resolve_phase(foreign), Some(semantic));
+        assert_eq!(plan.domain.resolve_phase(foreign), None);
         assert!(!plan.owns_phase(foreign));
         assert!(!plan.contains_phase(foreign));
     }
@@ -432,7 +442,7 @@ fn finite_terminal_budget_rejects_every_nonexact_protected_policy() {
 #[test]
 fn finite_terminal_budget_rejects_missing_and_foreign_terminal_dimensions() {
     let (domain, dimensions, phases) = vocabulary();
-    let (_foreign_domain, foreign_dimensions, _) = vocabulary();
+    let (foreign_domain, foreign_dimensions, _) = vocabulary();
     let unlisted = domain
         .try_admit_dimension(StoreDimensionSemanticId::new(
             domain.catalog(),
@@ -451,10 +461,15 @@ fn finite_terminal_budget_rejects_missing_and_foreign_terminal_dimensions() {
     assert!(!plan.failure_terminal_budget_matches(&failure_terminal_work(unlisted)));
     assert!(plan.owns_dimension(unlisted));
     assert!(!plan.contains_dimension(unlisted));
+    let semantic = plan
+        .domain
+        .resolve_dimension(dimensions[5])
+        .expect("owned terminal dimension identity");
     assert_eq!(
-        dimensions[5].semantic_id(),
-        foreign_dimensions[5].semantic_id(),
+        foreign_domain.resolve_dimension(foreign_dimensions[5]),
+        Some(semantic)
     );
+    assert_eq!(plan.domain.resolve_dimension(foreign_dimensions[5]), None);
     assert!(!plan.failure_terminal_budget_matches(&failure_terminal_work(foreign_dimensions[5])));
 }
 

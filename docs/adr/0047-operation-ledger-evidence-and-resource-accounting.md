@@ -255,6 +255,33 @@ Terminal cause is sticky and monotonic. A later contract, control, product-graph
 cannot be hidden by an earlier requested rejection. Public snapshots expose domain-owned semantic
 views, not raw mutable ledger keys or control internals.
 
+### Runtime Keys and Stable Semantics
+
+`StorePhaseKey` and `StoreDimensionKey` contain a private process-local domain brand and nonzero
+local ID. The 16-byte runtime key carries no catalog. Its equality, hashing and ordering identify
+runtime keys; Debug is not a stable semantic encoding. Autonomous key `semantic_id()` accessors
+are removed without a compatibility facade. Full semantic IDs, namespace/revision checks and
+canonical byte encodings remain unchanged.
+
+The original `StoreKeyDomain` admits full semantic IDs and resolves its own keys through
+`resolve_phase` and `resolve_dimension`. Foreign keys resolve to `None`, even when their semantic
+IDs match. Domain resolution does not establish frozen-ledger membership or spending authority:
+same-domain absent rows still return Unknown, while foreign ledger queries retain their typed
+domain errors. Local IDs may be sparse and are not ledger ordinals.
+
+`StoreLedgerPlan::domain()`, `StoreLedgerEvidence::domain()` and `FiniteStoreFacts::domain()`
+borrow the original authority. `FiniteStoreFacts::into_domain()` consumes its fixed facts and
+moves that authority; callers copy needed snapshots first. Public terminal headers and snapshots
+own full semantic IDs and survive the final domain owner's lifetime. A bare runtime key cannot
+recover stable meaning after its last domain owner ends. A present terminal completed phase must
+resolve through its original domain or fail the internal invariant; it cannot silently disappear.
+
+Postprocess resource evidence projects its counters before moving the facts' original domain
+into the evidence. Its `resolve_dimension` interprets the operation's error keys after producer
+release. Preparation-only evidence carries no domain; preparation prefixes preserve the terminal
+domain. Counter equality does not imply interchangeable keys. No registry, intern table, pointer
+key, cloned authority or extra allocation supplies this resolution.
+
 ## Alternatives Considered
 
 ### Option A: Independent local limits only

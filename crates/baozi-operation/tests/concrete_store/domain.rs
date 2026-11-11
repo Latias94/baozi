@@ -1,5 +1,7 @@
 use super::*;
 
+use std::collections::HashSet;
+
 #[test]
 fn store_semantic_identity_bytes_are_exact_brand_neutral_big_endian_goldens() {
     let namespace = [
@@ -48,10 +50,20 @@ fn store_semantic_identity_bytes_are_exact_brand_neutral_big_endian_goldens() {
         .expect("second host admission");
     assert_ne!(first_key, second_key);
     assert_eq!(
-        first_key.semantic_id().to_canonical_bytes(),
-        second_key.semantic_id().to_canonical_bytes(),
+        first_domain
+            .resolve_phase(first_key)
+            .expect("first domain resolves its own key")
+            .to_canonical_bytes(),
+        second_domain
+            .resolve_phase(second_key)
+            .expect("second domain resolves its own key")
+            .to_canonical_bytes(),
         "the private runtime brand is never part of canonical identity bytes"
     );
+    assert_eq!(first_domain.resolve_phase(first_key), Some(phase));
+    assert_eq!(second_domain.resolve_phase(second_key), Some(phase));
+    assert_eq!(first_domain.resolve_phase(second_key), None);
+    assert_eq!(second_domain.resolve_phase(first_key), None);
 
     let mut changed_namespace = namespace;
     changed_namespace[0] = 0x01;
@@ -122,10 +134,8 @@ fn concrete_store_keys_are_fixed_inert_non_zero_values() {
         .try_admit_dimension(dimension_semantic(1))
         .unwrap();
 
-    assert_eq!(
-        std::mem::size_of::<StorePhaseKey>(),
-        std::mem::size_of::<StoreDimensionKey>()
-    );
+    assert_eq!(std::mem::size_of::<StorePhaseKey>(), 16);
+    assert_eq!(std::mem::size_of::<StoreDimensionKey>(), 16);
     assert_eq!(
         std::mem::size_of::<Option<StorePhaseKey>>(),
         std::mem::size_of::<StorePhaseKey>()
@@ -137,45 +147,54 @@ fn concrete_store_keys_are_fixed_inert_non_zero_values() {
     assert!(!std::mem::needs_drop::<StorePhaseKey>());
     assert!(!std::mem::needs_drop::<StoreDimensionKey>());
     assert!(!std::mem::needs_drop::<StoreKeyDomain>());
-    assert_eq!(keys.phase.semantic_id(), phase_semantic(1));
-    assert_eq!(keys.dimension.semantic_id(), dimension_semantic(1));
+    assert_eq!(domain.resolve_phase(keys.phase), Some(phase_semantic(1)));
+    assert_eq!(
+        domain.resolve_dimension(keys.dimension),
+        Some(dimension_semantic(1))
+    );
+    assert_eq!(
+        foreign_domain.resolve_phase(foreign_phase),
+        Some(phase_semantic(1))
+    );
+    assert_eq!(
+        foreign_domain.resolve_dimension(foreign_dimension),
+        Some(dimension_semantic(1))
+    );
+    assert_eq!(domain.resolve_phase(foreign_phase), None);
+    assert_eq!(domain.resolve_dimension(foreign_dimension), None);
+    assert_eq!(foreign_domain.resolve_phase(keys.phase), None);
+    assert_eq!(foreign_domain.resolve_dimension(keys.dimension), None);
     assert_ne!(keys.phase, foreign_phase);
     assert_ne!(keys.dimension, foreign_dimension);
-    assert_eq!(format!("{domain:?}"), format!("{foreign_domain:?}"));
-    assert_eq!(format!("{:?}", keys.phase), format!("{foreign_phase:?}"));
-    assert_eq!(
-        format!("{:?}", keys.dimension),
-        format!("{foreign_dimension:?}")
-    );
 }
 
 #[test]
-fn concrete_store_key_hashing_exposes_only_the_structured_semantic_identity() {
+fn concrete_store_key_collections_keep_runtime_domains_distinct() {
     let TestVocabulary { keys, .. } = test_vocabulary();
-    assert_eq!(
-        hash_transcript(&keys.phase),
-        hash_transcript(&foreign_phase())
-    );
-    assert_eq!(
-        hash_transcript(&keys.phase),
-        hash_transcript(&keys.phase.semantic_id())
-    );
-    assert_ne!(
-        hash_transcript(&keys.phase),
-        hash_transcript(&keys.other_phase)
-    );
-    assert_eq!(
-        hash_transcript(&keys.dimension),
-        hash_transcript(&foreign_dimension())
-    );
-    assert_eq!(
-        hash_transcript(&keys.dimension),
-        hash_transcript(&keys.dimension.semantic_id())
-    );
-    assert_ne!(
-        hash_transcript(&keys.dimension),
-        hash_transcript(&keys.other_dimension)
-    );
+    let phases = HashSet::from([keys.phase, keys.phase, keys.other_phase, foreign_phase()]);
+    let dimensions = HashSet::from([
+        keys.dimension,
+        keys.dimension,
+        keys.other_dimension,
+        foreign_dimension(),
+    ]);
+    assert_eq!(phases.len(), 3);
+    assert_eq!(dimensions.len(), 3);
+}
+
+#[test]
+fn store_key_domain_resolves_sparse_local_ids_without_a_ledger_catalog() {
+    let domain = StoreKeyDomain::try_new(test_catalog()).expect("sparse key domain");
+    for local in [1, 7, 0x0102_0304_0506_0708, u64::MAX] {
+        let phase = phase_semantic(local);
+        let dimension = dimension_semantic(local);
+        let phase_key = domain.try_admit_phase(phase).expect("sparse phase key");
+        let dimension_key = domain
+            .try_admit_dimension(dimension)
+            .expect("sparse dimension key");
+        assert_eq!(domain.resolve_phase(phase_key), Some(phase));
+        assert_eq!(domain.resolve_dimension(dimension_key), Some(dimension));
+    }
 }
 
 #[test]

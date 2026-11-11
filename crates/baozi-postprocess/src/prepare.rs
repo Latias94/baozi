@@ -1010,13 +1010,14 @@ mod terminal_work_tests {
                     panic!("one fewer work action must retain the actual ledger cause: {failure:?}")
                 };
                 assert_eq!(*value, limit + 1);
-                assert_eq!(
-                    dimension.semantic_id(),
-                    crate::operation::runtime::dimension_semantic(
-                        crate::operation::runtime::RuntimeDimension::Work,
-                    )
-                );
                 let resources = failure.resources().unwrap();
+                assert_eq!(
+                    resources.resolve_dimension(*dimension),
+                    Some(crate::operation::runtime::dimension_semantic(
+                        crate::operation::runtime::RuntimeDimension::Work,
+                    ))
+                );
+                assert_eq!(report.resources().resolve_dimension(*dimension), None);
                 assert_eq!(resources.committed_scene_outputs(), 0);
                 assert_eq!(resources.published_outcome_evidence_members(), 0);
                 assert_eq!(resources.current_live_bytes(), 0);
@@ -1084,16 +1085,16 @@ mod terminal_work_tests {
         assert!(value > limit);
         // Lookup and effect discovery completed two actions before this canonical budget.
         assert_eq!(*limit, 8);
-        assert_eq!(
-            dimension.semantic_id(),
-            crate::operation::runtime::dimension_semantic(
-                crate::operation::runtime::RuntimeDimension::Work,
-            )
-        );
-        assert!(std::error::Error::source(failure.cause()).is_some());
         let resources = failure
             .resources()
             .expect("startup admitted the minimal terminal guarantee");
+        assert_eq!(
+            resources.resolve_dimension(*dimension),
+            Some(crate::operation::runtime::dimension_semantic(
+                crate::operation::runtime::RuntimeDimension::Work,
+            ))
+        );
+        assert!(std::error::Error::source(failure.cause()).is_some());
         assert!(resources.attempted_work_actions() > 0);
         assert!(resources.consumed_work_actions() > 0);
         assert_eq!(resources.current_live_bytes(), 0);

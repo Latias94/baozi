@@ -1,4 +1,3 @@
-use std::hash::{Hash, Hasher};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::{Arc, OnceLock};
 
@@ -35,25 +34,6 @@ const TEST_FAILURE_EVIDENCE_CONSTRUCTION_WORK_LIMIT: u64 =
     TEST_MAX_FAILURE_EVIDENCE_MEMBERS as u64 * TEST_FAILURE_EVIDENCE_WORK_PER_MEMBER;
 const TEST_FAILURE_EVIDENCE_VALIDATION_WORK_LIMIT: u64 =
     TEST_MAX_FAILURE_EVIDENCE_MEMBERS as u64 * TEST_FAILURE_EVIDENCE_WORK_PER_MEMBER;
-
-#[derive(Default)]
-struct HashTranscript(Vec<u8>);
-
-impl Hasher for HashTranscript {
-    fn finish(&self) -> u64 {
-        0
-    }
-
-    fn write(&mut self, bytes: &[u8]) {
-        self.0.extend_from_slice(bytes);
-    }
-}
-
-fn hash_transcript(value: &impl Hash) -> Vec<u8> {
-    let mut transcript = HashTranscript::default();
-    value.hash(&mut transcript);
-    transcript.0
-}
 
 const fn phase_semantic_for(catalog: StoreSemanticCatalogId, value: u64) -> StorePhaseSemanticId {
     StorePhaseSemanticId::new(
@@ -155,34 +135,52 @@ fn store_failure_cause(evidence: &StoreLedgerEvidence) -> StorePreparationFailur
 }
 
 fn assert_semantic_and_ordinal_evidence_queries(evidence: &StoreLedgerEvidence, keys: TestKeys) {
+    let domain = evidence.domain();
+    let catalog = domain.catalog();
+    let dimension_id = dimension_semantic_for(catalog, 1);
+    let other_dimension_id = dimension_semantic_for(catalog, 2);
+    let failure_terminal_id = dimension_semantic_for(catalog, 3);
+    let phase_id = phase_semantic_for(catalog, 1);
+    let other_phase_id = phase_semantic_for(catalog, 2);
+    assert_eq!(domain.resolve_dimension(keys.dimension), Some(dimension_id));
+    assert_eq!(
+        domain.resolve_dimension(keys.other_dimension),
+        Some(other_dimension_id)
+    );
+    assert_eq!(
+        domain.resolve_dimension(keys.failure_terminal_dimension),
+        Some(failure_terminal_id)
+    );
+    assert_eq!(domain.resolve_phase(keys.phase), Some(phase_id));
+    assert_eq!(domain.resolve_phase(keys.other_phase), Some(other_phase_id));
+    assert_eq!(domain.resolve_dimension(foreign_dimension()), None);
+    assert_eq!(domain.resolve_phase(foreign_phase()), None);
+
     let dimension = evidence
-        .dimension_by_semantic(keys.dimension.semantic_id())
+        .dimension_by_semantic(dimension_id)
         .expect("admitted dimension remains queryable by semantic identity");
-    assert_eq!(dimension.dimension(), keys.dimension.semantic_id());
+    assert_eq!(dimension.dimension(), dimension_id);
     assert_eq!(evidence.dimension_at(0), Some(dimension));
     let failure_terminal = evidence
-        .dimension_by_semantic(keys.failure_terminal_dimension.semantic_id())
+        .dimension_by_semantic(failure_terminal_id)
         .expect("protected failure-terminal dimension remains explicit evidence");
-    assert_eq!(
-        failure_terminal.dimension(),
-        keys.failure_terminal_dimension.semantic_id()
-    );
+    assert_eq!(failure_terminal.dimension(), failure_terminal_id);
     assert_eq!(evidence.dimension_at(1), Some(failure_terminal));
     assert_eq!(evidence.dimension_at(2), None);
     assert_eq!(
-        evidence.dimension_by_semantic(keys.other_dimension.semantic_id()),
+        evidence.dimension_by_semantic(other_dimension_id),
         None,
         "an admitted key omitted from the frozen plan is not evidence authority"
     );
 
     let phase = evidence
-        .phase_by_semantic(keys.phase.semantic_id())
+        .phase_by_semantic(phase_id)
         .expect("admitted phase remains queryable by semantic identity");
-    assert_eq!(phase.phase(), keys.phase.semantic_id());
+    assert_eq!(phase.phase(), phase_id);
     assert_eq!(evidence.phase_at(0), Some(phase));
     assert_eq!(evidence.phase_at(1), None);
     assert_eq!(
-        evidence.phase_by_semantic(keys.other_phase.semantic_id()),
+        evidence.phase_by_semantic(other_phase_id),
         None,
         "an admitted key omitted from the frozen plan is not evidence authority"
     );
@@ -207,8 +205,8 @@ fn assert_semantic_and_ordinal_evidence_queries(evidence: &StoreLedgerEvidence, 
     );
 
     let revision_variant = StoreSemanticCatalogId::new(
-        test_catalog().namespace(),
-        NonZeroU32::new(test_catalog().revision().get() + 1).expect("revision variant is nonzero"),
+        catalog.namespace(),
+        NonZeroU32::new(catalog.revision().get() + 1).expect("revision variant is nonzero"),
     );
     assert_eq!(
         evidence.dimension_by_semantic(StoreDimensionSemanticId::new(

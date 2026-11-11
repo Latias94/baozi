@@ -31,7 +31,8 @@ architectural concern. ADR 0047 preserves the durable attempted, consumed, live,
 terminal-evidence, and phase-accounting semantics while removing private ledger typestates,
 dimension enumerations, byte transcripts, and migration-era command detail from authority.
 
-The remainder of this record is retained as historical design and implementation context.
+The remainder of this record is retained as historical design and implementation context. ADR
+0047's Runtime Keys and Stable Semantics section owns the KTD55 public contract replacement.
 
 ## Context
 
@@ -364,15 +365,15 @@ evidence-storage `current_evidence_bytes`/`peak_evidence_bytes`. The global valu
 stored evidence and cannot be reconstructed by summing or maximizing dimension/phase entries. Each
 dynamic entry is a sealed cell containing one inert copied owner-domain key plus its
 `DimensionSnapshot` or `PhaseSnapshot`. Domain owners normalize extension/plugin keys to Baozi-owned
-fixed-size values before the first ledger entry. `StoreKeyDomain` is a process-local minting brand,
-not stable evidence identity. The Baozi-owned result/evidence owner retains the domain lifetime anchor
-and complete immutable normalized key mapping through the last supported query. Plugins receive only
-host-minted keys for admitted declarations. They may create foreign process-local domains, but cannot
-copy or access the host authority, mint an accepted host-domain key, inject a raw key, or own the
-retained mapping; every foreign-domain key is rejected. A retained cell cannot own `Drop`, external/
-plugin objects, vtables, function pointers, or callbacks, and lookup remains valid after producer
-unload. The brand and raw runtime key never enter a semantic
-digest, snapshot transcript, wire representation, persistent cache key, or build identity.
+fixed-size values before the first ledger entry. `StoreKeyDomain` is the process-local minting and
+resolution authority. The Baozi-owned result/evidence owner retains the original domain and its
+immutable catalog alongside the metered key-bearing ledger cells through the last supported query.
+Plugins receive only host-minted keys for admitted declarations. They may create foreign process-local
+domains, but cannot copy or access the host authority, mint an accepted host-domain key, inject a raw
+key, or own the retained mapping; every foreign-domain key is rejected. A retained cell cannot own
+`Drop`, external/plugin objects, vtables, function pointers, or callbacks, and lookup remains valid
+after producer unload. The brand and raw runtime key never enter a semantic digest, snapshot
+transcript, wire representation, persistent cache key, or build identity.
 Safely prepared fallback records zero current live bytes, active reservations, and current ledger-
 evidence bytes while preserving the actual operation-wide and evidence-storage peaks.
 
@@ -396,6 +397,14 @@ destroyed before its attribution and physical owners release only in the verifie
 Physical containment cannot be overruled by a logical ledger transition. This ADR records only the
 resulting operation attribution and fixed evidence supplied by the retained-storage owner; it does not
 define physical fault selection, release evidence, severity precedence, or containment shape.
+
+### Runtime Keys and Stable Semantic Identities
+
+KTD55 replaces autonomous runtime-key semantics with resolution through the original domain.
+The [current decision](0047-operation-ledger-evidence-and-resource-accounting.md#runtime-keys-and-stable-semantics)
+defines the breaking API, foreign-versus-unknown distinction, copied snapshot lifetime and
+postprocess evidence ownership. Full semantic IDs and canonical bytes remain stable; the runtime
+brand is not a persistent identity. This supersedes historical catalog-bearing key descriptions.
 
 ### Live and Peak-Live Accounting
 
@@ -807,7 +816,7 @@ Negative:
 | A prepared handoff discovers another failure or panic source | Critical | preparation completes terminal classification and destination commitment and reaches zero operation-live attribution; exact operation wrappers and paired domain handoff tokens have no pending authority and perform only pure consuming owner exposure/proof conversion. |
 | A retained-builder panic is treated as clean fallback | Critical | startup panic returns a start error; later candidate/report panic returns fatal containment; fallback requires verified candidate cleanup and intact pre-admitted fallback/evidence attribution |
 | Startup accounting invents, loses, or prematurely releases attribution | Critical | a provisional complete ledger graph precedes physical admission but cannot reach a retained payload/evidence allocator entry or accepted operation; after complete ledger-side capacity admission it may structurally own ledger control/bookkeeping backings; failure at every bookkeeping backing allocation destroys every partial backing before one-lock full-ledger rollback and returns the fixed start error with zero physical entry/charge, retained payload/evidence allocator entry, or accepted operation; typed no-mutation physical rejection applies the same cleanup to the complete graph, uncertain transition state preserves the graph coupled with every possible physical owner, and the ready pair structurally couples every later retained allocation with matching attribution and charge without fabricating an owner |
-| Process-local evidence keys lose their catalog or become persistent identity | Critical | the Baozi-owned result/evidence owner retains the `StoreKeyDomain` anchor and immutable normalized catalog through query lifetime; plugin code receives only host-minted keys and runtime brands are excluded from transcripts, digests, wire, cache, and build identity |
+| Runtime keys lose their original domain or become persistent identity | Critical | The Baozi-owned result/evidence owner retains the original `StoreKeyDomain` and immutable catalog through runtime-key query lifetime; independently retained public snapshots own full semantic IDs. Plugin code receives only host-minted keys. Runtime-key Hash, Ord, and Debug are not stable semantic encodings; transcripts, digests, wire, cache, and build identity use full semantic IDs and canonical bytes. |
 | Domain identity crosses the leaf crate boundary or remains fallible after commitment | Critical | Operation issues only an opaque pre-generation freeze permit. The domain reserves and splits its identity in the normal dependency direction; operation consumes only the freeze contribution. Rejection becomes ordinary rich failure with no nonce, later preparation may burn the private domain token, and only the domain's paired pure handoff may expose identity/proof. |
 | Prepared drop releases ownership in the wrong order or fabricates rollback | Critical | exact prepared state owns already destination-qualified but domain-unexposed aggregates, contains no rollback-capable token, and destroys storage before account owners without reopening the ledger or exposing a terminal. |
 | Standalone validation bypasses operation attribution | Critical | core's opaque `SceneConstruction` lifecycle owns one real operation ledger for both explicit-account and private-account paths; no no-op adapter exists. |
@@ -852,6 +861,8 @@ Negative:
 | Operation bootstrap | Invalid/zero/exact limits plus sealed-cell/header semantic layout, per-actual-backing `CapacityPlan`, and checked aggregate requested-envelope/block sums either return an allocation-free start error with no accepted operation or return an operation already owning its fallback envelope. Instrumentation proves one complete ledger aggregate admission followed by one complete physical aggregate admission, non-nested locks, no common cross-plane linearization point, and no retained payload/evidence allocator entry before both succeed. Ledger control/bookkeeping probes may observe graph-owned backings only after complete first-plane capacity admission. Before physical entry, fault injection at every typed bookkeeping backing allocation proves every partial backing is destroyed before one-lock full-ledger rollback and the fixed start error returns with zero physical entry/charge, retained payload/evidence allocator entry, or accepted operation. After physical transition entry, only typed no-mutation second-plane rejection is rollback-eligible and applies the same cleanup to the complete graph; panic, post-mutation poison, or uncertain disposition instead enters coupled fail-closed containment. The semantic aggregate layout is never treated as proof of one allocator backing. |
 | Account poison composition | Across cloned explicit accounts, poison-first operation start/retain/share returns typed `AccountPoisoned` before attempted/consumed/live counters, work permits, set/slot, refcount/range, or allocator effects. If start/admission linearizes first, existing operation evidence and charge remain, later admissions reject, and final publication eligibility returns `FinalizationContainmentError` with no exact prepared wrapper or handoff. Physical snapshots expose one latch/count/evidence; ledger snapshots are not rewritten to fabricate that physical state. |
 | Minimal fallback evidence | Header assertions preserve schema/cause/last-phase/counts plus operation-wide current/peak live, active-reservation, and current/peak evidence-storage values without deriving globals from cells; prepared fallback has all current values zero. Cell shape, key-normalization, producer-unload, and query tests prove every dynamic entry owns only one inert Baozi-domain key plus its snapshot and no external/plugin object, vtable, function pointer, callback, or `Drop`. The Baozi-owned result/evidence owner retains the process-local domain anchor and immutable catalog for the complete query lifetime, plugins receive only host-minted keys, and changing a runtime brand cannot change any semantic transcript, digest, wire, cache/build identity, or user-visible meaning. |
+| Runtime-key resolution | Original-domain resolvers accept same-domain keys independently of frozen row membership and reject foreign keys. Ledger queries preserve the foreign-versus-unknown distinction; copied public headers and snapshots retain full semantic IDs beyond the final domain owner's lifetime. |
+| Postprocess resource authority | Finite resource evidence retains the exact domain moved from its facts and resolves its error keys after producer release; preparation-only evidence has no domain, preparation prefixes preserve the terminal domain, and counter equality grants no key interchangeability. |
 | Shared metered storage | Compile-time API checks and format-source scans find one `baozi-import` reserve/grow/shrink/transfer/rollback implementation; all first-party parser collections use it, allocation drops before its token, and injected transition failures preserve both owners exactly. Monotonic one-element replacement fixtures at `N`, `2N`, and `4N` prove logarithmic replacement count and linear total moved elements/bytes; source scans reject repeated fixed `desired = len + 1` growth rails. |
 | Retained-store authority | Rustdoc/source/compile-fail gates find no public generic retained constructor, arbitrary owning payload, caller-supplied backing allocation, visitor/attach path, or caller-declared footprint; domain code uses only ADR 0044's concrete store and non-owning qualified projections. |
 | Linear work accounting | Permit admission charges attempted work, completion charges consumed work, and unfinished work retains attempted-only evidence; owner-specific integration fixtures prove their polling and terminal transport separately. |

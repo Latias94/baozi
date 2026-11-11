@@ -1,14 +1,19 @@
 use std::fmt;
 
-use baozi_operation::{FiniteStoreFacts, StoreDimensionSnapshot};
+use baozi_operation::{
+    FiniteStoreFacts, StoreDimensionKey, StoreDimensionSemanticId, StoreDimensionSnapshot,
+    StoreKeyDomain,
+};
 
 use super::runtime::{RuntimeDimension, dimension_semantic};
 
 /// Bounded resource facts owned independently of the invocation and its local runtime.
 ///
 /// Frozen scalar facts remain usable after the original runtime and source are released.
+/// Finite terminal evidence also retains its original domain to resolve runtime keys.
 pub struct PostProcessResourceEvidence {
     counters: [u64; 11],
+    domain: Option<StoreKeyDomain>,
 }
 
 impl PostProcessResourceEvidence {
@@ -18,9 +23,17 @@ impl PostProcessResourceEvidence {
     }
 
     pub(crate) fn from_facts(facts: FiniteStoreFacts) -> Self {
+        let counters = Self::project(&facts);
         Self {
-            counters: Self::project(&facts),
+            counters,
+            domain: Some(facts.into_domain()),
         }
+    }
+
+    /// Returns the full stable identity for a key from this evidence's original domain.
+    /// Preparation-only evidence and foreign runtime keys resolve to `None`.
+    pub fn resolve_dimension(&self, key: StoreDimensionKey) -> Option<StoreDimensionSemanticId> {
+        self.domain.as_ref()?.resolve_dimension(key)
     }
 
     fn project(facts: &FiniteStoreFacts) -> [u64; 11] {
@@ -62,6 +75,7 @@ impl PostProcessResourceEvidence {
                 0,
                 0,
             ],
+            domain: None,
         }
     }
 

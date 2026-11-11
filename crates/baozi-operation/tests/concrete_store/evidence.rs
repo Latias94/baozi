@@ -7,6 +7,18 @@ fn minimal_fallback_keeps_two_by_two_terminal_evidence_after_producer_unload() {
     let producer = fake_producer();
     let producer_unloaded = Arc::downgrade(&producer);
     let TestVocabulary { domain, keys } = test_vocabulary_for(producer.catalog);
+    let dimension_ids = [
+        keys.dimension,
+        keys.other_dimension,
+        keys.failure_terminal_dimension,
+    ]
+    .map(|key| {
+        domain
+            .resolve_dimension(key)
+            .expect("owned dimension identity")
+    });
+    let phase_ids = [keys.phase, keys.other_phase]
+        .map(|key| domain.resolve_phase(key).expect("owned phase identity"));
     let failure_terminal_work = RetainedStoreFailureTerminalWorkPlan::new(
         keys.failure_terminal_dimension,
         1,
@@ -72,14 +84,28 @@ fn minimal_fallback_keeps_two_by_two_terminal_evidence_after_producer_unload() {
     assert_eq!(fallback.value().code(), 91);
     drop(fallback);
 
+    assert_eq!(evidence.domain().catalog(), test_catalog());
+    assert_eq!(
+        evidence.domain().resolve_dimension(keys.dimension),
+        Some(dimension_ids[0])
+    );
+    assert_eq!(
+        evidence.domain().resolve_phase(keys.phase),
+        Some(phase_ids[0])
+    );
+    assert_eq!(
+        evidence.domain().resolve_dimension(foreign_dimension()),
+        None
+    );
+    assert_eq!(evidence.domain().resolve_phase(foreign_phase()), None);
     let first_dimension = evidence
-        .dimension_by_semantic(keys.dimension.semantic_id())
+        .dimension_by_semantic(dimension_ids[0])
         .expect("first semantic dimension");
     let second_dimension = evidence
-        .dimension_by_semantic(keys.other_dimension.semantic_id())
+        .dimension_by_semantic(dimension_ids[1])
         .expect("second semantic dimension");
     let failure_terminal_dimension = evidence
-        .dimension_by_semantic(keys.failure_terminal_dimension.semantic_id())
+        .dimension_by_semantic(dimension_ids[2])
         .expect("protected failure-terminal dimension");
     assert_eq!(evidence.dimension_at(0), Some(first_dimension));
     assert_eq!(evidence.dimension_at(1), Some(second_dimension));
@@ -89,10 +115,10 @@ fn minimal_fallback_keeps_two_by_two_terminal_evidence_after_producer_unload() {
     assert_eq!(failure_terminal_dimension.consumed(), 0);
 
     let first_phase = evidence
-        .phase_by_semantic(keys.phase.semantic_id())
+        .phase_by_semantic(phase_ids[0])
         .expect("first semantic phase");
     let second_phase = evidence
-        .phase_by_semantic(keys.other_phase.semantic_id())
+        .phase_by_semantic(phase_ids[1])
         .expect("second semantic phase");
     assert_eq!(evidence.phase_at(0), Some(first_phase));
     assert_eq!(evidence.phase_at(1), Some(second_phase));

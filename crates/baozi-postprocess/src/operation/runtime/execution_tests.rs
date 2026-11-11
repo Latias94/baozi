@@ -16,7 +16,7 @@ use baozi_operation::{
 };
 
 use super::*;
-use crate::{PostProcessControl, test_fixtures};
+use crate::{PostProcessControl, PostProcessResourceEvidence, test_fixtures};
 use baozi_core::__scene_integration::integration::scene_output_lineage;
 use baozi_operation::__retained_store_integration::authority::FiniteStoreEntry;
 
@@ -258,94 +258,108 @@ fn failed_completion_keeps_the_actual_write_and_original_ledger_cause() {
 fn idle_success_and_known_error_explicitly_close_without_abandonment() {
     for known_error in [false, true] {
         let polls = Arc::new(AtomicUsize::new(0));
-        let scene = test_fixtures::canonical_triangle_scene();
-        let control = PostProcessControl::default().with_cancellation_signal(CountPolls {
-            polls: Arc::clone(&polls),
-            cancel_at: Arc::new(AtomicUsize::new(usize::MAX)),
-        });
-        let writer = writer_limits().unwrap();
-        let (keys, ledger, plan) =
-            plan_selected_runtime(writer, crate::PostProcessBudgets::default()).unwrap();
-        let mut root = EditRoot::new();
-        let mut entry = FiniteStoreEntry::new(scene_output_lineage(&scene).account());
-        let mut operation = root
-            .bind_output(&mut entry, control.into_runtime(), ledger, plan)
-            .unwrap()
-            .attach()
-            .unwrap();
-        let baseline = operation
-            .with_exclusive_execution::<_, StoreInvocationError>(|active| {
-                active.dimension_state(keys.work)
-            })
-            .unwrap();
-        assert_eq!(baseline.attempted(), baseline.consumed());
-        let initial = baseline.consumed();
-        let mut physical = [0; 3];
-        let mut polls_at_exit = 0;
-        let result = with_execution(&mut operation, keys, |active| {
-            assert_eq!(
-                active.work_counters(keys.work).unwrap(),
-                (initial, initial, 0)
-            );
-            for (index, destination) in physical.iter_mut().enumerate() {
-                run_unit(active, || *destination = index + 1)?;
-                let completed = initial + index as u64 + 1;
+        let (mut resources, work_key, semantic) = {
+            let scene = test_fixtures::canonical_triangle_scene();
+            let control = PostProcessControl::default().with_cancellation_signal(CountPolls {
+                polls: Arc::clone(&polls),
+                cancel_at: Arc::new(AtomicUsize::new(usize::MAX)),
+            });
+            let writer = writer_limits().unwrap();
+            let (keys, ledger, plan) =
+                plan_selected_runtime(writer, crate::PostProcessBudgets::default()).unwrap();
+            let mut root = EditRoot::new();
+            let mut entry = FiniteStoreEntry::new(scene_output_lineage(&scene).account());
+            let mut operation = root
+                .bind_output(&mut entry, control.into_runtime(), ledger, plan)
+                .unwrap()
+                .attach()
+                .unwrap();
+            let baseline = operation
+                .with_exclusive_execution::<_, StoreInvocationError>(|active| {
+                    active.dimension_state(keys.work)
+                })
+                .unwrap();
+            assert_eq!(baseline.attempted(), baseline.consumed());
+            let initial = baseline.consumed();
+            let mut physical = [0; 3];
+            let mut polls_at_exit = 0;
+            let result = with_execution(&mut operation, keys, |active| {
                 assert_eq!(
                     active.work_counters(keys.work).unwrap(),
-                    (completed, completed, 0)
+                    (initial, initial, 0)
                 );
-            }
-            polls_at_exit = polls.load(Ordering::Relaxed);
+                for (index, destination) in physical.iter_mut().enumerate() {
+                    run_unit(active, || *destination = index + 1)?;
+                    let completed = initial + index as u64 + 1;
+                    assert_eq!(
+                        active.work_counters(keys.work).unwrap(),
+                        (completed, completed, 0)
+                    );
+                }
+                polls_at_exit = polls.load(Ordering::Relaxed);
+                if known_error {
+                    Err(TestError::Callback("known idle error"))
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!(physical, [1, 2, 3]);
             if known_error {
-                Err(TestError::Callback("known idle error"))
+                assert_eq!(result, Err(TestError::Callback("known idle error")));
             } else {
-                Ok(())
+                assert_eq!(result, Ok(()));
             }
-        });
-        assert_eq!(physical, [1, 2, 3]);
-        if known_error {
-            assert_eq!(result, Err(TestError::Callback("known idle error")));
-        } else {
-            assert_eq!(result, Ok(()));
-        }
-        assert_eq!(
-            polls.load(Ordering::Relaxed),
-            polls_at_exit + usize::from(!known_error)
-        );
-        let publication = if known_error {
-            PreparedFiniteStoreEvidenceOnlyOutcome::MinimalFallback(
-                operation.prepare_minimal_fallback(41).unwrap(),
-            )
-        } else {
-            operation
-                .prepare_evidence_only_success(final_progress())
-                .unwrap()
+            assert_eq!(
+                polls.load(Ordering::Relaxed),
+                polls_at_exit + usize::from(!known_error)
+            );
+            let publication = if known_error {
+                PreparedFiniteStoreEvidenceOnlyOutcome::MinimalFallback(
+                    operation.prepare_minimal_fallback(41).unwrap(),
+                )
+            } else {
+                operation
+                    .prepare_evidence_only_success(final_progress())
+                    .unwrap()
+            };
+            let (facts, _terminal_account) = match (known_error, publication) {
+                (false, PreparedFiniteStoreEvidenceOnlyOutcome::Success(success)) => {
+                    let handoff = success.handoff();
+                    (handoff.facts, handoff.terminal_account)
+                }
+                (true, PreparedFiniteStoreEvidenceOnlyOutcome::MinimalFallback(fallback)) => {
+                    let handoff = fallback.handoff();
+                    let StoreTerminalCause::Failure(cause) =
+                        handoff.facts.header().terminal_cause()
+                    else {
+                        panic!("a handled semantic error retains its requested failure");
+                    };
+                    assert_eq!(cause.class(), StorePreparationFailureClass::Requested);
+                    assert_eq!(cause.code(), 41);
+                    (handoff.facts, handoff.terminal_account)
+                }
+                _ => panic!("resolved success and handled failure must not become abandonment"),
+            };
+            if !known_error {
+                assert_eq!(facts.header().terminal_cause(), StoreTerminalCause::Success);
+            }
+            let work = facts.dimension(keys.work).unwrap();
+            assert_eq!(
+                (work.attempted(), work.consumed()),
+                (initial + 3, initial + 3)
+            );
+            let semantic = facts
+                .domain()
+                .resolve_dimension(keys.work)
+                .expect("the terminal facts retain the original work dimension");
+            assert_eq!(semantic, dimension_semantic(RuntimeDimension::Work));
+            let resources = PostProcessResourceEvidence::from_facts(facts);
+            (resources, keys.work, semantic)
         };
-        let (facts, _terminal_account) = match (known_error, publication) {
-            (false, PreparedFiniteStoreEvidenceOnlyOutcome::Success(success)) => {
-                let handoff = success.handoff();
-                (handoff.facts, handoff.terminal_account)
-            }
-            (true, PreparedFiniteStoreEvidenceOnlyOutcome::MinimalFallback(fallback)) => {
-                let handoff = fallback.handoff();
-                let StoreTerminalCause::Failure(cause) = handoff.facts.header().terminal_cause()
-                else {
-                    panic!("a handled semantic error retains its requested failure");
-                };
-                assert_eq!(cause.class(), StorePreparationFailureClass::Requested);
-                assert_eq!(cause.code(), 41);
-                (handoff.facts, handoff.terminal_account)
-            }
-            _ => panic!("resolved success and handled failure must not become abandonment"),
-        };
-        if !known_error {
-            assert_eq!(facts.header().terminal_cause(), StoreTerminalCause::Success);
-        }
-        let work = facts.dimension(keys.work).unwrap();
-        assert_eq!(
-            (work.attempted(), work.consumed()),
-            (initial + 3, initial + 3)
-        );
+        let prefix = PostProcessResourceEvidence::preparation(0, 0, 0);
+        assert_eq!(prefix.resolve_dimension(work_key), None);
+        resources.prepend_preparation(&prefix);
+        assert_eq!(resources.resolve_dimension(work_key), Some(semantic));
     }
 }
 
@@ -838,7 +852,7 @@ fn mapping_scratch_observes_entry_reservation_and_exit_control_before_returning_
 
 #[test]
 fn invocation_classification_leaves_the_original_error_owned_after_host_and_source_exit() {
-    let (error, keys) = {
+    let (error, keys, foreign) = {
         let scene = test_fixtures::canonical_triangle_scene();
         let writer = writer_limits().unwrap();
         let (keys, ledger, start) =
@@ -861,7 +875,7 @@ fn invocation_classification_leaves_the_original_error_owned_after_host_and_sour
             Err(error) => error,
             Ok(_) => panic!("a foreign policy cannot own the original invocation"),
         };
-        (error, keys)
+        (error, keys, foreign)
     };
     let mut destination = None;
     let status = crate::scene_edit::EditFailure::invocation(error, &mut destination);
@@ -871,13 +885,14 @@ fn invocation_classification_leaves_the_original_error_owned_after_host_and_sour
         .take()
         .expect("dropping the classification cannot retire the entry-owned error");
     assert!(error.has_residue());
-    assert_eq!(
-        error
-            .domain()
-            .unwrap()
-            .try_admit_dimension(keys.work.semantic_id()),
-        Some(keys.work),
-    );
+    let domain = error.domain().unwrap();
+    let semantic = domain
+        .resolve_dimension(keys.work)
+        .expect("the entry-owned error retains its original work dimension");
+    assert_eq!(semantic, dimension_semantic(RuntimeDimension::Work));
+    assert_eq!(domain.try_admit_dimension(semantic), Some(keys.work),);
+    assert_eq!(domain.resolve_dimension(foreign.work), None);
+    assert_eq!(domain.resolve_phase(foreign.validation), None);
     assert!(error.original_freeze_control().is_none());
     let public = crate::PostProcessInvocationFailure::new(error);
     assert!(public.has_residue());

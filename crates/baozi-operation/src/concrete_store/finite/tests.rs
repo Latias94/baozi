@@ -128,7 +128,7 @@ fn finite_store_root_start_body_terminal_ownership() {
     assert_eq!(facts.header().phase_count(), 3);
     assert_eq!(
         facts.phase(phases[0]).unwrap().phase(),
-        phases[0].semantic_id()
+        facts.domain().resolve_phase(phases[0]).unwrap()
     );
     let (_, _, foreign, _) = plans();
     assert!(matches!(

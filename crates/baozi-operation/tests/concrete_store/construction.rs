@@ -5,6 +5,7 @@ fn sequence_bytes_utf8_and_records_round_trip_through_typed_roots() {
     let factory = factory(1);
     let account = account(&factory);
     let producer = fake_producer();
+    let completed_phase = phase_semantic_for(producer.catalog, 1);
     let producer_unloaded = Arc::downgrade(&producer);
     let mut invocation_root = TestInvocationRoot::new();
     let (mut operation, keys) = operation_with_catalog_and_evidence_limit(
@@ -150,10 +151,7 @@ fn sequence_bytes_utf8_and_records_round_trip_through_typed_roots() {
     let header = ledger_evidence.header();
     assert_eq!(header.schema_revision(), 1);
     assert_eq!(header.terminal_cause(), StoreTerminalCause::Success);
-    assert_eq!(
-        header.last_completed_phase(),
-        Some(keys.phase.semantic_id())
-    );
+    assert_eq!(header.last_completed_phase(), Some(completed_phase));
     assert_eq!(header.dimension_count(), 2);
     assert_eq!(header.phase_count(), 1);
     assert_eq!(header.current_live_bytes(), 0);
@@ -168,7 +166,7 @@ fn sequence_bytes_utf8_and_records_round_trip_through_typed_roots() {
     let phase = ledger_evidence
         .phase(keys.phase)
         .expect("published phase evidence");
-    assert_eq!(phase.phase(), keys.phase.semantic_id());
+    assert_eq!(phase.phase(), completed_phase);
     assert_eq!(phase.current_live_bytes(), 0);
     assert!(matches!(
         ledger_evidence.dimension(foreign_dimension()),

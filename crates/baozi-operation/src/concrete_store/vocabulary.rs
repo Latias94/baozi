@@ -1,5 +1,4 @@
 use std::fmt;
-use std::hash::{Hash, Hasher};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -208,7 +207,7 @@ impl StoreKeyDomain {
         if semantic.catalog() == self.catalog {
             Some(StorePhaseKey {
                 brand: self.id,
-                semantic,
+                local: semantic.local(),
             })
         } else {
             None
@@ -226,19 +225,33 @@ impl StoreKeyDomain {
         if semantic.catalog() == self.catalog {
             Some(StoreDimensionKey {
                 brand: self.id,
-                semantic,
+                local: semantic.local(),
             })
         } else {
             None
         }
     }
 
+    /// Resolves a phase admitted by this original domain into its stable semantic identity.
+    /// A foreign runtime key cannot be interpreted with this domain's catalog.
+    pub fn resolve_phase(&self, key: StorePhaseKey) -> Option<StorePhaseSemanticId> {
+        self.owns_phase(key)
+            .then(|| StorePhaseSemanticId::new(self.catalog, key.local))
+    }
+
+    /// Resolves a dimension admitted by this original domain into its stable semantic identity.
+    /// Membership in a ledger is checked separately from domain ownership.
+    pub fn resolve_dimension(&self, key: StoreDimensionKey) -> Option<StoreDimensionSemanticId> {
+        self.owns_dimension(key)
+            .then(|| StoreDimensionSemanticId::new(self.catalog, key.local))
+    }
+
     pub(super) fn owns_phase(&self, key: StorePhaseKey) -> bool {
-        key.brand == self.id && key.semantic.catalog() == self.catalog
+        key.brand == self.id
     }
 
     pub(super) fn owns_dimension(&self, key: StoreDimensionKey) -> bool {
-        key.brand == self.id && key.semantic.catalog() == self.catalog
+        key.brand == self.id
     }
 }
 
@@ -267,89 +280,49 @@ impl fmt::Display for StoreKeyDomainCreateError {
 
 impl std::error::Error for StoreKeyDomainCreateError {}
 
-/// Fixed, inert accounting-phase identity used by the concrete retained store.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// Inert runtime phase identity admitted by one original key domain.
+/// Stable meaning is resolved through that domain or its retained terminal evidence.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StorePhaseKey {
     brand: NonZeroU64,
-    semantic: StorePhaseSemanticId,
+    local: NonZeroU64,
 }
 
 impl crate::retained::TerminalEvidenceKeySeal for StorePhaseKey {}
-
 impl crate::retained::TerminalEvidenceKey for StorePhaseKey {}
-
-impl StorePhaseKey {
-    /// Returns stable semantic meaning without exposing the process-local brand.
-    pub const fn semantic_id(self) -> StorePhaseSemanticId {
-        self.semantic
-    }
-}
-
-impl Hash for StorePhaseKey {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        // Semantic-only hashing permits cross-domain collection bucketing. Rust `Hash` output is
-        // explicitly not a stable digest or wire encoding.
-        self.semantic_id().hash(state);
-    }
-}
 
 impl fmt::Debug for StorePhaseKey {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_tuple("StorePhaseKey")
-            .field(&self.semantic_id())
-            .finish()
+            .debug_struct("StorePhaseKey")
+            .field("local", &self.local)
+            .finish_non_exhaustive()
     }
 }
 
-/// Fixed, inert accounting-dimension identity used by the concrete retained store.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Inert runtime dimension identity admitted by one original key domain.
+/// Hashing and ordering identify runtime keys; stable serialization uses resolved semantics.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StoreDimensionKey {
     brand: NonZeroU64,
-    semantic: StoreDimensionSemanticId,
-}
-
-impl Ord for StoreDimensionKey {
-    #[inline]
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.brand
-            .cmp(&other.brand)
-            .then_with(|| self.semantic.local().cmp(&other.semantic.local()))
-            .then_with(|| self.semantic.catalog().cmp(&other.semantic.catalog()))
-    }
-}
-
-impl PartialOrd for StoreDimensionKey {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
+    local: NonZeroU64,
 }
 
 impl crate::retained::TerminalEvidenceKeySeal for StoreDimensionKey {}
-
 impl crate::retained::TerminalEvidenceKey for StoreDimensionKey {}
 
 impl StoreDimensionKey {
-    /// Returns stable semantic meaning without exposing the process-local brand.
-    pub const fn semantic_id(self) -> StoreDimensionSemanticId {
-        self.semantic
-    }
-}
-
-impl Hash for StoreDimensionKey {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        // Semantic-only hashing permits cross-domain collection bucketing. Rust `Hash` output is
-        // explicitly not a stable digest or wire encoding.
-        self.semantic_id().hash(state);
+    pub(super) const fn local_id(self) -> NonZeroU64 {
+        self.local
     }
 }
 
 impl fmt::Debug for StoreDimensionKey {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_tuple("StoreDimensionKey")
-            .field(&self.semantic_id())
-            .finish()
+            .debug_struct("StoreDimensionKey")
+            .field("local", &self.local)
+            .finish_non_exhaustive()
     }
 }
 
@@ -422,6 +395,11 @@ impl fmt::Debug for StoreLedgerPlan {
 }
 
 impl StoreLedgerPlan {
+    /// Borrows the original authority used to resolve this plan's runtime keys.
+    pub const fn domain(&self) -> &StoreKeyDomain {
+        &self.domain
+    }
+
     /// Freezes a non-empty phase vocabulary in canonical key order.
     ///
     /// This is an attempt-once authority transfer. The domain is consumed even when construction

@@ -3949,8 +3949,7 @@ fn store_key_authority_is_unique_and_raw_brand_access_stays_private() {
                 "store key leaked process-local identity through `{forbidden}`"
             );
         }
-        assert!(surface.contains("pub const fn semantic_id("));
-        assert_eq!(surface.matches("pub const fn ").count(), 1);
+        assert_eq!(surface.matches("pub const fn ").count(), 0);
         assert_eq!(surface.matches("pub fn ").count(), 0);
     }
     for surface in [
@@ -3963,8 +3962,6 @@ fn store_key_authority_is_unique_and_raw_brand_access_stays_private() {
             "every exported semantic identity must expose a canonical byte encoding"
         );
     }
-    assert!(phase_surface.contains("impl Hash for StorePhaseKey"));
-    assert!(dimension_surface.contains("impl Hash for StoreDimensionKey"));
 }
 
 #[test]

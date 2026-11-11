@@ -1015,8 +1015,8 @@ impl<'inv, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, L>
         dimensions: [StoreDimensionKey; N],
         amounts: [u64; N],
     ) -> Result<(), StoreRuntimeError> {
-        let hints = dimensions
-            .map(|key| usize::try_from(key.semantic_id().local().get() - 1).unwrap_or(usize::MAX));
+        let hints =
+            dimensions.map(|key| usize::try_from(key.local_id().get() - 1).unwrap_or(usize::MAX));
         self.raw
             .loan_mut()
             .admit_service_work(dimensions, amounts, hints)

@@ -815,6 +815,11 @@ impl StoreLedgerEvidence {
         }
     }
 
+    /// Borrows the original runtime key domain retained by this evidence owner.
+    pub fn domain(&self) -> &StoreKeyDomain {
+        &self.domain
+    }
+
     /// Returns the complete frozen terminal header.
     pub fn header(&self) -> StoreLedgerEvidenceHeader {
         match &self.storage {
@@ -830,9 +835,11 @@ impl StoreLedgerEvidence {
                             StoreTerminalCause::Failure(StorePreparationFailure::from_raw(cause))
                         }
                     },
-                    last_completed_phase: raw
-                        .last_completed_phase()
-                        .map(StorePhaseKey::semantic_id),
+                    last_completed_phase: raw.last_completed_phase().map(|phase| {
+                        self.domain
+                            .resolve_phase(phase)
+                            .unwrap_or_else(|| published_root_invariant("terminal phase domain"))
+                    }),
                     dimension_count: raw.dimension_count(),
                     phase_count: raw.phase_count(),
                     current_live_bytes: raw.current_live_bytes(),
@@ -848,9 +855,11 @@ impl StoreLedgerEvidence {
             } => StoreLedgerEvidenceHeader {
                 schema_revision: crate::retained::TERMINAL_LEDGER_EVIDENCE_SCHEMA_REVISION,
                 terminal_cause: *terminal_cause,
-                last_completed_phase: snapshot
-                    .last_completed_phase()
-                    .map(StorePhaseKey::semantic_id),
+                last_completed_phase: snapshot.last_completed_phase().map(|phase| {
+                    self.domain
+                        .resolve_phase(phase)
+                        .unwrap_or_else(|| published_root_invariant("terminal phase domain"))
+                }),
                 dimension_count: snapshot.dimensions().len(),
                 phase_count: snapshot.phases().len(),
                 current_live_bytes: snapshot.current_live_bytes(),
@@ -867,9 +876,10 @@ impl StoreLedgerEvidence {
         &self,
         dimension: StoreDimensionKey,
     ) -> Result<StoreDimensionSnapshot, StoreRuntimeError> {
-        if !self.domain.owns_dimension(dimension) {
-            return Err(StoreRuntimeError::ForeignDimensionDomain { dimension });
-        }
+        let semantic = self
+            .domain
+            .resolve_dimension(dimension)
+            .ok_or(StoreRuntimeError::ForeignDimensionDomain { dimension })?;
         let raw = match &self.storage {
             StoreLedgerEvidenceStorage::Retained(raw) => raw.dimension(dimension),
             StoreLedgerEvidenceStorage::Unattached { snapshot, .. } => {
@@ -879,7 +889,7 @@ impl StoreLedgerEvidence {
         .ok_or(StoreRuntimeError::Ledger(LedgerCause::UnknownDimension {
             dimension,
         }))?;
-        Ok(StoreDimensionSnapshot::from_raw(dimension, raw))
+        Ok(StoreDimensionSnapshot::from_raw(semantic, raw))
     }
 
     /// Returns one frozen dimension snapshot by stable semantic identity.
@@ -900,18 +910,18 @@ impl StoreLedgerEvidence {
             }
             StoreLedgerEvidenceStorage::Unattached { snapshot, .. } => {
                 let (dimension, raw) = snapshot.dimensions().nth(index)?;
-                self.domain
-                    .owns_dimension(dimension)
-                    .then(|| StoreDimensionSnapshot::from_raw(dimension, *raw))
+                let semantic = self.domain.resolve_dimension(dimension)?;
+                Some(StoreDimensionSnapshot::from_raw(semantic, *raw))
             }
         }
     }
 
     /// Returns one frozen phase snapshot after exact key-domain validation.
     pub fn phase(&self, phase: StorePhaseKey) -> Result<StorePhaseSnapshot, StoreRuntimeError> {
-        if !self.domain.owns_phase(phase) {
-            return Err(StoreRuntimeError::ForeignPhaseDomain { phase });
-        }
+        let semantic = self
+            .domain
+            .resolve_phase(phase)
+            .ok_or(StoreRuntimeError::ForeignPhaseDomain { phase })?;
         let raw = match &self.storage {
             StoreLedgerEvidenceStorage::Retained(raw) => raw.phase(phase),
             StoreLedgerEvidenceStorage::Unattached { snapshot, .. } => {
@@ -919,7 +929,7 @@ impl StoreLedgerEvidence {
             }
         }
         .ok_or(StoreRuntimeError::Ledger(LedgerCause::UnknownPhase))?;
-        Ok(StorePhaseSnapshot::from_raw(phase, raw))
+        Ok(StorePhaseSnapshot::from_raw(semantic, raw))
     }
 
     /// Returns one frozen phase snapshot by stable semantic identity.
@@ -937,9 +947,8 @@ impl StoreLedgerEvidence {
             }
             StoreLedgerEvidenceStorage::Unattached { snapshot, .. } => {
                 let (phase, raw) = snapshot.phases().nth(index)?;
-                self.domain
-                    .owns_phase(phase)
-                    .then(|| StorePhaseSnapshot::from_raw(phase, *raw))
+                let semantic = self.domain.resolve_phase(phase)?;
+                Some(StorePhaseSnapshot::from_raw(semantic, *raw))
             }
         }
     }
@@ -1036,9 +1045,9 @@ pub struct StoreDimensionSnapshot {
 }
 
 impl StoreDimensionSnapshot {
-    fn from_raw(dimension: StoreDimensionKey, raw: crate::DimensionSnapshot) -> Self {
+    fn from_raw(dimension: StoreDimensionSemanticId, raw: crate::DimensionSnapshot) -> Self {
         Self {
-            dimension: dimension.semantic_id(),
+            dimension,
             attempted: raw.attempted(),
             consumed: raw.consumed(),
             current_live_bytes: raw.current_live_bytes(),
@@ -1105,9 +1114,9 @@ pub struct StorePhaseSnapshot {
 }
 
 impl StorePhaseSnapshot {
-    fn from_raw(phase: StorePhaseKey, raw: crate::PhaseSnapshot) -> Self {
+    fn from_raw(phase: StorePhaseSemanticId, raw: crate::PhaseSnapshot) -> Self {
         Self {
-            phase: phase.semantic_id(),
+            phase,
             current_live_bytes: raw.current_live_bytes(),
             peak_live_bytes: raw.peak_live_bytes(),
         }
@@ -1259,7 +1268,12 @@ mod unattached_domain_tests {
                 matches!(evidence.domain, StoreLedgerDomain::Quarantined(_)),
                 residue != 0
             );
-            assert!(evidence.domain.owns_dimension(keys.dimension));
+            assert!(
+                evidence
+                    .domain()
+                    .resolve_dimension(keys.dimension)
+                    .is_some()
+            );
             if let StoreLedgerDomain::Quarantined(domain) = &evidence.domain {
                 let retained: &std::mem::ManuallyDrop<StoreKeyDomain> = domain;
                 assert!(retained.owns_dimension(keys.dimension));
@@ -1306,7 +1320,12 @@ mod unattached_domain_tests {
             );
             if residue == 1 {
                 drop(root);
-                assert!(evidence.domain.owns_dimension(keys.dimension));
+                assert!(
+                    evidence
+                        .domain()
+                        .resolve_dimension(keys.dimension)
+                        .is_some()
+                );
                 assert_eq!(evidence.header().current_live_bytes(), expected_live);
                 drop(evidence);
             } else {

@@ -15,34 +15,20 @@ fn catalog() -> StoreSemanticCatalogId {
 fn finite_facts_keep_original_domain_queries_and_nonzero_rows_after_producer_ends() {
     let catalog = catalog();
     let domain = StoreKeyDomain::try_new(catalog).unwrap();
-    let dimensions = [6, 1, 5, 2, 4, 3].map(|local| {
-        domain
-            .try_admit_dimension(StoreDimensionSemanticId::new(
-                catalog,
-                NonZeroU64::new(local).unwrap(),
-            ))
-            .unwrap()
-    });
-    let phases = [3, 1, 2].map(|local| {
-        domain
-            .try_admit_phase(StorePhaseSemanticId::new(
-                catalog,
-                NonZeroU64::new(local).unwrap(),
-            ))
-            .unwrap()
-    });
+    let dimension_semantics = [6, 1, 5, 2, 4, 3]
+        .map(|local| StoreDimensionSemanticId::new(catalog, NonZeroU64::new(local).unwrap()));
+    let dimensions =
+        dimension_semantics.map(|semantic| domain.try_admit_dimension(semantic).unwrap());
+    let phase_semantics =
+        [3, 1, 2].map(|local| StorePhaseSemanticId::new(catalog, NonZeroU64::new(local).unwrap()));
+    let phases = phase_semantics.map(|semantic| domain.try_admit_phase(semantic).unwrap());
+    let absent_dimension_semantic =
+        StoreDimensionSemanticId::new(catalog, NonZeroU64::new(7).unwrap());
     let absent_dimension = domain
-        .try_admit_dimension(StoreDimensionSemanticId::new(
-            catalog,
-            NonZeroU64::new(7).unwrap(),
-        ))
+        .try_admit_dimension(absent_dimension_semantic)
         .unwrap();
-    let absent_phase = domain
-        .try_admit_phase(StorePhaseSemanticId::new(
-            catalog,
-            NonZeroU64::new(4).unwrap(),
-        ))
-        .unwrap();
+    let absent_phase_semantic = StorePhaseSemanticId::new(catalog, NonZeroU64::new(4).unwrap());
+    let absent_phase = domain.try_admit_phase(absent_phase_semantic).unwrap();
     let facts = {
         let limits = FiniteLedgerLimits::try_new(
             u64::MAX,
@@ -64,13 +50,18 @@ fn finite_facts_keep_original_domain_queries_and_nonzero_rows_after_producer_end
     assert_eq!(header.terminal_cause(), StoreTerminalCause::Success);
     assert_eq!(header.dimension_count(), 6);
     assert_eq!(header.phase_count(), 3);
-    assert_eq!(header.last_completed_phase(), Some(phases[1].semantic_id()));
+    assert_eq!(header.last_completed_phase(), Some(phase_semantics[1]));
     assert_eq!(facts.covered_administrative_bytes(), Some(0));
     let work = facts.dimension(dimensions[0]).unwrap();
+    assert_eq!(work.dimension(), dimension_semantics[0]);
     assert_eq!((work.attempted(), work.consumed()), (9, 9));
     assert_eq!(
-        facts.dimension_by_semantic(dimensions[0].semantic_id()),
+        facts.dimension_by_semantic(dimension_semantics[0]),
         Some(work)
+    );
+    assert_eq!(
+        facts.domain().resolve_dimension(dimensions[0]),
+        Some(dimension_semantics[0])
     );
     assert_eq!(facts.dimension_at(5), Some(work));
     assert_eq!(facts.dimension_at(0).unwrap().dimension().local().get(), 1);
@@ -80,9 +71,20 @@ fn finite_facts_keep_original_domain_queries_and_nonzero_rows_after_producer_end
     assert_eq!(facts.phase_at(2).unwrap().phase().local().get(), 3);
     assert_eq!(facts.phase_at(3), None);
     assert_eq!(facts.phase_at(usize::MAX), None);
+    let phase = facts.phase(phases[0]).unwrap();
+    assert_eq!(phase.phase(), phase_semantics[0]);
+    assert_eq!(facts.phase_by_semantic(phase_semantics[0]), Some(phase));
     assert_eq!(
-        facts.phase_by_semantic(phases[0].semantic_id()),
-        facts.phase(phases[0]).ok()
+        facts.domain().resolve_phase(phases[0]),
+        Some(phase_semantics[0])
+    );
+    assert_eq!(
+        facts.domain().resolve_dimension(absent_dimension),
+        Some(absent_dimension_semantic)
+    );
+    assert_eq!(
+        facts.domain().resolve_phase(absent_phase),
+        Some(absent_phase_semantic)
     );
     assert_eq!(
         facts.dimension(absent_dimension),
@@ -94,17 +96,14 @@ fn finite_facts_keep_original_domain_queries_and_nonzero_rows_after_producer_end
         facts.phase(absent_phase),
         Err(StoreRuntimeError::Ledger(LedgerCause::UnknownPhase))
     );
-    assert_eq!(
-        facts.dimension_by_semantic(absent_dimension.semantic_id()),
-        None
-    );
-    assert_eq!(facts.phase_by_semantic(absent_phase.semantic_id()), None);
+    assert_eq!(facts.dimension_by_semantic(absent_dimension_semantic), None);
+    assert_eq!(facts.phase_by_semantic(absent_phase_semantic), None);
 
     let foreign = StoreKeyDomain::try_new(catalog).unwrap();
-    let foreign_dimension = foreign
-        .try_admit_dimension(dimensions[0].semantic_id())
-        .unwrap();
-    let foreign_phase = foreign.try_admit_phase(phases[0].semantic_id()).unwrap();
+    let foreign_dimension = foreign.try_admit_dimension(dimension_semantics[0]).unwrap();
+    let foreign_phase = foreign.try_admit_phase(phase_semantics[0]).unwrap();
+    assert_eq!(facts.domain().resolve_dimension(foreign_dimension), None);
+    assert_eq!(facts.domain().resolve_phase(foreign_phase), None);
     assert_eq!(
         facts.dimension(foreign_dimension),
         Err(StoreRuntimeError::ForeignDimensionDomain {
@@ -136,4 +135,38 @@ fn finite_facts_keep_original_domain_queries_and_nonzero_rows_after_producer_end
         ),
         (9, 9)
     );
+
+    {
+        let domain = facts.into_domain();
+        assert_eq!(domain.catalog(), catalog);
+        assert_eq!(
+            domain.try_admit_dimension(dimension_semantics[0]),
+            Some(dimensions[0])
+        );
+        assert_eq!(domain.try_admit_phase(phase_semantics[0]), Some(phases[0]));
+        assert_eq!(
+            domain.resolve_dimension(absent_dimension),
+            Some(absent_dimension_semantic)
+        );
+        assert_eq!(
+            domain.resolve_phase(absent_phase),
+            Some(absent_phase_semantic)
+        );
+        assert_eq!(domain.resolve_dimension(foreign_dimension), None);
+        assert_eq!(domain.resolve_phase(foreign_phase), None);
+    }
+
+    assert_eq!(
+        header.last_completed_phase().unwrap().to_canonical_bytes(),
+        phase_semantics[1].to_canonical_bytes()
+    );
+    assert_eq!(
+        work.dimension().to_canonical_bytes(),
+        dimension_semantics[0].to_canonical_bytes()
+    );
+    assert_eq!(
+        phase.phase().to_canonical_bytes(),
+        phase_semantics[0].to_canonical_bytes()
+    );
+    assert_eq!((work.attempted(), work.consumed()), (9, 9));
 }

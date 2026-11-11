@@ -41,6 +41,17 @@ impl FiniteStoreFacts {
         }
     }
 
+    /// Borrows the original runtime key domain retained by these fixed facts.
+    pub fn domain(&self) -> &StoreKeyDomain {
+        &self.domain
+    }
+
+    /// Discards the fixed snapshot and moves its original runtime key domain to the caller.
+    /// Copy any required counters or snapshots before consuming these facts.
+    pub fn into_domain(self) -> StoreKeyDomain {
+        self.domain
+    }
+
     /// Borrows the detailed control cause observed by the original finite freeze, if any.
     pub const fn original_freeze_control(&self) -> Option<&ControlCause> {
         self.original_freeze_control.as_ref()
@@ -57,10 +68,11 @@ impl FiniteStoreFacts {
         StoreLedgerEvidenceHeader {
             schema_revision: crate::retained::TERMINAL_LEDGER_EVIDENCE_SCHEMA_REVISION,
             terminal_cause: self.cause,
-            last_completed_phase: self
-                .snapshot
-                .last_completed_phase()
-                .map(StorePhaseKey::semantic_id),
+            last_completed_phase: self.snapshot.last_completed_phase().map(|phase| {
+                self.domain
+                    .resolve_phase(phase)
+                    .unwrap_or_else(|| published_root_invariant("terminal phase domain"))
+            }),
             dimension_count: self.snapshot.dimensions().len(),
             phase_count: self.snapshot.phases().len(),
             current_live_bytes: self.snapshot.current_live_bytes(),
@@ -81,9 +93,10 @@ impl FiniteStoreFacts {
         &self,
         dimension: StoreDimensionKey,
     ) -> Result<StoreDimensionSnapshot, StoreRuntimeError> {
-        if !self.domain.owns_dimension(dimension) {
-            return Err(StoreRuntimeError::ForeignDimensionDomain { dimension });
-        }
+        let semantic = self
+            .domain
+            .resolve_dimension(dimension)
+            .ok_or(StoreRuntimeError::ForeignDimensionDomain { dimension })?;
         let raw = self
             .snapshot
             .dimension(dimension)
@@ -91,7 +104,7 @@ impl FiniteStoreFacts {
             .ok_or(StoreRuntimeError::Ledger(LedgerCause::UnknownDimension {
                 dimension,
             }))?;
-        Ok(StoreDimensionSnapshot::from_raw(dimension, raw))
+        Ok(StoreDimensionSnapshot::from_raw(semantic, raw))
     }
 
     /// Returns a frozen dimension by stable semantic identity.
@@ -106,22 +119,22 @@ impl FiniteStoreFacts {
     /// Enumerates a frozen dimension in canonical key order.
     pub fn dimension_at(&self, index: usize) -> Option<StoreDimensionSnapshot> {
         let (dimension, raw) = self.snapshot.dimensions().nth(index)?;
-        self.domain
-            .owns_dimension(dimension)
-            .then(|| StoreDimensionSnapshot::from_raw(dimension, *raw))
+        let semantic = self.domain.resolve_dimension(dimension)?;
+        Some(StoreDimensionSnapshot::from_raw(semantic, *raw))
     }
 
     /// Returns a frozen phase after exact runtime-domain validation.
     pub fn phase(&self, phase: StorePhaseKey) -> Result<StorePhaseSnapshot, StoreRuntimeError> {
-        if !self.domain.owns_phase(phase) {
-            return Err(StoreRuntimeError::ForeignPhaseDomain { phase });
-        }
+        let semantic = self
+            .domain
+            .resolve_phase(phase)
+            .ok_or(StoreRuntimeError::ForeignPhaseDomain { phase })?;
         let raw = self
             .snapshot
             .phase(phase)
             .copied()
             .ok_or(StoreRuntimeError::Ledger(LedgerCause::UnknownPhase))?;
-        Ok(StorePhaseSnapshot::from_raw(phase, raw))
+        Ok(StorePhaseSnapshot::from_raw(semantic, raw))
     }
 
     /// Returns a frozen phase by stable semantic identity.
@@ -133,9 +146,8 @@ impl FiniteStoreFacts {
     /// Enumerates a frozen phase in canonical key order.
     pub fn phase_at(&self, index: usize) -> Option<StorePhaseSnapshot> {
         let (phase, raw) = self.snapshot.phases().nth(index)?;
-        self.domain
-            .owns_phase(phase)
-            .then(|| StorePhaseSnapshot::from_raw(phase, *raw))
+        let semantic = self.domain.resolve_phase(phase)?;
+        Some(StorePhaseSnapshot::from_raw(semantic, *raw))
     }
 }
 

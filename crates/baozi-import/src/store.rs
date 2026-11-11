@@ -1753,21 +1753,31 @@ mod tests {
             IMPORT_STORE_EVIDENCE_DIMENSION_COUNT
         );
         for (phase, key) in vocabulary.phases {
-            assert_eq!(key.semantic_id(), import_phase_semantic_id(phase));
+            assert_eq!(
+                ledger_plan.domain().resolve_phase(key),
+                Some(import_phase_semantic_id(phase))
+            );
         }
         for ((dimension, key), expected) in
             vocabulary.dimensions.into_iter().zip(ImportDimension::ALL)
         {
             assert_eq!(dimension, expected);
-            assert_eq!(key.semantic_id(), import_dimension_semantic_id(dimension));
+            assert_eq!(
+                ledger_plan.domain().resolve_dimension(key),
+                Some(import_dimension_semantic_id(dimension))
+            );
         }
         assert_eq!(
-            vocabulary.outcome_evidence_dimension().semantic_id(),
-            STARTUP_OUTCOME_EVIDENCE_SEMANTIC
+            ledger_plan
+                .domain()
+                .resolve_dimension(vocabulary.outcome_evidence_dimension()),
+            Some(STARTUP_OUTCOME_EVIDENCE_SEMANTIC)
         );
         assert_eq!(
-            vocabulary.scene_publication_dimension().semantic_id(),
-            SCENE_PUBLICATIONS_SEMANTIC
+            ledger_plan
+                .domain()
+                .resolve_dimension(vocabulary.scene_publication_dimension()),
+            Some(SCENE_PUBLICATIONS_SEMANTIC)
         );
     }
 
