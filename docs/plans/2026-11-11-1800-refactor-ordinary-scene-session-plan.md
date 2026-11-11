@@ -360,7 +360,9 @@ compiler layouts show default runtime errors 128 → 64 bytes and quarantine err
 with the explicit account snapshot unchanged at 112 bytes. Two ordinary55 rounds establish one
 repeated large-OBJ pipeline gain (about 5–6.5%) and no repeated regression, with 19/55 still over3x
 in each round. All workspace/docs/strict lint/consumer/fuzz/ten-archive checks pass. The diagnostic
-implementation is complete; its final full110/RSS comparison and absolute acceptance remain open.
+implementation is complete. Its [complete qualification](../reviews/2026-11-12-direct-scene-full-qualification.md)
+passes every semantic check and all five RSS cases, but both full rounds retain 34/110 timing
+breaches (33 repeated). The absolute goal remains open.
 
 Run the parent workspace/consumer/doctest/strict Clippy/fmt/package checks once after the changed
 source stabilizes. Use the existing independent-format archive rehearsal. Update docs/examples and
@@ -376,6 +378,36 @@ Run one Cargo/test/measurement activity at a time; use normal Rust build and nex
 the existing target directory, and Rust 1.95.0. No sampler or build runs during retained timing.
 Use affected subsets between substantive changes and full qualification at the integrated boundary;
 do not repeat full campaigns for documentation or inaccessible-code deletion.
+
+### S6 continuation: close Selected output at its actual private constructor
+
+The [current 35-boundary attribution](../reviews/2026-11-12-remaining-scene-cost-attribution.md)
+locates one-triangle OBJ's changed construction near 47 µs: planning about 15 µs, actual tables
+20 µs and full relations six µs. STL's final relations are only about three µs of its 119 µs import.
+Do not delete a validator and claim that all fixed overhead is explained. Keep these diagnostic
+spans separate from ordinary acceptance; they include marker/layout effects.
+
+Deepen the existing private Selected constructor as the first bounded source unit. It owns source
+binding, real geometry/profile writes, unchanged domain sharing and actual remaining destination
+obligations, and yields the existing Scene candidate only when closed. Stop sending its output
+through a common fresh/Space dispatcher solely because both return `SceneTables`. Delete replay
+over immutable preserved placement/appearance/material/instance/animation arguments only after
+the complete Selected writer establishes those correspondences by construction. Cover all existing
+multi-target topology/normal/tangent changes, rather than adding a one-triangle or format-specific
+backend. Keep changed geometry shape/numerics/precision, morph-base compatibility and actual new
+profile owner/address/parent closure. Fresh input and Space keep their actual full relation closure.
+
+Remove the eliminated algorithms' real sizing, scratch initialization and charged actions together;
+keep the original cumulative Core/Operation ceiling and accurate attempted/consumed prefixes.
+No caller skip flags, inherited proof, count-plan transport, semantic cache, new general checker or
+shadow ledger is needed. Preserve typed failures, source/options provenance, cancellation, late
+account health, generation and physical storage lifetime. Adapt only meaningful behavior/budget
+assertions to actual removed work. Measure the source unit before further profile/staging changes.
+
+Next inspect the still-priced planning/profile construction and STL parser/submission residuals,
+using the measured locations and existing negative experiments. Smaller read-only preparation and
+extraction need their own current endpoint attribution. Do not repeat broad profile/getter/inline
+experiments or adopt concurrency without a real independent kernel and measured crossover.
 
 ## Concurrency decision
 

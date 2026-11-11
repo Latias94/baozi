@@ -38,7 +38,11 @@ and the single-value work role; all checks pass, and two affected comparisons es
 time change with 20/19 paths still over 3x. S6's diagnostic cut retains original quarantine causes
 without copied full account statistics and removes empty phase metadata. All checks pass; its two
 affected rounds establish one large-OBJ pipeline gain and no repeated regression, still 19/19 over3x.
-Final integrated full110/RSS and absolute acceptance remain outstanding; the active goal is unfinished.
+Its [integrated full110/RSS campaign](../reviews/2026-11-12-direct-scene-full-qualification.md)
+passes all semantics and five RSS cases, but both rounds retain 34 timing breaches, 33 repeated.
+The [current staged attribution](../reviews/2026-11-12-remaining-scene-cost-attribution.md) selects
+private Selected output construction as the next deepening boundary. Absolute timing acceptance
+remains outstanding; the active goal is unfinished.
 
 ---
 
