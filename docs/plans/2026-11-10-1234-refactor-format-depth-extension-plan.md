@@ -133,6 +133,7 @@ Publication, package uploads and a release decision remain outside this plan.
 - KTD21. **Test one selected-accessor source projection inside glTF association.** The candidate resolved each accessor's selected declaration/view/buffer ordinals on first use and reused its bounded sorted unique chain. It used one row per selected accessor in the existing inventory's Accessor slice; omitted indices and maximum source ordinals did not size the allocation. It retained actual owner order, sparse base/index/value relationships, source identities, primitive unions, role-specific resource preflight and immediate failure propagation. Each Attribute wrote the resolved Primitive prefix and ordered chain directly into the real owner range. GLB32's 92.042 us association span is a loose opportunity ceiling; the candidate eliminated repeated lookups and 96 Attribute sorts, adding projection storage/lookups. All 555 glTF tests and strict lint passed; the source review recorded a first-fill polling difference from its proposal. Two ordinary40 rounds had no repeated qualifying gain, and the exact three paths were withdrawn. No projection, previous experimental variant or Operation change is retained.
 - KTD22. **Retain structured source locations through the existing locator contract.** One format-neutral `Structural` value carries kind, full-width optional parent ordinal, original index and checked half-open byte range through glTF authoring, retained rows, readers, snapshots and copied source metadata. `Indexed` and genuine extension `Namespaced` locators remain available. All original resource and owner relations survive. The [qualification](../reviews/2026-11-11-structured-source-locations.md) records a repeated 14% GLB32 import improvement and no repeated material control regression. The public row costs eight more bytes, while selected glTF staging and lineage text shrink. The complete 3x timing target remains open.
 - KTD23. **Price direct settlement of existing terminal owners.** The [attribution](../reviews/2026-11-11-terminal-destination-attribution.md) confirms four startup backing allocations and real row transfers across both destinations. Dynamic backing allocation is 0.271–0.333 µs and typed row moves are 0.083–0.166 µs in the sampled lanes. Reject a standalone rewrite of the shared qualification, snapshot and commit for this narrow opportunity. No production terminal code or error priority changed.
+- KTD24. **Separate repeated glTF decoding from retained geometry writes.** The [attribution](../reviews/2026-11-11-shared-geometry-attribution.md) confirms 96 attribute and 32 index collections in GLB32 memory import, taking 28.688 and 7.269 µs. Its actual retained attribute/index writes take 2.793/0.875 µs. Do not replace Core's complete-pool partition contract for this narrow cost, or infer a cache speedup from these inclusive spans. A format cache would still need use-specific validation, target index domains, logical owner admission and metered lookup. No production geometry change is retained.
 
 ### High-Level Technical Design
 
@@ -715,6 +716,15 @@ takes 0.083 µs. Admission of the full startup ledger graph takes 3.396 µs and 
 required evidence and fallback owners. The finite OBJ1 edit shows similarly small backing and
 move costs. The shared qualification and account-bound commit also serve ordinary Store and
 transcript callers. Do not duplicate or rewrite those paths for this standalone timing opportunity.
+
+**Completed feasibility pass: shared geometry values.** KTD24 measured 138 semantically valid
+fresh processes on the accepted source. GLB32 performs the expected 96 attribute and 32 index
+collections, but their 28.688/7.269 µs inclusive time is only part of normalization. Final
+attribute/index writes cost 2.793/0.875 µs. A shared canonical payload directory would replace
+complete-pool partition validation, separate logical and physical counts, and change space-edit
+capacity/correspondence rules. The [receipt](../reviews/2026-11-11-shared-geometry-attribution.md)
+does not justify that change or a separate format cache under current endpoint dispersion.
+Production stays unchanged; continue attribution of the remaining real preparation/reading work.
 
 **Files:** New `tools/consumers/scene/fixtures/external-format/{Cargo.toml,src/lib.rs}` and original fixture bytes; `tools/consumers/scene/{Cargo.toml,Cargo.lock,src/custom_scene.rs,tests/contracts.rs}`; `scripts/check_packages.py`; `docs/contributing/{format-onboarding,package-consumer-checks}.md`, format/model/ADR documentation affected by U2–U8, `README.md`, `docs/roadmap.md`; new dated final comparison receipt and lane export under `docs/reviews/`.
 
