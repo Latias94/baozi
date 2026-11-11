@@ -1,4 +1,4 @@
-//! Ordered traversal and exact coverage of the retained typed tables and payload ranges.
+//! Ordered traversal of each actual retained deformation table.
 
 use super::*;
 
@@ -24,7 +24,6 @@ pub(in crate::canonical_scene::store) struct NodeSceneDeformationCursor<'scene> 
     next_morph_target: usize,
     next_morph_delta: usize,
     next_mesh_instance: usize,
-    ranges: RangeCursors,
 }
 
 impl<'scene> NodeSceneDeformationCursor<'scene> {
@@ -39,7 +38,6 @@ impl<'scene> NodeSceneDeformationCursor<'scene> {
             next_morph_target: 0,
             next_morph_delta: 0,
             next_mesh_instance: 0,
-            ranges: RangeCursors::default(),
         }
     }
 
@@ -79,12 +77,6 @@ impl<'scene> NodeSceneDeformationCursor<'scene> {
             return Ok(None);
         };
         let view = self.tables.skin_at(row)?;
-        consume(view.stored.joints, &mut self.ranges.joints)?;
-        consume(
-            view.stored.inverse_bind_matrices,
-            &mut self.ranges.inverse_binds,
-        )?;
-        consume_name(view.stored.name, &mut self.ranges.names)?;
         self.next_skin += 1;
         Ok(Some(view))
     }
@@ -97,9 +89,6 @@ impl<'scene> NodeSceneDeformationCursor<'scene> {
             return Ok(None);
         };
         let view = self.tables.logical_morph_at(row)?;
-        let logical = &self.tables.storage.logical_morphs[row];
-        consume(logical.definitions, &mut self.ranges.definitions)?;
-        consume(logical.default_weights, &mut self.ranges.weights)?;
         self.next_logical_morph += 1;
         Ok(Some(view))
     }
@@ -112,24 +101,6 @@ impl<'scene> NodeSceneDeformationCursor<'scene> {
             return Ok(None);
         };
         let view = self.tables.morph_definition_at(row)?;
-        let owner = self
-            .tables
-            .storage
-            .logical_morphs
-            .get(view.logical_mesh())
-            .ok_or_else(|| invariant("validated morph-definition owner is absent"))?;
-        if view.target_ordinal() >= owner.definitions.len()
-            || owner.definitions.start().checked_add(view.target_ordinal()) != Some(row)
-            || view.stable_identity() as usize >= owner.definitions.len()
-        {
-            return Err(invariant(
-                "validated morph-definition ownership is inconsistent",
-            ));
-        }
-        consume_name(
-            self.tables.storage.morph_definitions[row].name,
-            &mut self.ranges.names,
-        )?;
         self.next_morph_definition += 1;
         Ok(Some(view))
     }
@@ -142,12 +113,6 @@ impl<'scene> NodeSceneDeformationCursor<'scene> {
             return Ok(None);
         };
         let view = self.tables.primitive_at(row)?;
-        let primitive = &self.tables.storage.primitives[row];
-        consume(primitive.morph_targets, &mut self.ranges.targets)?;
-        if let Some(influences) = primitive.influences {
-            consume(influences.vertex_offsets, &mut self.ranges.vertex_offsets)?;
-            consume(influences.influences, &mut self.ranges.influences)?;
-        }
         self.next_primitive += 1;
         Ok(Some(view))
     }
@@ -160,27 +125,6 @@ impl<'scene> NodeSceneDeformationCursor<'scene> {
             return Ok(None);
         };
         let view = self.tables.morph_target_at(row)?;
-        let owner = self
-            .tables
-            .storage
-            .primitives
-            .get(view.primitive())
-            .ok_or_else(|| invariant("validated morph-target primitive is absent"))?;
-        if view.target_ordinal() >= owner.morph_targets.len()
-            || owner
-                .morph_targets
-                .start()
-                .checked_add(view.target_ordinal())
-                != Some(row)
-        {
-            return Err(invariant(
-                "validated morph-target ownership is inconsistent",
-            ));
-        }
-        consume(
-            self.tables.storage.morph_targets[row].deltas,
-            &mut self.ranges.deltas,
-        )?;
         self.next_morph_target += 1;
         Ok(Some(view))
     }
@@ -193,33 +137,6 @@ impl<'scene> NodeSceneDeformationCursor<'scene> {
             return Ok(None);
         };
         let view = self.tables.morph_delta_at(row)?;
-        let storage = self.tables.storage;
-        let owner = storage
-            .morph_targets
-            .get(view.morph_target())
-            .ok_or_else(|| invariant("validated morph-delta target is absent"))?;
-        let owner_range = owner
-            .deltas
-            .checked(storage.morph_deltas.len())
-            .ok_or_else(|| invariant("validated morph-delta owner range is unavailable"))?;
-        if !owner_range.contains(&row)
-            || (row > owner_range.start
-                && semantic_order(storage.morph_deltas[row - 1].semantic)
-                    >= semantic_order(view.semantic()))
-        {
-            return Err(invariant(
-                "validated morph-delta ownership or semantic order is inconsistent",
-            ));
-        }
-        match storage.morph_deltas[row].payload {
-            StoredMorphDeltaPayload::Dense(values) => consume(values, &mut self.ranges.values)?,
-            StoredMorphDeltaPayload::Sparse {
-                indices, values, ..
-            } => {
-                consume(indices, &mut self.ranges.sparse_indices)?;
-                consume(values, &mut self.ranges.values)?;
-            }
-        }
         self.next_morph_delta += 1;
         Ok(Some(view))
     }
@@ -232,12 +149,6 @@ impl<'scene> NodeSceneDeformationCursor<'scene> {
             return Ok(None);
         };
         let view = self.tables.mesh_instance_at(row)?;
-        if view.skin().is_some_and(|skin| skin >= self.skin_count()) {
-            return Err(invariant("validated mesh-instance skin is absent"));
-        }
-        if let Some(weights) = self.tables.storage.mesh_instances[row].morph_weights {
-            consume(weights, &mut self.ranges.weights)?;
-        }
         self.next_mesh_instance += 1;
         Ok(Some(view))
     }
@@ -252,12 +163,7 @@ impl<'scene> NodeSceneDeformationCursor<'scene> {
             || self.next_mesh_instance != self.mesh_instance_count()
         {
             return Err(invariant(
-                "deformation cursor ended before its proof-qualified table counts",
-            ));
-        }
-        if !self.ranges.complete(self.tables.storage) {
-            return Err(invariant(
-                "deformation relation and payload ranges were not consumed exactly",
+                "deformation cursor ended before its actual table counts",
             ));
         }
         Ok(())
@@ -312,71 +218,11 @@ impl<'scene> NodeSceneDeformationCursor<'scene> {
     }
 }
 
-/// Names span skins and definitions; weights span defaults and present instance overrides.
-/// A shared cursor for each pool also accounts for authored present-but-empty ranges.
-#[derive(Default)]
-struct RangeCursors {
-    joints: usize,
-    inverse_binds: usize,
-    names: usize,
-    definitions: usize,
-    weights: usize,
-    vertex_offsets: usize,
-    influences: usize,
-    targets: usize,
-    deltas: usize,
-    values: usize,
-    sparse_indices: usize,
-}
-
-impl RangeCursors {
-    fn complete(&self, storage: &DeformationStorage) -> bool {
-        self.joints == storage.joints.len()
-            && self.inverse_binds == storage.inverse_bind_matrices.len()
-            && self.names == storage.names.len()
-            && self.definitions == storage.morph_definitions.len()
-            && self.weights == storage.morph_weights.len()
-            && self.vertex_offsets == storage.influence_vertex_offsets.len()
-            && self.influences == storage.influence_joints.len()
-            && self.influences == storage.influence_weights.len()
-            && self.influences == storage.influence_source_orders.len()
-            && self.targets == storage.morph_targets.len()
-            && self.deltas == storage.morph_deltas.len()
-            && self.values == storage.morph_values.len()
-            && self.sparse_indices == storage.morph_sparse_indices.len()
-    }
-}
-
-fn consume<T>(range: TableRange<T>, cursor: &mut usize) -> NodeSceneSemanticResult<()> {
-    if range.start() != *cursor {
-        return Err(invariant("validated deformation ranges are not contiguous"));
-    }
-    *cursor = cursor
-        .checked_add(range.len())
-        .ok_or_else(|| invariant("deformation range cursor overflows"))?;
-    Ok(())
-}
-
-fn consume_name(name: Option<TextRange>, cursor: &mut usize) -> NodeSceneSemanticResult<()> {
-    if let Some(name) = name {
-        consume(name.0, cursor)?;
-    }
-    Ok(())
-}
-
 fn next_row(next: usize, count: usize) -> NodeSceneSemanticResult<Option<usize>> {
     if next > count {
         return Err(invariant(
-            "deformation cursor advanced beyond its proof-qualified count",
+            "deformation cursor advanced beyond its actual count",
         ));
     }
     Ok((next < count).then_some(next))
-}
-
-fn semantic_order(semantic: MorphDeltaSemantic) -> u8 {
-    match semantic {
-        MorphDeltaSemantic::Position => 0,
-        MorphDeltaSemantic::Normal => 1,
-        MorphDeltaSemantic::Tangent => 2,
-    }
 }

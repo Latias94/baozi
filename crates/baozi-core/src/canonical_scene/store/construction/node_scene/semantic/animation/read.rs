@@ -1,4 +1,4 @@
-//! Constant-time row/range selection. No preceding row, scalar stream, or proof is decoded.
+//! Constant-time row/range selection over the accepted immutable animation owner.
 
 use super::*;
 
@@ -11,21 +11,15 @@ impl<'scene> NodeSceneAnimationTables<'scene> {
             .storage
             .clips
             .get(row)
-            .ok_or_else(|| invariant("animation clip is outside its proof-qualified table"))?;
+            .ok_or_else(|| invariant("animation clip is outside its actual table"))?;
         record_row_read();
-        if !clip.duration.is_finite() || clip.duration < 0.0 || !valid_time_domain(clip.time_domain)
-        {
-            return Err(invariant(
-                "validated animation clip duration or rate is invalid",
-            ));
-        }
         let channels = borrow_range(clip.channels, &self.storage.channels)?;
         let name = clip
             .name
             .map(|range| {
-                range
-                    .get(&self.storage.names)
-                    .ok_or_else(|| invariant("validated animation clip name is unavailable"))
+                range.get(&self.storage.names).ok_or_else(|| {
+                    invariant("validated animation clip name range is unavailable or not UTF-8")
+                })
             })
             .transpose()?;
         Ok(NodeSceneAnimationClip {
@@ -42,30 +36,21 @@ impl<'scene> NodeSceneAnimationTables<'scene> {
         self,
         row: usize,
     ) -> NodeSceneSemanticResult<NodeSceneAnimationChannel<'scene>> {
-        let channel =
-            self.storage.channels.get(row).ok_or_else(|| {
-                invariant("animation channel is outside its proof-qualified table")
-            })?;
+        let channel = self
+            .storage
+            .channels
+            .get(row)
+            .ok_or_else(|| invariant("animation channel is outside its actual table"))?;
         record_row_read();
         let target = self.checked_target(channel.target)?;
         let times = borrow_range(channel.times, &self.storage.times)?;
         let values = borrow_range(channel.values, &self.storage.values)?;
-        let value_width = channel
-            .value_width()
-            .ok_or_else(|| invariant("validated animation channel sample shape is inconsistent"))?
-            as usize;
+        let value_width = values
+            .len()
+            .checked_div(times.len())
+            .ok_or_else(|| invariant("animation sample width has no key count"))?;
         let in_tangents = borrow_optional_range(channel.in_tangents, &self.storage.in_tangents)?;
         let out_tangents = borrow_optional_range(channel.out_tangents, &self.storage.out_tangents)?;
-        match (channel.interpolation, in_tangents, out_tangents) {
-            (AnimationInterpolation::CubicSpline, Some(input), Some(output))
-                if input.len() == values.len() && output.len() == values.len() => {}
-            (AnimationInterpolation::Step | AnimationInterpolation::Linear, None, None) => {}
-            _ => {
-                return Err(invariant(
-                    "validated animation tangent presence or shape is inconsistent",
-                ));
-            }
-        }
         Ok(NodeSceneAnimationChannel {
             source_index: channel.source_index as usize,
             target,
@@ -114,14 +99,5 @@ impl<'scene> NodeSceneAnimationTables<'scene> {
             ));
         }
         Ok(index)
-    }
-}
-
-fn valid_time_domain(domain: AnimationTimeDomain) -> bool {
-    match domain {
-        AnimationTimeDomain::Seconds | AnimationTimeDomain::Ticks { rate: None } => true,
-        AnimationTimeDomain::Frames { rate } | AnimationTimeDomain::Ticks { rate: Some(rate) } => {
-            rate.is_finite() && rate > 0.0
-        }
     }
 }

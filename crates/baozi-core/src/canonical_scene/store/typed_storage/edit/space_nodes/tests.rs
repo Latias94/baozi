@@ -1,5 +1,6 @@
 use super::*;
 use crate::canonical_scene::store::typed_storage::{StoredNodeIndex, TableRange, TextRange};
+use crate::entity::AuthoredTransform;
 use crate::{Axis, FrontFaceWinding, Handedness, Mat4, Quat, SceneSpace, TargetSpace, Vec3};
 
 #[derive(Default)]
@@ -58,7 +59,6 @@ fn conversion() -> SpaceConversion {
 
 fn nodes() -> NodeStorage {
     NodeStorage {
-        transform_scalar_count: 26,
         nodes: vec![
             StoredNode {
                 children: TableRange::new(0, 1),
@@ -69,25 +69,31 @@ fn nodes() -> NodeStorage {
             },
             StoredNode {
                 children: TableRange::new(1, 1),
-                transform: StoredTransform::Matrix(Mat4 {
-                    cols: [
-                        [1.0, 0.0, 6.0, 0.0],
-                        [2.0, 0.0, 0.0, 0.0],
-                        [0.0, 3.0, 1.0, 0.0],
-                        [4.0, 5.0, 7.0, 1.0],
-                    ],
-                }),
+                transform: StoredTransform::from_authored(
+                    AuthoredTransform::try_matrix(Mat4 {
+                        cols: [
+                            [1.0, 0.0, 6.0, 0.0],
+                            [2.0, 0.0, 0.0, 0.0],
+                            [0.0, 3.0, 1.0, 0.0],
+                            [4.0, 5.0, 7.0, 1.0],
+                        ],
+                    })
+                    .unwrap(),
+                ),
                 name: Some(TextRange(TableRange::new(0, 6))),
                 camera: Some(0),
                 light: None,
             },
             StoredNode {
                 children: TableRange::new(2, 0),
-                transform: StoredTransform::Trs {
-                    translation: Vec3::new(1.0, -2.0, 3.0),
-                    rotation: Quat::IDENTITY,
-                    scale: Vec3::new(-2.0, 0.0, 4.0),
-                },
+                transform: StoredTransform::from_authored(
+                    AuthoredTransform::try_trs(
+                        Vec3::new(1.0, -2.0, 3.0),
+                        Quat::IDENTITY,
+                        Vec3::new(-2.0, 0.0, 4.0),
+                    )
+                    .unwrap(),
+                ),
                 name: Some(TextRange(TableRange::new(6, 5))),
                 camera: None,
                 light: Some(1),
@@ -105,12 +111,11 @@ fn matrix_and_trs_preserve_authored_form_hierarchy_and_singular_scale() {
     let mut build = Control::default();
     let actual = plan.materialize(&mut build).unwrap().0;
     assert_eq!(build.work, plan.work());
-    assert_eq!(actual.transform_scalar_count, 26);
     assert_eq!(actual.children, source.children);
     assert_eq!(actual.names, b"parentchild");
-    let StoredTransform::Matrix(matrix) = actual.nodes[1].transform else {
-        panic!("authored matrix");
-    };
+    let authored_matrix = actual.nodes[1].transform.authored().unwrap();
+    assert!(authored_matrix.authored_trs().is_none());
+    let matrix = authored_matrix.authored_matrix().unwrap();
     assert_eq!(
         matrix,
         Mat4 {
@@ -122,17 +127,12 @@ fn matrix_and_trs_preserve_authored_form_hierarchy_and_singular_scale() {
             ]
         }
     );
-    let StoredTransform::Trs {
-        translation,
-        rotation,
-        scale,
-    } = actual.nodes[2].transform
-    else {
-        panic!("authored TRS");
-    };
-    assert_eq!(translation, Vec3::new(-100.0, -200.0, 300.0));
-    assert_eq!(rotation, Quat::IDENTITY);
-    assert_eq!(scale, Vec3::new(-2.0, 0.0, 4.0));
+    let authored_trs = actual.nodes[2].transform.authored().unwrap();
+    assert!(authored_trs.authored_matrix().is_none());
+    let trs = authored_trs.authored_trs().unwrap();
+    assert_eq!(trs.translation(), Vec3::new(-100.0, -200.0, 300.0));
+    assert_eq!(trs.rotation(), Quat::IDENTITY);
+    assert_eq!(trs.scale(), Vec3::new(-2.0, 0.0, 4.0));
     let mut validation = Control::default();
     assert!(
         plan.validate_correspondence(&actual, &mut validation)
@@ -160,7 +160,21 @@ fn correspondence_rejects_changed_structure_or_authored_bits_and_requires_each_a
             .unwrap()
     );
     actual.names[0] = b'p';
-    actual.nodes[2].transform = StoredTransform::Matrix(Mat4::IDENTITY);
+    let expected = actual.nodes[2].transform.authored().unwrap();
+    actual.nodes[2].transform = StoredTransform::from_authored(
+        AuthoredTransform::try_matrix(expected.local_matrix()).unwrap(),
+    );
+    assert!(
+        !plan
+            .validate_correspondence(&actual, &mut Control::default())
+            .unwrap()
+    );
+    let trs = expected.authored_trs().unwrap();
+    let mut scale = trs.scale();
+    scale.y = -0.0;
+    actual.nodes[2].transform = StoredTransform::from_authored(
+        AuthoredTransform::try_trs(trs.translation(), trs.rotation(), scale).unwrap(),
+    );
     assert!(
         !plan
             .validate_correspondence(&actual, &mut Control::default())
@@ -177,11 +191,14 @@ fn correspondence_rejects_changed_structure_or_authored_bits_and_requires_each_a
 #[test]
 fn numeric_error_identifies_the_public_node_before_materialization() {
     let mut source = nodes();
-    source.nodes[2].transform = StoredTransform::Trs {
-        translation: Vec3::new(f32::MAX, 0.0, 0.0),
-        rotation: Quat::IDENTITY,
-        scale: Vec3::new(1.0, 1.0, 1.0),
-    };
+    source.nodes[2].transform = StoredTransform::from_authored(
+        AuthoredTransform::try_trs(
+            Vec3::new(f32::MAX, 0.0, 0.0),
+            Quat::IDENTITY,
+            Vec3::new(1.0, 1.0, 1.0),
+        )
+        .unwrap(),
+    );
     assert!(matches!(
         NodeSpacePlan::try_new(&source, conversion(), &mut Control::default()),
         Err(NodeSpacePlanError::Numeric {

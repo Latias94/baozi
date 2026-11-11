@@ -21,14 +21,12 @@ pub use space::{
     ResolvedSceneSpaceConversion, SceneSpaceConversionIssue, resolve_scene_space_conversion,
 };
 
-use super::super::SceneEvidenceCounts;
 use super::SceneEditCompileError;
 use super::plan::{BoundPendingNodeSceneEdit, NodeSceneEditPlanError};
 use crate::SceneValidationLimits;
 use crate::canonical_scene::store::api::scene::ValidatedScene;
 use crate::canonical_scene::store::construction::node_scene::NodeSceneCandidate;
 use crate::canonical_scene::store::construction::node_scene::geometry::map_build;
-use crate::canonical_scene::store::construction::node_scene::scratch::ScopedNodeSceneValidationScratchOwner;
 use crate::canonical_scene::store::typed_storage::build::TypedStorageBuildControl;
 use crate::canonical_scene::store::typed_storage::edit::VectorValues;
 use crate::canonical_scene::store::typed_storage::edit::space::{
@@ -42,7 +40,7 @@ use crate::canonical_scene::store::typed_storage::edit::space_deformation::{
 use crate::canonical_scene::store::typed_storage::edit::space_geometry::GeometrySpacePlanError;
 use crate::canonical_scene::store::typed_storage::edit::space_nodes::NodeSpacePlanError;
 use crate::canonical_scene::store::typed_storage::edit::space_spatial::SpatialSpacePlanError;
-use crate::canonical_scene::store::validation::validate_scene_tables_metered;
+use crate::canonical_scene::store::validation::{SceneRelationFailure, validate_scene_relations};
 use crate::identity::{PrimitiveId, SceneGenerationId};
 use crate::provenance::OptionsDigest;
 use baozi_operation::__retained_store_integration::authority::{
@@ -96,12 +94,6 @@ enum EditStoragePlan<'a> {
 }
 
 impl EditStoragePlan<'_> {
-    fn correspondence_work(self) -> u64 {
-        match self {
-            Self::Selection(_) => 0,
-            Self::ConvertSpace(plan) => plan.correspondence_work(),
-        }
-    }
     fn facts(
         self,
         input: &super::super::SceneStorage,
@@ -284,6 +276,25 @@ fn map_animation_space(error: AnimationSpacePlanError<StoreRuntimeError>) -> Sce
     }
 }
 
+fn map_relation_failure(failure: SceneRelationFailure<StoreRuntimeError>) -> SceneEditRejection {
+    match failure {
+        SceneRelationFailure::Runtime(cause) => cause.into(),
+        SceneRelationFailure::Work { actual, maximum } => SceneEditRejection::Limit {
+            resource: "Scene work",
+            unit: SceneEditLimitUnit::WorkActions,
+            actual,
+            maximum,
+        },
+        SceneRelationFailure::Scratch { actual, maximum } => SceneEditRejection::Limit {
+            resource: "relation scratch",
+            unit: SceneEditLimitUnit::Bytes,
+            actual,
+            maximum,
+        },
+        _ => SceneEditRejection::construction_invariant(),
+    }
+}
+
 /// Unit shared by the observed value and maximum in a Scene-edit limit rejection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SceneEditLimitUnit {
@@ -429,20 +440,13 @@ impl<'a> SceneEditTransaction<'a> {
         }
     }
 
-    fn require_validation_scratch(&self, actual: u64) -> Result<(), SceneEditRejection> {
-        self.require_limit(
-            "central validation scratch",
-            SceneEditLimitUnit::Bytes,
-            actual,
-            self.limits.max_scratch_bytes(),
-        )
-    }
-
     fn build<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>(
         mut self,
         semantic: &mut StoreOutputExecution<'_, O, PP, U>,
     ) -> Result<BuiltSceneEdit<'a>, SceneEditRejection> {
         let input = self.input;
+        semantic.tighten_remaining_work(self.limits.max_work())?;
+        let work_started = semantic.consumed_work()?;
         let (plan, pending) = match self.replacement {
             EditRequest::Selection {
                 replacements,
@@ -482,74 +486,37 @@ impl<'a> SceneEditTransaction<'a> {
         self.require_limit(
             "provenance depth",
             SceneEditLimitUnit::Depth,
-            u64::from(pending.counts.profile.maximum_depth),
+            u64::from(pending.profile.maximum_depth),
             self.limits.max_provenance_depth(),
         )?;
-        let central = pending.counts.central_validation_plan;
         let tables = super::graph::try_rewrite_node_scene(semantic, &pending)?;
-        let actual_counts = SceneEvidenceCounts::from_tables(&tables)
-            .ok_or_else(SceneEditRejection::construction_invariant)?;
         let facts = plan
             .facts(input.as_node_scene(), self.replacement, &tables)
             .ok_or_else(SceneEditRejection::construction_invariant)?;
-        if let EditStoragePlan::ConvertSpace(plan) = plan
-            && !plan.validate_correspondence(&tables, semantic)?
-        {
-            return Err(SceneEditRejection::construction_invariant());
-        }
-        self.require_validation_scratch(
-            central
-                .scratch_plan()
-                .envelope_bytes_for(&tables)
-                .map_err(StoreRuntimeError::Plan)?,
-        )?;
-        let validation_work = central
-            .work_for(&tables)
-            .map_err(StoreRuntimeError::Plan)?
-            .checked_add(plan.correspondence_work())
-            .and_then(|work| work.checked_add(schema::ROOT_FIELDS as u64))
-            .ok_or(SceneEditCompileError::SizeOverflow)?;
-        self.require_limit(
-            "central validation work",
-            SceneEditLimitUnit::WorkActions,
-            validation_work,
-            self.limits.max_work(),
-        )?;
-        let mut scratch = ScopedNodeSceneValidationScratchOwner::try_allocate(
-            semantic,
-            central.scratch_plan(),
-            &tables,
-        )?;
-        if !scratch.initialize(semantic, central.scratch_plan())? {
-            return Err(SceneEditRejection::construction_invariant());
-        }
-        let proof = validate_scene_tables_metered(
-            semantic,
-            actual_counts,
-            pending.counts.source_root_rows.as_usize(),
-            &tables,
-            central,
-            &mut scratch.metered_view(),
-        )
-        .map_err(|failure| match failure {
-            crate::canonical_scene::store::validation::NodeSceneValidationFailure::Control(
-                cause,
-            ) => SceneEditRejection::Runtime(cause.into()),
-            // Edit requests cannot change animation targets or target widths. A failed relation
-            // here is an invalid reconstruction of the accepted source, not a new authoring input.
-            crate::canonical_scene::store::validation::NodeSceneValidationFailure::Geometry(_)
-            | crate::canonical_scene::store::validation::NodeSceneValidationFailure::Appearance(
-                _,
-            )
-            | crate::canonical_scene::store::validation::NodeSceneValidationFailure::Animation(_)
-            | crate::canonical_scene::store::validation::NodeSceneValidationFailure::Profile(_) => {
-                SceneEditRejection::construction_invariant()
+        if let EditStoragePlan::ConvertSpace(plan) = plan {
+            let work = semantic
+                .consumed_work()?
+                .checked_sub(work_started)
+                .and_then(|work| work.checked_add(plan.correspondence_work()))
+                .ok_or(SceneEditCompileError::SizeOverflow)?;
+            self.require_limit(
+                "Scene work",
+                SceneEditLimitUnit::WorkActions,
+                work,
+                self.limits.max_work(),
+            )?;
+            if !plan.validate_correspondence(&tables, semantic)? {
+                return Err(SceneEditRejection::construction_invariant());
             }
-        })?
-        .ok_or_else(SceneEditRejection::construction_invariant)?;
-        drop(scratch);
+        }
+        let construction_work = semantic
+            .consumed_work()?
+            .checked_sub(work_started)
+            .ok_or_else(SceneEditRejection::construction_invariant)?;
+        validate_scene_relations(semantic, &tables, self.limits, construction_work)
+            .map_err(map_relation_failure)?;
         Ok(BuiltSceneEdit {
-            scene: NodeSceneCandidate::from_validated(tables, proof),
+            scene: NodeSceneCandidate::from_tables(tables),
             origin: semantic.origin(),
             facts,
             replacement: self.replacement,

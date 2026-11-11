@@ -243,7 +243,7 @@ fn retained_tangent_ancestry_uses_only_the_selected_domains_and_maps_all_owners(
             &mut || Ok(()),
         )
         .unwrap();
-        let plan = pending.counts.profile;
+        let plan = pending.profile;
         assert_eq!(plan.target_count.as_u32(), 2);
         assert!(!plan.metadata.rewrites_payloads());
         let targets = ProfileEditTargets::Selection(geometry);

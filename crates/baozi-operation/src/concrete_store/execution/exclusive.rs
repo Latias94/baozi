@@ -663,6 +663,22 @@ impl<
         )
     }
 
+    pub(in crate::concrete_store) fn tighten_work_limit(
+        &mut self,
+        dimension: D,
+        maximum: u64,
+    ) -> Result<(), StoreInvocationError<P, D>> {
+        self.running()?;
+        runtime_ledger(
+            self.parts.ordinary.failure,
+            self.parts.work.tighten_work_limit(
+                &mut self.parts.ordinary.storage,
+                dimension,
+                maximum,
+            ),
+        )
+    }
+
     /// Actual Vec allocation, logical capacity reservation and physical Internal clone/handle work.
     /// The returned owner remains live scratch; this method never classifies it as output.
     pub fn allocate_bytes(

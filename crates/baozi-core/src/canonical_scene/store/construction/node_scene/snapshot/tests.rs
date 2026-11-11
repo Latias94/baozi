@@ -3835,21 +3835,9 @@ fn sibling_order_representation_and_signed_zero_are_semantic() {
 }
 
 #[test]
-fn proof_and_mid_traversal_read_failures_do_not_publish_partial_snapshots() {
+fn mid_traversal_read_failures_do_not_publish_partial_snapshots() {
     let factory = factory();
     let account = account(&factory);
-
-    let mut layout_mismatch = single_root_scene(&account, AuthoredTransform::identity_trs());
-    assert!(
-        layout_mismatch
-            .scene
-            .install_semantic_layout_fault_for_test(2, 2)
-    );
-    let donor = single_root_scene(&account, trs(1.0));
-    let mut foreign_proof = single_root_scene(&account, trs(2.0));
-    foreign_proof
-        .scene
-        .install_foreign_semantic_proof_for_test(&donor.scene);
 
     let roots = [NodeLocalId::new(0)];
     let nodes = [
@@ -3871,18 +3859,6 @@ fn proof_and_mid_traversal_read_failures_do_not_publish_partial_snapshots() {
         .install_authored_transform_read_fault_for_test(1);
     let retained = account.snapshot();
 
-    assert!(matches!(
-        capture_node_scene(&layout_mismatch.scene, snapshot_limits(4_096, 64), None),
-        Err(NodeSceneSnapshotError::InconsistentView {
-            reason: "typed node storage disagrees with central validation proof"
-        })
-    ));
-    assert!(matches!(
-        capture_node_scene(&foreign_proof.scene, snapshot_limits(4_096, 64), None),
-        Err(NodeSceneSnapshotError::InconsistentView {
-            reason: "typed node storage disagrees with central validation proof"
-        })
-    ));
     assert!(matches!(
         capture_node_scene(&child_read_failure.scene, snapshot_limits(4_096, 64), None),
         Err(NodeSceneSnapshotError::InconsistentView {

@@ -349,7 +349,7 @@ cannot classify a changed Scene as evidence-only success. Removing those records
 construction and validation work; it does not erase work for unrelated retained owners. Ordinary
 import instead consumes its direct operation and moves the original typed terminal backing.
 It uses fixed Import enum rows and no Store accounting catalog or terminal-only dimensions. The
-preparation action contract is `typed-scene-preparation-actions/v12`: geometry final validation
+preparation action contract is `typed-scene-preparation-actions/v13`: geometry final validation
 charges actual material/instance relations, and animation charges target/width/uniqueness relations
 plus their scratch initialization. Appearance charges actual texture targets, material binding
 ranges, each owned binding and final coverage; local scalar/text/image checks belong to actual
@@ -358,7 +358,15 @@ Profile charges actual destination owners and qualified
 addresses; its DAG/local metadata checks belong to actual writes and its normalization scratch has
 one physical lifetime. No profile depth array, count mirror, scalar/grammar replay or inherited
 work rebind remains. Geometry layout and animation scalar/name replay are also absent. Real
-construction, correspondence and publication actions remain.
+construction, correspondence and publication actions remain. Node graph compilation retains its
+actual linear algorithm and map; local names/targets qualify at writes, and final placement closes
+actual declarations. Deformation writes its omitted defaults directly and checks local payloads
+once; actual requirements/uniqueness/palette relations use scoped scratch after Validate. The Scene
+work envelope cumulatively includes construction, sizing, initialization and relations, without a
+central count/work proof or a new ledger. Changed edits narrow the existing work row before
+planning; stricter original limits, byte/commitment policies and terminal-cause precedence remain.
+A narrowed invocation allowance also covers its subsequent real completion work and is never
+restored to a looser ceiling.
 
 Retained edit publication stages one invocation-bound Scene/evidence commitment pair in its original
 assembly. Complete destination qualification precedes final control and generation; transactional

@@ -8,11 +8,11 @@ use crate::canonical_scene::store::production::{
     GeometryTopologyAuthoring, LogicalMeshLocalId, LogicalMorphAuthoring,
     MeshInstanceDeformationAuthoring, MorphTargetDefinitionAuthoring, MorphTargetIdentity,
     NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, NodeParent, PrimitiveDeformationAuthoring,
-    PrimitiveMorphTargetAuthoring, validate_deformation_batch_with_control,
-    validate_node_batch_with_control,
+    PrimitiveMorphTargetAuthoring,
 };
-use crate::canonical_scene::store::typed_storage::deformation::build::DeformationStoragePlan;
+use crate::canonical_scene::store::typed_storage::deformation::construction::DeformationConstruction;
 use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConstruction;
+use crate::canonical_scene::store::typed_storage::node::construction::NodeConstruction;
 use crate::entity::AuthoredTransform;
 use crate::{SceneValidationLimits, SceneValidationWork};
 
@@ -115,7 +115,7 @@ fn with_fixture<T>(
         node(Presence::Absent),
         node(Presence::Absent),
     ];
-    let nodes = validate_node_batch_with_control(
+    let nodes = NodeConstruction::compile(
         NodeAuthoringBatch::new(Presence::Present(&roots), &source_nodes),
         limits,
         &mut authoring,
@@ -156,7 +156,7 @@ fn with_fixture<T>(
     )];
     let deformations =
         [MeshInstanceDeformationAuthoring::new(Presence::Absent, Presence::Absent); 2];
-    let deformation = validate_deformation_batch_with_control(
+    let deformation_storage = DeformationConstruction::measure(
         DeformationAuthoringBatch::new(
             &[],
             &definitions,
@@ -164,17 +164,15 @@ fn with_fixture<T>(
             &primitive_deformations,
             &deformations,
         ),
-        &nodes,
         &geometry_storage,
+        nodes.canonical_index_by_local(),
         limits,
         &mut authoring,
     )
-    .unwrap();
-    let deformation_storage = DeformationStoragePlan::new(&deformation)
-        .unwrap()
-        .build(&deformation, &nodes, &mut Control::default())
-        .unwrap()
-        .0;
+    .unwrap()
+    .build(&mut Control::default())
+    .unwrap()
+    .0;
 
     let ordinary_times = [-2.5, f64::from_bits(1.0_f64.to_bits() + 1)];
     let rotation_times = [-0.0, 0.125];
@@ -670,38 +668,39 @@ fn interrupted_writes_release_partial_buffers_on_error_and_unwind() {
 
 #[test]
 fn empty_owner_has_seven_empty_capacities_and_zero_write_actions() {
-    let (geometry, deformation) = empty_targets();
-    let construction = measure(AnimationAuthoringBatch::empty());
-    assert_eq!(
-        construction
-            .capacities()
-            .unwrap()
-            .map(|capacity| capacity.desired_capacity()),
-        [0; 7]
-    );
-    assert_eq!(construction.row_counts(), [0; 2]);
-    assert_eq!(construction.name_bytes(), 0);
-    assert_eq!(construction.work().unwrap(), 0);
-    assert_eq!(
-        construction.canonical_bytes(),
-        std::mem::size_of::<AnimationStorage>() as u64
-    );
-    let mut control = Control::default();
-    let allocations = allocation_counter::measure(|| {
-        let (storage, bytes, allocations) = construction
-            .build(&[], &geometry, &deformation, &mut control)
-            .unwrap();
-        assert_eq!((bytes, allocations), (0, 0));
-        assert!(storage.clips.is_empty() && storage.channels.is_empty());
-        assert!(storage.times.is_empty() && storage.values.is_empty());
-        assert!(
-            storage.in_tangents.is_empty()
-                && storage.out_tangents.is_empty()
-                && storage.names.is_empty()
+    with_empty_targets(|mapping, geometry, deformation| {
+        let construction = measure(AnimationAuthoringBatch::empty());
+        assert_eq!(
+            construction
+                .capacities()
+                .unwrap()
+                .map(|capacity| capacity.desired_capacity()),
+            [0; 7]
         );
+        assert_eq!(construction.row_counts(), [0; 2]);
+        assert_eq!(construction.name_bytes(), 0);
+        assert_eq!(construction.work().unwrap(), 0);
+        assert_eq!(
+            construction.canonical_bytes(),
+            std::mem::size_of::<AnimationStorage>() as u64
+        );
+        let mut control = Control::default();
+        let allocations = allocation_counter::measure(|| {
+            let (storage, bytes, allocations) = construction
+                .build(mapping, geometry, deformation, &mut control)
+                .unwrap();
+            assert_eq!((bytes, allocations), (0, 0));
+            assert!(storage.clips.is_empty() && storage.channels.is_empty());
+            assert!(storage.times.is_empty() && storage.values.is_empty());
+            assert!(
+                storage.in_tangents.is_empty()
+                    && storage.out_tangents.is_empty()
+                    && storage.names.is_empty()
+            );
+        });
+        assert_eq!(control.completed, 0);
+        assert_eq!(allocations.count_total, 0);
     });
-    assert_eq!(control.completed, 0);
-    assert_eq!(allocations.count_total, 0);
 }
 
 #[test]
@@ -756,11 +755,15 @@ fn derived_width_rejects_empty_misaligned_or_wrong_trs_shape_without_panicking()
     assert_eq!(row.value_width(), Some(3));
 }
 
-fn empty_targets() -> (GeometryStorage, DeformationStorage) {
+fn with_empty_targets<T>(
+    action: impl FnOnce(&[u32], &GeometryStorage, &DeformationStorage) -> T,
+) -> T {
     let limits = SceneValidationLimits::default();
     let mut authoring = AuthoringControl;
-    let nodes = validate_node_batch_with_control(
-        NodeAuthoringBatch::new(Presence::Present(&[]), &[]),
+    let source_nodes = [node(Presence::Absent)];
+    let roots = [NodeLocalId::new(0)];
+    let nodes = NodeConstruction::compile(
+        NodeAuthoringBatch::new(Presence::Present(&roots), &source_nodes),
         limits,
         &mut authoring,
     )
@@ -771,26 +774,18 @@ fn empty_targets() -> (GeometryStorage, DeformationStorage) {
             .build(nodes.canonical_index_by_local(), &mut Control::default())
             .unwrap()
             .0;
-    let deformation = DeformationStorage {
-        skins: Vec::new(),
-        logical_morphs: Vec::new(),
-        morph_definitions: Vec::new(),
-        primitives: Vec::new(),
-        morph_targets: Vec::new(),
-        morph_deltas: Vec::new(),
-        mesh_instances: Vec::new(),
-        joints: Vec::new(),
-        inverse_bind_matrices: Vec::new(),
-        names: Vec::new(),
-        influence_vertex_offsets: Vec::new(),
-        influence_joints: Vec::new(),
-        influence_weights: Vec::new(),
-        influence_source_orders: Vec::new(),
-        morph_weights: Vec::new(),
-        morph_values: Vec::new(),
-        morph_sparse_indices: Vec::new(),
-    };
-    (geometry, deformation)
+    let deformation = DeformationConstruction::measure(
+        DeformationAuthoringBatch::empty(),
+        &geometry,
+        nodes.canonical_index_by_local(),
+        limits,
+        &mut authoring,
+    )
+    .unwrap()
+    .build(&mut Control::default())
+    .unwrap()
+    .0;
+    action(nodes.canonical_index_by_local(), &geometry, &deformation)
 }
 
 fn channel<'a>(
@@ -825,8 +820,9 @@ fn build_input(
     input: AnimationAuthoringBatch<'_>,
     control: &mut Control,
 ) -> Result<(AnimationStorage, u64, u64), AnimationStorageBuildError<Interrupted>> {
-    let (geometry, deformation) = empty_targets();
-    measure(input).build(&[1], &geometry, &deformation, control)
+    with_empty_targets(|mapping, geometry, deformation| {
+        measure(input).build(mapping, geometry, deformation, control)
+    })
 }
 
 fn semantic_error(input: AnimationAuthoringBatch<'_>) -> AnimationAuthoringSemanticError {
@@ -1234,19 +1230,20 @@ fn writer_reports_missing_or_invalid_node_mapping_in_original_coordinates() {
             node_count: 1
         }
     ));
-    let (geometry, deformation) = empty_targets();
-    for mapping in [&[][..], &[0][..], &[2][..]] {
-        let clips = [clip(5, 0, 1)];
-        let result = measure(AnimationAuthoringBatch::new(&clips, &channels[..1])).build(
-            mapping,
-            &geometry,
-            &deformation,
-            &mut Control::default(),
-        );
-        assert!(
-            matches!(result, Err(AnimationStorageBuildError::Semantic(AnimationAuthoringSemanticError::NodeTargetOutOfRange { clip: 0, channel: 0, node: 0, node_count })) if node_count == mapping.len())
-        );
-    }
+    with_empty_targets(|_, geometry, deformation| {
+        for mapping in [&[][..], &[0][..], &[2][..]] {
+            let clips = [clip(5, 0, 1)];
+            let result = measure(AnimationAuthoringBatch::new(&clips, &channels[..1])).build(
+                mapping,
+                geometry,
+                deformation,
+                &mut Control::default(),
+            );
+            assert!(
+                matches!(result, Err(AnimationStorageBuildError::Semantic(AnimationAuthoringSemanticError::NodeTargetOutOfRange { clip: 0, channel: 0, node: 0, node_count })) if node_count == mapping.len())
+            );
+        }
+    });
 }
 
 #[test]
@@ -1421,7 +1418,7 @@ fn nonfinite_morph_coordinates_use_actual_definitions_and_invalid_shape_stays_ty
     let mut authoring = AuthoringControl;
     let source_nodes = [node(Presence::Absent)];
     let roots = [NodeLocalId::new(0)];
-    let nodes = validate_node_batch_with_control(
+    let nodes = NodeConstruction::compile(
         NodeAuthoringBatch::new(Presence::Present(&roots), &source_nodes),
         limits,
         &mut authoring,
@@ -1470,19 +1467,17 @@ fn nonfinite_morph_coordinates_use_actual_definitions_and_invalid_shape_stays_ty
             Presence::Absent,
             Presence::Absent,
         )];
-        let deformation = validate_deformation_batch_with_control(
+        let deformation = DeformationConstruction::measure(
             DeformationAuthoringBatch::new(&[], &definitions, &logical, &primitives, &instances),
-            &nodes,
             &geometry,
+            nodes.canonical_index_by_local(),
             limits,
             &mut authoring,
         )
-        .unwrap();
-        let deformation = DeformationStoragePlan::new(&deformation)
-            .unwrap()
-            .build(&deformation, &nodes, &mut Control::default())
-            .unwrap()
-            .0;
+        .unwrap()
+        .build(&mut Control::default())
+        .unwrap()
+        .0;
         let channels = if target_count == 0 {
             channels
         } else {
@@ -1541,57 +1536,58 @@ fn scalar_denial_precedes_observation_and_semantic_failure_completes_its_action(
         &[0.0],
         &source,
     );
-    let (geometry, deformation) = empty_targets();
-    let plan = capacity::<f32>(3).unwrap();
-    let mut output = allocate::<f32, Interrupted>(plan).unwrap();
-    let mut control = Control {
-        reject_before: Some(1),
-        ..Control::default()
-    };
-    assert!(matches!(
-        write_samples(
-            &mut output,
-            plan,
-            7,
-            2,
-            input,
-            AnimationSamplePart::Values,
-            &source,
-            &geometry,
-            &deformation,
-            &mut control
-        ),
-        Err(AnimationStorageBuildError::Storage(
-            TypedStorageBuildError::Control(Interrupted(1))
-        ))
-    ));
-    assert_eq!(output, [1.0]);
-    assert_eq!(control.completed, 1);
-    let mut output = allocate::<f32, Interrupted>(plan).unwrap();
-    let mut control = Control::default();
-    assert!(matches!(
-        write_samples(
-            &mut output,
-            plan,
-            7,
-            2,
-            input,
-            AnimationSamplePart::Values,
-            &source,
-            &geometry,
-            &deformation,
-            &mut control
-        ),
-        Err(AnimationStorageBuildError::Semantic(
-            AnimationAuthoringSemanticError::NonFiniteSample {
-                clip: 7,
-                channel: 2,
-                part: AnimationSamplePart::Values,
-                sample: 0,
-                component: 1
-            }
-        ))
-    ));
-    assert_eq!(output, [1.0]);
-    assert_eq!(control.completed, 2);
+    with_empty_targets(|_, geometry, deformation| {
+        let plan = capacity::<f32>(3).unwrap();
+        let mut output = allocate::<f32, Interrupted>(plan).unwrap();
+        let mut control = Control {
+            reject_before: Some(1),
+            ..Control::default()
+        };
+        assert!(matches!(
+            write_samples(
+                &mut output,
+                plan,
+                7,
+                2,
+                input,
+                AnimationSamplePart::Values,
+                &source,
+                geometry,
+                deformation,
+                &mut control
+            ),
+            Err(AnimationStorageBuildError::Storage(
+                TypedStorageBuildError::Control(Interrupted(1))
+            ))
+        ));
+        assert_eq!(output, [1.0]);
+        assert_eq!(control.completed, 1);
+        let mut output = allocate::<f32, Interrupted>(plan).unwrap();
+        let mut control = Control::default();
+        assert!(matches!(
+            write_samples(
+                &mut output,
+                plan,
+                7,
+                2,
+                input,
+                AnimationSamplePart::Values,
+                &source,
+                geometry,
+                deformation,
+                &mut control
+            ),
+            Err(AnimationStorageBuildError::Semantic(
+                AnimationAuthoringSemanticError::NonFiniteSample {
+                    clip: 7,
+                    channel: 2,
+                    part: AnimationSamplePart::Values,
+                    sample: 0,
+                    component: 1
+                }
+            ))
+        ));
+        assert_eq!(output, [1.0]);
+        assert_eq!(control.completed, 2);
+    });
 }

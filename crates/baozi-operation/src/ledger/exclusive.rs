@@ -279,6 +279,33 @@ impl<D: Copy + Ord + fmt::Debug> ExclusiveWork<'_, D> {
         let state = self.work.rows[position].state;
         Ok((state.attempted, state.consumed, state.pending_consumed))
     }
+
+    pub(crate) fn tighten_work_limit<O: OperationOwner, P: Copy + Ord>(
+        &mut self,
+        storage: &mut ExclusiveStorage<'_, O, P, D>,
+        dimension: D,
+        maximum: u64,
+    ) -> Result<(), LedgerCause<D>> {
+        self.bind([dimension])?;
+        let position = self
+            .catalog
+            .binary_search(&dimension)
+            .map_err(|_| LedgerCause::UnknownDimension { dimension })?;
+        let live_byte_limit = storage.state.read().view().dimensions[position]
+            .policy
+            .live_byte_limit;
+        self.tighten_policy(
+            storage,
+            dimension,
+            DimensionPolicy {
+                attempted_limit: maximum,
+                consumed_limit: maximum,
+                committed_limit: u64::MAX,
+                published_outcome_evidence_limit: u64::MAX,
+                live_byte_limit,
+            },
+        )
+    }
 }
 
 impl<'op, O: OperationOwner, P: Copy + Ord, D: Copy + Ord + fmt::Debug>

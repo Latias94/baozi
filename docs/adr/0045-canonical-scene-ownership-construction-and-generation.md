@@ -94,7 +94,7 @@ flowchart TB
     Submit --> Description[Core-owned SceneConstruction]
     Description --> Preflight[Bounded preflight and admission]
     Preflight --> Materialize[Canonical materialization]
-    Materialize --> Validate[Mandatory central validation]
+    Materialize --> Validate[Actual destination relations]
     Validate -->|valid| Candidate[Session-private validated candidate]
     Candidate --> Accept{Parser and session accepted?}
     Accept -->|yes| Origin[Match the original numerical operation]
@@ -112,20 +112,20 @@ flowchart TB
     Commit -->|reject or contain| Failure
 ```
 
-Preflight is authority-free with respect to publication. Materialization builds the actual private
-tables. Animation checks local input and numeric facts at those writes; its final validation closes
-actual targets, widths and uniqueness. Other domains retain their current sealed-shape and semantic
-checks until their complete checked-construction migration. The concrete candidate keeps its
-tables and validation result inseparable. It carries an opaque origin from the original numerical
-operation, whose identity is never reused. An unrelated operation cannot publish that candidate,
-even with the same physical account and identical table counts.
+Measurement and forest compilation grant no publication authority. Local checks run while the
+actual private tables are written. Once all owners exist, a real Validate event precedes actual
+relation sizing, exact scratch admission and destination closure. The private candidate then owns
+those accepted tables; no detached validation proof, duplicate generation or retained count/work
+plan exists. It carries an opaque origin from the original numerical operation, whose identity is
+never reused. An unrelated operation cannot publish that candidate, even with the same physical
+account and identical table counts.
 
 The import session retains the candidate until parser acceptance and complete body/storage cleanup.
 `SceneCandidate::complete_direct` consumes the original direct operation, observes final control,
 and closes its owners before Core reserves one generation. Operation checks account eligibility and
 commits one actual Scene while holding the account lock, retires numerical retained attribution,
-and moves the admitted snapshot backing. The final move binds the proof to that generation and
-performs no new allocation, control callback, or semantic validation. Failure returns zero Scenes
+and moves the admitted snapshot backing. The final move binds that generation to the actual Scene owner and performs no new allocation,
+control callback or semantic validation. Failure returns zero Scenes
 and the original terminal numbers without constructing a retained fallback product. The former
 candidate/assembly `publish` API and its publication-result wrappers are removed.
 
@@ -145,8 +145,8 @@ storage may remain alive to supply borrowed authoring input and is released befo
 
 Submission and parser acceptance remain independent. Missing or repeated submission, a latched
 failure, parser error or panic after submission, and extension poison cannot publish. The concrete
-candidate, original-operation identity, central validation result, and generation admission remain
-mandatory inside the integration seam. Removing the
+candidate, original-operation identity, successful actual relation closure and generation admission
+remain mandatory inside the integration seam. Removing the
 parser descriptor round trip creates no alternative validation or publication path.
 
 Cross-crate construction and edit adapters use one unconditional, documentation-hidden
@@ -156,8 +156,7 @@ use `baozi_import::authoring`. The former `_scene-integration` Cargo feature and
 are removed. Feature union is not a visibility or authority mechanism, and core no longer needs
 two compilation modes to decide whether its adapters can name the same transaction.
 
-Private fields prevent extraction or forgery of construction inputs and semantic validation
-proofs. The candidate owns the actual tables and remains single-use; parser acceptance alone
+Private fields prevent extraction or forgery of unpublished owners and construction inputs. The candidate owns the actual tables and remains single-use; parser acceptance alone
 carries none of those owners. External API coverage must exercise the hidden integration namespace
 in a default core build, and compile-fail coverage must exercise actual field privacy and moved
 ownership through that available namespace. An absent-module import failure is not evidence for
@@ -230,7 +229,7 @@ with two capacities independently. Row construction performs one action per row;
 construction performs one descriptor action per image, binding, and material, plus the copied image
 and text bytes. A material length conversion rebuilds only the rows and shares the original payload
 owner. If the converted row bits are unchanged, both owners are shared. The appearance replacement
-has zero payload-copy work and zero rebuilt name-byte charge; full central validation and an
+has zero payload-copy work and zero rebuilt name-byte charge; actual destination relations and an
 explicit semantic snapshot retain their own metered observation work.
 
 Core defines the row layout and exact `CapacityPlan` values. Operation owns admission, the physical
@@ -337,7 +336,7 @@ attempt while retaining original primitive/corner or attribute/scalar/element co
 polling follow the same operation's bounded action frontier; deleted preparation scans do not keep
 their historical counts. Geometry, appearance and animation final relation work is derived from actual output
 rows per invocation instead of inherited scalar/layout schedules. The selected-edit
-`typed-scene-preparation-actions/v12` contract describes the concrete construction, validation and publication actions.
+`typed-scene-preparation-actions/v13` contract describes the concrete construction, validation and publication actions.
 
 A node-transform edit replaces its node table and shares the unchanged geometry, spatial,
 deformation, and animation owners and both appearance children.
@@ -348,18 +347,18 @@ node placement references remain centrally checked. A Matrix/TRS width change do
 node table layout. Deformation validation borrows its real rows and payloads, retaining only
 per-logical-mesh palette maxima and bounded uniqueness marks. Animation target-width checks borrow
 the same deformation and geometry owners rather than constructing cross-domain descriptors.
-Semantic cursors borrow validation authority when needed; typed geometry and deformation cursors
-derive lengths directly from their proof-qualified tables without copying the cross-domain proof.
+Semantic cursors borrow actual immutable owners and derive bounds from those same table lengths.
+They keep checked range/UTF-8 reads and traversal exhaustion, without numeric/grammar replay or
+private pool-layout re-proving.
 Animation relation validation allocates only per-target duplicate marks when channels exist. Its
 work and mark capacity come from the actual destination tables for both imports and edits, without
 inheriting a source animation schedule. A failed relation retains original clip-local channel and
 producer target coordinates from the still-borrowed input on the error path. These failures occur
 after all tables exist and retain `DraftBuilt`; a local write failure does not. The real Validate
-event precedes relation scratch admission and execution. Its semantic cursors borrow actual rows
-and pools without retaining the cross-domain proof. Appearance validation uses only bounded role
-authority and range cursors, checks complete owner and pool coverage, and allocates no scratch.
-Encoded image contents are opaque at authoring/central validation: one bounded range check per image
-proves shape, nonemptiness, and coverage without a no-op byte walk. Byte/cell admission still counts
+event precedes data-sized relation requirements, scratch admission and execution, with an unknown
+progress total when appropriate. Appearance relations use bounded role authority and complete
+material-binding ownership, allocating no scratch. Image size and nonemptiness qualify in the
+actual row writer; encoded contents remain opaque and are copied unchanged. Byte/cell admission still counts
 the entire payload; actual copying and semantic hashing meter the bytes they process.
 
 Typed owners follow the same rejection, publication, and ordinary host-unwind lifecycle as the
@@ -414,8 +413,8 @@ segment qualification. Existing node-transform and triangulation edits share anc
 metadata payloads. New operations that change owner coordinates must update the same concrete
 mapping for attachments and metadata descriptors before publication. Neither a fixed input-owner
 row count nor an independent optional geometry plan authorizes the output layout. Profile maximum
-depth is factual data in its owning state; the central Scene proof carries no profile count, depth
-scratch or inherited work schedule.
+depth is factual data in its owning state; no central Scene proof, depth scratch or inherited work
+schedule remains.
 
 The D1 behavior gates cover borrowed Vertex/Corner/Face data, dense F64 values, sparse defaults and
 ordered indices, malformed ranges and references, interruption before a validation or copy action,
@@ -430,7 +429,7 @@ the cutover is reported as accepted; the storage design and this ADR alone are n
 | --- | --- | --- |
 | Typed authoring values | `baozi-core` semantic domains | Describe canonical meaning without storage or publication authority |
 | Construction description and continuation | `baozi-core` | Binds one complete authoring input to its sealed construction and consumes it once |
-| Pending canonical candidate | `baozi-import` session with core proof | Keeps unpublished ownership private and separate from parser acceptance |
+| Pending canonical candidate | `baozi-import` session with actual accepted tables | Keeps unpublished ownership private and separate from parser acceptance |
 | Validated Scene | `baozi-core` | Owns one immutable, centrally validated generation |
 | Import orchestration | ADR 0046 | Holds the sole outcome owner and reconciles `ParseResult<()>` before freeze/handoff |
 | Ledger accounting | ADR 0047 | Admits and records work, temporary storage, and committed output |
@@ -541,3 +540,40 @@ lineage receipt. Output commitments count Scene publications; edit evidence reta
 origin relations. This amendment specifies the replacement architecture. Its correctness and
 performance qualification are recorded separately in the format-depth execution evidence; this ADR
 does not claim that either gate has passed.
+
+
+### 2026-11-12: Close actual relations without a retained Scene proof
+
+The last checked-construction domains replace the validated node/spatial/deformation wrappers,
+seven-domain batch bundle, independent materialization plans and inherited central schedule.
+Node construction retains only its real ordered-forest compiler arrays and reservation until the
+last map consumer, profile, finishes. Spatial definitions write before nodes; node names and
+camera/light targets qualify with original producer-local coordinates at their writes. Actual
+placement relations count every declaration, allowing multiple placements and rejecting orphans.
+Closed `AuthoredTransform` values remain closed in `StoredTransform`; reads do not reconstruct or
+revalidate their Matrix/TRS payloads. Space still qualifies actual converted results and exact
+source/destination correspondence.
+
+Deformation measurements bind original input, actual geometry and the original node map. Empty
+logical/primitive/instance slices independently omit their tables; the one writer emits aligned
+final default rows, while nonempty wrong cardinalities reject. Import and OBJ no longer allocate
+three temporary default descriptor tables. Local name/matrix/weight/CSR/sparse checks belong to
+actual writes; destination relations retain real permutation marks and per-logical-mesh palette
+maxima, including original error locations. Every instance checks its selected skin. Missing morph
+base attributes, including empty sparse deltas, retain a typed public failure.
+
+Fresh construction reports Validate before metered actual-table sizing. The existing checked Scene
+remainder includes construction, sizing, scratch initialization and all relations. The same operation
+ledger still admits each effect and retains non-refundable attempts and real completed prefixes.
+Changed edits monotonically tighten that ledger's original work row to their supplied additional
+allowance before planning. They measure completed work from that row, include full correspondence
+and use the same destination closure; no second ledger, restored looser ceiling or inherited source
+validation schedule exists. Exact physical scratch capacities are scoped and drop before their
+reservation. Late semantic/limit/control failures retain DraftBuilt and publish zero Scenes.
+
+The Scene stores actual owners, generation and lineage only. The private candidate has no proof
+slot; readers derive count/target bounds from the same immutable owners. Removed layout/grammar/
+scalar replay and private-corruption tests do not authorize skipping actual source qualification,
+mechanical range checks, public generation lookup or snapshot traversal/digest work. S5's retained
+finite-edit publication mechanism remains until its actual consumers migrate. This amendment
+records implementation design, not final correctness or performance acceptance.

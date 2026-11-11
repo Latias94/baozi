@@ -1,27 +1,16 @@
 use crate::canonical_scene::store::typed_storage::spatial::SpatialStorage;
-use crate::canonical_scene::store::validation::NodeSceneValidationProof;
 use crate::entity::{CameraProjection, LightDefinition};
 use crate::scene_space::{Axis, FrontFaceWinding, Handedness, UvOrigin};
 
-use super::{NodeSceneSemanticResult, invariant};
+use super::NodeSceneSemanticResult;
 
 pub(super) struct NodeSceneSpatialTables<'scene> {
-    storage: &'scene SpatialStorage,
+    pub(super) storage: &'scene SpatialStorage,
 }
 
 impl<'scene> NodeSceneSpatialTables<'scene> {
-    pub(super) fn try_new(
-        storage: &'scene SpatialStorage,
-        proof: &NodeSceneValidationProof,
-    ) -> NodeSceneSemanticResult<Self> {
-        if storage.cameras.len() != proof.camera_count()
-            || storage.lights.len() != proof.light_count()
-        {
-            return Err(invariant(
-                "typed spatial storage disagrees with central validation proof",
-            ));
-        }
-        Ok(Self { storage })
+    pub(super) const fn new(storage: &'scene SpatialStorage) -> Self {
+        Self { storage }
     }
 
     pub(super) fn scene_space(&self) -> NodeSceneSemanticResult<NodeSceneSpatialSceneSpace> {

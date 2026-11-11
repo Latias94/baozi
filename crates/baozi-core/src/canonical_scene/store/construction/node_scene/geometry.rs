@@ -2,18 +2,14 @@
 
 use std::fmt::Debug;
 
-#[cfg(test)]
-use super::NodeSceneBuildFaults;
-use crate::canonical_scene::store::production::{
-    GeometryAuthoringSemanticError, ValidatedNodeBatch,
-};
+use crate::canonical_scene::store::production::GeometryAuthoringSemanticError;
+use crate::canonical_scene::store::typed_storage::GeometryStorage;
 use crate::canonical_scene::store::typed_storage::build::{
-    NodeStoragePlan, TypedStorageBuildControl, TypedStorageBuildError,
+    TypedStorageBuildControl, TypedStorageBuildError,
 };
 use crate::canonical_scene::store::typed_storage::geometry::build::{
     GeometryConstruction, GeometryStorageBuildError,
 };
-use crate::canonical_scene::store::typed_storage::{GeometryStorage, NodeStorage};
 use baozi_operation::__retained_store_integration::authority::{
     SharedRetainedStorage as RetainedStorage, StoreOutputExecution, StoreOutputStorageBuildControl,
     StoreOutputStorageBuildError,
@@ -48,54 +44,6 @@ where
         StoreOutputStorageBuildControl::run_bounded(self, max_cost, action)
             .map_err(StoreRuntimeError::from)
     }
-}
-
-pub(super) fn retain_nodes<O, PP, U, R, P, D>(
-    execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
-    plan: NodeStoragePlan,
-    batch: &ValidatedNodeBatch<'_, R>,
-    #[cfg(test)] faults: &mut NodeSceneBuildFaults,
-) -> Result<RetainedStorage<NodeStorage>, StoreRuntimeError<P, D>>
-where
-    O: OperationOwner,
-    PP: ProgressPhase,
-    U: ProgressUnit,
-    P: Copy + Ord + Debug + Send + Sync + 'static,
-    D: Copy + Ord + Debug + Send + Sync + 'static,
-{
-    execution
-        .try_retain_storage(
-            plan.capacities(),
-            plan.work().map_err(StoreRuntimeError::Plan)?,
-            plan.name_bytes() as u64,
-            |control| {
-                #[allow(unused_mut)]
-                let (mut storage, backing_bytes, backing_allocations) =
-                    plan.build(batch, control).map_err(map_build)?;
-                #[cfg(test)]
-                if faults.alter_first_authored_transform
-                    && let Some(node) = storage.nodes.get_mut(1)
-                {
-                    match &mut node.transform {
-                        crate::canonical_scene::store::typed_storage::StoredTransform::Matrix(
-                            matrix,
-                        ) => matrix.cols[0][0] = f32::NAN,
-                        crate::canonical_scene::store::typed_storage::StoredTransform::Trs {
-                            translation,
-                            ..
-                        } => translation.x = f32::NAN,
-                        _ => {}
-                    }
-                    faults.alter_first_authored_transform = false;
-                }
-                #[cfg(test)]
-                if let Some(fault) = faults.spatial {
-                    fault.corrupt_nodes(&mut storage);
-                }
-                Ok((storage, backing_bytes, backing_allocations))
-            },
-        )
-        .map_err(StoreOutputStorageBuildError::into_runtime)
 }
 
 pub(super) fn retain_geometry<O, PP, U, P, D>(

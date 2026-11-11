@@ -11,26 +11,13 @@ impl<'scene> NodeSceneDeformationTables<'scene> {
             .storage
             .skins
             .get(row)
-            .ok_or_else(|| invariant("skin row is outside its proof-qualified table"))?;
+            .ok_or_else(|| invariant("skin row is outside its actual table"))?;
         record_row_read();
         let joints = borrow_range(skin.joints, &self.storage.joints)?;
         let matrices = borrow_range(
             skin.inverse_bind_matrices,
             &self.storage.inverse_bind_matrices,
         )?;
-        if joints.len() != matrices.len() {
-            return Err(invariant(
-                "skin palette and inverse-bind matrix counts disagree",
-            ));
-        }
-        if let Some(correction) = skin.matrix_spaces.correction() {
-            let matrix = correction.matrix();
-            if !matrix.is_finite() || !matrix.is_affine() {
-                return Err(invariant(
-                    "validated skin correction matrix is not finite affine data",
-                ));
-            }
-        }
         Ok(NodeSceneDeformationSkin {
             source_index: row,
             stored: skin,
@@ -51,18 +38,14 @@ impl<'scene> NodeSceneDeformationTables<'scene> {
         self,
         row: usize,
     ) -> NodeSceneSemanticResult<NodeSceneDeformationLogicalMorph<'scene>> {
-        let logical =
-            self.storage.logical_morphs.get(row).ok_or_else(|| {
-                invariant("logical-morph row is outside its proof-qualified table")
-            })?;
+        let logical = self
+            .storage
+            .logical_morphs
+            .get(row)
+            .ok_or_else(|| invariant("logical-morph row is outside its actual table"))?;
         record_row_read();
         let definitions = borrow_range(logical.definitions, &self.storage.morph_definitions)?;
         let defaults = borrow_range(logical.default_weights, &self.storage.morph_weights)?;
-        if definitions.len() != defaults.len() {
-            return Err(invariant(
-                "logical-morph definitions and default weights disagree",
-            ));
-        }
         Ok(NodeSceneDeformationLogicalMorph {
             source_index: row,
             definition_offset: logical.definitions.start(),
@@ -75,9 +58,11 @@ impl<'scene> NodeSceneDeformationTables<'scene> {
         self,
         row: usize,
     ) -> NodeSceneSemanticResult<NodeSceneDeformationMorphDefinition<'scene>> {
-        let definition = self.storage.morph_definitions.get(row).ok_or_else(|| {
-            invariant("morph-definition row is outside its proof-qualified table")
-        })?;
+        let definition = self
+            .storage
+            .morph_definitions
+            .get(row)
+            .ok_or_else(|| invariant("morph-definition row is outside its actual table"))?;
         record_row_read();
         Ok(NodeSceneDeformationMorphDefinition {
             source_index: row,
@@ -92,9 +77,10 @@ impl<'scene> NodeSceneDeformationTables<'scene> {
         self,
         row: usize,
     ) -> NodeSceneSemanticResult<NodeSceneDeformationPrimitive<'scene>> {
-        let primitive = self.storage.primitives.get(row).ok_or_else(|| {
-            invariant("deformation primitive row is outside its proof-qualified table")
-        })?;
+        let primitive =
+            self.storage.primitives.get(row).ok_or_else(|| {
+                invariant("deformation primitive row is outside its actual table")
+            })?;
         record_row_read();
         let targets = borrow_range(primitive.morph_targets, &self.storage.morph_targets)?;
         let influences = primitive
@@ -134,10 +120,11 @@ impl<'scene> NodeSceneDeformationTables<'scene> {
         self,
         row: usize,
     ) -> NodeSceneSemanticResult<NodeSceneDeformationMorphTarget> {
-        let target =
-            self.storage.morph_targets.get(row).ok_or_else(|| {
-                invariant("morph-target row is outside its proof-qualified table")
-            })?;
+        let target = self
+            .storage
+            .morph_targets
+            .get(row)
+            .ok_or_else(|| invariant("morph-target row is outside its actual table"))?;
         record_row_read();
         let deltas = borrow_range(target.deltas, &self.storage.morph_deltas)?;
         Ok(NodeSceneDeformationMorphTarget {
@@ -157,7 +144,7 @@ impl<'scene> NodeSceneDeformationTables<'scene> {
             .storage
             .morph_deltas
             .get(row)
-            .ok_or_else(|| invariant("morph-delta row is outside its proof-qualified table"))?;
+            .ok_or_else(|| invariant("morph-delta row is outside its actual table"))?;
         record_row_read();
         let payload = match delta.payload {
             StoredMorphDeltaPayload::Dense(range) => {
@@ -179,7 +166,6 @@ impl<'scene> NodeSceneDeformationTables<'scene> {
                 NodeSceneDeformationMorphPayload::Sparse {
                     logical_count,
                     values: NodeSceneDeformationSparseDeltaCursor::try_new(
-                        logical_count,
                         borrow_range(indices, &self.storage.morph_sparse_indices)?,
                         borrow_range(values, &self.storage.morph_values)?,
                     )?,
@@ -198,9 +184,11 @@ impl<'scene> NodeSceneDeformationTables<'scene> {
         self,
         row: usize,
     ) -> NodeSceneSemanticResult<NodeSceneDeformationMeshInstance<'scene>> {
-        let instance = self.storage.mesh_instances.get(row).ok_or_else(|| {
-            invariant("deformation instance row is outside its proof-qualified table")
-        })?;
+        let instance = self
+            .storage
+            .mesh_instances
+            .get(row)
+            .ok_or_else(|| invariant("deformation instance row is outside its actual table"))?;
         record_row_read();
         Ok(NodeSceneDeformationMeshInstance {
             source_index: row,

@@ -3,7 +3,6 @@ use thiserror::Error;
 
 use crate::provenance::{OperationIdentity, OperationKind};
 
-use super::super::scratch::NodeSceneCentralValidationPlan;
 use super::super::{SceneEvidenceCounts, SceneStorage};
 use super::profile::{NodeSceneEditProfilePlan, ProfileEditTargets};
 use crate::canonical_scene::store::typed_storage::edit::space::SceneSpacePlan;
@@ -67,78 +66,24 @@ pub(super) enum NodeSceneEditProgram<'scene> {
 
 /// Every immutable cardinality needed to plan later operation-owned materialization.
 ///
-/// Counts are fixed before an operation starts, so admission never has to rediscover
-/// semantic shape or perform a fallible integer conversion after mutation begins.
-#[derive(Clone, Copy)]
-pub(super) struct NodeSceneEditFixedCounts<'scene> {
-    pub(super) central_validation_plan: NodeSceneCentralValidationPlan,
-    pub(super) source_root_rows: CheckedCount,
-    pub(super) profile: NodeSceneEditProfilePlan<'scene>,
-}
-
-impl<'scene> NodeSceneEditFixedCounts<'scene> {
-    fn try_new_for_program(
-        input: &SceneStorage,
-        program: &NodeSceneEditProgram<'scene>,
-        source_node_rows: usize,
-        source_root_rows: usize,
-        source_edge_rows: usize,
-        poll: &mut impl FnMut() -> Result<(), NodeSceneEditPlanError>,
-    ) -> Result<Self, NodeSceneEditPlanError> {
-        let targets = match program {
-            NodeSceneEditProgram::SelectedGeometry(plan) => ProfileEditTargets::Selection(*plan),
-            NodeSceneEditProgram::ConvertSpace(plan) => {
-                ProfileEditTargets::Space(plan.conversion())
-            }
-        };
-        let source_evidence = SceneEvidenceCounts::from_tables(&input.tables).ok_or(
-            NodeSceneEditPlanError::InvalidSource {
-                reason: "source Scene lengths exceed the canonical count domain",
-            },
-        )?;
-        // The concrete operation supplies the final domain counts before profile planning.
-        let mut evidence = source_evidence;
-        if let NodeSceneEditProgram::SelectedGeometry(plan) = program {
-            evidence.attribute_count = plan.output_attribute_count();
-        }
-        let profile = NodeSceneEditProfilePlan::try_new(input, targets, evidence, poll)?;
-        let central_validation_plan = input.proof.central_validation_plan();
-        let source_node_rows =
-            CheckedCount::try_from_usize(source_node_rows, "source node row count")?;
-        let source_root_rows =
-            CheckedCount::try_from_usize(source_root_rows, "source root row count")?;
-        let source_edge_rows =
-            CheckedCount::try_from_usize(source_edge_rows, "source edge row count")?;
-        let canonical_node_rows =
-            CheckedCount::try_from_u32(evidence.node_count, "canonical node row count")?;
-        let expected_canonical_node_rows = source_node_rows.as_usize().checked_add(1).ok_or(
-            NodeSceneEditPlanError::SizeOverflow {
-                quantity: "canonical node row count",
-            },
-        )?;
-        require_count(
-            canonical_node_rows.as_usize(),
-            expected_canonical_node_rows,
-            "canonical node count does not include exactly one synthetic root",
-        )?;
-        let partitioned_source_rows = source_root_rows
-            .as_usize()
-            .checked_add(source_edge_rows.as_usize())
-            .ok_or(NodeSceneEditPlanError::SizeOverflow {
-                quantity: "source root-edge partition",
-            })?;
-        require_count(
-            partitioned_source_rows,
-            source_node_rows.as_usize(),
-            "source root and edge counts do not partition the source nodes",
-        )?;
-
-        Ok(Self {
-            central_validation_plan,
-            source_root_rows,
-            profile,
-        })
+fn profile_plan<'scene>(
+    input: &SceneStorage,
+    program: &NodeSceneEditProgram<'scene>,
+    poll: &mut impl FnMut() -> Result<(), NodeSceneEditPlanError>,
+) -> Result<NodeSceneEditProfilePlan<'scene>, NodeSceneEditPlanError> {
+    let targets = match program {
+        NodeSceneEditProgram::SelectedGeometry(plan) => ProfileEditTargets::Selection(*plan),
+        NodeSceneEditProgram::ConvertSpace(plan) => ProfileEditTargets::Space(plan.conversion()),
+    };
+    let mut output = SceneEvidenceCounts::from_tables(&input.tables).ok_or(
+        NodeSceneEditPlanError::InvalidSource {
+            reason: "source Scene lengths exceed the canonical count domain",
+        },
+    )?;
+    if let NodeSceneEditProgram::SelectedGeometry(plan) = program {
+        output.attribute_count = plan.output_attribute_count();
     }
+    NodeSceneEditProfilePlan::try_new(input, targets, output, poll)
 }
 
 /// Execution-local pairing of a sealed edit plan with its exact retained source.
@@ -147,7 +92,7 @@ pub(super) struct BoundPendingNodeSceneEdit<'scene> {
     pub(super) input: &'scene SceneStorage,
     pub(super) program: NodeSceneEditProgram<'scene>,
     pub(super) operation: OperationIdentity,
-    pub(super) counts: NodeSceneEditFixedCounts<'scene>,
+    pub(super) profile: NodeSceneEditProfilePlan<'scene>,
 }
 
 struct BoundSourceSeal;
@@ -170,21 +115,13 @@ impl<'scene> BoundPendingNodeSceneEdit<'scene> {
             OperationKind::Split
         };
         let program = NodeSceneEditProgram::SelectedGeometry(geometry);
-        let proof = input.proof;
-        let counts = NodeSceneEditFixedCounts::try_new_for_program(
-            input,
-            &program,
-            proof.source_node_count(),
-            proof.source_root_count(),
-            proof.source_edge_count(),
-            poll,
-        )?;
+        let profile = profile_plan(input, &program, poll)?;
         Ok(Self {
             _seal: BoundSourceSeal,
             input,
             program,
             operation: OperationIdentity::new(kind, options),
-            counts,
+            profile,
         })
     }
 
@@ -200,21 +137,13 @@ impl<'scene> BoundPendingNodeSceneEdit<'scene> {
             });
         }
         let program = NodeSceneEditProgram::ConvertSpace(plan);
-        let proof = input.proof;
-        let counts = NodeSceneEditFixedCounts::try_new_for_program(
-            input,
-            &program,
-            proof.source_node_count(),
-            proof.source_root_count(),
-            proof.source_edge_count(),
-            poll,
-        )?;
+        let profile = profile_plan(input, &program, poll)?;
         Ok(Self {
             _seal: BoundSourceSeal,
             input,
             program,
             operation: OperationIdentity::new(OperationKind::Transform, options),
-            counts,
+            profile,
         })
     }
 }
@@ -229,16 +158,4 @@ pub(in crate::canonical_scene::store) enum NodeSceneEditPlanError {
     ValidationPlan(#[from] StorePlanError),
     #[error("Scene edit semantic planning was interrupted")]
     Runtime(#[from] baozi_operation::StoreRuntimeError),
-}
-
-fn require_count(
-    actual: usize,
-    expected: usize,
-    reason: &'static str,
-) -> Result<(), NodeSceneEditPlanError> {
-    if actual == expected {
-        Ok(())
-    } else {
-        Err(NodeSceneEditPlanError::InvalidSource { reason })
-    }
 }

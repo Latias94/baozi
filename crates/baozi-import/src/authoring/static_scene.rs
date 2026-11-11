@@ -14,8 +14,9 @@ static UNKNOWN_SPACE: SceneSpace = SceneSpace::UNKNOWN;
 /// Borrowed node, spatial, geometry, and appearance input for a static Scene.
 ///
 /// Construction allocates nothing. Space declarations default to unknown; geometry and
-/// appearance default to empty. Submission fills geometry-aligned empty deformation rows and
-/// supplies document source identities using the selected format and cached content digests.
+/// appearance default to empty. Core construction writes geometry-aligned final defaults for
+/// each omitted deformation table. Submission supplies document source identities using the
+/// selected format and cached content digests.
 /// Missing owner rows use the primary document source, while session-resource image owners
 /// follow their referenced resource. Submission does not invent per-object locators or
 /// generated-operation provenance.
@@ -25,7 +26,7 @@ static UNKNOWN_SPACE: SceneSpace = SceneSpace::UNKNOWN;
 /// animation and finer provenance compose over the same existing authoring tables.
 /// [`crate::ParseContext::submit_complete`] accepts a bulk [`SceneAuthoringBatch`] through the
 /// same completion path.
-/// All input still passes through the same central Scene validation and publication boundary.
+/// All input passes through the same checked Scene construction and publication boundary.
 #[derive(Debug, Clone, Copy)]
 #[must_use = "submit borrowed static Scene input through ParseContext::submit"]
 pub struct StaticSceneBuilder<'input> {
@@ -130,6 +131,11 @@ impl<'input> StaticSceneBuilder<'input> {
         self
     }
 
+    /// Borrows authored deformation without expanding omitted geometry-aligned tables.
+    ///
+    /// Each empty logical-mesh, primitive, or mesh-instance table independently requests final
+    /// defaults from Core. A nonempty table must match its geometry cardinality exactly.
+    /// Explicit present-empty influence rows and morph overrides retain their authored presence.
     pub const fn with_deformation(
         mut self,
         deformation: DeformationAuthoringBatch<'input>,

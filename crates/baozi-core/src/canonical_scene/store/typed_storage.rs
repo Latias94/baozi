@@ -13,7 +13,6 @@ use baozi_operation::__retained_store_integration::authority::SharedRetainedStor
 use crate::attribute::{AttributeDomain, AttributeSemantic};
 use crate::entity::AuthoredTransform;
 use crate::geometry::TopologyKind;
-use crate::math::{Mat4, Quat, Vec3};
 
 pub(super) mod animation;
 pub(super) mod appearance;
@@ -23,13 +22,14 @@ pub(super) mod edit;
 pub(super) mod finite;
 pub(super) mod geometry;
 pub(super) mod indices;
+pub(super) mod node;
 pub(super) mod profile;
 pub(super) mod spatial;
 #[cfg(test)]
 mod tests;
 pub(super) mod validation;
 
-/// The same actual table owners move from materialization through proof into the Scene root.
+/// The same actual table owners move from checked construction into the Scene root.
 pub(super) struct SceneTables {
     pub(super) nodes: RetainedStorage<NodeStorage>,
     pub(super) spatial: RetainedStorage<spatial::SpatialStorage>,
@@ -112,49 +112,22 @@ impl TextRange {
     }
 }
 
-/// Raw typed authored components are rechecked by central validation before publication.
+/// Authored rows retain the original closed value and its Matrix/TRS component bits.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum StoredTransform {
     Synthetic,
-    Matrix(Mat4),
-    Trs {
-        translation: Vec3,
-        rotation: Quat,
-        scale: Vec3,
-    },
+    Authored(AuthoredTransform),
 }
 
 impl StoredTransform {
-    pub(super) fn from_authored(authored: AuthoredTransform) -> Option<Self> {
-        if let Some(matrix) = authored.authored_matrix() {
-            Some(Self::Matrix(matrix))
-        } else {
-            let trs = authored.authored_trs()?;
-            Some(Self::Trs {
-                translation: trs.translation(),
-                rotation: trs.rotation(),
-                scale: trs.scale(),
-            })
-        }
+    pub(super) const fn from_authored(authored: AuthoredTransform) -> Self {
+        Self::Authored(authored)
     }
 
-    pub(super) fn authored(self) -> Option<AuthoredTransform> {
+    pub(super) const fn authored(self) -> Option<AuthoredTransform> {
         match self {
             Self::Synthetic => None,
-            Self::Matrix(matrix) => AuthoredTransform::try_matrix(matrix).ok(),
-            Self::Trs {
-                translation,
-                rotation,
-                scale,
-            } => AuthoredTransform::try_trs(translation, rotation, scale).ok(),
-        }
-    }
-
-    pub(super) const fn scalar_count(self) -> usize {
-        match self {
-            Self::Synthetic => 0,
-            Self::Matrix(_) => 16,
-            Self::Trs { .. } => 10,
+            Self::Authored(authored) => Some(authored),
         }
     }
 }
@@ -170,18 +143,39 @@ pub(super) struct StoredNode {
 
 /// Canonical row zero is the synthetic root; public node indices address rows one onward.
 pub(super) struct NodeStorage {
-    pub(super) transform_scalar_count: usize,
     pub(super) nodes: Vec<StoredNode>,
     pub(super) children: Vec<StoredNodeIndex>,
     pub(super) names: Vec<u8>,
 }
 
 impl NodeStorage {
+    pub(in crate::canonical_scene::store) const fn authored_node_count(&self) -> usize {
+        self.nodes
+            .len()
+            .checked_sub(1)
+            .expect("a node owner includes its synthetic root")
+    }
+
+    pub(in crate::canonical_scene::store) fn source_root_count(&self) -> usize {
+        self.nodes
+            .first()
+            .expect("a node owner includes its synthetic root")
+            .children
+            .len()
+    }
+
+    pub(in crate::canonical_scene::store) fn source_edge_count(&self) -> usize {
+        self.authored_node_count()
+            .checked_sub(self.source_root_count())
+            .expect("authored roots are a subset of the compiled forest")
+    }
+
     #[cfg(test)]
     pub(super) fn source_node(&self, index: usize) -> Option<&StoredNode> {
         self.nodes.get(index.checked_add(1)?)
     }
 
+    #[cfg(test)]
     pub(super) fn roots(&self) -> Option<&[StoredNodeIndex]> {
         self.nodes.first()?.children.get(&self.children)
     }

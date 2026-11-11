@@ -123,7 +123,7 @@ where
     let profile = retain_edited_profile(
         execution,
         pending.input,
-        pending.counts.profile,
+        pending.profile,
         &pending.operation,
     )?;
     Ok(SceneTables {

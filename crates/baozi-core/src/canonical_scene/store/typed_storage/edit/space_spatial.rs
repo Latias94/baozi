@@ -20,7 +20,7 @@ use super::super::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_totals, finish,
 };
 use super::super::spatial::SpatialStorage;
-use super::super::spatial::build::SpatialStoragePlan;
+use super::super::spatial::build::SpatialStorageShape;
 use super::super::validation::TypedStorageValidationControl;
 
 #[cfg(test)]
@@ -49,19 +49,20 @@ pub(in crate::canonical_scene::store) enum SpatialSpacePlanError<E> {
 pub(in crate::canonical_scene::store) struct SpatialSpacePlan<'a> {
     source: &'a SpatialStorage,
     conversion: SpaceConversion,
-    shape: SpatialStoragePlan,
+    shape: SpatialStorageShape,
     work: u64,
 }
 
 impl<'a> SpatialSpacePlan<'a> {
-    /// The source has passed central validation. Check every converted row before retained
-    /// admission, including projection constraints after the final f32 rounding.
+    /// Check every converted source row before retained admission, including projection
+    /// constraints after the final f32 rounding.
     pub(in crate::canonical_scene::store) fn try_new<C: TypedStorageBuildControl>(
         source: &'a SpatialStorage,
         conversion: SpaceConversion,
         control: &mut C,
     ) -> Result<Self, SpatialSpacePlanError<C::Error>> {
-        let shape = SpatialStoragePlan::for_storage(source).map_err(SpatialSpacePlanError::Plan)?;
+        let shape =
+            SpatialStorageShape::for_storage(source).map_err(SpatialSpacePlanError::Plan)?;
         let work = shape.work().map_err(SpatialSpacePlanError::Plan)?;
         let valid = control
             .run_unit(|| {
@@ -181,7 +182,7 @@ impl<'a> SpatialSpacePlan<'a> {
         actual: &SpatialStorage,
         control: &mut C,
     ) -> Result<bool, C::Error> {
-        if SpatialStoragePlan::for_storage(actual).ok() != Some(self.shape) {
+        if SpatialStorageShape::for_storage(actual).ok() != Some(self.shape) {
             return Ok(false);
         }
         if control.run_unit(|| {

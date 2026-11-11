@@ -50,6 +50,7 @@ impl AnimationValidationScratchRequirements {
         Some(Self { target_marks })
     }
 
+    #[cfg(test)]
     pub(in crate::canonical_scene::store) fn initialization_work_units(self) -> Option<u64> {
         u64::try_from(self.target_marks).ok()
     }
@@ -329,10 +330,11 @@ fn target_shape(
         let row = nodes.nodes.get(index).ok_or(Kind::NodeTargetOutOfRange {
             node_count: nodes.nodes.len().checked_sub(1).ok_or(Kind::Invariant)?,
         })?;
-        match row.transform {
-            StoredTransform::Trs { .. } => {}
-            StoredTransform::Matrix(_) => return Err(Kind::MatrixAuthoredNodeTarget),
-            StoredTransform::Synthetic => return Err(Kind::Invariant),
+        let StoredTransform::Authored(transform) = row.transform else {
+            return Err(Kind::Invariant);
+        };
+        if transform.authored_trs().is_none() {
+            return Err(Kind::MatrixAuthoredNodeTarget);
         }
         let mark = authored
             .checked_mul(3)

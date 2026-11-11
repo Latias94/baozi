@@ -37,7 +37,9 @@ no new repeated regression and 24/55 then 23/55 endpoints still above 3x Assimp.
 S2 now uses fixed Import enum rows on that original operation. Its
 [qualification](../reviews/2026-11-11-fixed-import-rows.md) records a corrected indexed-service
 regression and a final two-round subset with zero repeated gains or regressions; 23/55 then 22/55
-endpoints remain above 3x Assimp. S3, S5 and final S6 acceptance remain open.
+endpoints remain above 3x Assimp. S3 now completes checked construction and actual relations;
+its final integrated subset has no repeated gains or regressions and 19/55 endpoints above 3x
+in both rounds. S5 and final S6 acceptance remain open.
 Until each affected route switches, its current ADR describes the current implementation. Amend
 ADRs 0044–0047 and the format onboarding material with the corresponding implementation change.
 
@@ -247,9 +249,14 @@ remain above 3x Assimp in each round. Appearance now binds original resource sna
 local values while writing the two real owners, and closes only actual targets and binding
 ownership. Its [qualification](../reviews/2026-11-12-checked-appearance-construction.md) records
 3,714 passing workspace tests and two ordinary rounds with zero repeated gains or regressions;
-20/55 endpoints remain above 3x Assimp in each round. Remaining domains still use their current
-mechanisms until the final integrated cut. The action contract is v12; full S3 and final performance
-acceptance stay open.
+20/55 endpoints remain above 3x Assimp in each round. The final integrated cut now replaces
+node/spatial/deformation writers, removes the last central plan/proof and derives reader bounds
+from actual owners. The action contract is v13. Its
+[qualification](../reviews/2026-11-12-checked-scene-relations.md) records the actual cumulative
+Core work boundary and Validate/sizing cancellation tests, 3,750 passing workspace tests,
+78 doctests, both consumers, sixteen fuzz workflows/all binaries and strict lint/format. Two
+ordinary rounds establish zero repeated gains or regressions, with 19/55 endpoints still above
+3x Assimp in each. S3 implementation is complete; S5 and final performance acceptance stay open.
 
 ### S4. Simplify resource and detection records at their product boundary
 

@@ -85,6 +85,48 @@ fn progress() -> crate::FinalProgress<TestProgress, TestUnit> {
 }
 
 #[test]
+fn narrowing_remaining_work_uses_the_original_counter_and_cannot_reopen_it() {
+    let (factory, mut operation, _, _, work) = operation(OperationControl::default());
+    let started = std::cell::Cell::new(0_u64);
+    let actions = std::cell::Cell::new(0_u64);
+    let result = operation.with_output_execution::<_, StoreRuntimeError<TestPhase, TestDimension>>(
+        |execution| {
+            execution.run_unit(|| actions.set(actions.get() + 1))?;
+            started.set(execution.consumed_work()?);
+            execution.tighten_remaining_work(2)?;
+            execution.tighten_remaining_work(u64::MAX)?;
+            for _ in 0..3 {
+                execution.run_unit(|| actions.set(actions.get() + 1))?;
+            }
+            Ok(())
+        },
+    );
+    assert!(
+        matches!(result, Err(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
+        dimension: TestDimension::Work,
+        class: crate::CounterClass::Attempted,
+        value, limit,
+    })) if value == started.get() + 3 && limit == started.get() + 2)
+    );
+    assert_eq!(actions.get(), 3);
+    let state = operation.dimension_state(work).unwrap();
+    assert_eq!(state.consumed(), started.get() + 2);
+    assert_eq!(state.attempted(), started.get() + 3);
+    let finished = operation
+        .finish_output::<(), ()>(None, Some(91), progress(), || {
+            panic!("a denied work action cannot reserve a generation")
+        })
+        .unwrap();
+    assert!(finished.output.is_none());
+    assert!(
+        matches!(finished.terminal_cause, StoreTerminalCause::Failure(code)
+        if code.class() == StorePreparationFailureClass::Ledger)
+    );
+    drop(finished);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
+}
+
+#[test]
 fn startup_admits_failure_storage_before_polling_cancellation() {
     struct AlreadyCancelled(Arc<AtomicUsize>);
 

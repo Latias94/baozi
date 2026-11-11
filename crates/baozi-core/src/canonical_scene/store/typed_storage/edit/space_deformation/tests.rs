@@ -453,8 +453,8 @@ fn reflection_units_and_axis_exchange_preserve_all_seventeen_buffers_and_exact_w
     assert_eq!(validation.completed, 72);
     assert_eq!(validation.strings, 0);
     assert_eq!(
-        DeformationStoragePlan::for_storage(&output).unwrap(),
-        DeformationStoragePlan::for_storage(&source).unwrap(),
+        DeformationStorageShape::for_storage(&output).unwrap(),
+        DeformationStorageShape::for_storage(&source).unwrap(),
     );
     assert_matrix_bits(source.inverse_bind_matrices[0], singular());
     assert_float_bits(&source.morph_values[..3], &[1.0, 2.0, 3.0]);
@@ -946,6 +946,81 @@ fn materialization_releases_all_partial_buffers_at_every_cancellation_and_unwind
     assert!(
         identity
             .validate_correspondence(&source, &mut Control::default())
+            .unwrap()
+    );
+}
+
+#[test]
+fn converted_values_are_qualified_inside_real_writes_and_numeric_failures_release_buffers() {
+    type Mutation = fn(&mut DeformationStorage);
+    let cases: &[(&str, Mutation)] = &[
+        ("inverse-bind nonfinite", |source| {
+            source.inverse_bind_matrices[1].cols[3][1] = f32::NAN;
+        }),
+        ("inverse-bind projective row", |source| {
+            source.inverse_bind_matrices[1].cols[0][3] = 0.5;
+        }),
+        ("inverse-bind homogeneous coordinate", |source| {
+            source.inverse_bind_matrices[1].cols[3][3] = 2.0;
+        }),
+        ("inline correction nonfinite", |source| {
+            let mut correction = source.skins[0].matrix_spaces.correction().unwrap();
+            let mut matrix = correction.matrix();
+            matrix.cols[0][0] = f32::INFINITY;
+            correction.corrupt_matrix_for_test(matrix);
+            source.skins[0].matrix_spaces =
+                source.skins[0].matrix_spaces.with_correction(correction);
+        }),
+        ("inline correction projective row", |source| {
+            let mut correction = source.skins[0].matrix_spaces.correction().unwrap();
+            let mut matrix = correction.matrix();
+            matrix.cols[2][3] = -0.25;
+            correction.corrupt_matrix_for_test(matrix);
+            source.skins[0].matrix_spaces =
+                source.skins[0].matrix_spaces.with_correction(correction);
+        }),
+        ("converted position overflow", |source| {
+            source.morph_values[6] = f32::MAX;
+        }),
+        ("converted tangent nonfinite", |source| {
+            source.morph_values[20] = f32::NAN;
+        }),
+    ];
+    let source = fixture();
+    let plan =
+        DeformationSpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
+    for &(name, mutate) in cases {
+        let mut unqualified = fixture();
+        mutate(&mut unqualified);
+        // Only tests can replace the private immutable source. This isolates write qualification
+        // from preflight; production binds both passes to the same accepted source borrow.
+        let write = DeformationSpacePlan {
+            source: &unqualified,
+            ..plan
+        };
+        let mut control = Control::default();
+        let allocations = allocation_counter::measure(|| {
+            assert!(
+                matches!(
+                    write.materialize(&mut control),
+                    Err(TypedStorageBuildError::Invariant)
+                ),
+                "{name}"
+            );
+        });
+        assert!(
+            control.completed > 0 && control.completed <= plan.work(),
+            "{name}"
+        );
+        assert_eq!(allocations.count_current, 0, "{name}");
+        assert_eq!(allocations.bytes_current, 0, "{name}");
+    }
+    let identity =
+        DeformationSpacePlan::try_new(&source, units(1.0), &mut Control::default()).unwrap();
+    let original = fixture();
+    assert!(
+        identity
+            .validate_correspondence(&original, &mut Control::default())
             .unwrap()
     );
 }

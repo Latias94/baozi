@@ -11,11 +11,10 @@ use baozi_import::authoring::{
     DeformationAuthoringBatch, ExtensionValueRef, FormatId, GeometryAttributeAuthoring,
     GeometryAuthoringBatch, GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring,
     GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, ImageAuthoring, ImageLocalId,
-    LegacyMaterialFactors, LineageAuthoringBatch, LogicalMeshLocalId, LogicalMorphAuthoring,
-    MAX_ENTITY_NAME_BYTES, MaterialAuthoring, MaterialBindingAuthoring, MaterialFactors,
-    MaterialLocalId, MeshInstanceDeformationAuthoring, MetadataAuthoringBatch,
-    MetadataAuthoringEntry, NamespacedName, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId,
-    OwnerProvenanceAuthoring, Presence, PrimitiveDeformationAuthoring, ProfileAuthoringBatch,
+    LegacyMaterialFactors, LineageAuthoringBatch, LogicalMeshLocalId, MAX_ENTITY_NAME_BYTES,
+    MaterialAuthoring, MaterialBindingAuthoring, MaterialFactors, MaterialLocalId,
+    MetadataAuthoringBatch, MetadataAuthoringEntry, NamespacedName, NodeAuthoringBatch,
+    NodeAuthoringNode, NodeLocalId, OwnerProvenanceAuthoring, Presence, ProfileAuthoringBatch,
     ProfileOwner, ProvenanceLocalId, ProvenanceNodeAuthoring, ResourceIdentityLocalId,
     SamplerAuthoring, SamplerLocalId, SceneAuthoringBatch, SceneSpace,
     ShadingModel as CanonicalShadingModel, SourceIdentityAuthoring, SourceIdentityLocalId,
@@ -1269,36 +1268,18 @@ fn submit_complete_batch<'session>(
         },
     )?;
     let mesh_count = object_ranges.len();
-    let (
-        roots,
-        nodes,
-        logical_meshes,
-        primitives,
-        attributes,
-        mesh_instances,
-        logical_morphs,
-        primitive_deformations,
-        mesh_instance_deformations,
-    ) = {
+    let (roots, nodes, logical_meshes, primitives, attributes, mesh_instances) = {
         let mut roots = context.vec("obj-complete-batch-roots");
         let mut nodes = context.vec("obj-complete-batch-nodes");
         let mut logical_meshes = context.vec("obj-complete-batch-logical-meshes");
         let mut primitives = context.vec("obj-complete-batch-primitives");
         let mut attributes = context.vec("obj-complete-batch-attributes");
         let mut mesh_instances = context.vec("obj-complete-batch-mesh-instances");
-        let mut logical_morphs = context.vec("obj-complete-batch-logical-morphs");
-        let mut primitive_deformations = context.vec("obj-complete-batch-primitive-deformations");
-        let mut mesh_instance_deformations =
-            context.vec("obj-complete-batch-instance-deformations");
-
         context.reserve(&mut roots, mesh_count)?;
         context.reserve(&mut nodes, mesh_count)?;
         context.reserve(&mut logical_meshes, mesh_count)?;
         context.reserve(&mut primitives, segment_count)?;
         context.reserve(&mut mesh_instances, mesh_count)?;
-        context.reserve(&mut logical_morphs, mesh_count)?;
-        context.reserve(&mut primitive_deformations, segment_count)?;
-        context.reserve(&mut mesh_instance_deformations, mesh_count)?;
         let mut attribute_count = 0usize;
         mtl::for_work_chunks(
             context,
@@ -1411,9 +1392,6 @@ fn submit_complete_batch<'session>(
                         ),
                         attribute_range,
                     ))?;
-                    primitive_deformations.try_push_reserved(
-                        PrimitiveDeformationAuthoring::new(Presence::Absent, &[]),
-                    )?;
                 }
                 Ok(())
             },
@@ -1454,13 +1432,6 @@ fn submit_complete_batch<'session>(
                         node_id,
                         LogicalMeshLocalId::new(local),
                     ))?;
-                    logical_morphs.try_push_reserved(LogicalMorphAuthoring::new(
-                        AuthoringRange::new(0, 0),
-                        &[],
-                    ))?;
-                    mesh_instance_deformations.try_push_reserved(
-                        MeshInstanceDeformationAuthoring::new(Presence::Absent, Presence::Absent),
-                    )?;
                 }
                 Ok(())
             },
@@ -1473,9 +1444,6 @@ fn submit_complete_batch<'session>(
             primitives,
             attributes,
             mesh_instances,
-            logical_morphs,
-            primitive_deformations,
-            mesh_instance_deformations,
         )
     };
 
@@ -1946,13 +1914,7 @@ fn submit_complete_batch<'session>(
         attributes.as_slice(),
         mesh_instances.as_slice(),
     );
-    let deformation = DeformationAuthoringBatch::new(
-        &[],
-        &[],
-        logical_morphs.as_slice(),
-        primitive_deformations.as_slice(),
-        mesh_instance_deformations.as_slice(),
-    );
+    let deformation = DeformationAuthoringBatch::empty();
     let animations = AnimationAuthoringBatch::empty();
     let profile = ProfileAuthoringBatch::new(
         LineageAuthoringBatch::new(

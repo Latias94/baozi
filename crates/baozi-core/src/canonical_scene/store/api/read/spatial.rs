@@ -109,10 +109,10 @@ impl ValidatedScene {
     }
 
     pub fn camera_count(&self) -> usize {
-        self.as_node_scene().read_proof().camera_count()
+        self.as_node_scene().read_spatial().cameras.len()
     }
     pub fn light_count(&self) -> usize {
-        self.as_node_scene().read_proof().light_count()
+        self.as_node_scene().read_spatial().lights.len()
     }
     pub fn cameras(
         &self,

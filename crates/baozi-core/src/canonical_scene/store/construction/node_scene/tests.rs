@@ -53,7 +53,6 @@ mod public_animation_read;
 mod public_base_pose;
 mod public_metadata_read;
 mod public_provenance_read;
-mod spatial_validation;
 mod storage_scale;
 
 fn exhaust_profile_for_test(profile: &mut NodeSceneProfileCursor<'_>) {
@@ -363,12 +362,20 @@ fn single_trs_work_baseline(account: &baozi_operation::PhysicalStorageAccount) -
         .expect("healthy single-TRS work evidence");
     assert_eq!(work.attempted(), work.consumed());
     let total = work.consumed();
-    let validation = parts
-        .scene
-        .proof
-        .central_validation_plan()
-        .work_for(&parts.scene.tables)
+    let tables = &parts.scene.tables;
+    assert!(tables.deformation.as_ref().logical_morphs.is_empty());
+    assert!(tables.deformation.as_ref().primitives.is_empty());
+    assert!(tables.animation.as_ref().channels.is_empty());
+    let owners = super::SceneEvidenceCounts::from_tables(tables)
+        .unwrap()
+        .profile_owner_layout()
         .unwrap();
+    let validation = crate::canonical_scene::store::typed_storage::spatial::relations::spatial_relation_work(
+        tables.nodes.as_ref(), tables.spatial.as_ref(),
+    ).unwrap()
+        + crate::canonical_scene::store::typed_storage::appearance::relations::appearance_relation_work(tables.appearance.rows.as_ref()).unwrap()
+        + crate::canonical_scene::store::typed_storage::geometry::relations::geometry_relation_work(tables.geometry.as_ref()).unwrap()
+        + crate::canonical_scene::store::typed_storage::profile::relations::profile_relation_work(&tables.profile, owners).unwrap();
     assert!(total > validation);
     drop(parts);
     drop(root);
@@ -582,7 +589,6 @@ fn accepted_parse_publishes_typed_owners_and_generation_after_source_buffers_dro
     let parts = successful_parts(prepared.handoff());
     assert_eq!(parts.scene.read_nodes().nodes.as_ptr(), expected_nodes);
     assert_eq!(Some(parts.scene.generation()), expected_generation);
-    assert_eq!(parts.scene.read_proof().generation(), expected_generation);
     let semantic = parts
         .scene
         .semantic_view()
@@ -629,7 +635,7 @@ fn rejected_parse_discards_pending_candidate_without_reserving_generation() {
 }
 
 #[test]
-fn published_scene_successes_keep_typed_owners_proofs_and_generations_inseparable() {
+fn published_scene_successes_keep_typed_owners_and_generations_inseparable() {
     let factory = test_factory();
     let account = test_account(&factory, 512);
     let generations = AtomicU64::new(0);
@@ -640,8 +646,7 @@ fn published_scene_successes_keep_typed_owners_proofs_and_generations_inseparabl
     let first_nodes = first.candidate.tables.nodes.as_ref().nodes.as_ptr();
     let second_nodes = second.candidate.tables.nodes.as_ref().nodes.as_ptr();
     assert_ne!(first_nodes, second_nodes);
-    assert_eq!(first.candidate.proof.generation(), None);
-    assert_eq!(second.candidate.proof.generation(), None);
+    assert_eq!(generations.load(Ordering::Relaxed), 0);
     let first = first
         .prepare_with_generation_source(SceneParseOutcome::Accepted, || {
             SceneGenerationId::reserve_from(&generations)
@@ -657,10 +662,6 @@ fn published_scene_successes_keep_typed_owners_proofs_and_generations_inseparabl
     assert_ne!(first.scene.generation(), second.scene.generation());
     for (parts, nodes) in [(&first, first_nodes), (&second, second_nodes)] {
         assert_eq!(parts.scene.read_nodes().nodes.as_ptr(), nodes);
-        assert_eq!(
-            parts.scene.read_proof().generation(),
-            Some(parts.scene.generation())
-        );
         assert!(parts.scene.semantic_view().is_ok());
         assert_eq!(
             parts.report.ledger_evidence().header().terminal_cause(),
@@ -1342,9 +1343,6 @@ fn present_empty_scene_publishes_all_domains() {
 fn typed_canonical_byte_limit_rejection_preserves_the_node_domain_error() {
     let factory = test_factory();
     let account = test_account(&factory, 256);
-    let spatial_bytes = std::mem::size_of::<
-        crate::canonical_scene::store::typed_storage::spatial::SpatialStorage,
-    >() as u64;
     use crate::canonical_scene::store::typed_storage::{NodeStorage, StoredNode, StoredNodeIndex};
     let node_bytes = (std::mem::size_of::<NodeStorage>()
         + 2 * std::mem::size_of::<StoredNode>()
@@ -1357,8 +1355,7 @@ fn typed_canonical_byte_limit_rejection_preserves_the_node_domain_error() {
             &account,
             test_limits(),
             single_trs_batch(),
-            SceneValidationLimits::default()
-                .with_max_canonical_bytes(spatial_bytes + node_bytes - 1),
+            SceneValidationLimits::default().with_max_canonical_bytes(node_bytes - 1),
         );
         let NodeSceneDraftBuild::Failure {
             authoring_rejection: Some(rejection),
@@ -1584,7 +1581,7 @@ fn cancelling_on_the_validate_event_rejects_built_tables_without_an_authoring_er
     let event = validation_event.get().expect("actual Validate event");
     assert_eq!(event.unit(), SceneConstructionUnit::WorkUnits);
     assert_eq!(event.completed(), 0);
-    assert!(event.total().is_some_and(|total| total > 0));
+    assert_eq!(event.total(), None);
     assert!(rejection.is_draft_built());
     assert!(!rejection.is_authoring_rejection());
     assert_eq!(rejection.stable_code(), 0x5343_1001);
@@ -1787,42 +1784,6 @@ fn generation_source_panic_after_reservation_burns_the_gap_and_fails_closed() {
 }
 
 #[test]
-fn invalid_authored_transform_fault_is_a_build_invariant_rejected_scene() {
-    let factory = test_factory();
-    let account = test_account(&factory, 256);
-    let (complete_work, validation_work) = single_trs_work_baseline(&account);
-    let mut invocation_root_17 =
-        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
-    let build = finish_node_batch_with_faults(
-        &mut invocation_root_17,
-        &account,
-        test_limits(),
-        single_trs_batch(),
-        SceneValidationLimits::default(),
-        NodeSceneBuildFaults::altered_authored_transform(),
-    );
-
-    let failure = rejected_scene(
-        build
-            .publish_for_test()
-            .expect("invalid authored transform must publish a numeric fallback"),
-    );
-    let work = failure
-        .ledger_evidence()
-        .dimension_by_semantic(STORE_DIMENSION)
-        .expect("node Scene work evidence");
-    assert_eq!(work.attempted(), work.consumed());
-    assert!(work.consumed() >= complete_work - validation_work);
-    assert!(work.consumed() < complete_work);
-    assert_eq!(
-        terminal_failure_code(failure.ledger_evidence()),
-        NODE_SCENE_BUILD_INVARIANT_CODE
-    );
-    drop(invocation_root_17);
-    assert_released(failure, &account);
-}
-
-#[test]
 fn central_validation_rejects_each_corrupted_owner_attachment_component() {
     let factory = test_factory();
     let account = test_account(&factory, 256);
@@ -2004,7 +1965,7 @@ fn central_validator_panic_never_publishes_a_partial_scene() {
             test_limits(),
             single_trs_batch(),
             SceneValidationLimits::default(),
-            NodeSceneBuildFaults::minimal_fallback(),
+            NodeSceneBuildFaults::panicking_relations(),
         );
         build.publish_with_generation_source_for_test(|| {
             generation_calls.fetch_add(1, Ordering::Relaxed);

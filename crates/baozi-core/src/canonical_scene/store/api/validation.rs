@@ -769,6 +769,15 @@ pub enum SceneValidationError {
         delta: usize,
     },
     #[error(
+        "primitive {primitive} morph target {target} delta {delta} requires missing base {semantic:?}"
+    )]
+    MorphBaseAttributeMissing {
+        primitive: usize,
+        target: usize,
+        delta: usize,
+        semantic: MorphDeltaSemantic,
+    },
+    #[error(
         "primitive {primitive} morph target {target} {semantic:?} dense delta has {actual} scalars; expected {expected}"
     )]
     DenseMorphScalarCount {
@@ -1160,6 +1169,7 @@ impl SceneValidationError {
             | Self::InfluenceSourceOrderOutOfRange { .. }
             | Self::DuplicateMorphSemantic { .. }
             | Self::MorphSemanticOrder { .. }
+            | Self::MorphBaseAttributeMissing { .. }
             | Self::DenseMorphScalarCount { .. }
             | Self::SparseMorphLogicalCount { .. }
             | Self::SparseMorphScalarCount { .. }
@@ -1343,6 +1353,7 @@ impl SceneValidationError {
             }
             Self::DuplicateMorphSemantic { .. } => "deformation.duplicate-morph-semantic",
             Self::MorphSemanticOrder { .. } => "deformation.morph-semantic-order",
+            Self::MorphBaseAttributeMissing { .. } => "deformation.morph-base-attribute-missing",
             Self::DenseMorphScalarCount { .. } => "deformation.dense-morph-scalar-count",
             Self::SparseMorphLogicalCount { .. } => "deformation.sparse-morph-logical-count",
             Self::SparseMorphScalarCount { .. } => "deformation.sparse-morph-scalar-count",

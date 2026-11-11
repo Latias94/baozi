@@ -1,5 +1,3 @@
-use std::convert::Infallible;
-
 use crate::SceneValidationLimits;
 use crate::appearance::{
     AlphaMode, ColorInterpretation, MaterialFactors, MaterialSemantics, ShadingModel,
@@ -7,49 +5,32 @@ use crate::appearance::{
     TextureStrength, TextureTransform,
 };
 use crate::canonical_scene::store::typed_storage::animation::build::AnimationConstruction;
-use crate::canonical_scene::store::typed_storage::build::TypedStorageBuildControl;
 use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConstruction;
 use crate::canonical_scene::store::typed_storage::profile::construction::ProfileConstruction;
 
-use super::super::AppearanceConstruction;
-use super::super::plan::deformation::validate_deformation_batch_with_control;
-use super::super::plan::spatial::validate_spatial_batch_with_control;
-use super::super::scene::{
-    SceneAuthoringAggregateError, SceneAuthoringAggregateLimit, SceneInputEnvelopeError,
-    animation_limits_after_deformation, appearance_limits_after_nodes,
-    deformation_limits_after_geometry, geometry_limits_after_appearance, node_limits_after_spatial,
-    profile_limits_after_animation, validate_scene_aggregate, validate_scene_input_envelope,
-};
 use super::super::{
     AnimationAuthoringBatch, AnimationChannelAuthoring, AnimationClipAuthoring,
     AnimationExtrapolation, AnimationInterpolation, AnimationTargetAuthoring,
-    AppearanceAuthoringBatch, AuthoringRange, DeformationAuthoringBatch, GeometryAuthoringBatch,
-    ImageAuthoring, ImageLocalId, MaterialAuthoring, MaterialBindingAuthoring, NodeAuthoringBatch,
+    AppearanceAuthoringBatch, AppearanceConstruction, AuthoringRange, CameraLocalId,
+    DeformationAuthoringBatch, DeformationConstruction, GeometryAuthoringBatch, ImageAuthoring,
+    ImageLocalId, LightLocalId, MaterialAuthoring, MaterialBindingAuthoring, NodeAuthoringBatch,
     NodeAuthoringNode, NodeLocalId, Presence, ProfileAuthoringBatch, ProfileOwnerCatalog,
-    ProfileOwnerCounts, ProfileOwnerLayout, SamplerAuthoring, SamplerLocalId, SceneAuthoringBatch,
-    SpatialAuthoringBatch, TextureAuthoring, TextureLocalId, animation_metrics, appearance_metrics,
-    deformation_metrics, geometry_metrics, node_metrics, profile_metrics, spatial_metrics,
+    ProfileOwnerCounts, ProfileOwnerLayout, SamplerAuthoring, SamplerLocalId,
+    SceneAuthoringAggregateError, SceneAuthoringAggregateLimit, SceneAuthoringBatch,
+    SceneInputEnvelopeError, SpatialAuthoringBatch, SpatialConstruction, TextureAuthoring,
+    TextureLocalId, animation_metrics, appearance_metrics, deformation_metrics, geometry_metrics,
+    node_metrics, profile_metrics, remaining_limits_after, spatial_metrics,
+    validate_scene_input_envelope,
 };
 use super::{
-    LineageAuthoringBatch, MetadataAuthoringBatch, TestControl, profile_fixture, trs, validate,
+    LineageAuthoringBatch, MetadataAuthoringBatch, TestControl, compile, profile_fixture, trs,
 };
+use crate::LocalAxes;
 use crate::animation::AnimationTimeDomain;
+use crate::entity::{AuthoredTransform, CameraProjection, LightDefinition, LightKind};
 use crate::image::SamplerState;
+use crate::math::Color;
 use crate::scene_space::SceneSpace;
-
-struct GeometryBuildControl;
-
-impl TypedStorageBuildControl for GeometryBuildControl {
-    type Error = Infallible;
-
-    fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
-        Ok(action())
-    }
-
-    fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
-        Ok(action())
-    }
-}
 
 struct EmptySceneInput<'input> {
     nodes: NodeAuthoringBatch<'input>,
@@ -357,12 +338,32 @@ fn large_typed_tables_validate_envelope_without_traversal_or_allocation() {
 }
 
 #[test]
-fn scene_aggregate_accepts_exact_limits_and_rejects_each_one_short() {
+fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     let roots = [NodeLocalId::new(0)];
-    let nodes = [trs(Presence::Absent)];
+    let nodes = [NodeAuthoringNode::new(
+        Presence::Absent,
+        AuthoredTransform::identity_trs(),
+        Presence::Present(CameraLocalId::new(0)),
+        Presence::Present(LightLocalId::new(0)),
+    )];
+    let cameras = [CameraProjection::perspective(
+        LocalAxes::STANDARD,
+        1.0,
+        Some(16.0 / 9.0),
+        0.1,
+        Some(100.0),
+    )
+    .expect("test camera projection")];
+    let lights = [LightDefinition::try_from_scaled_linear_srgb(
+        LightKind::directional(),
+        LocalAxes::STANDARD,
+        Color::WHITE,
+        1.0,
+    )
+    .expect("test directional light")];
     let mut control = TestControl::default();
     let defaults = SceneValidationLimits::default();
-    let spatial_input = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
+    let spatial_input = SpatialAuthoringBatch::new(&SceneSpace::STANDARD_TARGET, &cameras, &lights);
     let node_input = NodeAuthoringBatch::new(Presence::Present(&roots), &nodes);
     let appearance_input = AppearanceAuthoringBatch::empty();
     let geometry_input = GeometryAuthoringBatch::empty();
@@ -396,11 +397,16 @@ fn scene_aggregate_accepts_exact_limits_and_rejects_each_one_short() {
         animation_input,
     );
 
-    let spatial_batch =
-        validate_spatial_batch_with_control(spatial_input, node_input, defaults, &mut control)
-            .expect("empty spatial domain validates independently");
-    let node_batch = validate(Presence::Present(&roots), &nodes, defaults, &mut control)
-        .expect("node domain validates independently");
+    let spatial_batch = SpatialConstruction::measure(spatial_input, defaults, &mut control)
+        .expect("spatial definitions are measurable without node placement input");
+    let node_batch = compile(Presence::Present(&roots), &nodes, defaults, &mut control)
+        .expect("node descriptors and forest compile independently");
+    assert_eq!(spatial_batch.edge_count(), 0);
+    assert_eq!(spatial_batch.reference_count(), 0);
+    assert_eq!(spatial_batch.semantic_cell_count(), 8 + 9 + 9);
+    assert_eq!(node_batch.edge_count(), 1 + 2);
+    assert_eq!(node_batch.reference_count(), 1 + 2);
+    assert_eq!(node_batch.semantic_cell_count(), 10 + 2 + 2);
     let appearance_batch = AppearanceConstruction::measure(
         appearance_input,
         super::super::ResourceSnapshotAuthoringTable::empty(),
@@ -420,17 +426,29 @@ fn scene_aggregate_accepts_exact_limits_and_rejects_each_one_short() {
     let geometry_canonical_bytes = geometry_construction.canonical_bytes();
     let geometry_scratch_bytes = geometry_construction.scratch_bytes();
     let geometry = geometry_construction
-        .build(node_batch.canonical_index_by_local(), GeometryBuildControl)
+        .build(node_batch.canonical_index_by_local(), &mut control)
         .expect("empty geometry storage builds independently")
         .0;
-    let deformation_batch = validate_deformation_batch_with_control(
+    let deformation_batch = DeformationConstruction::measure(
         deformation_input,
-        &node_batch,
         &geometry,
+        node_batch.canonical_index_by_local(),
         defaults,
         &mut control,
     )
-    .expect("empty deformation domain validates independently");
+    .expect("deformation measurement binds actual geometry and the actual node map");
+    let deformation_metrics = deformation_metrics(&deformation_batch);
+    let deformation_entities = deformation_batch.entity_count();
+    let deformation_edges = deformation_batch.edge_count();
+    let deformation_references = deformation_batch.reference_count();
+    let deformation_semantic_cells = deformation_batch.semantic_cell_count();
+    let deformation_work = deformation_batch.construction_work();
+    let deformation_canonical_bytes = deformation_batch.canonical_bytes();
+    let deformation_scratch_bytes = deformation_batch.scratch_bytes();
+    let deformation = deformation_batch
+        .build(&mut control)
+        .expect("omitted deformation writes its final defaults directly")
+        .0;
     let animation_batch = AnimationConstruction::measure(animation_input, defaults, &mut control)
         .expect("animation construction metrics are representable");
     let profile_layout = ProfileOwnerLayout::try_new(ProfileOwnerCounts {
@@ -446,9 +464,9 @@ fn scene_aggregate_accepts_exact_limits_and_rejects_each_one_short() {
         primitives: u32::try_from(geometry.primitives.len()).unwrap(),
         attributes: u32::try_from(geometry.attributes.len()).unwrap(),
         mesh_instances: u32::try_from(geometry.mesh_instances.len()).unwrap(),
-        skins: deformation_batch.skin_count(),
-        morph_definitions: deformation_batch.morph_definition_count(),
-        morph_deltas: deformation_batch.morph_delta_count(),
+        skins: u32::try_from(deformation.skins.len()).unwrap(),
+        morph_definitions: u32::try_from(deformation.morph_definitions.len()).unwrap(),
+        morph_deltas: u32::try_from(deformation.morph_deltas.len()).unwrap(),
         animation_clips: animation_batch.row_counts()[0] as u32,
         animation_channels: animation_batch.row_counts()[1] as u32,
     })
@@ -463,7 +481,7 @@ fn scene_aggregate_accepts_exact_limits_and_rejects_each_one_short() {
         node_metrics(&node_batch),
         appearance_metrics(&appearance_batch),
         geometry_metrics,
-        deformation_metrics(&deformation_batch),
+        deformation_metrics,
         animation_metrics(&animation_batch),
         profile_metrics(&profile_batch),
     ];
@@ -473,7 +491,7 @@ fn scene_aggregate_accepts_exact_limits_and_rejects_each_one_short() {
         node_batch.canonical_node_count(),
         appearance_batch.entity_count(),
         geometry_entities,
-        deformation_batch.entity_count(),
+        deformation_entities,
         animation_batch.entity_count(),
         profile_batch.entity_count(),
     ]);
@@ -482,7 +500,7 @@ fn scene_aggregate_accepts_exact_limits_and_rejects_each_one_short() {
         node_batch.reference_count(),
         appearance_batch.edge_count(),
         geometry_edges,
-        deformation_batch.edge_count(),
+        deformation_edges,
         animation_batch.edge_count(),
         profile_batch.edge_count(),
     ]);
@@ -491,7 +509,7 @@ fn scene_aggregate_accepts_exact_limits_and_rejects_each_one_short() {
         node_batch.reference_count(),
         appearance_batch.reference_count(),
         geometry_references,
-        deformation_batch.reference_count(),
+        deformation_references,
         animation_batch.reference_count(),
         profile_batch.reference_count(),
     ]);
@@ -500,16 +518,16 @@ fn scene_aggregate_accepts_exact_limits_and_rejects_each_one_short() {
         node_batch.semantic_cell_count(),
         appearance_batch.semantic_cell_count(),
         geometry_semantic_cells,
-        deformation_batch.semantic_cell_count(),
+        deformation_semantic_cells,
         animation_batch.semantic_cell_count(),
         profile_batch.payload_cell_count(),
     ]);
     let work = checked_total([
-        spatial_batch.validation_work(),
-        node_batch.validation_work(),
+        spatial_batch.construction_work(),
+        node_batch.construction_work(),
         appearance_batch.construction_work(),
         geometry_work,
-        deformation_batch.validation_work(),
+        deformation_work,
         animation_batch.construction_work(),
         profile_batch.construction_work(),
     ]);
@@ -518,7 +536,7 @@ fn scene_aggregate_accepts_exact_limits_and_rejects_each_one_short() {
         node_batch.canonical_bytes(),
         appearance_batch.canonical_bytes(),
         geometry_canonical_bytes,
-        deformation_batch.canonical_bytes(),
+        deformation_canonical_bytes,
         animation_batch.canonical_bytes(),
         profile_batch.canonical_bytes(),
     ]);
@@ -527,7 +545,7 @@ fn scene_aggregate_accepts_exact_limits_and_rejects_each_one_short() {
         node_batch.scratch_bytes(),
         appearance_batch.scratch_bytes(),
         geometry_scratch_bytes,
-        deformation_batch.scratch_bytes(),
+        deformation_scratch_bytes,
         animation_batch.scratch_bytes(),
         profile_batch.scratch_bytes(),
     ]);
@@ -540,20 +558,13 @@ fn scene_aggregate_accepts_exact_limits_and_rejects_each_one_short() {
         .with_max_canonical_bytes(canonical_bytes)
         .with_max_scratch_bytes(scratch_bytes);
 
-    let node_limits = node_limits_after_spatial(&spatial_batch, exact)
-        .expect("spatial metrics fit the exact Scene limits");
-    let appearance_limits = appearance_limits_after_nodes(&node_batch, node_limits)
-        .expect("node metrics fit the exact Scene limits");
-    let geometry_limits =
-        geometry_limits_after_appearance(appearance_metrics(&appearance_batch), appearance_limits)
-            .expect("appearance metrics fit the remaining Scene limits");
-    let deformation_limits = deformation_limits_after_geometry(geometry_metrics, geometry_limits)
-        .expect("geometry metrics fit the remaining Scene limits");
-    let animation_limits =
-        animation_limits_after_deformation(&deformation_batch, deformation_limits)
-            .expect("deformation metrics fit the remaining Scene limits");
-    let profile_limits = profile_limits_after_animation(&animation_batch, animation_limits)
-        .expect("animation metrics fit the remaining Scene limits");
+    let profile_limits = metrics[..6]
+        .iter()
+        .copied()
+        .try_fold(exact, |remaining, domain| {
+            remaining_limits_after(domain, remaining)
+        })
+        .expect("each preceding domain must consume the same Scene remainder");
     assert_eq!(profile_limits.max_entities(), profile_batch.entity_count());
     assert_eq!(profile_limits.max_edges(), profile_batch.edge_count());
     assert_eq!(
@@ -574,7 +585,19 @@ fn scene_aggregate_accepts_exact_limits_and_rejects_each_one_short() {
         profile_batch.scratch_bytes()
     );
 
-    assert!(validate_scene_aggregate(metrics, exact).is_ok());
+    let exhausted = metrics
+        .into_iter()
+        .try_fold(exact, |remaining, domain| {
+            remaining_limits_after(domain, remaining)
+        })
+        .expect("all domains must fit their exact cumulative Scene limits");
+    assert_eq!(exhausted.max_entities(), 0);
+    assert_eq!(exhausted.max_edges(), 0);
+    assert_eq!(exhausted.max_references(), 0);
+    assert_eq!(exhausted.max_payload_cells(), 0);
+    assert_eq!(exhausted.max_work(), 0);
+    assert_eq!(exhausted.max_canonical_bytes(), 0);
+    assert_eq!(exhausted.max_scratch_bytes(), 0);
 
     for (limit, actual, one_short) in [
         (
@@ -613,20 +636,25 @@ fn scene_aggregate_accepts_exact_limits_and_rejects_each_one_short() {
             exact.with_max_scratch_bytes(scratch_bytes - 1),
         ),
     ] {
+        let result = metrics
+            .into_iter()
+            .try_fold(one_short, |remaining, domain| {
+                remaining_limits_after(domain, remaining)
+            });
         assert!(matches!(
-            validate_scene_aggregate(metrics, one_short),
+            result,
             Err(SceneAuthoringAggregateError::LimitExceeded {
                 limit: actual_limit,
                 actual: actual_count,
                 maximum,
-            }) if actual_limit == limit && actual_count == actual && maximum == actual - 1
+            }) if actual_limit == limit && actual_count <= actual
+                && actual_count.checked_sub(maximum) == Some(1)
         ));
     }
 
-    drop(deformation_batch);
+    drop(deformation);
     drop(geometry);
     drop(node_batch);
-    drop(spatial_batch);
     assert_eq!(control.live.get(), 0);
     assert_eq!(control.current_bytes.get(), 0);
 }

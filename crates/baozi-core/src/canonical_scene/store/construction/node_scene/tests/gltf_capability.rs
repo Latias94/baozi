@@ -57,8 +57,8 @@ use crate::scene_space::SceneSpace;
 
 use super::{
     NodeSceneConstructionRejection, assert_released, exhaust_profile_for_test, profile_fixture,
-    rejected_scene, terminal_failure_class, terminal_failure_code, test_account, test_factory,
-    test_limits, test_limits_with_work,
+    rejected_scene, terminal_failure_class, test_account, test_factory, test_limits,
+    test_limits_with_work,
 };
 
 pub(in crate::canonical_scene::store) const GLTF_SOURCE_VECTOR_SCHEMA_ID: &str =
@@ -1597,65 +1597,6 @@ fn with_gltf_scene_input<R>(
     use_input: impl FnOnce(SceneAuthoringBatch<'_>) -> R,
 ) -> R {
     with_gltf_capability_input(scope, mutation, |input, _| use_input(input))
-}
-
-#[test]
-fn central_validation_rejects_corrupted_typed_deformation_before_generation() {
-    use super::super::NodeSceneBuildFaults;
-    use super::super::test_support::DeformationBuildFault;
-
-    let factory = test_factory();
-    let account = test_account(&factory, 512);
-    let generation_source = AtomicU64::new(0);
-    for fault in DeformationBuildFault::ALL {
-        with_gltf_scene_input(
-            GltfCapabilityScope::All,
-            GltfCapabilityMutation::Baseline,
-            |input| {
-                let mut invocation_root_2 =
-                    crate::canonical_scene::store::construction::SceneInvocationRoot::new();
-                let terminal = NodeSceneTestTransaction::with_account(
-                    &mut invocation_root_2,
-                    &account,
-                    test_limits(),
-                    input,
-                    SceneValidationLimits::default(),
-                )
-                .expect("typed deformation corruption fixture admission")
-                .finish_draft_with_faults(NodeSceneBuildFaults::altered_deformation(fault))
-                .expect("central deformation rejection must prepare cleanly")
-                .publish_with_generation_source_for_test(|| {
-                    SceneGenerationId::reserve_from(&generation_source)
-                })
-                .expect("central deformation rejection must publish bounded evidence");
-                let failure = rejected_scene(terminal);
-                assert_eq!(
-                    generation_source.load(std::sync::atomic::Ordering::Relaxed),
-                    0,
-                    "{fault:?}"
-                );
-                assert_eq!(
-                    terminal_failure_code(failure.ledger_evidence()),
-                    super::super::NODE_SCENE_BUILD_INVARIANT_CODE,
-                    "{fault:?}",
-                );
-                let ledger = failure.ledger_evidence();
-                assert_eq!(ledger.header().current_live_bytes(), 0, "{fault:?}");
-                assert_eq!(ledger.header().active_reservations(), 0, "{fault:?}");
-                assert_eq!(
-                    ledger
-                        .dimension_by_semantic(STORE_DIMENSION)
-                        .unwrap()
-                        .committed_canonical_output(),
-                    0,
-                    "{fault:?}",
-                );
-                drop(invocation_root_2);
-                assert_released(failure, &account);
-                assert!(!account.snapshot().poisoned(), "{fault:?}");
-            },
-        );
-    }
 }
 
 fn build_gltf_scene_with_generation_source(
@@ -3405,18 +3346,16 @@ fn gltf_semantic_failures_are_attributed_to_the_owning_domain() {
         &account,
         GltfCapabilityMutation::PaletteJointOutOfRange,
         |failure| match failure {
-            NodeSceneConstructionRejection::DeformationAuthoring(
-                DeformationAuthoringFailure::Semantic(
-                    DeformationAuthoringSemanticError::PaletteJointOutOfRange {
-                        instance: 0,
-                        logical_mesh: 0,
-                        skin: 0,
-                        joint_count: 2,
-                        primitive: 0,
-                        influence: 0,
-                        palette_joint: 2,
-                    },
-                ),
+            NodeSceneConstructionRejection::DeformationRelations(
+                DeformationAuthoringSemanticError::PaletteJointOutOfRange {
+                    instance: 0,
+                    logical_mesh: 0,
+                    skin: 0,
+                    joint_count: 2,
+                    primitive: 0,
+                    influence: 0,
+                    palette_joint: 2,
+                },
             ) => {}
             other => panic!("unexpected deformation rejection: {other:?}"),
         },

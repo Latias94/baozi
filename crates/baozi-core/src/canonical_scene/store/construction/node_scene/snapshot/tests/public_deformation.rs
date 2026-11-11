@@ -574,7 +574,10 @@ fn public_deformation_random_reads_decode_only_the_selected_row() {
     let scene = ValidatedScene::from_node_scene(parts.scene);
     let owner = scene.as_node_scene();
     let tables = || {
-        NodeSceneDeformationTables::try_new(owner.read_deformation(), owner.read_proof()).unwrap()
+        NodeSceneDeformationTables::new(
+            owner.read_deformation(),
+            owner.read_nodes().authored_node_count(),
+        )
     };
     take_row_read_count_for_test();
     assert_eq!(scene.skin_count(), 3);

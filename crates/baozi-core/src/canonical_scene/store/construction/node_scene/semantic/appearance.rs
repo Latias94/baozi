@@ -1,21 +1,17 @@
-//! Borrowed semantic reads over proof-qualified typed appearance rows and payloads.
+//! Borrowed semantic reads over accepted typed appearance rows and payloads.
 //!
-//! Random reads select one row and its checked ranges. Ordered traversal closes the five tables
-//! and the combined image/media/source-key/name pools without record codecs or row resets.
+//! Random reads select one row and its checked ranges. Ordered traversal exhausts the five tables
+//! and projects virtual transcript offsets without revalidating the owners' pool layout.
 
 use crate::appearance::{
     AlphaMode, ColorInterpretation, MaterialFactors, ShadingModel, TextureBlendOperation,
     TextureChannelSwizzle, TextureRole, TextureStrength, TextureTransform,
-    validate_material_semantics, validate_texture_binding_semantics, validate_texture_source_key,
 };
 use crate::canonical_scene::store::typed_storage::appearance::{
     AppearancePayloads, AppearanceRows, StoredBinding, StoredMaterial,
 };
 use crate::canonical_scene::store::typed_storage::{TableRange, TextRange};
-use crate::canonical_scene::store::validation::NodeSceneValidationProof;
-use crate::entity::{MAX_ENTITY_NAME_BYTES, validate_entity_name_str};
-use crate::extension::{MAX_EXTENSION_MEDIA_TYPE_BYTES, validate_media_type};
-use crate::image::{MAX_ENCODED_IMAGE_BYTES, SamplerState};
+use crate::image::SamplerState;
 
 use super::{NodeSceneSemanticResult, invariant};
 
@@ -49,37 +45,19 @@ fn record_row_read() {
     ROWS_READ.with(|count| count.set(count.get() + 1));
 }
 
-/// Borrows both actual immutable owners; no proof or resolved payload projection is retained.
+/// Borrows both actual immutable owners without retaining a resolved payload projection.
 #[derive(Clone, Copy)]
 pub(in crate::canonical_scene::store) struct NodeSceneAppearanceTables<'scene> {
-    rows: &'scene AppearanceRows,
+    pub(super) rows: &'scene AppearanceRows,
     payloads: &'scene AppearancePayloads,
 }
 
 impl<'scene> NodeSceneAppearanceTables<'scene> {
-    pub(in crate::canonical_scene::store) fn try_new(
+    pub(in crate::canonical_scene::store) const fn new(
         rows: &'scene AppearanceRows,
         payloads: &'scene AppearancePayloads,
-        proof: &NodeSceneValidationProof,
-    ) -> NodeSceneSemanticResult<Self> {
-        if [
-            rows.images.len(),
-            rows.samplers.len(),
-            rows.textures.len(),
-            rows.bindings.len(),
-            rows.materials.len(),
-        ] != [
-            proof.image_count(),
-            proof.sampler_count(),
-            proof.texture_count(),
-            proof.material_binding_count(),
-            proof.material_count(),
-        ] {
-            return Err(invariant(
-                "typed appearance tables disagree with central validation proof",
-            ));
-        }
-        Ok(Self { rows, payloads })
+    ) -> Self {
+        Self { rows, payloads }
     }
 
     pub(super) fn into_cursor(self) -> NodeSceneAppearanceCursor<'scene> {
@@ -93,12 +71,7 @@ fn borrow_range<T>(range: TableRange<T>, pool: &[T]) -> NodeSceneSemanticResult<
         .ok_or_else(|| invariant("validated appearance payload range is unavailable"))
 }
 
-fn borrow_text(range: TextRange, text: &[u8], maximum: usize) -> NodeSceneSemanticResult<&str> {
-    if range.0.len() > maximum {
-        return Err(invariant(
-            "validated appearance text exceeds its bounded domain",
-        ));
-    }
+fn borrow_text(range: TextRange, text: &[u8]) -> NodeSceneSemanticResult<&str> {
     range
         .get(text)
         .ok_or_else(|| invariant("validated appearance text range is unavailable or not UTF-8"))

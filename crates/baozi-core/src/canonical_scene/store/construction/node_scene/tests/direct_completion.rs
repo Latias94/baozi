@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use baozi_operation::__retained_store_integration::authority::{
@@ -5,10 +6,12 @@ use baozi_operation::__retained_store_integration::authority::{
 };
 use baozi_operation::{
     CancellationOrigin, ControlCause, DimensionPolicy, LedgerLimits, LedgerSnapshot,
-    OperationControl, PhysicalStorageAccountFactory, ProgressDecision, ProgressEvent,
-    StorePreparationFailureClass, StoreTerminalCause,
+    MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS, OperationControl, PhysicalStorageAccountFactory,
+    ProgressDecision, ProgressEvent, StorePreparationFailureClass, StoreRuntimeError,
+    StoreTerminalCause,
 };
 
+use super::super::materialization::build_scene_tables;
 use super::{CancelOnSignalPoll, profile_fixture, single_trs_batch, test_account, test_factory};
 use crate::__scene_integration::integration::{
     SceneCandidate, SceneConstruction, SceneConstructionRejection, SceneDirectCompletion,
@@ -126,6 +129,86 @@ fn materialize_nodes(
     })
 }
 
+fn with_skinned_points<R>(
+    vertex_count: usize,
+    test: impl FnOnce(SceneAuthoringBatch<'_>) -> R,
+) -> R {
+    use crate::attribute::{AttributeDomain, AttributeSemantic};
+    use crate::canonical_scene::store::production::{
+        AuthoringRange, GeometryAttributeAuthoring, GeometryLogicalMeshAuthoring,
+        GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
+        InfluenceAuthoring, InfluenceRowsAuthoring, LogicalMeshLocalId, LogicalMorphAuthoring,
+        MeshInstanceDeformationAuthoring, PrimitiveDeformationAuthoring, SkinAuthoring,
+        SkinLocalId,
+    };
+    use crate::deform::SkinMatrixSpaces;
+    use crate::math::Mat4;
+
+    let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
+    let nodes = single_trs_batch();
+    let appearance = AppearanceAuthoringBatch::empty();
+    let positions = vec![0.0; vertex_count * 3];
+    let attributes = [GeometryAttributeAuthoring::f32(
+        AttributeSemantic::Position,
+        AttributeDomain::Vertex,
+        3,
+        &positions,
+        Presence::Absent,
+    )];
+    let primitives = [GeometryPrimitiveAuthoring::new(
+        GeometryTopologyAuthoring::Points,
+        Presence::Absent,
+        crate::MaterialAssignment::Unspecified,
+        AuthoringRange::new(0, 1),
+    )];
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+    let instances = [GeometryMeshInstanceAuthoring::new(
+        NodeLocalId::new(0),
+        LogicalMeshLocalId::new(0),
+    )];
+    let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances);
+    let joints = [NodeLocalId::new(0)];
+    let inverse_bind_matrices = [Mat4::IDENTITY];
+    let skins = [SkinAuthoring::new(
+        Presence::Absent,
+        &joints,
+        &inverse_bind_matrices,
+        Presence::Present(NodeLocalId::new(0)),
+        SkinMatrixSpaces::canonical(),
+    )];
+    let offsets: Vec<_> = (0..=vertex_count)
+        .map(|offset| u32::try_from(offset).expect("test influence offset"))
+        .collect();
+    let influences = vec![InfluenceAuthoring::new(0, 1.0, 0); vertex_count];
+    let logical_morphs = [LogicalMorphAuthoring::new(AuthoringRange::new(0, 0), &[])];
+    let deformations = [PrimitiveDeformationAuthoring::new(
+        Presence::Present(InfluenceRowsAuthoring::new(&offsets, &influences)),
+        &[],
+    )];
+    let instance_deformations = [MeshInstanceDeformationAuthoring::new(
+        Presence::Present(SkinLocalId::new(0)),
+        Presence::Absent,
+    )];
+    let deformation = DeformationAuthoringBatch::new(
+        &skins,
+        &[],
+        &logical_morphs,
+        &deformations,
+        &instance_deformations,
+    );
+    let animation = AnimationAuthoringBatch::empty();
+    let profile = profile_fixture(spatial, nodes, appearance, geometry, deformation, animation);
+    test(SceneAuthoringBatch::new(
+        spatial,
+        nodes,
+        appearance,
+        geometry,
+        deformation,
+        animation,
+        profile.batch(),
+    ))
+}
+
 fn assert_failed_snapshot(
     snapshot: &LedgerSnapshot<LedgerPhase, Dimension>,
     terminal_cause: StoreTerminalCause,
@@ -157,7 +240,6 @@ fn direct_completion_keeps_actual_tables_sources_generation_and_snapshot_owners(
             .expect("healthy direct completion owns one Scene");
         let stored = scene.as_node_scene();
         assert_eq!(stored.read_nodes().nodes.as_ptr(), nodes);
-        assert_eq!(stored.read_proof().generation(), Some(scene.generation()));
         assert!(stored.semantic_view().is_ok());
         assert_ne!(previous_generation, Some(scene.generation()));
         previous_generation = Some(scene.generation());
@@ -299,7 +381,7 @@ fn direct_validate_cancellation_keeps_draft_built_and_original_control() {
                 move |event: ProgressEvent<SceneConstructionPhase, SceneConstructionUnit>| {
                     if event.phase() == SceneConstructionPhase::Validation {
                         assert_eq!(event.completed(), 0);
-                        assert!(event.total().is_some_and(|total| total > 0));
+                        assert_eq!(event.total(), None);
                         if cancel_at_entry {
                             return ProgressDecision::Cancel;
                         }
@@ -541,4 +623,390 @@ fn direct_appearance_relation_failure_preserves_coordinate_and_draft_owners() {
     assert_failed_snapshot(finished.snapshot.as_ref(), finished.terminal_cause);
     drop(finished);
     assert_eq!(factory.snapshot().live_accounts(), 0);
+}
+
+#[test]
+fn direct_core_work_limit_includes_construction_sizing_initialization_and_relations() {
+    use super::super::SceneEvidenceCounts;
+    use super::super::scratch::{initialization_work, relation_scratch_capacities};
+    use crate::canonical_scene::store::typed_storage::{
+        animation::validation::relation_work as animation_relation_work,
+        appearance::relations::appearance_relation_work,
+        geometry::relations::geometry_relation_work, profile::relations::profile_relation_work,
+        spatial::relations::spatial_relation_work,
+    };
+    use crate::{SceneValidationDomain, SceneValidationError, SceneValidationLimit};
+
+    with_skinned_points(1, |input| {
+        let limits = SceneValidationLimits::default();
+        let (baseline_factory, mut baseline) = operation(OperationControl::default());
+        let (construction_work, sizing_work, scene_work) = baseline
+            .with_output_execution(|execution| {
+                let (tables, construction_work) = build_scene_tables(input, limits, execution)?;
+                execution
+                    .report_progress(
+                        SceneConstructionPhase::Validation,
+                        SceneConstructionUnit::WorkUnits,
+                        0,
+                        None,
+                    )
+                    .map_err(StoreRuntimeError::from)?;
+                let deformation = tables
+                    .deformation
+                    .as_ref()
+                    .relation_requirements(execution, u64::MAX)
+                    .map_err(StoreRuntimeError::from)?
+                    .expect("the actual skinned point must have valid sizing requirements");
+                assert!(deformation.sizing_work > 0);
+                let capacities = relation_scratch_capacities(&tables, deformation).unwrap();
+                let initialization = initialization_work(&capacities).unwrap();
+                assert!(initialization > 0);
+
+                let owners = SceneEvidenceCounts::from_tables(&tables)
+                    .and_then(SceneEvidenceCounts::profile_owner_layout)
+                    .unwrap();
+                // Derive the boundary from actual domain helpers, independently of admission.
+                let relations = [
+                    spatial_relation_work(tables.nodes.as_ref(), tables.spatial.as_ref()).unwrap(),
+                    appearance_relation_work(tables.appearance.rows.as_ref()).unwrap(),
+                    geometry_relation_work(tables.geometry.as_ref()).unwrap(),
+                    deformation.relation_work(),
+                    animation_relation_work(
+                        tables.animation.as_ref().clips.len(),
+                        tables.animation.as_ref().channels.len(),
+                    )
+                    .unwrap(),
+                    profile_relation_work(&tables.profile, owners).unwrap(),
+                ]
+                .into_iter()
+                .sum::<u64>();
+                assert!(relations > 0);
+                let scene_work =
+                    construction_work + deformation.sizing_work + initialization + relations;
+                Ok::<_, SceneConstructionRejection<LedgerPhase, Dimension>>((
+                    construction_work,
+                    deformation.sizing_work,
+                    scene_work,
+                ))
+            })
+            .unwrap();
+        drop(baseline);
+        assert_eq!(baseline_factory.snapshot().live_accounts(), 0);
+        assert!(construction_work + sizing_work < scene_work - 1);
+
+        for short_by in [0, 1] {
+            let generations = AtomicU64::new(0);
+            // The operation helper leaves its work cap at u64::MAX; only Core can deny this.
+            let (factory, mut operation) = operation(OperationControl::default());
+            let physical_before = operation.account().snapshot();
+            let maximum = scene_work - short_by;
+            assert!(construction_work < maximum);
+            let construction =
+                SceneConstruction::try_new(input, limits.with_max_work(maximum)).unwrap();
+            let result = operation.with_output_execution(|execution| {
+                construction.materialize(
+                    execution,
+                    SceneConstructionPhase::Validation,
+                    SceneConstructionUnit::WorkUnits,
+                )
+            });
+            if short_by == 0 {
+                let completed = result
+                    .expect("the exact cumulative Core work limit must produce a candidate")
+                    .complete_direct_with_generation_source(operation, final_progress(), || {
+                        SceneGenerationId::reserve_from(&generations)
+                    })
+                    .unwrap();
+                assert!(completed.scene.is_some());
+                assert!(completed.control_cause.is_none());
+                assert_eq!(completed.terminal_cause, StoreTerminalCause::Success);
+                assert_eq!(generations.load(Ordering::Relaxed), 1);
+                drop(completed);
+            } else {
+                let rejection = result
+                    .err()
+                    .expect("one missing Core work unit must reject the built draft");
+                assert!(rejection.is_draft_built(), "{rejection:?}");
+                assert!(rejection.runtime_error().is_none());
+                assert!(matches!(
+                    rejection.scene_validation_error(),
+                    Some(SceneValidationError::LimitExceeded {
+                        domain: SceneValidationDomain::Scene,
+                        limit: SceneValidationLimit::Work,
+                        actual,
+                        maximum: rejected_maximum,
+                    }) if actual == scene_work && rejected_maximum == maximum
+                ));
+                assert_eq!(
+                    operation.account().snapshot().live_retained_bytes(),
+                    physical_before.live_retained_bytes()
+                );
+                assert_eq!(
+                    operation.account().snapshot().live_retained_allocations(),
+                    physical_before.live_retained_allocations()
+                );
+                assert!(!operation.account().snapshot().poisoned());
+                let completed = operation
+                    .finish_output::<(), SceneGenerationId>(
+                        None,
+                        Some(rejection.stable_code()),
+                        final_progress(),
+                        || {
+                            SceneGenerationId::reserve_from(&generations)
+                                .map(|generation| generation.into_id())
+                                .map_err(|_| GENERATION_EXHAUSTED_CODE)
+                        },
+                    )
+                    .unwrap();
+                assert!(completed.output.is_none());
+                assert!(completed.control_cause.is_none());
+                assert_eq!(generations.load(Ordering::Relaxed), 0);
+                assert_failed_snapshot(completed.snapshot.as_ref(), completed.terminal_cause);
+                drop(completed);
+            }
+            assert_eq!(factory.snapshot().live_accounts(), 0);
+        }
+    });
+}
+
+#[test]
+fn direct_validate_entry_precedes_actual_deformation_sizing_and_preserves_cancellation() {
+    let vertex_count = 4 * MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS;
+    with_skinned_points(vertex_count, |input| {
+        let limits = SceneValidationLimits::default();
+        let (baseline_factory, mut baseline) = operation(OperationControl::default());
+        let (construction_consumed, sizing_work) = baseline
+            .with_output_execution(|execution| {
+                let (tables, _) = build_scene_tables(input, limits, execution)?;
+                let construction_consumed = execution.consumed_work()?;
+                execution
+                    .report_progress(
+                        SceneConstructionPhase::Validation,
+                        SceneConstructionUnit::WorkUnits,
+                        0,
+                        None,
+                    )
+                    .map_err(StoreRuntimeError::from)?;
+                assert_eq!(execution.consumed_work()?, construction_consumed);
+                let actual = tables.deformation.as_ref();
+                assert_eq!(actual.influence_vertex_offsets.len(), vertex_count + 1);
+                assert_eq!(actual.influence_joints.len(), vertex_count);
+                let requirements = actual
+                    .relation_requirements(execution, u64::MAX)
+                    .map_err(StoreRuntimeError::from)?
+                    .expect("the actual CSR groups must have valid sizing requirements");
+                assert!(requirements.sizing_work > vertex_count as u64);
+                assert_eq!(
+                    execution.consumed_work()? - construction_consumed,
+                    requirements.sizing_work
+                );
+                Ok::<_, SceneConstructionRejection<LedgerPhase, Dimension>>((
+                    construction_consumed,
+                    requirements.sizing_work,
+                ))
+            })
+            .unwrap();
+        drop(baseline);
+        assert_eq!(baseline_factory.snapshot().live_accounts(), 0);
+
+        for cancel_at_entry in [true, false] {
+            let cancellation = CancelOnSignalPoll::new();
+            let arm = cancellation.clone();
+            let validation_entries = Arc::new(AtomicU64::new(0));
+            let observed = validation_entries.clone();
+            let control = OperationControl::default()
+                .with_cancellation(cancellation)
+                .with_progress_observer(
+                    move |event: ProgressEvent<SceneConstructionPhase, SceneConstructionUnit>| {
+                        if event.phase() == SceneConstructionPhase::Validation {
+                            assert_eq!(observed.fetch_add(1, Ordering::Relaxed), 0);
+                            assert_eq!(event.unit(), SceneConstructionUnit::WorkUnits);
+                            assert_eq!(event.completed(), 0);
+                            assert_eq!(event.total(), None);
+                            if cancel_at_entry {
+                                return ProgressDecision::Cancel;
+                            }
+                            // Both subsequent polls occur while visiting actual CSR groups.
+                            arm.cancel_after_additional_polls(2);
+                        }
+                        ProgressDecision::Continue
+                    },
+                );
+            let (factory, mut operation) = operation(control);
+            let physical_before = operation.account().snapshot();
+            let generations = AtomicU64::new(0);
+            let construction = SceneConstruction::try_new(input, limits).unwrap();
+            let mut consumed_at_rejection = None;
+            let rejection = operation
+                .with_output_execution(|execution| {
+                    let result = construction.materialize(
+                        execution,
+                        SceneConstructionPhase::Validation,
+                        SceneConstructionUnit::WorkUnits,
+                    );
+                    consumed_at_rejection = Some(execution.consumed_work().unwrap());
+                    result
+                })
+                .err()
+                .expect("Validate cancellation must reject the actual deformation draft");
+            assert_eq!(validation_entries.load(Ordering::Relaxed), 1);
+            let sizing_consumed = consumed_at_rejection
+                .expect("the original output execution must observe the rejection")
+                .checked_sub(construction_consumed)
+                .expect("construction must finish before Validate entry");
+            let origin = if cancel_at_entry {
+                assert_eq!(sizing_consumed, 0, "Validate entry must precede all sizing");
+                CancellationOrigin::Observer
+            } else {
+                // The two descriptor visits are complete, but the CSR sizing pass is not.
+                assert!(sizing_consumed > 2);
+                assert!(sizing_consumed < sizing_work);
+                CancellationOrigin::Signal
+            };
+            assert!(rejection.is_draft_built(), "{rejection:?}");
+            assert!(!rejection.is_authoring_rejection());
+            assert!(rejection.scene_validation_error().is_none());
+            let runtime: &StoreRuntimeError<LedgerPhase, Dimension> = rejection
+                .runtime_error()
+                .expect("cancellation must preserve the original typed runtime error");
+            assert!(matches!(
+                runtime,
+                StoreRuntimeError::Control(ControlCause::Cancelled { origin: actual })
+                    if *actual == origin
+            ));
+            assert_eq!(
+                operation.account().snapshot().live_retained_bytes(),
+                physical_before.live_retained_bytes()
+            );
+            assert_eq!(
+                operation.account().snapshot().live_retained_allocations(),
+                physical_before.live_retained_allocations()
+            );
+            assert!(!operation.account().snapshot().poisoned());
+            let completed = operation
+                .finish_output::<(), SceneGenerationId>(
+                    None,
+                    Some(rejection.stable_code()),
+                    final_progress(),
+                    || {
+                        SceneGenerationId::reserve_from(&generations)
+                            .map(|generation| generation.into_id())
+                            .map_err(|_| GENERATION_EXHAUSTED_CODE)
+                    },
+                )
+                .unwrap();
+            assert!(completed.output.is_none());
+            assert_eq!(completed.control_cause.as_ref(), rejection.control_cause());
+            assert_eq!(
+                completed.control_cause,
+                Some(ControlCause::Cancelled { origin })
+            );
+            assert_eq!(generations.load(Ordering::Relaxed), 0);
+            assert_failed_snapshot(completed.snapshot.as_ref(), completed.terminal_cause);
+            drop(completed);
+            assert_eq!(factory.snapshot().live_accounts(), 0);
+        }
+    });
+}
+
+#[test]
+fn direct_known_work_lower_bound_rejects_before_any_deformation_sizing_action() {
+    use crate::{SceneValidationDomain, SceneValidationError, SceneValidationLimit};
+
+    let vertex_count = 4 * MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS;
+    with_skinned_points(vertex_count, |input| {
+        let limits = SceneValidationLimits::default();
+        let (baseline_factory, mut baseline) = operation(OperationControl::default());
+        let (construction_work, construction_consumed) = baseline
+            .with_output_execution(|execution| {
+                let (tables, construction_work) = build_scene_tables(input, limits, execution)?;
+                let construction_consumed = execution.consumed_work()?;
+                let actual = tables.deformation.as_ref();
+                assert_eq!(actual.logical_morphs.len(), 1);
+                assert_eq!(actual.primitives.len(), 1);
+                assert_eq!(actual.influence_vertex_offsets.len(), vertex_count + 1);
+                Ok::<_, SceneConstructionRejection<LedgerPhase, Dimension>>((
+                    construction_work,
+                    construction_consumed,
+                ))
+            })
+            .unwrap();
+        drop(baseline);
+        assert_eq!(baseline_factory.snapshot().live_accounts(), 0);
+
+        let validation_entries = Arc::new(AtomicU64::new(0));
+        let observed = validation_entries.clone();
+        let control = OperationControl::default().with_progress_observer(
+            move |event: ProgressEvent<SceneConstructionPhase, SceneConstructionUnit>| {
+                if event.phase() == SceneConstructionPhase::Validation {
+                    assert_eq!(observed.fetch_add(1, Ordering::Relaxed), 0);
+                    assert_eq!(event.unit(), SceneConstructionUnit::WorkUnits);
+                    assert_eq!(event.completed(), 0);
+                    assert_eq!(event.total(), None);
+                }
+                ProgressDecision::Continue
+            },
+        );
+        let (factory, mut operation) = operation(control);
+        let physical_before = operation.account().snapshot();
+        let generations = AtomicU64::new(0);
+        // Two units would admit the descriptor prefix if the known lower bound were ignored.
+        let maximum = construction_work + 2;
+        assert!(construction_work < maximum);
+        let construction =
+            SceneConstruction::try_new(input, limits.with_max_work(maximum)).unwrap();
+        let mut consumed_at_rejection = None;
+        let rejection = operation
+            .with_output_execution(|execution| {
+                let result = construction.materialize(
+                    execution,
+                    SceneConstructionPhase::Validation,
+                    SceneConstructionUnit::WorkUnits,
+                );
+                consumed_at_rejection = Some(execution.consumed_work().unwrap());
+                result
+            })
+            .err()
+            .expect("known relation work must reject before any actual sizing action");
+        assert_eq!(validation_entries.load(Ordering::Relaxed), 1);
+        assert_eq!(consumed_at_rejection, Some(construction_consumed));
+        assert!(rejection.is_draft_built(), "{rejection:?}");
+        assert!(rejection.runtime_error().is_none());
+        assert!(matches!(
+            rejection.scene_validation_error(),
+            Some(SceneValidationError::LimitExceeded {
+                domain: SceneValidationDomain::Scene,
+                limit: SceneValidationLimit::Work,
+                actual,
+                maximum: rejected_maximum,
+            }) if actual > maximum && rejected_maximum == maximum
+        ));
+        assert_eq!(
+            operation.account().snapshot().live_retained_bytes(),
+            physical_before.live_retained_bytes()
+        );
+        assert_eq!(
+            operation.account().snapshot().live_retained_allocations(),
+            physical_before.live_retained_allocations()
+        );
+        assert!(!operation.account().snapshot().poisoned());
+        let completed = operation
+            .finish_output::<(), SceneGenerationId>(
+                None,
+                Some(rejection.stable_code()),
+                final_progress(),
+                || {
+                    SceneGenerationId::reserve_from(&generations)
+                        .map(|generation| generation.into_id())
+                        .map_err(|_| GENERATION_EXHAUSTED_CODE)
+                },
+            )
+            .unwrap();
+        assert!(completed.output.is_none());
+        assert!(completed.control_cause.is_none());
+        assert_eq!(generations.load(Ordering::Relaxed), 0);
+        assert_failed_snapshot(completed.snapshot.as_ref(), completed.terminal_cause);
+        drop(completed);
+        assert_eq!(factory.snapshot().live_accounts(), 0);
+    });
 }

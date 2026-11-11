@@ -7,7 +7,9 @@ use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConst
 use crate::canonical_scene::store::typed_storage::profile::construction::ProfileConstruction;
 
 use super::input::{Presence, SceneAuthoringBatch};
-use super::{ValidatedDeformationBatch, ValidatedNodeBatch, ValidatedSpatialBatch};
+use crate::canonical_scene::store::typed_storage::deformation::construction::DeformationConstruction;
+use crate::canonical_scene::store::typed_storage::node::construction::NodeConstruction;
+use crate::canonical_scene::store::typed_storage::spatial::construction::SpatialConstruction;
 
 /// Checks top-level count domains and input-envelope limits.
 ///
@@ -215,8 +217,6 @@ pub(in crate::canonical_scene::store) enum SceneAuthoringAggregateLimit {
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub(in crate::canonical_scene::store) enum SceneAuthoringAggregateError {
-    #[error("canonical Scene aggregate accounting overflowed for {dimension}")]
-    AccountingOverflow { dimension: &'static str },
     #[error(
         "canonical Scene aggregate {limit:?} count {actual} exceeds configured maximum {maximum}"
     )]
@@ -238,112 +238,29 @@ pub(in crate::canonical_scene::store) struct SceneDomainMetrics {
     scratch_bytes: u64,
 }
 
-pub(in crate::canonical_scene::store) fn node_limits_after_spatial<R>(
-    spatial: &ValidatedSpatialBatch<'_, R>,
-    limits: SceneValidationLimits,
-) -> Result<SceneValidationLimits, SceneAuthoringAggregateError> {
-    remaining_limits_after(spatial_metrics(spatial), limits)
-}
-
-pub(in crate::canonical_scene::store) fn appearance_limits_after_nodes<R>(
-    nodes: &ValidatedNodeBatch<'_, R>,
-    limits: SceneValidationLimits,
-) -> Result<SceneValidationLimits, SceneAuthoringAggregateError> {
-    remaining_limits_after(node_metrics(nodes), limits)
-}
-
-pub(in crate::canonical_scene::store) fn geometry_limits_after_appearance(
-    appearance: SceneDomainMetrics,
-    remaining_limits: SceneValidationLimits,
-) -> Result<SceneValidationLimits, SceneAuthoringAggregateError> {
-    remaining_limits_after(appearance, remaining_limits)
-}
-
-pub(in crate::canonical_scene::store) fn deformation_limits_after_geometry(
-    geometry: SceneDomainMetrics,
-    remaining_limits: SceneValidationLimits,
-) -> Result<SceneValidationLimits, SceneAuthoringAggregateError> {
-    remaining_limits_after(geometry, remaining_limits)
-}
-
-pub(in crate::canonical_scene::store) fn animation_limits_after_deformation<R>(
-    deformation: &ValidatedDeformationBatch<'_, R>,
-    remaining_limits: SceneValidationLimits,
-) -> Result<SceneValidationLimits, SceneAuthoringAggregateError> {
-    remaining_limits_after(deformation_metrics(deformation), remaining_limits)
-}
-
-pub(in crate::canonical_scene::store) fn profile_limits_after_animation(
-    animation: &AnimationConstruction<'_>,
-    remaining_limits: SceneValidationLimits,
-) -> Result<SceneValidationLimits, SceneAuthoringAggregateError> {
-    remaining_limits_after(animation_metrics(animation), remaining_limits)
-}
-
-pub(in crate::canonical_scene::store) fn validate_scene_aggregate<const N: usize>(
-    metrics: [SceneDomainMetrics; N],
-    limits: SceneValidationLimits,
-) -> Result<(), SceneAuthoringAggregateError> {
-    require_total(
-        SceneAuthoringAggregateLimit::Entities,
-        metrics.map(|domain| domain.entities),
-        limits.max_entities(),
-    )?;
-    require_total(
-        SceneAuthoringAggregateLimit::Edges,
-        metrics.map(|domain| domain.edges),
-        limits.max_edges(),
-    )?;
-    require_total(
-        SceneAuthoringAggregateLimit::References,
-        metrics.map(|domain| domain.references),
-        limits.max_references(),
-    )?;
-    require_total(
-        SceneAuthoringAggregateLimit::SemanticCells,
-        metrics.map(|domain| domain.semantic_cells),
-        limits.max_payload_cells(),
-    )?;
-    require_total(
-        SceneAuthoringAggregateLimit::Work,
-        metrics.map(|domain| domain.work),
-        limits.max_work(),
-    )?;
-    require_total(
-        SceneAuthoringAggregateLimit::CanonicalBytes,
-        metrics.map(|domain| domain.canonical_bytes),
-        limits.max_canonical_bytes(),
-    )?;
-    require_total(
-        SceneAuthoringAggregateLimit::ScratchBytes,
-        metrics.map(|domain| domain.scratch_bytes),
-        limits.max_scratch_bytes(),
-    )
-}
-
-pub(in crate::canonical_scene::store) const fn spatial_metrics<R>(
-    spatial: &ValidatedSpatialBatch<'_, R>,
+pub(in crate::canonical_scene::store) fn spatial_metrics(
+    spatial: &SpatialConstruction<'_>,
 ) -> SceneDomainMetrics {
     SceneDomainMetrics {
         entities: spatial.entity_count(),
         edges: spatial.edge_count(),
         references: spatial.reference_count(),
         semantic_cells: spatial.semantic_cell_count(),
-        work: spatial.validation_work(),
+        work: spatial.construction_work(),
         canonical_bytes: spatial.canonical_bytes(),
         scratch_bytes: spatial.scratch_bytes(),
     }
 }
 
-pub(in crate::canonical_scene::store) const fn node_metrics<R>(
-    nodes: &ValidatedNodeBatch<'_, R>,
+pub(in crate::canonical_scene::store) fn node_metrics<R>(
+    nodes: &NodeConstruction<'_, R>,
 ) -> SceneDomainMetrics {
     SceneDomainMetrics {
         entities: nodes.canonical_node_count(),
-        edges: nodes.reference_count(),
+        edges: nodes.edge_count(),
         references: nodes.reference_count(),
         semantic_cells: nodes.semantic_cell_count(),
-        work: nodes.validation_work(),
+        work: nodes.construction_work(),
         canonical_bytes: nodes.canonical_bytes(),
         scratch_bytes: nodes.scratch_bytes(),
     }
@@ -377,15 +294,15 @@ pub(in crate::canonical_scene::store) fn geometry_metrics(
     }
 }
 
-pub(in crate::canonical_scene::store) const fn deformation_metrics<R>(
-    deformation: &ValidatedDeformationBatch<'_, R>,
+pub(in crate::canonical_scene::store) fn deformation_metrics(
+    deformation: &DeformationConstruction<'_, '_>,
 ) -> SceneDomainMetrics {
     SceneDomainMetrics {
         entities: deformation.entity_count(),
         edges: deformation.edge_count(),
         references: deformation.reference_count(),
         semantic_cells: deformation.semantic_cell_count(),
-        work: deformation.validation_work(),
+        work: deformation.construction_work(),
         canonical_bytes: deformation.canonical_bytes(),
         scratch_bytes: deformation.scratch_bytes(),
     }
@@ -419,7 +336,7 @@ pub(in crate::canonical_scene::store) fn profile_metrics(
     }
 }
 
-fn remaining_limits_after(
+pub(in crate::canonical_scene::store) fn remaining_limits_after(
     consumed: SceneDomainMetrics,
     limits: SceneValidationLimits,
 ) -> Result<SceneValidationLimits, SceneAuthoringAggregateError> {
@@ -510,26 +427,4 @@ fn remaining(
             actual: consumed,
             maximum,
         })
-}
-
-fn require_total(
-    limit: SceneAuthoringAggregateLimit,
-    domain_values: impl IntoIterator<Item = u64>,
-    maximum: u64,
-) -> Result<(), SceneAuthoringAggregateError> {
-    let actual = domain_values
-        .into_iter()
-        .try_fold(0_u64, u64::checked_add)
-        .ok_or(SceneAuthoringAggregateError::AccountingOverflow {
-            dimension: "canonical Scene aggregate",
-        })?;
-    if actual <= maximum {
-        Ok(())
-    } else {
-        Err(SceneAuthoringAggregateError::LimitExceeded {
-            limit,
-            actual,
-            maximum,
-        })
-    }
 }

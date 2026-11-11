@@ -67,7 +67,6 @@ impl<'scene> NodeSceneDeformationMatrixCursor<'scene> {
         let Some(matrix) = self.matrices.get(self.next).copied() else {
             return Ok(None);
         };
-        let matrix = affine_matrix(matrix)?;
         self.next += 1;
         Ok(Some(matrix))
     }
@@ -79,21 +78,12 @@ impl<'scene> NodeSceneDeformationMatrixCursor<'scene> {
     + DoubleEndedIterator
     + Clone
     + 'scene {
-        self.matrices.iter().copied().map(affine_matrix)
+        self.matrices.iter().copied().map(Ok)
     }
 
     pub(in crate::canonical_scene::store) fn finish(self) -> NodeSceneSemanticResult<()> {
         exhausted(self.next, self.matrices.len())
     }
-}
-
-fn affine_matrix(matrix: Mat4) -> NodeSceneSemanticResult<Mat4> {
-    if !matrix.is_finite() || !matrix.is_affine() {
-        return Err(invariant(
-            "validated deformation matrix is not finite affine data",
-        ));
-    }
-    Ok(matrix)
 }
 
 #[must_use = "the F32 cursor must be consumed or deliberately discarded"]
@@ -117,9 +107,6 @@ impl<'scene> NodeSceneDeformationF32Cursor<'scene> {
         let Some(&value) = self.values.get(self.next) else {
             return Ok(None);
         };
-        if !value.is_finite() {
-            return Err(invariant("validated deformation weight is not finite"));
-        }
         self.next += 1;
         Ok(Some(value))
     }
@@ -168,9 +155,6 @@ impl<'scene> NodeSceneDeformationVec3Cursor<'scene> {
             .get(start..start + MORPH_VECTOR_WIDTH)
             .ok_or_else(|| invariant("morph-vector cursor advanced beyond its range"))?;
         let value = Vec3::new(values[0], values[1], values[2]);
-        if !value.is_finite() {
-            return Err(invariant("validated morph-vector payload is not finite"));
-        }
         self.next_vector += 1;
         Ok(Some(value))
     }
@@ -186,7 +170,6 @@ impl<'scene> NodeSceneDeformationVec3Cursor<'scene> {
 
 #[must_use = "the sparse morph cursor must be consumed or deliberately discarded"]
 pub(in crate::canonical_scene::store) struct NodeSceneDeformationSparseDeltaCursor<'scene> {
-    logical_count: usize,
     indices: &'scene [u32],
     values: NodeSceneDeformationVec3Cursor<'scene>,
     next: usize,
@@ -194,18 +177,11 @@ pub(in crate::canonical_scene::store) struct NodeSceneDeformationSparseDeltaCurs
 
 impl<'scene> NodeSceneDeformationSparseDeltaCursor<'scene> {
     pub(super) fn try_new(
-        logical_count: usize,
         indices: &'scene [u32],
         scalars: &'scene [f32],
     ) -> NodeSceneSemanticResult<Self> {
         let values = NodeSceneDeformationVec3Cursor::try_new(scalars)?;
-        if indices.len() != values.declared_count() {
-            return Err(invariant(
-                "validated sparse morph indices and values have different lengths",
-            ));
-        }
         Ok(Self {
-            logical_count,
             indices,
             values,
             next: 0,
@@ -222,13 +198,6 @@ impl<'scene> NodeSceneDeformationSparseDeltaCursor<'scene> {
         let Some(&index) = self.indices.get(self.next) else {
             return Ok(None);
         };
-        if index as usize >= self.logical_count
-            || (self.next > 0 && self.indices[self.next - 1] >= index)
-        {
-            return Err(invariant(
-                "validated sparse morph indices are unordered or out of range",
-            ));
-        }
         let value = self
             .values
             .next()?
@@ -284,13 +253,9 @@ impl<'scene> NodeSceneDeformationInfluenceRowsCursor<'scene> {
         weights: &'scene [f32],
         source_orders: &'scene [u32],
     ) -> NodeSceneSemanticResult<Self> {
-        if offsets.first().copied() != Some(0)
-            || joints.len() != weights.len()
-            || joints.len() != source_orders.len()
-            || offsets.last().and_then(|&end| usize::try_from(end).ok()) != Some(joints.len())
-        {
+        if offsets.is_empty() {
             return Err(invariant(
-                "validated influence rows have inconsistent payload boundaries",
+                "validated influence vertex-offset range is empty",
             ));
         }
         Ok(Self {
@@ -385,11 +350,6 @@ impl NodeSceneDeformationInfluenceCursor<'_> {
         };
         let weight = self.weights[self.next];
         let source_order = self.source_orders[self.next];
-        if !weight.is_finite() || weight < 0.0 || source_order as usize >= self.joints.len() {
-            return Err(invariant(
-                "validated influence weight or source order is invalid",
-            ));
-        }
         self.next += 1;
         Ok(Some(NodeSceneDeformationInfluence {
             palette_joint: joint,

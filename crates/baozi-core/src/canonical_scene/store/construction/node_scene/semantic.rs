@@ -1,5 +1,4 @@
 use crate::canonical_scene::store::typed_storage::{NodeStorage, StoredNodeIndex};
-use crate::canonical_scene::store::validation::NodeSceneValidationProof;
 use crate::entity::AuthoredTransform;
 
 use super::SceneStorage;
@@ -46,7 +45,7 @@ pub(super) enum NodeSceneSemanticReadFault {
     AuthoredTransformNode(usize),
 }
 
-/// A physical typed-view failure below an already validated semantic proof.
+/// A mechanical typed-view failure below an accepted immutable Scene.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::canonical_scene::store) struct NodeSceneSemanticError {
     reason: &'static str,
@@ -62,11 +61,8 @@ impl NodeSceneSemanticError {
     }
 }
 
-/// Borrowed typed tables governed by the central validation proof.
-///
-/// This layer closes the constant-time physical table shape against the proof.
-/// Traversal reads the actual rows and pools and fails closed whenever a typed
-/// range, cross-table reference, or authored value cannot be read mechanically.
+/// Borrowed immutable tables from one accepted Scene.
+/// Traversal reads actual rows and pools through checked ranges; counts come from their owners.
 #[must_use = "the semantic view must be traversed or deliberately discarded"]
 pub(in crate::canonical_scene::store) struct NodeSceneSemanticView<'scene> {
     nodes: &'scene NodeStorage,
@@ -76,12 +72,11 @@ pub(in crate::canonical_scene::store) struct NodeSceneSemanticView<'scene> {
     deformation: deformation::NodeSceneDeformationTables<'scene>,
     animation: animation::NodeSceneAnimationTables<'scene>,
     profile: profile::NodeSceneProfileTables<'scene>,
-    proof: &'scene NodeSceneValidationProof,
     #[cfg(test)]
     read_fault: Option<NodeSceneSemanticReadFault>,
 }
 
-/// One proof-qualified authored transform resolved by source-node index.
+/// One actual authored transform resolved by source-node index.
 #[cfg(test)]
 #[derive(Clone, Copy)]
 pub(in crate::canonical_scene::store) struct NodeSceneSemanticAuthoredTransform {
@@ -109,9 +104,9 @@ impl SceneStorage {
         &self,
         source_index: usize,
     ) -> NodeSceneSemanticResult<NodeSceneSemanticAuthoredTransform> {
-        if source_index >= self.proof.source_node_count() {
+        if source_index >= self.read_nodes().authored_node_count() {
             return Err(invariant(
-                "source node index exceeds the validation proof while reading its transform",
+                "source node index exceeds the actual node owner while reading its transform",
             ));
         }
         let row = self
@@ -128,24 +123,6 @@ impl SceneStorage {
             .authored()
             .ok_or_else(|| invariant("validated authored transform is invalid"))?;
         Ok(NodeSceneSemanticAuthoredTransform { authored_transform })
-    }
-
-    #[cfg(test)]
-    pub(in crate::canonical_scene::store) fn install_semantic_layout_fault_for_test(
-        &mut self,
-        source_node_count: usize,
-        source_root_count: usize,
-    ) -> bool {
-        self.proof
-            .install_layout_fault_for_test(source_node_count, source_root_count)
-    }
-
-    #[cfg(test)]
-    pub(in crate::canonical_scene::store) fn install_foreign_semantic_proof_for_test(
-        &mut self,
-        donor: &Self,
-    ) {
-        self.proof = donor.proof;
     }
 
     #[cfg(test)]
@@ -169,32 +146,22 @@ impl SceneStorage {
 
 impl<'scene> NodeSceneSemanticView<'scene> {
     fn try_new(scene: &'scene SceneStorage) -> NodeSceneSemanticResult<Self> {
-        let proof = scene.read_proof();
         let nodes = scene.read_nodes();
-        if proof.generation() != Some(scene.generation())
-            || nodes.nodes.len()
-                != proof
-                    .source_node_count()
-                    .checked_add(1)
-                    .ok_or_else(|| invariant("typed node count overflows"))?
-            || nodes.roots().map(|roots| roots.len()) != Some(proof.source_root_count())
-            || nodes.children.len() != proof.source_node_count()
-        {
-            return Err(invariant(
-                "typed node storage disagrees with central validation proof",
-            ));
-        }
-        let spatial = spatial::NodeSceneSpatialTables::try_new(scene.read_spatial(), proof)?;
-        let appearance = appearance::NodeSceneAppearanceTables::try_new(
+        let spatial = spatial::NodeSceneSpatialTables::new(scene.read_spatial());
+        let appearance = appearance::NodeSceneAppearanceTables::new(
             scene.read_appearance().rows.as_ref(),
             scene.read_appearance().payloads.as_ref(),
-            proof,
-        )?;
+        );
         let geometry = geometry::NodeSceneGeometryTables::new(scene.read_geometry());
-        let deformation =
-            deformation::NodeSceneDeformationTables::try_new(scene.read_deformation(), proof)?;
-        let animation =
-            animation::NodeSceneAnimationTables::try_new(scene.read_animation(), proof)?;
+        let deformation = deformation::NodeSceneDeformationTables::new(
+            scene.read_deformation(),
+            nodes.authored_node_count(),
+        );
+        let animation = animation::NodeSceneAnimationTables::new(
+            scene.read_animation(),
+            nodes.authored_node_count(),
+            scene.read_geometry().mesh_instances.len(),
+        );
         let profile = profile::NodeSceneProfileTables::try_new(&scene.tables.profile)?;
         Ok(Self {
             nodes,
@@ -204,34 +171,33 @@ impl<'scene> NodeSceneSemanticView<'scene> {
             deformation,
             animation,
             profile,
-            proof,
             #[cfg(test)]
             read_fault: scene.semantic_read_fault,
         })
     }
 
     pub(in crate::canonical_scene::store) const fn node_count(&self) -> usize {
-        self.proof.source_node_count()
+        self.nodes.authored_node_count()
     }
 
-    pub(in crate::canonical_scene::store) const fn root_count(&self) -> usize {
-        self.proof.source_root_count()
+    pub(in crate::canonical_scene::store) fn root_count(&self) -> usize {
+        self.nodes.source_root_count()
     }
 
-    pub(in crate::canonical_scene::store) const fn edge_count(&self) -> usize {
-        self.proof.source_edge_count()
+    pub(in crate::canonical_scene::store) fn edge_count(&self) -> usize {
+        self.nodes.source_edge_count()
     }
 
     pub(in crate::canonical_scene::store) fn material_count(&self) -> usize {
-        self.proof.material_count()
+        self.appearance.rows.materials.len()
     }
 
     pub(in crate::canonical_scene::store) fn camera_count(&self) -> usize {
-        self.proof.camera_count()
+        self.spatial.storage.cameras.len()
     }
 
     pub(in crate::canonical_scene::store) fn light_count(&self) -> usize {
-        self.proof.light_count()
+        self.spatial.storage.lights.len()
     }
 
     pub(in crate::canonical_scene::store) fn scene_space(
@@ -255,19 +221,19 @@ impl<'scene> NodeSceneSemanticView<'scene> {
     }
 
     pub(in crate::canonical_scene::store) fn image_count(&self) -> usize {
-        self.proof.image_count()
+        self.appearance.rows.images.len()
     }
 
     pub(in crate::canonical_scene::store) fn sampler_count(&self) -> usize {
-        self.proof.sampler_count()
+        self.appearance.rows.samplers.len()
     }
 
     pub(in crate::canonical_scene::store) fn texture_count(&self) -> usize {
-        self.proof.texture_count()
+        self.appearance.rows.textures.len()
     }
 
     pub(in crate::canonical_scene::store) fn material_binding_count(&self) -> usize {
-        self.proof.material_binding_count()
+        self.appearance.rows.bindings.len()
     }
 
     pub(in crate::canonical_scene::store) fn logical_mesh_count(&self) -> usize {
@@ -287,27 +253,27 @@ impl<'scene> NodeSceneSemanticView<'scene> {
     }
 
     pub(in crate::canonical_scene::store) fn skin_count(&self) -> usize {
-        self.proof.skin_count()
+        self.deformation.storage.skins.len()
     }
 
     pub(in crate::canonical_scene::store) fn logical_morph_count(&self) -> usize {
-        self.proof.logical_morph_count()
+        self.deformation.storage.logical_morphs.len()
     }
 
     pub(in crate::canonical_scene::store) fn morph_definition_count(&self) -> usize {
-        self.proof.morph_definition_count()
+        self.deformation.storage.morph_definitions.len()
     }
 
     pub(in crate::canonical_scene::store) fn primitive_deformation_count(&self) -> usize {
-        self.proof.primitive_deformation_count()
+        self.deformation.storage.primitives.len()
     }
 
     pub(in crate::canonical_scene::store) fn morph_target_count(&self) -> usize {
-        self.proof.morph_target_count()
+        self.deformation.storage.morph_targets.len()
     }
 
     pub(in crate::canonical_scene::store) fn morph_delta_count(&self) -> usize {
-        self.proof.morph_delta_count()
+        self.deformation.storage.morph_deltas.len()
     }
 
     pub(in crate::canonical_scene::store) fn animation_clip_count(&self) -> usize {
@@ -324,8 +290,8 @@ impl<'scene> NodeSceneSemanticView<'scene> {
         let roots = NodeSceneChildCursor::try_new(
             &self.nodes.children,
             0,
-            self.proof.source_root_count(),
-            self.proof.source_root_count(),
+            self.nodes.source_root_count(),
+            self.nodes.source_root_count(),
             #[cfg(test)]
             self.read_fault,
         )?;
@@ -336,7 +302,6 @@ impl<'scene> NodeSceneSemanticView<'scene> {
             deformation: Some(self.deformation.into_cursor()),
             animation: Some(self.animation.into_cursor()),
             profile: Some(self.profile.into_cursor()),
-            proof: self.proof,
             roots: Some(roots),
             next_node_index: 0,
             phase: NodeSceneCursorPhase::Nodes,
@@ -346,7 +311,7 @@ impl<'scene> NodeSceneSemanticView<'scene> {
     }
 }
 
-/// Linear semantic traversal bounded by the immutable validation proof.
+/// Linear semantic traversal bounded by the actual immutable owners.
 #[must_use = "the semantic cursor must be consumed or deliberately discarded"]
 pub(in crate::canonical_scene::store) struct NodeSceneSemanticCursor<'scene> {
     nodes: &'scene NodeStorage,
@@ -355,7 +320,6 @@ pub(in crate::canonical_scene::store) struct NodeSceneSemanticCursor<'scene> {
     deformation: Option<NodeSceneDeformationCursor<'scene>>,
     animation: Option<NodeSceneAnimationCursor<'scene>>,
     profile: Option<NodeSceneProfileCursor<'scene>>,
-    proof: &'scene NodeSceneValidationProof,
     roots: Option<NodeSceneChildCursor<'scene>>,
     next_node_index: usize,
     phase: NodeSceneCursorPhase,
@@ -382,7 +346,7 @@ impl<'scene> NodeSceneSemanticCursor<'scene> {
             .ok_or_else(|| invariant("synthetic-root cursor was already taken"))
     }
 
-    /// Returns `None` only at the proof-qualified source-node count.
+    /// Returns `None` only at the actual source-node count.
     pub(in crate::canonical_scene::store) fn next_node(
         &mut self,
     ) -> NodeSceneSemanticResult<Option<NodeSceneSemanticNode<'scene>>> {
@@ -391,13 +355,11 @@ impl<'scene> NodeSceneSemanticCursor<'scene> {
                 "synthetic-root cursor must be taken before source nodes",
             ));
         }
-        if self.next_node_index == self.proof.source_node_count() {
+        if self.next_node_index == self.nodes.authored_node_count() {
             return Ok(None);
         }
-        if self.next_node_index > self.proof.source_node_count() {
-            return Err(invariant(
-                "node cursor advanced beyond its proof-qualified count",
-            ));
+        if self.next_node_index > self.nodes.authored_node_count() {
+            return Err(invariant("node cursor advanced beyond its actual count"));
         }
 
         let source_index = self.next_node_index;
@@ -526,7 +488,7 @@ impl<'scene> NodeSceneSemanticCursor<'scene> {
             .ok_or_else(|| invariant("profile cursor was already consumed"))
     }
 
-    /// Closes every semantic phase reached by this proof-qualified traversal.
+    /// Closes every semantic phase reached by this actual traversal.
     pub(in crate::canonical_scene::store) fn finish(mut self) -> NodeSceneSemanticResult<()> {
         self.ensure_node_phase_finished()?;
         self.close_appearance_before_geometry()?;
@@ -544,10 +506,8 @@ impl<'scene> NodeSceneSemanticCursor<'scene> {
         if self.roots.is_some() {
             return Err(invariant("synthetic-root cursor was not taken"));
         }
-        if self.next_node_index != self.proof.source_node_count() {
-            return Err(invariant(
-                "node cursor ended before its proof-qualified count",
-            ));
+        if self.next_node_index != self.nodes.authored_node_count() {
+            return Err(invariant("node cursor ended before its actual count"));
         }
         Ok(())
     }
@@ -654,7 +614,7 @@ impl<'scene> NodeSceneSemanticNode<'scene> {
     }
 }
 
-/// Strict mechanical traversal of one proof-qualified reference range.
+/// Strict mechanical traversal of one actual reference range.
 #[must_use = "the child cursor must be consumed or deliberately discarded"]
 pub(in crate::canonical_scene::store) struct NodeSceneChildCursor<'scene> {
     references: &'scene [StoredNodeIndex],
@@ -741,7 +701,7 @@ impl<'scene> NodeSceneSemanticView<'scene> {
         self,
         source_index: usize,
     ) -> NodeSceneSemanticResult<NodeSceneSemanticNode<'scene>> {
-        if source_index >= self.proof.source_node_count() {
+        if source_index >= self.nodes.authored_node_count() {
             return Err(invariant("node row is outside the validated Scene"));
         }
         let mut cursor = self.into_cursor()?;

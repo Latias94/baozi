@@ -177,12 +177,9 @@ fn fixture() -> DeformationStorage {
     storage
 }
 
-// The tests exercise projection and traversal independently of central proof construction.
+// Fixtures isolate checked reads and transcript projection from actual writer validation.
 fn tables(storage: &DeformationStorage) -> NodeSceneDeformationTables<'_> {
-    NodeSceneDeformationTables {
-        storage,
-        source_node_count: 3,
-    }
+    NodeSceneDeformationTables::new(storage, 3)
 }
 
 #[test]
@@ -204,11 +201,55 @@ fn direct_reads_select_one_row_without_reading_a_broken_prefix() {
     );
     assert_eq!(take_row_read_count_for_test(), 1);
     assert!(tables(&storage).skin_at(usize::MAX).is_err());
+    assert!(tables(&storage).logical_morph_at(2).is_err());
+    assert!(tables(&storage).morph_definition_at(2).is_err());
+    assert!(tables(&storage).primitive_at(3).is_err());
+    assert!(tables(&storage).morph_target_at(2).is_err());
     assert!(tables(&storage).morph_delta_at(usize::MAX).is_err());
+    assert!(tables(&storage).mesh_instance_at(3).is_err());
     assert_eq!(take_row_read_count_for_test(), 0);
     assert!(tables(&storage).skin_at(0).is_err());
     assert!(tables(&storage).morph_delta_at(0).is_err());
     assert_eq!(take_row_read_count_for_test(), 2);
+}
+
+#[test]
+fn selected_rows_reject_unavailable_ranges_invalid_utf8_and_outside_source_nodes() {
+    let skin_corruptions: [fn(&mut DeformationStorage); 5] = [
+        |s| s.skins[0].inverse_bind_matrices = TableRange::new(usize::MAX, 2),
+        |s| s.skins[0].name = Some(TextRange(TableRange::new(usize::MAX, 3))),
+        |s| s.names[0] = 0xff,
+        |s| s.skins[0].skeleton_root = Some(StoredNodeIndex(0)),
+        |s| s.skins[0].skeleton_root = Some(StoredNodeIndex(4)),
+    ];
+    for corrupt in skin_corruptions {
+        let mut storage = fixture();
+        corrupt(&mut storage);
+        assert!(tables(&storage).skin_at(0).is_err());
+    }
+    let mut storage = fixture();
+    storage.logical_morphs[0].default_weights = TableRange::new(usize::MAX, 2);
+    assert!(tables(&storage).logical_morph_at(0).is_err());
+    storage.logical_morphs[1].definitions = TableRange::new(usize::MAX, 0);
+    assert!(tables(&storage).logical_morph_at(1).is_err());
+    storage.morph_definitions[1].name = Some(TextRange(TableRange::new(2, 1)));
+    assert!(tables(&storage).morph_definition_at(1).is_err());
+    storage.primitives[0]
+        .influences
+        .as_mut()
+        .unwrap()
+        .vertex_offsets = TableRange::new(usize::MAX, 4);
+    assert!(tables(&storage).primitive_at(0).is_err());
+    storage.morph_targets[0].deltas = TableRange::new(usize::MAX, 1);
+    assert!(tables(&storage).morph_target_at(0).is_err());
+    storage.morph_deltas[1].payload = StoredMorphDeltaPayload::Sparse {
+        logical_count: 3,
+        indices: TableRange::new(usize::MAX, 1),
+        values: TableRange::new(9, 3),
+    };
+    assert!(tables(&storage).morph_delta_at(1).is_err());
+    storage.mesh_instances[2].morph_weights = Some(TableRange::new(usize::MAX, 2));
+    assert!(tables(&storage).mesh_instance_at(2).is_err());
 }
 
 #[test]
@@ -300,6 +341,33 @@ fn borrowed_payloads_preserve_parallel_columns_optional_empties_and_morph_identi
             storage.influence_source_orders.as_slice()
         ));
         assert_eq!(weights[1].to_bits(), (-0.0_f32).to_bits());
+        let mut rows = tables(&storage)
+            .primitive_at(0)
+            .unwrap()
+            .take_influences()
+            .unwrap();
+        for (vertex, expected) in [
+            &[(1, 0.25_f32, 1), (0, -0.0, 0)][..],
+            &[][..],
+            &[(1, 0.75, 0)][..],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let row = rows.next_row().unwrap().unwrap();
+            assert_eq!(row.vertex(), vertex);
+            let mut influences = row.into_influences();
+            for &(joint, weight, order) in expected {
+                let influence = influences.next().unwrap().unwrap();
+                assert_eq!(influence.palette_joint(), joint);
+                assert_eq!(influence.weight().to_bits(), weight.to_bits());
+                assert_eq!(influence.source_order(), order);
+            }
+            assert!(influences.next().unwrap().is_none());
+            influences.finish().unwrap();
+        }
+        assert!(rows.next_row().unwrap().is_none());
+        rows.finish().unwrap();
         assert_eq!(
             tables(&storage)
                 .primitive_at(1)
@@ -489,24 +557,18 @@ fn finish_rejects_each_unexhausted_phase_and_cannot_return_to_an_earlier_phase()
 }
 
 #[test]
-fn exhaustive_traversal_rejects_noncontiguous_empty_ranges_and_orphaned_payloads() {
-    let mut storage = fixture();
-    storage.skins[1].name = Some(TextRange(TableRange::new(0, 0)));
-    let mut cursor = tables(&storage).into_cursor();
-    assert!(cursor.next_skin().unwrap().is_some());
-    assert!(cursor.next_skin().is_err());
-    let mut storage = empty_storage();
-    storage.morph_values = vec![0.0; 3];
-    assert!(tables(&storage).into_cursor().finish().is_err());
-    assert!(tables(&empty_storage()).into_cursor().finish().is_ok());
+fn empty_storage_finishes_without_inventing_payloads() {
+    tables(&empty_storage()).into_cursor().finish().unwrap();
 }
 
 #[test]
-fn payload_cursors_require_exhaustion_and_check_only_the_requested_item() {
-    let weights = [0.0, f32::NAN];
+fn payload_cursors_require_actual_row_and_scalar_exhaustion() {
+    let weights = [-0.0, 0.75];
     let mut cursor = NodeSceneDeformationF32Cursor::new(&weights);
-    assert_eq!(cursor.next().unwrap(), Some(0.0));
-    assert!(cursor.next().is_err());
+    assert_eq!(
+        cursor.next().unwrap().unwrap().to_bits(),
+        (-0.0_f32).to_bits()
+    );
     assert!(cursor.finish().is_err());
     assert!(NodeSceneDeformationVec3Cursor::try_new(&[0.0, 1.0]).is_err());
     assert!(
@@ -515,9 +577,12 @@ fn payload_cursors_require_exhaustion_and_check_only_the_requested_item() {
             .finish()
             .is_err()
     );
-    let mut sparse = NodeSceneDeformationSparseDeltaCursor::try_new(3, &[1, 1], &[0.0; 6]).unwrap();
+    let mut sparse = NodeSceneDeformationSparseDeltaCursor::try_new(&[0, 2], &[0.0; 6]).unwrap();
+    assert_eq!(sparse.next().unwrap().unwrap().index(), 0);
+    assert!(sparse.finish().is_err());
+    let mut sparse = NodeSceneDeformationSparseDeltaCursor::try_new(&[1], &[0.0; 6]).unwrap();
     assert_eq!(sparse.next().unwrap().unwrap().index(), 1);
-    assert!(sparse.next().is_err());
+    assert!(sparse.next().unwrap().is_none());
     assert!(sparse.finish().is_err());
     let matrices = [Mat4::IDENTITY];
     assert!(
@@ -541,4 +606,22 @@ fn payload_cursors_require_exhaustion_and_check_only_the_requested_item() {
             .finish()
             .is_err()
     );
+}
+
+#[test]
+fn influence_cursor_checks_only_the_requested_vertex_range() {
+    let mut rows = NodeSceneDeformationInfluenceRowsCursor::try_new(
+        &[0, 1, 3, 2],
+        &[1, 0],
+        &[0.25, 0.75],
+        &[1, 0],
+    )
+    .unwrap();
+    let first = rows.next_row().unwrap().unwrap();
+    assert_eq!(first.vertex(), 0);
+    let mut influences = first.into_influences();
+    assert_eq!(influences.next().unwrap().unwrap().source_order(), 1);
+    influences.finish().unwrap();
+    assert!(rows.next_row().is_err());
+    assert!(rows.finish().is_err());
 }

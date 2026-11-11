@@ -4,14 +4,15 @@ use std::sync::OnceLock;
 
 use thiserror::Error;
 
+use crate::canonical_scene::store::typed_storage::build::TypedStorageBuildControl;
+use crate::canonical_scene::store::typed_storage::node::build::NodeStorageBuildError;
+use crate::canonical_scene::store::typed_storage::spatial::SpatialStorage;
+use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use crate::entity::{AuthoredTransform, AuthoredTransformKind};
 use crate::math::Mat4;
 use crate::provenance::{ResourceIdentity, SourceObjectKind, SourceObjectLocator};
 use crate::{FormatId, SceneValidationLimits, SceneValidationWork};
 
-use super::plan::{
-    NodeAuthoringLimit, NodeAuthoringSemanticError, validate_node_batch_with_control,
-};
 use super::*;
 
 mod animation;
@@ -189,26 +190,16 @@ enum TestControlError {
     Cancelled,
     #[error("test control rejected validation work")]
     WorkRejected,
-    #[error("test control rejected reservation resize")]
-    ResizeRejected,
 }
 
 struct TestReservation {
     live: Rc<Cell<usize>>,
     current_bytes: Rc<Cell<u64>>,
-    drop_stage: Option<Rc<Cell<u8>>>,
     bytes: u64,
 }
 
 impl Drop for TestReservation {
     fn drop(&mut self) {
-        if let Some(stage) = &self.drop_stage {
-            assert_eq!(
-                stage.replace(2),
-                1,
-                "compiled storage must drop before its reservation"
-            );
-        }
         let live = self.live.get();
         assert!(live > 0, "a reservation must be released exactly once");
         self.live.set(live - 1);
@@ -233,8 +224,6 @@ struct TestControl {
     resizes: u64,
     cancel_on_poll: Option<u64>,
     reject_work_after: Option<u64>,
-    reject_resize_on: Option<u64>,
-    reservation_drop_stage: Option<Rc<Cell<u8>>>,
 }
 
 impl TestControl {
@@ -249,6 +238,39 @@ impl TestControl {
     fn update_peak_bytes(&self) {
         self.peak_bytes
             .set(self.peak_bytes.get().max(self.current_bytes.get()));
+    }
+
+    fn run_action<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, TestControlError> {
+        let final_work = self.work.saturating_add(1);
+        if self
+            .reject_work_after
+            .is_some_and(|maximum| final_work > maximum)
+        {
+            return Err(TestControlError::WorkRejected);
+        }
+        let result = action();
+        self.work = final_work;
+        Ok(result)
+    }
+}
+
+impl TypedStorageBuildControl for TestControl {
+    type Error = TestControlError;
+
+    fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
+        self.run_action(action)
+    }
+
+    fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
+        self.run_action(action)
+    }
+}
+
+impl TypedStorageValidationControl for TestControl {
+    type Error = TestControlError;
+
+    fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<Option<R>, Self::Error> {
+        self.run_action(action).map(Some)
     }
 }
 
@@ -268,17 +290,9 @@ impl CanonicalAuthoringControl for TestControl {
     fn run_unit<R>(
         &mut self,
         work: SceneValidationWork,
-        mut action: impl FnMut() -> R,
+        action: impl FnMut() -> R,
     ) -> Result<R, Self::Error> {
-        let final_work = self.work.saturating_add(1);
-        if self
-            .reject_work_after
-            .is_some_and(|maximum| final_work > maximum)
-        {
-            return Err(TestControlError::WorkRejected);
-        }
-        let result = action();
-        self.work = final_work;
+        let result = self.run_action(action)?;
         self.last_work = Some(work);
         Ok(result)
     }
@@ -296,7 +310,6 @@ impl CanonicalAuthoringControl for TestControl {
         Ok(TestReservation {
             live: Rc::clone(&self.live),
             current_bytes: Rc::clone(&self.current_bytes),
-            drop_stage: self.reservation_drop_stage.as_ref().map(Rc::clone),
             bytes,
         })
     }
@@ -311,9 +324,6 @@ impl CanonicalAuthoringControl for TestControl {
         required_bytes: u64,
     ) -> Result<(), Self::Error> {
         self.resizes += 1;
-        if self.reject_resize_on == Some(self.resizes) {
-            return Err(TestControlError::ResizeRejected);
-        }
         let without_reservation = self
             .current_bytes
             .get()
@@ -330,13 +340,25 @@ impl CanonicalAuthoringControl for TestControl {
     }
 }
 
-fn validate<'a>(
+fn compile<'a>(
     roots: Presence<&'a [NodeLocalId]>,
-    nodes: &'a [NodeAuthoringNode],
+    nodes: &'a [NodeAuthoringNode<'a>],
     limits: SceneValidationLimits,
     control: &mut TestControl,
-) -> Result<ValidatedNodeBatch<'a, TestReservation>, NodeAuthoringFailure<TestControlError>> {
-    validate_node_batch_with_control(NodeAuthoringBatch::new(roots, nodes), limits, control)
+) -> Result<NodeConstruction<'a, TestReservation>, NodeAuthoringFailure<TestControlError>> {
+    NodeConstruction::compile(NodeAuthoringBatch::new(roots, nodes), limits, control)
+}
+
+fn empty_spatial(control: &mut TestControl) -> SpatialStorage {
+    SpatialConstruction::measure(
+        SpatialAuthoringBatch::new(&crate::scene_space::SceneSpace::UNKNOWN, &[], &[]),
+        SceneValidationLimits::default(),
+        control,
+    )
+    .expect("empty spatial descriptors must be measurable")
+    .build(control)
+    .expect("empty actual spatial storage must build")
+    .0
 }
 
 fn parent(node: u32, child_ordinal: u32) -> Presence<NodeParent> {
@@ -362,7 +384,7 @@ fn matrix(parent: Presence<NodeParent>) -> NodeAuthoringNode<'static> {
 }
 
 fn expect_semantic(
-    result: Result<ValidatedNodeBatch<'_, TestReservation>, NodeAuthoringFailure<TestControlError>>,
+    result: Result<NodeConstruction<'_, TestReservation>, NodeAuthoringFailure<TestControlError>>,
 ) -> NodeAuthoringSemanticError {
     match result {
         Err(NodeAuthoringFailure::Semantic(error)) => error,
@@ -374,45 +396,32 @@ fn expect_semantic(
 }
 
 #[test]
-fn single_trs_authoring_work_is_accounted_exactly() {
+fn single_trs_compilation_and_writer_work_are_accounted_exactly() {
     let roots = [NodeLocalId::new(0)];
     let nodes = [trs(Presence::Absent)];
     let mut control = TestControl::default();
 
-    let batch = validate(
+    let construction = compile(
         Presence::Present(&roots),
         &nodes,
         SceneValidationLimits::default(),
         &mut control,
     )
-    .expect("single TRS node must validate");
+    .expect("single TRS node must compile");
 
-    assert_eq!(control.work, 26);
-    drop(batch);
-}
-
-#[test]
-fn compiled_node_plan_does_not_borrow_authored_storage() {
-    let mut control = TestControl::default();
-    let compiled = {
-        let roots = vec![NodeLocalId::new(0)];
-        let nodes = vec![trs(Presence::Absent)];
-        validate(
-            Presence::Present(&roots),
-            &nodes,
-            SceneValidationLimits::default(),
-            &mut control,
-        )
-        .expect("temporary authored storage must compile into owned node facts")
-        .into_compiled_facts_for_test()
-    };
-
-    assert_eq!(compiled.0, 1);
-    assert_eq!(compiled.1, 1);
-    assert_eq!(compiled.2, [0]);
-    assert_eq!(compiled.3, [1]);
-
-    drop(compiled);
+    assert_eq!(control.work, 13);
+    assert_eq!(construction.compilation_work(), control.work);
+    assert_eq!(construction.build_work(), 3);
+    assert_eq!(construction.construction_work(), 16);
+    let spatial = empty_spatial(&mut control);
+    let before_write = control.work;
+    let (actual, _, _) = construction
+        .build(&spatial, &mut control)
+        .expect("the actual node writer must accept the compiled forest");
+    assert_eq!(control.work - before_write, construction.build_work());
+    assert_eq!(actual.authored_node_count(), 1);
+    assert_eq!(construction.canonical_index_by_local(), &[1]);
+    drop(construction);
     assert_eq!(control.live.get(), 0);
 }
 
@@ -428,7 +437,7 @@ fn valid_forest_compiles_parent_before_child_order_and_counts() {
     ];
     let mut control = TestControl::default();
 
-    let batch = validate(
+    let batch = compile(
         Presence::Present(&roots),
         &nodes,
         SceneValidationLimits::default(),
@@ -440,11 +449,16 @@ fn valid_forest_compiles_parent_before_child_order_and_counts() {
     assert_eq!(batch.source_root_count(), 2);
     assert_eq!(batch.canonical_node_count(), 6);
     assert_eq!(batch.reference_count(), 5);
-    assert_eq!(batch.matrix_scalar_count(), 32);
-    assert_eq!(batch.trs_scalar_count(), 30);
+    assert_eq!(batch.semantic_cell_count(), 32 + 30 + 2 * 5);
     assert_eq!(batch.canonical_bytes(), expected_node_bytes(5, 0));
     assert_eq!(batch.canonical_order(), &[2, 0, 3, 1, 4]);
     assert_eq!(batch.canonical_index_by_local(), &[2, 4, 1, 3, 5]);
+    assert_eq!(
+        (0..5)
+            .map(|local| batch.child_count_by_local(local).unwrap())
+            .collect::<Vec<_>>(),
+        [1, 1, 1, 0, 0]
+    );
     assert_eq!(control.live.get(), 1);
     assert!(control.work > 0);
 
@@ -458,7 +472,7 @@ fn child_ordinals_preserve_sibling_order_independently_of_local_ids() {
     let nodes = [trs(Presence::Absent), trs(parent(0, 1)), trs(parent(0, 0))];
     let mut control = TestControl::default();
 
-    let batch = validate(
+    let batch = compile(
         Presence::Present(&roots),
         &nodes,
         SceneValidationLimits::default(),
@@ -472,22 +486,22 @@ fn child_ordinals_preserve_sibling_order_independently_of_local_ids() {
 
 #[test]
 fn local_node_array_reordering_preserves_the_canonical_tree() {
-    fn canonical_shape<R>(batch: &ValidatedNodeBatch<'_, R>) -> Vec<(u32, AuthoredTransformKind)> {
-        let input = batch.input();
-        batch
-            .canonical_order()
+    use crate::canonical_scene::store::typed_storage::NodeStorage;
+
+    fn canonical_shape(storage: &NodeStorage) -> Vec<(Vec<u32>, Option<AuthoredTransformKind>)> {
+        storage
+            .nodes
             .iter()
-            .map(|&local| {
-                let node = input.nodes()[local];
-                let parent = match node.parent() {
-                    Presence::Absent => 0,
-                    Presence::Present(parent) => {
-                        let parent_local = usize::try_from(parent.node().index())
-                            .expect("test local node identity must fit usize");
-                        batch.canonical_index_by_local()[parent_local]
-                    }
-                };
-                (parent, node.authored_transform().kind())
+            .map(|node| {
+                let children = node
+                    .children
+                    .get(&storage.children)
+                    .expect("written child ranges must address actual storage")
+                    .iter()
+                    .map(|child| child.0)
+                    .collect();
+                let kind = node.transform.authored().map(|transform| transform.kind());
+                (children, kind)
             })
             .collect()
     }
@@ -506,14 +520,14 @@ fn local_node_array_reordering_preserves_the_canonical_tree() {
     ];
     let mut control_a = TestControl::default();
     let mut control_b = TestControl::default();
-    let batch_a = validate(
+    let batch_a = compile(
         Presence::Present(&roots_a),
         &nodes_a,
         SceneValidationLimits::default(),
         &mut control_a,
     )
     .expect("first local layout must validate");
-    let batch_b = validate(
+    let batch_b = compile(
         Presence::Present(&roots_b),
         &nodes_b,
         SceneValidationLimits::default(),
@@ -521,11 +535,57 @@ fn local_node_array_reordering_preserves_the_canonical_tree() {
     )
     .expect("reordered local layout must validate");
 
+    let spatial = empty_spatial(&mut control_a);
+    let actual_a = batch_a
+        .build(&spatial, &mut control_a)
+        .expect("first canonical tree must build")
+        .0;
+    let actual_b = batch_b
+        .build(&spatial, &mut control_b)
+        .expect("reordered canonical tree must build")
+        .0;
+
     assert_eq!(
-        canonical_shape(&batch_a),
-        canonical_shape(&batch_b),
+        canonical_shape(&actual_a),
+        canonical_shape(&actual_b),
         "canonical identity and sibling order must not depend on producer-local indices"
     );
+}
+
+#[test]
+fn invalid_node_names_are_checked_by_the_writer_with_original_local_indices() {
+    let roots = [NodeLocalId::new(2)];
+    let nodes = [
+        trs(parent(2, 1)).with_name("bad\nname"),
+        trs(parent(2, 0)),
+        trs(Presence::Absent),
+    ];
+    let mut control = TestControl::default();
+    let construction = compile(
+        Presence::Present(&roots),
+        &nodes,
+        SceneValidationLimits::default(),
+        &mut control,
+    )
+    .expect("the forest compiler measures names without scanning their contents");
+    assert_eq!(construction.canonical_order(), &[2, 1, 0]);
+    assert_eq!(construction.canonical_index_by_local(), &[3, 2, 1]);
+    assert_eq!(construction.canonical_bytes(), expected_node_bytes(3, 8));
+    let spatial = empty_spatial(&mut control);
+    let allocations = allocation_counter::measure(|| {
+        assert!(matches!(
+            construction.build(&spatial, &mut control),
+            Err(NodeStorageBuildError::Node(
+                NodeAuthoringSemanticError::InvalidName { node: 0, .. }
+            ))
+        ));
+    });
+    assert_eq!(allocations.count_current, 0);
+    assert_eq!(allocations.bytes_current, 0);
+    assert_eq!(construction.canonical_index_by_local(), &[3, 2, 1]);
+    drop(construction);
+    assert_eq!(control.live.get(), 0);
+    assert_eq!(control.current_bytes.get(), 0);
 }
 
 #[test]
@@ -535,7 +595,7 @@ fn invalid_child_ordinals_are_rejected_before_materialization() {
     let mut control = TestControl::default();
 
     assert!(matches!(
-        expect_semantic(validate(
+        expect_semantic(compile(
             Presence::Present(&single_roots),
             &single_nodes,
             SceneValidationLimits::default(),
@@ -552,7 +612,7 @@ fn invalid_child_ordinals_are_rejected_before_materialization() {
     let roots = [NodeLocalId::new(0)];
     let nodes = [trs(Presence::Absent), trs(parent(0, 0)), trs(parent(0, 0))];
     assert!(matches!(
-        expect_semantic(validate(
+        expect_semantic(compile(
             Presence::Present(&roots),
             &nodes,
             SceneValidationLimits::default(),
@@ -575,8 +635,8 @@ fn matrix_and_trs_variants_use_the_same_initialized_node_footprint() {
     let expected = expected_node_bytes(1, 0);
     let limits = SceneValidationLimits::default().with_max_canonical_bytes(expected);
     let mut control = TestControl::default();
-    let trs_batch = validate(Presence::Present(&roots), &trs_nodes, limits, &mut control).unwrap();
-    let matrix_batch = validate(
+    let trs_batch = compile(Presence::Present(&roots), &trs_nodes, limits, &mut control).unwrap();
+    let matrix_batch = compile(
         Presence::Present(&roots),
         &matrix_nodes,
         limits,
@@ -585,12 +645,12 @@ fn matrix_and_trs_variants_use_the_same_initialized_node_footprint() {
     .unwrap();
     assert_eq!(trs_batch.canonical_bytes(), expected);
     assert_eq!(matrix_batch.canonical_bytes(), expected);
-    assert_eq!(trs_batch.trs_scalar_count(), 10);
-    assert_eq!(matrix_batch.matrix_scalar_count(), 16);
+    assert_eq!(trs_batch.semantic_cell_count(), 10 + 2);
+    assert_eq!(matrix_batch.semantic_cell_count(), 16 + 2);
     drop((trs_batch, matrix_batch));
     assert_eq!(control.live.get(), 0);
     assert!(matches!(
-        expect_semantic(validate(
+        expect_semantic(compile(
             Presence::Present(&roots),
             &matrix_nodes,
             limits.with_max_canonical_bytes(expected - 1),
@@ -609,7 +669,7 @@ fn present_empty_is_valid_and_absent_is_not() {
     let nodes = [];
     let mut control = TestControl::default();
 
-    let batch = validate(
+    let batch = compile(
         Presence::Present(&roots),
         &nodes,
         SceneValidationLimits::default().with_max_canonical_bytes(expected_node_bytes(0, 0)),
@@ -618,15 +678,14 @@ fn present_empty_is_valid_and_absent_is_not() {
     .expect("present empty forest");
     assert_eq!(batch.canonical_node_count(), 1);
     assert_eq!(batch.reference_count(), 0);
-    assert_eq!(batch.matrix_scalar_count(), 0);
-    assert_eq!(batch.trs_scalar_count(), 0);
+    assert_eq!(batch.semantic_cell_count(), 0);
     assert_eq!(batch.canonical_bytes(), expected_node_bytes(0, 0));
     assert!(batch.canonical_order().is_empty());
     assert!(batch.canonical_index_by_local().is_empty());
     drop(batch);
 
     assert!(matches!(
-        expect_semantic(validate(
+        expect_semantic(compile(
             Presence::Absent,
             &nodes,
             SceneValidationLimits::default(),
@@ -643,7 +702,7 @@ fn out_of_range_root_and_parent_are_rejected() {
     let roots = [NodeLocalId::new(1)];
     let mut control = TestControl::default();
     assert!(matches!(
-        expect_semantic(validate(
+        expect_semantic(compile(
             Presence::Present(&roots),
             &nodes,
             SceneValidationLimits::default(),
@@ -659,7 +718,7 @@ fn out_of_range_root_and_parent_are_rejected() {
     let roots = [NodeLocalId::new(0)];
     let nodes = [trs(Presence::Absent), trs(parent(2, 0))];
     assert!(matches!(
-        expect_semantic(validate(
+        expect_semantic(compile(
             Presence::Present(&roots),
             &nodes,
             SceneValidationLimits::default(),
@@ -679,7 +738,7 @@ fn duplicate_roots_and_root_parent_mismatches_are_rejected() {
     let nodes = [trs(Presence::Absent)];
     let mut control = TestControl::default();
     assert!(matches!(
-        expect_semantic(validate(
+        expect_semantic(compile(
             Presence::Present(&duplicate_roots),
             &nodes,
             SceneValidationLimits::default(),
@@ -694,7 +753,7 @@ fn duplicate_roots_and_root_parent_mismatches_are_rejected() {
     let roots = [NodeLocalId::new(0), NodeLocalId::new(1)];
     let nodes = [trs(parent(1, 0)), trs(Presence::Absent)];
     assert!(matches!(
-        expect_semantic(validate(
+        expect_semantic(compile(
             Presence::Present(&roots),
             &nodes,
             SceneValidationLimits::default(),
@@ -706,7 +765,7 @@ fn duplicate_roots_and_root_parent_mismatches_are_rejected() {
     let roots = [];
     let nodes = [trs(Presence::Absent)];
     assert!(matches!(
-        expect_semantic(validate(
+        expect_semantic(compile(
             Presence::Present(&roots),
             &nodes,
             SceneValidationLimits::default(),
@@ -722,7 +781,7 @@ fn self_parent_and_cycles_are_rejected() {
     let self_parent = [trs(Presence::Absent), trs(parent(1, 0))];
     let mut control = TestControl::default();
     assert!(matches!(
-        expect_semantic(validate(
+        expect_semantic(compile(
             Presence::Present(&roots),
             &self_parent,
             SceneValidationLimits::default(),
@@ -733,7 +792,7 @@ fn self_parent_and_cycles_are_rejected() {
 
     let cycle = [trs(Presence::Absent), trs(parent(2, 0)), trs(parent(1, 0))];
     assert!(matches!(
-        expect_semantic(validate(
+        expect_semantic(compile(
             Presence::Present(&roots),
             &cycle,
             SceneValidationLimits::default(),
@@ -750,7 +809,7 @@ fn depth_limit_is_enforced_during_iterative_resolution() {
     let mut control = TestControl::default();
 
     assert!(matches!(
-        expect_semantic(validate(
+        expect_semantic(compile(
             Presence::Present(&roots),
             &nodes,
             SceneValidationLimits::default().with_max_depth(3),
@@ -773,7 +832,7 @@ fn depth_limits_include_the_synthetic_root() {
     let mut control = TestControl::default();
 
     assert!(matches!(
-        expect_semantic(validate(
+        expect_semantic(compile(
             Presence::Present(&empty_roots),
             &empty_nodes,
             SceneValidationLimits::default().with_max_depth(0),
@@ -786,7 +845,7 @@ fn depth_limits_include_the_synthetic_root() {
         }
     ));
     drop(
-        validate(
+        compile(
             Presence::Present(&empty_roots),
             &empty_nodes,
             SceneValidationLimits::default().with_max_depth(1),
@@ -795,7 +854,7 @@ fn depth_limits_include_the_synthetic_root() {
         .expect("the synthetic root alone has depth one"),
     );
     assert!(matches!(
-        expect_semantic(validate(
+        expect_semantic(compile(
             Presence::Present(&roots),
             &nodes,
             SceneValidationLimits::default().with_max_depth(1),
@@ -808,7 +867,7 @@ fn depth_limits_include_the_synthetic_root() {
         }
     ));
     drop(
-        validate(
+        compile(
             Presence::Present(&roots),
             &nodes,
             SceneValidationLimits::default().with_max_depth(2),
@@ -835,7 +894,7 @@ fn node_edge_semantic_reference_scratch_and_work_limits_are_typed() {
         (
             Presence::Present(roots.as_slice()),
             nodes.as_slice(),
-            SceneValidationLimits::default().with_max_payload_cells(9),
+            SceneValidationLimits::default().with_max_payload_cells(11),
             NodeAuthoringLimit::SemanticCells,
         ),
         (
@@ -874,7 +933,7 @@ fn node_edge_semantic_reference_scratch_and_work_limits_are_typed() {
     for (roots, nodes, limits, expected_limit) in cases {
         let mut control = TestControl::default();
         assert!(matches!(
-            expect_semantic(validate(roots, nodes, limits, &mut control)),
+            expect_semantic(compile(roots, nodes, limits, &mut control)),
             NodeAuthoringSemanticError::LimitExceeded { limit, .. }
                 if limit == expected_limit
         ));
@@ -890,7 +949,7 @@ fn initial_cancellation_and_control_budget_rejection_are_control_failures() {
         ..TestControl::default()
     };
     assert!(matches!(
-        validate(
+        compile(
             Presence::Present(&roots),
             &nodes,
             SceneValidationLimits::default(),
@@ -906,7 +965,7 @@ fn initial_cancellation_and_control_budget_rejection_are_control_failures() {
         ..TestControl::default()
     };
     assert!(matches!(
-        validate(
+        compile(
             Presence::Present(&roots),
             &nodes,
             SceneValidationLimits::default(),
@@ -928,39 +987,51 @@ fn periodic_cancellation_releases_live_scratch() {
         ..TestControl::default()
     };
 
-    assert!(matches!(
-        validate(
-            Presence::Present(&roots),
-            &nodes,
-            SceneValidationLimits::default(),
-            &mut control,
-        ),
-        Err(NodeAuthoringFailure::Control(TestControlError::Cancelled))
-    ));
+    let allocations = allocation_counter::measure(|| {
+        assert!(matches!(
+            compile(
+                Presence::Present(&roots),
+                &nodes,
+                SceneValidationLimits::default(),
+                &mut control,
+            ),
+            Err(NodeAuthoringFailure::Control(TestControlError::Cancelled))
+        ));
+    });
+    assert_eq!(control.work, crate::SCENE_VALIDATION_POLL_INTERVAL);
     assert_eq!(control.reserves, 1);
     assert_eq!(control.live.get(), 0);
+    assert_eq!(control.current_bytes.get(), 0);
+    assert_eq!(allocations.count_current, 0);
+    assert_eq!(allocations.bytes_current, 0);
 }
 
 #[test]
-fn final_poll_cancellation_releases_compiled_plan_scratch() {
-    let roots = [];
-    let nodes = [];
+fn final_poll_cancellation_releases_real_compiled_graph_buffers() {
+    let roots = [NodeLocalId::new(0)];
+    let nodes = [trs(Presence::Absent)];
     let mut control = TestControl {
         cancel_on_poll: Some(2),
         ..TestControl::default()
     };
 
-    assert!(matches!(
-        validate(
-            Presence::Present(&roots),
-            &nodes,
-            SceneValidationLimits::default(),
-            &mut control,
-        ),
-        Err(NodeAuthoringFailure::Control(TestControlError::Cancelled))
-    ));
+    let allocations = allocation_counter::measure(|| {
+        assert!(matches!(
+            compile(
+                Presence::Present(&roots),
+                &nodes,
+                SceneValidationLimits::default(),
+                &mut control,
+            ),
+            Err(NodeAuthoringFailure::Control(TestControlError::Cancelled))
+        ));
+    });
+    assert!(control.peak_bytes() > 0);
     assert_eq!(control.reserves, 1);
     assert_eq!(control.live.get(), 0);
+    assert_eq!(control.current_bytes.get(), 0);
+    assert_eq!(allocations.count_current, 0);
+    assert_eq!(allocations.bytes_current, 0);
 }
 
 #[test]
@@ -969,69 +1040,80 @@ fn semantic_failure_releases_graph_scratch() {
     let nodes = [trs(Presence::Absent), trs(parent(2, 0)), trs(parent(1, 0))];
     let mut control = TestControl::default();
 
-    assert!(matches!(
-        validate(
-            Presence::Present(&roots),
-            &nodes,
-            SceneValidationLimits::default(),
-            &mut control,
-        ),
-        Err(NodeAuthoringFailure::Semantic(
-            NodeAuthoringSemanticError::Cycle { .. }
-        ))
-    ));
-    assert_eq!(control.reserves, 1);
-    assert_eq!(control.live.get(), 0);
-}
-
-#[test]
-fn scratch_resize_rejections_release_the_complete_storage_owner() {
-    let roots = [NodeLocalId::new(0)];
-    let nodes = [trs(Presence::Absent)];
-
-    for rejected_resize in [1, 2] {
-        let mut control = TestControl {
-            reject_resize_on: Some(rejected_resize),
-            ..TestControl::default()
-        };
+    let allocations = allocation_counter::measure(|| {
         assert!(matches!(
-            validate(
+            compile(
                 Presence::Present(&roots),
                 &nodes,
                 SceneValidationLimits::default(),
                 &mut control,
             ),
-            Err(NodeAuthoringFailure::Control(
-                TestControlError::ResizeRejected
+            Err(NodeAuthoringFailure::Semantic(
+                NodeAuthoringSemanticError::Cycle { .. }
             ))
         ));
-        assert_eq!(control.resizes, rejected_resize);
-        assert_eq!(control.live.get(), 0);
-    }
+    });
+    assert_eq!(control.reserves, 1);
+    assert_eq!(control.live.get(), 0);
+    assert_eq!(control.current_bytes.get(), 0);
+    assert_eq!(allocations.count_current, 0);
+    assert_eq!(allocations.bytes_current, 0);
 }
 
 #[test]
-fn compiled_storage_drops_before_its_reservation() {
+fn graph_scratch_peak_is_admitted_before_growth_and_all_buffers_drop() {
     let roots = [NodeLocalId::new(0)];
     let nodes = [trs(Presence::Absent)];
-    let stage = Rc::new(Cell::new(0));
-    let mut control = TestControl {
-        reservation_drop_stage: Some(Rc::clone(&stage)),
-        ..TestControl::default()
-    };
-
-    let mut batch = validate(
+    let mut baseline_control = TestControl::default();
+    let baseline = compile(
         Presence::Present(&roots),
         &nodes,
         SceneValidationLimits::default(),
-        &mut control,
+        &mut baseline_control,
     )
-    .expect("valid single-root batch");
-    batch.install_storage_drop_probe(Rc::clone(&stage));
-    assert_eq!(control.live.get(), 1);
-    assert_eq!(control.resizes, 2);
+    .expect("baseline forest must compile");
+    let peak = baseline_control.peak_bytes();
+    assert!(peak >= baseline.scratch_bytes());
+    assert!(baseline.scratch_bytes() > 0);
+    assert_eq!(
+        baseline_control.current_bytes.get(),
+        baseline.scratch_bytes()
+    );
+    drop(baseline);
+    assert_eq!(baseline_control.live.get(), 0);
+    assert_eq!(baseline_control.current_bytes.get(), 0);
 
-    drop(batch);
-    assert_eq!(stage.get(), 2);
+    let mut control = TestControl::default();
+    let allocations = allocation_counter::measure(|| {
+        let construction = compile(
+            Presence::Present(&roots),
+            &nodes,
+            SceneValidationLimits::default().with_max_scratch_bytes(peak),
+            &mut control,
+        )
+        .expect("the actual graph peak must fit an inclusive scratch limit");
+        assert_eq!(control.current_bytes.get(), construction.scratch_bytes());
+        assert_eq!(control.live.get(), 1);
+        drop(construction);
+    });
+    assert!(allocations.count_total > 0);
+    assert_eq!(allocations.count_current, 0);
+    assert_eq!(allocations.bytes_current, 0);
     assert_eq!(control.live.get(), 0);
+    assert_eq!(control.current_bytes.get(), 0);
+
+    let mut denied = TestControl::default();
+    assert!(matches!(
+        expect_semantic(compile(
+            Presence::Present(&roots),
+            &nodes,
+            SceneValidationLimits::default().with_max_scratch_bytes(peak - 1),
+            &mut denied,
+        )),
+        NodeAuthoringSemanticError::LimitExceeded {
+            limit: NodeAuthoringLimit::ScratchBytes,
+            ..
+        }
+    ));
+    assert_eq!(denied.reserves, 0);
 }

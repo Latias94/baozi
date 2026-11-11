@@ -140,6 +140,30 @@ impl<
         }
     }
 
+    /// Reads the original ledger's completed work without allocating or charging another action.
+    pub fn consumed_work(&self) -> Result<u64, StoreRuntimeError<P, D>> {
+        self.actions
+            .context
+            .work_counters(self.policy.work_dimension)
+            .map(|(_, consumed, _)| consumed)
+    }
+
+    /// Permanently narrows this invocation's original work row to an additional allowance.
+    /// Existing stricter limits and all byte/commitment policies remain in force.
+    pub fn tighten_remaining_work(
+        &mut self,
+        allowance: u64,
+    ) -> Result<(), StoreRuntimeError<P, D>> {
+        let (attempted, _, _) = self
+            .actions
+            .context
+            .work_counters(self.policy.work_dimension)?;
+        let maximum = attempted.saturating_add(allowance);
+        self.actions
+            .context
+            .tighten_work_limit(self.policy.work_dimension, maximum)
+    }
+
     fn reject(&mut self, cause: StoreRuntimeError<P, D>) -> StoreWorkError<P, D> {
         reject_output_work(
             self.actions.context.parts.ordinary.failure,

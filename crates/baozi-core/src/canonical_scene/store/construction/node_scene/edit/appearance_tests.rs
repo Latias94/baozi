@@ -238,7 +238,7 @@ fn changed_lengths_retain_only_rows_and_rebind_exact_owners_to_own_and_scene_par
         &mut || Ok(()),
     )
     .unwrap();
-    let plan = pending.counts.profile;
+    let plan = pending.profile;
     assert_eq!(
         plan.selection_work, 0,
         "fixed-size rows use their existing owner action"
@@ -381,7 +381,7 @@ fn unchanged_lengths_share_both_owners_and_equal_bytes_cannot_substitute_payload
         &mut || Ok(()),
     )
     .unwrap();
-    assert_eq!(pending.counts.profile.target_count.as_u32(), 1);
+    assert_eq!(pending.profile.target_count.as_u32(), 1);
     let mut invocation_root_2 =
         crate::canonical_scene::store::construction::SceneInvocationRoot::new();
     let output = retain_edit(&mut invocation_root_2, pending);

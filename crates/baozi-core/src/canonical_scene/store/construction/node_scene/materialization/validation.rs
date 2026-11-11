@@ -1,9 +1,8 @@
 //! Translate private authoring failures while their original semantic fields are still present.
 
 use crate::canonical_scene::store::api::validation::{
-    SceneAnimationRateKind, SceneAnimationSamplePart, SceneAppearanceRule, SceneLightEmissionRule,
-    SceneMetadataOwner, SceneProfileOwner, SceneValidationDomain, SceneValidationError,
-    SceneValidationLimit,
+    SceneAnimationRateKind, SceneAnimationSamplePart, SceneAppearanceRule, SceneMetadataOwner,
+    SceneProfileOwner, SceneValidationDomain, SceneValidationError, SceneValidationLimit,
 };
 use crate::canonical_scene::store::production::{
     AnimationAuthoringLimit, AnimationAuthoringSemanticError, AnimationRateKind,
@@ -36,14 +35,12 @@ where
         | Rejection::GeometryRelations(cause) => geometry_validation_error(cause),
         Rejection::AppearanceAuthoring(AppearanceAuthoringFailure::Semantic(cause))
         | Rejection::AppearanceRelations(cause) => appearance_validation_error(cause),
-        Rejection::DeformationAuthoring(DeformationAuthoringFailure::Semantic(cause)) => {
-            deformation_validation_error(cause)
-        }
+        Rejection::DeformationAuthoring(DeformationAuthoringFailure::Semantic(cause))
+        | Rejection::DeformationRelations(cause) => deformation_validation_error(cause),
         Rejection::AnimationAuthoring(AnimationAuthoringFailure::Semantic(cause))
         | Rejection::AnimationRelations(cause) => animation_validation_error(cause),
-        Rejection::SpatialAuthoring(SpatialAuthoringFailure::Semantic(cause)) => {
-            spatial_validation_error(cause)
-        }
+        Rejection::SpatialAuthoring(SpatialAuthoringFailure::Semantic(cause))
+        | Rejection::SpatialRelations(cause) => spatial_validation_error(cause),
         Rejection::ProfileAuthoring(ProfileAuthoringFailure::Semantic(cause))
         | Rejection::ProfileRelations(cause) => profile_validation_error(cause),
         Rejection::Aggregate(cause) | Rejection::SceneRelations(cause) => {
@@ -77,7 +74,6 @@ fn aggregate_validation_error(
             actual: *actual,
             maximum: *maximum,
         }),
-        SceneAuthoringAggregateError::AccountingOverflow { .. } => None,
     }
 }
 
@@ -155,18 +151,6 @@ const fn animation_sample_part(part: AnimationSamplePart) -> SceneAnimationSampl
         AnimationSamplePart::Values => SceneAnimationSamplePart::Values,
         AnimationSamplePart::InTangents => SceneAnimationSamplePart::InTangents,
         AnimationSamplePart::OutTangents => SceneAnimationSamplePart::OutTangents,
-    }
-}
-
-const fn light_emission_rule(cause: crate::entity::LightEmissionError) -> SceneLightEmissionRule {
-    use crate::entity::LightEmissionError as Source;
-    match cause {
-        Source::InvalidColor => SceneLightEmissionRule::InvalidColor,
-        Source::InvalidAlpha => SceneLightEmissionRule::InvalidAlpha,
-        Source::InvalidIntensity => SceneLightEmissionRule::InvalidIntensity,
-        Source::NonCanonicalZero => SceneLightEmissionRule::NonCanonicalZero,
-        Source::NonCanonicalTint => SceneLightEmissionRule::NonCanonicalTint,
-        Source::Unrepresentable => SceneLightEmissionRule::Unrepresentable,
     }
 }
 
@@ -933,6 +917,17 @@ pub(super) fn deformation_validation_error(
             target: *target,
             delta: *delta,
         },
+        Source::MorphBaseAttributeMissing {
+            primitive,
+            target,
+            delta,
+            semantic,
+        } => SceneValidationError::MorphBaseAttributeMissing {
+            primitive: *primitive,
+            target: *target,
+            delta: *delta,
+            semantic: *semantic,
+        },
         Source::DenseMorphScalarCount {
             primitive,
             target,
@@ -1069,14 +1064,11 @@ pub(super) fn deformation_validation_error(
                 DeformationAuthoringLimit::SemanticCells => SceneValidationLimit::SemanticCells,
                 DeformationAuthoringLimit::CanonicalBytes => SceneValidationLimit::CanonicalBytes,
                 DeformationAuthoringLimit::Work => SceneValidationLimit::Work,
-                DeformationAuthoringLimit::ScratchBytes => SceneValidationLimit::ScratchBytes,
             },
             actual: *actual,
             maximum: *maximum,
         },
-        Source::AccountingOverflow { .. }
-        | Source::ScratchCapacity { .. }
-        | Source::ScratchAllocation { .. } => return None,
+        Source::AccountingOverflow { .. } => return None,
     })
 }
 
@@ -1302,15 +1294,6 @@ pub(super) fn spatial_validation_error(
     use SpatialAuthoringSemanticError as Source;
     Some(match cause {
         Source::InvalidSceneSpace(source) => SceneValidationError::InvalidSceneSpace(*source),
-        Source::InvalidCameraProjection { camera } => {
-            SceneValidationError::InvalidCameraProjection { camera: *camera }
-        }
-        Source::InvalidLightEmission { light, source } => {
-            SceneValidationError::InvalidLightEmission {
-                light: *light,
-                source: light_emission_rule(*source),
-            }
-        }
         Source::CameraOutOfRange {
             node,
             camera,
@@ -1345,19 +1328,14 @@ pub(super) fn spatial_validation_error(
             domain: SceneValidationDomain::Spatial,
             limit: match limit {
                 SpatialAuthoringLimit::Entities => SceneValidationLimit::Entities,
-                SpatialAuthoringLimit::Edges => SceneValidationLimit::Edges,
-                SpatialAuthoringLimit::References => SceneValidationLimit::References,
                 SpatialAuthoringLimit::SemanticCells => SceneValidationLimit::SemanticCells,
                 SpatialAuthoringLimit::CanonicalBytes => SceneValidationLimit::CanonicalBytes,
                 SpatialAuthoringLimit::Work => SceneValidationLimit::Work,
-                SpatialAuthoringLimit::ScratchBytes => SceneValidationLimit::ScratchBytes,
             },
             actual: *actual,
             maximum: *maximum,
         },
-        Source::AccountingOverflow { .. }
-        | Source::ScratchCapacity { .. }
-        | Source::ScratchAllocation { .. } => return None,
+        Source::AccountingOverflow { .. } => return None,
     })
 }
 

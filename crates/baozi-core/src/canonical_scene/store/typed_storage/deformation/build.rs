@@ -1,18 +1,21 @@
-//! Capacity-qualified construction inside the existing central retained-storage admission.
+//! Checked final writes into the existing seventeen-buffer deformation owner.
 
 use baozi_operation::{CapacityPlan, StorePlanError};
 
+use crate::canonical_scene::store::production::Presence;
 use crate::canonical_scene::store::production::input::deformation::{
-    InfluenceRowsAuthoring, SkinAuthoring,
-};
-use crate::canonical_scene::store::production::{
-    MorphDeltaPayloadAuthoring, Presence, ValidatedDeformationBatch, ValidatedNodeBatch,
+    InfluenceRowsAuthoring, MorphDeltaAuthoring, MorphDeltaPayloadAuthoring,
+    PrimitiveDeformationAuthoring, SkinAuthoring,
 };
 use crate::canonical_scene::store::typed_storage::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append, append_name,
-    backing_totals, capacity, finish, push,
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_totals,
+    capacity, finish,
 };
+use crate::deform::SkinMatrixSpaces;
+use crate::entity::{EntityNameError, MAX_ENTITY_NAME_BYTES};
 
+use super::construction::DeformationConstruction;
+use super::error::{DeformationAuthoringSemanticError as Semantic, DeformationBuildResult};
 use super::*;
 
 #[cfg(test)]
@@ -36,132 +39,36 @@ const MORPH_WEIGHTS: usize = 14;
 const MORPH_VALUES: usize = 15;
 const MORPH_SPARSE_INDICES: usize = 16;
 
-/// Only the seven row counts and seven independent payload counts are retained. Capacity
-/// envelopes and element widths are reconstructed when admission or construction needs them.
-/// Materialization performs one action per initialized element, including one action per
-/// whole Mat4 and one string action per name byte. Inline correction work belongs to its
-/// bounded skin-row action; there is no separate correction allocation or scalar traversal.
+/// Fixed initialized lengths only. This shape neither binds an input nor authorizes writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::canonical_scene::store) struct DeformationStoragePlan {
+pub(in crate::canonical_scene::store) struct DeformationStorageShape {
     rows: [u32; 7],
-    joint_count: usize,
-    name_bytes: usize,
-    influence_row_offset_count: usize,
-    influence_count: usize,
-    morph_weight_count: usize,
-    morph_value_count: usize,
-    morph_sparse_index_count: usize,
+    payloads: [usize; 10],
 }
 
-impl DeformationStoragePlan {
-    pub(in crate::canonical_scene::store) fn new<R>(
-        batch: &ValidatedDeformationBatch<'_, R>,
-    ) -> Result<Self, StorePlanError> {
-        let inverse_bind_scalars = batch.inverse_bind_scalar_count();
-        if !inverse_bind_scalars.is_multiple_of(16) {
-            return Err(StorePlanError::InvalidBlockTable);
-        }
-        let names = u64::from(batch.skin_name_byte_count())
-            .checked_add(u64::from(batch.morph_name_byte_count()))
-            .ok_or(StorePlanError::SizeOverflow)?;
-        let morph_weights = u64::from(batch.morph_default_weight_count())
-            .checked_add(u64::from(batch.instance_morph_weight_count()))
-            .ok_or(StorePlanError::SizeOverflow)?;
-        let plan = Self::for_shape(
-            [
-                u64::from(batch.skin_count()),
-                u64::from(batch.logical_morph_count()),
-                u64::from(batch.morph_definition_count()),
-                u64::from(batch.primitive_count()),
-                u64::from(batch.morph_target_count()),
-                u64::from(batch.morph_delta_count()),
-                u64::from(batch.mesh_instance_count()),
-            ],
-            [
-                u64::from(batch.joint_node_count()),
-                u64::from(inverse_bind_scalars / 16),
-                names,
-                u64::from(batch.influence_row_offset_count()),
-                u64::from(batch.influence_count()),
-                u64::from(batch.influence_count()),
-                u64::from(batch.influence_count()),
-                morph_weights,
-                u64::from(batch.morph_value_count()),
-                u64::from(batch.morph_sparse_index_count()),
-            ],
-        )?;
-        let expected_f32 = [
-            u64::from(inverse_bind_scalars),
-            u64::from(batch.skin_correction_scalar_count()),
-            u64::from(batch.influence_count()),
-            morph_weights,
-            u64::from(batch.morph_value_count()),
-        ]
-        .into_iter()
-        .try_fold(0_u64, |sum, count| {
-            sum.checked_add(count).ok_or(StorePlanError::SizeOverflow)
-        })?;
-        let expected_u32 = [
-            u64::from(batch.joint_node_count()),
-            u64::from(batch.influence_row_offset_count()),
-            u64::from(batch.influence_count()),
-            u64::from(batch.influence_count()),
-            u64::from(batch.morph_sparse_index_count()),
-        ]
-        .into_iter()
-        .try_fold(0_u64, |sum, count| {
-            sum.checked_add(count).ok_or(StorePlanError::SizeOverflow)
-        })?;
-        let expected_cells = expected_f32
-            .checked_add(expected_u32)
-            .and_then(|count| count.checked_add(names))
-            .ok_or(StorePlanError::SizeOverflow)?;
-        if expected_f32 != batch.f32_scalar_count()
-            || expected_u32 != batch.u32_scalar_count()
-            || expected_cells != batch.semantic_cell_count()
-            || plan.canonical_bytes()? != batch.canonical_bytes()
-        {
-            return Err(StorePlanError::InvalidBlockTable);
-        }
-        Ok(plan)
-    }
-
+impl DeformationStorageShape {
     /// Rows: skins, logical morphs, definitions, primitives, targets, deltas, instances.
-    /// Payloads: joint nodes, Mat4 inverse binds, name bytes, influence vertex offsets,
-    /// influence joints, weights, source orders, combined morph weights, morph F32 values,
-    /// and sparse indices. Counts describe initialized elements, never spare capacity.
+    /// Pools: joints, inverse binds, names, CSR offsets, influence joints/weights/source orders,
+    /// morph weights, morph values, sparse indices. Malformed source lengths remain available
+    /// to the checked writer and final relations for precise semantic errors.
     pub(in crate::canonical_scene::store) fn for_shape(
         rows: [u64; 7],
         payloads: [u64; 10],
     ) -> Result<Self, StorePlanError> {
-        let mut row_counts = [0; 7];
-        for (output, count) in row_counts.iter_mut().zip(rows) {
+        let mut checked_rows = [0; 7];
+        for (output, count) in checked_rows.iter_mut().zip(rows) {
             *output = u32::try_from(count).map_err(|_| StorePlanError::SizeOverflow)?;
         }
-        if payloads[0] != payloads[1]
-            || payloads[4] != payloads[5]
-            || payloads[4] != payloads[6]
-            || !payloads[8].is_multiple_of(3)
-        {
-            return Err(StorePlanError::InvalidBlockTable);
+        let mut checked_payloads = [0; 10];
+        for (output, count) in checked_payloads.iter_mut().zip(payloads) {
+            *output = usize::try_from(count).map_err(|_| StorePlanError::SizeOverflow)?;
         }
-        let plan = Self {
-            rows: row_counts,
-            joint_count: usize::try_from(payloads[0]).map_err(|_| StorePlanError::SizeOverflow)?,
-            name_bytes: usize::try_from(payloads[2]).map_err(|_| StorePlanError::SizeOverflow)?,
-            influence_row_offset_count: usize::try_from(payloads[3])
-                .map_err(|_| StorePlanError::SizeOverflow)?,
-            influence_count: usize::try_from(payloads[4])
-                .map_err(|_| StorePlanError::SizeOverflow)?,
-            morph_weight_count: usize::try_from(payloads[7])
-                .map_err(|_| StorePlanError::SizeOverflow)?,
-            morph_value_count: usize::try_from(payloads[8])
-                .map_err(|_| StorePlanError::SizeOverflow)?,
-            morph_sparse_index_count: usize::try_from(payloads[9])
-                .map_err(|_| StorePlanError::SizeOverflow)?,
+        let shape = Self {
+            rows: checked_rows,
+            payloads: checked_payloads,
         };
-        plan.capacities()?;
-        Ok(plan)
+        shape.capacities()?;
+        Ok(shape)
     }
 
     pub(in crate::canonical_scene::store) fn for_storage(
@@ -225,22 +132,11 @@ impl DeformationStoragePlan {
     }
 
     pub(in crate::canonical_scene::store) fn payload_counts(self) -> [u64; 10] {
-        [
-            self.joint_count as u64,
-            self.joint_count as u64,
-            self.name_bytes as u64,
-            self.influence_row_offset_count as u64,
-            self.influence_count as u64,
-            self.influence_count as u64,
-            self.influence_count as u64,
-            self.morph_weight_count as u64,
-            self.morph_value_count as u64,
-            self.morph_sparse_index_count as u64,
-        ]
+        self.payloads.map(|count| count as u64)
     }
 
     pub(in crate::canonical_scene::store) fn name_bytes(self) -> usize {
-        self.name_bytes
+        self.payloads[NAMES - 7]
     }
 
     /// Exact successful construction work, including string actions. Cancellation or an
@@ -316,175 +212,226 @@ impl DeformationStoragePlan {
                     .ok_or(StorePlanError::SizeOverflow)
             })
     }
+}
 
-    /// The lane must admit all seventeen capacities and the owner before entering build.
-    /// Canonical node rows come from the same sealed node batch used to build NodeStorage.
-    pub(in crate::canonical_scene::store) fn build<R, NR, C: TypedStorageBuildControl>(
+impl DeformationConstruction<'_, '_> {
+    /// The caller admits all seventeen capacities and the retained owner before entering.
+    /// Each local qualification runs inside the action that writes its final row or pool cell.
+    pub(in crate::canonical_scene::store) fn build<C: TypedStorageBuildControl>(
         self,
-        batch: &ValidatedDeformationBatch<'_, R>,
-        nodes: &ValidatedNodeBatch<'_, NR>,
         mut control: C,
-    ) -> BuildResult<(DeformationStorage, u64, u64), C::Error> {
-        if Self::new(batch).map_err(|_| TypedStorageBuildError::Invariant)? != self {
-            return Err(TypedStorageBuildError::Invariant);
-        }
+    ) -> DeformationBuildResult<(DeformationStorage, u64, u64), C::Error> {
         let builder = DeformationStorageBuilder {
             capacities: self
                 .capacities()
                 .map_err(|_| TypedStorageBuildError::Invariant)?,
         };
         let mut storage = builder.allocate()?;
-        for index in 0..batch.skin_count() as usize {
-            let skin = batch.skin(index).ok_or(TypedStorageBuildError::Invariant)?;
-            builder.append_skin(
+        for (index, &skin) in self.input.skins().iter().enumerate() {
+            builder.write_skin(
                 &mut storage,
-                skin.authored(),
-                nodes.canonical_index_by_local(),
+                index,
+                skin,
+                self.canonical_index_by_local,
                 &mut control,
             )?;
         }
-        for index in 0..batch.logical_morph_count() as usize {
-            let logical = batch
-                .logical_morph(index)
-                .ok_or(TypedStorageBuildError::Invariant)?;
-            let definitions = logical.definitions();
-            let default_weights = append(
-                &mut storage.morph_weights,
-                builder.capacities[MORPH_WEIGHTS],
-                logical.authored().default_weights(),
-                &mut control,
-            )?;
-            push(
+        let definition_count = self.input.morph_target_definitions().len() as u32;
+        for logical_mesh in 0..self.geometry.logical_meshes.len() {
+            let authored = self.input.logical_meshes().get(logical_mesh).copied();
+            let expected_offset = storage.morph_definitions.len() as u32;
+            let weights_start = storage.morph_weights.len();
+            let definitions = authored.map(|row| row.definitions());
+            write(
                 &mut storage.logical_morphs,
                 builder.capacities[LOGICAL_MORPHS],
-                StoredLogicalMorph {
-                    definitions: TableRange::new(
-                        definitions.offset() as usize,
-                        definitions.count() as usize,
-                    ),
-                    default_weights,
+                &mut control,
+                || {
+                    let (offset, count, weight_count) = match authored {
+                        None => (expected_offset, 0, 0),
+                        Some(row) => {
+                            let range = row.definitions();
+                            let end = u64::from(range.offset()) + u64::from(range.count());
+                            if range.offset() != expected_offset {
+                                return Err(Semantic::MorphDefinitionRangeOrder {
+                                    logical_mesh,
+                                    expected: expected_offset,
+                                    actual: range.offset(),
+                                }
+                                .into());
+                            }
+                            if end > u64::from(definition_count) {
+                                return Err(Semantic::MorphDefinitionRangeOutOfRange {
+                                    logical_mesh,
+                                    offset: range.offset(),
+                                    end,
+                                    definition_count,
+                                }
+                                .into());
+                            }
+                            if row.default_weights().len() != range.count() as usize {
+                                return Err(Semantic::LogicalMorphWidthMismatch {
+                                    logical_mesh,
+                                    definition_count: range.count(),
+                                    default_count: row.default_weights().len(),
+                                }
+                                .into());
+                            }
+                            (range.offset(), range.count(), row.default_weights().len())
+                        }
+                    };
+                    let owned = offset + count;
+                    if logical_mesh + 1 == self.geometry.logical_meshes.len()
+                        && owned != definition_count
+                    {
+                        return Err(Semantic::UnownedMorphDefinitions {
+                            owned,
+                            definition_count,
+                        }
+                        .into());
+                    }
+                    Ok(StoredLogicalMorph {
+                        definitions: TableRange::new(offset as usize, count as usize),
+                        default_weights: TableRange::new(weights_start, weight_count),
+                    })
                 },
-                &mut control,
             )?;
-        }
-        for index in 0..batch.morph_definition_count() as usize {
-            let definition = batch
-                .morph_definition(index)
-                .ok_or(TypedStorageBuildError::Invariant)?;
-            let name = append_name(
-                &mut storage.names,
-                builder.capacities[NAMES],
-                definition.authored().name(),
-                &mut control,
-            )?;
-            push(
-                &mut storage.morph_definitions,
-                builder.capacities[MORPH_DEFINITIONS],
-                StoredMorphDefinition {
-                    logical_mesh: StoredLogicalMeshIndex(definition.logical_mesh()),
-                    target_ordinal: definition.target_ordinal(),
-                    stable_identity: definition.authored().identity(),
-                    name,
-                },
-                &mut control,
-            )?;
-        }
-        for index in 0..batch.primitive_count() as usize {
-            let primitive = batch
-                .primitive(index)
-                .ok_or(TypedStorageBuildError::Invariant)?;
-            let influences = match primitive.authored().influences() {
-                Presence::Absent => None,
-                Presence::Present(rows) => {
-                    Some(builder.append_influences(&mut storage, rows, &mut control)?)
-                }
-            };
-            let target_start = storage.morph_targets.len();
-            for ordinal in 0..primitive.morph_target_count() {
-                let target = primitive
-                    .morph_target(ordinal)
-                    .ok_or(TypedStorageBuildError::Invariant)?;
-                if target.primitive_index() as usize != index
-                    || target.target_ordinal() as usize != ordinal
-                {
-                    return Err(TypedStorageBuildError::Invariant);
-                }
-                let target_index = StoredMorphTargetIndex(
-                    u32::try_from(storage.morph_targets.len())
-                        .map_err(|_| TypedStorageBuildError::Invariant)?,
-                );
-                let delta_start = storage.morph_deltas.len();
-                for delta_index in 0..target.delta_count() {
-                    let delta = target
-                        .delta(delta_index)
-                        .ok_or(TypedStorageBuildError::Invariant)?;
-                    let payload = builder.append_morph_payload(
-                        &mut storage,
-                        delta.authored_payload(),
+            if let Some(authored) = authored {
+                for (target, &weight) in authored.default_weights().iter().enumerate() {
+                    write(
+                        &mut storage.morph_weights,
+                        builder.capacities[MORPH_WEIGHTS],
                         &mut control,
-                    )?;
-                    push(
-                        &mut storage.morph_deltas,
-                        builder.capacities[MORPH_DELTAS],
-                        StoredMorphDelta {
-                            target: target_index,
-                            semantic: delta.semantic(),
-                            payload,
+                        || {
+                            if !weight.is_finite() {
+                                return Err(Semantic::NonFiniteDefaultMorphWeight {
+                                    logical_mesh,
+                                    target,
+                                }
+                                .into());
+                            }
+                            Ok(weight)
                         },
-                        &mut control,
                     )?;
                 }
-                push(
-                    &mut storage.morph_targets,
-                    builder.capacities[MORPH_TARGETS],
-                    StoredMorphTarget {
-                        primitive: target.primitive_index(),
-                        target_ordinal: target.target_ordinal(),
-                        deltas: TableRange::new(delta_start, target.delta_count()),
-                    },
-                    &mut control,
-                )?;
             }
-            push(
-                &mut storage.primitives,
-                builder.capacities[PRIMITIVES],
-                StoredPrimitiveDeformation {
-                    influences,
-                    morph_targets: TableRange::new(target_start, primitive.morph_target_count()),
-                },
+            if let Some(definitions) = definitions {
+                let start = definitions.offset() as usize;
+                let end = start + definitions.count() as usize;
+                let source = self
+                    .input
+                    .morph_target_definitions()
+                    .get(start..end)
+                    .ok_or(TypedStorageBuildError::Invariant)?;
+                for (target, &definition) in source.iter().enumerate() {
+                    let name = definition.name();
+                    let name_start = storage.names.len();
+                    write(
+                        &mut storage.morph_definitions,
+                        builder.capacities[MORPH_DEFINITIONS],
+                        &mut control,
+                        || {
+                            check_name_length(name).map_err(|source| {
+                                Semantic::InvalidMorphTargetName {
+                                    logical_mesh,
+                                    target,
+                                    source,
+                                }
+                            })?;
+                            Ok(StoredMorphDefinition {
+                                logical_mesh: StoredLogicalMeshIndex(logical_mesh as u32),
+                                target_ordinal: target as u32,
+                                stable_identity: definition.identity(),
+                                name: name_range(name_start, name),
+                            })
+                        },
+                    )?;
+                    append_checked_name(
+                        &mut storage.names,
+                        builder.capacities[NAMES],
+                        name,
+                        &mut control,
+                        |source| Semantic::InvalidMorphTargetName {
+                            logical_mesh,
+                            target,
+                            source,
+                        },
+                    )?;
+                }
+            }
+        }
+        if self.geometry.logical_meshes.is_empty() && definition_count != 0 {
+            // There is no logical row into which this ownership check can be folded. A rejected
+            // source still completes its real semantic action, without allocating a fake row.
+            return control
+                .run_unit(|| {
+                    Err(Semantic::UnownedMorphDefinitions {
+                        owned: 0,
+                        definition_count,
+                    }
+                    .into())
+                })
+                .map_err(TypedStorageBuildError::Control)?;
+        }
+        for primitive in 0..self.geometry.primitives.len() {
+            builder.write_primitive(
+                &mut storage,
+                primitive,
+                self.input.primitives().get(primitive).copied(),
                 &mut control,
             )?;
         }
-        for index in 0..batch.mesh_instance_count() as usize {
-            let instance = batch
-                .mesh_instance(index)
-                .ok_or(TypedStorageBuildError::Invariant)?;
-            let morph_weights = match instance.authored().morph_weights() {
-                Presence::Absent => None,
-                Presence::Present(weights) => Some(append(
-                    &mut storage.morph_weights,
-                    builder.capacities[MORPH_WEIGHTS],
-                    weights,
-                    &mut control,
-                )?),
-            };
-            push(
+        for instance in 0..self.geometry.mesh_instances.len() {
+            let authored = self.input.mesh_instances().get(instance).copied();
+            let weight_start = storage.morph_weights.len();
+            write(
                 &mut storage.mesh_instances,
                 builder.capacities[MESH_INSTANCES],
-                StoredMeshInstanceDeformation {
-                    skin: instance.skin().map(|skin| StoredSkinIndex(skin.index())),
-                    morph_weights,
-                },
                 &mut control,
+                || {
+                    let skin = match authored.map(|row| row.skin()) {
+                        None | Some(Presence::Absent) => None,
+                        Some(Presence::Present(skin)) => Some(StoredSkinIndex(skin.index())),
+                    };
+                    let morph_weights = match authored.map(|row| row.morph_weights()) {
+                        None | Some(Presence::Absent) => None,
+                        Some(Presence::Present(weights)) => {
+                            Some(TableRange::new(weight_start, weights.len()))
+                        }
+                    };
+                    Ok(StoredMeshInstanceDeformation {
+                        skin,
+                        morph_weights,
+                    })
+                },
             )?;
+            if let Some(authored) = authored
+                && let Presence::Present(weights) = authored.morph_weights()
+            {
+                for (target, &weight) in weights.iter().enumerate() {
+                    write(
+                        &mut storage.morph_weights,
+                        builder.capacities[MORPH_WEIGHTS],
+                        &mut control,
+                        || {
+                            if !weight.is_finite() {
+                                return Err(Semantic::NonFiniteInstanceMorphWeight {
+                                    instance,
+                                    target,
+                                }
+                                .into());
+                            }
+                            Ok(weight)
+                        },
+                    )?;
+                }
+            }
         }
         let (bytes, allocations) = builder.finish(&storage)?;
         Ok((storage, bytes, allocations))
     }
 }
 
-/// Ephemeral construction capacities. Helpers borrow this one array instead of copying a
-/// large plan through nested calls or retaining its derived envelopes in Scene edit state.
 struct DeformationStorageBuilder {
     capacities: [CapacityPlan; 17],
 }
@@ -512,141 +459,408 @@ impl DeformationStorageBuilder {
         })
     }
 
-    fn append_skin<C: TypedStorageBuildControl>(
+    fn write_skin<C: TypedStorageBuildControl>(
         &self,
         storage: &mut DeformationStorage,
+        skin_index: usize,
         skin: SkinAuthoring<'_>,
-        node_mapping: &[u32],
+        node_map: &[u32],
         control: &mut C,
-    ) -> BuildResult<(), C::Error> {
-        if skin.joints().len() != skin.inverse_bind_matrices().len() {
-            return Err(TypedStorageBuildError::Invariant);
-        }
-        let name = append_name(
+    ) -> DeformationBuildResult<(), C::Error> {
+        let name_start = storage.names.len();
+        let joint_start = storage.joints.len();
+        let bind_start = storage.inverse_bind_matrices.len();
+        write_bounded(
+            &mut storage.skins,
+            self.capacities[SKINS],
+            control,
+            16,
+            || {
+                check_name_length(skin.name()).map_err(|source| Semantic::InvalidSkinName {
+                    skin: skin_index,
+                    source,
+                })?;
+                if skin.joints().len() != skin.inverse_bind_matrices().len() {
+                    return Err(Semantic::InverseBindCountMismatch {
+                        skin: skin_index,
+                        joint_count: skin.joints().len(),
+                        inverse_bind_count: skin.inverse_bind_matrices().len(),
+                    }
+                    .into());
+                }
+                check_skin_spaces(skin_index, skin.matrix_spaces())?;
+                let skeleton_root = match skin.skeleton_root() {
+                    Presence::Absent => None,
+                    Presence::Present(root) => Some(project_node(
+                        root.index(),
+                        node_map,
+                        Semantic::SkeletonRootOutOfRange {
+                            skin: skin_index,
+                            node: root.index(),
+                            node_count: node_map.len(),
+                        },
+                    )?),
+                };
+                Ok(StoredSkin {
+                    name: name_range(name_start, skin.name()),
+                    joints: TableRange::new(joint_start, skin.joints().len()),
+                    inverse_bind_matrices: TableRange::new(
+                        bind_start,
+                        skin.inverse_bind_matrices().len(),
+                    ),
+                    skeleton_root,
+                    matrix_spaces: skin.matrix_spaces(),
+                })
+            },
+        )?;
+        append_checked_name(
             &mut storage.names,
             self.capacities[NAMES],
             skin.name(),
             control,
+            |source| Semantic::InvalidSkinName {
+                skin: skin_index,
+                source,
+            },
         )?;
-        let joint_start = storage.joints.len();
-        for &joint in skin.joints() {
-            let canonical = *node_mapping
-                .get(joint.index() as usize)
-                .filter(|&&index| index != 0)
-                .ok_or(TypedStorageBuildError::Invariant)?;
-            push(
+        for (joint, &node) in skin.joints().iter().enumerate() {
+            write(
                 &mut storage.joints,
                 self.capacities[JOINTS],
-                StoredNodeIndex(canonical),
                 control,
+                || {
+                    project_node(
+                        node.index(),
+                        node_map,
+                        Semantic::JointNodeOutOfRange {
+                            skin: skin_index,
+                            joint,
+                            node: node.index(),
+                            node_count: node_map.len(),
+                        },
+                    )
+                },
             )?;
         }
-        let inverse_bind_matrices = append(
-            &mut storage.inverse_bind_matrices,
-            self.capacities[INVERSE_BIND_MATRICES],
-            skin.inverse_bind_matrices(),
-            control,
-        )?;
-        let skeleton_root = match skin.skeleton_root() {
-            Presence::Absent => None,
-            Presence::Present(root) => Some(StoredNodeIndex(
-                *node_mapping
-                    .get(root.index() as usize)
-                    .filter(|&&index| index != 0)
-                    .ok_or(TypedStorageBuildError::Invariant)?,
-            )),
-        };
-        push(
-            &mut storage.skins,
-            self.capacities[SKINS],
-            StoredSkin {
-                name,
-                joints: TableRange::new(joint_start, skin.joints().len()),
-                inverse_bind_matrices,
-                skeleton_root,
-                matrix_spaces: skin.matrix_spaces(),
-            },
-            control,
-        )
+        for (joint, &matrix) in skin.inverse_bind_matrices().iter().enumerate() {
+            write_bounded(
+                &mut storage.inverse_bind_matrices,
+                self.capacities[INVERSE_BIND_MATRICES],
+                control,
+                16,
+                || {
+                    if !matrix.is_finite() {
+                        return Err(Semantic::NonFiniteInverseBind {
+                            skin: skin_index,
+                            joint,
+                        }
+                        .into());
+                    }
+                    if !matrix.is_affine() {
+                        return Err(Semantic::NonAffineInverseBind {
+                            skin: skin_index,
+                            joint,
+                        }
+                        .into());
+                    }
+                    Ok(matrix)
+                },
+            )?;
+        }
+        Ok(())
     }
 
-    fn append_influences<C: TypedStorageBuildControl>(
+    fn write_primitive<C: TypedStorageBuildControl>(
         &self,
         storage: &mut DeformationStorage,
+        primitive: usize,
+        authored: Option<PrimitiveDeformationAuthoring<'_>>,
+        control: &mut C,
+    ) -> DeformationBuildResult<(), C::Error> {
+        let rows = match authored.map(|row| row.influences()) {
+            None | Some(Presence::Absent) => None,
+            Some(Presence::Present(rows)) => Some(rows),
+        };
+        let target_start = storage.morph_targets.len();
+        let targets = authored.map_or(&[][..], |row| row.morph_targets());
+        let influences = rows.map(|rows| StoredInfluenceRows {
+            vertex_offsets: TableRange::new(
+                storage.influence_vertex_offsets.len(),
+                rows.vertex_offsets().len(),
+            ),
+            influences: TableRange::new(storage.influence_joints.len(), rows.influences().len()),
+        });
+        write(
+            &mut storage.primitives,
+            self.capacities[PRIMITIVES],
+            control,
+            || {
+                Ok(StoredPrimitiveDeformation {
+                    influences,
+                    morph_targets: TableRange::new(target_start, targets.len()),
+                })
+            },
+        )?;
+        if let Some(rows) = rows {
+            self.write_influences(storage, primitive, rows, control)?;
+        }
+        for (target, &authored_target) in targets.iter().enumerate() {
+            let target_index = StoredMorphTargetIndex(storage.morph_targets.len() as u32);
+            let delta_start = storage.morph_deltas.len();
+            write(
+                &mut storage.morph_targets,
+                self.capacities[MORPH_TARGETS],
+                control,
+                || {
+                    Ok(StoredMorphTarget {
+                        primitive: primitive as u32,
+                        target_ordinal: target as u32,
+                        deltas: TableRange::new(delta_start, authored_target.deltas().len()),
+                    })
+                },
+            )?;
+            let mut previous = None;
+            for (delta, &authored_delta) in authored_target.deltas().iter().enumerate() {
+                self.write_delta(
+                    storage,
+                    primitive,
+                    target,
+                    delta,
+                    target_index,
+                    authored_delta,
+                    previous,
+                    control,
+                )?;
+                previous = Some(semantic_ordinal(authored_delta.semantic()));
+            }
+        }
+        Ok(())
+    }
+
+    fn write_influences<C: TypedStorageBuildControl>(
+        &self,
+        storage: &mut DeformationStorage,
+        primitive: usize,
         rows: InfluenceRowsAuthoring<'_>,
         control: &mut C,
-    ) -> BuildResult<StoredInfluenceRows, C::Error> {
-        let vertex_offsets = append(
-            &mut storage.influence_vertex_offsets,
-            self.capacities[INFLUENCE_VERTEX_OFFSETS],
-            rows.vertex_offsets(),
-            control,
-        )?;
-        let start = storage.influence_joints.len();
-        if start != storage.influence_weights.len()
-            || start != storage.influence_source_orders.len()
-        {
-            return Err(TypedStorageBuildError::Invariant);
+    ) -> DeformationBuildResult<(), C::Error> {
+        let influence_count = rows.influences().len() as u32;
+        let offsets = rows.vertex_offsets();
+        for (position, &offset) in offsets.iter().enumerate() {
+            write(
+                &mut storage.influence_vertex_offsets,
+                self.capacities[INFLUENCE_VERTEX_OFFSETS],
+                control,
+                || {
+                    if position == 0 && offset != 0 {
+                        return Err(Semantic::InfluenceFirstOffset {
+                            primitive,
+                            actual: offset,
+                        }
+                        .into());
+                    }
+                    if offset > influence_count {
+                        return Err(Semantic::InfluenceOffsetOutOfRange {
+                            primitive,
+                            position,
+                            offset,
+                            influence_count,
+                        }
+                        .into());
+                    }
+                    if position != 0 && offsets[position - 1] > offset {
+                        return Err(Semantic::InfluenceOffsetOrder {
+                            primitive,
+                            position,
+                            previous: offsets[position - 1],
+                            current: offset,
+                        }
+                        .into());
+                    }
+                    if position + 1 == offsets.len() && offset != influence_count {
+                        return Err(Semantic::InfluenceFinalOffset {
+                            primitive,
+                            expected: influence_count,
+                            actual: offset,
+                        }
+                        .into());
+                    }
+                    Ok(offset)
+                },
+            )?;
         }
-        for &influence in rows.influences() {
-            push(
+        for (influence, &value) in rows.influences().iter().enumerate() {
+            write(
                 &mut storage.influence_joints,
                 self.capacities[INFLUENCE_JOINTS],
-                influence.joint(),
                 control,
+                || Ok(value.joint()),
             )?;
-            push(
+            write(
                 &mut storage.influence_weights,
                 self.capacities[INFLUENCE_WEIGHTS],
-                influence.weight(),
                 control,
+                || {
+                    if !value.weight().is_finite() {
+                        return Err(Semantic::NonFiniteInfluenceWeight {
+                            primitive,
+                            influence,
+                        }
+                        .into());
+                    }
+                    if value.weight() < 0.0 {
+                        return Err(Semantic::NegativeInfluenceWeight {
+                            primitive,
+                            influence,
+                        }
+                        .into());
+                    }
+                    Ok(value.weight())
+                },
             )?;
-            push(
+            write(
                 &mut storage.influence_source_orders,
                 self.capacities[INFLUENCE_SOURCE_ORDERS],
-                influence.source_order(),
                 control,
+                || Ok(value.source_order()),
             )?;
         }
-        Ok(StoredInfluenceRows {
-            vertex_offsets,
-            influences: TableRange::new(start, rows.influences().len()),
-        })
+        Ok(())
     }
 
-    fn append_morph_payload<C: TypedStorageBuildControl>(
+    #[allow(clippy::too_many_arguments)]
+    fn write_delta<C: TypedStorageBuildControl>(
         &self,
         storage: &mut DeformationStorage,
-        payload: MorphDeltaPayloadAuthoring<'_>,
+        primitive: usize,
+        target: usize,
+        delta: usize,
+        target_index: StoredMorphTargetIndex,
+        authored: MorphDeltaAuthoring<'_>,
+        previous: Option<u8>,
         control: &mut C,
-    ) -> BuildResult<StoredMorphDeltaPayload, C::Error> {
-        Ok(match payload {
-            MorphDeltaPayloadAuthoring::Dense { values } => StoredMorphDeltaPayload::Dense(append(
-                &mut storage.morph_values,
-                self.capacities[MORPH_VALUES],
-                values,
-                control,
-            )?),
+    ) -> DeformationBuildResult<(), C::Error> {
+        let semantic = authored.semantic();
+        let value_start = storage.morph_values.len();
+        let index_start = storage.morph_sparse_indices.len();
+        write(
+            &mut storage.morph_deltas,
+            self.capacities[MORPH_DELTAS],
+            control,
+            || {
+                let ordinal = semantic_ordinal(semantic);
+                if let Some(previous) = previous {
+                    if previous == ordinal {
+                        return Err(Semantic::DuplicateMorphSemantic {
+                            primitive,
+                            target,
+                            delta,
+                            semantic,
+                        }
+                        .into());
+                    }
+                    if previous > ordinal {
+                        return Err(Semantic::MorphSemanticOrder {
+                            primitive,
+                            target,
+                            delta,
+                        }
+                        .into());
+                    }
+                }
+                let payload = match authored.payload() {
+                    MorphDeltaPayloadAuthoring::Dense { values } => {
+                        StoredMorphDeltaPayload::Dense(TableRange::new(value_start, values.len()))
+                    }
+                    MorphDeltaPayloadAuthoring::Sparse {
+                        logical_count,
+                        indices,
+                        values,
+                    } => {
+                        if indices.len().checked_mul(3) != Some(values.len()) {
+                            return Err(Semantic::SparseMorphScalarCount {
+                                primitive,
+                                target,
+                                semantic,
+                                index_count: indices.len(),
+                                actual: values.len(),
+                            }
+                            .into());
+                        }
+                        StoredMorphDeltaPayload::Sparse {
+                            logical_count,
+                            indices: TableRange::new(index_start, indices.len()),
+                            values: TableRange::new(value_start, values.len()),
+                        }
+                    }
+                };
+                Ok(StoredMorphDelta {
+                    target: target_index,
+                    semantic,
+                    payload,
+                })
+            },
+        )?;
+        let values = match authored.payload() {
+            MorphDeltaPayloadAuthoring::Dense { values } => values,
             MorphDeltaPayloadAuthoring::Sparse {
                 logical_count,
                 indices,
                 values,
-            } => StoredMorphDeltaPayload::Sparse {
-                logical_count,
-                indices: append(
-                    &mut storage.morph_sparse_indices,
-                    self.capacities[MORPH_SPARSE_INDICES],
-                    indices,
-                    control,
-                )?,
-                values: append(
-                    &mut storage.morph_values,
-                    self.capacities[MORPH_VALUES],
-                    values,
-                    control,
-                )?,
-            },
-        })
+            } => {
+                for (element, &index) in indices.iter().enumerate() {
+                    write(
+                        &mut storage.morph_sparse_indices,
+                        self.capacities[MORPH_SPARSE_INDICES],
+                        control,
+                        || {
+                            if index >= logical_count {
+                                return Err(Semantic::SparseMorphIndexOutOfRange {
+                                    primitive,
+                                    target,
+                                    semantic,
+                                    element,
+                                    index,
+                                    logical_count,
+                                }
+                                .into());
+                            }
+                            if element != 0 && indices[element - 1] >= index {
+                                return Err(Semantic::SparseMorphIndexOrder {
+                                    primitive,
+                                    target,
+                                    semantic,
+                                    element,
+                                }
+                                .into());
+                            }
+                            Ok(index)
+                        },
+                    )?;
+                }
+                values
+            }
+        };
+        for (scalar, &value) in values.iter().enumerate() {
+            write(
+                &mut storage.morph_values,
+                self.capacities[MORPH_VALUES],
+                control,
+                || {
+                    if !value.is_finite() {
+                        return Err(Semantic::NonFiniteMorphDelta {
+                            primitive,
+                            target,
+                            semantic,
+                            scalar,
+                        }
+                        .into());
+                    }
+                    Ok(value)
+                },
+            )?;
+        }
+        Ok(())
     }
 
     fn finish<E>(&self, storage: &DeformationStorage) -> BuildResult<(u64, u64), E> {
@@ -687,6 +901,136 @@ impl DeformationStorageBuilder {
                 self.capacities[MORPH_SPARSE_INDICES],
             )?,
         ])
+    }
+}
+
+/// Capacity is checked before control admits the action; a semantic error returned by that
+/// action consumes its completed unit, while interruption/unwind leaves only the executed prefix.
+fn write<T, C: TypedStorageBuildControl>(
+    values: &mut Vec<T>,
+    capacity: CapacityPlan,
+    control: &mut C,
+    value: impl FnOnce() -> DeformationBuildResult<T, C::Error>,
+) -> DeformationBuildResult<(), C::Error> {
+    write_bounded(values, capacity, control, 1, value)
+}
+
+fn write_bounded<T, C: TypedStorageBuildControl>(
+    values: &mut Vec<T>,
+    capacity: CapacityPlan,
+    control: &mut C,
+    max_cost: u16,
+    value: impl FnOnce() -> DeformationBuildResult<T, C::Error>,
+) -> DeformationBuildResult<(), C::Error> {
+    if values.len() >= capacity.desired_capacity() || values.len() == values.capacity() {
+        return Err(TypedStorageBuildError::Invariant.into());
+    }
+    control
+        .run_bounded_unit(max_cost, || {
+            values.push(value()?);
+            Ok(())
+        })
+        .map_err(TypedStorageBuildError::Control)?
+}
+
+fn project_node<E>(
+    node: u32,
+    node_map: &[u32],
+    error: Semantic,
+) -> DeformationBuildResult<StoredNodeIndex, E> {
+    let canonical = *node_map.get(node as usize).ok_or(error)?;
+    if canonical == 0 {
+        return Err(TypedStorageBuildError::Invariant.into());
+    }
+    Ok(StoredNodeIndex(canonical))
+}
+
+fn check_skin_spaces(skin: usize, spaces: SkinMatrixSpaces) -> Result<(), Semantic> {
+    let canonical = SkinMatrixSpaces::canonical();
+    if spaces.input_position() != canonical.input_position()
+        || spaces.inverse_bind_from() != canonical.inverse_bind_from()
+        || spaces.inverse_bind_to() != canonical.inverse_bind_to()
+        || spaces.current_joint_from() != canonical.current_joint_from()
+        || spaces.current_joint_to() != canonical.current_joint_to()
+        || spaces.output_position() != canonical.output_position()
+    {
+        return Err(Semantic::NonCanonicalSkinMatrixSpaces { skin });
+    }
+    if let Some(correction) = spaces.correction() {
+        if correction.from() != spaces.input_position()
+            || correction.to() != spaces.output_position()
+        {
+            return Err(Semantic::ContradictorySkinCorrectionSpaces {
+                skin,
+                from: correction.from(),
+                to: correction.to(),
+                expected_from: spaces.input_position(),
+                expected_to: spaces.output_position(),
+            });
+        }
+        if !correction.matrix().is_finite() {
+            return Err(Semantic::NonFiniteSkinCorrection { skin });
+        }
+        if !correction.matrix().is_affine() {
+            return Err(Semantic::NonAffineSkinCorrection { skin });
+        }
+    }
+    Ok(())
+}
+
+fn check_name_length(name: Presence<&str>) -> Result<(), EntityNameError> {
+    if let Presence::Present(name) = name
+        && name.len() > MAX_ENTITY_NAME_BYTES
+    {
+        return Err(EntityNameError::TooLong {
+            actual: name.len(),
+            maximum: MAX_ENTITY_NAME_BYTES,
+        });
+    }
+    Ok(())
+}
+
+fn name_range(start: usize, name: Presence<&str>) -> Option<TextRange> {
+    match name {
+        Presence::Absent => None,
+        Presence::Present(name) => Some(TextRange(TableRange::new(start, name.len()))),
+    }
+}
+
+fn append_checked_name<C: TypedStorageBuildControl>(
+    values: &mut Vec<u8>,
+    capacity: CapacityPlan,
+    name: Presence<&str>,
+    control: &mut C,
+    error: impl Fn(EntityNameError) -> Semantic,
+) -> DeformationBuildResult<(), C::Error> {
+    if let Presence::Present(name) = name {
+        for (offset, character) in name.char_indices() {
+            for &byte in &name.as_bytes()[offset..offset + character.len_utf8()] {
+                if values.len() >= capacity.desired_capacity() || values.len() == values.capacity()
+                {
+                    return Err(TypedStorageBuildError::Invariant.into());
+                }
+                control
+                    .run_string_unit(|| -> DeformationBuildResult<(), C::Error> {
+                        if character.is_control() {
+                            return Err(error(EntityNameError::ControlCharacter { offset }).into());
+                        }
+                        values.push(byte);
+                        Ok(())
+                    })
+                    .map_err(TypedStorageBuildError::Control)??;
+            }
+        }
+    }
+    Ok(())
+}
+
+const fn semantic_ordinal(semantic: MorphDeltaSemantic) -> u8 {
+    match semantic {
+        MorphDeltaSemantic::Position => 0,
+        MorphDeltaSemantic::Normal => 1,
+        MorphDeltaSemantic::Tangent => 2,
     }
 }
 

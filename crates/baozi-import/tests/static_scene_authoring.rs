@@ -745,18 +745,46 @@ fn document_profile_matches_explicit_authoring_and_reuses_the_snapshot_digest() 
     let automatic = import(Input::Triangle);
     let explicit = import(Input::ExplicitTriangle);
     assert_eq!(snapshot(&automatic).digest(), snapshot(&explicit).digest());
+    let larger_source = SOURCE.repeat(32 * 1024);
+    let larger = import_with(
+        Input::Triangle,
+        PATH,
+        &larger_source,
+        ResourceLimitsOverlay::default(),
+    )
+    .unwrap();
+    for (report, bytes) in [(&automatic, SOURCE), (&larger, larger_source.as_slice())] {
+        let primary_digest = report
+            .resources()
+            .resource(report.resources().primary())
+            .unwrap()
+            .content_digest()
+            .as_bytes();
+        assert_eq!(primary_digest, <[u8; 32]>::from(Sha256::digest(bytes)));
+        let source = report.scene().source_identities().next().unwrap();
+        assert_eq!(
+            source.content_digest(),
+            Some((
+                baozi_core::DigestAlgorithm::Sha256,
+                primary_digest.as_slice()
+            )),
+        );
+    }
+    // The parser authors identical tables for both inputs. Only the initial snapshot hash
+    // scales with source length; rehashing during completion would double this exact delta.
     assert_eq!(
+        larger
+            .ledger()
+            .dimension(ImportDimension::WorkUnits)
+            .unwrap()
+            .consumed(),
         automatic
             .ledger()
             .dimension(ImportDimension::WorkUnits)
             .unwrap()
-            .consumed(),
-        explicit
-            .ledger()
-            .dimension(ImportDimension::WorkUnits)
-            .unwrap()
-            .consumed(),
-        "automatic provenance must reuse the graph digest without rehashing source bytes",
+            .consumed()
+            + (larger_source.len() - SOURCE.len()) as u64,
+        "source growth must charge exactly one hash pass; provenance must reuse the graph digest",
     );
     assert!(
         automatic

@@ -1,15 +1,14 @@
-//! Direct semantic views over the proof-qualified typed animation owner.
+//! Direct semantic views over the accepted typed animation owner.
 //!
-//! Random reads select one typed row and borrow only its checked ranges. Central validation owns numeric
-//! sample checks belong to actual writes and cross-domain correspondence to final relations; exhaustive reads check ordered
-//! table coverage and exact use of every scalar/name pool. No record codec or row reset remains.
+//! Random reads select one typed row and borrow only its checked ranges. Actual writes own local
+//! sample checks, and final relations own cross-domain correspondence. Exhaustive reads check phase
+//! order and table exhaustion without revalidating shared-pool layout.
 
 use crate::animation::{AnimationExtrapolation, AnimationInterpolation, AnimationTimeDomain};
 use crate::canonical_scene::store::typed_storage::animation::{
     AnimationStorage, StoredAnimationTarget,
 };
 use crate::canonical_scene::store::typed_storage::{StoredNodeIndex, TableRange};
-use crate::canonical_scene::store::validation::NodeSceneValidationProof;
 
 use super::{NodeSceneSemanticResult, invariant};
 
@@ -35,9 +34,9 @@ fn record_row_read() {
     ROWS_READ.with(|count| count.set(count.get() + 1));
 }
 
-/// A borrowed owner and two scalar target-domain bounds, without retaining or copying a proof.
+/// A borrowed owner and two scalar target-domain bounds.
 /// The closed stored targets already resolve node/instance identity. Actual TRS eligibility and
-/// morph width correspondence belong to the immutable Scene's central validation proof.
+/// morph width correspondence belong to the immutable Scene's actual relation closure.
 #[derive(Clone, Copy)]
 pub(in crate::canonical_scene::store) struct NodeSceneAnimationTables<'scene> {
     storage: &'scene AnimationStorage,
@@ -46,15 +45,16 @@ pub(in crate::canonical_scene::store) struct NodeSceneAnimationTables<'scene> {
 }
 
 impl<'scene> NodeSceneAnimationTables<'scene> {
-    pub(in crate::canonical_scene::store) fn try_new(
+    pub(in crate::canonical_scene::store) const fn new(
         storage: &'scene AnimationStorage,
-        proof: &NodeSceneValidationProof,
-    ) -> NodeSceneSemanticResult<Self> {
-        Ok(Self {
+        source_node_count: usize,
+        mesh_instance_count: usize,
+    ) -> Self {
+        Self {
             storage,
-            source_node_count: proof.source_node_count(),
-            mesh_instance_count: proof.mesh_instance_count(),
-        })
+            source_node_count,
+            mesh_instance_count,
+        }
     }
 
     pub(super) fn clip_count(&self) -> usize {

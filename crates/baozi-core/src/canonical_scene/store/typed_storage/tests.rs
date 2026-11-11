@@ -1,8 +1,19 @@
+use std::convert::Infallible;
+
 use super::appearance::{AppearanceRows, StoredMaterial};
+use super::build::TypedStorageBuildControl;
 use super::finite::FiniteScalarPool;
 use super::geometry::relations::{GeometryRelationError, geometry_relation_work};
+use super::node::build::NodeStorageShape;
+use super::node::construction::NodeConstruction;
+use super::spatial::construction::SpatialConstruction;
 use super::validation::TypedStorageValidationControl;
 use super::*;
+use crate::canonical_scene::store::production::{
+    CanonicalAuthoringControl, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, Presence,
+    SpatialAuthoringBatch,
+};
+use crate::{Mat4, SceneSpace, SceneValidationLimits, SceneValidationWork};
 
 #[derive(Default)]
 struct Control {
@@ -176,7 +187,6 @@ fn f64_geometry() -> GeometryStorage {
 /// Actual target rows for geometry relation fixtures, including the synthetic root.
 pub(super) fn relation_nodes(count: usize) -> NodeStorage {
     NodeStorage {
-        transform_scalar_count: count.saturating_sub(1) * 10,
         nodes: (0..count)
             .map(|index| StoredNode {
                 children: TableRange::new(
@@ -186,7 +196,7 @@ pub(super) fn relation_nodes(count: usize) -> NodeStorage {
                 transform: if index == 0 {
                     StoredTransform::Synthetic
                 } else {
-                    StoredTransform::from_authored(AuthoredTransform::identity_trs()).unwrap()
+                    StoredTransform::from_authored(AuthoredTransform::identity_trs())
                 },
                 name: None,
                 camera: None,
@@ -433,39 +443,128 @@ fn every_geometry_relation_action_is_interruptible_before_observation() {
 
 #[test]
 fn ordered_typed_children_and_authored_transform_variants_remain_explicit() {
-    let mut storage = NodeStorage {
-        transform_scalar_count: 26,
-        nodes: vec![
-            StoredNode {
-                children: TableRange::new(0, 2),
-                transform: StoredTransform::Synthetic,
-                name: None,
-                camera: None,
-                light: None,
-            },
-            StoredNode {
-                children: TableRange::new(2, 0),
-                transform: StoredTransform::Matrix(Mat4::IDENTITY),
-                name: Some(TextRange(TableRange::new(0, 0))),
-                camera: None,
-                light: None,
-            },
-            StoredNode {
-                children: TableRange::new(2, 0),
-                transform: StoredTransform::from_authored(AuthoredTransform::identity_trs())
-                    .unwrap(),
-                name: None,
-                camera: None,
-                light: None,
-            },
-        ],
-        children: vec![StoredNodeIndex(1), StoredNodeIndex(2)],
-        names: vec![],
-    };
+    struct ConstructionControl;
+
+    impl CanonicalAuthoringControl for ConstructionControl {
+        type Error = Infallible;
+        type Reservation = u64;
+
+        fn poll(&mut self) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn run_unit<T>(
+            &mut self,
+            _: SceneValidationWork,
+            mut action: impl FnMut() -> T,
+        ) -> Result<T, Self::Error> {
+            Ok(action())
+        }
+
+        fn reserve_scratch(&mut self, bytes: u64) -> Result<u64, Self::Error> {
+            Ok(bytes)
+        }
+
+        fn validate_scratch(&mut self, _: &u64) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn resize_scratch(&mut self, reservation: &mut u64, bytes: u64) -> Result<(), Self::Error> {
+            *reservation = bytes;
+            Ok(())
+        }
+    }
+
+    impl TypedStorageBuildControl for ConstructionControl {
+        type Error = Infallible;
+
+        fn run_unit<T>(&mut self, action: impl FnOnce() -> T) -> Result<T, Self::Error> {
+            Ok(action())
+        }
+
+        fn run_string_unit<T>(&mut self, action: impl FnOnce() -> T) -> Result<T, Self::Error> {
+            Ok(action())
+        }
+    }
+
+    let limits = SceneValidationLimits::default();
+    let mut control = ConstructionControl;
+    let roots = [NodeLocalId::new(1), NodeLocalId::new(0)];
+    let source_nodes = [
+        NodeAuthoringNode::new(
+            Presence::Absent,
+            AuthoredTransform::identity_trs(),
+            Presence::Absent,
+            Presence::Absent,
+        ),
+        NodeAuthoringNode::new(
+            Presence::Absent,
+            AuthoredTransform::try_matrix(Mat4::IDENTITY).unwrap(),
+            Presence::Absent,
+            Presence::Absent,
+        )
+        .with_name(""),
+    ];
+    let construction = NodeConstruction::compile(
+        NodeAuthoringBatch::new(Presence::Present(&roots), &source_nodes),
+        limits,
+        &mut control,
+    )
+    .unwrap();
+    let spatial = SpatialConstruction::measure(
+        SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
+        limits,
+        &mut control,
+    )
+    .unwrap()
+    .build(&mut control)
+    .unwrap()
+    .0;
+    let (storage, bytes, allocations) = construction.build(&spatial, &mut control).unwrap();
+    let shape = NodeStorageShape::for_storage(&storage).unwrap();
+    assert_eq!(shape, construction.storage_shape());
     assert_eq!(
-        storage.validate(&mut Control::default(), 3, 2, 0, &mut [], &mut []),
-        Ok(true)
+        shape
+            .capacities()
+            .map(|capacity| capacity.desired_capacity()),
+        [3, 2, 0]
     );
+    assert_eq!(
+        shape.canonical_bytes().unwrap(),
+        construction.canonical_bytes()
+    );
+    assert_eq!(
+        bytes,
+        (storage.nodes.capacity() * std::mem::size_of::<StoredNode>()
+            + storage.children.capacity() * std::mem::size_of::<StoredNodeIndex>()) as u64
+    );
+    assert_eq!(allocations, 2);
+    assert_eq!(construction.canonical_index_by_local(), [2, 1]);
+    drop(construction);
+    assert_eq!(
+        storage.roots(),
+        Some(&[StoredNodeIndex(1), StoredNodeIndex(2)][..])
+    );
+    assert!(matches!(
+        storage.nodes[0].transform,
+        StoredTransform::Synthetic
+    ));
+    let matrix = storage
+        .source_node(0)
+        .unwrap()
+        .transform
+        .authored()
+        .unwrap();
+    assert_eq!(matrix.authored_matrix(), Some(Mat4::IDENTITY));
+    assert!(matrix.authored_trs().is_none());
+    let trs = storage
+        .source_node(1)
+        .unwrap()
+        .transform
+        .authored()
+        .unwrap();
+    assert!(trs.authored_matrix().is_none());
+    assert!(trs.has_same_authored_bits(AuthoredTransform::identity_trs()));
     assert_eq!(
         storage
             .source_node(0)
@@ -476,9 +575,9 @@ fn ordered_typed_children_and_authored_transform_variants_remain_explicit() {
         Some("")
     );
     assert!(storage.source_node(1).unwrap().name.is_none());
-    storage.children.swap(0, 1);
-    assert_eq!(
-        storage.validate(&mut Control::default(), 3, 2, 0, &mut [], &mut []),
-        Ok(false)
-    );
+    for node in &storage.nodes[1..] {
+        assert_eq!(node.children.get(&storage.children), Some(&[][..]));
+    }
+    assert!(storage.source_node(2).is_none());
+    assert!(storage.source_node(usize::MAX).is_none());
 }

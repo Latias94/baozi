@@ -132,11 +132,11 @@ impl ValidatedScene {
 
     /// Returns the source node count, excluding the internal synthetic root.
     pub fn node_count(&self) -> usize {
-        self.as_node_scene().read_proof().source_node_count()
+        self.as_node_scene().read_nodes().authored_node_count()
     }
 
     pub fn root_count(&self) -> usize {
-        self.as_node_scene().read_proof().source_root_count()
+        self.as_node_scene().read_nodes().source_root_count()
     }
 
     pub fn nodes(

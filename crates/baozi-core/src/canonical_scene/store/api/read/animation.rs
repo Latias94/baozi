@@ -11,10 +11,12 @@ use crate::identity::{
 };
 
 fn tables(scene: &ValidatedScene) -> NodeSceneAnimationTables<'_> {
-    expect_validated(NodeSceneAnimationTables::try_new(
-        scene.as_node_scene().read_animation(),
-        scene.as_node_scene().read_proof(),
-    ))
+    let owner = scene.as_node_scene();
+    NodeSceneAnimationTables::new(
+        owner.read_animation(),
+        owner.read_nodes().authored_node_count(),
+        owner.read_geometry().mesh_instances.len(),
+    )
 }
 
 /// One channel's property and generation-qualified target in the same Scene.

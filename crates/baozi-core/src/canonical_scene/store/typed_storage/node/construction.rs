@@ -1,305 +1,144 @@
-#![allow(
-    clippy::result_large_err,
-    reason = "node authoring failures retain bounded control evidence inline without a failure-path allocation"
-)]
-
-pub(super) mod deformation;
-pub(super) mod spatial;
+//! Linear ordered-forest compilation and the original input it actually compiles.
 
 use std::error::Error;
 use std::fmt;
 
-use baozi_operation::{CapacityPlan, CapacityPlanError};
-use thiserror::Error;
+use baozi_operation::CapacityPlan;
 
-use crate::entity::{AuthoredTransformKind, EntityNameError, validate_entity_name_str};
+use crate::canonical_scene::store::production::CanonicalAuthoringControl;
+use crate::canonical_scene::store::production::input::{
+    NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, Presence,
+};
+use crate::canonical_scene::store::schema::{
+    NODE_SCENE_MATRIX_SCALAR_COUNT, NODE_SCENE_TRS_SCALAR_COUNT,
+};
+use crate::entity::AuthoredTransformKind;
 use crate::{SCENE_VALIDATION_POLL_INTERVAL, SceneValidationLimits, SceneValidationWork};
 
-use super::super::schema::{NODE_SCENE_MATRIX_SCALAR_COUNT, NODE_SCENE_TRS_SCALAR_COUNT};
-use super::super::typed_storage::build::NodeStoragePlan;
-use super::control::CanonicalAuthoringControl;
-use super::input::{NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, Presence};
+use super::build::NodeStorageShape;
+use super::{NodeAuthoringFailure, NodeAuthoringLimit, NodeAuthoringSemanticError};
 
 const MATRIX_SCALARS_PER_NODE: u64 = NODE_SCENE_MATRIX_SCALAR_COUNT as u64;
 const TRS_SCALARS_PER_NODE: u64 = NODE_SCENE_TRS_SCALAR_COUNT as u64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::canonical_scene::store) enum NodeAuthoringLimit {
-    Nodes,
-    Edges,
-    Depth,
-    SemanticCells,
-    References,
-    CanonicalBytes,
-    Work,
-    ScratchBytes,
-}
-
-#[derive(Debug, Error)]
-pub(in crate::canonical_scene::store) enum NodeAuthoringSemanticError {
-    #[error("the authored root list is absent")]
-    RootsAbsent,
-    #[error(
-        "{authored_nodes} authored nodes plus the synthetic root exceed \
-         the u32 canonical node domain"
-    )]
-    NodeDomainTooLarge { authored_nodes: usize },
-    #[error("{limit:?} value {actual} exceeds limit {maximum}")]
-    LimitExceeded {
-        limit: NodeAuthoringLimit,
-        actual: u64,
-        maximum: u64,
-    },
-    #[error("node authoring accounting overflowed for {dimension}")]
-    AccountingOverflow { dimension: &'static str },
-    #[error(
-        "authored transform scalar count {scalar_count} exceeds the u32 canonical sequence domain"
-    )]
-    TransformDomainTooLarge { scalar_count: u64 },
-    #[error(
-        "root reference {root} at roots[{root_index}] is outside authored node count {node_count}"
-    )]
-    RootOutOfRange {
-        root_index: usize,
-        root: u32,
-        node_count: usize,
-    },
-    #[error("root reference {root} repeats at roots[{duplicate_index}]")]
-    DuplicateRoot { root: u32, duplicate_index: usize },
-    #[error("declared root node {root} has parent {parent}")]
-    RootHasParent { root: usize, parent: u32 },
-    #[error("parentless node {node} is absent from the explicit root list")]
-    MissingRoot { node: usize },
-    #[error("parent reference {parent} on node {node} is outside authored node count {node_count}")]
-    ParentOutOfRange {
-        node: usize,
-        parent: u32,
-        node_count: usize,
-    },
-    #[error("node {node} references itself as parent")]
-    SelfParent { node: usize },
-    #[error("node {node} has an invalid display name: {cause}")]
-    InvalidName {
-        node: usize,
-        #[source]
-        cause: EntityNameError,
-    },
-    #[error("node parent graph contains a cycle through node {node}")]
-    Cycle { node: usize },
-    #[error(
-        "child ordinal {ordinal} on node {node} exceeds parent {parent} child count {child_count}"
-    )]
-    ChildOrdinalOutOfRange {
-        node: u32,
-        parent: u32,
-        ordinal: u32,
-        child_count: u32,
-    },
-    #[error(
-        "child ordinal {ordinal} on parent {parent} is assigned to both node {first} and node {duplicate}"
-    )]
-    DuplicateChildOrdinal {
-        parent: u32,
-        ordinal: u32,
-        first: u32,
-        duplicate: u32,
-    },
-    #[error("scratch capacity planning failed for {resource}: {cause}")]
-    ScratchCapacity {
-        resource: &'static str,
-        #[source]
-        cause: CapacityPlanError,
-    },
-    #[error("scratch allocation failed for {resource}")]
-    ScratchAllocation { resource: &'static str },
-}
-
-#[derive(Debug, Error)]
-pub(in crate::canonical_scene::store) enum NodeAuthoringFailure<E>
-where
-    E: Error + Send + Sync + 'static,
-{
-    #[error(transparent)]
-    Semantic(#[from] NodeAuthoringSemanticError),
-    #[error("node authoring validation control failed")]
-    Control(#[source] E),
-}
-
-/// Operation-accounted node semantics paired with the exact authored view that
-/// produced them.
-///
-/// The private constructor keeps source values and compiled facts from sibling
-/// validation runs structurally inseparable. Consumers that need both must use
-/// this paired value rather than accepting two independently supplied inputs.
-#[must_use = "dropping the validated batch releases its compiled-plan reservation"]
-pub(in crate::canonical_scene::store) struct ValidatedNodeBatch<'input, R> {
-    compiled: NodeValidationStorage<R>,
-    input: NodeAuthoringBatch<'input>,
-}
-
-/// Canonical index zero is the implicit synthetic root. `canonical_order`
-/// contains authored local indices only, and `canonical_index_by_local` maps
-/// each local index to a canonical index in `1..canonical_node_count`.
-#[must_use = "dropping the compiled plan releases its scratch reservation"]
-struct NodeValidationStorage<R> {
-    canonical_node_count: u64,
+/// Real graph buffers stay live until their final map consumer finishes.
+/// Fields holding buffers precede their physical reservation in drop order.
+#[must_use = "keep the node map alive through its actual consumers"]
+pub(in crate::canonical_scene::store) struct NodeConstruction<'input, R> {
+    pub(super) input: NodeAuthoringBatch<'input>,
+    pub(super) shape: NodeStorageShape,
     source_root_count: u32,
     reference_count: u64,
-    matrix_scalar_count: u64,
-    trs_scalar_count: u64,
-    node_name_byte_count: u64,
-    canonical_bytes: u64,
-    validation_work: u64,
+    semantic_cells: u64,
+    compilation_work: u64,
     scratch_bytes: u64,
-    // Compiled storage must be destroyed before the reservation covering it.
     canonical_order: Vec<usize>,
     canonical_index_by_local: Vec<u32>,
     child_ranges_by_local: Vec<ChildRange>,
-    #[cfg(test)]
-    storage_drop_probe: Option<StorageDropProbe>,
     reservation: R,
 }
 
-impl<'input, R> ValidatedNodeBatch<'input, R> {
-    const fn new(input: NodeAuthoringBatch<'input>, compiled: NodeValidationStorage<R>) -> Self {
-        Self { compiled, input }
+impl<'input, R> NodeConstruction<'input, R> {
+    pub(in crate::canonical_scene::store) fn compile<C>(
+        input: NodeAuthoringBatch<'input>,
+        limits: SceneValidationLimits,
+        control: &mut C,
+    ) -> Result<Self, NodeAuthoringFailure<C::Error>>
+    where
+        C: CanonicalAuthoringControl<Reservation = R>,
+    {
+        compile(input, limits, control)
     }
 
-    pub(in crate::canonical_scene::store) const fn input(&self) -> NodeAuthoringBatch<'input> {
-        self.input
+    pub(in crate::canonical_scene::store) fn canonical_node_count(&self) -> u64 {
+        self.shape.capacities()[0].desired_capacity() as u64
     }
 
-    pub(in crate::canonical_scene::store) const fn canonical_node_count(&self) -> u64 {
-        self.compiled.canonical_node_count
-    }
-
+    #[cfg(test)]
     pub(in crate::canonical_scene::store) fn authored_node_count(&self) -> usize {
-        self.compiled.canonical_index_by_local.len()
+        self.canonical_index_by_local.len()
     }
 
     pub(in crate::canonical_scene::store) const fn source_root_count(&self) -> u32 {
-        self.compiled.source_root_count
+        self.source_root_count
     }
 
+    /// Includes synthetic-root/parent edges and camera/light attachment targets.
     pub(in crate::canonical_scene::store) const fn reference_count(&self) -> u64 {
-        self.compiled.reference_count
+        self.reference_count
     }
 
-    pub(in crate::canonical_scene::store) const fn matrix_scalar_count(&self) -> u64 {
-        self.compiled.matrix_scalar_count
+    pub(in crate::canonical_scene::store) const fn edge_count(&self) -> u64 {
+        self.reference_count
     }
 
-    pub(in crate::canonical_scene::store) const fn trs_scalar_count(&self) -> u64 {
-        self.compiled.trs_scalar_count
-    }
-
-    pub(in crate::canonical_scene::store) const fn node_name_byte_count(&self) -> u64 {
-        self.compiled.node_name_byte_count
-    }
-
-    pub(in crate::canonical_scene::store) const fn canonical_bytes(&self) -> u64 {
-        self.compiled.canonical_bytes
-    }
-
+    /// Transform scalars plus the spatial attachment contribution 2N + A.
     pub(in crate::canonical_scene::store) const fn semantic_cell_count(&self) -> u64 {
-        self.compiled.matrix_scalar_count + self.compiled.trs_scalar_count
+        self.semantic_cells
     }
 
-    pub(in crate::canonical_scene::store) const fn validation_work(&self) -> u64 {
-        self.compiled.validation_work
+    pub(in crate::canonical_scene::store) fn canonical_bytes(&self) -> u64 {
+        self.shape
+            .canonical_bytes()
+            .expect("node compilation checks footprint arithmetic")
+    }
+
+    pub(in crate::canonical_scene::store) const fn compilation_work(&self) -> u64 {
+        self.compilation_work
+    }
+
+    pub(in crate::canonical_scene::store) fn build_work(&self) -> u64 {
+        self.shape
+            .work()
+            .expect("node compilation checks writer work arithmetic")
+    }
+
+    /// Actual forest actions, node/child row writes, and name-byte writes once each.
+    pub(in crate::canonical_scene::store) fn construction_work(&self) -> u64 {
+        self.compilation_work() + self.build_work()
     }
 
     pub(in crate::canonical_scene::store) const fn scratch_bytes(&self) -> u64 {
-        self.compiled.scratch_bytes
+        self.scratch_bytes
+    }
+
+    pub(in crate::canonical_scene::store) const fn storage_shape(&self) -> NodeStorageShape {
+        self.shape
     }
 
     pub(in crate::canonical_scene::store) fn canonical_order(&self) -> &[usize] {
-        &self.compiled.canonical_order
+        &self.canonical_order
     }
 
     pub(in crate::canonical_scene::store) fn canonical_index_by_local(&self) -> &[u32] {
-        &self.compiled.canonical_index_by_local
+        &self.canonical_index_by_local
     }
 
     pub(in crate::canonical_scene::store) fn child_count_by_local(
         &self,
         local: usize,
     ) -> Option<u32> {
-        self.compiled
-            .child_ranges_by_local
+        self.child_ranges_by_local
             .get(local)
             .map(|range| range.count)
     }
-
-    #[cfg(test)]
-    pub(super) fn install_storage_drop_probe(&mut self, stage: std::rc::Rc<std::cell::Cell<u8>>) {
-        self.compiled.storage_drop_probe = Some(StorageDropProbe(stage));
-    }
-
-    #[cfg(test)]
-    pub(super) fn into_compiled_facts_for_test(self) -> (usize, u32, Vec<usize>, Vec<u32>, R) {
-        let NodeValidationStorage {
-            canonical_index_by_local,
-            canonical_order,
-            child_ranges_by_local,
-            source_root_count,
-            reservation,
-            ..
-        } = self.compiled;
-        let authored_node_count = canonical_index_by_local.len();
-        drop(child_ranges_by_local);
-        (
-            authored_node_count,
-            source_root_count,
-            canonical_order,
-            canonical_index_by_local,
-            reservation,
-        )
-    }
 }
 
-impl<R> fmt::Debug for NodeValidationStorage<R> {
+impl<R> fmt::Debug for NodeConstruction<'_, R> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("NodeValidationStorage")
-            .field("canonical_node_count", &self.canonical_node_count)
+            .debug_struct("NodeConstruction")
+            .field("input", &self.input)
+            .field("shape", &self.shape)
             .field("source_root_count", &self.source_root_count)
             .field("reference_count", &self.reference_count)
-            .field("matrix_scalar_count", &self.matrix_scalar_count)
-            .field("trs_scalar_count", &self.trs_scalar_count)
-            .field("node_name_byte_count", &self.node_name_byte_count)
+            .field("semantic_cells", &self.semantic_cells)
+            .field("compilation_work", &self.compilation_work)
+            .field("scratch_bytes", &self.scratch_bytes)
             .field("canonical_order", &self.canonical_order)
             .field("canonical_index_by_local", &self.canonical_index_by_local)
             .field("child_ranges_by_local", &self.child_ranges_by_local)
-            .field("canonical_bytes", &self.canonical_bytes)
-            .field("validation_work", &self.validation_work)
-            .field("scratch_bytes", &self.scratch_bytes)
-            .field("reservation", &"<held>")
-            .finish()
-    }
-}
-
-impl<R> fmt::Debug for ValidatedNodeBatch<'_, R> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ValidatedNodeBatch")
-            .field("input", &self.input)
-            .field("compiled", &self.compiled)
-            .finish()
-    }
-}
-
-#[cfg(test)]
-struct StorageDropProbe(std::rc::Rc<std::cell::Cell<u8>>);
-
-#[cfg(test)]
-impl Drop for StorageDropProbe {
-    fn drop(&mut self) {
-        assert_eq!(
-            self.0.replace(1),
-            0,
-            "compiled node storage must begin the coupled drop sequence"
-        );
+            .finish_non_exhaustive()
     }
 }
 
@@ -321,7 +160,7 @@ struct ChildRange {
     count: u32,
 }
 
-struct ValidationStorage<R> {
+struct CompilationStorage<R> {
     canonical_order: Vec<usize>,
     canonical_index_by_local: Vec<u32>,
     visit_state_by_local: Vec<VisitState>,
@@ -331,10 +170,10 @@ struct ValidationStorage<R> {
     reservation: R,
 }
 
-type ValidationResult<T, C> =
+type CompilationResult<T, C> =
     Result<T, NodeAuthoringFailure<<C as CanonicalAuthoringControl>::Error>>;
 
-struct ValidationContext<'control, C: CanonicalAuthoringControl> {
+struct CompilationContext<'control, C: CanonicalAuthoringControl> {
     control: &'control mut C,
     limits: SceneValidationLimits,
     work: u64,
@@ -342,11 +181,10 @@ struct ValidationContext<'control, C: CanonicalAuthoringControl> {
     edges: u64,
     references: u64,
     semantic_cells: u64,
-    matrix_scalars: u64,
-    trs_scalars: u64,
+    transform_scalars: u64,
 }
 
-impl<'control, C: CanonicalAuthoringControl> ValidationContext<'control, C> {
+impl<'control, C: CanonicalAuthoringControl> CompilationContext<'control, C> {
     const fn new(limits: SceneValidationLimits, control: &'control mut C) -> Self {
         Self {
             control,
@@ -356,22 +194,21 @@ impl<'control, C: CanonicalAuthoringControl> ValidationContext<'control, C> {
             edges: 0,
             references: 0,
             semantic_cells: 0,
-            matrix_scalars: 0,
-            trs_scalars: 0,
+            transform_scalars: 0,
         }
     }
 
-    fn poll_now(&mut self) -> ValidationResult<(), C> {
+    fn poll_now(&mut self) -> CompilationResult<(), C> {
         self.control.poll().map_err(NodeAuthoringFailure::Control)?;
         self.work_since_poll = 0;
         Ok(())
     }
 
-    fn finish(&mut self) -> ValidationResult<(), C> {
+    fn finish(&mut self) -> CompilationResult<(), C> {
         self.poll_now()
     }
 
-    fn ensure_work_capacity(&self, amount: u64) -> ValidationResult<u64, C> {
+    fn ensure_work_capacity(&self, amount: u64) -> CompilationResult<u64, C> {
         let final_work = self.work.checked_add(amount).ok_or(
             NodeAuthoringSemanticError::AccountingOverflow {
                 dimension: "validation work",
@@ -385,7 +222,7 @@ impl<'control, C: CanonicalAuthoringControl> ValidationContext<'control, C> {
         &mut self,
         kind: SceneValidationWork,
         action: impl FnMut() -> R,
-    ) -> ValidationResult<R, C> {
+    ) -> CompilationResult<R, C> {
         let final_work = self.ensure_work_capacity(1)?;
         let outcome = self
             .control
@@ -407,88 +244,68 @@ impl<'control, C: CanonicalAuthoringControl> ValidationContext<'control, C> {
         &mut self,
         kind: SceneValidationWork,
         action: impl FnMut() -> Result<R, NodeAuthoringSemanticError>,
-    ) -> ValidationResult<R, C> {
+    ) -> CompilationResult<R, C> {
         self.run_unit(kind, action)?
             .map_err(NodeAuthoringFailure::Semantic)
     }
 
-    fn add_relation(&mut self) -> ValidationResult<(), C> {
-        let edges = self.edges;
-        let maximum_edges = self.limits.max_edges();
-        self.edges = self.run_semantic_unit(SceneValidationWork::GraphEdge, || {
-            let next = edges
-                .checked_add(1)
-                .ok_or(NodeAuthoringSemanticError::AccountingOverflow { dimension: "edges" })?;
-            check_limit(NodeAuthoringLimit::Edges, next, maximum_edges)?;
-            Ok(next)
-        })?;
-
-        let references = self.references;
-        let maximum_references = self.limits.max_references();
-        self.references = self.run_semantic_unit(SceneValidationWork::Reference, || {
-            let next = references.checked_add(1).ok_or(
-                NodeAuthoringSemanticError::AccountingOverflow {
-                    dimension: "references",
-                },
-            )?;
-            check_limit(NodeAuthoringLimit::References, next, maximum_references)?;
-            Ok(next)
-        })?;
+    fn add_relation(&mut self, count: u64) -> CompilationResult<(), C> {
+        let edges = self
+            .edges
+            .checked_add(count)
+            .ok_or(NodeAuthoringSemanticError::AccountingOverflow { dimension: "edges" })?;
+        let references = self.references.checked_add(count).ok_or(
+            NodeAuthoringSemanticError::AccountingOverflow {
+                dimension: "references",
+            },
+        )?;
+        check_limit(NodeAuthoringLimit::Edges, edges, self.limits.max_edges())?;
+        check_limit(
+            NodeAuthoringLimit::References,
+            references,
+            self.limits.max_references(),
+        )?;
+        self.edges = edges;
+        self.references = references;
         Ok(())
     }
 
-    fn add_transform(&mut self, kind: AuthoredTransformKind) -> ValidationResult<(), C> {
-        let scalar_count = match kind {
+    fn add_descriptor(
+        &mut self,
+        kind: AuthoredTransformKind,
+        attachments: u64,
+    ) -> CompilationResult<(), C> {
+        let scalars = match kind {
             AuthoredTransformKind::Matrix => MATRIX_SCALARS_PER_NODE,
             AuthoredTransformKind::Trs => TRS_SCALARS_PER_NODE,
         };
-        self.ensure_work_capacity(scalar_count)?;
-
-        let mut matrix_scalars = self.matrix_scalars;
-        let mut trs_scalars = self.trs_scalars;
-        let mut semantic_cells = self.semantic_cells;
-        let maximum_semantic_cells = self.limits.max_payload_cells();
-        for _ in 0..scalar_count {
-            (matrix_scalars, trs_scalars, semantic_cells) =
-                self.run_semantic_unit(SceneValidationWork::PayloadCell, || {
-                    let next_matrix_scalars = if kind == AuthoredTransformKind::Matrix {
-                        matrix_scalars.checked_add(1).ok_or(
-                            NodeAuthoringSemanticError::AccountingOverflow {
-                                dimension: "matrix scalars",
-                            },
-                        )?
-                    } else {
-                        matrix_scalars
-                    };
-                    let next_trs_scalars = if kind == AuthoredTransformKind::Trs {
-                        trs_scalars.checked_add(1).ok_or(
-                            NodeAuthoringSemanticError::AccountingOverflow {
-                                dimension: "TRS scalars",
-                            },
-                        )?
-                    } else {
-                        trs_scalars
-                    };
-                    let next_semantic_cells = semantic_cells.checked_add(1).ok_or(
-                        NodeAuthoringSemanticError::AccountingOverflow {
-                            dimension: "semantic cells",
-                        },
-                    )?;
-                    if next_semantic_cells > u64::from(u32::MAX) {
-                        return Err(NodeAuthoringSemanticError::TransformDomainTooLarge {
-                            scalar_count: next_semantic_cells,
-                        });
-                    }
-                    check_limit(
-                        NodeAuthoringLimit::SemanticCells,
-                        next_semantic_cells,
-                        maximum_semantic_cells,
-                    )?;
-                    Ok((next_matrix_scalars, next_trs_scalars, next_semantic_cells))
-                })?;
+        let transform_scalars = self.transform_scalars.checked_add(scalars).ok_or(
+            NodeAuthoringSemanticError::AccountingOverflow {
+                dimension: "canonical transform scalars",
+            },
+        )?;
+        if transform_scalars > u64::from(u32::MAX) {
+            return Err(NodeAuthoringSemanticError::TransformDomainTooLarge {
+                scalar_count: transform_scalars,
+            }
+            .into());
         }
-        self.matrix_scalars = matrix_scalars;
-        self.trs_scalars = trs_scalars;
+        // Both attachment slots and each present target contribute logical cells.
+        // They move here from spatial measurement and enter the Scene aggregate once.
+        let semantic_cells = self
+            .semantic_cells
+            .checked_add(scalars)
+            .and_then(|cells| cells.checked_add(2 + attachments))
+            .ok_or(NodeAuthoringSemanticError::AccountingOverflow {
+                dimension: "node semantic cells",
+            })?;
+        check_limit(
+            NodeAuthoringLimit::SemanticCells,
+            semantic_cells,
+            self.limits.max_payload_cells(),
+        )?;
+        self.add_relation(attachments)?;
+        self.transform_scalars = transform_scalars;
         self.semantic_cells = semantic_cells;
         Ok(())
     }
@@ -502,7 +319,7 @@ impl<'control, C: CanonicalAuthoringControl> ValidationContext<'control, C> {
             .map_err(|cause| NodeAuthoringSemanticError::ScratchCapacity { resource, cause })
     }
 
-    fn reserve_scratch(&mut self, bytes: u64) -> ValidationResult<C::Reservation, C> {
+    fn reserve_scratch(&mut self, bytes: u64) -> CompilationResult<C::Reservation, C> {
         enforce_limit::<C::Error>(
             NodeAuthoringLimit::ScratchBytes,
             bytes,
@@ -522,7 +339,7 @@ impl<'control, C: CanonicalAuthoringControl> ValidationContext<'control, C> {
         &mut self,
         reservation: &mut C::Reservation,
         bytes: u64,
-    ) -> ValidationResult<(), C> {
+    ) -> CompilationResult<(), C> {
         enforce_limit::<C::Error>(
             NodeAuthoringLimit::ScratchBytes,
             bytes,
@@ -555,7 +372,7 @@ impl<'control, C: CanonicalAuthoringControl> ValidationContext<'control, C> {
         values: &mut Vec<T>,
         count: usize,
         value: T,
-    ) -> ValidationResult<(), C> {
+    ) -> CompilationResult<(), C> {
         let remaining = count.checked_sub(values.len()).ok_or(
             NodeAuthoringSemanticError::AccountingOverflow {
                 dimension: "scratch fill length",
@@ -569,26 +386,12 @@ impl<'control, C: CanonicalAuthoringControl> ValidationContext<'control, C> {
     }
 }
 
-pub(in crate::canonical_scene::store) fn validate_node_batch_with_control<'input, C>(
+fn compile<'input, C: CanonicalAuthoringControl>(
     input: NodeAuthoringBatch<'input>,
     limits: SceneValidationLimits,
     control: &mut C,
-) -> Result<ValidatedNodeBatch<'input, C::Reservation>, NodeAuthoringFailure<C::Error>>
-where
-    C: CanonicalAuthoringControl,
-{
-    validate_node_batch_inner(input, limits, control)
-}
-
-fn validate_node_batch_inner<'input, C>(
-    input: NodeAuthoringBatch<'input>,
-    limits: SceneValidationLimits,
-    control: &mut C,
-) -> Result<ValidatedNodeBatch<'input, C::Reservation>, NodeAuthoringFailure<C::Error>>
-where
-    C: CanonicalAuthoringControl,
-{
-    let mut context = ValidationContext::new(limits, control);
+) -> Result<NodeConstruction<'input, C::Reservation>, NodeAuthoringFailure<C::Error>> {
+    let mut context = CompilationContext::new(limits, control);
     context.poll_now()?;
 
     let nodes = input.nodes();
@@ -661,7 +464,7 @@ where
     )?;
     context.resize_scratch(&mut reservation, scratch_actual)?;
 
-    let mut storage = ValidationStorage {
+    let mut storage = CompilationStorage {
         canonical_order,
         canonical_index_by_local,
         visit_state_by_local,
@@ -711,37 +514,18 @@ where
             )? = VisitState::Depth(2);
             Ok(())
         })?;
-        context.add_relation()?;
+        context.add_relation(1)?;
     }
 
     let mut node_name_byte_count = 0_u64;
     for (node_index, node) in nodes.iter().copied().enumerate() {
-        let name_byte_count = context.run_semantic_unit(SceneValidationWork::Entity, || {
-            let Presence::Present(name) = node.name() else {
-                return Ok(0_u64);
-            };
-            validate_entity_name_str(name).map_err(|cause| {
-                NodeAuthoringSemanticError::InvalidName {
-                    node: node_index,
-                    cause,
-                }
-            })?;
-            u64::try_from(name.len()).map_err(|_| NodeAuthoringSemanticError::AccountingOverflow {
-                dimension: "node name bytes",
-            })
-        })?;
-        node_name_byte_count = node_name_byte_count.checked_add(name_byte_count).ok_or(
-            NodeAuthoringSemanticError::AccountingOverflow {
-                dimension: "node name bytes",
-            },
-        )?;
-        let has_parent_relation =
+        let (has_parent_relation, name_byte_count, attachments) =
             context.run_semantic_unit(SceneValidationWork::GraphNode, || {
                 let declared_root = matches!(
                     storage.visit_state_by_local.get(node_index),
                     Some(VisitState::Depth(2))
                 );
-                match (declared_root, node.parent()) {
+                let has_parent = match (declared_root, node.parent()) {
                     (true, Presence::Absent) => Ok(false),
                     (true, Presence::Present(parent)) => {
                         Err(NodeAuthoringSemanticError::RootHasParent {
@@ -768,12 +552,24 @@ where
                         }
                         Ok(true)
                     }
-                }
+                }?;
+                let name_bytes = match node.name() {
+                    Presence::Absent => 0,
+                    Presence::Present(name) => usize_to_u64(name.len(), "node name bytes")?,
+                };
+                let attachments = u64::from(matches!(node.camera(), Presence::Present(_)))
+                    + u64::from(matches!(node.light(), Presence::Present(_)));
+                Ok((has_parent, name_bytes, attachments))
             })?;
         if has_parent_relation {
-            context.add_relation()?;
+            context.add_relation(1)?;
         }
-        context.add_transform(node.authored_transform().kind())?;
+        node_name_byte_count = node_name_byte_count.checked_add(name_byte_count).ok_or(
+            NodeAuthoringSemanticError::AccountingOverflow {
+                dimension: "node name bytes",
+            },
+        )?;
+        context.add_descriptor(node.authored_transform().kind(), attachments)?;
     }
 
     for start in 0..nodes.len() {
@@ -846,20 +642,36 @@ where
 
     compile_canonical_breadth_first_order(nodes, roots, &mut storage, &mut context)?;
 
-    context
-        .matrix_scalars
-        .checked_add(context.trs_scalars)
-        .ok_or(NodeAuthoringSemanticError::AccountingOverflow {
-            dimension: "canonical transform scalars",
-        })?;
-    let canonical_bytes = NodeStoragePlan::canonical_bytes_for_shape(
+    let shape = NodeStorageShape::for_shape(
         canonical_node_count,
-        context.references,
+        authored_node_count,
         node_name_byte_count,
     )
     .map_err(|_| NodeAuthoringSemanticError::AccountingOverflow {
         dimension: "initialized typed node footprint",
     })?;
+    let canonical_bytes =
+        shape
+            .canonical_bytes()
+            .map_err(|_| NodeAuthoringSemanticError::AccountingOverflow {
+                dimension: "initialized typed node footprint",
+            })?;
+    let construction_work =
+        context
+            .work
+            .checked_add(shape.work().map_err(|_| {
+                NodeAuthoringSemanticError::AccountingOverflow {
+                    dimension: "node writer work",
+                }
+            })?)
+            .ok_or(NodeAuthoringSemanticError::AccountingOverflow {
+                dimension: "node construction work",
+            })?;
+    enforce_limit::<C::Error>(
+        NodeAuthoringLimit::Work,
+        construction_work,
+        limits.max_work(),
+    )?;
     enforce_limit::<C::Error>(
         NodeAuthoringLimit::CanonicalBytes,
         canonical_bytes,
@@ -870,7 +682,7 @@ where
         [order_bytes, index_bytes, child_range_bytes],
         "compiled node plan",
     )?;
-    let ValidationStorage {
+    let CompilationStorage {
         canonical_order,
         canonical_index_by_local,
         visit_state_by_local,
@@ -881,34 +693,30 @@ where
     drop(visit_state_by_local);
     drop(ordered_children);
 
-    let mut compiled = NodeValidationStorage {
-        canonical_node_count,
+    let mut construction = NodeConstruction {
+        input,
+        shape,
         source_root_count,
         reference_count: context.references,
-        matrix_scalar_count: context.matrix_scalars,
-        trs_scalar_count: context.trs_scalars,
-        node_name_byte_count,
-        canonical_bytes,
-        validation_work: context.work,
+        semantic_cells: context.semantic_cells,
+        compilation_work: context.work,
         scratch_bytes: retained_bytes,
         canonical_order,
         canonical_index_by_local,
         child_ranges_by_local,
-        #[cfg(test)]
-        storage_drop_probe: None,
         reservation,
     };
-    context.resize_scratch(&mut compiled.reservation, retained_bytes)?;
+    context.resize_scratch(&mut construction.reservation, retained_bytes)?;
     context.finish()?;
-    Ok(ValidatedNodeBatch::new(input, compiled))
+    Ok(construction)
 }
 
 fn compile_canonical_breadth_first_order<C, R>(
     nodes: &[NodeAuthoringNode],
     roots: &[NodeLocalId],
-    storage: &mut ValidationStorage<R>,
-    context: &mut ValidationContext<'_, C>,
-) -> ValidationResult<(), C>
+    storage: &mut CompilationStorage<R>,
+    context: &mut CompilationContext<'_, C>,
+) -> CompilationResult<(), C>
 where
     C: CanonicalAuthoringControl,
 {

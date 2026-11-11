@@ -12,7 +12,8 @@ use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
 use crate::canonical_scene::store::typed_storage::{
     StoredLogicalMesh, StoredLogicalMeshIndex, StoredMeshInstance, StoredNode, StoredNodeIndex,
 };
-use crate::math::{Mat4, Quat, Vec3};
+use crate::entity::AuthoredTransform;
+use crate::math::Mat4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Interrupted(u64);
@@ -71,18 +72,15 @@ fn fixture() -> Fixture {
         camera: None,
         light: None,
     };
-    let trs = StoredTransform::Trs {
-        translation: Vec3::ZERO,
-        rotation: Quat::IDENTITY,
-        scale: Vec3::new(1.0, 1.0, 1.0),
-    };
+    let trs = StoredTransform::from_authored(AuthoredTransform::identity_trs());
     let nodes = NodeStorage {
-        transform_scalar_count: 36,
         nodes: vec![
             node(StoredTransform::Synthetic, TableRange::new(0, 3)),
             node(trs, TableRange::new(3, 0)),
             node(
-                StoredTransform::Matrix(Mat4::IDENTITY),
+                StoredTransform::from_authored(
+                    AuthoredTransform::try_matrix(Mat4::IDENTITY).unwrap(),
+                ),
                 TableRange::new(3, 0),
             ),
             node(trs, TableRange::new(3, 0)),

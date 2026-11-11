@@ -1,19 +1,21 @@
-use crate::canonical_scene::store::production::plan::spatial::{
-    SpatialAuthoringFailure, SpatialAuthoringSemanticError, validate_spatial_batch_with_control,
-};
-use crate::canonical_scene::store::production::scene::node_limits_after_spatial;
 use crate::canonical_scene::store::production::{
-    CameraLocalId, LightLocalId, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, NodeParent,
-    Presence, SpatialAuthoringBatch,
+    CameraLocalId, CanonicalAuthoringControl, LightLocalId, NodeAuthoringNode, NodeLocalId,
+    NodeParent, Presence, SpatialAuthoringBatch, SpatialAuthoringSemanticError,
+    SpatialConstruction, remaining_limits_after, spatial_metrics,
 };
+use crate::canonical_scene::store::typed_storage::node::build::NodeStorageBuildError;
+use crate::canonical_scene::store::typed_storage::spatial::relations::{
+    spatial_relation_work, validate_placement_relations,
+};
+use crate::canonical_scene::store::typed_storage::spatial::{SpatialRelationError, SpatialStorage};
 use crate::entity::{
     AuthoredTransform, CameraProjection, LightDefinition, LightEmission, LightKind,
 };
 use crate::math::Color;
 use crate::scene_space::SceneSpace;
-use crate::{LocalAxes, SceneValidationLimits};
+use crate::{LocalAxes, SceneValidationLimits, SceneValidationWork};
 
-use super::TestControl;
+use super::{TestControl, compile, parent};
 
 fn camera() -> CameraProjection {
     CameraProjection::perspective(LocalAxes::STANDARD, 1.0, Some(16.0 / 9.0), 0.1, Some(100.0))
@@ -33,23 +35,23 @@ fn node(
     NodeAuthoringNode::new(parent, AuthoredTransform::identity_trs(), camera, light)
 }
 
-fn semantic_error(
-    result: Result<
-        super::super::plan::spatial::ValidatedSpatialBatch<'_, super::TestReservation>,
-        SpatialAuthoringFailure<super::TestControlError>,
-    >,
-) -> SpatialAuthoringSemanticError {
-    match result {
-        Err(SpatialAuthoringFailure::Semantic(error)) => error,
-        Err(SpatialAuthoringFailure::Control(error)) => {
-            panic!("expected spatial semantic error, got control error {error:?}")
-        }
-        Ok(_) => panic!("expected spatial authoring rejection"),
+fn build_spatial(input: SpatialAuthoringBatch<'_>, control: &mut TestControl) -> SpatialStorage {
+    SpatialConstruction::measure(input, SceneValidationLimits::default(), control)
+        .expect("spatial definitions must be measurable")
+        .build(control)
+        .expect("actual spatial definitions must build")
+        .0
+}
+
+fn initialize_placements(cameras: &mut [u32], lights: &mut [u32], control: &mut TestControl) {
+    for count in cameras.iter_mut().chain(lights.iter_mut()) {
+        CanonicalAuthoringControl::run_unit(control, SceneValidationWork::Traversal, || *count = 0)
+            .expect("placement initialization must use the original control");
     }
 }
 
 #[test]
-fn multiple_node_placements_are_preserved_for_each_spatial_object() {
+fn multiple_node_placements_are_preserved_for_each_actual_spatial_object() {
     let roots = [NodeLocalId::new(0)];
     let nodes = [
         node(
@@ -58,7 +60,7 @@ fn multiple_node_placements_are_preserved_for_each_spatial_object() {
             Presence::Present(LightLocalId::new(0)),
         ),
         node(
-            Presence::Present(NodeParent::new(NodeLocalId::new(0), 0)),
+            parent(0, 0),
             Presence::Present(CameraLocalId::new(0)),
             Presence::Present(LightLocalId::new(0)),
         ),
@@ -70,55 +72,68 @@ fn multiple_node_placements_are_preserved_for_each_spatial_object() {
         emission(),
     )];
     let mut control = TestControl::default();
-
-    let validated = validate_spatial_batch_with_control(
+    let spatial = SpatialConstruction::measure(
         SpatialAuthoringBatch::new(&SceneSpace::STANDARD_TARGET, &cameras, &lights),
-        NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
         SceneValidationLimits::default(),
         &mut control,
     )
-    .expect("multiple placements are valid canonical spatial semantics");
+    .expect("spatial measurement depends only on definitions");
+    assert_eq!(spatial.camera_count(), 1);
+    assert_eq!(spatial.light_count(), 1);
+    assert_eq!(spatial.edge_count(), 0);
+    assert_eq!(spatial.reference_count(), 0);
+    assert_eq!(spatial.semantic_cell_count(), 8 + 9 + 10);
+    assert_eq!(control.reserves, 0);
+    let spatial = spatial
+        .build(&mut control)
+        .expect("spatial definitions must build")
+        .0;
+    let construction = compile(
+        Presence::Present(&roots),
+        &nodes,
+        SceneValidationLimits::default(),
+        &mut control,
+    )
+    .expect("multiple placements must compile without deduplication");
+    assert_eq!(construction.edge_count(), 2 + 4);
+    assert_eq!(construction.reference_count(), 2 + 4);
+    assert_eq!(construction.semantic_cell_count(), 20 + 2 * 2 + 4);
+    let actual = construction
+        .build(&spatial, &mut control)
+        .expect("all camera and light references address actual definitions")
+        .0;
+    drop(construction);
+    assert_eq!(control.live.get(), 0);
+    assert_eq!(spatial.cameras, cameras);
+    assert_eq!(spatial.lights, lights);
+    for row in &actual.nodes[1..] {
+        assert_eq!(row.camera, Some(0));
+        assert_eq!(row.light, Some(0));
+    }
 
-    assert_eq!(validated.camera_count(), 1);
-    assert_eq!(validated.light_count(), 1);
-    assert_eq!(validated.edge_count(), 4);
-    assert_eq!(validated.reference_count(), 4);
-    assert_eq!(validated.semantic_cell_count(), 35);
-}
-
-#[test]
-fn compiled_spatial_facts_do_not_borrow_authored_storage() {
-    let mut control = TestControl::default();
-    let compiled = {
-        let roots = vec![NodeLocalId::new(0)];
-        let nodes = vec![node(
-            Presence::Absent,
-            Presence::Present(CameraLocalId::new(0)),
-            Presence::Absent,
-        )];
-        let cameras = vec![camera()];
-
-        validate_spatial_batch_with_control(
-            SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &cameras, &[]),
-            NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
-            SceneValidationLimits::default(),
+    let mut camera_placements = [u32::MAX];
+    let mut light_placements = [u32::MAX];
+    let before_relations = control.work;
+    initialize_placements(&mut camera_placements, &mut light_placements, &mut control);
+    assert_eq!(
+        validate_placement_relations(
+            &actual,
+            &spatial,
+            &mut camera_placements,
+            &mut light_placements,
             &mut control,
         )
-        .expect("temporary authored storage must compile into owned spatial facts")
-        .into_compiled_facts_for_test()
-    };
-
-    assert_eq!(compiled.0, 1);
-    assert_eq!(compiled.1, 0);
-    assert_eq!(compiled.2, 1);
-    assert_eq!(compiled.3, 1);
-
-    drop(compiled);
-    assert_eq!(control.live.get(), 0);
+        .expect("placement actions must succeed"),
+        Ok(true)
+    );
+    assert_eq!(camera_placements, [2]);
+    assert_eq!(light_placements, [2]);
+    assert_eq!(spatial_relation_work(&actual, &spatial), Some(4));
+    assert_eq!(control.work - before_relations, 2 + 4);
 }
 
 #[test]
-fn transient_spatial_scratch_does_not_reduce_later_node_scratch() {
+fn spatial_measurement_preserves_the_full_later_node_graph_scratch_allowance() {
     let roots = [NodeLocalId::new(0)];
     let nodes = [node(
         Presence::Absent,
@@ -127,162 +142,234 @@ fn transient_spatial_scratch_does_not_reduce_later_node_scratch() {
     )];
     let cameras = [camera()];
     let defaults = SceneValidationLimits::default();
-
-    let mut baseline_spatial_control = TestControl::default();
-    let baseline_spatial = validate_spatial_batch_with_control(
-        SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &cameras, &[]),
-        NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
-        defaults,
-        &mut baseline_spatial_control,
-    )
-    .expect("camera placement scratch should validate under default limits");
-    let spatial_peak = baseline_spatial.peak_scratch_bytes();
-    assert!(spatial_peak > 0);
-    assert_eq!(baseline_spatial_control.peak_bytes(), spatial_peak);
-    assert_eq!(baseline_spatial.scratch_bytes(), 0);
-    drop(baseline_spatial);
-    assert_eq!(baseline_spatial_control.live.get(), 0);
-
-    let mut baseline_node_control = TestControl::default();
-    let baseline_nodes = super::validate(
+    let mut baseline_control = TestControl::default();
+    let baseline = compile(
         Presence::Present(&roots),
         &nodes,
         defaults,
-        &mut baseline_node_control,
+        &mut baseline_control,
     )
-    .expect("node scratch should validate under default limits");
-    let node_retained = baseline_nodes.scratch_bytes();
-    let node_peak = baseline_node_control.peak_bytes();
+    .expect("the real graph scratch peak must be measurable");
+    let node_retained = baseline.scratch_bytes();
+    let node_peak = baseline_control.peak_bytes();
     assert!(node_retained > 0);
     assert!(node_peak >= node_retained);
+    drop(baseline);
+    assert_eq!(baseline_control.live.get(), 0);
 
-    let shared_scratch_limit = spatial_peak.max(node_peak);
-    let sequential_sum = spatial_peak
-        .checked_add(node_peak)
-        .expect("test scratch total should be representable");
-    assert!(shared_scratch_limit < sequential_sum);
-
-    drop(baseline_nodes);
-    assert_eq!(baseline_node_control.live.get(), 0);
-
-    let limits = defaults.with_max_scratch_bytes(shared_scratch_limit);
     let mut control = TestControl::default();
-    let spatial = validate_spatial_batch_with_control(
+    let spatial = SpatialConstruction::measure(
         SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &cameras, &[]),
-        NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
-        limits,
+        defaults.with_max_scratch_bytes(0),
         &mut control,
     )
-    .expect("the shared limit should admit the spatial transient peak");
-    assert_eq!(spatial.peak_scratch_bytes(), spatial_peak);
+    .expect("spatial descriptors need no placement scratch or zero-byte reservation");
     assert_eq!(spatial.scratch_bytes(), 0);
+    assert_eq!(control.reserves, 0);
+    assert_eq!(control.resizes, 0);
+    assert_eq!(control.live.get(), 0);
+    let node_limits = remaining_limits_after(
+        spatial_metrics(&spatial),
+        defaults.with_max_scratch_bytes(node_peak),
+    )
+    .expect("spatial numeric facts fit the shared Scene limits");
+    assert_eq!(node_limits.max_scratch_bytes(), node_peak);
+    let spatial = spatial
+        .build(&mut control)
+        .expect("actual camera storage must build")
+        .0;
+    assert_eq!(control.reserves, 0);
+    let construction = compile(Presence::Present(&roots), &nodes, node_limits, &mut control)
+        .expect("the full original scratch allowance must remain available to the graph");
+    assert_eq!(construction.scratch_bytes(), node_retained);
+    assert_eq!(control.peak_bytes(), node_peak);
+    let actual = construction
+        .build(&spatial, &mut control)
+        .expect("the compiled camera placement must build against actual definitions")
+        .0;
+    assert_eq!(actual.nodes[1].camera, Some(0));
+    drop(construction);
+    assert_eq!(control.live.get(), 0);
+    assert_eq!(control.current_bytes.get(), 0);
+}
 
-    let node_limits = node_limits_after_spatial(&spatial, limits)
-        .expect("released spatial scratch should not consume the Scene scratch limit");
-    assert_eq!(node_limits.max_scratch_bytes(), shared_scratch_limit);
-    let validated_nodes =
-        super::validate(Presence::Present(&roots), &nodes, node_limits, &mut control)
-            .expect("the same shared limit should admit the node validation peak");
-    assert_eq!(validated_nodes.scratch_bytes(), node_retained);
-    assert_eq!(control.peak_bytes(), shared_scratch_limit);
-
-    drop(validated_nodes);
-    drop(spatial);
+#[test]
+fn orphan_camera_is_rejected_after_actual_tables_are_built() {
+    let cameras = [camera(), camera()];
+    let roots = [NodeLocalId::new(0)];
+    let nodes = [node(
+        Presence::Absent,
+        Presence::Present(CameraLocalId::new(0)),
+        Presence::Absent,
+    )];
+    let mut control = TestControl::default();
+    let spatial = build_spatial(
+        SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &cameras, &[]),
+        &mut control,
+    );
+    let construction = compile(
+        Presence::Present(&roots),
+        &nodes,
+        SceneValidationLimits::default(),
+        &mut control,
+    )
+    .expect("the placed node must compile before coverage closes");
+    let actual = construction
+        .build(&spatial, &mut control)
+        .expect("the valid node reference must build even with an orphan definition")
+        .0;
+    drop(construction);
+    assert_eq!(spatial.cameras, cameras);
+    let mut camera_placements = [u32::MAX; 2];
+    initialize_placements(&mut camera_placements, &mut [], &mut control);
+    assert!(matches!(
+        validate_placement_relations(
+            &actual,
+            &spatial,
+            &mut camera_placements,
+            &mut [],
+            &mut control,
+        )
+        .expect("late camera coverage is a semantic result"),
+        Err(SpatialRelationError::OrphanCamera { camera: 1 })
+    ));
+    assert_eq!(camera_placements, [1, 0]);
     assert_eq!(control.live.get(), 0);
 }
 
 #[test]
-fn orphan_camera_is_rejected_before_materialization() {
-    let cameras = [camera()];
+fn orphan_light_is_rejected_after_actual_tables_are_built() {
+    let light = LightDefinition::new(LightKind::directional(), LocalAxes::STANDARD, emission());
+    let lights = [light, light];
+    let roots = [NodeLocalId::new(0)];
+    let nodes = [node(
+        Presence::Absent,
+        Presence::Absent,
+        Presence::Present(LightLocalId::new(0)),
+    )];
     let mut control = TestControl::default();
-    let error = semantic_error(validate_spatial_batch_with_control(
-        SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &cameras, &[]),
-        NodeAuthoringBatch::new(Presence::Present(&[]), &[]),
+    let spatial = build_spatial(
+        SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &lights),
+        &mut control,
+    );
+    let construction = compile(
+        Presence::Present(&roots),
+        &nodes,
         SceneValidationLimits::default(),
         &mut control,
-    ));
-
+    )
+    .expect("the placed node must compile before coverage closes");
+    let actual = construction
+        .build(&spatial, &mut control)
+        .expect("the valid node reference must build even with an orphan definition")
+        .0;
+    drop(construction);
+    assert_eq!(spatial.lights, lights);
+    let mut light_placements = [u32::MAX; 2];
+    initialize_placements(&mut [], &mut light_placements, &mut control);
     assert!(matches!(
-        error,
-        SpatialAuthoringSemanticError::OrphanCamera { camera: 0 }
+        validate_placement_relations(
+            &actual,
+            &spatial,
+            &mut [],
+            &mut light_placements,
+            &mut control,
+        )
+        .expect("late light coverage is a semantic result"),
+        Err(SpatialRelationError::OrphanLight { light: 1 })
     ));
+    assert_eq!(light_placements, [1, 0]);
+    assert_eq!(control.live.get(), 0);
 }
 
 #[test]
-fn orphan_light_is_rejected_before_materialization() {
+fn out_of_range_camera_attachment_keeps_the_original_node_coordinate() {
+    let roots = [NodeLocalId::new(2)];
+    let nodes = [
+        node(
+            parent(2, 1),
+            Presence::Present(CameraLocalId::new(1)),
+            Presence::Absent,
+        ),
+        node(parent(2, 0), Presence::Absent, Presence::Absent),
+        node(Presence::Absent, Presence::Absent, Presence::Absent),
+    ];
+    let cameras = [camera()];
+    let mut control = TestControl::default();
+    let spatial = build_spatial(
+        SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &cameras, &[]),
+        &mut control,
+    );
+    let construction = compile(
+        Presence::Present(&roots),
+        &nodes,
+        SceneValidationLimits::default(),
+        &mut control,
+    )
+    .expect("graph compilation does not qualify camera references");
+    assert_eq!(construction.canonical_order(), &[2, 1, 0]);
+    let allocations = allocation_counter::measure(|| {
+        assert!(matches!(
+            construction.build(&spatial, &mut control),
+            Err(NodeStorageBuildError::Spatial(
+                SpatialAuthoringSemanticError::CameraOutOfRange {
+                    node: 0,
+                    camera: 1,
+                    camera_count: 1,
+                }
+            ))
+        ));
+    });
+    assert_eq!(allocations.count_current, 0);
+    assert_eq!(allocations.bytes_current, 0);
+    drop(construction);
+    assert_eq!(control.live.get(), 0);
+}
+
+#[test]
+fn out_of_range_light_attachment_keeps_the_original_node_coordinate() {
+    let roots = [NodeLocalId::new(2)];
+    let nodes = [
+        node(
+            parent(2, 1),
+            Presence::Absent,
+            Presence::Present(LightLocalId::new(1)),
+        ),
+        node(parent(2, 0), Presence::Absent, Presence::Absent),
+        node(Presence::Absent, Presence::Absent, Presence::Absent),
+    ];
     let lights = [LightDefinition::new(
         LightKind::directional(),
         LocalAxes::STANDARD,
         emission(),
     )];
     let mut control = TestControl::default();
-    let error = semantic_error(validate_spatial_batch_with_control(
+    let spatial = build_spatial(
         SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &lights),
-        NodeAuthoringBatch::new(Presence::Present(&[]), &[]),
+        &mut control,
+    );
+    let construction = compile(
+        Presence::Present(&roots),
+        &nodes,
         SceneValidationLimits::default(),
         &mut control,
-    ));
-
-    assert!(matches!(
-        error,
-        SpatialAuthoringSemanticError::OrphanLight { light: 0 }
-    ));
-}
-
-#[test]
-fn out_of_range_camera_attachment_is_rejected() {
-    let roots = [NodeLocalId::new(0)];
-    let nodes = [node(
-        Presence::Absent,
-        Presence::Present(CameraLocalId::new(1)),
-        Presence::Absent,
-    )];
-    let cameras = [camera()];
-    let mut control = TestControl::default();
-    let error = semantic_error(validate_spatial_batch_with_control(
-        SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &cameras, &[]),
-        NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
-        SceneValidationLimits::default(),
-        &mut control,
-    ));
-
-    assert!(matches!(
-        error,
-        SpatialAuthoringSemanticError::CameraOutOfRange {
-            node: 0,
-            camera: 1,
-            camera_count: 1,
-        }
-    ));
-}
-
-#[test]
-fn out_of_range_light_attachment_is_rejected() {
-    let roots = [NodeLocalId::new(0)];
-    let nodes = [node(
-        Presence::Absent,
-        Presence::Absent,
-        Presence::Present(LightLocalId::new(1)),
-    )];
-    let lights = [LightDefinition::new(
-        LightKind::directional(),
-        LocalAxes::STANDARD,
-        emission(),
-    )];
-    let mut control = TestControl::default();
-    let error = semantic_error(validate_spatial_batch_with_control(
-        SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &lights),
-        NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
-        SceneValidationLimits::default(),
-        &mut control,
-    ));
-
-    assert!(matches!(
-        error,
-        SpatialAuthoringSemanticError::LightOutOfRange {
-            node: 0,
-            light: 1,
-            light_count: 1,
-        }
-    ));
+    )
+    .expect("graph compilation does not qualify light references");
+    assert_eq!(construction.canonical_order(), &[2, 1, 0]);
+    let allocations = allocation_counter::measure(|| {
+        assert!(matches!(
+            construction.build(&spatial, &mut control),
+            Err(NodeStorageBuildError::Spatial(
+                SpatialAuthoringSemanticError::LightOutOfRange {
+                    node: 0,
+                    light: 1,
+                    light_count: 1,
+                }
+            ))
+        ));
+    });
+    assert_eq!(allocations.count_current, 0);
+    assert_eq!(allocations.bytes_current, 0);
+    drop(construction);
+    assert_eq!(control.live.get(), 0);
 }

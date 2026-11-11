@@ -368,7 +368,6 @@ fn selected_profile_plan<'a>(
     .unwrap();
     BoundPendingNodeSceneEdit::try_selected_geometry(input, geometry, options, &mut || Ok(()))
         .unwrap()
-        .counts
         .profile
 }
 
@@ -398,10 +397,10 @@ fn retain_controlled_edit(
     before_retention: impl Fn(),
 ) -> Option<RetainedEdit> {
     use crate::canonical_scene::store::construction::final_progress;
-    use crate::canonical_scene::store::construction::node_scene::{
-        NodeSceneCandidate, scratch::ScopedNodeSceneValidationScratchOwner,
+    use crate::canonical_scene::store::construction::node_scene::NodeSceneCandidate;
+    use crate::canonical_scene::store::validation::{
+        SceneRelationFailure, validate_scene_relations,
     };
-    use crate::canonical_scene::store::validation::validate_scene_tables_metered;
     let start = try_plan_scene_operation(
         test_limits(),
         control,
@@ -424,40 +423,21 @@ fn retain_controlled_edit(
     let mut assembly = operation
         .try_output_assembly(policy, None)
         .unwrap_or_else(|_| panic!("typed edit assembly"));
-    let built =
+    let built: Result<_, StoreRuntimeError> =
         assembly.with_output_execution(policy, Some(pending.input.lineage()), |execution| {
             before_retention();
+            let work_started = execution.consumed_work()?;
             let tables = try_rewrite_node_scene(execution, &pending)?;
-            let counts = super::SceneEvidenceCounts::from_tables(&tables)
+            let work = execution
+                .consumed_work()?
+                .checked_sub(work_started)
                 .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
-            let central = pending.counts.central_validation_plan;
-            let mut scratch = ScopedNodeSceneValidationScratchOwner::try_allocate(
-                execution,
-                central.scratch_plan(),
-                &tables,
-            )?;
-            if !scratch.initialize(execution, central.scratch_plan())? {
-                return Err(StoreRuntimeError::ConstructionInvariantUnverified);
-            }
-            let proof = validate_scene_tables_metered(
-                execution,
-                counts,
-                pending.counts.source_root_rows.as_usize(),
-                &tables,
-                central,
-                &mut scratch.metered_view(),
-            ).map_err(|failure| match failure {
-                crate::canonical_scene::store::validation::NodeSceneValidationFailure::Control(cause) => cause.into(),
-                crate::canonical_scene::store::validation::NodeSceneValidationFailure::Geometry(_)
-            | crate::canonical_scene::store::validation::NodeSceneValidationFailure::Appearance(_)
-            | crate::canonical_scene::store::validation::NodeSceneValidationFailure::Profile(_)
-            | crate::canonical_scene::store::validation::NodeSceneValidationFailure::Animation(_) => StoreRuntimeError::ConstructionInvariantUnverified,
-            })?
-            .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
-            Ok((
-                NodeSceneCandidate::from_validated(tables, proof),
-                execution.origin(),
-            ))
+            validate_scene_relations(execution, &tables, SceneValidationLimits::default(), work)
+                .map_err(|failure| match failure {
+                    SceneRelationFailure::Runtime(cause) => cause,
+                    _ => StoreRuntimeError::ConstructionInvariantUnverified,
+                })?;
+            Ok((NodeSceneCandidate::from_tables(tables), execution.origin()))
         });
     let (candidate, origin) = match built {
         Ok(built) => built,
@@ -1086,7 +1066,7 @@ fn winding_conversion_keeps_owner_indices_and_unions_each_owners_scene_parents()
         &mut || Ok(()),
     )
     .unwrap();
-    let plan = pending.counts.profile;
+    let plan = pending.profile;
     let selected = [
         CanonicalProfileOwner::Scene,
         CanonicalProfileOwner::Primitive(0),
@@ -1182,7 +1162,7 @@ fn declaration_only_conversion_shares_node_geometry_and_metadata_owners() {
         &mut || Ok(()),
     )
     .unwrap();
-    let plan = pending.counts.profile;
+    let plan = pending.profile;
     assert_eq!(plan.target_count.as_u32(), 1);
     let output = publish_space_edit(&input, conversion.target(), Some(conversion.source()));
     let tables = output.output();
@@ -1261,7 +1241,7 @@ fn space_conversion_rebinds_changed_deformation_and_curve_owners_with_exact_sele
         &mut || Ok(()),
     )
     .unwrap();
-    let plan = pending.counts.profile;
+    let plan = pending.profile;
     // 1 skin + 2 bind matrices + 4 deltas + 8 xyz tuples;
     // 3 channels + 18 values + 4 in derivatives + 4 out derivatives.
     assert_eq!(plan.selection_work, 44);
@@ -1381,7 +1361,7 @@ fn winding_and_declaration_edits_share_populated_deformation_and_animation_witho
             &mut || Ok(()),
         )
         .unwrap();
-        let plan = pending.counts.profile;
+        let plan = pending.profile;
         assert_eq!(plan.selection_work, 0);
         let output = publish_space_edit(&input, conversion.target(), Some(conversion.source()));
         let tables = output.output();
@@ -1593,7 +1573,7 @@ fn spatial_conversion_rebinds_camera_and_light_provenance_without_changing_node_
         &mut || Ok(()),
     )
     .unwrap();
-    let plan = pending.counts.profile;
+    let plan = pending.profile;
     assert_eq!(
         plan.selection_work, 0,
         "fixed-size spatial rows use their existing owner action"

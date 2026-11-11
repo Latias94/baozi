@@ -861,7 +861,8 @@ fn real_formats_report_monotone_progress_and_detached_output() {
         assert!(delivered.iter().any(|event| {
             event.phase() == ImportProgressPhase::Validate
                 && event.unit() == ImportProgressUnit::WorkUnits
-                && event.total().is_some_and(|total| total > 0)
+                && event.completed() == 0
+                && event.total().is_none()
         }));
         assert_final_event(&delivered, expected.label);
         if let Some((_, bytes)) = &fixture.sidecar {

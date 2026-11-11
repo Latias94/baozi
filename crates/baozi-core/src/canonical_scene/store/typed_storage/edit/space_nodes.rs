@@ -5,9 +5,9 @@ use baozi_operation::{CapacityPlan, StorePlanError};
 use crate::space_conversion::{NumericConversionError, SpaceConversion};
 
 use super::super::build::{
-    NodeStoragePlan, TypedStorageBuildControl, TypedStorageBuildError, allocate, append,
-    backing_totals, finish,
+    TypedStorageBuildControl, TypedStorageBuildError, allocate, append, backing_totals, finish,
 };
+use super::super::node::build::NodeStorageShape;
 use super::super::validation::TypedStorageValidationControl;
 use super::super::{NodeStorage, StoredNode, StoredTransform};
 
@@ -29,7 +29,7 @@ pub(in crate::canonical_scene::store) enum NodeSpacePlanError<E> {
 pub(in crate::canonical_scene::store) struct NodeSpacePlan<'a> {
     source: &'a NodeStorage,
     conversion: SpaceConversion,
-    shape: NodeStoragePlan,
+    shape: NodeStorageShape,
     work: u64,
 }
 
@@ -39,7 +39,7 @@ impl<'a> NodeSpacePlan<'a> {
         conversion: SpaceConversion,
         control: &mut C,
     ) -> Result<Self, NodeSpacePlanError<C::Error>> {
-        let shape = NodeStoragePlan::for_storage(source).map_err(NodeSpacePlanError::Plan)?;
+        let shape = NodeStorageShape::for_storage(source).map_err(NodeSpacePlanError::Plan)?;
         let work = shape.work().map_err(NodeSpacePlanError::Plan)?;
         for (row, node) in source.nodes.iter().enumerate() {
             let valid = control
@@ -114,8 +114,7 @@ impl<'a> NodeSpacePlan<'a> {
                             .authored_transform(authored)
                             .map_err(|_| TypedStorageBuildError::Invariant)?;
                         StoredNode {
-                            transform: StoredTransform::from_authored(converted)
-                                .ok_or(TypedStorageBuildError::Invariant)?,
+                            transform: StoredTransform::from_authored(converted),
                             ..row
                         }
                     };
@@ -145,7 +144,6 @@ impl<'a> NodeSpacePlan<'a> {
         ])?;
         Ok((
             NodeStorage {
-                transform_scalar_count: self.source.transform_scalar_count,
                 nodes,
                 children,
                 names,
@@ -165,7 +163,6 @@ impl<'a> NodeSpacePlan<'a> {
         if actual.nodes.len() != self.source.nodes.len()
             || actual.children.len() != self.source.children.len()
             || actual.names.len() != self.source.names.len()
-            || actual.transform_scalar_count != self.source.transform_scalar_count
         {
             return Ok(false);
         }

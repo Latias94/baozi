@@ -1,13 +1,12 @@
-//! Direct semantic views over the proof-qualified typed deformation owner.
+//! Direct semantic views over the accepted typed deformation owner.
 //!
 //! Random reads borrow one row and its checked ranges. Exhaustive traversal additionally
-//! checks phase ordering and exact range coverage; payload cursors inspect one item at a time.
+//! checks phase ordering and row exhaustion; payload cursors project one item at a time.
 
 use crate::canonical_scene::store::typed_storage::deformation::{
     DeformationStorage, StoredMorphDeltaPayload, StoredSkin,
 };
 use crate::canonical_scene::store::typed_storage::{StoredNodeIndex, TableRange, TextRange};
-use crate::canonical_scene::store::validation::NodeSceneValidationProof;
 use crate::deform::{MorphDeltaSemantic, SkinMatrixSpaces};
 use crate::math::{Mat4, Vec3};
 
@@ -43,46 +42,22 @@ fn record_row_read() {
     ROWS_READ.with(|count| count.set(count.get() + 1));
 }
 
-/// The actual deformation owner and the public source-node domain established by its proof.
+/// The actual deformation owner and the public node bound derived from the same Scene.
 #[derive(Clone, Copy)]
 pub(in crate::canonical_scene::store) struct NodeSceneDeformationTables<'scene> {
-    storage: &'scene DeformationStorage,
+    pub(super) storage: &'scene DeformationStorage,
     source_node_count: usize,
 }
 
 impl<'scene> NodeSceneDeformationTables<'scene> {
-    pub(in crate::canonical_scene::store) fn try_new(
+    pub(in crate::canonical_scene::store) const fn new(
         storage: &'scene DeformationStorage,
-        proof: &NodeSceneValidationProof,
-    ) -> NodeSceneSemanticResult<Self> {
-        if [
-            storage.skins.len(),
-            storage.logical_morphs.len(),
-            storage.morph_definitions.len(),
-            storage.primitives.len(),
-            storage.morph_targets.len(),
-            storage.morph_deltas.len(),
-            storage.mesh_instances.len(),
-        ] != [
-            proof.skin_count(),
-            proof.logical_morph_count(),
-            proof.morph_definition_count(),
-            proof.primitive_deformation_count(),
-            proof.morph_target_count(),
-            proof.morph_delta_count(),
-            proof.mesh_instance_count(),
-        ] || storage.joints.len() != storage.inverse_bind_matrices.len()
-            || storage.influence_joints.len() != storage.influence_weights.len()
-            || storage.influence_joints.len() != storage.influence_source_orders.len()
-        {
-            return Err(invariant(
-                "typed deformation tables disagree with central validation proof",
-            ));
-        }
-        Ok(Self {
+        source_node_count: usize,
+    ) -> Self {
+        Self {
             storage,
-            source_node_count: proof.source_node_count(),
-        })
+            source_node_count,
+        }
     }
 
     pub(super) fn into_cursor(self) -> NodeSceneDeformationCursor<'scene> {
@@ -98,9 +73,9 @@ fn borrow_range<T>(range: TableRange<T>, values: &[T]) -> NodeSceneSemanticResul
 
 fn borrow_name(name: Option<TextRange>, names: &[u8]) -> NodeSceneSemanticResult<Option<&str>> {
     name.map(|range| {
-        range
-            .get(names)
-            .ok_or_else(|| invariant("validated deformation name range is unavailable"))
+        range.get(names).ok_or_else(|| {
+            invariant("validated deformation name range is unavailable or not UTF-8")
+        })
     })
     .transpose()
 }

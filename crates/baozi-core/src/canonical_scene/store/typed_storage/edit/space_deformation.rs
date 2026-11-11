@@ -1,12 +1,12 @@
 //! Source-bound conversion of the complete typed deformation owner.
 //!
-//! The source has already passed central validation. The caller admits the owner and all seventeen
+//! The source is an accepted actual owner. The caller admits the owner and all seventeen
 //! capacities through the existing retained-storage lane before materialization. Local buffers drop
 //! on failure or unwind before control returns to that lane; this module owns no independent lease.
 //!
 //! The complete Scene plan includes this domain in numeric preflight and correspondence.
-//! Unchanged converted bits share the original owner. Central deformation counts,
-//! validation work, and scratch shape stay unchanged.
+//! Unchanged converted bits share the original owner. Rebuilt values qualify at their actual writes;
+//! the caller derives fresh actual relation requirements after reconstruction.
 //!
 //! The profile selectors below revisit every bind/tuple through build control, without a cache.
 //! One complete selection pass over validated owners costs skins + inverse binds + morph deltas +
@@ -24,7 +24,7 @@ use super::super::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append,
     backing_totals, finish, push,
 };
-use super::super::deformation::build::DeformationStoragePlan;
+use super::super::deformation::build::DeformationStorageShape;
 use super::super::deformation::{DeformationStorage, StoredMorphDeltaPayload, StoredSkin};
 use super::super::validation::TypedStorageValidationControl;
 
@@ -63,7 +63,7 @@ pub(in crate::canonical_scene::store) enum DeformationSpacePlanError<E> {
 pub(in crate::canonical_scene::store) struct DeformationSpacePlan<'a> {
     source: &'a DeformationStorage,
     conversion: SpaceConversion,
-    shape: DeformationStoragePlan,
+    shape: DeformationStorageShape,
     work: u64,
     changes_storage: bool,
 }
@@ -76,8 +76,19 @@ impl<'a> DeformationSpacePlan<'a> {
         conversion: SpaceConversion,
         control: &mut C,
     ) -> Result<Self, DeformationSpacePlanError<C::Error>> {
-        let shape =
-            DeformationStoragePlan::for_storage(source).map_err(DeformationSpacePlanError::Plan)?;
+        // Fresh measurement keeps independent source lengths for precise writer errors. Space
+        // starts from an accepted actual owner, whose fixed paired columns must remain paired.
+        if source.joints.len() != source.inverse_bind_matrices.len()
+            || source.influence_joints.len() != source.influence_weights.len()
+            || source.influence_joints.len() != source.influence_source_orders.len()
+            || !source.morph_values.len().is_multiple_of(3)
+        {
+            return Err(DeformationSpacePlanError::Plan(
+                StorePlanError::InvalidBlockTable,
+            ));
+        }
+        let shape = DeformationStorageShape::for_storage(source)
+            .map_err(DeformationSpacePlanError::Plan)?;
         let work = shape.work().map_err(DeformationSpacePlanError::Plan)?;
         let mut changes_storage = false;
         for (index, &skin) in source.skins.iter().enumerate() {
@@ -98,14 +109,16 @@ impl<'a> DeformationSpacePlan<'a> {
         for (index, &matrix) in source.inverse_bind_matrices.iter().enumerate() {
             let changed = control
                 .run_unit(|| {
-                    conversion
-                        .matrix(matrix)
+                    convert_affine_matrix(conversion, matrix)
                         .map(|converted| !same_matrix(matrix, converted))
                 })
                 .map_err(DeformationSpacePlanError::Control)?
-                .map_err(|source| DeformationSpacePlanError::Numeric {
-                    location: DeformationSpaceNumericLocation::InverseBind { matrix: index },
-                    source,
+                .map_err(|error| match error {
+                    SkinConversionError::Numeric(source) => DeformationSpacePlanError::Numeric {
+                        location: DeformationSpaceNumericLocation::InverseBind { matrix: index },
+                        source,
+                    },
+                    SkinConversionError::Invariant => DeformationSpacePlanError::Invariant,
                 })?;
             changes_storage |= changed;
         }
@@ -253,8 +266,7 @@ impl<'a> DeformationSpacePlan<'a> {
         copy!(joints, 7);
         for &matrix in &self.source.inverse_bind_matrices {
             push_converted(&mut output.inverse_bind_matrices, p[8], control, || {
-                self.conversion
-                    .matrix(matrix)
+                convert_affine_matrix(self.conversion, matrix)
                     .map_err(|_| TypedStorageBuildError::Invariant)
             })?;
         }
@@ -287,7 +299,7 @@ impl<'a> DeformationSpacePlan<'a> {
         actual: &DeformationStorage,
         control: &mut C,
     ) -> Result<bool, C::Error> {
-        if DeformationStoragePlan::for_storage(actual).ok() != Some(self.shape) {
+        if DeformationStorageShape::for_storage(actual).ok() != Some(self.shape) {
             return Ok(false);
         }
         macro_rules! compare {
@@ -372,8 +384,7 @@ impl<'a> DeformationSpacePlan<'a> {
         });
         compare!(joints, |source, actual| source == actual);
         compare!(inverse_bind_matrices, |source, actual| {
-            self.conversion
-                .matrix(*source)
+            convert_affine_matrix(self.conversion, *source)
                 .is_ok_and(|expected| same_matrix(expected, *actual))
         });
         compare!(names, |source, actual| source == actual);
@@ -420,8 +431,7 @@ pub(in crate::canonical_scene::store) fn skin_changes<C: TypedStorageBuildContro
     let mut changed = correction_changed.unwrap_or(false);
     for &matrix in matrices {
         let matrix_changed = control.run_unit(|| {
-            conversion
-                .matrix(matrix)
+            convert_affine_matrix(conversion, matrix)
                 .ok()
                 .map(|converted| !same_matrix(matrix, converted))
         })?;
@@ -479,6 +489,24 @@ enum SkinConversionError {
     Invariant,
 }
 
+fn convert_affine_matrix(
+    conversion: SpaceConversion,
+    source: Mat4,
+) -> Result<Mat4, SkinConversionError> {
+    let converted = conversion
+        .matrix(source)
+        .map_err(SkinConversionError::Numeric)?;
+    if !converted.is_finite() {
+        return Err(SkinConversionError::Numeric(
+            NumericConversionError::NonFiniteOutput,
+        ));
+    }
+    if !converted.is_affine() {
+        return Err(SkinConversionError::Invariant);
+    }
+    Ok(converted)
+}
+
 fn convert_skin(
     conversion: SpaceConversion,
     source: StoredSkin,
@@ -486,9 +514,7 @@ fn convert_skin(
     let Some(correction) = source.matrix_spaces.correction() else {
         return Ok(source);
     };
-    let matrix = conversion
-        .matrix(correction.matrix())
-        .map_err(SkinConversionError::Numeric)?;
+    let matrix = convert_affine_matrix(conversion, correction.matrix())?;
     let correction = SkinMatrixCorrection::new(correction.from(), correction.to(), matrix)
         .map_err(|_| SkinConversionError::Invariant)?;
     Ok(StoredSkin {
@@ -511,10 +537,14 @@ fn convert_morph_tuple(
     tuple: &[f32],
 ) -> Result<[f32; 3], NumericConversionError> {
     let value = [tuple[0], tuple[1], tuple[2]];
-    match semantic {
+    let converted = match semantic {
         MorphDeltaSemantic::Position => conversion.point(value),
         MorphDeltaSemantic::Normal | MorphDeltaSemantic::Tangent => conversion.direction(value),
+    }?;
+    if !converted.into_iter().all(f32::is_finite) {
+        return Err(NumericConversionError::NonFiniteOutput);
     }
+    Ok(converted)
 }
 
 /// Repeating three bounded component conversions avoids a tuple cache while retaining the existing

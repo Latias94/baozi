@@ -180,13 +180,9 @@ fn fixture() -> Storage {
     }
 }
 
-// Mechanical reader tests deliberately bypass proof minting. Cross-material semantics and
-// corrupt numeric internals belong to central validation; these tests close borrowed projections.
+// Fixtures isolate checked reads and transcript projection from actual writer validation.
 fn tables(storage: &Storage) -> NodeSceneAppearanceTables<'_> {
-    NodeSceneAppearanceTables {
-        rows: &storage.rows,
-        payloads: &storage.payloads,
-    }
+    NodeSceneAppearanceTables::new(&storage.rows, &storage.payloads)
 }
 
 fn exhaust(storage: &Storage) -> NodeSceneSemanticResult<()> {
@@ -470,11 +466,11 @@ fn random_reads_visit_one_row_without_scanning_a_corrupt_prefix() {
 }
 
 #[test]
-fn selected_rows_reject_broken_ranges_text_links_and_bounded_semantics() {
+fn selected_rows_reject_broken_ranges_invalid_utf8_and_unresolved_targets() {
     let image_corruptions: [fn(&mut Storage); 3] = [
-        |s| s.rows.images[0].payload = TableRange::new(0, 0),
+        |s| s.rows.images[0].payload = TableRange::new(usize::MAX, 3),
         |s| s.rows.images[0].media_type = Some(TextRange(TableRange::new(usize::MAX, 9))),
-        |s| s.payloads.text[0] = b'I',
+        |s| s.payloads.text[0] = 0xff,
     ];
     for corrupt in image_corruptions {
         let mut storage = fixture();
@@ -490,12 +486,15 @@ fn selected_rows_reject_broken_ranges_text_links_and_bounded_semantics() {
     let mut storage = fixture();
     storage.payloads.text[19] = 0xff;
     assert!(tables(&storage).material_at(2).is_err());
-    storage.rows.materials[0].shading = ShadingModel::PbrMetallicRoughness;
+    let mut storage = fixture();
+    storage.rows.materials[0].name = Some(TextRange(TableRange::new(usize::MAX, 0)));
     assert!(tables(&storage).material_at(0).is_err());
+    storage.rows.materials[2].name = Some(TextRange(TableRange::new(20, 5)));
+    assert!(tables(&storage).material_at(2).is_err());
     let binding_corruptions: [fn(&mut Storage); 3] = [
         |s| s.rows.bindings[0].texture = StoredTextureIndex(2),
-        |s| s.rows.bindings[0].source_key = Some(TextRange(TableRange::new(9, 0))),
-        |s| s.rows.bindings[0].color = ColorInterpretation::Data,
+        |s| s.rows.bindings[0].source_key = Some(TextRange(TableRange::new(usize::MAX, 4))),
+        |s| s.payloads.text[9] = 0xff,
     ];
     for corrupt in binding_corruptions {
         let mut storage = fixture();
@@ -505,7 +504,7 @@ fn selected_rows_reject_broken_ranges_text_links_and_bounded_semantics() {
 }
 
 #[test]
-fn ordered_reads_close_both_pools_and_preserve_virtual_source_key_offsets_without_allocating() {
+fn ordered_reads_exhaust_tables_and_preserve_virtual_source_key_offsets_without_allocating() {
     let storage = fixture();
     take_row_read_count_for_test();
     let allocations = allocation_counter::measure(|| {
@@ -544,26 +543,27 @@ fn ordered_reads_close_both_pools_and_preserve_virtual_source_key_offsets_withou
     assert_eq!(take_row_read_count_for_test(), 11);
     assert_eq!(allocations.count_total, 0);
     assert_eq!(allocations.bytes_total, 0);
-    let corruptions: [fn(&mut Storage); 7] = [
-        |s| s.rows.images[1].payload = TableRange::new(2, 2),
-        |s| s.rows.materials[1].bindings = TableRange::new(0, 1),
-        |s| s.rows.materials[2].bindings = TableRange::new(2, 0),
-        |s| s.rows.materials[1].name = Some(TextRange(TableRange::new(18, 0))),
-        |s| s.rows.bindings[0].source_key = Some(TextRange(TableRange::new(10, 3))),
-        |s| s.payloads.image_bytes.push(0),
-        |s| s.payloads.text.push(b'x'),
-    ];
-    for corrupt in corruptions {
-        let mut storage = fixture();
-        corrupt(&mut storage);
-        assert!(exhaust(&storage).is_err());
-    }
 }
 
 #[test]
 fn unfinished_or_backward_phases_reject_and_empty_or_binding_free_materials_finish() {
     let storage = fixture();
-    assert!(tables(&storage).into_cursor().finish().is_err());
+    for phase in 0..5 {
+        let mut cursor = tables(&storage).into_cursor();
+        if phase > 0 {
+            while cursor.next_image().unwrap().is_some() {}
+        }
+        if phase > 1 {
+            while cursor.next_sampler().unwrap().is_some() {}
+        }
+        if phase > 2 {
+            while cursor.next_texture().unwrap().is_some() {}
+        }
+        if phase > 3 {
+            while cursor.next_material().unwrap().is_some() {}
+        }
+        assert!(cursor.finish().is_err(), "phase {phase} was not exhausted");
+    }
     let mut cursor = tables(&storage).into_cursor();
     assert!(cursor.next_sampler().is_err());
     while cursor.next_image().unwrap().is_some() {}

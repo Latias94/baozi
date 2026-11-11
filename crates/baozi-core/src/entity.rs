@@ -400,31 +400,6 @@ impl CameraProjection {
             Self::Orthographic(p) => p.axes,
         }
     }
-
-    pub(crate) fn validate(self) -> bool {
-        self.axes().validate().is_ok()
-            && match self {
-                Self::Perspective(p) => Self::perspective(
-                    p.axes,
-                    p.vertical_fov_radians,
-                    p.aspect_ratio,
-                    p.near,
-                    p.far,
-                )
-                .is_ok(),
-                Self::Orthographic(p) => {
-                    p.near.to_bits() != (-0.0_f32).to_bits()
-                        && Self::orthographic(
-                            p.axes,
-                            p.horizontal_magnification,
-                            p.vertical_magnification,
-                            p.near,
-                            p.far,
-                        )
-                        .is_ok()
-                }
-            }
-    }
 }
 
 fn validate_perspective_depth_range(
@@ -700,29 +675,6 @@ impl LightDefinition {
     }
     pub(crate) const fn emission(self) -> LightEmission {
         self.emission
-    }
-
-    pub(crate) fn validate(self) -> bool {
-        let kind_valid = match self.kind.category() {
-            LightKindCategory::Directional => {
-                self.kind.range().is_none()
-                    && self.kind.inner_cone_radians().is_none()
-                    && self.kind.outer_cone_radians().is_none()
-            }
-            LightKindCategory::Point => LightKind::point(self.kind.range()).is_ok(),
-            LightKindCategory::Spot => match (
-                self.kind.inner_cone_radians(),
-                self.kind.outer_cone_radians(),
-            ) {
-                (Some(inner), Some(outer)) => {
-                    LightKind::spot(self.kind.range(), inner, outer).is_ok()
-                }
-                _ => false,
-            },
-        };
-        self.axes.validate().is_ok()
-            && kind_valid
-            && validate_canonical_light_emission(self.tint(), self.intensity()).is_ok()
     }
 
     #[cfg(test)]

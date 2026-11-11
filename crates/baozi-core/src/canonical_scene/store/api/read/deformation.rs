@@ -18,10 +18,10 @@ use super::{
 
 fn tables(scene: &ValidatedScene) -> NodeSceneDeformationTables<'_> {
     let owner = scene.as_node_scene();
-    expect_validated(NodeSceneDeformationTables::try_new(
+    NodeSceneDeformationTables::new(
         owner.read_deformation(),
-        owner.read_proof(),
-    ))
+        owner.read_nodes().authored_node_count(),
+    )
 }
 
 /// An ordered joint palette and its bind matrices borrowed from a validated Scene.
@@ -613,7 +613,7 @@ fn checked_morph_ordinal(
 
 impl ValidatedScene {
     pub fn skin_count(&self) -> usize {
-        self.as_node_scene().read_proof().skin_count()
+        self.as_node_scene().read_deformation().skins.len()
     }
 
     pub fn skins(
@@ -635,7 +635,10 @@ impl ValidatedScene {
 
     /// Returns the number of logical target definitions, shared across primitive projections.
     pub fn morph_target_definition_count(&self) -> usize {
-        self.as_node_scene().read_proof().morph_definition_count()
+        self.as_node_scene()
+            .read_deformation()
+            .morph_definitions
+            .len()
     }
 
     pub fn morph_target_definition(

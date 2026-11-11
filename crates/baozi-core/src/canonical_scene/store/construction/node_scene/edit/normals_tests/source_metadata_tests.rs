@@ -320,7 +320,6 @@ fn space_conversion_shares_exact_source_json_and_keeps_source_rows_independent_o
         &mut || Ok(()),
     )
     .unwrap()
-    .counts
     .profile;
     let output = publish_space_edit(&input, target, None);
     assert_valid_profile(output.output(), plan);

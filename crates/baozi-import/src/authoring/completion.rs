@@ -1,4 +1,4 @@
-//! Complete absent authoring domains before the one canonical publication path.
+//! Complete missing profile provenance before the one canonical publication path.
 use super::*;
 use crate::{ImportWorkClass, MeteredVec, ParseContext, ParseResult, SnapshotDigest};
 
@@ -15,52 +15,6 @@ pub(crate) fn submit(
     {
         return Err(context.descriptor_contract_failure("authoring-resource-tables-mixed"));
     }
-    let geometry = input.geometry();
-    let deformation = input.deformation();
-    let mut logical = context.vec("scene-default-logical-morphs");
-    let mut primitives = context.vec("scene-default-primitive-deformation");
-    let mut instances = context.vec("scene-default-instance-deformation");
-    if deformation.logical_meshes().is_empty() {
-        context.resize(
-            &mut logical,
-            geometry.logical_meshes().len(),
-            LogicalMorphAuthoring::new(AuthoringRange::new(0, 0), &[]),
-        )?;
-    }
-    if deformation.primitives().is_empty() {
-        context.resize(
-            &mut primitives,
-            geometry.primitives().len(),
-            PrimitiveDeformationAuthoring::new(Presence::Absent, &[]),
-        )?;
-    }
-    if deformation.mesh_instances().is_empty() {
-        context.resize(
-            &mut instances,
-            geometry.mesh_instances().len(),
-            MeshInstanceDeformationAuthoring::new(Presence::Absent, Presence::Absent),
-        )?;
-    }
-    let deformation = DeformationAuthoringBatch::new(
-        deformation.skins(),
-        deformation.morph_target_definitions(),
-        if logical.is_empty() {
-            deformation.logical_meshes()
-        } else {
-            logical.as_slice()
-        },
-        if primitives.is_empty() {
-            deformation.primitives()
-        } else {
-            primitives.as_slice()
-        },
-        if instances.is_empty() {
-            deformation.mesh_instances()
-        } else {
-            instances.as_slice()
-        },
-    );
-    let input = input.with_deformation(deformation);
     let domains = owner_domains(input, context)?;
     let expected = domains
         .iter()

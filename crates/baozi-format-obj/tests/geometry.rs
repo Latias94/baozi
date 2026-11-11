@@ -82,6 +82,15 @@ fn imports_one_triangle_obj() -> TestResult<()> {
         "polygon_boundaries(absent,total=0)=[] indices(present,total=3)=[0,1,2]"
     )));
     assert!(snapshot_line_containing(&snapshot, "semantic=position").contains("elements=3"));
+    assert_eq!(report.scene().skin_count(), 0);
+    assert!(
+        snapshot_line(&snapshot, "logical_morph[0]")
+            .contains("definition_count=0 default_weights=0")
+    );
+    assert!(snapshot_line(&snapshot, "primitive_deformation[0]").contains("influences=absent"));
+    assert!(
+        snapshot_line(&snapshot, "deformation_mesh_instance[0]").contains("morph_weights=absent")
+    );
     Ok(())
 }
 
@@ -161,6 +170,19 @@ fn isolates_corner_source_projection_between_segments() -> TestResult<()> {
     assert!(report.diagnostics().is_empty());
     assert_eq!(snapshot.logical_mesh_count(), 2);
     assert_eq!(snapshot.attribute_count(), 6);
+    assert_eq!(report.scene().skin_count(), 0);
+    for mesh in report.scene().meshes() {
+        assert_eq!(mesh.morph_target_count(), 0);
+        assert!(mesh.default_morph_weights().is_empty());
+        for primitive in mesh.primitives() {
+            assert!(primitive.influences().is_none());
+            assert_eq!(primitive.morph_target_count(), 0);
+        }
+    }
+    for instance in report.scene().mesh_instances() {
+        assert!(instance.skin().is_none());
+        assert!(instance.morph_weights().is_none());
+    }
     assert!(snapshot_line(&snapshot, "attribute[1]").contains(concat!(
         "semantic=normal semantic_set=0 domain=corner scalar=f32 lanes=3 ",
         "normalization=none payload=dense elements=3 explicit=3 canonical_scalars=9 ",

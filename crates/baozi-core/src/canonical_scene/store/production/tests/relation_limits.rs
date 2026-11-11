@@ -2,18 +2,6 @@ use std::convert::Infallible;
 
 use crate::attribute::{AttributeDomain, AttributeSemantic};
 use crate::canonical_scene::store::production::control::CanonicalAuthoringControl;
-use crate::canonical_scene::store::production::plan::deformation::{
-    DeformationAuthoringFailure, DeformationAuthoringLimit, DeformationAuthoringSemanticError,
-    validate_deformation_batch_with_control,
-};
-use crate::canonical_scene::store::production::plan::spatial::{
-    SpatialAuthoringFailure, SpatialAuthoringLimit, SpatialAuthoringSemanticError,
-    validate_spatial_batch_with_control,
-};
-use crate::canonical_scene::store::production::plan::{
-    NodeAuthoringFailure, NodeAuthoringLimit, NodeAuthoringSemanticError,
-    validate_node_batch_with_control,
-};
 use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AnimationChannelAuthoring, AnimationClipAuthoring,
     AnimationExtrapolation, AnimationInterpolation, AnimationTargetAuthoring, AnimationTimeDomain,
@@ -32,6 +20,14 @@ use crate::canonical_scene::store::production::{
     AppearanceConstruction,
 };
 use crate::canonical_scene::store::production::{
+    DeformationAuthoringFailure, DeformationAuthoringLimit, DeformationAuthoringSemanticError,
+    DeformationConstruction,
+};
+use crate::canonical_scene::store::production::{
+    NodeAuthoringFailure, NodeAuthoringLimit, NodeAuthoringSemanticError, NodeConstruction,
+    SpatialConstruction, node_metrics, remaining_limits_after, spatial_metrics,
+};
+use crate::canonical_scene::store::production::{
     ProfileAuthoringFailure, ProfileAuthoringLimit, ProfileAuthoringSemanticError,
     ProfileOwnerCatalog, ProfileOwnerCounts, ProfileOwnerLayout,
 };
@@ -48,7 +44,7 @@ use crate::math::{Color, Mat4};
 use crate::scene_space::SceneSpace;
 use crate::{LocalAxes, SceneValidationLimits, SceneValidationWork};
 
-use super::{TestControl, parent, profile_fixture, trs, validate};
+use super::{TestControl, compile, parent, profile_fixture, trs};
 
 struct RelationControl;
 
@@ -98,10 +94,7 @@ impl CanonicalAuthoringControl for RelationControl {
 }
 
 fn expect_node_semantic(
-    result: Result<
-        super::super::plan::ValidatedNodeBatch<'_, ()>,
-        NodeAuthoringFailure<Infallible>,
-    >,
+    result: Result<NodeConstruction<'_, ()>, NodeAuthoringFailure<Infallible>>,
 ) -> NodeAuthoringSemanticError {
     match result {
         Err(NodeAuthoringFailure::Semantic(error)) => error,
@@ -117,7 +110,7 @@ fn node_relation_limits_reject_each_one_short() {
     let input = NodeAuthoringBatch::new(Presence::Present(&roots), &nodes);
 
     let mut edge_control = RelationControl;
-    let edge_error = expect_node_semantic(validate_node_batch_with_control(
+    let edge_error = expect_node_semantic(NodeConstruction::compile(
         input,
         SceneValidationLimits::default().with_max_edges(1),
         &mut edge_control,
@@ -131,7 +124,7 @@ fn node_relation_limits_reject_each_one_short() {
         }
     ));
     let mut reference_control = RelationControl;
-    let reference_error = expect_node_semantic(validate_node_batch_with_control(
+    let reference_error = expect_node_semantic(NodeConstruction::compile(
         input,
         SceneValidationLimits::default().with_max_references(1),
         &mut reference_control,
@@ -363,10 +356,7 @@ fn animation_measurement_accepts_exact_limits_and_rejects_each_one_short() {
 }
 
 fn expect_deformation_semantic(
-    result: Result<
-        super::super::plan::deformation::ValidatedDeformationBatch<'_, ()>,
-        DeformationAuthoringFailure<Infallible>,
-    >,
+    result: Result<DeformationConstruction<'_, '_>, DeformationAuthoringFailure<Infallible>>,
 ) -> DeformationAuthoringSemanticError {
     match result {
         Err(DeformationAuthoringFailure::Semantic(error)) => error,
@@ -380,20 +370,20 @@ fn deformation_relation_limits_reject_each_one_short() {
     let roots = [NodeLocalId::new(0)];
     let nodes = [trs(Presence::Absent), trs(parent(0, 0))];
     let mut setup_control = TestControl::default();
-    let validated_nodes = validate(
+    let compiled_nodes = compile(
         Presence::Present(&roots),
         &nodes,
         SceneValidationLimits::default(),
         &mut setup_control,
     )
-    .expect("the two skin-joint nodes must validate");
+    .expect("the two skin-joint nodes must compile");
     let geometry = GeometryConstruction::measure(
         GeometryAuthoringBatch::empty(),
         SceneValidationLimits::default(),
         &mut setup_control,
     )
     .expect("empty geometry measurement must succeed for the skin fixture")
-    .build(validated_nodes.canonical_index_by_local(), RelationControl)
+    .build(compiled_nodes.canonical_index_by_local(), RelationControl)
     .expect("empty geometry storage must build for the skin fixture")
     .0;
     let joints = [NodeLocalId::new(0), NodeLocalId::new(1)];
@@ -408,10 +398,10 @@ fn deformation_relation_limits_reject_each_one_short() {
     let input = DeformationAuthoringBatch::new(&skins, &[], &[], &[], &[]);
 
     let mut edge_control = RelationControl;
-    let edge_error = expect_deformation_semantic(validate_deformation_batch_with_control(
+    let edge_error = expect_deformation_semantic(DeformationConstruction::measure(
         input,
-        &validated_nodes,
         &geometry,
+        compiled_nodes.canonical_index_by_local(),
         SceneValidationLimits::default().with_max_edges(1),
         &mut edge_control,
     ));
@@ -424,10 +414,10 @@ fn deformation_relation_limits_reject_each_one_short() {
         }
     ));
     let mut reference_control = RelationControl;
-    let reference_error = expect_deformation_semantic(validate_deformation_batch_with_control(
+    let reference_error = expect_deformation_semantic(DeformationConstruction::measure(
         input,
-        &validated_nodes,
         &geometry,
+        compiled_nodes.canonical_index_by_local(),
         SceneValidationLimits::default().with_max_references(1),
         &mut reference_control,
     ));
@@ -441,21 +431,8 @@ fn deformation_relation_limits_reject_each_one_short() {
     ));
 }
 
-fn expect_spatial_semantic(
-    result: Result<
-        super::super::plan::spatial::ValidatedSpatialBatch<'_, ()>,
-        SpatialAuthoringFailure<Infallible>,
-    >,
-) -> SpatialAuthoringSemanticError {
-    match result {
-        Err(SpatialAuthoringFailure::Semantic(error)) => error,
-        Err(SpatialAuthoringFailure::Control(error)) => match error {},
-        Ok(batch) => panic!("expected spatial semantic failure, got {batch:?}"),
-    }
-}
-
 #[test]
-fn spatial_relation_limits_reject_each_one_short() {
+fn node_attachments_consume_scene_relation_limits_before_spatial_definitions() {
     let roots = [NodeLocalId::new(0)];
     let nodes = [NodeAuthoringNode::new(
         Presence::Absent,
@@ -477,39 +454,49 @@ fn spatial_relation_limits_reject_each_one_short() {
         LightEmission::try_from_scaled_linear_srgb(Color::WHITE, 10.0)
             .expect("the test light emission must be valid"),
     )];
-    let input = SpatialAuthoringBatch::new(&SceneSpace::STANDARD_TARGET, &cameras, &lights);
+    let spatial_input = SpatialAuthoringBatch::new(&SceneSpace::STANDARD_TARGET, &cameras, &lights);
     let node_input = NodeAuthoringBatch::new(Presence::Present(&roots), &nodes);
+    let exact = SceneValidationLimits::default()
+        .with_max_edges(3)
+        .with_max_references(3);
+    let mut control = RelationControl;
+    let construction = NodeConstruction::compile(node_input, exact, &mut control)
+        .expect("one synthetic-root edge and both attachment edges fit exact limits");
+    assert_eq!(construction.edge_count(), 1 + 2);
+    assert_eq!(construction.reference_count(), 1 + 2);
+    let spatial_limits = remaining_limits_after(node_metrics(&construction), exact)
+        .expect("node relations consume the same Scene remainder");
+    assert_eq!(spatial_limits.max_edges(), 0);
+    assert_eq!(spatial_limits.max_references(), 0);
+    let spatial = SpatialConstruction::measure(spatial_input, spatial_limits, &mut control)
+        .expect("spatial definitions do not consume attachment relations a second time");
+    assert_eq!(spatial.edge_count(), 0);
+    assert_eq!(spatial.reference_count(), 0);
+    let remaining = remaining_limits_after(spatial_metrics(&spatial), spatial_limits)
+        .expect("definitions still fit after all Scene relation allowance was consumed");
+    assert_eq!(remaining.max_edges(), 0);
+    assert_eq!(remaining.max_references(), 0);
+    let spatial = spatial
+        .build(&mut control)
+        .expect("actual definitions must build")
+        .0;
+    let actual = construction
+        .build(&spatial, &mut control)
+        .expect("node attachments bind the actual spatial tables")
+        .0;
+    assert_eq!(actual.nodes[1].camera, Some(0));
+    assert_eq!(actual.nodes[1].light, Some(0));
 
-    let mut edge_control = RelationControl;
-    let edge_error = expect_spatial_semantic(validate_spatial_batch_with_control(
-        input,
-        node_input,
-        SceneValidationLimits::default().with_max_edges(1),
-        &mut edge_control,
-    ));
-    assert!(matches!(
-        edge_error,
-        SpatialAuthoringSemanticError::LimitExceeded {
-            limit: SpatialAuthoringLimit::Edges,
-            actual: 2,
-            maximum: 1,
-        }
-    ));
-    let mut reference_control = RelationControl;
-    let reference_error = expect_spatial_semantic(validate_spatial_batch_with_control(
-        input,
-        node_input,
-        SceneValidationLimits::default().with_max_references(1),
-        &mut reference_control,
-    ));
-    assert!(matches!(
-        reference_error,
-        SpatialAuthoringSemanticError::LimitExceeded {
-            limit: SpatialAuthoringLimit::References,
-            actual: 2,
-            maximum: 1,
-        }
-    ));
+    for (expected_limit, limits) in [
+        (NodeAuthoringLimit::Edges, exact.with_max_edges(2)),
+        (NodeAuthoringLimit::References, exact.with_max_references(2)),
+    ] {
+        assert!(matches!(
+            expect_node_semantic(NodeConstruction::compile(node_input, limits, &mut control)),
+            NodeAuthoringSemanticError::LimitExceeded { limit, actual: 3, maximum: 2 }
+                if limit == expected_limit
+        ));
+    }
 }
 
 #[test]

@@ -10,7 +10,13 @@ use crate::math::Mat4;
 use super::{StoredLogicalMeshIndex, StoredNodeIndex, TableRange, TextRange};
 
 pub(in crate::canonical_scene::store) mod build;
-pub(in crate::canonical_scene::store) mod validation;
+pub(in crate::canonical_scene::store) mod construction;
+pub(in crate::canonical_scene::store) mod error;
+pub(in crate::canonical_scene::store) mod relations;
+
+pub(in crate::canonical_scene::store) use error::{
+    DeformationAuthoringFailure, DeformationAuthoringLimit, DeformationAuthoringSemanticError,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::canonical_scene::store) struct StoredSkinIndex(

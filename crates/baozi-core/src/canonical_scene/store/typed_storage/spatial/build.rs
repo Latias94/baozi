@@ -1,21 +1,32 @@
+//! Actual inline spatial writes with factual capacity admission.
+
 use baozi_operation::{CapacityPlan, StorePlanError};
 
-use crate::canonical_scene::store::production::ValidatedSpatialBatch;
 use crate::canonical_scene::store::typed_storage::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_totals,
-    capacity, count_work, finish, push,
+    TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_totals, capacity,
+    count_work, finish, push,
 };
+use crate::entity::{CameraProjection, LightDefinition};
 
-use super::*;
+use super::construction::SpatialConstruction;
+use super::{SpatialAuthoringSemanticError, SpatialStorage};
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::canonical_scene::store) enum SpatialStorageBuildError<E> {
+    #[error(transparent)]
+    Semantic(#[from] SpatialAuthoringSemanticError),
+    #[error(transparent)]
+    Storage(#[from] TypedStorageBuildError<E>),
+}
 
 /// One inline space action and one action per camera/light row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::canonical_scene::store) struct SpatialStoragePlan {
+pub(in crate::canonical_scene::store) struct SpatialStorageShape {
     cameras: CapacityPlan,
     lights: CapacityPlan,
 }
 
-impl SpatialStoragePlan {
+impl SpatialStorageShape {
     pub(in crate::canonical_scene::store) fn for_storage(
         source: &SpatialStorage,
     ) -> Result<Self, StorePlanError> {
@@ -23,12 +34,6 @@ impl SpatialStoragePlan {
             u32::try_from(source.cameras.len()).map_err(|_| StorePlanError::SizeOverflow)?,
             u32::try_from(source.lights.len()).map_err(|_| StorePlanError::SizeOverflow)?,
         )
-    }
-
-    pub(in crate::canonical_scene::store) fn new<R>(
-        batch: &ValidatedSpatialBatch<'_, R>,
-    ) -> Result<Self, StorePlanError> {
-        Self::for_shape(batch.camera_count(), batch.light_count())
     }
 
     pub(in crate::canonical_scene::store) fn for_shape(
@@ -59,10 +64,6 @@ impl SpatialStoragePlan {
             .ok_or(StorePlanError::SizeOverflow)
     }
 
-    pub(in crate::canonical_scene::store) fn validation_work(self) -> Result<u64, StorePlanError> {
-        self.work()
-    }
-
     /// Initialized storage header plus typed rows.
     /// Allocator spare capacity and retained-owner infrastructure are admitted separately.
     pub(in crate::canonical_scene::store) fn canonical_bytes(self) -> Result<u64, StorePlanError> {
@@ -88,28 +89,35 @@ impl SpatialStoragePlan {
             },
         )
     }
+}
 
-    /// The lane admits both Vec capacities and the inline owner before entering this builder.
-    pub(in crate::canonical_scene::store) fn build<R, C: TypedStorageBuildControl>(
+impl SpatialConstruction<'_> {
+    /// The retained lane admits both actual Vec capacities and the inline owner first.
+    pub(in crate::canonical_scene::store) fn build<C: TypedStorageBuildControl>(
         self,
-        batch: &ValidatedSpatialBatch<'_, R>,
         mut control: C,
-    ) -> BuildResult<(SpatialStorage, u64, u64), C::Error> {
-        let source = batch.scene_space();
-        let mut cameras = allocate(self.cameras)?;
-        let mut lights = allocate(self.lights)?;
+    ) -> Result<(SpatialStorage, u64, u64), SpatialStorageBuildError<C::Error>> {
+        let shape = self.storage_shape();
+        let mut cameras = allocate(shape.cameras)?;
+        let mut lights = allocate(shape.lights)?;
         let space = control
-            .run_unit(|| source.clone())
-            .map_err(TypedStorageBuildError::Control)?;
-        for camera in batch.cameras() {
-            push(&mut cameras, self.cameras, *camera, &mut control)?;
+            .run_unit(|| {
+                let source = self.input.scene_space();
+                source
+                    .validate()
+                    .map_err(SpatialAuthoringSemanticError::InvalidSceneSpace)?;
+                Ok::<_, SpatialAuthoringSemanticError>(source.clone())
+            })
+            .map_err(TypedStorageBuildError::Control)??;
+        for &camera in self.input.cameras() {
+            push(&mut cameras, shape.cameras, camera, &mut control)?;
         }
-        for &light in batch.lights() {
-            push(&mut lights, self.lights, light, &mut control)?;
+        for &light in self.input.lights() {
+            push(&mut lights, shape.lights, light, &mut control)?;
         }
         let (bytes, allocations) = backing_totals([
-            finish(&cameras, self.cameras)?,
-            finish(&lights, self.lights)?,
+            finish(&cameras, shape.cameras)?,
+            finish(&lights, shape.lights)?,
         ])?;
         Ok((
             SpatialStorage {

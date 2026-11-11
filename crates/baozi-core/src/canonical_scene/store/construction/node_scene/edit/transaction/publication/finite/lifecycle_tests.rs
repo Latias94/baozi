@@ -88,10 +88,6 @@ fn assert_step(before: &ValidatedScene, after: &ValidatedScene, target: TargetSp
         ));
     }
     assert_ne!(before.generation(), after.generation());
-    assert_eq!(
-        after.as_node_scene().proof.generation(),
-        Some(after.generation())
-    );
 }
 
 fn assert_empty(account: &PhysicalStorageAccount) {
@@ -312,10 +308,6 @@ fn startup_rejection_preserves_owned_domain_without_issuing_nonce_or_generation(
     assert_eq!(generations.load(Ordering::Relaxed), 1);
     assert_eq!(issued_profile_segment_nonce_count_for_test(), nonce_before);
     assert_eq!(input.as_node_scene().read_nodes().nodes.len(), 2);
-    assert_eq!(
-        input.as_node_scene().proof.generation(),
-        Some(input.generation())
-    );
     drop(input);
     drop(original.report);
     assert!(matches!(
@@ -403,7 +395,6 @@ fn post_nonce_allocation_rejection_keeps_source_prefix_and_owned_fallback() {
         input.as_node_scene().tables.spatial.as_ref().space,
         crate::SceneSpace::UNKNOWN
     );
-    assert_eq!(input.as_node_scene().proof.generation(), Some(generation));
     let failure = assembly.reject(cause.stable_code()).unwrap().handoff();
     drop(root);
     let owned_failure_bytes =
@@ -467,10 +458,6 @@ fn source_first_and_derived_first_release_keep_spatial_values_and_evidence_reada
             assert_eq!(spatial.lights[0].kind().range(), Some(50.0));
             assert_eq!(spatial.lights[0].intensity().to_bits(), 10.0_f32.to_bits());
             assert_eq!(scene.as_node_scene().read_nodes().nodes.len(), 2);
-            assert_eq!(
-                scene.as_node_scene().proof.generation(),
-                Some(scene.generation())
-            );
         };
         if source_first {
             drop(input);
@@ -673,10 +660,6 @@ fn generation_source_panic_after_reservation_drops_candidate_before_containing_t
         before.live_retained_allocations() - typed_allocations
     );
     assert_eq!(input.as_node_scene().read_nodes().nodes.len(), 2);
-    assert_eq!(
-        input.as_node_scene().proof.generation(),
-        Some(input.generation())
-    );
     drop(payload);
     drop(input);
     drop(original.report);
@@ -761,10 +744,6 @@ fn generation_capture_drop_panic_burns_once_and_contains_without_more_control_po
     assert!(contained.live_retained_bytes() < before_panic.live_retained_bytes());
     assert!(contained.live_retained_allocations() < before_panic.live_retained_allocations());
     assert_eq!(input.as_node_scene().read_nodes().nodes.len(), 2);
-    assert_eq!(
-        input.as_node_scene().proof.generation(),
-        Some(input.generation())
-    );
     drop(payload);
     drop(input);
     drop(original.report);

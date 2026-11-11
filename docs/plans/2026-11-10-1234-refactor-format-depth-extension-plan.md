@@ -27,7 +27,12 @@ owns the next execution order under U9: remove the general retained-publication 
 ordinary imports, simplify that same ledger, and replace repeated semantic preparation with checked
 construction plus actual final relations. It supersedes the earlier small-experiment-only direction,
 not R1–R11, the Assimp pin, terminal-cause precedence, or the absolute performance/memory criteria.
-Its architecture is chosen; implementation and qualification remain outstanding.
+S1/S2/S4 now provide one direct import owner, fixed Import rows and actual resource observations.
+S3 completes checked domain writes and actual destination relations; its
+[integrated qualification](../reviews/2026-11-12-checked-scene-relations.md) passes 3,750 workspace
+tests and two affected 55-path rounds with no repeated gains or regressions. Nineteen endpoints
+remain above 3x in both rounds. S5 direct edits/protocol deletion and final S6 acceptance remain
+outstanding; the active goal stays unfinished.
 
 ---
 

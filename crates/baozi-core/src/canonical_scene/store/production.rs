@@ -2,7 +2,6 @@
 
 mod control;
 pub(in crate::canonical_scene::store) mod input;
-mod plan;
 mod scene;
 
 #[cfg(test)]
@@ -17,8 +16,16 @@ pub(super) use super::typed_storage::appearance::construction::AppearanceConstru
 pub(super) use super::typed_storage::appearance::error::{
     AppearanceAuthoringFailure, AppearanceAuthoringLimit, AppearanceAuthoringSemanticError,
 };
+pub(super) use super::typed_storage::deformation::construction::DeformationConstruction;
+pub(super) use super::typed_storage::deformation::error::{
+    DeformationAuthoringFailure, DeformationAuthoringLimit, DeformationAuthoringSemanticError,
+};
 pub(super) use super::typed_storage::geometry::error::{
     GeometryAuthoringFailure, GeometryAuthoringLimit, GeometryAuthoringSemanticError,
+};
+pub(super) use super::typed_storage::node::construction::NodeConstruction;
+pub(super) use super::typed_storage::node::{
+    NodeAuthoringFailure, NodeAuthoringLimit, NodeAuthoringSemanticError,
 };
 pub(super) use super::typed_storage::profile::error::{
     ProfileAuthoringFailure, ProfileAuthoringLimit, ProfileAuthoringSemanticError,
@@ -26,6 +33,10 @@ pub(super) use super::typed_storage::profile::error::{
 pub(super) use super::typed_storage::profile::owner::{
     CanonicalMetadataOwner, CanonicalProfileOwner, ProfileOwnerCatalog, ProfileOwnerCatalogError,
     ProfileOwnerCounts, ProfileOwnerLayout,
+};
+pub(super) use super::typed_storage::spatial::construction::SpatialConstruction;
+pub(super) use super::typed_storage::spatial::{
+    SpatialAuthoringFailure, SpatialAuthoringLimit, SpatialAuthoringSemanticError,
 };
 #[cfg(test)]
 pub(super) use crate::animation::{
@@ -50,6 +61,7 @@ pub(super) use input::appearance::{
     ImageAuthoring, ImageLocalId, MaterialAuthoring, MaterialBindingAuthoring, MaterialLocalId,
     SamplerAuthoring, SamplerLocalId, TextureAuthoring, TextureLocalId,
 };
+#[cfg(test)]
 pub(super) use input::deformation::MorphDeltaPayloadAuthoring;
 #[cfg(test)]
 pub(super) use input::deformation::{
@@ -88,24 +100,12 @@ pub(super) use input::spatial::{CameraLocalId, LightLocalId, SpatialAuthoringBat
 #[cfg(test)]
 pub(super) use input::{NodeAuthoringNode, NodeLocalId, NodeParent};
 pub(super) use input::{Presence, SceneAuthoringBatch};
-pub(super) use plan::deformation::{
-    DeformationAuthoringFailure, ValidatedDeformationBatch, validate_deformation_batch_with_control,
-};
-pub(super) use plan::deformation::{DeformationAuthoringLimit, DeformationAuthoringSemanticError};
-pub(super) use plan::spatial::{
-    SpatialAuthoringFailure, ValidatedSpatialBatch, validate_spatial_batch_with_control,
-};
-pub(super) use plan::spatial::{SpatialAuthoringLimit, SpatialAuthoringSemanticError};
-pub(super) use plan::{NodeAuthoringFailure, ValidatedNodeBatch, validate_node_batch_with_control};
-pub(super) use plan::{NodeAuthoringLimit, NodeAuthoringSemanticError};
 pub(super) use scene::{
     SceneAuthoringAggregateError, SceneAuthoringAggregateLimit, SceneInputEnvelopeError,
-    animation_limits_after_deformation, appearance_limits_after_nodes,
-    deformation_limits_after_geometry, geometry_limits_after_appearance, node_limits_after_spatial,
-    profile_limits_after_animation, validate_scene_aggregate, validate_scene_input_envelope,
+    remaining_limits_after, validate_scene_input_envelope,
 };
 
 pub(super) use scene::{
-    SceneDomainMetrics, animation_metrics, appearance_metrics, deformation_metrics,
-    geometry_metrics, node_metrics, profile_metrics, spatial_metrics,
+    animation_metrics, appearance_metrics, deformation_metrics, geometry_metrics, node_metrics,
+    profile_metrics, spatial_metrics,
 };

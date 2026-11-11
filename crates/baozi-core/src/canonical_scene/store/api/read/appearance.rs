@@ -21,27 +21,52 @@ use super::{checked_index, expect_validated};
 impl ValidatedScene {
     /// Returns the number of retained materials in constant time.
     pub fn material_count(&self) -> usize {
-        self.as_node_scene().read_proof().material_count()
+        self.as_node_scene()
+            .read_appearance()
+            .rows
+            .as_ref()
+            .materials
+            .len()
     }
 
     /// Returns the number of retained material-owned texture bindings in constant time.
     pub fn material_binding_count(&self) -> usize {
-        self.as_node_scene().read_proof().material_binding_count()
+        self.as_node_scene()
+            .read_appearance()
+            .rows
+            .as_ref()
+            .bindings
+            .len()
     }
 
     /// Returns the number of retained encoded images in constant time.
     pub fn image_count(&self) -> usize {
-        self.as_node_scene().read_proof().image_count()
+        self.as_node_scene()
+            .read_appearance()
+            .rows
+            .as_ref()
+            .images
+            .len()
     }
 
     /// Returns the number of retained samplers in constant time.
     pub fn sampler_count(&self) -> usize {
-        self.as_node_scene().read_proof().sampler_count()
+        self.as_node_scene()
+            .read_appearance()
+            .rows
+            .as_ref()
+            .samplers
+            .len()
     }
 
     /// Returns the number of retained textures in constant time.
     pub fn texture_count(&self) -> usize {
-        self.as_node_scene().read_proof().texture_count()
+        self.as_node_scene()
+            .read_appearance()
+            .rows
+            .as_ref()
+            .textures
+            .len()
     }
 
     /// Iterates materials independently of every other Scene read.
@@ -438,9 +463,8 @@ impl fmt::Debug for TextureRef<'_> {
 
 fn tables(scene: &ValidatedScene) -> NodeSceneAppearanceTables<'_> {
     let owner = scene.as_node_scene();
-    expect_validated(NodeSceneAppearanceTables::try_new(
+    NodeSceneAppearanceTables::new(
         owner.read_appearance().rows.as_ref(),
         owner.read_appearance().payloads.as_ref(),
-        owner.read_proof(),
-    ))
+    )
 }

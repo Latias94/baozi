@@ -1,4 +1,6 @@
-use std::{fmt::Debug, num::NonZeroU64};
+//! Scoped backing for the actual destination-relation algorithms.
+
+use std::fmt::Debug;
 
 use baozi_operation::__retained_store_integration::authority::{
     RetainedStoreReservation, StoreOutputExecution,
@@ -7,240 +9,71 @@ use baozi_operation::{
     CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StorePlanError, StoreRuntimeError,
 };
 
-use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
-use crate::canonical_scene::store::validation::{
-    AnimationValidationScratch, AnimationValidationScratchRequirements, DeformationMeteredCounts,
-    DeformationValidationScratch, DeformationValidationScratchRequirements,
-    NodeSceneValidationScratch,
-};
-
-use super::SceneEvidenceCounts;
 use crate::canonical_scene::store::typed_storage::SceneTables;
-use crate::canonical_scene::store::typed_storage::animation::validation::relation_work;
-use crate::canonical_scene::store::typed_storage::appearance::relations::appearance_relation_work;
-use crate::canonical_scene::store::typed_storage::geometry::relations::geometry_relation_work;
+use crate::canonical_scene::store::typed_storage::animation::validation::{
+    AnimationValidationScratch, AnimationValidationScratchRequirements,
+};
+use crate::canonical_scene::store::typed_storage::deformation::relations::{
+    DeformationRelationRequirements, DeformationRelationScratch, PaletteJointLocation,
+};
+use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 
-/// Remaining unmigrated domains retain their current validation schedule.
-/// Migrated domains derive relation work and algorithm scratch from actual destination tables.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::canonical_scene::store) struct NodeSceneCentralValidationPlan {
-    scratch: NodeSceneValidationScratchPlan,
-    work: NonZeroU64,
+/// These are actual allocation capacities, scoped to one relation invocation.
+/// No work schedule or table-count directory survives in the Scene.
+pub(in crate::canonical_scene::store) fn relation_scratch_capacities(
+    tables: &SceneTables,
+    deformation: DeformationRelationRequirements,
+) -> Result<[CapacityPlan; 5], StorePlanError> {
+    let animation = AnimationValidationScratchRequirements::try_new(
+        tables.animation.as_ref().channels.len(),
+        tables.nodes.as_ref().nodes.len(),
+        tables.geometry.as_ref().mesh_instances.len(),
+    )
+    .ok_or(StorePlanError::SizeOverflow)?;
+    Ok([
+        capacity::<u32>(tables.spatial.as_ref().cameras.len())?,
+        capacity::<u32>(tables.spatial.as_ref().lights.len())?,
+        capacity::<Option<PaletteJointLocation>>(deformation.palette_maxima)?,
+        capacity::<u64>(deformation.uniqueness_marks)?,
+        capacity::<u32>(animation.target_marks)?,
+    ])
 }
 
-impl NodeSceneCentralValidationPlan {
-    pub(super) fn try_new(
-        scratch: NodeSceneValidationScratchPlan,
-        work: u64,
-    ) -> Result<Self, StorePlanError> {
-        Ok(Self {
-            scratch,
-            work: NonZeroU64::new(work).ok_or(StorePlanError::InvalidBlockTable)?,
-        })
-    }
-
-    pub(in crate::canonical_scene::store) const fn scratch_plan(
-        &self,
-    ) -> NodeSceneValidationScratchPlan {
-        self.scratch
-    }
-
-    pub(in crate::canonical_scene::store) fn work_for(
-        &self,
-        tables: &SceneTables,
-    ) -> Result<u64, StorePlanError> {
-        let animation = tables.animation.as_ref();
-        let requirements = animation_requirements(tables)?;
-        let profile_work = crate::canonical_scene::store::typed_storage::profile::relations::profile_relation_work(
-            &tables.profile,
-            SceneEvidenceCounts::from_tables(tables)
-                .and_then(SceneEvidenceCounts::profile_owner_layout)
-                .ok_or(StorePlanError::SizeOverflow)?,
-        ).ok_or(StorePlanError::SizeOverflow)?;
-        let appearance_work = appearance_relation_work(tables.appearance.rows.as_ref())
-            .ok_or(StorePlanError::SizeOverflow)?;
-        let geometry_work =
-            geometry_relation_work(tables.geometry.as_ref()).ok_or(StorePlanError::SizeOverflow)?;
-        let animation_work = relation_work(animation.clips.len(), animation.channels.len())
-            .ok_or(StorePlanError::SizeOverflow)?;
-        self.work
-            .get()
-            .checked_add(profile_work)
-            .and_then(|work| work.checked_add(appearance_work))
-            .and_then(|work| work.checked_add(geometry_work))
-            .and_then(|work| work.checked_add(animation_work))
-            .and_then(|work| {
-                requirements
-                    .initialization_work_units()
-                    .and_then(|initialization| work.checked_add(initialization))
-            })
-            .ok_or(StorePlanError::SizeOverflow)
-    }
+pub(in crate::canonical_scene::store) fn initialization_work(
+    capacities: &[CapacityPlan; 5],
+) -> Option<u64> {
+    capacities.iter().try_fold(0_u64, |sum, plan| {
+        sum.checked_add(u64::try_from(plan.desired_capacity()).ok()?)
+    })
 }
 
-/// Exact validation-scratch capacity and initialization work derived from one sealed Scene plan.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::canonical_scene::store) struct NodeSceneValidationScratchPlan {
-    camera_placement_counts: ScratchCapacityPlan,
-    light_placement_counts: ScratchCapacityPlan,
-    deformation_palette_maxima: ScratchCapacityPlan,
-    deformation_uniqueness_marks: ScratchCapacityPlan,
-    deformation_counts: DeformationMeteredCounts,
-    deformation_requirements: DeformationValidationScratchRequirements,
-    envelope_bytes: u64,
-    initialization_work: u64,
-    semantic_validation_work: u64,
+pub(in crate::canonical_scene::store) fn envelope_bytes(
+    capacities: &[CapacityPlan; 5],
+) -> Option<u64> {
+    capacities.iter().try_fold(0_u64, |sum, plan| {
+        sum.checked_add(plan.envelope_delta_bytes().ok()?)
+    })
 }
 
-impl NodeSceneValidationScratchPlan {
-    pub(super) fn try_new(
-        counts: SceneEvidenceCounts,
-        deformation_counts: DeformationMeteredCounts,
-        deformation_uniqueness_capacity: usize,
-    ) -> Result<Self, StorePlanError> {
-        let camera_count = NodeSceneValidationScratch::required_camera_placement_counts(counts)
-            .ok_or(StorePlanError::SizeOverflow)?;
-        let light_count = NodeSceneValidationScratch::required_light_placement_counts(counts)
-            .ok_or(StorePlanError::SizeOverflow)?;
-        let deformation_requirements = DeformationValidationScratchRequirements::try_new(
-            deformation_counts,
-            deformation_uniqueness_capacity,
-        )
-        .ok_or(StorePlanError::SizeOverflow)?;
-        if [
-            (deformation_counts.skin_count, counts.skin_count),
-            (
-                deformation_counts.logical_morph_count,
-                counts.logical_morph_count,
-            ),
-            (
-                deformation_counts.logical_morph_count,
-                counts.logical_mesh_count,
-            ),
-            (
-                deformation_counts.morph_definition_count,
-                counts.morph_definition_count,
-            ),
-            (
-                deformation_counts.primitive_count,
-                counts.primitive_deformation_count,
-            ),
-            (deformation_counts.primitive_count, counts.primitive_count),
-            (
-                deformation_counts.morph_target_count,
-                counts.morph_target_count,
-            ),
-            (
-                deformation_counts.morph_delta_count,
-                counts.morph_delta_count,
-            ),
-            (
-                deformation_counts.mesh_instance_count,
-                counts.mesh_instance_count,
-            ),
-        ]
-        .into_iter()
-        .any(|(actual, expected)| actual != expected)
-        {
-            return Err(StorePlanError::InvalidBlockTable);
-        }
-        let camera_placement_counts = scratch_capacity_plan::<u32>(camera_count)?;
-        let light_placement_counts = scratch_capacity_plan::<u32>(light_count)?;
-        let deformation_palette_maxima =
-            scratch_capacity_plan::<Option<u32>>(deformation_requirements.palette_maxima)?;
-        let deformation_uniqueness_marks =
-            scratch_capacity_plan::<u64>(deformation_requirements.uniqueness_marks)?;
-        let envelope_bytes = [
-            camera_placement_counts,
-            light_placement_counts,
-            deformation_palette_maxima,
-            deformation_uniqueness_marks,
-        ]
-        .into_iter()
-        .try_fold(0_u64, |total, plan| {
-            total
-                .checked_add(plan.envelope_bytes)
-                .ok_or(StorePlanError::SizeOverflow)
-        })?;
-        let base_initialization_work =
-            [camera_count, light_count]
-                .into_iter()
-                .try_fold(0_u64, |total, count| {
-                    let count = u64::try_from(count).map_err(|_| StorePlanError::SizeOverflow)?;
-                    total.checked_add(count).ok_or(StorePlanError::SizeOverflow)
-                })?;
-        let initialization_work = base_initialization_work
-            .checked_add(
-                deformation_requirements
-                    .initialization_work_units()
-                    .ok_or(StorePlanError::SizeOverflow)?,
-            )
-            .ok_or(StorePlanError::SizeOverflow)?;
-        let semantic_validation_work = deformation_counts
-            .validation_work()
-            .ok_or(StorePlanError::SizeOverflow)?;
-
-        Ok(Self {
-            camera_placement_counts,
-            light_placement_counts,
-            deformation_palette_maxima,
-            deformation_uniqueness_marks,
-            deformation_counts,
-            deformation_requirements,
-            envelope_bytes,
-            initialization_work,
-            semantic_validation_work,
-        })
-    }
-
-    pub(super) const fn initialization_work_units(&self) -> u64 {
-        self.initialization_work
-    }
-
-    pub(super) fn envelope_bytes_for(&self, tables: &SceneTables) -> Result<u64, StorePlanError> {
-        self.envelope_bytes
-            .checked_add(animation_scratch_plan(tables)?.envelope_bytes)
-            .ok_or(StorePlanError::SizeOverflow)
-    }
-
-    /// Remaining deformation scans; migrated domains use actual table lengths.
-    pub(super) const fn semantic_validation_work_units(&self) -> u64 {
-        self.semantic_validation_work
-    }
-
-    pub(in crate::canonical_scene::store) const fn deformation_requirements(
-        &self,
-    ) -> DeformationValidationScratchRequirements {
-        self.deformation_requirements
-    }
-
-    pub(in crate::canonical_scene::store) const fn deformation_counts(
-        &self,
-    ) -> DeformationMeteredCounts {
-        self.deformation_counts
-    }
-}
-
-/// Validation scratch whose storage is reserved before allocation and metered initialization.
-pub(in crate::canonical_scene::store) struct ScopedNodeSceneValidationScratchOwner<R> {
-    // Storage must drop before the reservation that accounts for it.
-    camera_placement_counts: Vec<u32>,
-    light_placement_counts: Vec<u32>,
-    deformation_palette_maxima: Vec<Option<u32>>,
+/// Buffers precede their reservation, so physical destruction precedes refund on every exit.
+pub(in crate::canonical_scene::store) struct ScopedSceneRelationScratch<R> {
+    camera_placements: Vec<u32>,
+    light_placements: Vec<u32>,
+    deformation_palette_maxima: Vec<Option<PaletteJointLocation>>,
     deformation_uniqueness_marks: Vec<u64>,
     animation_target_marks: Vec<u32>,
-    animation_plan: ScratchCapacityPlan,
+    capacities: [CapacityPlan; 5],
     _reservation: R,
 }
 
-pub(in crate::canonical_scene::store) struct NodeSceneMeteredValidationScratch<'scratch> {
-    pub(in crate::canonical_scene::store) camera_placement_counts: &'scratch mut [u32],
-    pub(in crate::canonical_scene::store) light_placement_counts: &'scratch mut [u32],
-    pub(in crate::canonical_scene::store) deformation: DeformationValidationScratch<'scratch>,
+pub(in crate::canonical_scene::store) struct SceneRelationScratch<'scratch> {
+    pub(in crate::canonical_scene::store) camera_placements: &'scratch mut [u32],
+    pub(in crate::canonical_scene::store) light_placements: &'scratch mut [u32],
+    pub(in crate::canonical_scene::store) deformation: DeformationRelationScratch<'scratch>,
     pub(in crate::canonical_scene::store) animation: AnimationValidationScratch<'scratch>,
 }
 
-impl<O, P, D> ScopedNodeSceneValidationScratchOwner<RetainedStoreReservation<O, P, D>>
+impl<O, P, D> ScopedSceneRelationScratch<RetainedStoreReservation<O, P, D>>
 where
     O: OperationOwner,
     P: Copy + Ord + Debug + Send + Sync + 'static,
@@ -248,77 +81,67 @@ where
 {
     pub(in crate::canonical_scene::store) fn try_allocate<PP, U>(
         execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
-        plan: NodeSceneValidationScratchPlan,
-        tables: &SceneTables,
+        capacities: [CapacityPlan; 5],
     ) -> Result<Self, StoreRuntimeError<P, D>>
     where
         PP: ProgressPhase,
         U: ProgressUnit,
     {
-        let animation_plan = animation_scratch_plan(tables).map_err(StoreRuntimeError::Plan)?;
-        let envelope_bytes = plan
-            .envelope_bytes_for(tables)
-            .map_err(StoreRuntimeError::Plan)?;
-        let mut reservation = execution.reserve(envelope_bytes, 0)?;
-        execution.validate_live_owner(&reservation)?;
-
-        let mut actual = 0_u64;
-        macro_rules! allocate {
-            ($field:ident) => {{
-                let values = allocate_scratch(plan.$field)?;
-                let bytes = qualified_bytes(plan.$field, &values)?;
-                actual = actual
-                    .checked_add(bytes)
-                    .ok_or(StoreRuntimeError::Plan(StorePlanError::SizeOverflow))?;
-                values
-            }};
-        }
-        let camera_placement_counts = allocate!(camera_placement_counts);
-        let light_placement_counts = allocate!(light_placement_counts);
-        let deformation_palette_maxima = allocate!(deformation_palette_maxima);
-        let deformation_uniqueness_marks = allocate!(deformation_uniqueness_marks);
-        let animation_target_marks = allocate_scratch(animation_plan)?;
-        actual = actual
-            .checked_add(qualified_bytes(animation_plan, &animation_target_marks)?)
+        let envelope = envelope_bytes(&capacities)
             .ok_or(StoreRuntimeError::Plan(StorePlanError::SizeOverflow))?;
-        execution.resize(&mut reservation, actual)?;
-
+        let mut reservation = execution.reserve(envelope, 0)?;
+        execution.validate_live_owner(&reservation)?;
+        let camera_placements = allocate(capacities[0])?;
+        let light_placements = allocate(capacities[1])?;
+        let deformation_palette_maxima = allocate(capacities[2])?;
+        let deformation_uniqueness_marks = allocate(capacities[3])?;
+        let animation_target_marks = allocate(capacities[4])?;
+        let bytes = [
+            qualified_bytes(capacities[0], &camera_placements)?,
+            qualified_bytes(capacities[1], &light_placements)?,
+            qualified_bytes(capacities[2], &deformation_palette_maxima)?,
+            qualified_bytes(capacities[3], &deformation_uniqueness_marks)?,
+            qualified_bytes(capacities[4], &animation_target_marks)?,
+        ]
+        .into_iter()
+        .try_fold(0_u64, |sum, bytes| sum.checked_add(bytes))
+        .ok_or(StoreRuntimeError::Plan(StorePlanError::SizeOverflow))?;
+        execution.resize(&mut reservation, bytes)?;
         Ok(Self {
-            camera_placement_counts,
-            light_placement_counts,
+            camera_placements,
+            light_placements,
             deformation_palette_maxima,
             deformation_uniqueness_marks,
             animation_target_marks,
-            animation_plan,
+            capacities,
             _reservation: reservation,
         })
     }
 }
 
-impl<R> ScopedNodeSceneValidationScratchOwner<R> {
-    pub(in crate::canonical_scene::store) fn initialize<C>(
+impl<R> ScopedSceneRelationScratch<R> {
+    pub(in crate::canonical_scene::store) fn initialize<C: TypedStorageValidationControl>(
         &mut self,
-        session: &mut C,
-        plan: NodeSceneValidationScratchPlan,
-    ) -> Result<bool, C::Error>
-    where
-        C: TypedStorageValidationControl,
-    {
-        macro_rules! initialize {
-            ($field:ident, $value:expr) => {
-                if !initialize_scratch_values(session, &mut self.$field, plan.$field, $value)? {
-                    return Ok(false);
-                }
-            };
+        control: &mut C,
+    ) -> Result<bool, C::Error> {
+        for (values, plan) in [
+            (&mut self.camera_placements, self.capacities[0]),
+            (&mut self.light_placements, self.capacities[1]),
+            (&mut self.animation_target_marks, self.capacities[4]),
+        ] {
+            if !initialize(control, values, plan, 0)? {
+                return Ok(false);
+            }
         }
-        initialize!(camera_placement_counts, 0);
-        initialize!(light_placement_counts, 0);
-        initialize!(deformation_palette_maxima, None);
-        initialize!(deformation_uniqueness_marks, 0);
-        if !initialize_scratch_values(
-            session,
-            &mut self.animation_target_marks,
-            self.animation_plan,
+        if !initialize(
+            control,
+            &mut self.deformation_palette_maxima,
+            self.capacities[2],
+            None,
+        )? || !initialize(
+            control,
+            &mut self.deformation_uniqueness_marks,
+            self.capacities[3],
             0,
         )? {
             return Ok(false);
@@ -326,13 +149,11 @@ impl<R> ScopedNodeSceneValidationScratchOwner<R> {
         Ok(true)
     }
 
-    pub(in crate::canonical_scene::store) fn metered_view(
-        &mut self,
-    ) -> NodeSceneMeteredValidationScratch<'_> {
-        NodeSceneMeteredValidationScratch {
-            camera_placement_counts: &mut self.camera_placement_counts,
-            light_placement_counts: &mut self.light_placement_counts,
-            deformation: DeformationValidationScratch::new(
+    pub(in crate::canonical_scene::store) fn view(&mut self) -> SceneRelationScratch<'_> {
+        SceneRelationScratch {
+            camera_placements: &mut self.camera_placements,
+            light_placements: &mut self.light_placements,
+            deformation: DeformationRelationScratch::new(
                 &mut self.deformation_palette_maxima,
                 &mut self.deformation_uniqueness_marks,
             ),
@@ -341,43 +162,11 @@ impl<R> ScopedNodeSceneValidationScratchOwner<R> {
     }
 }
 
-/// Scratch allocations always start empty. Keep only their count and checked byte envelope,
-/// rather than copying a general growth plan through every candidate and validation proof.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct ScratchCapacityPlan {
-    count: usize,
-    envelope_bytes: u64,
+fn capacity<T>(count: usize) -> Result<CapacityPlan, StorePlanError> {
+    CapacityPlan::for_type::<T>(0, 0, count).map_err(|_| StorePlanError::SizeOverflow)
 }
 
-impl ScratchCapacityPlan {
-    const fn desired_capacity(self) -> usize {
-        self.count
-    }
-
-    fn capacity_plan<T, P, D>(self) -> Result<CapacityPlan, StoreRuntimeError<P, D>> {
-        let plan = CapacityPlan::for_type::<T>(0, 0, self.count)
-            .map_err(|_| StoreRuntimeError::Plan(StorePlanError::SizeOverflow))?;
-        if plan.envelope_delta_bytes().ok() != Some(self.envelope_bytes) {
-            return Err(StoreRuntimeError::ConstructionInvariantUnverified);
-        }
-        Ok(plan)
-    }
-}
-
-fn scratch_capacity_plan<T>(count: usize) -> Result<ScratchCapacityPlan, StorePlanError> {
-    let plan =
-        CapacityPlan::for_type::<T>(0, 0, count).map_err(|_| StorePlanError::SizeOverflow)?;
-    let envelope_bytes = plan
-        .envelope_delta_bytes()
-        .map_err(|_| StorePlanError::SizeOverflow)?;
-    Ok(ScratchCapacityPlan {
-        count,
-        envelope_bytes,
-    })
-}
-
-fn allocate_scratch<T, P, D>(plan: ScratchCapacityPlan) -> Result<Vec<T>, StoreRuntimeError<P, D>> {
-    let plan = plan.capacity_plan::<T, P, D>()?;
+fn allocate<T, P, D>(plan: CapacityPlan) -> Result<Vec<T>, StoreRuntimeError<P, D>> {
     plan.verify_preflight(0, 0)
         .map_err(|_| StoreRuntimeError::Plan(StorePlanError::SizeOverflow))?;
     let mut values = Vec::new();
@@ -388,47 +177,26 @@ fn allocate_scratch<T, P, D>(plan: ScratchCapacityPlan) -> Result<Vec<T>, StoreR
 }
 
 fn qualified_bytes<T, P, D>(
-    plan: ScratchCapacityPlan,
+    plan: CapacityPlan,
     values: &Vec<T>,
 ) -> Result<u64, StoreRuntimeError<P, D>> {
-    plan.capacity_plan::<T, P, D>()?
-        .finish(values.len(), values.capacity())
+    plan.finish(values.len(), values.capacity())
         .map_err(|_| StoreRuntimeError::Plan(StorePlanError::SizeOverflow))
 }
 
-fn initialize_scratch_values<C, T>(
-    session: &mut C,
+fn initialize<C: TypedStorageValidationControl, T: Copy>(
+    control: &mut C,
     values: &mut Vec<T>,
-    plan: ScratchCapacityPlan,
+    plan: CapacityPlan,
     value: T,
-) -> Result<bool, C::Error>
-where
-    C: TypedStorageValidationControl,
-    T: Copy,
-{
+) -> Result<bool, C::Error> {
     if !values.is_empty() || values.capacity() < plan.desired_capacity() {
         return Ok(false);
     }
     for _ in 0..plan.desired_capacity() {
-        let completed = session.run_unit(|| values.push(value))?;
-        if completed.is_none() {
+        if control.run_unit(|| values.push(value))? != Some(()) {
             return Ok(false);
         }
     }
-    Ok(values.len() == plan.desired_capacity())
-}
-
-fn animation_requirements(
-    tables: &SceneTables,
-) -> Result<AnimationValidationScratchRequirements, StorePlanError> {
-    AnimationValidationScratchRequirements::try_new(
-        tables.animation.as_ref().channels.len(),
-        tables.nodes.as_ref().nodes.len(),
-        tables.geometry.as_ref().mesh_instances.len(),
-    )
-    .ok_or(StorePlanError::SizeOverflow)
-}
-
-fn animation_scratch_plan(tables: &SceneTables) -> Result<ScratchCapacityPlan, StorePlanError> {
-    scratch_capacity_plan::<u32>(animation_requirements(tables)?.target_marks)
+    Ok(true)
 }

@@ -146,14 +146,9 @@ fn fixture() -> AnimationStorage {
     }
 }
 
-// Projection tests deliberately bypass central proof minting. They exercise the reader's
-// mechanical boundaries and coverage, not the validator's numeric/target correspondence proof.
+// Fixtures isolate checked reads and transcript projection from actual writer validation.
 fn tables(storage: &AnimationStorage) -> NodeSceneAnimationTables<'_> {
-    NodeSceneAnimationTables {
-        storage,
-        source_node_count: 2,
-        mesh_instance_count: 1,
-    }
+    NodeSceneAnimationTables::new(storage, 2, 1)
 }
 
 fn exhaust(storage: &AnimationStorage) -> NodeSceneSemanticResult<()> {
@@ -326,14 +321,14 @@ fn random_reads_visit_one_row_and_do_not_validate_a_broken_prefix() {
 }
 
 #[test]
-fn selected_rows_reject_unreadable_names_invalid_headers_and_unresolved_targets_or_shapes() {
+fn selected_rows_reject_broken_ranges_invalid_utf8_and_unresolved_targets() {
     type RowCorruption = (usize, fn(&mut AnimationStorage));
     let clip_corruptions: [RowCorruption; 3] = [
         (2, |s| s.names[0] = 0xff),
-        (0, |s| s.clips[0].duration = f64::INFINITY),
-        (1, |s| {
-            s.clips[1].time_domain = AnimationTimeDomain::Frames { rate: 0.0 }
+        (2, |s| {
+            s.clips[2].name = Some(TextRange(TableRange::new(usize::MAX, 3)))
         }),
+        (0, |s| s.clips[0].channels = TableRange::new(usize::MAX, 1)),
     ];
     for (row, corrupt) in clip_corruptions {
         let mut storage = fixture();
@@ -342,6 +337,7 @@ fn selected_rows_reject_unreadable_names_invalid_headers_and_unresolved_targets_
     }
     let channel_corruptions: [RowCorruption; 7] = [
         (0, |s| s.channels[0].values = TableRange::new(usize::MAX, 6)),
+        (0, |s| s.channels[0].times = TableRange::new(usize::MAX, 2)),
         (0, |s| {
             s.channels[0].target = StoredAnimationTarget::NodeTranslation(StoredNodeIndex(0))
         }),
@@ -352,10 +348,11 @@ fn selected_rows_reject_unreadable_names_invalid_headers_and_unresolved_targets_
             s.channels[3].target =
                 StoredAnimationTarget::MeshInstanceMorphWeights(StoredMeshInstanceIndex(1))
         }),
-        (3, |s| s.channels[3].values = TableRange::new(24, 3)),
-        (1, |s| s.channels[1].out_tangents = None),
-        (2, |s| {
-            s.channels[2].in_tangents = Some(TableRange::new(0, 0))
+        (1, |s| {
+            s.channels[1].in_tangents = Some(TableRange::new(usize::MAX, 6))
+        }),
+        (1, |s| {
+            s.channels[1].out_tangents = Some(TableRange::new(usize::MAX, 6))
         }),
     ];
     for (row, corrupt) in channel_corruptions {
@@ -366,7 +363,7 @@ fn selected_rows_reject_unreadable_names_invalid_headers_and_unresolved_targets_
 }
 
 #[test]
-fn exhaustive_traversal_yields_all_rows_and_exact_pool_ranges_without_allocating() {
+fn exhaustive_traversal_yields_all_rows_and_borrowed_payloads_without_allocating() {
     let storage = fixture();
     take_row_read_count_for_test();
     let allocations = allocation_counter::measure(|| {
@@ -404,27 +401,6 @@ fn collection_phases_require_exhaustion_and_cannot_move_backwards() {
     assert!(cursor.next_channel().unwrap().is_some());
     assert!(cursor.next_clip().is_err());
     assert!(cursor.finish().is_err());
-}
-
-#[test]
-fn exhaustive_reads_reject_source_reordering_overlap_gaps_and_unowned_payloads() {
-    let corruptions: [fn(&mut AnimationStorage); 10] = [
-        |s| s.clips[1].source_index = s.clips[0].source_index,
-        |s| s.channels[3].source_index = s.channels[2].source_index,
-        |s| s.clips[1].channels = TableRange::new(0, 2),
-        |s| s.clips[1].name = Some(TextRange(TableRange::new(3, 0))),
-        |s| s.channels[1].times = TableRange::new(0, 2),
-        |s| s.times.push(0.0),
-        |s| s.values.push(0.0),
-        |s| s.in_tangents.push(0.0),
-        |s| s.out_tangents.push(0.0),
-        |s| s.names.push(b'x'),
-    ];
-    for corrupt in corruptions {
-        let mut storage = fixture();
-        corrupt(&mut storage);
-        assert!(exhaust(&storage).is_err());
-    }
 }
 
 #[test]
