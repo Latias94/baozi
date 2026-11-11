@@ -113,6 +113,20 @@ checkpoint. The [complete export](2026-11-11-domain-local-key-complete-lanes.csv
 engines' medians and IQRs for every endpoint. The five targeted gains therefore qualify this
 replacement without closing U9 or the active goal.
 
+The same-round positive difference `Baozi median - 3 * Assimp median` indicates the scale of the
+remaining target, not a removable-work price:
+
+| Remaining memory endpoint | Required reduction R1, us | Required reduction R2, us |
+| --- | ---: | ---: |
+| GLB32 import | 320.728 | 303.666 |
+| GLB32 pipeline | 288.040 | 293.979 |
+| STL1 import | 169.562 | 187.625 |
+| OBJ1 prepare | 120.710 | 119.668 |
+
+Import and pipeline overlap, so their required reductions must not be added. This gap scale does
+not turn required validation or ownership into removable overhead. Subsequent locating reports
+and rejected contrasts retain their own source identities rather than replacing this checkpoint.
+
 Separate Darwin `/usr/bin/time -l` whole-child RSS observations use three retained pairs for
 each prescribed memory/pipeline case. They are ineligible for timing. All semantics and all
 five absolute memory gates pass:

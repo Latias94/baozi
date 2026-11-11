@@ -1,8 +1,8 @@
 # Remove unused private ordinary owner adapters
 
 The first R11 unit retires seven zero-caller private methods and two dedicated aliases from two
-Operation files, deleting 99 lines and adding no implementation. No current public interface or runtime
-behavior changes. The existing operation identity, late rejection, wrong-binder, terminal cause,
+Operation files, deleting 99 lines and adding no implementation. No current public interface or
+runtime behavior changes. The existing operation identity, late rejection, wrong-binder, terminal cause,
 freeze and physical-owner tests remain unchanged. This cleanup claims no timing or RSS gain;
 the accepted `f3bc310` comparison still has 41 repeated timing breaches.
 
@@ -65,17 +65,18 @@ both agents are closed.
 The next bounded unit removes the previously retained pair together:
 `RetainedPublicationAssembly::validate_evidence_controlled_decision` in
 `retained/ordinary/decision.rs` and its sole private implementation,
-`RetainedOperationLoan::validate_rich_failure_controlled`, in `retained.rs`. The entry has no
+`RetainedPublicationAssemblyLoan::validate_rich_failure_controlled`, in `retained.rs`. The entry has no
 production, test, macro or cfg caller; the implementation is called only by that entry. Both
 are inaccessible outside Operation. This removes another 130 lines and three methods, with no
 new implementation, field/layout change or test migration.
 
-The shared `RetainedFailureWorkControl`, original reservation/control machinery and reserved
+The shared `RetainedFailureWorkControl`, original reservation/control machinery and actual
 rich-failure path remain used elsewhere and are retained. Uncontrolled evidence validation,
 current concrete success/evidence binders, actual closure sessions and physical owner/proof
 fields are unchanged. No current operation can select the removed entry, and no cause-recording
-or disposal step on a surviving path disappears. The complete parent/entry pair and its exclusive protected-binding `validate` forwarder are removed
-rather than leaving a dedicated helper orphaned. The protected `build` method and ordinary work
+or disposal step on a surviving path disappears. The complete parent/entry pair and its exclusive
+protected-binding `validate` forwarder are removed rather than leaving a dedicated helper orphaned.
+The protected `build` method and ordinary work
 validation remain used and are retained.
 
 Existing Operation nextest again passes all 1,061 tests without changing assertions. The original
