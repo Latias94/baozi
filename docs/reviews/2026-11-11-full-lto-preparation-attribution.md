@@ -56,12 +56,42 @@ roughly one-microsecond absolute cost. The changed OBJ diagnostic also differs s
 but ordinary A/B does not establish a repeatable gain there. Do not transfer that diagnostic
 delta into production qualification or infer the same first-touch mechanism for changed work.
 
-This capture stops at that localization. It cannot assign the difference to target allocation,
-public inspection, final control, report creation/destruction or exact code-page placement.
-The earlier caller substage values came from another runtime/executable and cannot fill that
-gap. The next cheapest diagnostic can split target collection, the public call and destruction
-at this current consumer boundary. Any resulting cause or implementation still needs ordinary
-source-matched qualification; it must preserve the fixed endpoint workload.
+This capture cannot assign the difference to target allocation, public inspection, final
+control, report creation/destruction or exact code-page placement. The earlier caller substage
+values came from another runtime/executable and cannot fill that gap.
+
+## KTD32: actual caller children
+
+The next isolated capture adds target collection, the actual public API and combined
+report/target destruction spans inside the same consumer. It again runs 184 semantic pipelines
+with the same three discarded and 20 retained fresh children per case/profile, rotating order,
+and no concurrent work. All pass. Only the clock is primed. Every number remains ineligible
+for timing qualification, and these values belong to this separate diagnostic executable pair.
+
+Medians are microseconds (IQR). The original call-level profile difference survives after
+the added timers; the public API contains most of it.
+
+| Case | Thin targets | Full targets | Thin public API | Full public API | Thin drop | Full drop |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| STL1 | 0.167 (0.042) | 0.208 (0.052) | 2.291 (0.426) | 0.958 (0.260) | 0.042 (0.000) | 0.042 (0.041) |
+| GLB1 | 0.166 (0.083) | 0.208 (0.053) | 2.229 (0.323) | 0.709 (0.344) | 0.042 (0.001) | 0.042 (0.001) |
+| grid2 | 0.166 (0.083) | 0.230 (0.042) | 2.021 (0.625) | 0.833 (0.344) | 0.042 (0.001) | 0.042 (0.001) |
+
+Sub-tick zero IQR cells do not mean free destruction. Target collection is slightly slower
+under full LTO here, and neither it nor destruction accounts for the 1.188–1.520 µs public
+API gap. Actual source lookup/inspection, read-only control completion and report construction
+remain inside that public call. A temporary fixed-size internal snapshot can distinguish
+those existing stages without adding a production abstraction or moving clock boundaries.
+Any candidate still requires a separate ordinary same-source comparison.
+
+The changed OBJ1 diagnostic has public-call medians 147.521/125.792 µs and destruction
+2.958/0.875 µs. The ordinary build pair does not establish a changed-preparation gain, so
+these instrumented values are not transferred into that claim or used to widen the next
+no-effect investigation. Raw outputs, exact overlays, binary/input manifests and cleanup
+use `full-lto-prepare-caller-attribution-*`; its successful summary is
+`full-lto-prepare-caller-attribution-observations/summary.json`. One consumer and three
+profile overlays are restored, the exact new driver removed, and all 1,666 baseline hashes
+verified. Main runtime/profile remains unchanged.
 
 ## Evidence and cleanup
 
