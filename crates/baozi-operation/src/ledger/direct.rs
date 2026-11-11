@@ -57,9 +57,6 @@ fn check_direct_output_state<P, D: Copy + Ord>(
         });
     }
     for entry in &state.dimensions {
-        if entry.state.pending_publication != 0 {
-            return Err(LedgerCause::PendingPublicationsRemain);
-        }
         if entry.state.current_live_bytes != entry.state.retained_output_bytes {
             return Err(LedgerCause::FinalSnapshotShapeMismatch);
         }
@@ -95,8 +92,8 @@ mod tests {
             LedgerLimits::new(
                 4096,
                 [
-                    (BYTES, DimensionPolicy::reservable_bytes(8, 8, 0, 4096)),
-                    (WORK, DimensionPolicy::counter(8, 8, 0)),
+                    (BYTES, DimensionPolicy::reservable_bytes(8, 8, 4096)),
+                    (WORK, DimensionPolicy::counter(8, 8)),
                 ],
             )
             .unwrap(),
@@ -230,9 +227,6 @@ mod tests {
         let work = snapshot.dimension(WORK).unwrap();
         assert_eq!(work.attempted(), 2);
         assert_eq!(work.consumed(), 2);
-        assert_eq!(work.committed(), 0);
-        assert_eq!(work.committed_canonical_output(), 0);
-        assert_eq!(work.published_outcome_evidence(), 0);
         assert_eq!(snapshot.current_live_bytes(), 0);
         assert_eq!(snapshot.active_reservations(), 0);
         assert_eq!(snapshot.peak_live_bytes(), 7);
@@ -255,10 +249,6 @@ mod tests {
 
         let (snapshot, cause) = ledger.take_terminal_snapshot(0);
         assert_eq!(cause, None);
-        let work = snapshot.dimension(WORK).unwrap();
-        assert_eq!(work.committed(), 0);
-        assert_eq!(work.committed_canonical_output(), 0);
-        assert_eq!(work.published_outcome_evidence(), 0);
         assert_eq!(snapshot.current_live_bytes(), 0);
         assert_eq!(snapshot.active_reservations(), 0);
         assert_eq!(account.snapshot(), physical);
@@ -296,10 +286,7 @@ mod tests {
             let retained = retained_output(&mut ledger, &account);
             let (layout, mut frame) = {
                 let mut work = ledger.work.view(&ledger.work_catalog);
-                let layout = work
-                    .as_read()
-                    .bind_layout([WORK], WorkGrant::Ordinary)
-                    .unwrap();
+                let layout = work.as_read().bind_layout([WORK]).unwrap();
                 let frame = layout
                     .admit_observed(&mut work, [1], WorkLane::Producer)
                     .unwrap();
@@ -324,16 +311,6 @@ mod tests {
                 .unwrap();
             drop(retained);
         }
-    }
-
-    #[test]
-    fn pending_publication_rejects_without_retiring_retained_attribution() {
-        let mut ledger = ledger();
-        let account = account();
-        let retained = retained_output(&mut ledger, &account);
-        ledger.state.write().dimensions[1].state.pending_publication = 1;
-        assert_rejected_unchanged(&mut ledger, LedgerCause::PendingPublicationsRemain);
-        drop(retained);
     }
 
     #[test]
@@ -379,7 +356,6 @@ mod tests {
             ledger.charge_attempted(WORK, 1),
             Err(LedgerCause::PublicationAlreadyCompleted)
         );
-        assert_eq!(ledger.dimension_evidence(WORK).unwrap().committed(), 0);
     }
 
     #[test]
@@ -438,7 +414,7 @@ mod tests {
                 let mut ledger = Ledger::<Owner, u8, u8>::try_new(
                     LedgerLimits::new(
                         0,
-                        dimensions.then_some((WORK, DimensionPolicy::counter(1, 1, 1))),
+                        dimensions.then_some((WORK, DimensionPolicy::counter(1, 1))),
                     )
                     .unwrap(),
                     if phases { &[BUILD] } else { &[] },

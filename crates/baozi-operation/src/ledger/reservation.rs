@@ -46,7 +46,7 @@ pub use storage_owner::RetainedStorageAttributionError;
 /// enum Dimension { Bytes }
 /// let limits = LedgerLimits::new(
 ///     8,
-///     [(Dimension::Bytes, DimensionPolicy::reservable_bytes(8, 8, 8, 8))],
+///     [(Dimension::Bytes, DimensionPolicy::reservable_bytes(8, 8, 8))],
 /// ).unwrap();
 /// let mut operation = OperationCoordinator::<Owner, Phase, Progress, Unit, Dimension>::try_new(
 ///     OperationControl::default(), limits, &[Phase::Build],
@@ -79,7 +79,7 @@ pub use storage_owner::RetainedStorageAttributionError;
 /// enum Dimension { Bytes }
 /// let limits = || LedgerLimits::new(
 ///     8,
-///     [(Dimension::Bytes, DimensionPolicy::reservable_bytes(8, 8, 8, 8))],
+///     [(Dimension::Bytes, DimensionPolicy::reservable_bytes(8, 8, 8))],
 /// ).unwrap();
 /// let mut import = OperationCoordinator::<ImportOwner, Phase, Progress, Unit, Dimension>::try_new(
 ///     OperationControl::default(), limits(), &[Phase::Build],

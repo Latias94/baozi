@@ -203,7 +203,7 @@ pub(super) fn direct_scene_edit_operation(
         dimensions.map(|dimension| {
             (
                 dimension,
-                DimensionPolicy::reservable_bytes(8 << 20, 8 << 20, 0, 8 << 20),
+                DimensionPolicy::reservable_bytes(8 << 20, 8 << 20, 8 << 20),
             )
         }),
     )

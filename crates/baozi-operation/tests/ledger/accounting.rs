@@ -3,10 +3,7 @@ use super::*;
 #[test]
 fn ledger_limits_reject_invalid_or_duplicate_dimension_policy() {
     assert_eq!(
-        LedgerLimits::new(
-            4,
-            [(Dimension::Records, DimensionPolicy::counter(3, 4, 0),)],
-        ),
+        LedgerLimits::new(4, [(Dimension::Records, DimensionPolicy::counter(3, 4),)],),
         Err(LedgerLimitsError::ConsumedLimitExceedsAttempted {
             dimension: Dimension::Records,
             consumed_limit: 4,
@@ -18,8 +15,8 @@ fn ledger_limits_reject_invalid_or_duplicate_dimension_policy() {
         LedgerLimits::new(
             4,
             [
-                (Dimension::Records, DimensionPolicy::counter(4, 4, 0)),
-                (Dimension::Records, DimensionPolicy::counter(5, 5, 0)),
+                (Dimension::Records, DimensionPolicy::counter(4, 4)),
+                (Dimension::Records, DimensionPolicy::counter(5, 5)),
             ],
         ),
         Err(LedgerLimitsError::DuplicateDimension {
@@ -91,7 +88,7 @@ fn checked_counter_overflow_keeps_the_last_valid_evidence() {
         0,
         [(
             Dimension::Records,
-            DimensionPolicy::counter(u64::MAX, u64::MAX, 0),
+            DimensionPolicy::counter(u64::MAX, u64::MAX),
         )],
     )
     .expect("maximum counters are valid");

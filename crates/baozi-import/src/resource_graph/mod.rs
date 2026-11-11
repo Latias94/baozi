@@ -1864,7 +1864,7 @@ mod tests {
                     .live_bytes();
                 exec.tighten_dimension_policy(
                     ImportDimension::ScratchBytes,
-                    DimensionPolicy::reservable_bytes(0, 0, 0, existing_live + 1),
+                    DimensionPolicy::reservable_bytes(0, 0, existing_live + 1),
                 )
                 .unwrap();
                 let authority = AuthorityDomain::default();
@@ -1896,7 +1896,7 @@ mod tests {
                     .live_bytes();
                 exec.tighten_dimension_policy(
                     ImportDimension::ScratchBytes,
-                    DimensionPolicy::reservable_bytes(0, 0, 0, baseline),
+                    DimensionPolicy::reservable_bytes(0, 0, baseline),
                 )
                 .unwrap();
                 let mut graph = ResourceGraph::new(limits);

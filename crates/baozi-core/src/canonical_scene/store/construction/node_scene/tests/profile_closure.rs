@@ -1388,17 +1388,14 @@ mod actual_profile {
         let limits = LedgerLimits::new(
             u64::MAX,
             [
-                (
-                    Dimension::Work,
-                    DimensionPolicy::counter(work, work, u64::MAX),
-                ),
+                (Dimension::Work, DimensionPolicy::counter(work, work)),
                 (
                     Dimension::Scratch,
-                    DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, 0, u64::MAX),
+                    DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX),
                 ),
                 (
                     Dimension::Retained,
-                    DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX, u64::MAX),
+                    DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX),
                 ),
             ],
         )
@@ -2945,11 +2942,7 @@ mod actual_profile {
                     .with_exclusive_execution(|execution| {
                         execution.tighten_dimension_policy(
                             Dimension::Work,
-                            DimensionPolicy::counter(
-                                before.0 + allowed,
-                                before.1 + allowed,
-                                u64::MAX,
-                            ),
+                            DimensionPolicy::counter(before.0 + allowed, before.1 + allowed),
                         )
                     })
                     .unwrap();

@@ -35,8 +35,8 @@ related:
 
 ## Status and Authority
 
-This accepted ADR is the sole authority for operation attempted, consumed, live, peak, committed,
-outcome observations, and phase-accounting semantics. It supersedes ADR 0022, whose private typestates,
+This accepted ADR is the sole authority for operation attempted, consumed, live, peak, actual output
+observations, and phase-accounting semantics. It supersedes ADR 0022, whose private typestates,
 complete dimension enumerations, byte transcripts, and migration-era command sequences remain
 historical implementation context rather than architectural authority.
 
@@ -85,9 +85,16 @@ and may outlive or be released independently of the invocation. There is no shar
 second mutable accounting copy.
 
 A dimension that accounts for both work and storage is split by field. Work limits accompany local
-work; live, publication and commitment limits accompany storage. Tightening a mixed policy observes
+work; live-byte limits accompany storage. Tightening a mixed policy observes
 and updates both halves in one joint transaction. Immutable identity catalogues and dense positions
 are prepared before numeric guards; bound numeric actions do not compare owner keys or search them.
+
+Dimension rows and snapshots contain actual attempted/consumed work and current/peak live bytes.
+The retired general publication backend supplies no pending, committed, canonical-committed or
+published-evidence dimension quantity. Those columns, their policy axes and zero-only accessors are
+removed. `DimensionPolicy::counter(attempted, consumed)` and
+`reservable_bytes(attempted, consumed, live)` retain only enforceable limits. Import's accepted Scene
+count and postprocess's Scene/evidence-member counts derive from actual returned domain owners.
 
 Completion does not itself end scoped ownership. A fully completed envelope must still explicitly
 finish. Forgetting a permit, including one with zero remaining units, leaves persistent ownership
@@ -326,7 +333,7 @@ This cannot bound aggregate work, repeated dependency attempts, or simultaneous 
 This conflates work, memory, output, and evidence and allows failed hostile attempts to regain budget.
 Rejected.
 
-### Option C: Separate attempted, consumed, live, peak, committed, and evidence planes
+### Option C: Separate work, live storage, and actual domain result observations
 
 This preserves non-refundable work prefixes, exact memory lifetime, and terminal evidence while
 keeping physical allocation ownership separate. Chosen.

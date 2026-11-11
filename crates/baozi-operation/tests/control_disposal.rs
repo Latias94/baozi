@@ -59,9 +59,9 @@ fn coordinator(control: OperationControl<Phase, Unit>) -> Coordinator {
         [
             (
                 Dimension::Bytes,
-                DimensionPolicy::reservable_bytes(1024, 1024, 1024, 1024),
+                DimensionPolicy::reservable_bytes(1024, 1024, 1024),
             ),
-            (Dimension::Work, DimensionPolicy::counter(64, 64, 8)),
+            (Dimension::Work, DimensionPolicy::counter(64, 64)),
         ],
     )
     .expect("valid disposal test policy");
@@ -82,9 +82,9 @@ fn direct_operation(control: OperationControl<Phase, Unit>) -> Direct {
             [
                 (
                     Dimension::Bytes,
-                    DimensionPolicy::reservable_bytes(0, 0, 0, 4096),
+                    DimensionPolicy::reservable_bytes(0, 0, 4096),
                 ),
-                (Dimension::Work, DimensionPolicy::counter(64, 64, 0)),
+                (Dimension::Work, DimensionPolicy::counter(64, 64)),
             ],
         )
         .unwrap(),
@@ -194,15 +194,6 @@ fn observer_disposal_failure_rejects_direct_completion_and_drops_once() {
     assert_eq!(events.load(Ordering::SeqCst), 1);
     assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
     assert_eq!(finished.snapshot.as_ref().active_reservations(), 0);
-    assert_eq!(
-        finished
-            .snapshot
-            .as_ref()
-            .dimension(Dimension::Work)
-            .unwrap()
-            .committed(),
-        0
-    );
     drop(finished);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     assert_eq!(events.load(Ordering::SeqCst), 1);
@@ -240,15 +231,6 @@ fn cancellation_disposal_failure_rejects_direct_completion_and_drops_once() {
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     assert_eq!(events.load(Ordering::SeqCst), 1);
     assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
-    assert_eq!(
-        finished
-            .snapshot
-            .as_ref()
-            .dimension(Dimension::Work)
-            .unwrap()
-            .committed(),
-        0
-    );
     drop(finished);
     assert_eq!(polls.load(Ordering::SeqCst), final_polls);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
@@ -436,8 +418,6 @@ fn final_cancellation_preserves_the_ordinary_completed_prefix_without_output() {
         (work.attempted(), work.consumed()),
         (initial.0 + 2, initial.1 + 2)
     );
-    assert_eq!(work.pending_publication(), 0);
-    assert_eq!(work.committed(), 0);
     assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
     assert_eq!(events.load(Ordering::SeqCst), 1);
 }

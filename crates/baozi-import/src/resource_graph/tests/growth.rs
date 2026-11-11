@@ -459,7 +459,7 @@ fn acquisition_lookup_preserves_graph_work_denial_as_a_scope_ledger_failure() {
             let before = graph_work(exec);
             exec.tighten_dimension_policy(
                 ImportDimension::ResourceGraphWork,
-                DimensionPolicy::counter(before, before, 0),
+                DimensionPolicy::counter(before, before),
             )
             .unwrap();
             assert!(matches!(

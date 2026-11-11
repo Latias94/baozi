@@ -85,11 +85,9 @@ fn finish(
     assert_eq!(facts.active_reservations(), 0);
     let scratch = facts.dimension(keys.scratch).unwrap();
     assert_eq!(scratch.current_live_bytes(), 0);
-    assert_eq!(scratch.pending_publication(), 0);
-    assert_eq!(scratch.committed_canonical_output(), 0);
+
     let output = facts.dimension(keys.scene_output).unwrap();
-    assert_eq!(output.pending_publication(), 0);
-    assert_eq!(output.committed_canonical_output(), 0);
+    assert_eq!(output.current_live_bytes(), 0);
 }
 
 fn assert_cancelled(result: Result<(), input::InputError>) {
@@ -140,7 +138,7 @@ fn restrict_work(
         runtime::MAX_WORK
     };
     active
-        .tighten_dimension_policy(keys.work, DimensionPolicy::counter(attempted, allowed, 0))
+        .tighten_dimension_policy(keys.work, DimensionPolicy::counter(attempted, allowed))
         .unwrap();
 }
 
@@ -369,7 +367,7 @@ fn enlarged_order_admission_rejects_without_retrying_the_general_algorithm() {
                     active
                         .tighten_dimension_policy(
                             keys.scratch,
-                            DimensionPolicy::reservable_bytes(0, 0, 0, limit),
+                            DimensionPolicy::reservable_bytes(0, 0, limit),
                         )
                         .unwrap();
                     input::generate(

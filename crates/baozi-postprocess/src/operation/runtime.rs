@@ -186,19 +186,19 @@ pub(crate) fn plan_selected_runtime(
     let policies = [
         (
             keys.work,
-            DimensionPolicy::counter(budgets.max_work_actions, budgets.max_work_actions, 0),
+            DimensionPolicy::counter(budgets.max_work_actions, budgets.max_work_actions),
         ),
         (
             keys.scratch,
-            DimensionPolicy::reservable_bytes(0, 0, 0, budgets.storage_bytes),
+            DimensionPolicy::reservable_bytes(0, 0, budgets.storage_bytes),
         ),
         (
             keys.scene_output,
-            DimensionPolicy::reservable_bytes(0, 0, 0, budgets.storage_bytes),
+            DimensionPolicy::reservable_bytes(0, 0, budgets.storage_bytes),
         ),
         (
             keys.evidence,
-            DimensionPolicy::reservable_bytes(0, 0, 0, budgets.storage_bytes),
+            DimensionPolicy::reservable_bytes(0, 0, budgets.storage_bytes),
         ),
     ];
     let limits = match LedgerLimits::with_evidence_byte_limit(

@@ -112,7 +112,7 @@ fn host_completion_failure_cleans_the_suffix_and_preserves_completed_work() {
         // The joint policy installs the tighter limit before reporting the pending-work violation.
         assert!(
             exclusive
-                .tighten_policy(storage, key, DimensionPolicy::counter(8, 2, 0))
+                .tighten_policy(storage, key, DimensionPolicy::counter(8, 2))
                 .is_err()
         );
         let mut host = ActionHost {

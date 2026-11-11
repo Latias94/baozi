@@ -61,9 +61,9 @@ fn limits() -> LedgerLimits<Dimension> {
         [
             (
                 Dimension::Bytes,
-                DimensionPolicy::reservable_bytes(16, 16, 16, 16),
+                DimensionPolicy::reservable_bytes(16, 16, 16),
             ),
-            (Dimension::Records, DimensionPolicy::counter(16, 16, 16)),
+            (Dimension::Records, DimensionPolicy::counter(16, 16)),
         ],
     )
     .expect("test policy")
@@ -438,7 +438,7 @@ fn aggregate_reservation_preflight_enforces_operation_headroom_without_mutation(
         6,
         [(
             Dimension::Bytes,
-            DimensionPolicy::reservable_bytes(16, 16, 16, 16),
+            DimensionPolicy::reservable_bytes(16, 16, 16),
         )],
     )
     .expect("aggregate preflight policy");
@@ -703,11 +703,8 @@ fn linear_work_admission_records_attempted_before_consumed_completion() {
 
 #[test]
 fn linear_work_admission_preserves_attempted_when_consumed_capacity_is_short() {
-    let constrained = LedgerLimits::new(
-        16,
-        [(Dimension::Records, DimensionPolicy::counter(4, 2, 0))],
-    )
-    .expect("linear work limits");
+    let constrained = LedgerLimits::new(16, [(Dimension::Records, DimensionPolicy::counter(4, 2))])
+        .expect("linear work limits");
     let mut ledger = test_ledger(constrained);
 
     let admission = {
@@ -738,11 +735,8 @@ fn linear_work_admission_preserves_attempted_when_consumed_capacity_is_short() {
 
 #[test]
 fn linear_work_batch_aggregates_one_dimension_before_recording_attempted() {
-    let constrained = LedgerLimits::new(
-        16,
-        [(Dimension::Records, DimensionPolicy::counter(4, 1, 0))],
-    )
-    .expect("linear batch limits");
+    let constrained = LedgerLimits::new(16, [(Dimension::Records, DimensionPolicy::counter(4, 1))])
+        .expect("linear batch limits");
     let mut ledger = test_ledger(constrained);
 
     let admission = {
@@ -874,8 +868,8 @@ fn linear_work_group_completion_preserves_every_prefix_after_competing_observed_
     let constrained = LedgerLimits::new(
         16,
         [
-            (Dimension::Bytes, DimensionPolicy::counter(3, 2, 0)),
-            (Dimension::Records, DimensionPolicy::counter(3, 3, 0)),
+            (Dimension::Bytes, DimensionPolicy::counter(3, 2)),
+            (Dimension::Records, DimensionPolicy::counter(3, 3)),
         ],
     )
     .expect("grouped pending observed-work limits");
@@ -937,11 +931,8 @@ fn linear_work_group_completion_preserves_every_prefix_after_competing_observed_
 
 #[test]
 fn linear_work_pending_capacity_prevents_oversell_and_partial_finish_releases_the_suffix() {
-    let constrained = LedgerLimits::new(
-        16,
-        [(Dimension::Records, DimensionPolicy::counter(8, 2, 0))],
-    )
-    .expect("pending-work limits");
+    let constrained = LedgerLimits::new(16, [(Dimension::Records, DimensionPolicy::counter(8, 2))])
+        .expect("pending-work limits");
     let mut ledger = test_ledger(constrained);
     let (layout, mut first) = {
         let (mut work, layout) = ledger
@@ -1022,11 +1013,8 @@ fn linear_work_pending_capacity_prevents_oversell_and_partial_finish_releases_th
 
 #[test]
 fn linear_completion_preserves_prefix_after_competing_observed_work() {
-    let constrained = LedgerLimits::new(
-        16,
-        [(Dimension::Records, DimensionPolicy::counter(3, 2, 0))],
-    )
-    .expect("pending observed-work limits");
+    let constrained = LedgerLimits::new(16, [(Dimension::Records, DimensionPolicy::counter(3, 2))])
+        .expect("pending observed-work limits");
     let mut ledger = test_ledger(constrained);
     let (layout, mut frame) = {
         let (mut work, layout) = ledger
@@ -1105,11 +1093,8 @@ fn linear_completion_preserves_prefix_after_competing_observed_work() {
 
 #[test]
 fn abandoned_linear_frame_preserves_observed_prefix_but_rejects_finalization() {
-    let constrained = LedgerLimits::new(
-        16,
-        [(Dimension::Records, DimensionPolicy::counter(3, 2, 0))],
-    )
-    .expect("pending observed-work limits");
+    let constrained = LedgerLimits::new(16, [(Dimension::Records, DimensionPolicy::counter(3, 2))])
+        .expect("pending observed-work limits");
     let mut ledger = test_ledger(constrained);
     let (layout, mut frame) = {
         let (mut work, layout) = ledger
@@ -1362,15 +1347,12 @@ fn repeated_observed_preflight_binds_distinct_dimensions_and_checks_arithmetic()
 fn dimension_policy_tightening_is_monotonic_and_preserves_existing_evidence() {
     let mut ledger = test_ledger(limits());
     ledger
-        .tighten_dimension_policy(
-            Dimension::Bytes,
-            DimensionPolicy::reservable_bytes(8, 8, 8, 8),
-        )
+        .tighten_dimension_policy(Dimension::Bytes, DimensionPolicy::reservable_bytes(8, 8, 8))
         .expect("the initial policy must tighten");
     ledger
         .tighten_dimension_policy(
             Dimension::Bytes,
-            DimensionPolicy::reservable_bytes(12, 12, 12, 12),
+            DimensionPolicy::reservable_bytes(12, 12, 12),
         )
         .expect("a numerical relaxation request must preserve the tighter policy");
     ledger
@@ -1395,7 +1377,7 @@ fn dimension_policy_tightening_is_monotonic_and_preserves_existing_evidence() {
     assert!(matches!(
         ledger.tighten_dimension_policy(
             Dimension::Bytes,
-            DimensionPolicy::reservable_bytes(7, 7, 7, 3),
+            DimensionPolicy::reservable_bytes(7, 7, 3),
         ),
         Err(LedgerCause::LimitExceeded {
             class: CounterClass::Attempted,
@@ -1421,7 +1403,7 @@ fn dimension_policy_tightening_is_monotonic_and_preserves_existing_evidence() {
         })
     ));
     assert!(matches!(
-        ledger.tighten_dimension_policy(Dimension::Bytes, DimensionPolicy::counter(7, 7, 7)),
+        ledger.tighten_dimension_policy(Dimension::Bytes, DimensionPolicy::counter(7, 7)),
         Err(LedgerCause::DimensionPolicyShapeMismatch {
             dimension: Dimension::Bytes,
         })
@@ -2072,16 +2054,14 @@ fn stateful_ord_limits() -> LedgerLimits<StatefulOrd> {
         u64::MAX,
         [(
             StatefulOrd(7),
-            DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX, u64::MAX)
-                .with_published_outcome_evidence_limit(u64::MAX),
+            DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX),
         )],
     )
     .expect("stateful Ord test policy")
 }
 
 fn stateful_multi_dimension_limits() -> LedgerLimits<StatefulOrd> {
-    let policy = DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX, u64::MAX)
-        .with_published_outcome_evidence_limit(u64::MAX);
+    let policy = DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX);
     LedgerLimits::new(
         u64::MAX,
         [(StatefulOrd(7), policy), (StatefulOrd(9), policy)],

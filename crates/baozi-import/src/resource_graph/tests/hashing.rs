@@ -64,7 +64,6 @@ fn hash_work_rejection_keeps_the_completed_chunk_prefix() {
                 DimensionPolicy::counter(
                     before.attempted() + HASH_CHUNK_BYTES as u64,
                     before.consumed() + HASH_CHUNK_BYTES as u64,
-                    0,
                 ),
             )
             .unwrap();
@@ -171,7 +170,6 @@ fn primary_snapshot_hash_is_metered_once_before_observation_finalization() {
                 DimensionPolicy::counter(
                     before_sealing.attempted() + sealing_budget,
                     before_sealing.consumed() + sealing_budget,
-                    0,
                 ),
             )
             .unwrap();
@@ -277,7 +275,6 @@ fn repeated_available_references_reuse_the_snapshot_digest() {
                 DimensionPolicy::counter(
                     before_reuse.attempted() + reuse_budget,
                     before_reuse.consumed() + reuse_budget,
-                    0,
                 ),
             )
             .unwrap();
@@ -362,7 +359,6 @@ fn digest_follows_the_shared_snapshot_across_distinct_cache_entries() {
                 DimensionPolicy::counter(
                     before_reuse.attempted() + reuse_budget,
                     before_reuse.consumed() + reuse_budget,
-                    0,
                 ),
             )
             .unwrap();
@@ -570,7 +566,6 @@ fn cached_snapshot_reuse_preserves_content_and_cycle_guards() {
                 DimensionPolicy::counter(
                     before.attempted() + reuse_budget,
                     before.consumed() + reuse_budget,
-                    0,
                 ),
             )
             .unwrap();

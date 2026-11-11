@@ -78,10 +78,7 @@ impl<'loan, O, P, D> LedgerView<'loan, O, P, D> {
     where
         D: Copy + Ord,
     {
-        let layout = self
-            .work
-            .as_read()
-            .bind_layout(dimensions, WorkGrant::Ordinary)?;
+        let layout = self.work.as_read().bind_layout(dimensions)?;
         layout.validate_active(&self.work)?;
         Ok((
             ExclusiveWork {
@@ -109,7 +106,7 @@ impl<'loan, O, P, D> LedgerView<'loan, O, P, D> {
     pub(crate) fn into_service(
         self,
     ) -> Result<super::exclusive::WorkAndStorage<'loan, O, P, D>, LedgerCause<D>> {
-        self.work.as_read().ensure_active(WorkGrant::Ordinary)?;
+        self.work.as_read().ensure_active()?;
         Ok((
             ExclusiveWork {
                 catalog: self.work.catalog,
@@ -201,7 +198,7 @@ impl<O, P: Copy + Ord, D: Copy + Ord> LedgerReadView<'_, O, P, D> {
     ) -> Result<(), LedgerCause<D>> {
         self.work.ensure_ordinary_open()?;
         self.work
-            .bind_layout(charges.map(|(dimension, _)| dimension), WorkGrant::Ordinary)?
+            .bind_layout(charges.map(|(dimension, _)| dimension))?
             .preflight_repeated_observed(
                 self.work.catalog,
                 self.work.rows,
@@ -322,10 +319,7 @@ impl<O: OperationOwner, P: Copy + Ord, D: Copy + Ord + fmt::Debug> LedgerView<'_
         amount: u64,
     ) -> Result<(), LedgerCause<D>> {
         self.ensure_work_open()?;
-        let layout = self
-            .work
-            .as_read()
-            .bind_layout([dimension], WorkGrant::Ordinary)?;
+        let layout = self.work.as_read().bind_layout([dimension])?;
         layout.charge_attempted_in_order(&mut self.work, [amount])
     }
 
@@ -335,10 +329,7 @@ impl<O: OperationOwner, P: Copy + Ord, D: Copy + Ord + fmt::Debug> LedgerView<'_
         amount: u64,
     ) -> Result<(), LedgerCause<D>> {
         self.ensure_work_open()?;
-        let layout = self
-            .work
-            .as_read()
-            .bind_layout([dimension], WorkGrant::Ordinary)?;
+        let layout = self.work.as_read().bind_layout([dimension])?;
         layout.consume_observed_in_order(&mut self.work, [amount])
     }
 
@@ -348,10 +339,7 @@ impl<O: OperationOwner, P: Copy + Ord, D: Copy + Ord + fmt::Debug> LedgerView<'_
     ) -> Result<(), LedgerCause<D>> {
         self.ensure_work_open()?;
         for &(dimension, amount) in charges {
-            let layout = self
-                .work
-                .as_read()
-                .bind_layout([dimension], WorkGrant::Ordinary)?;
+            let layout = self.work.as_read().bind_layout([dimension])?;
             layout.charge_observed_ordered(&mut self.work, [amount])?;
         }
         Ok(())
@@ -382,7 +370,7 @@ impl<O: OperationOwner, P: Copy + Ord, D: Copy + Ord + fmt::Debug> LedgerView<'_
         let layout = self
             .work
             .as_read()
-            .bind_layout(charges.map(|(dimension, _)| dimension), WorkGrant::Ordinary)?;
+            .bind_layout(charges.map(|(dimension, _)| dimension))?;
         layout.consume_direct_atomic(&mut self.work, charges.map(|(_, amount)| amount))
     }
 

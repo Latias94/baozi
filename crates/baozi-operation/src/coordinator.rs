@@ -624,7 +624,7 @@ impl<PP: ProgressPhase, U: ProgressUnit, D: Copy + Ord + fmt::Debug>
 ///     OperationControl::default(),
 ///     LedgerLimits::new(
 ///         8,
-///         [(Dimension::Bytes, DimensionPolicy::reservable_bytes(8, 8, 8, 8))],
+///         [(Dimension::Bytes, DimensionPolicy::reservable_bytes(8, 8, 8))],
 ///     ).unwrap(),
 ///     &[LedgerPhase::Build],
 /// ).unwrap();

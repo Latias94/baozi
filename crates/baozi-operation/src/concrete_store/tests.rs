@@ -106,19 +106,19 @@ pub(super) fn direct_limits(keys: TestKeys, work_limit: u64) -> LedgerLimits<Sto
         [
             (
                 keys.dimension,
-                DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX, u64::MAX),
+                DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX),
             ),
             (
                 keys.retained_dimension,
-                DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX, u64::MAX),
+                DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX),
             ),
             (
                 keys.work_dimension,
-                DimensionPolicy::counter(work_limit, work_limit, 0),
+                DimensionPolicy::counter(work_limit, work_limit),
             ),
             (
                 keys.share_dimension,
-                DimensionPolicy::counter(u64::MAX, u64::MAX, 0),
+                DimensionPolicy::counter(u64::MAX, u64::MAX),
             ),
         ],
     )

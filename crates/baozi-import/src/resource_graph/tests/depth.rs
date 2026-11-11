@@ -169,7 +169,7 @@ fn interrupted_local_walk_releases_scratch_without_changing_committed_state() {
                 let start = work(exec);
                 exec.tighten_dimension_policy(
                     ImportDimension::ResourceGraphWork,
-                    DimensionPolicy::counter(start + allowed, start + allowed, 0),
+                    DimensionPolicy::counter(start + allowed, start + allowed),
                 )
                 .unwrap();
                 assert!(matches!(
@@ -211,7 +211,7 @@ fn late_depth_work_denial_commits_neither_relation_nor_depth_updates() {
             let start = work(exec);
             exec.tighten_dimension_policy(
                 ImportDimension::ResourceGraphWork,
-                DimensionPolicy::counter(start + 1, start + 1, 0),
+                DimensionPolicy::counter(start + 1, start + 1),
             )
             .unwrap();
             let (cache, snapshot) = cache_snapshot(&mut graph, exec, &target, b"a");
@@ -268,7 +268,7 @@ fn rejected_relation_completion_commits_no_new_node_cache_binding_or_links() {
                 .unwrap();
             exec.tighten_dimension_policy(
                 ImportDimension::ResourceGraphRelations,
-                DimensionPolicy::counter(relations.attempted(), relations.consumed(), 0),
+                DimensionPolicy::counter(relations.attempted(), relations.consumed()),
             )
             .unwrap();
             assert!(matches!(

@@ -190,8 +190,8 @@ fn run() -> Result<(), ProbeError> {
     println!("faces_attempted={}", faces.attempted());
     println!("faces_consumed={}", faces.consumed());
     println!(
-        "canonical_output_committed={}",
-        canonical_output.committed()
+        "committed_scene_publications={}",
+        ledger.committed_scene_publications()
     );
     Ok(())
 }

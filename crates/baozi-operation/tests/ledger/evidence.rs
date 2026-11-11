@@ -63,7 +63,7 @@ fn frozen_dimension_and_complete_phase_evidence_obey_the_independent_hard_limit(
             0,
             [(
                 Dimension::AssetBytes,
-                DimensionPolicy::reservable_bytes(20, 20, 0, 20),
+                DimensionPolicy::reservable_bytes(20, 20, 20),
             )],
         ),
         Err(LedgerLimitsError::Evidence {
@@ -146,14 +146,14 @@ fn snapshot_iteration_preserves_sorted_dimensions_and_declared_phase_lifecycle()
     let limits = LedgerLimits::new(
         20,
         [
-            (Dimension::Records, DimensionPolicy::counter(8, 8, 8)),
+            (Dimension::Records, DimensionPolicy::counter(8, 8)),
             (
                 Dimension::OutputBytes,
-                DimensionPolicy::reservable_bytes(20, 20, 20, 20),
+                DimensionPolicy::reservable_bytes(20, 20, 20),
             ),
             (
                 Dimension::AssetBytes,
-                DimensionPolicy::reservable_bytes(20, 20, 20, 20),
+                DimensionPolicy::reservable_bytes(20, 20, 20),
             ),
         ],
     )

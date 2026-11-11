@@ -1723,8 +1723,7 @@ fn smoothing_attribute_cells_are_charged_at_the_exact_boundary() -> TestResult<(
         .dimension(ImportDimension::CanonicalOutputBytes)
         .expect("canonical output evidence remains queryable");
     assert_eq!(canonical_output.current_live_bytes(), 0);
-    assert_eq!(canonical_output.committed(), 0);
-    assert_eq!(canonical_output.published_outcome_evidence(), 0);
+
     Ok(())
 }
 

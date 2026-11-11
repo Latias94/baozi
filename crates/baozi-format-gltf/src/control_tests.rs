@@ -527,13 +527,6 @@ fn assert_cancelled(failure: &ImportFailure, completed_rows: usize) {
         assert!(row.consumed() <= row.attempted(), "{dimension:?}");
         assert_eq!(row.current_live_bytes(), 0, "{dimension:?}");
     }
-    assert_eq!(
-        ledger
-            .dimension(ImportDimension::CanonicalOutputBytes)
-            .unwrap()
-            .committed(),
-        0
-    );
 }
 
 fn check_morph_cancellation(container: Container) -> TestResult {

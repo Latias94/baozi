@@ -55,12 +55,6 @@ pub(super) enum WorkMode {
     Closed,
 }
 
-/// Work layouts bind ordinary execution before its terminal seal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum WorkGrant {
-    Ordinary,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WorkLane {
     Producer,
@@ -182,16 +176,14 @@ impl<D: Copy + Ord> InternalWork<'_, D> {
         &self,
         dimensions: [D; N],
     ) -> Result<WorkLayout<N>, LedgerCause<D>> {
-        self.read_state()
-            .bind_layout(dimensions, WorkGrant::Ordinary)
+        self.read_state().bind_layout(dimensions)
     }
 
     pub(crate) fn bind_share<const N: usize>(
         &self,
         dimensions: [D; N],
     ) -> Result<WorkLayout<N>, LedgerCause<D>> {
-        self.read_state()
-            .bind_layout(dimensions, WorkGrant::Ordinary)
+        self.read_state().bind_layout(dimensions)
     }
 }
 

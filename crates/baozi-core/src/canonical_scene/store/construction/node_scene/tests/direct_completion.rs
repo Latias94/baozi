@@ -64,7 +64,7 @@ fn operation(
         .map(|dimension| {
             (
                 dimension,
-                DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, 0, u64::MAX),
+                DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX),
             )
         }),
     )
@@ -308,7 +308,7 @@ fn direct_generation_callback_panic_keeps_original_payload_and_burns_generation(
         .map(|dimension| {
             (
                 dimension,
-                DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, 0, u64::MAX),
+                DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX),
             )
         }),
     )

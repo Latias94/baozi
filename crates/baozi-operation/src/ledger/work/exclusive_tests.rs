@@ -12,8 +12,8 @@ fn ledger() -> Ledger<Owner, u8, u8> {
         LedgerLimits::new(
             0,
             [
-                (1, DimensionPolicy::counter(8, 8, 8)),
-                (2, DimensionPolicy::counter(8, 8, 8)),
+                (1, DimensionPolicy::counter(8, 8)),
+                (2, DimensionPolicy::counter(8, 8)),
             ],
         )
         .unwrap(),
@@ -59,7 +59,7 @@ fn reserved_producer_row_transfers_the_actual_prefix_and_resolves_only_its_suffi
             rows: &mut rows,
             header: &mut header,
         };
-        let layout = WorkLayout::bind(view.catalog, &[1], WorkGrant::Ordinary).unwrap();
+        let layout = WorkLayout::bind(view.catalog, &[1]).unwrap();
         let mut internal = layout
             .admit_observed(&mut view, [2], WorkLane::Internal)
             .unwrap();
@@ -103,7 +103,7 @@ fn reserved_producer_row_keeps_admitted_headroom_at_the_counter_boundary() {
         rows: &mut rows,
         header: &mut header,
     };
-    let layout = WorkLayout::bind(view.catalog, &[1], WorkGrant::Ordinary).unwrap();
+    let layout = WorkLayout::bind(view.catalog, &[1]).unwrap();
     let mut producer = layout
         .admit_observed(&mut view, [3], WorkLane::Producer)
         .unwrap();
@@ -130,7 +130,7 @@ fn reserved_producer_row_rejects_a_tightened_existing_frame_without_completing_i
         rows: &mut rows,
         header: &mut header,
     };
-    let layout = WorkLayout::bind(view.catalog, &[1], WorkGrant::Ordinary).unwrap();
+    let layout = WorkLayout::bind(view.catalog, &[1]).unwrap();
     let mut producer = layout
         .admit_observed(&mut view, [3], WorkLane::Producer)
         .unwrap();
@@ -152,7 +152,7 @@ fn reserved_producer_row_rejects_a_tightened_existing_frame_without_completing_i
 
 fn duplicate_internal_trace(view: &mut WorkView<'_, u8>) {
     let catalog = view.catalog;
-    let layout = WorkLayout::bind(catalog, &[2, 1, 2], WorkGrant::Ordinary).unwrap();
+    let layout = WorkLayout::bind(catalog, &[2, 1, 2]).unwrap();
     layout.validate_active(view).unwrap();
     let mut producer = layout
         .admit_observed(view, [2, 1, 3], WorkLane::Producer)
@@ -163,7 +163,7 @@ fn duplicate_internal_trace(view: &mut WorkView<'_, u8>) {
         LinearWorkCompletion::Completed
     ));
     assert_eq!(counters(view), [(1, 1, 0), (5, 3, 2)]);
-    let internal = WorkLayout::bind(catalog, &[2], WorkGrant::Ordinary).unwrap();
+    let internal = WorkLayout::bind(catalog, &[2]).unwrap();
     internal.validate_active(view).unwrap();
     let mut share = internal
         .admit_observed(view, [2], WorkLane::Internal)
@@ -205,7 +205,7 @@ fn denied_admission_commits_all_representable_attempts_with_attempted_precedence
         rows: &mut rows,
         header: &mut header,
     };
-    let layout = WorkLayout::bind(view.catalog, &[1, 2], WorkGrant::Ordinary).unwrap();
+    let layout = WorkLayout::bind(view.catalog, &[1, 2]).unwrap();
     assert!(matches!(
         layout.admit_observed(&mut view, [3, 1], WorkLane::Producer),
         Err(LedgerCause::LimitExceeded {
@@ -230,7 +230,7 @@ fn overflow_projects_all_rows_before_committing_any_attempt() {
         rows: &mut rows,
         header: &mut header,
     };
-    let layout = WorkLayout::bind(view.catalog, &[1, 2], WorkGrant::Ordinary).unwrap();
+    let layout = WorkLayout::bind(view.catalog, &[1, 2]).unwrap();
     assert!(matches!(
         layout.admit_observed(&mut view, [1, 1], WorkLane::Producer),
         Err(LedgerCause::ArithmeticOverflow {
@@ -250,7 +250,7 @@ fn completion_categories_keep_the_physical_prefix_and_resolve_only_the_suffix() 
         rows: &mut rows,
         header: &mut header,
     };
-    let layout = WorkLayout::bind(view.catalog, &[1], WorkGrant::Ordinary).unwrap();
+    let layout = WorkLayout::bind(view.catalog, &[1]).unwrap();
     let mut frame = layout
         .admit_observed(&mut view, [4], WorkLane::Producer)
         .unwrap();
@@ -281,10 +281,7 @@ fn zero_and_full_completion_still_own_a_frame_until_explicit_resolution() {
     for amount in [0, 1] {
         let catalog = vec![1];
         let mut state = WorkState::new(catalog.len(), vec![row(1, 8, 8)]);
-        let layout = state
-            .as_read(&catalog)
-            .bind_layout([1], WorkGrant::Ordinary)
-            .unwrap();
+        let layout = state.as_read(&catalog).bind_layout([1]).unwrap();
         let mut view = state.view(&catalog);
         let mut frame = layout
             .admit_observed(&mut view, [amount], WorkLane::Producer)
@@ -443,10 +440,7 @@ fn borrowed_layout_binding_and_revalidation_keep_the_r2_diagnostic_sources() {
             id: 90,
             label: "caller",
         }];
-        state
-            .as_read(&catalog)
-            .bind_layout(supplied, WorkGrant::Ordinary)
-            .unwrap()
+        state.as_read(&catalog).bind_layout(supplied).unwrap()
     };
     let view = state.view(&catalog);
     layout.validate_active(&view).unwrap();
@@ -455,8 +449,7 @@ fn borrowed_layout_binding_and_revalidation_keep_the_r2_diagnostic_sources() {
         id: 30,
         label: "missing caller",
     }];
-    let Err(LedgerCause::UnknownDimension { dimension }) =
-        WorkLayout::bind(&catalog, &missing, WorkGrant::Ordinary)
+    let Err(LedgerCause::UnknownDimension { dimension }) = WorkLayout::bind(&catalog, &missing)
     else {
         panic!("expected the absent supplied key");
     };
@@ -482,7 +475,7 @@ fn borrowed_duplicate_layout_retains_the_physical_prefix_and_registered_error_ke
     };
     let layout = state
         .as_read(&catalog)
-        .bind_layout([caller, first, caller], WorkGrant::Ordinary)
+        .bind_layout([caller, first, caller])
         .unwrap();
     let mut view = state.view(&catalog);
     let mut frame = layout
@@ -534,10 +527,7 @@ fn registered_diagnostic_error_outlives_the_borrowed_catalog_owner() {
             id: 90,
             label: "caller",
         }];
-        let layout = state
-            .as_read(&catalog)
-            .bind_layout(supplied, WorkGrant::Ordinary)
-            .unwrap();
+        let layout = state.as_read(&catalog).bind_layout(supplied).unwrap();
         let mut view = state.view(&catalog);
         let Err(cause) = layout.charge_attempted_in_order(&mut view, [9]) else {
             panic!("expected the representable denied attempt");
@@ -597,7 +587,7 @@ fn internal_split_preserves_the_original_catalog_rows_and_deferred_faults() {
             Err(LedgerCause::UnknownDimension { dimension: 9 })
         ));
         assert!(matches!(
-            internal.read_state().ensure_active(WorkGrant::Ordinary),
+            internal.read_state().ensure_active(),
             Err(LedgerCause::FinalSnapshotShapeMismatch)
         ));
         assert!(matches!(
@@ -634,10 +624,7 @@ fn internal_binding_preserves_key_integrity_and_mode_precedence() {
                     }
                 };
                 assert_eq!(
-                    state
-                        .as_read(&catalog)
-                        .bind_layout(dimensions, WorkGrant::Ordinary)
-                        .map(|_| ()),
+                    state.as_read(&catalog).bind_layout(dimensions).map(|_| ()),
                     expected
                 );
                 let internal = InternalWork::new(state.view(&catalog));
@@ -701,8 +688,7 @@ fn internal_cleanup_releases_pending_suffix_after_a_header_integrity_fault() {
     for lane in [WorkLane::Internal, WorkLane::Producer] {
         let catalog = vec![1, 2];
         let mut state = WorkState::new(catalog.len(), vec![row(1, 8, 8), row(2, 8, 8)]);
-        let grant = WorkGrant::Ordinary;
-        let layout = state.as_read(&catalog).bind_layout([1], grant).unwrap();
+        let layout = state.as_read(&catalog).bind_layout([1]).unwrap();
         let mut frame = {
             let mut view = state.view(&catalog);
             let mut frame = layout.admit_observed(&mut view, [3], lane).unwrap();

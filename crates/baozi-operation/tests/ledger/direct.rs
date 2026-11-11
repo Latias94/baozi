@@ -35,9 +35,6 @@ fn no_output_completion_preserves_the_literal_work_prefix_without_commitments() 
         (work.attempted(), work.consumed()),
         (initial.0 + 2, initial.1 + 2)
     );
-    assert_eq!(work.pending_publication(), 0);
-    assert_eq!(work.committed(), 0);
-    assert_eq!(work.published_outcome_evidence(), 0);
     assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
     assert_eq!(finished.snapshot.as_ref().active_reservations(), 0);
 }
@@ -150,5 +147,4 @@ fn denied_capacity_keeps_the_real_account_and_terminal_snapshot_truthful() {
         .unwrap();
     assert_eq!(output.current_live_bytes(), 0);
     assert_eq!(output.peak_live_bytes(), 0);
-    assert_eq!(output.committed(), 0);
 }

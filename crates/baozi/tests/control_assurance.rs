@@ -549,10 +549,6 @@ fn assert_control_failure(
         0,
         "{label}"
     );
-    assert_eq!(
-        dimension(failure.ledger(), ImportDimension::CanonicalOutputBytes).committed(),
-        0
-    );
     failure
 }
 

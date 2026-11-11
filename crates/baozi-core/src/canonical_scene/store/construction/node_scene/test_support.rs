@@ -48,7 +48,6 @@ fn execution_plan(
             DimensionPolicy::reservable_bytes(
                 limits.attempted_work,
                 limits.consumed_work,
-                0,
                 limits.dimension_live_bytes,
             ),
         )],

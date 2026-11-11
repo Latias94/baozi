@@ -672,7 +672,7 @@ fn candidate_format_failure_yields_to_freeze_first_control() {
             .ledger()
             .dimension(ImportDimension::CanonicalOutputBytes)
             .unwrap();
-        assert_eq!(output.committed(), 0);
+        assert_eq!(output.current_live_bytes(), 0);
         assert_eq!(failure.ledger().committed_scene_publications(), 0);
         assert_eq!(failure.ledger().current_live_bytes(), 0);
         assert_eq!(failure.ledger().active_reservations(), 0);

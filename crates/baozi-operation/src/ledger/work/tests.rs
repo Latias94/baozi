@@ -111,10 +111,7 @@ fn moving_state_preserves_exact_rows_and_outstanding_ownership() {
     let (catalog, mut work) = owner([(1, 20, 20)]);
     let rows_pointer = work.rows.as_ptr();
     {
-        let layout = work
-            .as_read(&catalog)
-            .bind_layout([1], WorkGrant::Ordinary)
-            .unwrap();
+        let layout = work.as_read(&catalog).bind_layout([1]).unwrap();
         let mut view = work.view(&catalog);
         let mut frame = layout
             .admit_observed(&mut view, [5], WorkLane::Producer)
@@ -145,12 +142,11 @@ fn binding_validates_all_members_in_caller_order_before_mode() {
     let (catalog, mut work) = owner([(1, 10, 10)]);
     work.header.mode = WorkMode::OrdinarySealed;
     assert!(matches!(
-        work.as_read(&catalog)
-            .bind_layout([3, 2], WorkGrant::Ordinary),
+        work.as_read(&catalog).bind_layout([3, 2]),
         Err(LedgerCause::UnknownDimension { dimension: 3 })
     ));
     assert!(matches!(
-        work.as_read(&catalog).bind_layout([1], WorkGrant::Ordinary),
+        work.as_read(&catalog).bind_layout([1]),
         Err(LedgerCause::PublicationAlreadyPending)
     ));
     assert_eq!(counters(&work), [(0, 0, 0)]);
@@ -159,10 +155,7 @@ fn binding_validates_all_members_in_caller_order_before_mode() {
 #[test]
 fn attempted_stops_in_caller_order_and_keeps_representable_limit_failure() {
     let (catalog, mut work) = owner([(1, 10, 10), (2, 5, 5)]);
-    let roles = work
-        .as_read(&catalog)
-        .bind_layout([2, 1, 2, 1], WorkGrant::Ordinary)
-        .unwrap();
+    let roles = work.as_read(&catalog).bind_layout([2, 1, 2, 1]).unwrap();
     assert_eq!(
         roles.charge_attempted_in_order(&mut work.view(&catalog), [2, 4, 4, 3]),
         Err(LedgerCause::LimitExceeded {
@@ -179,10 +172,7 @@ fn attempted_stops_in_caller_order_and_keeps_representable_limit_failure() {
 fn attempted_overflow_keeps_last_valid_value_and_earlier_entries() {
     let (catalog, mut work) = owner([(1, u64::MAX, u64::MAX), (2, u64::MAX, u64::MAX)]);
     work.rows[1].state.attempted = u64::MAX - 1;
-    let roles = work
-        .as_read(&catalog)
-        .bind_layout([1, 2], WorkGrant::Ordinary)
-        .unwrap();
+    let roles = work.as_read(&catalog).bind_layout([1, 2]).unwrap();
     assert_eq!(
         roles.charge_attempted_in_order(&mut work.view(&catalog), [3, 2]),
         Err(LedgerCause::ArithmeticOverflow {
@@ -196,10 +186,7 @@ fn attempted_overflow_keeps_last_valid_value_and_earlier_entries() {
 #[test]
 fn direct_completion_sorts_bound_positions_and_commits_duplicates_atomically() {
     let (catalog, mut work) = owner([(1, 20, 1), (2, 20, 0)]);
-    let roles = work
-        .as_read(&catalog)
-        .bind_layout([2, 1, 2], WorkGrant::Ordinary)
-        .unwrap();
+    let roles = work.as_read(&catalog).bind_layout([2, 1, 2]).unwrap();
     roles
         .charge_attempted_in_order(&mut work.view(&catalog), [3, 4, 2])
         .unwrap();
@@ -225,20 +212,14 @@ fn direct_completion_sorts_bound_positions_and_commits_duplicates_atomically() {
 fn direct_completion_accounts_for_other_frames_pending_capacity() {
     let (catalog, mut work) = owner([(1, 10, 10)]);
     let (layout, mut frame) = {
-        let layout = work
-            .as_read(&catalog)
-            .bind_layout([1], WorkGrant::Ordinary)
-            .unwrap();
+        let layout = work.as_read(&catalog).bind_layout([1]).unwrap();
         let mut view = work.view(&catalog);
         let frame = layout
             .admit_observed(&mut view, [4], WorkLane::Producer)
             .unwrap();
         (layout, frame)
     };
-    let roles = work
-        .as_read(&catalog)
-        .bind_layout([1], WorkGrant::Ordinary)
-        .unwrap();
+    let roles = work.as_read(&catalog).bind_layout([1]).unwrap();
     roles
         .charge_attempted_in_order(&mut work.view(&catalog), [2])
         .unwrap();
@@ -275,10 +256,7 @@ fn direct_overflow_in_later_dimension_leaves_entire_consumed_group_unchanged() {
         consumed: u64::MAX,
         pending_consumed: 0,
     };
-    let roles = work
-        .as_read(&catalog)
-        .bind_layout([2, 1], WorkGrant::Ordinary)
-        .unwrap();
+    let roles = work.as_read(&catalog).bind_layout([2, 1]).unwrap();
     assert_eq!(
         roles.consume_direct_atomic(&mut work.view(&catalog), [1, 2]),
         Err(LedgerCause::ArithmeticOverflow {
@@ -294,10 +272,7 @@ fn direct_and_preflight_preserve_earlier_group_limit_before_later_duplicate_over
     let (catalog, mut work) = owner([(1, 1, 1), (2, u64::MAX, u64::MAX)]);
     work.rows[0].state.attempted = 2;
     work.rows[1].state.attempted = u64::MAX;
-    let roles = work
-        .as_read(&catalog)
-        .bind_layout([2, 1, 2], WorkGrant::Ordinary)
-        .unwrap();
+    let roles = work.as_read(&catalog).bind_layout([2, 1, 2]).unwrap();
     assert_eq!(
         roles.consume_direct_atomic(&mut work.view(&catalog), [u64::MAX, 2, 1]),
         Err(LedgerCause::LimitExceeded {
@@ -307,10 +282,7 @@ fn direct_and_preflight_preserve_earlier_group_limit_before_later_duplicate_over
             limit: 1,
         })
     );
-    let caller_first = work
-        .as_read(&catalog)
-        .bind_layout([1, 2, 2], WorkGrant::Ordinary)
-        .unwrap();
+    let caller_first = work.as_read(&catalog).bind_layout([1, 2, 2]).unwrap();
     assert_eq!(
         caller_first.preflight_repeated_observed(
             &catalog,
@@ -332,10 +304,7 @@ fn direct_and_preflight_preserve_earlier_group_limit_before_later_duplicate_over
 #[test]
 fn ordered_observation_keeps_prior_pairs_and_the_failing_physical_prefix() {
     let (catalog, mut work) = owner([(1, 10, 10), (2, 10, 2)]);
-    let roles = work
-        .as_read(&catalog)
-        .bind_layout([1, 2, 1], WorkGrant::Ordinary)
-        .unwrap();
+    let roles = work.as_read(&catalog).bind_layout([1, 2, 1]).unwrap();
     assert_eq!(
         roles.charge_observed_ordered(&mut work.view(&catalog), [3, 4, 5]),
         Err(LedgerCause::LimitExceeded {
@@ -351,10 +320,7 @@ fn ordered_observation_keeps_prior_pairs_and_the_failing_physical_prefix() {
 #[test]
 fn ordered_observation_stops_before_consumed_on_attempted_limit_failure() {
     let (catalog, mut work) = owner([(1, 10, 10), (2, 2, 2)]);
-    let roles = work
-        .as_read(&catalog)
-        .bind_layout([1, 2], WorkGrant::Ordinary)
-        .unwrap();
+    let roles = work.as_read(&catalog).bind_layout([1, 2]).unwrap();
     assert_eq!(
         roles.charge_observed_ordered(&mut work.view(&catalog), [3, 4]),
         Err(LedgerCause::LimitExceeded {
@@ -370,17 +336,11 @@ fn ordered_observation_stops_before_consumed_on_attempted_limit_failure() {
 #[test]
 fn consumed_observation_uses_caller_order_without_debiting_attempts() {
     let (catalog, mut work) = owner([(1, 10, 10), (2, 10, 10)]);
-    let attempted = work
-        .as_read(&catalog)
-        .bind_layout([1, 2], WorkGrant::Ordinary)
-        .unwrap();
+    let attempted = work.as_read(&catalog).bind_layout([1, 2]).unwrap();
     attempted
         .charge_attempted_in_order(&mut work.view(&catalog), [3, 4])
         .unwrap();
-    let roles = work
-        .as_read(&catalog)
-        .bind_layout([2, 1, 2], WorkGrant::Ordinary)
-        .unwrap();
+    let roles = work.as_read(&catalog).bind_layout([2, 1, 2]).unwrap();
     assert_eq!(
         roles.consume_observed_in_order(&mut work.view(&catalog), [2, 2, 3]),
         Err(LedgerCause::ConsumedExceedsAttempted {
@@ -396,20 +356,14 @@ fn consumed_observation_uses_caller_order_without_debiting_attempts() {
 fn consumed_observation_retains_physical_prefix_on_pending_projection_failure() {
     let (catalog, mut work) = owner([(1, 10, 10)]);
     let (layout, mut frame) = {
-        let layout = work
-            .as_read(&catalog)
-            .bind_layout([1], WorkGrant::Ordinary)
-            .unwrap();
+        let layout = work.as_read(&catalog).bind_layout([1]).unwrap();
         let mut view = work.view(&catalog);
         let frame = layout
             .admit_observed(&mut view, [4], WorkLane::Producer)
             .unwrap();
         (layout, frame)
     };
-    let roles = work
-        .as_read(&catalog)
-        .bind_layout([1], WorkGrant::Ordinary)
-        .unwrap();
+    let roles = work.as_read(&catalog).bind_layout([1]).unwrap();
     assert_eq!(
         roles.consume_observed_in_order(&mut work.view(&catalog), [1]),
         Err(LedgerCause::ConsumedExceedsAttempted {
@@ -429,10 +383,7 @@ fn consumed_observation_retains_physical_prefix_on_pending_projection_failure() 
 #[test]
 fn consumed_observation_retains_limit_failure_but_not_unrepresentable_increment() {
     let (catalog, mut work) = owner([(1, u64::MAX, 2)]);
-    let roles = work
-        .as_read(&catalog)
-        .bind_layout([1], WorkGrant::Ordinary)
-        .unwrap();
+    let roles = work.as_read(&catalog).bind_layout([1]).unwrap();
     roles
         .charge_attempted_in_order(&mut work.view(&catalog), [u64::MAX])
         .unwrap();
@@ -464,10 +415,7 @@ fn consumed_observation_stores_representable_prefix_before_effective_overflow() 
         consumed: u64::MAX - 1,
         pending_consumed: 2,
     };
-    let roles = work
-        .as_read(&catalog)
-        .bind_layout([1], WorkGrant::Ordinary)
-        .unwrap();
+    let roles = work.as_read(&catalog).bind_layout([1]).unwrap();
     assert_eq!(
         roles.consume_observed_in_order(&mut work.view(&catalog), [1]),
         Err(LedgerCause::ArithmeticOverflow {
@@ -481,10 +429,7 @@ fn consumed_observation_stores_representable_prefix_before_effective_overflow() 
 #[test]
 fn repeated_preflight_aggregates_duplicates_without_changing_evidence() {
     let (catalog, work) = owner([(1, 11, 11), (2, 20, 20)]);
-    let roles = work
-        .as_read(&catalog)
-        .bind_layout([2, 1, 1], WorkGrant::Ordinary)
-        .unwrap();
+    let roles = work.as_read(&catalog).bind_layout([2, 1, 1]).unwrap();
     let repeat = NonZeroU64::new(3).unwrap();
     roles
         .preflight_repeated_observed(&catalog, &work.rows, &work.header, [2, 2, 1], repeat)
@@ -518,20 +463,14 @@ fn repeated_preflight_aggregates_duplicates_without_changing_evidence() {
 fn repeated_preflight_uses_current_pending_and_current_policy() {
     let (catalog, mut work) = owner([(1, 20, 20)]);
     let (layout, mut frame) = {
-        let layout = work
-            .as_read(&catalog)
-            .bind_layout([1], WorkGrant::Ordinary)
-            .unwrap();
+        let layout = work.as_read(&catalog).bind_layout([1]).unwrap();
         let mut view = work.view(&catalog);
         let frame = layout
             .admit_observed(&mut view, [4], WorkLane::Internal)
             .unwrap();
         (layout, frame)
     };
-    let roles = work
-        .as_read(&catalog)
-        .bind_layout([1], WorkGrant::Ordinary)
-        .unwrap();
+    let roles = work.as_read(&catalog).bind_layout([1]).unwrap();
     work.rows[0].policy.consumed_limit = 7;
     assert_eq!(
         roles.preflight_repeated_observed(
@@ -557,10 +496,7 @@ fn repeated_preflight_uses_current_pending_and_current_policy() {
 #[test]
 fn admission_keeps_every_representable_attempt_and_prefers_attempted_failure() {
     let (catalog, mut work) = owner([(1, 20, 0), (2, 3, 3)]);
-    let layout = work
-        .as_read(&catalog)
-        .bind_layout([1, 2, 2], WorkGrant::Ordinary)
-        .unwrap();
+    let layout = work.as_read(&catalog).bind_layout([1, 2, 2]).unwrap();
     let mut view = work.view(&catalog);
     assert!(matches!(
         layout.admit_observed(&mut view, [2, 3, 2], WorkLane::Producer),
@@ -580,10 +516,7 @@ fn admission_keeps_every_representable_attempt_and_prefers_attempted_failure() {
 #[test]
 fn consumed_admission_failure_keeps_attempts_without_claiming_a_lane() {
     let (catalog, mut work) = owner([(1, 10, 2)]);
-    let layout = work
-        .as_read(&catalog)
-        .bind_layout([1, 1], WorkGrant::Ordinary)
-        .unwrap();
+    let layout = work.as_read(&catalog).bind_layout([1, 1]).unwrap();
     let mut view = work.view(&catalog);
     assert!(matches!(
         layout.admit_observed(&mut view, [2, 1], WorkLane::Producer),
@@ -603,14 +536,8 @@ fn consumed_admission_failure_keeps_attempts_without_claiming_a_lane() {
 #[test]
 fn admission_attempted_and_duplicate_overflow_are_atomic() {
     let (catalog, mut work) = owner([(1, u64::MAX, u64::MAX), (2, u64::MAX, u64::MAX)]);
-    let distinct = work
-        .as_read(&catalog)
-        .bind_layout([1, 2], WorkGrant::Ordinary)
-        .unwrap();
-    let duplicate = work
-        .as_read(&catalog)
-        .bind_layout([1, 1], WorkGrant::Ordinary)
-        .unwrap();
+    let distinct = work.as_read(&catalog).bind_layout([1, 2]).unwrap();
+    let duplicate = work.as_read(&catalog).bind_layout([1, 1]).unwrap();
     let mut view = work.view(&catalog);
     view.rows[1].state.attempted = u64::MAX;
     assert!(matches!(
@@ -634,10 +561,7 @@ fn admission_attempted_and_duplicate_overflow_are_atomic() {
 #[test]
 fn admission_pending_overflow_does_not_commit_an_earlier_projection() {
     let (catalog, mut work) = owner([(1, u64::MAX, u64::MAX), (2, u64::MAX, u64::MAX)]);
-    let layout = work
-        .as_read(&catalog)
-        .bind_layout([1, 2], WorkGrant::Ordinary)
-        .unwrap();
+    let layout = work.as_read(&catalog).bind_layout([1, 2]).unwrap();
     let mut view = work.view(&catalog);
     view.rows[1].state.pending_consumed = u64::MAX;
     assert!(matches!(
@@ -654,10 +578,7 @@ fn admission_pending_overflow_does_not_commit_an_earlier_projection() {
 #[test]
 fn duplicate_batch_completion_and_resolution_preserve_exact_prefixes() {
     let (catalog, mut work) = owner([(1, 20, 20), (2, 20, 20)]);
-    let layout = work
-        .as_read(&catalog)
-        .bind_layout([2, 1, 2], WorkGrant::Ordinary)
-        .unwrap();
+    let layout = work.as_read(&catalog).bind_layout([2, 1, 2]).unwrap();
     let mut view = work.view(&catalog);
     let mut frame = layout
         .admit_observed(&mut view, [3, 4, 2], WorkLane::Producer)
@@ -678,10 +599,7 @@ fn duplicate_batch_completion_and_resolution_preserve_exact_prefixes() {
 #[test]
 fn completion_overrun_and_inactive_frame_do_not_advance_any_prefix() {
     let (catalog, mut work) = owner([(1, 20, 20)]);
-    let layout = work
-        .as_read(&catalog)
-        .bind_layout([1, 1], WorkGrant::Ordinary)
-        .unwrap();
+    let layout = work.as_read(&catalog).bind_layout([1, 1]).unwrap();
     let mut view = work.view(&catalog);
     let mut frame = layout
         .admit_observed(&mut view, [2, 3], WorkLane::Producer)
@@ -715,10 +633,7 @@ fn completion_overrun_and_inactive_frame_do_not_advance_any_prefix() {
 #[test]
 fn internal_frames_compete_with_producer_and_retain_applied_limit_failures() {
     let (catalog, mut work) = owner([(1, 20, 20)]);
-    let layout = work
-        .as_read(&catalog)
-        .bind_layout([1], WorkGrant::Ordinary)
-        .unwrap();
+    let layout = work.as_read(&catalog).bind_layout([1]).unwrap();
     let mut view = work.view(&catalog);
     let mut producer = layout
         .admit_observed(&mut view, [4], WorkLane::Producer)
@@ -771,10 +686,7 @@ fn internal_frames_compete_with_producer_and_retain_applied_limit_failures() {
 #[test]
 fn grouped_applied_failure_advances_every_duplicate_and_dimension_together() {
     let (catalog, mut work) = owner([(1, 20, 20), (2, 20, 20)]);
-    let layout = work
-        .as_read(&catalog)
-        .bind_layout([2, 1, 2], WorkGrant::Ordinary)
-        .unwrap();
+    let layout = work.as_read(&catalog).bind_layout([2, 1, 2]).unwrap();
     let mut view = work.view(&catalog);
     let mut frame = layout
         .admit_observed(&mut view, [3, 4, 2], WorkLane::Internal)
@@ -800,10 +712,7 @@ fn grouped_applied_failure_advances_every_duplicate_and_dimension_together() {
 #[test]
 fn corrupt_unrepresentable_group_completion_changes_no_counter_or_remaining() {
     let (catalog, mut work) = owner([(1, u64::MAX, u64::MAX), (2, u64::MAX, u64::MAX)]);
-    let layout = work
-        .as_read(&catalog)
-        .bind_layout([1, 2], WorkGrant::Ordinary)
-        .unwrap();
+    let layout = work.as_read(&catalog).bind_layout([1, 2]).unwrap();
     let mut view = work.view(&catalog);
     let mut frame = layout
         .admit_observed(&mut view, [2, 1], WorkLane::Internal)
@@ -838,10 +747,7 @@ fn corrupt_unrepresentable_group_completion_changes_no_counter_or_remaining() {
 fn fully_completed_unresolved_frame_keeps_ownership_after_metadata_leaves_scope() {
     let (catalog, mut work) = owner([(1, 10, 10)]);
     {
-        let layout = work
-            .as_read(&catalog)
-            .bind_layout([1], WorkGrant::Ordinary)
-            .unwrap();
+        let layout = work.as_read(&catalog).bind_layout([1]).unwrap();
         let mut view = work.view(&catalog);
         let mut frame = layout
             .admit_observed(&mut view, [0], WorkLane::Producer)
@@ -873,14 +779,8 @@ fn fully_completed_unresolved_frame_keeps_ownership_after_metadata_leaves_scope(
 fn zero_and_empty_envelopes_still_own_persistent_channels() {
     let (catalog, mut work) = owner([(1, 0, 0)]);
     {
-        let layout = work
-            .as_read(&catalog)
-            .bind_layout([1], WorkGrant::Ordinary)
-            .unwrap();
-        let empty_layout = work
-            .as_read(&catalog)
-            .bind_layout([], WorkGrant::Ordinary)
-            .unwrap();
+        let layout = work.as_read(&catalog).bind_layout([1]).unwrap();
+        let empty_layout = work.as_read(&catalog).bind_layout([]).unwrap();
         let mut view = work.view(&catalog);
         let mut zero = layout
             .admit_observed(&mut view, [0], WorkLane::Producer)
@@ -913,10 +813,7 @@ fn zero_and_empty_envelopes_still_own_persistent_channels() {
 fn replenishment_keeps_one_envelope_and_records_each_immediate_prefix() {
     let (catalog, mut work) = owner([(10, 8, 8), (90, 8, 8)]);
     {
-        let layout = work
-            .as_read(&catalog)
-            .bind_layout([90], WorkGrant::Ordinary)
-            .unwrap();
+        let layout = work.as_read(&catalog).bind_layout([90]).unwrap();
         let mut view = work.view(&catalog);
         let mut frame = layout
             .admit_observed(&mut view, [0], WorkLane::Producer)
@@ -971,10 +868,7 @@ fn rejected_refill_and_fresh_admission_keep_the_same_attempted_prefix() {
             limit: 1,
         };
         let (catalog, mut fresh) = owner([(90, attempted, consumed)]);
-        let fresh_layout = fresh
-            .as_read(&catalog)
-            .bind_layout([90], WorkGrant::Ordinary)
-            .unwrap();
+        let fresh_layout = fresh.as_read(&catalog).bind_layout([90]).unwrap();
         let mut fresh_view = fresh.view(&catalog);
         let mut first = fresh_layout
             .admit_observed(&mut fresh_view, [1], WorkLane::Producer)
@@ -994,10 +888,7 @@ fn rejected_refill_and_fresh_admission_keep_the_same_attempted_prefix() {
         kernel::check_quiescent(fresh_view.rows, fresh_view.header).unwrap();
 
         let (catalog, mut sequence) = owner([(90, attempted, consumed)]);
-        let sequence_layout = sequence
-            .as_read(&catalog)
-            .bind_layout([90], WorkGrant::Ordinary)
-            .unwrap();
+        let sequence_layout = sequence.as_read(&catalog).bind_layout([90]).unwrap();
         let mut sequence_view = sequence.view(&catalog);
         let mut frame = sequence_layout
             .admit_observed(&mut sequence_view, [1], WorkLane::Producer)
@@ -1026,10 +917,7 @@ fn rejected_refill_and_fresh_admission_keep_the_same_attempted_prefix() {
 #[test]
 fn refill_overflow_keeps_the_last_representable_prefix_without_pending_credit() {
     let (catalog, mut work) = owner([(90, u64::MAX, u64::MAX)]);
-    let layout = work
-        .as_read(&catalog)
-        .bind_layout([90], WorkGrant::Ordinary)
-        .unwrap();
+    let layout = work.as_read(&catalog).bind_layout([90]).unwrap();
     let mut view = work.view(&catalog);
     let mut frame = layout
         .admit_observed(&mut view, [0], WorkLane::Producer)
@@ -1055,10 +943,7 @@ fn refill_overflow_keeps_the_last_representable_prefix_without_pending_credit() 
 #[test]
 fn refill_counts_internal_pending_and_current_policy_without_refunding_attempts() {
     let (catalog, mut work) = owner([(90, 20, 20)]);
-    let layout = work
-        .as_read(&catalog)
-        .bind_layout([90], WorkGrant::Ordinary)
-        .unwrap();
+    let layout = work.as_read(&catalog).bind_layout([90]).unwrap();
     let mut view = work.view(&catalog);
     let mut producer = layout
         .admit_observed(&mut view, [1], WorkLane::Producer)
@@ -1094,10 +979,7 @@ fn refill_counts_internal_pending_and_current_policy_without_refunding_attempts(
 fn layout_validation_rechecks_revoked_mode_without_work() {
     for mode in [WorkMode::OrdinarySealed, WorkMode::Closed] {
         let (catalog, mut work) = owner([(10, 20, 20), (90, 20, 20)]);
-        let layout = work
-            .as_read(&catalog)
-            .bind_layout([90], WorkGrant::Ordinary)
-            .unwrap();
+        let layout = work.as_read(&catalog).bind_layout([90]).unwrap();
         let mut view = work.view(&catalog);
         let mut frame = layout
             .admit_observed(&mut view, [0], WorkLane::Producer)
@@ -1119,10 +1001,7 @@ fn layout_validation_rechecks_revoked_mode_without_work() {
 #[test]
 fn internal_and_faulted_frames_cannot_replenish() {
     let (catalog, mut work) = owner([(90, 20, 20)]);
-    let ordinary_layout = work
-        .as_read(&catalog)
-        .bind_layout([90], WorkGrant::Ordinary)
-        .unwrap();
+    let ordinary_layout = work.as_read(&catalog).bind_layout([90]).unwrap();
     let mut view = work.view(&catalog);
     let mut internal = ordinary_layout
         .admit_observed(&mut view, [0], WorkLane::Internal)
@@ -1135,10 +1014,7 @@ fn internal_and_faulted_frames_cannot_replenish() {
         .resolve(&ordinary_layout, &mut view, false)
         .unwrap();
     let (catalog, mut work) = owner([(90, 20, 20)]);
-    let layout = work
-        .as_read(&catalog)
-        .bind_layout([90], WorkGrant::Ordinary)
-        .unwrap();
+    let layout = work.as_read(&catalog).bind_layout([90]).unwrap();
     let mut view = work.view(&catalog);
     let mut frame = layout
         .admit_observed(&mut view, [1], WorkLane::Producer)
@@ -1162,10 +1038,7 @@ fn internal_and_faulted_frames_cannot_replenish() {
 #[test]
 fn abandoned_resolution_releases_only_pending_and_faults_even_after_full_completion() {
     let (catalog, mut work) = owner([(1, 10, 10)]);
-    let layout = work
-        .as_read(&catalog)
-        .bind_layout([1, 1], WorkGrant::Ordinary)
-        .unwrap();
+    let layout = work.as_read(&catalog).bind_layout([1, 1]).unwrap();
     let mut view = work.view(&catalog);
     let mut frame = layout
         .admit_observed(&mut view, [2, 3], WorkLane::Producer)
@@ -1185,10 +1058,7 @@ fn abandoned_resolution_releases_only_pending_and_faults_even_after_full_complet
     );
 
     let (catalog, mut work) = owner([(1, 10, 10)]);
-    let layout = work
-        .as_read(&catalog)
-        .bind_layout([1], WorkGrant::Ordinary)
-        .unwrap();
+    let layout = work.as_read(&catalog).bind_layout([1]).unwrap();
     let mut view = work.view(&catalog);
     let mut frame = layout
         .admit_observed(&mut view, [2], WorkLane::Internal)
@@ -1210,10 +1080,7 @@ fn abandoned_resolution_releases_only_pending_and_faults_even_after_full_complet
 fn interim_integrity_allows_pending_work_without_quiescence() {
     let (catalog, mut work) = owner([(1, 10, 10)]);
     let (layout, mut frame) = {
-        let layout = work
-            .as_read(&catalog)
-            .bind_layout([1], WorkGrant::Ordinary)
-            .unwrap();
+        let layout = work.as_read(&catalog).bind_layout([1]).unwrap();
         let mut view = work.view(&catalog);
         let frame = layout
             .admit_observed(&mut view, [3], WorkLane::Producer)
@@ -1237,10 +1104,7 @@ fn interim_integrity_allows_pending_work_without_quiescence() {
 #[test]
 fn interim_integrity_retains_header_fault_after_pending_cleanup() {
     let (catalog, mut work) = owner([(1, 10, 10)]);
-    let layout = work
-        .as_read(&catalog)
-        .bind_layout([1], WorkGrant::Ordinary)
-        .unwrap();
+    let layout = work.as_read(&catalog).bind_layout([1]).unwrap();
     let mut frame = layout
         .admit_observed(&mut work.view(&catalog), [3], WorkLane::Producer)
         .unwrap();
@@ -1277,10 +1141,7 @@ fn orphan_pending_work_prevents_quiescence() {
 fn numeric_view_mutates_only_its_borrowed_state() {
     let (catalog, mut first) = owner([(1, 10, 10)]);
     let (_, second) = owner([(1, 1, 1)]);
-    let roles = first
-        .as_read(&catalog)
-        .bind_layout([1], WorkGrant::Ordinary)
-        .unwrap();
+    let roles = first.as_read(&catalog).bind_layout([1]).unwrap();
     {
         let mut view = first.view(&catalog);
         assert!(std::ptr::eq(view.catalog.as_ptr(), catalog.as_ptr()));
@@ -1300,17 +1161,12 @@ fn shape_mismatch_and_open_count_overflow_are_contained_without_numeric_changes(
         Err(LedgerCause::FinalSnapshotShapeMismatch)
     );
     assert!(matches!(
-        malformed
-            .as_read(&catalog)
-            .bind_layout([1], WorkGrant::Ordinary),
+        malformed.as_read(&catalog).bind_layout([1]),
         Err(LedgerCause::FinalSnapshotShapeMismatch)
     ));
 
     let (catalog, mut work) = owner([(1, 10, 10)]);
-    let layout = work
-        .as_read(&catalog)
-        .bind_layout([1], WorkGrant::Ordinary)
-        .unwrap();
+    let layout = work.as_read(&catalog).bind_layout([1]).unwrap();
     let mut view = work.view(&catalog);
     view.header.open_envelopes = u64::MAX;
     assert!(matches!(
@@ -1579,10 +1435,7 @@ fn bound_numeric_errors_name_registered_keys_and_binding_errors_keep_caller_keys
             state: WorkDimensionState::default(),
         }],
     );
-    let roles = work
-        .as_read(&catalog)
-        .bind_layout([caller], WorkGrant::Ordinary)
-        .unwrap();
+    let roles = work.as_read(&catalog).bind_layout([caller]).unwrap();
     let Err(LedgerCause::LimitExceeded {
         class: CounterClass::Attempted,
         dimension,
@@ -1599,9 +1452,8 @@ fn bound_numeric_errors_name_registered_keys_and_binding_errors_keep_caller_keys
         id: 30,
         label: "missing caller",
     };
-    let Err(LedgerCause::UnknownDimension { dimension }) = work
-        .as_read(&catalog)
-        .bind_layout([missing], WorkGrant::Ordinary)
+    let Err(LedgerCause::UnknownDimension { dimension }) =
+        work.as_read(&catalog).bind_layout([missing])
     else {
         panic!("expected the absent caller key");
     };
@@ -1628,10 +1480,7 @@ fn direct_state_and_numeric_interfaces_accept_keys_without_debug() {
     );
     assert_eq!(catalog.len(), 1);
     assert!(work.check_integrity(catalog.len()).is_ok());
-    let Ok(roles) = work
-        .as_read(&catalog)
-        .bind_layout([OpaqueKey(1)], WorkGrant::Ordinary)
-    else {
+    let Ok(roles) = work.as_read(&catalog).bind_layout([OpaqueKey(1)]) else {
         panic!("valid opaque key was rejected");
     };
     assert!(
@@ -1640,10 +1489,7 @@ fn direct_state_and_numeric_interfaces_accept_keys_without_debug() {
             .is_ok()
     );
     {
-        let Ok(layout) = work
-            .as_read(&catalog)
-            .bind_layout([OpaqueKey(1)], WorkGrant::Ordinary)
-        else {
+        let Ok(layout) = work.as_read(&catalog).bind_layout([OpaqueKey(1)]) else {
             panic!("valid opaque work layout was rejected");
         };
         let mut view = work.view(&catalog);
@@ -1711,7 +1557,7 @@ fn comparator_panic_leaves_state_unchanged_and_bound_numeric_paths_never_compare
     let panicked = catch_unwind(AssertUnwindSafe(|| {
         let _ = work
             .as_read(&catalog)
-            .bind_layout([ComparingKey(2), ComparingKey(1)], WorkGrant::Ordinary);
+            .bind_layout([ComparingKey(2), ComparingKey(1)]);
     }));
     PANIC_COMPARISON.with(|panic| panic.set(false));
     assert!(panicked.is_err());
@@ -1720,10 +1566,7 @@ fn comparator_panic_leaves_state_unchanged_and_bound_numeric_paths_never_compare
     assert_eq!(work.rows[1].state, WorkDimensionState::default());
     let roles = work
         .as_read(&catalog)
-        .bind_layout(
-            [ComparingKey(2), ComparingKey(1), ComparingKey(2)],
-            WorkGrant::Ordinary,
-        )
+        .bind_layout([ComparingKey(2), ComparingKey(1), ComparingKey(2)])
         .unwrap();
     let comparisons = COMPARISONS.with(Cell::get);
     PANIC_COMPARISON.with(|panic| panic.set(true));

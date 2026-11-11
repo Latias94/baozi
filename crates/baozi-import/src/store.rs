@@ -837,13 +837,11 @@ mod tests {
             .expect("the terminal ledger retains the actual output byte attribution");
         assert!(canonical.peak_live_bytes() > 0);
         assert_eq!(canonical.current_live_bytes(), 0);
-        assert_eq!(canonical.committed(), 0);
-        assert_eq!(canonical.published_outcome_evidence(), 0);
+
         let scratch = evidence
             .dimension(ImportDimension::ScratchBytes)
             .expect("snapshot backing is admitted through the real scratch byte row");
         assert!(scratch.peak_live_bytes() > 0);
-        assert_eq!(scratch.published_outcome_evidence(), 0);
 
         drop(terminal);
         assert_eq!(factory.snapshot().live_accounts(), 0);
@@ -902,13 +900,6 @@ mod tests {
                 .unwrap()
                 .peak_live_bytes()
                 > 0
-        );
-        assert_eq!(
-            evidence
-                .dimension(ImportDimension::ScratchBytes)
-                .unwrap()
-                .published_outcome_evidence(),
-            0,
         );
 
         assert_eq!(factory.snapshot().live_accounts(), 1);
@@ -1112,7 +1103,6 @@ mod tests {
         }
         for (_, row) in snapshot.dimensions() {
             assert_eq!(row.current_live_bytes(), 0);
-            assert_eq!(row.pending_publication(), 0);
         }
         drop(terminal);
         assert_eq!(factory.snapshot().live_accounts(), 0);
@@ -1300,7 +1290,7 @@ mod tests {
             .dimension(ImportDimension::CanonicalOutputBytes)
             .unwrap();
         assert_eq!(output.current_live_bytes(), 0);
-        assert_eq!(output.committed(), 0);
+
         assert_eq!(evidence.current_live_bytes(), 0);
         assert_eq!(evidence.active_reservations(), 0);
         assert!(matches!(
@@ -1342,8 +1332,8 @@ mod tests {
             .snapshot()
             .dimension(ImportDimension::CanonicalOutputBytes)
             .expect("the rejected candidate retains its actual byte row");
-        assert_eq!(canonical.pending_publication(), 0);
-        assert_eq!(canonical.committed_canonical_output(), 0);
+        assert_eq!(canonical.current_live_bytes(), 0);
+
         assert_eq!(evidence.committed_scene_publications(), 0);
         assert_eq!(evidence.current_live_bytes(), 0);
         assert_eq!(evidence.active_reservations(), 0);
@@ -1696,7 +1686,7 @@ mod tests {
             with_root(owner, |exec| {
                 exec.tighten_dimension_policy(
                     ImportDimension::DetectionWork,
-                    DimensionPolicy::counter(3, 2, 0),
+                    DimensionPolicy::counter(3, 2),
                 )
                 .expect("the import execution must tighten its own qualified dimension");
 
@@ -1738,7 +1728,7 @@ mod tests {
             with_root(owner, |exec| {
                 exec.tighten_dimension_policy(
                     ImportDimension::DetectionWork,
-                    DimensionPolicy::counter(1, 1, 0),
+                    DimensionPolicy::counter(1, 1),
                 )
                 .expect("the detection policy must tighten before work");
 

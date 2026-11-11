@@ -397,7 +397,7 @@ mod tests {
             .try_create_account(crate::PhysicalStorageAccountLimits::new(u64::MAX, 128).unwrap())
             .unwrap();
         let limits =
-            || LedgerLimits::new(4096, [(1_u8, DimensionPolicy::counter(16, 16, 0))]).unwrap();
+            || LedgerLimits::new(4096, [(1_u8, DimensionPolicy::counter(16, 16))]).unwrap();
         let progress = || FinalProgress::new(Progress, Progress, 1);
         let source = DirectOperation::<Owner, _, Progress, Progress, _>::try_new(
             OperationControl::default(),
@@ -415,7 +415,7 @@ mod tests {
         let shares = lineage.account().share_call_count();
         let denied = DirectOperation::<Owner, _, Progress, Progress, _>::try_new_derived(
             OperationControl::default(),
-            LedgerLimits::new(4096, [(1_u8, DimensionPolicy::counter(1, 1, 0))]).unwrap(),
+            LedgerLimits::new(4096, [(1_u8, DimensionPolicy::counter(1, 1))]).unwrap(),
             &[1_u8],
             &lineage,
             RetainedHandleSharePlan::new(1, 1),
@@ -440,8 +440,8 @@ mod tests {
                     LedgerLimits::new(
                         4096,
                         [
-                            (1, DimensionPolicy::counter(16, 16, 0)),
-                            (2, DimensionPolicy::reservable_bytes(16, 16, 0, 4096)),
+                            (1, DimensionPolicy::counter(16, 16)),
+                            (2, DimensionPolicy::reservable_bytes(16, 16, 4096)),
                         ],
                     )
                     .unwrap(),
@@ -470,14 +470,12 @@ mod tests {
                 .unwrap();
             assert!(initial.0 >= 2);
             assert_eq!(initial.0, initial.1);
+            assert_eq!(initial.2, 0);
             let finished = derived.finish_without_output(None, progress()).unwrap();
             assert!(finished.output.is_none());
             assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
             let work = finished.snapshot.as_ref().dimension(1).unwrap();
-            assert_eq!(
-                (work.attempted(), work.consumed(), work.committed()),
-                initial
-            );
+            assert_eq!((work.attempted(), work.consumed()), (initial.0, initial.1));
             assert_eq!(
                 super::super::super::test_retained_set_id_requests(),
                 requests
@@ -504,8 +502,8 @@ mod tests {
                 LedgerLimits::new(
                     4096,
                     [
-                        (1, DimensionPolicy::reservable_bytes(128, 128, 0, 4096)),
-                        (2, DimensionPolicy::counter(128, 128, 0)),
+                        (1, DimensionPolicy::reservable_bytes(128, 128, 4096)),
+                        (2, DimensionPolicy::counter(128, 128)),
                     ],
                 )
                 .unwrap(),
@@ -593,8 +591,8 @@ mod tests {
             LedgerLimits::new(
                 4096,
                 [
-                    (1, DimensionPolicy::reservable_bytes(128, 128, 0, 4096)),
-                    (2, DimensionPolicy::counter(128, 128, 0)),
+                    (1, DimensionPolicy::reservable_bytes(128, 128, 4096)),
+                    (2, DimensionPolicy::counter(128, 128)),
                 ],
             )
             .unwrap(),
@@ -638,7 +636,7 @@ mod tests {
             .unwrap();
             let limits = LedgerLimits::new(
                 4096,
-                [(1_u8, DimensionPolicy::reservable_bytes(8, 8, 1, 4096))],
+                [(1_u8, DimensionPolicy::reservable_bytes(8, 8, 4096))],
             )
             .unwrap();
             let mut owner = DirectOperation::<Owner, _, Progress, Progress, _>::try_new(

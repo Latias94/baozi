@@ -1,10 +1,10 @@
 //! The sole work arithmetic and ownership-state kernel. Binding compares catalog keys once.
-//! The immutable owner catalog is borrowed by WorkView; layouts contain only positions and roles.
+//! The immutable owner catalog is borrowed by WorkView; layouts contain only position metadata.
 //! Subsequent row transactions perform no dynamic borrow, lock, allocation or user action.
 
 use super::{
-    CounterClass, LedgerCause, LinearWorkCompletion, WorkDimensionState, WorkEntry, WorkGrant,
-    WorkHeader, WorkLane, WorkPolicy,
+    CounterClass, LedgerCause, LinearWorkCompletion, WorkDimensionState, WorkEntry, WorkHeader,
+    WorkLane, WorkPolicy,
 };
 #[cfg(test)]
 use std::num::NonZeroU64;
@@ -26,9 +26,9 @@ impl<D> WorkReadView<'_, D> {
         check_row_shape(self.rows, self.header, self.catalog.len())
     }
 
-    pub(in crate::ledger) fn ensure_active(&self, grant: WorkGrant) -> Result<(), LedgerCause<D>> {
+    pub(in crate::ledger) fn ensure_active(&self) -> Result<(), LedgerCause<D>> {
         self.check_integrity()?;
-        check_active_mode(self.header, grant)
+        check_active_mode(self.header)
     }
 
     pub(in crate::ledger) fn ensure_ordinary_open(&self) -> Result<(), LedgerCause<D>> {
@@ -50,10 +50,9 @@ impl<D: Copy + Ord> WorkReadView<'_, D> {
     pub(in crate::ledger) fn bind_layout<const N: usize>(
         &self,
         dimensions: [D; N],
-        grant: WorkGrant,
     ) -> Result<WorkLayout<N>, LedgerCause<D>> {
-        let layout = WorkLayout::bind(self.catalog, &dimensions, grant)?;
-        self.ensure_active(grant)?;
+        let layout = WorkLayout::bind(self.catalog, &dimensions)?;
+        self.ensure_active()?;
         Ok(layout)
     }
 }
@@ -95,7 +94,7 @@ impl<D: Copy + Ord> WorkView<'_, D> {
         amounts: [u64; N],
         hints: [usize; N],
     ) -> Result<(), LedgerCause<D>> {
-        self.as_read().ensure_active(WorkGrant::Ordinary)?;
+        self.as_read().ensure_active()?;
         let mut positions = [0; N];
         for (index, dimension) in dimensions.iter().copied().enumerate() {
             let position = if self.catalog.get(hints[index]) == Some(&dimension) {
@@ -134,14 +133,12 @@ pub(crate) struct WorkLayout<const N: usize> {
     pub(super) positions: [usize; N],
     pub(super) representatives: [usize; N],
     pub(super) completion_order: [usize; N],
-    pub(super) grant: WorkGrant,
 }
 
 impl<const N: usize> WorkLayout<N> {
     pub(in crate::ledger) fn bind<D: Copy + Ord>(
         catalog: &[D],
         dimensions: &[D; N],
-        grant: WorkGrant,
     ) -> Result<Self, LedgerCause<D>> {
         let mut positions = [0; N];
         for (index, dimension) in dimensions.iter().copied().enumerate() {
@@ -162,7 +159,6 @@ impl<const N: usize> WorkLayout<N> {
             positions,
             representatives,
             completion_order,
-            grant,
         })
     }
 }
@@ -195,7 +191,7 @@ impl<const N: usize> WorkLayout<N> {
         state: &WorkView<'_, D>,
     ) -> Result<(), LedgerCause<D>> {
         state.as_read().check_integrity()?;
-        check_active_mode(state.header, self.grant)
+        check_active_mode(state.header)
     }
 
     pub(crate) fn charge_attempted_in_order<D: Copy>(
@@ -341,9 +337,9 @@ impl<const N: usize> WorkLayout<N> {
         amounts: [u64; N],
         lane: WorkLane,
     ) -> Result<WorkFrame<N>, LedgerCause<D>> {
-        match (self.grant, lane) {
-            (WorkGrant::Ordinary, WorkLane::Producer) if !state.header.producer_open => {}
-            (_, WorkLane::Internal) => {}
+        match lane {
+            WorkLane::Producer if !state.header.producer_open => {}
+            WorkLane::Internal => {}
             _ => return Err(LedgerCause::InactiveLinearWorkPermit),
         }
         let totals = self.aggregate(state.catalog, amounts, CounterClass::Attempted)?;
@@ -424,14 +420,11 @@ impl<const N: usize> WorkLayout<N> {
     }
 }
 
-pub(super) fn check_active_mode<D>(
-    header: &WorkHeader,
-    grant: WorkGrant,
-) -> Result<(), LedgerCause<D>> {
-    match (header.mode, grant) {
-        (super::WorkMode::Ordinary, WorkGrant::Ordinary) => Ok(()),
-        (super::WorkMode::Closed, _) => Err(LedgerCause::PublicationAlreadyCompleted),
-        (super::WorkMode::OrdinarySealed, _) => Err(LedgerCause::PublicationAlreadyPending),
+pub(super) fn check_active_mode<D>(header: &WorkHeader) -> Result<(), LedgerCause<D>> {
+    match header.mode {
+        super::WorkMode::Ordinary => Ok(()),
+        super::WorkMode::Closed => Err(LedgerCause::PublicationAlreadyCompleted),
+        super::WorkMode::OrdinarySealed => Err(LedgerCause::PublicationAlreadyPending),
     }
 }
 
@@ -606,11 +599,7 @@ impl WorkFrame<1> {
         group: &WorkLayout<1>,
         state: &'loan mut WorkView<'_, D>,
     ) -> Result<ReservedProducerRow<'loan, D>, LedgerCause<D>> {
-        if !self.active
-            || self.faulted
-            || self.lane != WorkLane::Producer
-            || group.grant != WorkGrant::Ordinary
-        {
+        if !self.active || self.faulted || self.lane != WorkLane::Producer {
             return Err(LedgerCause::InactiveLinearWorkPermit);
         }
         if group.positions[0] >= state.catalog.len() {
@@ -652,11 +641,7 @@ impl WorkFrame<1> {
         group: &WorkLayout<1>,
         state: &mut WorkView<'_, D>,
     ) -> Result<(), LedgerCause<D>> {
-        if !self.active
-            || self.faulted
-            || self.lane != WorkLane::Producer
-            || group.grant != WorkGrant::Ordinary
-            || self.remaining != [0]
+        if !self.active || self.faulted || self.lane != WorkLane::Producer || self.remaining != [0]
         {
             return Err(LedgerCause::InactiveLinearWorkPermit);
         }

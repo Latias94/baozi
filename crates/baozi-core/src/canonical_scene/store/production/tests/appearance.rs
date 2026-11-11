@@ -165,7 +165,7 @@ fn with_direct_execution<R>(
         u64::MAX,
         [(
             dimension,
-            DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, 0, u64::MAX),
+            DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX),
         )],
     )
     .unwrap();

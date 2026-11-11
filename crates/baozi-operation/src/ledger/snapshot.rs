@@ -14,10 +14,6 @@ pub struct DimensionSnapshot {
     consumed: u64,
     current_live_bytes: u64,
     peak_live_bytes: u64,
-    pending_publication: u64,
-    committed: u64,
-    committed_canonical_output: u64,
-    published_outcome_evidence: u64,
 }
 
 impl DimensionSnapshot {
@@ -39,26 +35,6 @@ impl DimensionSnapshot {
     /// Returns the dimension's live-byte high-water mark.
     pub const fn peak_live_bytes(&self) -> u64 {
         self.peak_live_bytes
-    }
-
-    /// Returns output admitted by pending transactions but not yet published.
-    pub const fn pending_publication(&self) -> u64 {
-        self.pending_publication
-    }
-
-    /// Returns durable published output amounts in this dimension's own unit.
-    pub const fn committed(&self) -> u64 {
-        self.committed
-    }
-
-    /// Returns output committed through the destination-typed canonical path.
-    pub const fn committed_canonical_output(&self) -> u64 {
-        self.committed_canonical_output
-    }
-
-    /// Returns evidence published through the destination-typed failure/report path.
-    pub const fn published_outcome_evidence(&self) -> u64 {
-        self.published_outcome_evidence
     }
 }
 
@@ -560,10 +536,6 @@ pub(super) const fn dimension_snapshot(state: DimensionState) -> DimensionSnapsh
         consumed: state.consumed,
         current_live_bytes: state.current_live_bytes,
         peak_live_bytes: state.peak_live_bytes,
-        pending_publication: state.pending_publication,
-        committed: state.committed,
-        committed_canonical_output: state.committed_canonical_output,
-        published_outcome_evidence: state.published_outcome_evidence,
     }
 }
 

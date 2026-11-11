@@ -4106,9 +4106,10 @@ fn final_observer_cancellation_rolls_back_publication_exactly_once() {
         .ledger()
         .dimension(ImportDimension::CanonicalOutputBytes)
         .unwrap();
+    assert_eq!(output.current_live_bytes(), 0);
     assert_eq!(final_events.load(Ordering::Acquire), 1);
     assert_eq!(failure.last_completed().phase(), ImportPhase::Validated);
-    assert_eq!(output.committed(), 0);
+
     assert_eq!(failure.ledger().committed_scene_publications(), 0);
     assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
@@ -4160,7 +4161,7 @@ fn complete_batch_activation_transitions_to_committed_output() {
         .expect("canonical string accounting");
 
     assert!(output.peak_live_bytes() > 0);
-    assert_eq!(output.committed(), 0);
+
     assert_eq!(report.ledger().committed_scene_publications(), 1);
     assert_eq!(output.current_live_bytes(), 0);
     assert_eq!(

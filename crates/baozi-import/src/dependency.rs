@@ -1874,7 +1874,6 @@ mod tests {
                                     DimensionPolicy::counter(
                                         u64::MAX,
                                         before.consumed() + completed,
-                                        0,
                                     ),
                                 )
                                 .unwrap();
@@ -2002,7 +2001,7 @@ mod tests {
                         .unwrap();
                     exec.tighten_dimension_policy(
                         ImportDimension::ResourceGraphWork,
-                        DimensionPolicy::counter(u64::MAX, before.consumed() + quota, 0),
+                        DimensionPolicy::counter(u64::MAX, before.consumed() + quota),
                     )
                     .unwrap();
                     match cache.apply_capacity_plan(exec, plan) {
@@ -2163,7 +2162,7 @@ mod tests {
                 .unwrap();
             exec.tighten_dimension_policy(
                 ImportDimension::ResourceGraphWork,
-                DimensionPolicy::counter(u64::MAX, before.consumed() + 256, 0),
+                DimensionPolicy::counter(u64::MAX, before.consumed() + 256),
             )
             .unwrap();
             assert!(
@@ -2380,7 +2379,7 @@ mod tests {
             with_store_body(ImportOperationControl::default(), |exec| {
                 exec.tighten_dimension_policy(
                     ImportDimension::ResourceGraphWork,
-                    baozi_operation::DimensionPolicy::counter(u64::MAX, completed, 0),
+                    baozi_operation::DimensionPolicy::counter(u64::MAX, completed),
                 )
                 .unwrap();
                 let mut comparisons = 0_u64;

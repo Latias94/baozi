@@ -847,7 +847,7 @@ fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
         .with_action_execution(|execution| {
             execution.tighten_dimension_policy(
                 evidence_dimension,
-                DimensionPolicy::reservable_bytes(8 << 20, 8 << 20, 0, 0),
+                DimensionPolicy::reservable_bytes(8 << 20, 8 << 20, 0),
             )?;
             SceneGeometryPlanStorage::try_new(
                 execution,

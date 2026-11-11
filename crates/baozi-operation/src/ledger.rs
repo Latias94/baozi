@@ -23,7 +23,7 @@ use storage::{DynamicStorage, StorageGuard, StorageOwner, StorageView, StorageVi
 pub(crate) use work::{
     InternalWork, ReservedProducerRow, WorkFrame, WorkLane, WorkLayout, WorkView,
 };
-use work::{WorkDimensionState, WorkEntry, WorkGrant, WorkMode, WorkPolicy, WorkState};
+use work::{WorkDimensionState, WorkEntry, WorkMode, WorkPolicy, WorkState};
 
 use reservation::ReservationCore;
 pub(crate) use reservation::RetainedStorageAttribution;
@@ -211,12 +211,6 @@ pub enum CounterClass {
     Consumed,
     /// Byte capacity retained by an active reservation.
     Live,
-    /// Output waiting for atomic publication.
-    PendingPublication,
-    /// Canonical output published durably from the operation.
-    Committed,
-    /// Non-canonical outcome evidence published durably from the operation.
-    PublishedOutcomeEvidence,
 }
 
 /// Value policy for one owner-defined accounting dimension.
@@ -227,43 +221,30 @@ pub enum CounterClass {
 pub struct DimensionPolicy {
     attempted_limit: u64,
     consumed_limit: u64,
-    committed_limit: u64,
-    published_outcome_evidence_limit: u64,
     live_byte_limit: Option<u64>,
 }
 
 impl DimensionPolicy {
     /// Defines a counter-only dimension that cannot reserve byte capacity.
-    pub const fn counter(attempted_limit: u64, consumed_limit: u64, committed_limit: u64) -> Self {
+    pub const fn counter(attempted_limit: u64, consumed_limit: u64) -> Self {
         Self {
             attempted_limit,
             consumed_limit,
-            committed_limit,
-            published_outcome_evidence_limit: 0,
             live_byte_limit: None,
         }
     }
 
-    /// Defines a byte-capacity dimension that may also carry counters and commitments.
+    /// Defines a byte-capacity dimension that may also carry work counters.
     pub const fn reservable_bytes(
         attempted_limit: u64,
         consumed_limit: u64,
-        committed_limit: u64,
         live_byte_limit: u64,
     ) -> Self {
         Self {
             attempted_limit,
             consumed_limit,
-            committed_limit,
-            published_outcome_evidence_limit: 0,
             live_byte_limit: Some(live_byte_limit),
         }
-    }
-
-    /// Adds an independent limit for retained published outcome evidence.
-    pub const fn with_published_outcome_evidence_limit(mut self, limit: u64) -> Self {
-        self.published_outcome_evidence_limit = limit;
-        self
     }
 
     /// Returns the immutable attempted-work limit.
@@ -274,16 +255,6 @@ impl DimensionPolicy {
     /// Returns the immutable consumed-work limit.
     pub const fn consumed_limit(self) -> u64 {
         self.consumed_limit
-    }
-
-    /// Returns the immutable committed-output limit.
-    pub const fn committed_limit(self) -> u64 {
-        self.committed_limit
-    }
-
-    /// Returns the immutable published-outcome-evidence limit.
-    pub const fn published_outcome_evidence_limit(self) -> u64 {
-        self.published_outcome_evidence_limit
     }
 
     /// Returns the live-byte limit, or `None` when the dimension is not reservable.
@@ -304,10 +275,6 @@ impl DimensionPolicy {
                 .consumed_limit
                 .min(upper_bound.consumed_limit)
                 .min(attempted_limit),
-            committed_limit: self.committed_limit.min(upper_bound.committed_limit),
-            published_outcome_evidence_limit: self
-                .published_outcome_evidence_limit
-                .min(upper_bound.published_outcome_evidence_limit),
             live_byte_limit,
         })
     }
@@ -315,16 +282,12 @@ impl DimensionPolicy {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct StoragePolicy {
-    committed_limit: u64,
-    published_outcome_evidence_limit: u64,
     live_byte_limit: Option<u64>,
 }
 
 impl StoragePolicy {
     const fn from_policy(policy: DimensionPolicy) -> Self {
         Self {
-            committed_limit: policy.committed_limit,
-            published_outcome_evidence_limit: policy.published_outcome_evidence_limit,
             live_byte_limit: policy.live_byte_limit,
         }
     }
@@ -333,8 +296,6 @@ impl StoragePolicy {
         DimensionPolicy {
             attempted_limit: work.attempted_limit,
             consumed_limit: work.consumed_limit,
-            committed_limit: self.committed_limit,
-            published_outcome_evidence_limit: self.published_outcome_evidence_limit,
             live_byte_limit: self.live_byte_limit,
         }
     }
@@ -626,8 +587,6 @@ pub enum LedgerCause<D> {
     ActiveReservationsRemain { count: u64 },
     /// Final evidence was requested while linear work still reserved consumed capacity.
     OutstandingLinearWorkPermits { count: u64 },
-    /// Final evidence was requested while a publication transaction remained pending.
-    PendingPublicationsRemain,
     /// Internal evidence storage could not be admitted or allocated safely.
     Evidence { cause: LedgerEvidenceError },
     /// Final snapshot staging no longer matches the frozen dimension and phase indexes.
@@ -712,9 +671,6 @@ impl<D: fmt::Debug> fmt::Display for LedgerCause<D> {
             Self::OutstandingLinearWorkPermits { count } => {
                 write!(formatter, "{count} linear work permits remain active")
             }
-            Self::PendingPublicationsRemain => {
-                formatter.write_str("publication transactions remain pending")
-            }
             Self::Evidence { cause } => write!(formatter, "ledger evidence failed: {cause}"),
             Self::FinalSnapshotShapeMismatch => {
                 formatter.write_str("final snapshot staging does not match ledger indexes")
@@ -783,10 +739,6 @@ struct DimensionState {
     pending_consumed: u64,
     current_live_bytes: u64,
     peak_live_bytes: u64,
-    pending_publication: u64,
-    committed: u64,
-    committed_canonical_output: u64,
-    published_outcome_evidence: u64,
     retained_output_bytes: u64,
 }
 
@@ -794,10 +746,6 @@ struct DimensionState {
 struct StorageDimensionState {
     current_live_bytes: u64,
     peak_live_bytes: u64,
-    pending_publication: u64,
-    committed: u64,
-    committed_canonical_output: u64,
-    published_outcome_evidence: u64,
     retained_output_bytes: u64,
 }
 
@@ -809,10 +757,6 @@ impl DimensionState {
             pending_consumed: work.pending_consumed,
             current_live_bytes: storage.current_live_bytes,
             peak_live_bytes: storage.peak_live_bytes,
-            pending_publication: storage.pending_publication,
-            committed: storage.committed,
-            committed_canonical_output: storage.committed_canonical_output,
-            published_outcome_evidence: storage.published_outcome_evidence,
             retained_output_bytes: storage.retained_output_bytes,
         }
     }
@@ -1986,29 +1930,6 @@ fn validate_dimension_state<D: Copy>(
             dimension,
             value: state.current_live_bytes,
             limit,
-        });
-    }
-    let committed = state
-        .committed
-        .checked_add(state.pending_publication)
-        .ok_or(LedgerCause::ArithmeticOverflow {
-            class: CounterClass::Committed,
-            dimension,
-        })?;
-    if committed > policy.committed_limit {
-        return Err(LedgerCause::LimitExceeded {
-            class: CounterClass::Committed,
-            dimension,
-            value: committed,
-            limit: policy.committed_limit,
-        });
-    }
-    if state.published_outcome_evidence > policy.published_outcome_evidence_limit {
-        return Err(LedgerCause::LimitExceeded {
-            class: CounterClass::PublishedOutcomeEvidence,
-            dimension,
-            value: state.published_outcome_evidence,
-            limit: policy.published_outcome_evidence_limit,
         });
     }
     Ok(())

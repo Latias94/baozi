@@ -33,7 +33,9 @@ S3 completes checked domain writes and actual destination relations; its
 tests and two affected 55-path rounds with no repeated gains or regressions. Nineteen endpoints
 remain above 3x in both rounds. S5's qualified direct edits remove the generic publication products
 and establish one repeated OBJ preparation gain with no repeated regression, while 19/55 still
-exceed 3x in each round. Final zero-only numerical schema cleanup and S6 absolute acceptance remain
+exceed 3x in each round. The final numerical cleanup removes zero-only publication columns/limits
+and the single-value work role; all checks pass, and two affected comparisons establish no repeated
+time change with 20/19 paths still over 3x. S6 diagnostic-residue work and absolute acceptance remain
 outstanding; the active goal stays unfinished.
 
 ---

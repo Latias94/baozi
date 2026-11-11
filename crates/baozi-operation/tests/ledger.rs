@@ -102,13 +102,13 @@ fn direct_owner(
             [
                 (
                     Dimension::AssetBytes,
-                    DimensionPolicy::reservable_bytes(0, 0, 0, 16_384),
+                    DimensionPolicy::reservable_bytes(0, 0, 16_384),
                 ),
                 (
                     Dimension::OutputBytes,
-                    DimensionPolicy::reservable_bytes(0, 0, 0, 128),
+                    DimensionPolicy::reservable_bytes(0, 0, 128),
                 ),
-                (Dimension::Records, DimensionPolicy::counter(256, 256, 0)),
+                (Dimension::Records, DimensionPolicy::counter(256, 256)),
             ],
         )
         .unwrap(),
@@ -196,13 +196,13 @@ fn limits(operation_live_bytes: u64) -> LedgerLimits<Dimension> {
         [
             (
                 Dimension::AssetBytes,
-                DimensionPolicy::reservable_bytes(10, 8, 0, 20),
+                DimensionPolicy::reservable_bytes(10, 8, 20),
             ),
             (
                 Dimension::OutputBytes,
-                DimensionPolicy::reservable_bytes(64, 64, 16, 16),
+                DimensionPolicy::reservable_bytes(64, 64, 16),
             ),
-            (Dimension::Records, DimensionPolicy::counter(32, 32, 8)),
+            (Dimension::Records, DimensionPolicy::counter(32, 32)),
         ],
     )
     .expect("valid frozen policy")

@@ -205,7 +205,7 @@ fn denied_output_capacity_does_not_consume_observation_payloads() {
                 let limit = baseline + output_headroom;
                 exec.tighten_dimension_policy(
                     ImportDimension::ScratchBytes,
-                    DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, 0, limit),
+                    DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, limit),
                 )
                 .unwrap();
                 assert!(matches!(
@@ -355,7 +355,7 @@ fn long_observations_identity_is_admitted_before_its_path_is_cloned() {
             );
             exec.tighten_dimension_policy(
                 ImportDimension::ScratchBytes,
-                DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, 0, baseline),
+                DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, baseline),
             )
             .unwrap();
             let path_envelope = CapacityPlan::for_type::<u8>(0, 0, source.value().as_str().len())
@@ -441,7 +441,7 @@ fn graph_path_budget_rejects_before_a_copy_can_escape() {
                 .live_bytes();
             exec.tighten_dimension_policy(
                 ImportDimension::ScratchBytes,
-                DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, 0, baseline),
+                DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, baseline),
             )
             .unwrap();
             let path = AssetPath::new("models/primary.asset").unwrap();

@@ -968,7 +968,7 @@ fn import_validation_cancellation_preserves_draft_stage_and_releases_validation_
         .ledger()
         .dimension(ImportDimension::CanonicalOutputBytes)
         .expect("canonical output evidence");
-    assert_eq!(output.committed(), 0);
+    assert_eq!(output.current_live_bytes(), 0);
     assert_eq!(failure.ledger().committed_scene_publications(), 0);
 }
 
@@ -1052,6 +1052,6 @@ fn final_progress_can_trigger_signal_cancellation_at_the_last_publication_checkp
         .ledger()
         .dimension(ImportDimension::CanonicalOutputBytes)
         .expect("canonical output evidence");
-    assert_eq!(output.committed(), 0);
+    assert_eq!(output.current_live_bytes(), 0);
     assert_eq!(failure.ledger().committed_scene_publications(), 0);
 }

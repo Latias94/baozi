@@ -131,7 +131,7 @@ impl<D: Copy + Ord + fmt::Debug> ExclusiveWork<'_, D> {
         &self,
         dimensions: [D; N],
     ) -> Result<WorkLayout<N>, LedgerCause<D>> {
-        let layout = WorkLayout::bind(self.catalog, &dimensions, WorkGrant::Ordinary)?;
+        let layout = WorkLayout::bind(self.catalog, &dimensions)?;
         layout.validate_active(&self.work)?;
         Ok(layout)
     }
@@ -251,8 +251,6 @@ impl<D: Copy + Ord + fmt::Debug> ExclusiveWork<'_, D> {
             DimensionPolicy {
                 attempted_limit: maximum,
                 consumed_limit: maximum,
-                committed_limit: u64::MAX,
-                published_outcome_evidence_limit: u64::MAX,
                 live_byte_limit,
             },
         )

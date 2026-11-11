@@ -41,8 +41,10 @@ endpoints remain above 3x Assimp. S3 now completes checked construction and actu
 its final integrated subset has no repeated gains or regressions and 19/55 endpoints above 3x
 in both rounds. S5 now uses direct edits and removes the retired generic publication products;
 its two affected comparisons establish one repeated OBJ preparation gain and no repeated regression,
-with 19/55 paths still over 3x in each. Four zero-only numerical columns and their policy remnants
-remain for a bounded cleanup before final S6 acceptance.
+with 19/55 paths still over 3x in each. The final numerical cleanup now removes four zero-only
+columns, their two policy axes and the one-value work grant. Its two affected comparisons establish
+no repeated time change; 20/55 and 19/55 paths remain over 3x. Diagnostic-residue work and final S6
+acceptance remain open.
 Until each affected route switches, its current ADR describes the current implementation. Amend
 ADRs 0044–0047 and the format onboarding material with the corresponding implementation change.
 
@@ -329,15 +331,27 @@ strict lint/format, assets 142/one skip, scene nine, fuzz 16/all binaries, ten e
 the independent-format application. Two memory55 comparisons establish one repeated OBJ preparation
 gain and no repeated regression; 19 paths still exceed 3x in each round.
 
-The final numeric census finds four publication-only dimension columns with no production nonzero
-writer, two unused policy axes and a one-value private work grant left after backend deletion.
-Remove these coherently, including getters/constructor arguments/checks and obsolete injected
-fixtures. Preserve actual Scene/evidence counts, work pending-consumption, ordinary sealing,
-storage shape/live/physical/evidence budgets and typed causes. This last bounded S5 cleanup precedes
-the final integrated-source S6 timing/RSS campaign; zero-valued compatibility accessors are not a
-reason to retain dead state.
+The [final numerical cleanup](../reviews/2026-11-12-numeric-publication-cleanup.md) removes the four
+publication-only dimension columns with no production nonzero writer, two unused policy axes and
+the one-value private work grant, including their getters/arguments/checks/injected fixture.
+Actual Scene/evidence counts, pending work, ordinary sealing, storage shape/live/physical/evidence
+budgets and typed causes remain. Workspace 2,989/six skips, 52 docs, maintained consumers/fuzz,
+strict lint/format and ten archive products pass. Its two ordinary55 comparisons establish zero
+repeated gains/regressions, with 20/19 candidate breaches versus simultaneous reference 18/20.
+S5's implementation and numerical cleanup are complete. Final integrated S6 acceptance remains open.
 
 ### S6. Qualify the integrated source without changing the target
+
+One source-established diagnostic cut precedes the final campaign. After S5, numerical
+`last_completed_phase` has no writer and always returns `None`; remove it while keeping actual
+phase-byte accounting and Import session completion. `AccountPoisoned` embeds an entire account
+statistics snapshot, but its sole product reader needs only original first evidence. Narrow it to
+that optional inert evidence without allocation, keeping all real account state, independent
+finalization reason, retained-charge classification and error-source ownership. This deliberately
+retires atomic rejection-time statistics from the error accessor/Display/Debug/Eq contract; a later
+explicit account snapshot is not the same observation. Qualify it as a separate source unit with
+actual poison/control/lifetime tests and ordinary comparison. A smaller error is not itself a
+runtime attribution or target win.
 
 Run the parent workspace/consumer/doctest/strict Clippy/fmt/package checks once after the changed
 source stabilizes. Use the existing independent-format archive rehearsal. Update docs/examples and

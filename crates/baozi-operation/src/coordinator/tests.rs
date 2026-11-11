@@ -51,11 +51,7 @@ fn final_control_requires_resolved_work_and_never_replays_delivery() {
         });
     let mut coordinator = OperationCoordinator::<Owner, Phase, Phase, Unit, Dimension>::try_new(
         control,
-        LedgerLimits::new(
-            0,
-            [(Dimension::Ordinary, DimensionPolicy::counter(32, 32, 0))],
-        )
-        .unwrap(),
+        LedgerLimits::new(0, [(Dimension::Ordinary, DimensionPolicy::counter(32, 32))]).unwrap(),
         &[Phase::Final],
     )
     .unwrap();
@@ -147,11 +143,8 @@ fn final_control_requires_resolved_work_and_never_replays_delivery() {
 
 #[test]
 fn exclusive_progress_retains_capacity_and_releases_it_after_the_actual_action_closes() {
-    let limits = LedgerLimits::new(
-        0,
-        [(Dimension::Ordinary, DimensionPolicy::counter(2, 2, 0))],
-    )
-    .unwrap();
+    let limits =
+        LedgerLimits::new(0, [(Dimension::Ordinary, DimensionPolicy::counter(2, 2))]).unwrap();
     let mut coordinator = OperationCoordinator::<Owner, Phase, Phase, Unit, Dimension>::try_new(
         OperationControl::default(),
         limits,
@@ -645,7 +638,7 @@ fn coordinator_view_owners(
     second_control: OperationControl<ReportPhase, ReportUnit>,
 ) -> (ViewDynamicCoordinator, ViewDynamicCoordinator) {
     let policies = [6, 2, 5, 1, 4, 3]
-        .map(|dimension| (dimension, DimensionPolicy::reservable_bytes(32, 32, 0, 64)));
+        .map(|dimension| (dimension, DimensionPolicy::reservable_bytes(32, 32, 64)));
     let owner = |control| {
         ViewDynamicCoordinator::try_new(
             control,

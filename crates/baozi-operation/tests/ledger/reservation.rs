@@ -67,7 +67,7 @@ fn phase_only_transition_does_not_readmit_unchanged_live_bytes() {
     assert_eq!(
         coordinator.tighten_dimension_policy(
             Dimension::AssetBytes,
-            DimensionPolicy::reservable_bytes(10, 8, 0, 3),
+            DimensionPolicy::reservable_bytes(10, 8, 3),
         ),
         Err(LedgerCause::LimitExceeded {
             class: CounterClass::Live,

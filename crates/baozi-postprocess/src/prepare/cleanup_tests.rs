@@ -167,7 +167,7 @@ pub(super) fn before_prepared_output(
             operation
                 .tighten_dimension_policy(
                     keys.scratch,
-                    DimensionPolicy::reservable_bytes(0, 0, 0, trace.live_capacity_bytes),
+                    DimensionPolicy::reservable_bytes(0, 0, trace.live_capacity_bytes),
                 )
                 .expect("the actual currently live capacities must fit before output admission");
             trace.work_after_tightening = Some(operation.work_counters(keys.work)?);
@@ -212,7 +212,7 @@ pub(super) fn prepared_prefix_ready(
             operation
                 .tighten_dimension_policy(
                     keys.work,
-                    DimensionPolicy::counter(before.0 + 2, before.1 + 1, 0),
+                    DimensionPolicy::counter(before.0 + 2, before.1 + 1),
                 )
                 .expect("tightening must retain the literal completed prefix");
             trace.work_after_tightening = Some(operation.work_counters(keys.work)?);

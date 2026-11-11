@@ -231,10 +231,8 @@ fn failed_completion_keeps_the_actual_write_and_original_ledger_cause() {
             );
             physical = 1;
             // A policy tightened after admission rejects the physical completion, not its prefix.
-            let tightened = active.tighten_dimension_policy(
-                keys.work,
-                DimensionPolicy::counter(MAX_WORK, initial, 0),
-            );
+            let tightened = active
+                .tighten_dimension_policy(keys.work, DimensionPolicy::counter(MAX_WORK, initial));
             assert_eq!(tightened, Err(expected.clone()));
             let completed = active.complete_action();
             assert_eq!(completed, Err(expected.clone()));
@@ -548,7 +546,7 @@ fn runtime_refill_denial_keeps_the_literal_write_prefix_and_original_ledger_caus
                 };
                 active.tighten_dimension_policy(
                     keys.work,
-                    DimensionPolicy::counter(attempted, initial + 1, 0),
+                    DimensionPolicy::counter(attempted, initial + 1),
                 )?;
                 let denied = active.begin_action(1);
                 if denied.is_ok() {
@@ -634,7 +632,7 @@ fn scratch_share_rejection_closes_idle_sequence_without_completing_future_work()
             run_unit(active, || physical = 1)?;
             active.tighten_dimension_policy(
                 keys.work,
-                DimensionPolicy::counter(MAX_WORK, initial + 2, 0),
+                DimensionPolicy::counter(MAX_WORK, initial + 2),
             )?;
             let scratch = ScratchVec::<u8>::new(active, keys, 3);
             polls_at_exit = polls.load(Ordering::Relaxed);
@@ -736,7 +734,7 @@ fn weighted_begin_counts_one_action_and_denied_refill_keeps_prefix() {
             );
             active.tighten_dimension_policy(
                 keys.work,
-                DimensionPolicy::counter(initial + 1, initial + 1, 0),
+                DimensionPolicy::counter(initial + 1, initial + 1),
             )?;
             let denied = active.begin_action(35);
             if denied.is_ok() {

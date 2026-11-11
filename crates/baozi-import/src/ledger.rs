@@ -265,10 +265,8 @@ impl ImportDimension {
     ];
 
     pub(crate) fn policy(self, limits: &ResourceLimits) -> DimensionPolicy {
-        let counter = |limit| DimensionPolicy::counter(limit, limit, 0);
-        let committed_counter = |limit| DimensionPolicy::counter(limit, limit, limit);
-        let bytes = |limit| DimensionPolicy::reservable_bytes(limit, limit, 0, limit);
-        let committed_bytes = |limit| DimensionPolicy::reservable_bytes(limit, limit, limit, limit);
+        let counter = |limit| DimensionPolicy::counter(limit, limit);
+        let bytes = |limit| DimensionPolicy::reservable_bytes(limit, limit, limit);
         let count = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
 
         match self {
@@ -279,21 +277,18 @@ impl ImportDimension {
                     .max_dependency_references
                     .max(limits.max_dependency_acquisition_work),
                 limits.max_dependency_acquisition_work,
-                0,
             ),
             // Payload limits count input bytes. Buffer capacity and replacement overlap belong
             // to the independently configured live-memory budget.
             Self::PrimaryBytes => DimensionPolicy::reservable_bytes(
                 limits.max_primary_asset_bytes,
                 limits.max_primary_asset_bytes,
-                0,
                 limits.max_live_bytes,
             ),
             // The per-dependency bound is enforced locally. This dimension is aggregate.
             Self::DependencyBytes => DimensionPolicy::reservable_bytes(
                 limits.max_total_asset_bytes,
                 limits.max_total_asset_bytes,
-                0,
                 limits.max_live_bytes,
             ),
             Self::TotalAssetBytes => counter(limits.max_total_asset_bytes),
@@ -301,14 +296,12 @@ impl ImportDimension {
             Self::DiagnosticCount => DimensionPolicy::counter(
                 limits.max_attempted_diagnostics,
                 limits.max_diagnostics.min(limits.max_attempted_diagnostics),
-                0,
             ),
             Self::DiagnosticBytes => DimensionPolicy::reservable_bytes(
                 limits.max_attempted_diagnostic_bytes,
                 limits
                     .max_diagnostic_bytes
                     .min(limits.max_attempted_diagnostic_bytes),
-                0,
                 limits
                     .max_diagnostic_bytes
                     .min(limits.max_attempted_diagnostic_bytes),
@@ -343,18 +336,16 @@ impl ImportDimension {
             Self::Solids => counter(count(limits.max_solids)),
             Self::DecodeWork => counter(limits.max_decode_work),
             Self::ScratchBytes => bytes(limits.max_live_bytes),
-            Self::CanonicalNodes => committed_counter(count(limits.max_graph_nodes)),
-            Self::CanonicalPrimitives => committed_counter(count(limits.max_primitives)),
-            Self::AttributeCells => {
-                committed_counter(count(limits.max_total_vertex_attribute_cells))
-            }
-            Self::TopologyCells => committed_counter(count(limits.max_total_topology_cells)),
-            Self::InfluenceCells => committed_counter(count(limits.max_influence_cells)),
-            Self::MorphCells => committed_counter(count(limits.max_morph_cells)),
-            Self::AnimationCells => committed_counter(count(limits.max_animation_cells)),
-            Self::CanonicalStringBytes => committed_bytes(count(limits.max_canonical_string_bytes)),
+            Self::CanonicalNodes => counter(count(limits.max_graph_nodes)),
+            Self::CanonicalPrimitives => counter(count(limits.max_primitives)),
+            Self::AttributeCells => counter(count(limits.max_total_vertex_attribute_cells)),
+            Self::TopologyCells => counter(count(limits.max_total_topology_cells)),
+            Self::InfluenceCells => counter(count(limits.max_influence_cells)),
+            Self::MorphCells => counter(count(limits.max_morph_cells)),
+            Self::AnimationCells => counter(count(limits.max_animation_cells)),
+            Self::CanonicalStringBytes => bytes(count(limits.max_canonical_string_bytes)),
             Self::CanonicalPayloadBytes | Self::CanonicalOutputBytes => {
-                committed_bytes(limits.max_canonical_payload_bytes)
+                bytes(limits.max_canonical_payload_bytes)
             }
             Self::ArchiveBytes | Self::CompressedBytes | Self::DecompressedBytes => {
                 bytes(limits.max_total_asset_bytes)
@@ -473,8 +464,6 @@ pub struct ImportDimensionSnapshot {
     consumed: u64,
     current_live_bytes: u64,
     peak_live_bytes: u64,
-    committed: u64,
-    published_outcome_evidence: u64,
 }
 
 impl ImportDimensionSnapshot {
@@ -484,8 +473,6 @@ impl ImportDimensionSnapshot {
             consumed: evidence.consumed(),
             current_live_bytes: evidence.current_live_bytes(),
             peak_live_bytes: evidence.peak_live_bytes(),
-            committed: evidence.committed(),
-            published_outcome_evidence: evidence.published_outcome_evidence(),
         }
     }
 
@@ -503,14 +490,6 @@ impl ImportDimensionSnapshot {
 
     pub const fn peak_live_bytes(self) -> u64 {
         self.peak_live_bytes
-    }
-
-    pub const fn committed(self) -> u64 {
-        self.committed
-    }
-
-    pub const fn published_outcome_evidence(self) -> u64 {
-        self.published_outcome_evidence
     }
 }
 

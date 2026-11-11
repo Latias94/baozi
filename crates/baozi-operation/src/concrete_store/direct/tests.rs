@@ -69,13 +69,13 @@ fn limits(retained_byte_limit: u64) -> LedgerLimits<TestDimension> {
         [
             (
                 TestDimension::ScratchBytes,
-                DimensionPolicy::reservable_bytes(4096, 4096, 0, 4096),
+                DimensionPolicy::reservable_bytes(4096, 4096, 4096),
             ),
             (
                 TestDimension::RetainedBytes,
-                DimensionPolicy::reservable_bytes(4096, 4096, 0, retained_byte_limit),
+                DimensionPolicy::reservable_bytes(4096, 4096, retained_byte_limit),
             ),
-            (TestDimension::Work, DimensionPolicy::counter(128, 128, 0)),
+            (TestDimension::Work, DimensionPolicy::counter(128, 128)),
         ],
     )
     .unwrap()
@@ -258,15 +258,6 @@ fn output_denial_precedes_generation_and_preserves_the_ledger_cause() {
         finished.control_cause,
         Some(crate::ControlCause::Cancelled { .. })
     ));
-    assert_eq!(
-        finished
-            .snapshot
-            .as_ref()
-            .dimension(TestDimension::RetainedBytes)
-            .unwrap()
-            .committed(),
-        0
-    );
     drop(finished);
     assert_eq!(factory.snapshot().live_accounts(), 0);
 }
@@ -459,14 +450,6 @@ fn direct_output_and_typed_snapshot_keep_the_original_account_until_the_last_own
         let snapshot: crate::retained::RetainedStorage<
             crate::LedgerSnapshot<TestPhase, TestDimension>,
         > = finished.snapshot;
-        assert_eq!(
-            snapshot
-                .as_ref()
-                .dimension(TestDimension::RetainedBytes)
-                .unwrap()
-                .committed(),
-            0
-        );
         let (candidate, generation, lineage) = finished.output.unwrap();
         assert_eq!(generation, 29);
         let output = (candidate, lineage);
@@ -556,15 +539,6 @@ fn caught_extension_panic_rejects_a_previously_staged_candidate() {
         StoreTerminalCause::Failure(cause)
             if cause.class() == StorePreparationFailureClass::ProductGraph
     ));
-    assert_eq!(
-        finished
-            .snapshot
-            .as_ref()
-            .dimension(TestDimension::RetainedBytes)
-            .unwrap()
-            .committed(),
-        0
-    );
     drop(finished);
     assert_eq!(factory.snapshot().live_accounts(), 0);
 }
@@ -701,7 +675,6 @@ fn no_output_success_settles_action_work_and_retains_only_the_admitted_snapshot(
     let work = finished.snapshot.as_ref().dimension(work).unwrap();
     assert_eq!(work.attempted(), initial.attempted() + 1);
     assert_eq!(work.consumed(), initial.consumed() + 1);
-    assert_eq!(work.committed(), 0);
     assert_eq!(factory.snapshot().live_accounts(), 1);
     drop(finished);
     assert_eq!(factory.snapshot().live_accounts(), 0);
@@ -740,7 +713,7 @@ fn no_output_preserves_a_swallowed_ledger_cause_over_requested_and_final_control
     let result =
         operation.with_action_execution::<_, StoreRuntimeError<TestDimension>>(|actions| {
             assert!(matches!(
-                actions.tighten_dimension_policy(work, DimensionPolicy::counter(0, 0, 0)),
+                actions.tighten_dimension_policy(work, DimensionPolicy::counter(0, 0)),
                 Err(StoreRuntimeError::Ledger(_))
             ));
             Ok(())

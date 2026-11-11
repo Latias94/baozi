@@ -167,8 +167,6 @@ fn assert_final_control_failure(
         (work_before_finish.0, work_before_finish.1),
     );
     assert_eq!(work_before_finish.2, 0);
-    assert_eq!(records.pending_publication(), 0);
-    assert_eq!(records.committed(), 0);
 }
 
 #[test]
@@ -226,15 +224,6 @@ fn final_observer_decision_bypasses_exhausted_transient_delivery_limits() {
         assert_eq!(*events.lock().unwrap(), expected, "{case}");
         assert!(finished.output.is_none());
         assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
-        assert_eq!(
-            finished
-                .snapshot
-                .as_ref()
-                .dimension(Dimension::Records)
-                .unwrap()
-                .committed(),
-            0
-        );
     }
 }
 

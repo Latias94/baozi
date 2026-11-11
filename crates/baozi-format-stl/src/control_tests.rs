@@ -337,7 +337,6 @@ fn assert_signal_failure(failure: &ImportFailure, source: &AssetPath) {
         let row = row(failure, dimension);
         assert!(row.consumed() <= row.attempted(), "{dimension:?}: {row:?}");
         assert_eq!(row.current_live_bytes(), 0, "{dimension:?}");
-        assert_eq!(row.committed(), 0, "{dimension:?}");
     }
 }
 

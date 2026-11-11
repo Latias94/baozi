@@ -12,11 +12,7 @@ impl OperationOwner for Owner {}
 
 fn ledger(attempted: u64, consumed: u64) -> Ledger<Owner, u8, u8> {
     Ledger::try_new(
-        LedgerLimits::new(
-            16_384,
-            [(1, DimensionPolicy::counter(attempted, consumed, 0))],
-        )
-        .unwrap(),
+        LedgerLimits::new(16_384, [(1, DimensionPolicy::counter(attempted, consumed))]).unwrap(),
         &[1],
     )
     .unwrap()

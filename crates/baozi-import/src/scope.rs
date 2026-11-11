@@ -4476,7 +4476,6 @@ mod tests {
                                         DimensionPolicy::reservable_bytes(
                                             u64::MAX,
                                             u64::MAX,
-                                            0,
                                             scratch.live_bytes(),
                                         ),
                                     )
@@ -4489,11 +4488,7 @@ mod tests {
                                     .store
                                     .tighten_dimension_policy(
                                         ImportDimension::ResourceGraphWork,
-                                        DimensionPolicy::counter(
-                                            u64::MAX,
-                                            graph_work.consumed(),
-                                            0,
-                                        ),
+                                        DimensionPolicy::counter(u64::MAX, graph_work.consumed()),
                                     )
                                     .unwrap();
                                 let cause = match scope.share_dependency_snapshot(bytes) {
@@ -4531,7 +4526,7 @@ mod tests {
                                     .store
                                     .tighten_dimension_policy(
                                         ImportDimension::ResourceGraphWork,
-                                        DimensionPolicy::counter(u64::MAX, limit, 0),
+                                        DimensionPolicy::counter(u64::MAX, limit),
                                     )
                                     .unwrap();
                                 let failure = match scope
@@ -4966,7 +4961,7 @@ mod tests {
                 let work_limit = work_before.attempted() + 1;
                 host.tighten_dimension_policy(
                     ImportDimension::WorkUnits,
-                    DimensionPolicy::counter(work_limit, work_before.consumed() + 1, 0),
+                    DimensionPolicy::counter(work_limit, work_before.consumed() + 1),
                 )
                 .expect("one backend read must fit after the startup work");
                 let cause = read_opened_asset(
@@ -5608,7 +5603,7 @@ mod tests {
                             let limit = live + admitted - shortfall;
                             exec.store.tighten_dimension_policy(
                                 ImportDimension::ScratchBytes,
-                                DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, 0, limit),
+                                DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, limit),
                             ).unwrap();
                             let candidates = if string {
                                 exec.storage()?.prepare_string_replacement(&text, additional)
@@ -5732,7 +5727,6 @@ mod tests {
                                     DimensionPolicy::reservable_bytes(
                                         ResourceLimits::default().max_live_bytes,
                                         ResourceLimits::default().max_live_bytes,
-                                        0,
                                         limit,
                                     ),
                                 )

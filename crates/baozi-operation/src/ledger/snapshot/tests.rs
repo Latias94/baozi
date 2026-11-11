@@ -16,14 +16,11 @@ fn fixture<K: Copy>(key: K) -> SnapshotFixture<K> {
         dimensions: vec![DimensionEntry {
             dimension: key,
             policy: StoragePolicy {
-                committed_limit: u64::MAX,
-                published_outcome_evidence_limit: u64::MAX,
                 live_byte_limit: Some(u64::MAX),
             },
             state: StorageDimensionState {
                 current_live_bytes: 7,
                 peak_live_bytes: 9,
-                committed: 2,
                 ..StorageDimensionState::default()
             },
         }],
@@ -112,7 +109,6 @@ fn interim_joins_active_work_without_key_comparison_or_debug_bounds() {
     assert_eq!(dimension.attempted(), 11);
     assert_eq!(dimension.consumed(), 5);
     assert_eq!(dimension.current_live_bytes(), 7);
-    assert_eq!(dimension.committed(), 2);
     assert_eq!(snapshot.phases[0].1.current_live_bytes(), 7);
     assert_eq!(snapshot.current_administrative_bytes(), FROZEN_EVIDENCE);
     assert!(snapshot.peak_administrative_bytes() > FROZEN_EVIDENCE);

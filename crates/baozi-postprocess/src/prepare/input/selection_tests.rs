@@ -176,7 +176,7 @@ pub(super) fn before_leaf(
                 operation
                     .tighten_dimension_policy(
                         trace.keys.unwrap().work,
-                        DimensionPolicy::counter(MAX_WORK, frontier.work.1, 0),
+                        DimensionPolicy::counter(MAX_WORK, frontier.work.1),
                     )
                     .expect("retain the actual completed prefix and deny the next admission");
                 assert_eq!(
@@ -325,7 +325,7 @@ fn denied_reader_sort_swap_keeps_the_completed_comparison_and_original_order() {
                 assert_eq!(before.2, 0);
                 active.tighten_dimension_policy(
                     keys.work,
-                    DimensionPolicy::counter(MAX_WORK, before.1 + 1, 0),
+                    DimensionPolicy::counter(MAX_WORK, before.1 + 1),
                 )?;
                 let mut selected = [primitives[0], primitives[1]];
                 let result = sort_selected(&mut selected, active);
@@ -403,7 +403,7 @@ fn denied_many_reader_storage_precedes_the_first_invalid_lookup() {
                 let before = active.work_counters(keys.work)?;
                 active.tighten_dimension_policy(
                     keys.scratch,
-                    DimensionPolicy::reservable_bytes(0, 0, 0, live),
+                    DimensionPolicy::reservable_bytes(0, 0, live),
                 )?;
                 let result = SelectedPrimitives::resolve(&scene, &[invalid, valid], active, keys);
                 assert!(matches!(

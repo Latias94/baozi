@@ -26,7 +26,7 @@ fn a_late_terminal_cancellation_preserves_the_already_selected_ledger_failure() 
                     execution
                         .tighten_dimension_policy(
                             crate::ImportDimension::Records,
-                            baozi_operation::DimensionPolicy::counter(0, 0, 0),
+                            baozi_operation::DimensionPolicy::counter(0, 0),
                         )
                         .unwrap();
                     assert!(matches!(

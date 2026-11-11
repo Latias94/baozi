@@ -110,7 +110,7 @@ fn failed_completion_resolves_the_real_frame_before_returning_the_literal_prefix
             limit: 0,
         });
         assert_eq!(
-            host.tighten_dimension_policy(key, DimensionPolicy::counter(32, 0, 0)),
+            host.tighten_dimension_policy(key, DimensionPolicy::counter(32, 0)),
             Err(expected.clone())
         );
         assert_eq!(host.complete_action(), Err(expected));
@@ -171,7 +171,7 @@ fn a_denied_refill_retains_the_idle_frame_without_capturing_another_action() {
                 } else {
                     32
                 };
-                host.tighten_dimension_policy(key, DimensionPolicy::counter(attempted, 1, 0))
+                host.tighten_dimension_policy(key, DimensionPolicy::counter(attempted, 1))
                     .unwrap();
                 let expected = StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
                     dimension: key,

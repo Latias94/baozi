@@ -193,7 +193,7 @@ mod tests {
             LedgerLimits::new(
                 4096,
                 [Dimension::Scratch, Dimension::Output]
-                    .map(|dimension| (dimension, DimensionPolicy::reservable_bytes(0, 0, 0, 4096))),
+                    .map(|dimension| (dimension, DimensionPolicy::reservable_bytes(0, 0, 4096))),
             )
             .unwrap(),
             &[Phase::Build, Phase::Finish],

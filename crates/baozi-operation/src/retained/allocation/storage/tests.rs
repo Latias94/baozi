@@ -29,7 +29,7 @@ fn ledger() -> Ledger<Owner, Phase, Dimension> {
             16_384,
             [(
                 Dimension::Bytes,
-                DimensionPolicy::reservable_bytes(0, 0, 0, 16_384),
+                DimensionPolicy::reservable_bytes(0, 0, 16_384),
             )],
         )
         .unwrap(),
