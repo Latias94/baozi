@@ -172,6 +172,10 @@ Unverified/unavailable heap metrics are null with a reason.
 Baozi ledgers, Rust-only allocation-counter requests and Assimp Scene-size estimates remain differently scoped diagnostics.
 
 Capture B0 before any production semantics change and B1 using the same case/protocol/build policy after the cutover.
+For a causal Baozi before/after comparison, also build both sources at the same absolute path.
+Two builds of identical runtime sources at different paths can produce different linked code and
+small endpoint timings. Keep earlier observations; use a same-path baseline to resolve that
+confound when it affects the decision.
 The first B0 and its source-qualified observations are recorded in the [execution record](../reviews/2026-11-02-pre-release-evolution.md).
 The [frozen per-lane budget](assimp-b0-budget.json) uses each Baozi B0 median plus the larger of three B0 interquartile ranges and the measurement floor: 1 microsecond for time, 4 KiB for GNU time RSS.
 Its stored `b1_median_limit` is the integer ceiling of that result in nanoseconds or bytes; this rounding can add less than one nanosecond to a time limit.

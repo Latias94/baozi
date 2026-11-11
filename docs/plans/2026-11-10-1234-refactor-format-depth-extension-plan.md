@@ -135,7 +135,7 @@ Publication, package uploads and a release decision remain outside this plan.
 - KTD23. **Price direct settlement of existing terminal owners.** The [attribution](../reviews/2026-11-11-terminal-destination-attribution.md) confirms four startup backing allocations and real row transfers across both destinations. Dynamic backing allocation is 0.271–0.333 µs and typed row moves are 0.083–0.166 µs in the sampled lanes. Reject a standalone rewrite of the shared qualification, snapshot and commit for this narrow opportunity. No production terminal code or error priority changed.
 - KTD24. **Separate repeated glTF decoding from retained geometry writes.** The [attribution](../reviews/2026-11-11-shared-geometry-attribution.md) confirms 96 attribute and 32 index collections in GLB32 memory import, taking 28.688 and 7.269 µs. Its actual retained attribute/index writes take 2.793/0.875 µs. Do not replace Core's complete-pool partition contract for this narrow cost, or infer a cache speedup from these inclusive spans. A format cache would still need use-specific validation, target index domains, logical owner admission and metered lookup. No production geometry change is retained.
 - KTD25. **Price final lineage staging and the remaining read-only work.** The [attribution](../reviews/2026-11-11-lineage-staging-attribution.md) finds 25.750 µs of glTF Profile staging in GLB32 and 10.353 µs of selected-source expansion within it. Core preflight, writes and central validation establish separate facts. The ordered preparation ID pass is 0.479 µs in GLB32; the GLB1 copied tuple loop is 0.334 µs. Keep the current lineage owner and explicit-ID contracts; no new cache, selection API or runtime path is justified by those spans.
-- KTD26. **Test borrowing the declared GLB BIN prefix.** The primary snapshot already owns immutable BIN bytes. Selected geometry may borrow the declared prefix during normalization, just as external buffers borrow their acquired snapshot. Keep the same loaded-buffer length check, source resource zero, selected scope and actual accessor/image bounds. Only the temporary full BIN allocation, copy and its DecodeWork disappear; data URI decoding and actual encoded-image retention remain. Use the unchanged comparison lanes as controls and independently verify a large GLB with selected and unselected data to price the deleted physical work. This is not evidence of a tiny GLB or complete 3x win.
+- KTD26. **Borrow the declared GLB BIN prefix.** The primary snapshot already owns immutable BIN bytes. Normalization borrows the checked declared prefix, retaining source resource zero, selected scope and actual accessor/image bounds. The temporary full BIN allocation, copy and its DecodeWork disappear. The [qualification](../reviews/2026-11-11-borrowed-glb-bin.md) records repeatable 12 MiB import/pipeline improvements and about 12 MiB less whole-child peak RSS. A same-path baseline controls the linked-code effect found in the first comparison. The unchanged complete timing target remains open.
 
 ### High-Level Technical Design
 
@@ -727,6 +727,16 @@ complete-pool partition validation, separate logical and physical counts, and ch
 capacity/correspondence rules. The [receipt](../reviews/2026-11-11-shared-geometry-attribution.md)
 does not justify that change or a separate format cache under current endpoint dispersion.
 Production stays unchanged; continue attribution of the remaining real preparation/reading work.
+
+**Completed cutover: GLB BIN ownership.** KTD26 removes the full selected BIN copy by borrowing
+the primary snapshot during normalization. An omitted large scene stays outside selected
+canonical geometry, while the successful input manifest still covers all original bytes. The
+[qualification](../reviews/2026-11-11-borrowed-glb-bin.md) records a repeated 0.813/0.841 ms
+memory-import gain on the supplemental 12 MiB case and 12,615,680 fewer whole-child peak bytes.
+No repeated ordinary regression appears with both binaries built at the same absolute path.
+The full 110-lane acceptance on `e5660d1` is 42/44 timing breaches, 42 repeated, with all
+semantics, memory and package checks passing. Do not replace any regular lane with the
+supplemental case.
 
 **Files:** New `tools/consumers/scene/fixtures/external-format/{Cargo.toml,src/lib.rs}` and original fixture bytes; `tools/consumers/scene/{Cargo.toml,Cargo.lock,src/custom_scene.rs,tests/contracts.rs}`; `scripts/check_packages.py`; `docs/contributing/{format-onboarding,package-consumer-checks}.md`, format/model/ADR documentation affected by U2–U8, `README.md`, `docs/roadmap.md`; new dated final comparison receipt and lane export under `docs/reviews/`.
 
