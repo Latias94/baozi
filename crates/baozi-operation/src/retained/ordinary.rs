@@ -105,75 +105,6 @@ where
     }
 }
 
-type SuccessStorageParts<'inv, O, P, PP, U, D, F, CB, EB> = (
-    RetainedPublicationAssembly<'inv, O, P, PP, U, D, F, CB, EB>,
-    RetainedSuccessClosureProof<CB, EB>,
-);
-
-impl<'inv, O, P, PP, U, D, F, CB, EB> ValidatedRetainedSuccess<'inv, O, P, PP, U, D, F, CB, EB>
-where
-    O: OperationOwner,
-    P: Copy + Ord,
-    PP: ProgressPhase,
-    U: ProgressUnit,
-    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
-    F: Send + Sync + 'static,
-    CB: Send + Sync + 'static,
-    EB: Send + Sync + 'static,
-{
-    pub(crate) fn into_storage_parts(self) -> SuccessStorageParts<'inv, O, P, PP, U, D, F, CB, EB> {
-        (self.assembly, self.proof)
-    }
-
-    pub(crate) fn from_storage_parts(
-        assembly: RetainedPublicationAssembly<'inv, O, P, PP, U, D, F, CB, EB>,
-        proof: RetainedSuccessClosureProof<CB, EB>,
-    ) -> Self {
-        Self { assembly, proof }
-    }
-
-    pub(crate) fn terminal_observation(&self, dimension: D) -> Option<DimensionSnapshot> {
-        self.assembly.loan().terminal_observation(dimension)
-    }
-
-    pub(crate) fn failure_parts(
-        &mut self,
-    ) -> Result<ExclusiveOperationParts<'_, O, P, PP, U, D>, ExecutionError<D>>
-    where
-        P: TerminalEvidenceKey,
-        D: TerminalEvidenceKey,
-    {
-        self.assembly
-            .loan
-            .operation
-            .as_mut()
-            .ok_or(ExecutionError::Stopped)?
-            .service_parts()
-    }
-}
-
-impl<'inv, O, P, PP, U, D, F, CB, EB> RetainedPublicationAssembly<'inv, O, P, PP, U, D, F, CB, EB>
-where
-    O: OperationOwner,
-    P: Copy + Ord,
-    PP: ProgressPhase,
-    U: ProgressUnit,
-    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
-    F: Send + Sync + 'static,
-    CB: Send + Sync + 'static,
-    EB: Send + Sync + 'static,
-{
-    pub(crate) fn bind_discarded_failure(
-        self,
-        cause: PreparationFailureCode,
-    ) -> RetainedFailureAssembly<'inv, O, P, PP, U, D, F, CB, EB> {
-        RetainedFailureAssembly {
-            assembly: self,
-            fallback_cause: cause,
-        }
-    }
-}
-
 impl<O, P, PP, U, D, F, CB, EB> RetainedFailureAssembly<'_, O, P, PP, U, D, F, CB, EB>
 where
     O: OperationOwner,
@@ -189,28 +120,5 @@ where
         &mut self,
     ) -> RetainedPublicationAssemblyBorrow<'_, O, P, PP, U, D, F, CB, EB> {
         self.assembly.loan.borrow_ordinary()
-    }
-}
-
-type FailureAssemblyParts<'inv, O, P, PP, U, D, F, CB, EB> = (
-    RetainedPublicationAssembly<'inv, O, P, PP, U, D, F, CB, EB>,
-    PreparationFailureCode,
-);
-
-impl<'inv, O, P, PP, U, D, F, CB, EB> RetainedFailureAssembly<'inv, O, P, PP, U, D, F, CB, EB>
-where
-    O: OperationOwner,
-    P: Copy + Ord,
-    PP: ProgressPhase,
-    U: ProgressUnit,
-    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
-    F: Send + Sync + 'static,
-    CB: Send + Sync + 'static,
-    EB: Send + Sync + 'static,
-{
-    pub(crate) fn into_failure_parts(
-        self,
-    ) -> FailureAssemblyParts<'inv, O, P, PP, U, D, F, CB, EB> {
-        (self.assembly, self.fallback_cause)
     }
 }
