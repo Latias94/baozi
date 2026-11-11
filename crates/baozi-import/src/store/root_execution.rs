@@ -1,15 +1,22 @@
 //! Root-only IO/cache/graph work over a short loan of the actual numeric invocation.
 use super::*;
+#[cfg(test)]
+use baozi_operation::__retained_store_integration::authority::StoreStorageObservation;
 use baozi_operation::__retained_store_integration::authority::{
-    StoreInvocation, StoreInvocationError, StoreInvocationLayout,
+    StoreInvocation, StoreInvocationLayout,
 };
 
-type Numeric<'op> =
-    StoreInvocation<'op, ImportOperationOwner, ImportProgressPhase, ImportProgressUnit>;
+type Numeric<'op> = StoreInvocation<
+    'op,
+    ImportOperationOwner,
+    ImportProgressPhase,
+    ImportProgressUnit,
+    ImportLedgerPhase,
+    ImportDimension,
+>;
 
 pub(crate) struct ImportRootExecution<'loan, 'op> {
     pub(crate) raw: &'loan mut Numeric<'op>,
-    vocabulary: &'loan ImportStoreVocabulary,
 }
 
 /// Cached membership and completion order, with no work/control authority of its own.
@@ -19,23 +26,16 @@ pub(crate) struct ImportRootWorkLayout<'op, const N: usize> {
 }
 
 impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
-    pub(crate) fn new(
-        raw: &'loan mut Numeric<'op>,
-        vocabulary: &'loan ImportStoreVocabulary,
-    ) -> Self {
-        Self { raw, vocabulary }
+    pub(crate) fn new(raw: &'loan mut Numeric<'op>) -> Self {
+        Self { raw }
     }
 
     pub(crate) fn reborrow(&mut self) -> ImportRootExecution<'_, 'op> {
-        ImportRootExecution::new(self.raw, self.vocabulary)
-    }
-
-    fn project(&self, cause: StoreInvocationError) -> ImportStoreHostError {
-        project_store_runtime_error(self.vocabulary, cause)
+        ImportRootExecution::new(self.raw)
     }
 
     pub(crate) fn poll(&mut self) -> Result<(), ImportStoreHostError> {
-        self.raw.checkpoint().map_err(|cause| self.project(cause))
+        self.raw.checkpoint().map_err(ImportStoreHostError::from)
     }
 
     pub(crate) fn report_progress(
@@ -47,7 +47,7 @@ impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
     ) -> Result<(), ImportStoreHostError> {
         self.raw
             .report_progress(phase, unit, completed, total)
-            .map_err(|cause| self.project(cause))
+            .map_err(ImportStoreHostError::from)
     }
 
     pub(crate) fn bind_group<const N: usize>(
@@ -55,9 +55,9 @@ impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
         dimensions: [ImportDimension; N],
     ) -> Result<ImportRootWorkLayout<'op, N>, ImportStoreHostError> {
         self.raw
-            .bind_group(dimensions.map(|dimension| self.vocabulary.dimension(dimension)))
+            .bind_group(dimensions)
             .map(|raw| ImportRootWorkLayout { raw })
-            .map_err(|cause| self.project(cause))
+            .map_err(ImportStoreHostError::from)
     }
 
     pub(crate) fn charge_attempted_group<const N: usize>(
@@ -67,7 +67,7 @@ impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
     ) -> Result<(), ImportStoreHostError> {
         self.raw
             .charge_attempted_bound(layout.raw, amounts)
-            .map_err(|cause| self.project(cause))
+            .map_err(ImportStoreHostError::from)
     }
 
     pub(crate) fn complete_observed_group<const N: usize>(
@@ -77,7 +77,7 @@ impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
     ) -> Result<(), ImportStoreHostError> {
         self.raw
             .complete_observed_bound(layout.raw, amounts)
-            .map_err(|cause| self.project(cause))
+            .map_err(ImportStoreHostError::from)
     }
 
     pub(crate) fn complete_direct_group<const N: usize>(
@@ -87,7 +87,7 @@ impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
     ) -> Result<(), ImportStoreHostError> {
         self.raw
             .complete_direct_bound(layout.raw, amounts)
-            .map_err(|cause| self.project(cause))
+            .map_err(ImportStoreHostError::from)
     }
 
     pub(crate) fn charge_attempted(
@@ -126,7 +126,7 @@ impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
         self.poll()?;
         self.raw
             .run_observed_fallible_action(layout.raw, amounts, action)
-            .map_err(|cause| self.project(cause))
+            .map_err(ImportStoreHostError::from)
     }
 
     pub(crate) fn dimension_state(
@@ -134,14 +134,14 @@ impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
         dimension: ImportDimension,
     ) -> Result<RetainedStoreDimensionState, ImportStoreHostError> {
         self.raw
-            .dimension_state(self.vocabulary.dimension(dimension))
-            .map_err(|cause| self.project(cause))
+            .dimension_state(dimension)
+            .map_err(ImportStoreHostError::from)
     }
 
     #[cfg(test)]
     pub(crate) fn observation_live_bytes(
         &self,
-        observation: &baozi_operation::__retained_store_integration::authority::StoreStorageObservation<'op>,
+        observation: &StoreStorageObservation<'op, ImportLedgerPhase, ImportDimension>,
     ) -> u64 {
         observation.live_bytes(self.raw)
     }
@@ -150,10 +150,9 @@ impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
     pub(crate) fn storage_observation(
         &self,
         dimension: ImportDimension,
-    ) -> baozi_operation::__retained_store_integration::authority::StoreStorageObservation<'op>
-    {
+    ) -> StoreStorageObservation<'op, ImportLedgerPhase, ImportDimension> {
         self.raw
-            .storage_observation(self.vocabulary.dimension(dimension))
+            .storage_observation(dimension)
             .expect("the test observes an admitted storage dimension")
     }
 
@@ -165,7 +164,7 @@ impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
         self.raw
             .services()
             .validate_live_owner(reservation.raw.as_ref().expect("live reservation"))
-            .map_err(|cause| self.project(cause))
+            .map_err(ImportStoreHostError::from)
     }
 
     #[cfg(test)]
@@ -180,11 +179,11 @@ impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
             .services()
             .transition(
                 reservation.raw.as_mut().expect("live reservation"),
-                self.vocabulary.phase(phase),
-                self.vocabulary.dimension(dimension),
+                phase,
+                dimension,
                 bytes,
             )
-            .map_err(|cause| self.project(cause))?;
+            .map_err(ImportStoreHostError::from)?;
         reservation.bytes = bytes;
         Ok(())
     }
@@ -195,8 +194,8 @@ impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
         policy: DimensionPolicy,
     ) -> Result<(), ImportStoreHostError> {
         self.raw
-            .tighten_dimension_policy(self.vocabulary.dimension(dimension), policy)
-            .map_err(|cause| self.project(cause))
+            .tighten_dimension_policy(dimension, policy)
+            .map_err(ImportStoreHostError::from)
     }
 
     pub(crate) fn reserve(
@@ -207,16 +206,12 @@ impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
     ) -> Result<ImportStoreReservation, ImportStoreHostError> {
         self.raw
             .ordinary_storage()
-            .reserve(
-                self.vocabulary.phase(phase),
-                self.vocabulary.dimension(dimension),
-                bytes,
-            )
+            .reserve(phase, dimension, bytes)
             .map(|raw| ImportStoreReservation {
                 raw: Some(raw),
                 bytes,
             })
-            .map_err(|cause| project_store_runtime_error(self.vocabulary, cause))
+            .map_err(ImportStoreHostError::from)
     }
 
     pub(crate) fn reserve_retained(
@@ -228,17 +223,12 @@ impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
     ) -> Result<ImportStoreReservation, ImportStoreHostError> {
         self.raw
             .services()
-            .reserve_retained(
-                self.vocabulary.phase(phase),
-                self.vocabulary.dimension(dimension),
-                bytes,
-                allocations,
-            )
+            .reserve_retained(phase, dimension, bytes, allocations)
             .map(|raw| ImportStoreReservation {
                 raw: Some(raw),
                 bytes,
             })
-            .map_err(|cause| self.project(cause))
+            .map_err(ImportStoreHostError::from)
     }
 
     pub(crate) fn resize(
@@ -255,7 +245,7 @@ impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
                     .expect("a live import reservation owns its backing"),
                 bytes,
             )
-            .map_err(|cause| self.project(cause))?;
+            .map_err(ImportStoreHostError::from)?;
         reservation.bytes = bytes;
         Ok(())
     }

@@ -3,14 +3,22 @@ use super::*;
 
 /// Restricted service authority over the same invocation's progress, evidence and storage.
 /// Retained storage uses real Internal work; this is not an ordinary-storage-only view.
-pub struct StoreInvocationServices<'loan, 'op, O, PP, U> {
-    context: &'loan mut StoreInvocation<'op, O, PP, U>,
+pub struct StoreInvocationServices<'loan, 'op, O, PP, U, P = StorePhaseKey, D = StoreDimensionKey> {
+    context: &'loan mut StoreInvocation<'op, O, PP, U, P, D>,
 }
 
-impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation<'op, O, PP, U> {
+impl<
+    'op,
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+> StoreInvocation<'op, O, PP, U, P, D>
+{
     pub(in crate::concrete_store) fn observation_live_bytes(
         &self,
-        observation: crate::ledger::LedgerStorageObservation<'op, StorePhaseKey, StoreDimensionKey>,
+        observation: crate::ledger::LedgerStorageObservation<'op, P, D>,
     ) -> u64 {
         self.parts
             .ordinary
@@ -21,11 +29,8 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
     /// Borrows shared release evidence without lending any numeric work authority.
     pub fn storage_observation(
         &self,
-        dimension: StoreDimensionKey,
-    ) -> Result<StoreStorageObservation<'op>, StoreInvocationError> {
-        if !self.domain.owns_dimension(dimension) {
-            return Err(self.reject(StoreRuntimeError::ForeignDimensionDomain { dimension }));
-        }
+        dimension: D,
+    ) -> Result<StoreStorageObservation<'op, P, D>, StoreInvocationError<P, D>> {
         runtime_ledger(
             self.parts.ordinary.failure,
             self.parts.ordinary.storage.storage_observation(dimension),
@@ -33,7 +38,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         .map(|raw| StoreStorageObservation { raw })
     }
 
-    pub fn services(&mut self) -> StoreInvocationServices<'_, 'op, O, PP, U> {
+    pub fn services(&mut self) -> StoreInvocationServices<'_, 'op, O, PP, U, P, D> {
         StoreInvocationServices { context: self }
     }
 
@@ -42,7 +47,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         &mut self,
         layout: StoreInvocationLayout<'op, N>,
         amounts: [u64; N],
-    ) -> Result<(), StoreInvocationError> {
+    ) -> Result<(), StoreInvocationError<P, D>> {
         self.running()?;
         runtime_ledger(
             self.parts.ordinary.failure,
@@ -55,7 +60,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         &mut self,
         layout: StoreInvocationLayout<'op, N>,
         amounts: [u64; N],
-    ) -> Result<(), StoreInvocationError> {
+    ) -> Result<(), StoreInvocationError<P, D>> {
         runtime_ledger(
             self.parts.ordinary.failure,
             self.parts.work.complete_observed(layout.raw, amounts),
@@ -66,7 +71,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         &mut self,
         layout: StoreInvocationLayout<'op, N>,
         amounts: [u64; N],
-    ) -> Result<(), StoreInvocationError> {
+    ) -> Result<(), StoreInvocationError<P, D>> {
         runtime_ledger(
             self.parts.ordinary.failure,
             self.parts.work.complete_direct(layout.raw, amounts),
@@ -77,7 +82,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         &mut self,
         layout: StoreInvocationLayout<'op, N>,
         amounts: [u64; N],
-    ) -> Result<(), StoreInvocationError> {
+    ) -> Result<(), StoreInvocationError<P, D>> {
         runtime_ledger(
             self.parts.ordinary.failure,
             self.parts.work.charge_observed(layout.raw, amounts),
@@ -86,11 +91,8 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
 
     pub fn dimension_state(
         &self,
-        dimension: StoreDimensionKey,
-    ) -> Result<RetainedStoreDimensionState, StoreInvocationError> {
-        if !self.domain.owns_dimension(dimension) {
-            return Err(self.reject(StoreRuntimeError::ForeignDimensionDomain { dimension }));
-        }
+        dimension: D,
+    ) -> Result<RetainedStoreDimensionState, StoreInvocationError<P, D>> {
         let snapshot = runtime_ledger(
             self.parts.ordinary.failure,
             self.parts
@@ -105,10 +107,16 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
     }
 }
 
-impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
-    StoreInvocationServices<'_, 'op, O, PP, U>
+impl<
+    'op,
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+> StoreInvocationServices<'_, 'op, O, PP, U, P, D>
 {
-    pub fn checkpoint(&mut self) -> Result<(), StoreInvocationError> {
+    pub fn checkpoint(&mut self) -> Result<(), StoreInvocationError<P, D>> {
         self.context.checkpoint()
     }
 
@@ -118,37 +126,35 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
         unit: U,
         completed: u64,
         total: Option<u64>,
-    ) -> Result<(), StoreInvocationError> {
+    ) -> Result<(), StoreInvocationError<P, D>> {
         self.context.report_progress(phase, unit, completed, total)
     }
 
-    pub fn ordinary_storage(&mut self) -> StoreOrdinaryStorage<'_, 'op, O, PP, U> {
+    pub fn ordinary_storage(&mut self) -> StoreOrdinaryStorage<'_, 'op, O, PP, U, P, D> {
         self.context.ordinary_storage()
     }
 
-    pub fn failure_storage(&mut self) -> StoreFailureStorage<'_, 'op, O, PP, U> {
+    pub fn failure_storage(&mut self) -> StoreFailureStorage<'_, 'op, O, PP, U, P, D> {
         self.context.failure_storage()
     }
 
     /// Normal retained evidence requires a running invocation.
     pub fn reserve_retained(
         &mut self,
-        phase: StorePhaseKey,
-        dimension: StoreDimensionKey,
+        phase: P,
+        dimension: D,
         bytes: u64,
         allocations: u64,
-    ) -> Result<RetainedStoreReservation<O>, StoreInvocationError> {
+    ) -> Result<RetainedStoreReservation<O, P, D>, StoreInvocationError<P, D>> {
         self.context.running()?;
-        if !self.context.domain.owns_phase(phase) {
-            return Err(self
-                .context
-                .reject(StoreRuntimeError::ForeignPhaseDomain { phase }));
-        }
-        if !self.context.domain.owns_dimension(dimension) {
-            return Err(self
-                .context
-                .reject(StoreRuntimeError::ForeignDimensionDomain { dimension }));
-        }
+        runtime_ledger(
+            self.context.parts.ordinary.failure,
+            self.context
+                .parts
+                .ordinary
+                .storage
+                .validate_labels(phase, dimension),
+        )?;
         self.context.checkpoint()?;
         self.context
             .retain_backing(phase, dimension, bytes, allocations)
@@ -156,9 +162,9 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
 
     pub fn resize(
         &self,
-        reservation: &mut RetainedStoreReservation<O>,
+        reservation: &mut RetainedStoreReservation<O, P, D>,
         bytes: u64,
-    ) -> Result<(), StoreInvocationError> {
+    ) -> Result<(), StoreInvocationError<P, D>> {
         self.context.running()?;
         resize_store_reservation(
             &self.context.parts.ordinary.storage,
@@ -170,29 +176,27 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
 
     pub fn validate_live_owner(
         &self,
-        reservation: &RetainedStoreReservation<O>,
-    ) -> Result<(), StoreInvocationError> {
+        reservation: &RetainedStoreReservation<O, P, D>,
+    ) -> Result<(), StoreInvocationError<P, D>> {
         self.context.validate_live_owner(reservation)
     }
 
     /// Reclassifies the same live reservation through the existing atomic storage algorithm.
     pub fn transition(
         &self,
-        reservation: &mut RetainedStoreReservation<O>,
-        phase: StorePhaseKey,
-        dimension: StoreDimensionKey,
+        reservation: &mut RetainedStoreReservation<O, P, D>,
+        phase: P,
+        dimension: D,
         bytes: u64,
-    ) -> Result<(), StoreInvocationError> {
-        if !self.context.domain.owns_phase(phase) {
-            return Err(self
-                .context
-                .reject(StoreRuntimeError::ForeignPhaseDomain { phase }));
-        }
-        if !self.context.domain.owns_dimension(dimension) {
-            return Err(self
-                .context
-                .reject(StoreRuntimeError::ForeignDimensionDomain { dimension }));
-        }
+    ) -> Result<(), StoreInvocationError<P, D>> {
+        runtime_ledger(
+            self.context.parts.ordinary.failure,
+            self.context
+                .parts
+                .ordinary
+                .storage
+                .validate_labels(phase, dimension),
+        )?;
         if reservation
             .physical
             .as_ref()
@@ -221,17 +225,10 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
 
     pub fn charge_attempted<const N: usize>(
         &mut self,
-        dimensions: [StoreDimensionKey; N],
+        dimensions: [D; N],
         amounts: [u64; N],
-    ) -> Result<(), StoreInvocationError> {
+    ) -> Result<(), StoreInvocationError<P, D>> {
         self.context.running()?;
-        for dimension in dimensions {
-            if !self.context.domain.owns_dimension(dimension) {
-                return Err(self
-                    .context
-                    .reject(StoreRuntimeError::ForeignDimensionDomain { dimension }));
-            }
-        }
         runtime_ledger(
             self.context.parts.ordinary.failure,
             self.context
@@ -243,27 +240,27 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
 
     pub fn complete_observed<const N: usize>(
         &mut self,
-        dimensions: [StoreDimensionKey; N],
+        dimensions: [D; N],
         amounts: [u64; N],
-    ) -> Result<(), StoreInvocationError> {
+    ) -> Result<(), StoreInvocationError<P, D>> {
         let layout = self.context.bind_work(dimensions)?;
         self.context.complete_observed_bound(layout, amounts)
     }
 
     pub fn complete_direct<const N: usize>(
         &mut self,
-        dimensions: [StoreDimensionKey; N],
+        dimensions: [D; N],
         amounts: [u64; N],
-    ) -> Result<(), StoreInvocationError> {
+    ) -> Result<(), StoreInvocationError<P, D>> {
         let layout = self.context.bind_work(dimensions)?;
         self.context.complete_direct_bound(layout, amounts)
     }
 
     pub fn charge_observed<const N: usize>(
         &mut self,
-        dimensions: [StoreDimensionKey; N],
+        dimensions: [D; N],
         amounts: [u64; N],
-    ) -> Result<(), StoreInvocationError> {
+    ) -> Result<(), StoreInvocationError<P, D>> {
         let layout = self.context.bind_work(dimensions)?;
         self.context.charge_observed_bound(layout, amounts)
     }

@@ -154,11 +154,11 @@ where
     #[error("canonical Scene physical planning rejected the validated batch")]
     Planning(#[source] StorePlanError),
     #[error("canonical Scene materialization rejected the sealed construction plan")]
-    Materialization(#[source] StoreRuntimeError),
+    Materialization(#[source] E),
     #[error("central validation rejected the actual Scene tables")]
     CentralValidation,
     #[error("central validation of the materialized Scene was interrupted")]
-    CentralValidationInterrupted(#[source] StoreRuntimeError),
+    CentralValidationInterrupted(#[source] E),
 }
 
 impl<E> NodeSceneConstructionRejection<E>

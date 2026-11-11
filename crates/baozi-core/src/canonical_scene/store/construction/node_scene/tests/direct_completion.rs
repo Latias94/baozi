@@ -1,65 +1,88 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use baozi_operation::__retained_store_integration::authority::{
-    DirectStoreOperation, RetainedStoreSharePlan, StoreOutputPolicy,
+    DirectStoreOperation, RetainedStoreSharePlan, StoreExecutionPolicy,
 };
 use baozi_operation::{
-    CancellationOrigin, ControlCause, DimensionPolicy, LedgerLimits, OperationControl,
-    PhysicalStorageAccountFactory, ProgressDecision, ProgressEvent, StoreKeyDomain,
-    StoreLedgerEvidence, StoreLedgerPlan, StorePreparationFailureClass, StoreTerminalCause,
+    CancellationOrigin, ControlCause, DimensionPolicy, LedgerLimits, LedgerSnapshot,
+    OperationControl, PhysicalStorageAccountFactory, ProgressDecision, ProgressEvent,
+    StorePreparationFailureClass, StoreTerminalCause,
 };
 
-use super::{profile_fixture, single_trs_batch, test_account, test_factory};
-use crate::SceneValidationLimits;
-use crate::canonical_scene::store::api::integration::{
-    SceneCandidate, SceneConstruction, SceneConstructionRejection,
+use super::{CancelOnSignalPoll, profile_fixture, single_trs_batch, test_account, test_factory};
+use crate::__scene_integration::integration::{
+    SceneCandidate, SceneConstruction, SceneConstructionRejection, SceneDirectCompletion,
 };
+use crate::SceneValidationLimits;
 use crate::canonical_scene::store::construction::{
-    GENERATION_EXHAUSTED_CODE, STORE_CATALOG, STORE_DIMENSION, STORE_PHASE, SceneConstructionOwner,
-    SceneConstructionPhase, SceneConstructionUnit, final_progress,
+    GENERATION_EXHAUSTED_CODE, SceneConstructionOwner, SceneConstructionPhase,
+    SceneConstructionUnit, final_progress,
 };
 use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, DeformationAuthoringBatch,
-    GeometryAuthoringBatch, SceneAuthoringBatch, SpatialAuthoringBatch,
+    GeometryAuthoringBatch, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, Presence,
+    SceneAuthoringBatch, SpatialAuthoringBatch,
 };
+use crate::entity::AuthoredTransform;
 use crate::identity::SceneGenerationId;
 use crate::scene_space::SceneSpace;
 
-type SceneOperation =
-    DirectStoreOperation<SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum LedgerPhase {
+    Construction,
+    OutcomeFinalization,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Dimension {
+    Work,
+    ScratchBytes,
+    RetainedBytes,
+}
+
+type SceneOperation = DirectStoreOperation<
+    SceneConstructionOwner,
+    SceneConstructionPhase,
+    SceneConstructionUnit,
+    LedgerPhase,
+    Dimension,
+>;
 
 fn operation(
     control: OperationControl<SceneConstructionPhase, SceneConstructionUnit>,
 ) -> (PhysicalStorageAccountFactory, SceneOperation) {
-    let domain = StoreKeyDomain::try_new(STORE_CATALOG).unwrap();
-    let phase = domain.try_admit_phase(STORE_PHASE).unwrap();
-    let dimension = domain.try_admit_dimension(STORE_DIMENSION).unwrap();
     let limits = LedgerLimits::new(
         u64::MAX,
-        [(
-            dimension,
-            DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, 1, u64::MAX),
-        )],
+        [
+            Dimension::Work,
+            Dimension::ScratchBytes,
+            Dimension::RetainedBytes,
+        ]
+        .map(|dimension| {
+            (
+                dimension,
+                DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, 0, u64::MAX),
+            )
+        }),
     )
     .unwrap();
-    let plan = StoreLedgerPlan::try_new(domain, limits, &[phase]).unwrap();
-    let policy = StoreOutputPolicy {
-        phase,
-        work_dimension: dimension,
-        scratch_dimension: dimension,
-        retained_dimension: dimension,
-        output_dimension: dimension,
-        evidence_dimension: dimension,
+    let policy = StoreExecutionPolicy {
+        phase: LedgerPhase::Construction,
+        work_dimension: Dimension::Work,
+        scratch_dimension: Dimension::ScratchBytes,
+        retained_dimension: Dimension::RetainedBytes,
         semantic_bytes_dimension: None,
     };
     let factory = test_factory();
     let account = test_account(&factory, 256);
     let operation = DirectStoreOperation::try_new(
         control,
-        plan,
+        limits,
+        &[LedgerPhase::Construction, LedgerPhase::OutcomeFinalization],
         account,
-        RetainedStoreSharePlan::new(dimension, dimension),
+        RetainedStoreSharePlan::new(Dimension::Work, Dimension::Work),
         policy,
+        LedgerPhase::OutcomeFinalization,
     )
     .unwrap();
     (factory, operation)
@@ -67,9 +90,15 @@ fn operation(
 
 fn materialize(
     operation: &mut SceneOperation,
-) -> Result<SceneCandidate, SceneConstructionRejection> {
+) -> Result<SceneCandidate, SceneConstructionRejection<LedgerPhase, Dimension>> {
+    materialize_nodes(operation, single_trs_batch())
+}
+
+fn materialize_nodes(
+    operation: &mut SceneOperation,
+    nodes: NodeAuthoringBatch<'_>,
+) -> Result<SceneCandidate, SceneConstructionRejection<LedgerPhase, Dimension>> {
     let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
-    let nodes = single_trs_batch();
     let appearance = AppearanceAuthoringBatch::empty();
     let geometry = GeometryAuthoringBatch::empty();
     let deformation = DeformationAuthoringBatch::empty();
@@ -97,19 +126,13 @@ fn materialize(
     })
 }
 
-fn assert_no_output(ledger: &StoreLedgerEvidence) {
-    assert!(matches!(
-        ledger.header().terminal_cause(),
-        StoreTerminalCause::Failure(_)
-    ));
-    assert_eq!(ledger.header().active_reservations(), 0);
-    assert_eq!(
-        ledger
-            .dimension_by_semantic(STORE_DIMENSION)
-            .unwrap()
-            .committed_canonical_output(),
-        0,
-    );
+fn assert_failed_snapshot(
+    snapshot: &LedgerSnapshot<LedgerPhase, Dimension>,
+    terminal_cause: StoreTerminalCause,
+) {
+    assert!(matches!(terminal_cause, StoreTerminalCause::Failure(_)));
+    assert_eq!(snapshot.active_reservations(), 0);
+    assert_eq!(snapshot.current_live_bytes(), 0);
 }
 
 #[test]
@@ -120,12 +143,15 @@ fn direct_completion_keeps_actual_tables_sources_generation_and_snapshot_owners(
         let (factory, mut operation) = operation(OperationControl::default());
         let candidate = materialize(&mut operation).unwrap();
         let nodes = candidate.candidate.tables.nodes.as_ref().nodes.as_ptr();
-        let completed = candidate
+        let completed: SceneDirectCompletion<LedgerPhase, Dimension> = candidate
             .complete_direct_with_generation_source(operation, final_progress(), || {
                 SceneGenerationId::reserve_from(&generations)
             })
             .unwrap();
         assert!(completed.control_cause.is_none());
+        let committed_scene_publications = u64::from(completed.scene.is_some());
+        assert_eq!(committed_scene_publications, 1);
+        assert_eq!(completed.terminal_cause, StoreTerminalCause::Success);
         let scene = completed
             .scene
             .expect("healthy direct completion owns one Scene");
@@ -141,29 +167,31 @@ fn direct_completion_keeps_actual_tables_sources_generation_and_snapshot_owners(
         assert_eq!(source.format(), "org.baozi.fixture");
         assert_eq!(source.resource().identity(), "fixtures/node-scene/input");
         assert_eq!(source.generation(), scene.generation());
-        let ledger = completed.ledger_evidence;
-        assert_eq!(
-            ledger.header().terminal_cause(),
-            StoreTerminalCause::Success
-        );
-        assert_eq!(ledger.header().active_reservations(), 0);
-        assert_eq!(
-            ledger
-                .dimension_by_semantic(STORE_DIMENSION)
+        let snapshot = completed.snapshot;
+        assert_eq!(snapshot.as_ref().active_reservations(), 0);
+        assert_eq!(snapshot.as_ref().current_live_bytes(), 0);
+        assert!(
+            snapshot
+                .as_ref()
+                .dimension(Dimension::RetainedBytes)
                 .unwrap()
-                .committed_canonical_output(),
-            1,
+                .peak_live_bytes()
+                > 0
         );
         if drop_scene_first {
             drop(scene);
             assert_eq!(factory.snapshot().live_accounts(), 1);
-            assert_eq!(
-                ledger.header().terminal_cause(),
-                StoreTerminalCause::Success
+            assert!(
+                snapshot
+                    .as_ref()
+                    .dimension(Dimension::Work)
+                    .unwrap()
+                    .consumed()
+                    > 0
             );
-            drop(ledger);
+            drop(snapshot);
         } else {
-            drop(ledger);
+            drop(snapshot);
             assert_eq!(factory.snapshot().live_accounts(), 1);
             assert_eq!(scene.source_identity_count(), 1);
             drop(scene);
@@ -185,16 +213,16 @@ fn direct_generation_exhaustion_returns_terminal_numbers_without_a_fallback() {
         .unwrap();
     assert!(completed.scene.is_none());
     assert!(completed.control_cause.is_none());
-    assert_no_output(&completed.ledger_evidence);
-    let StoreTerminalCause::Failure(cause) = completed.ledger_evidence.header().terminal_cause()
-    else {
+    assert_failed_snapshot(completed.snapshot.as_ref(), completed.terminal_cause);
+    let StoreTerminalCause::Failure(cause) = completed.terminal_cause else {
         unreachable!()
     };
     assert_eq!(cause.class(), StorePreparationFailureClass::Requested);
     assert_eq!(cause.code(), GENERATION_EXHAUSTED_CODE);
     let work = completed
-        .ledger_evidence
-        .dimension_by_semantic(STORE_DIMENSION)
+        .snapshot
+        .as_ref()
+        .dimension(Dimension::Work)
         .unwrap();
     assert!(work.consumed() > 0);
     assert_eq!(work.attempted(), work.consumed());
@@ -229,7 +257,7 @@ fn direct_final_cancellation_precedes_generation_and_returns_typed_control() {
             origin: CancellationOrigin::Observer,
         }),
     );
-    assert_no_output(&completed.ledger_evidence);
+    assert_failed_snapshot(completed.snapshot.as_ref(), completed.terminal_cause);
     drop(completed);
     assert_eq!(factory.snapshot().live_accounts(), 0);
 }
@@ -246,14 +274,15 @@ fn direct_foreign_operation_rejects_the_candidate_before_generation() {
         .unwrap();
     assert!(completed.scene.is_none());
     assert!(completed.control_cause.is_none());
-    assert_no_output(&completed.ledger_evidence);
+    assert_failed_snapshot(completed.snapshot.as_ref(), completed.terminal_cause);
     assert!(!local.account().snapshot().poisoned());
     let local = local
         .finish_output::<(), ()>(None, Some(7), final_progress(), || {
             panic!("a rejected invocation has no generation to reserve")
         })
         .unwrap();
-    assert_no_output(&local.ledger_evidence);
+    assert!(local.output.is_none());
+    assert_failed_snapshot(local.snapshot.as_ref(), local.terminal_cause);
     drop((completed, local));
     assert_eq!(local_factory.snapshot().live_accounts(), 0);
     assert_eq!(foreign_factory.snapshot().live_accounts(), 0);
@@ -261,40 +290,72 @@ fn direct_foreign_operation_rejects_the_candidate_before_generation() {
 
 #[test]
 fn direct_validate_cancellation_keeps_draft_built_and_original_control() {
-    let control = OperationControl::default().with_progress_observer(
-        |event: ProgressEvent<SceneConstructionPhase, SceneConstructionUnit>| {
-            if event.phase() == SceneConstructionPhase::Validation {
-                assert_eq!(event.completed(), 0);
-                assert!(event.total().is_some_and(|total| total > 0));
-                ProgressDecision::Cancel
-            } else {
-                ProgressDecision::Continue
-            }
-        },
-    );
-    let (factory, mut operation) = operation(control);
-    let rejection = match materialize(&mut operation) {
-        Ok(_) => panic!("Validate cancellation cannot produce a candidate"),
-        Err(rejection) => rejection,
-    };
-    assert!(rejection.is_draft_built());
-    assert!(!rejection.is_authoring_rejection());
-    let completed = operation
-        .finish_output::<(), ()>(
-            None,
-            Some(rejection.stable_code()),
-            final_progress(),
-            || panic!("an interrupted validator has no generation to reserve"),
-        )
-        .unwrap();
-    assert_eq!(completed.control_cause.as_ref(), rejection.control_cause());
-    assert!(matches!(
-        completed.control_cause,
-        Some(ControlCause::Cancelled {
-            origin: CancellationOrigin::Observer,
-        })
-    ));
-    assert_no_output(&completed.ledger_evidence);
-    drop(completed);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
+    for cancel_at_entry in [true, false] {
+        let cancellation = CancelOnSignalPoll::new();
+        let arm = cancellation.clone();
+        let control = OperationControl::default()
+            .with_cancellation(cancellation.clone())
+            .with_progress_observer(
+                move |event: ProgressEvent<SceneConstructionPhase, SceneConstructionUnit>| {
+                    if event.phase() == SceneConstructionPhase::Validation {
+                        assert_eq!(event.completed(), 0);
+                        assert!(event.total().is_some_and(|total| total > 0));
+                        if cancel_at_entry {
+                            return ProgressDecision::Cancel;
+                        }
+                        // Allow scratch admission, then stop at an actual validation frontier.
+                        arm.cancel_after_additional_polls(2);
+                    }
+                    ProgressDecision::Continue
+                },
+            );
+        let (factory, mut operation) = operation(control);
+        let nodes = vec![
+            NodeAuthoringNode::new(
+                Presence::Absent,
+                AuthoredTransform::identity_trs(),
+                Presence::Absent,
+                Presence::Absent,
+            );
+            1024
+        ];
+        let roots: Vec<_> = (0..1024).map(NodeLocalId::new).collect();
+        let rejection = match materialize_nodes(
+            &mut operation,
+            NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
+        ) {
+            Ok(_) => panic!("Validate cancellation cannot produce a candidate"),
+            Err(rejection) => rejection,
+        };
+        assert!(rejection.is_draft_built(), "{rejection:?}");
+        assert!(!rejection.is_authoring_rejection());
+        let origin = if cancel_at_entry {
+            CancellationOrigin::Observer
+        } else {
+            CancellationOrigin::Signal
+        };
+        assert!(matches!(
+            rejection.runtime_error(),
+            Some(baozi_operation::StoreRuntimeError::Control(ControlCause::Cancelled {
+                origin: actual,
+            })) if *actual == origin
+        ));
+        let completed = operation
+            .finish_output::<(), ()>(
+                None,
+                Some(rejection.stable_code()),
+                final_progress(),
+                || panic!("an interrupted validator has no generation to reserve"),
+            )
+            .unwrap();
+        assert!(completed.output.is_none());
+        assert_eq!(completed.control_cause.as_ref(), rejection.control_cause());
+        assert_eq!(
+            completed.control_cause,
+            Some(ControlCause::Cancelled { origin }),
+        );
+        assert_failed_snapshot(completed.snapshot.as_ref(), completed.terminal_cause);
+        drop(completed);
+        assert_eq!(factory.snapshot().live_accounts(), 0);
+    }
 }

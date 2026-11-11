@@ -69,6 +69,12 @@ may present several snapshots together but cannot add counters with different ph
 the closed phase and dimension vocabulary, limits, public interpretation, and typed outcome. Format
 code can use only capabilities issued by that owner.
 
+Ordinary import instantiates that same execution, work, reservation and storage implementation with
+`ImportLedgerPhase` and `ImportDimension`. These fixed labels need no independent runtime domain
+brand, semantic catalog or key translation. The original ledger identity and invariant execution
+regions still protect reservations, observations and candidates across sessions with equal labels.
+Construction and its typed errors propagate the accounting labels; published Scene tables do not.
+
 ### Invocation Work and Independent Storage
 
 One invocation owns attempted, consumed, pending-consumption, work-policy and scoped-work state.
@@ -224,13 +230,19 @@ that remain owned during Scene construction. Canonical quotient/transcript/hash 
 storage/work no longer exist and receive no accounting dimensions.
 
 Allocation-bound output attribution keeps its original phase/dimension placement. The central ledger
-accumulates it in its existing fixed catalog rows while owners retain their physical leases. A weak
+accumulates it in its existing rows while owners retain their physical leases. A weak
 edge to that existing ledger allocation permits exact pre-publication rollback without allocating a
 shared header per payload. No terminal reservation array grows with the maximum resource-relation
 count. The joint terminal transition validates these amounts with its existing batches, then retires
 operation attribution. The immutable terminal snapshot can therefore report zero operation-live
 bytes while retained data remains truthfully charged to its physical account. An early token drop
 without an allocation-bound physical owner is not a transfer.
+
+The private physical attribution capability erases only producer labels from that same ledger's
+Arc/Weak edge and positioned release/classification operations. It allocates no Box, ledger,
+shared header or alternate accounting state. Classification keeps its typed owner-mismatch or
+overflow reason. Storage owners remain independent of the producer's vocabulary, with verified
+payload destruction preceding attribution release.
 
 Import's retained admission registers output attribution before allocating its evidence storage.
 The containing owners keep the same reservations through terminal preparation, so this path does
@@ -249,6 +261,13 @@ occur under the account lock. Retained output attribution retires independently 
 the numerical ledger is destroyed before any returned physical owner may release its weak
 attribution. A safely finalized rejection keeps its actual error storage and commits zero Scenes.
 
+`ImportLedgerSnapshot` owns the admitted `RetainedStorage<LedgerSnapshot<ImportLedgerPhase,
+ImportDimension>>` and small terminal facts. Its vectors are the original numerical storage, not
+a Store evidence projection. Their physical lifetime is admitted under
+`OutcomeFinalization/ScratchBytes` before callbacks. Ordinary import has no synthetic
+`LedgerStorage` or `ScenePublications` dimension; the public publication count is the actual
+completed Scene's zero/one fact. Canonical output bytes retain their real storage attribution.
+
 The retained edit path still pre-admits a bounded protected terminal allowance inside the caller's
 hard total. Ordinary work cannot spend that authority. Terminal preparation consumes it to publish
 rich failure evidence or the minimal fail-closed fallback. Handoff exposes already prepared owners
@@ -266,6 +285,12 @@ cannot be hidden by an earlier requested rejection. Public snapshots expose doma
 views, not raw mutable ledger keys or control internals.
 
 ### Runtime Keys and Stable Semantics
+
+The following domain-key protocol remains for actual retained edit/publication consumers. It is
+not the ordinary import path. Common execution views validate membership against their original
+ledger rows, without borrowing a Store domain; retained entry points still validate their actual
+domain-specific plans. An absent/foreign execution label is rejected as Unknown before its work
+or payload action, and physical reservations additionally retain their operation identity.
 
 `StorePhaseKey` and `StoreDimensionKey` contain a private process-local domain brand and nonzero
 local ID. The 16-byte runtime key carries no catalog. Its equality, hashing and ordering identify
@@ -322,8 +347,8 @@ checks the candidate's non-reused operation identity, real evidence closure, des
 final control and account eligibility. It contains no Scene directory or count-mirror allocation and
 cannot classify a changed Scene as evidence-only success. Removing those records also removes their
 construction and validation work; it does not erase work for unrelated retained owners. Ordinary
-import instead consumes its direct operation and moves the original terminal backing. Its catalog
-revision is 4, with only real ledger storage and Scene publication as terminal dimensions. The
+import instead consumes its direct operation and moves the original typed terminal backing.
+It uses fixed Import enum rows and no Store accounting catalog or terminal-only dimensions. The
 preparation action contract remains `typed-scene-preparation-actions/v8`.
 
 Retained edit publication stages one invocation-bound Scene/evidence commitment pair in its original

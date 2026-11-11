@@ -14,6 +14,8 @@
 //! fn substitute_proof(candidate: SceneCandidate) { let _ = candidate.candidate; }
 //! ```
 
+use std::fmt::Debug;
+
 use baozi_operation::__retained_store_integration::authority::{
     StoreOutputExecution, StoreOutputLineage,
 };
@@ -47,16 +49,18 @@ impl SceneConstruction<'_> {
         clippy::result_large_err,
         reason = "the concrete semantic and runtime rejection remains inline without allocating"
     )]
-    pub fn materialize<O, PP, U>(
+    pub fn materialize<O, PP, U, P, D>(
         self,
-        execution: &mut StoreOutputExecution<'_, O, PP, U>,
+        execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
         validation_phase: PP,
         validation_unit: U,
-    ) -> Result<SceneCandidate, SceneConstructionRejection>
+    ) -> Result<SceneCandidate, SceneConstructionRejection<P, D>>
     where
         O: OperationOwner,
         PP: ProgressPhase,
         U: ProgressUnit,
+        P: Copy + Ord + Debug + Send + Sync + 'static,
+        D: Copy + Ord + Debug + Send + Sync + 'static,
     {
         let candidate = self.into_node_scene_construction().materialize(
             execution,

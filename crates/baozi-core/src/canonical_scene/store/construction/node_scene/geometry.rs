@@ -1,5 +1,7 @@
 //! Admission adapters for the actual private node/geometry table owners.
 
+use std::fmt::Debug;
+
 #[cfg(test)]
 use super::NodeSceneBuildFaults;
 use crate::canonical_scene::store::production::{PreparedGeometryBatch, ValidatedNodeBatch};
@@ -14,13 +16,16 @@ use baozi_operation::__retained_store_integration::authority::{
 };
 use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 
-impl<O, PP, U> TypedStorageBuildControl for StoreOutputStorageBuildControl<'_, '_, O, PP, U>
+impl<O, PP, U, P, D> TypedStorageBuildControl
+    for StoreOutputStorageBuildControl<'_, '_, O, PP, U, P, D>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
+    P: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Ord + Debug + Send + Sync + 'static,
 {
-    type Error = StoreRuntimeError;
+    type Error = StoreRuntimeError<P, D>;
 
     fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
         StoreOutputStorageBuildControl::run_unit(self, action).map_err(StoreRuntimeError::from)
@@ -32,16 +37,18 @@ where
     }
 }
 
-pub(super) fn retain_nodes<O, PP, U, R>(
-    execution: &mut StoreOutputExecution<'_, O, PP, U>,
+pub(super) fn retain_nodes<O, PP, U, R, P, D>(
+    execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
     plan: NodeStoragePlan,
     batch: &ValidatedNodeBatch<'_, R>,
     #[cfg(test)] faults: &mut NodeSceneBuildFaults,
-) -> Result<RetainedStorage<NodeStorage>, StoreRuntimeError>
+) -> Result<RetainedStorage<NodeStorage>, StoreRuntimeError<P, D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
+    P: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Ord + Debug + Send + Sync + 'static,
 {
     execution
         .try_retain_storage(
@@ -78,16 +85,21 @@ where
         .map_err(StoreOutputStorageBuildError::into_runtime)
 }
 
-pub(super) fn retain_geometry<O, PP, U, R, NR>(
-    execution: &mut StoreOutputExecution<'_, O, PP, U>,
+pub(super) fn retain_geometry<O, PP, U, R, NR, P, D>(
+    execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
     plan: GeometryStoragePlan,
     batch: &PreparedGeometryBatch<'_, R>,
     nodes: &ValidatedNodeBatch<'_, NR>,
-) -> Result<RetainedStorage<GeometryStorage>, StoreOutputStorageBuildError<NonFiniteGeometryValue>>
+) -> Result<
+    RetainedStorage<GeometryStorage>,
+    StoreOutputStorageBuildError<NonFiniteGeometryValue, P, D>,
+>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
+    P: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Ord + Debug + Send + Sync + 'static,
 {
     execution.try_retain_storage(
         plan.capacities(),
@@ -107,7 +119,9 @@ where
     )
 }
 
-pub(super) fn map_build(error: TypedStorageBuildError<StoreRuntimeError>) -> StoreRuntimeError {
+pub(super) fn map_build<P, D>(
+    error: TypedStorageBuildError<StoreRuntimeError<P, D>>,
+) -> StoreRuntimeError<P, D> {
     match error {
         TypedStorageBuildError::AllocationFailed => StoreRuntimeError::BatchAllocationFailed,
         TypedStorageBuildError::Capacity(cause) => StoreRuntimeError::Plan(cause.into()),
@@ -116,8 +130,8 @@ pub(super) fn map_build(error: TypedStorageBuildError<StoreRuntimeError>) -> Sto
     }
 }
 
-pub(super) fn map_storage_build(
-    error: TypedStorageBuildError<StoreRuntimeError>,
-) -> StoreOutputStorageBuildError<std::convert::Infallible> {
+pub(super) fn map_storage_build<P, D>(
+    error: TypedStorageBuildError<StoreRuntimeError<P, D>>,
+) -> StoreOutputStorageBuildError<std::convert::Infallible, P, D> {
     StoreOutputStorageBuildError::Runtime(map_build(error))
 }

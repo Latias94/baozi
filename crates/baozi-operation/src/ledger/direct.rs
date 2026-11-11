@@ -18,10 +18,10 @@ where
 
     /// Completes the numerical owner after final control, generation and account eligibility.
     ///
-    /// `Some` commits the actual canonical output; `None` completes a failed operation without
-    /// committing an output. Both retire only attribution already classified by real retained
-    /// owners. Their physical leases remain allocation-bound. The consuming session must destroy
-    /// this ledger before those owners can drop their weak rollback attributions.
+    /// `Some` additionally commits the supplied dimension; `None` needs no separate counter
+    /// commitment. Both retire only attribution already classified by real retained owners.
+    /// The consuming session records its actual output separately and destroys this ledger before
+    /// those owners can drop their weak rollback attributions; physical leases stay allocation-bound.
     pub(crate) fn finish_direct_output(
         &mut self,
         output: Option<(D, u64)>,

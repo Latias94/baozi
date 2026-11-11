@@ -2,8 +2,8 @@
 
 use super::*;
 
-struct CopyUnitHost<'a, 'op> {
-    work: &'a mut WorkView<'op, StoreDimensionKey>,
+struct CopyUnitHost<'a, 'op, D: Copy + Ord + fmt::Debug> {
+    work: &'a mut WorkView<'op, D>,
     frame: &'a mut WorkFrame<1>,
     layout: WorkLayout<1>,
     failure: &'a Cell<Option<PreparationFailureCode>>,
@@ -12,7 +12,7 @@ struct CopyUnitHost<'a, 'op> {
     armed: bool,
 }
 
-impl Drop for CopyUnitHost<'_, '_> {
+impl<D: Copy + Ord + fmt::Debug> Drop for CopyUnitHost<'_, '_, D> {
     fn drop(&mut self) {
         if self.armed {
             mark_unwind(self.execution_state, self.failure, self.boundary);
@@ -23,12 +23,20 @@ impl Drop for CopyUnitHost<'_, '_> {
     }
 }
 
-impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation<'op, O, PP, U> {
+impl<
+    'op,
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+> StoreInvocation<'op, O, PP, U, P, D>
+{
     pub(in crate::concrete_store) fn close_copy_units(
         &mut self,
         layout: StoreInvocationLayout<'op, 1>,
         pending: &mut Option<WorkFrame<1>>,
-    ) -> Result<(), StoreRuntimeError> {
+    ) -> Result<(), StoreRuntimeError<P, D>> {
         match pending.take() {
             Some(mut frame) if frame.active => runtime_ledger(
                 self.parts.ordinary.failure,
@@ -44,7 +52,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         pending: &mut Option<WorkFrame<1>>,
         max_cost: u16,
         action: impl FnOnce() -> R + Copy,
-    ) -> Result<R, StoreRuntimeError> {
+    ) -> Result<R, StoreRuntimeError<P, D>> {
         // A real poll can transfer control. Release the completed envelope before that frontier.
         if matches!(
             checked_action_debt(self.parts.ordinary.debt.get(), max_cost),

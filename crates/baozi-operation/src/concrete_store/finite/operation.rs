@@ -64,11 +64,7 @@ where
         let parts = loan
             .exclusive_parts()
             .map_err(execution::map_execution_error)?;
-        execution::execute_store_parts(
-            parts,
-            self.fields.domain.as_ref().expect("original finite domain"),
-            body,
-        )
+        execution::execute_store_parts(parts, body)
     }
 
     pub fn with_action_execution<R, E: From<StoreRuntimeError>>(
@@ -84,12 +80,7 @@ where
         let parts = loan
             .exclusive_parts()
             .map_err(execution::map_execution_error)?;
-        execution::execute_store_action_parts(
-            parts,
-            self.fields.domain.as_ref().expect("original finite domain"),
-            dimension,
-            body,
-        )
+        execution::execute_store_action_parts(parts, dimension, body)
     }
 
     pub fn reserve_retained_storage(

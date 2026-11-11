@@ -1,5 +1,7 @@
 //! Retention of the actual typed profile owners through the single central storage admission.
 
+use std::fmt::Debug;
+
 use baozi_operation::__retained_store_integration::authority::{
     StoreOutputExecution, StoreOutputStorageBuildError,
 };
@@ -77,16 +79,18 @@ impl ProfileMaterializationPlans {
     }
 }
 
-pub(super) fn retain_profile<O, PP, U, R>(
-    execution: &mut StoreOutputExecution<'_, O, PP, U>,
+pub(super) fn retain_profile<O, PP, U, R, P, D>(
+    execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
     plans: &ProfileMaterializationPlans,
     batch: &ValidatedProfileBatch<'_, R>,
     #[cfg(test)] fault: &mut ProfileBuildFault,
-) -> Result<ProfileStorage, StoreRuntimeError>
+) -> Result<ProfileStorage, StoreRuntimeError<P, D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
+    P: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Ord + Debug + Send + Sync + 'static,
 {
     let nonce =
         issue_profile_segment_nonce().map_err(|_| StoreRuntimeError::MembershipExhausted)?;
@@ -206,10 +210,10 @@ impl ProfileBuildFault {
         }
     }
 
-    fn alter_state(
+    fn alter_state<P, D>(
         self,
         state: &mut crate::canonical_scene::store::typed_storage::profile::ProfileState,
-    ) -> Result<(), StoreRuntimeError> {
+    ) -> Result<(), StoreRuntimeError<P, D>> {
         use crate::canonical_scene::store::production::CanonicalProfileOwner;
         use crate::canonical_scene::store::profile_provenance::{
             ProfileSegmentAddressDomain, ProfileSegmentNonce,

@@ -11,12 +11,12 @@ use std::sync::{Arc, Mutex, Weak};
 
 mod borrowed;
 pub(crate) use borrowed::{FallbackBatchReadView, FallbackBatchView};
+mod storage_owner;
+pub(crate) use storage_owner::RetainedStorageAttribution;
+pub use storage_owner::RetainedStorageAttributionError;
 
 #[cfg(test)]
 mod detach_tests;
-
-pub(crate) struct RetainedStorageOperation;
-impl OperationOwner for RetainedStorageOperation {}
 
 /// A linear live-byte reservation issued by one ledger.
 ///
@@ -183,19 +183,12 @@ where
             }
         };
         let mut state = lock(owner);
-        if self.retained_output {
-            state.retained_output_bytes -= self.bytes;
-            state.retained_output_reservations -= 1;
-            state.dimensions[self.dimension_position]
-                .state
-                .retained_output_bytes -= self.bytes;
-            state.phase_states[self.phase_position].retained_output_bytes -= self.bytes;
-        }
-        release_positioned_locked(
+        release_storage_positioned_locked(
             &mut state,
             self.phase_position,
             self.dimension_position,
             self.bytes,
+            self.retained_output,
         );
         self.active = false;
     }
@@ -230,6 +223,65 @@ where
         state.phase_states[self.phase_position].current_live_bytes -= self.bytes;
         self.active = false;
     }
+}
+
+fn release_storage_positioned_locked<P, D>(
+    state: &mut LedgerState<P, D>,
+    phase_position: usize,
+    dimension_position: usize,
+    bytes: u64,
+    retained_output: bool,
+) {
+    if retained_output {
+        state.retained_output_bytes -= bytes;
+        state.retained_output_reservations -= 1;
+        state.dimensions[dimension_position]
+            .state
+            .retained_output_bytes -= bytes;
+        state.phase_states[phase_position].retained_output_bytes -= bytes;
+    }
+    release_positioned_locked(state, phase_position, dimension_position, bytes);
+}
+
+fn retain_storage_positioned_locked<P, D>(
+    state: &mut LedgerState<P, D>,
+    phase_position: usize,
+    dimension_position: usize,
+    bytes: u64,
+    active: bool,
+) -> Result<(), RetainedStorageAttributionError> {
+    if !active
+        || !matches!(
+            state.publication,
+            super::PublicationState::Open | super::PublicationState::Closing
+        )
+    {
+        return Err(RetainedStorageAttributionError::OwnerMismatch);
+    }
+    let retained_bytes = state
+        .retained_output_bytes
+        .checked_add(bytes)
+        .ok_or(RetainedStorageAttributionError::Overflow)?;
+    let count = state
+        .retained_output_reservations
+        .checked_add(1)
+        .ok_or(RetainedStorageAttributionError::Overflow)?;
+    let dimension_bytes = state.dimensions[dimension_position]
+        .state
+        .retained_output_bytes
+        .checked_add(bytes)
+        .ok_or(RetainedStorageAttributionError::Overflow)?;
+    let phase_bytes = state.phase_states[phase_position]
+        .retained_output_bytes
+        .checked_add(bytes)
+        .ok_or(RetainedStorageAttributionError::Overflow)?;
+    state.retained_output_bytes = retained_bytes;
+    state.retained_output_reservations = count;
+    state.dimensions[dimension_position]
+        .state
+        .retained_output_bytes = dimension_bytes;
+    state.phase_states[phase_position].retained_output_bytes = phase_bytes;
+    Ok(())
 }
 
 impl<O, P, D> Drop for ReservationCore<O, P, D>
@@ -275,21 +327,13 @@ where
         self.core.active = false;
     }
 
-    pub(crate) fn take_storage_owner(&mut self) -> LiveReservation<RetainedStorageOperation, P, D> {
-        let core = ReservationCore {
-            owner: self.core.owner.take(),
-            retained_output: self.core.retained_output,
-            retained_output_owner: self.core.retained_output_owner.take(),
-            phase: self.core.phase,
-            phase_position: self.core.phase_position,
-            dimension: self.core.dimension,
-            dimension_position: self.core.dimension_position,
-            bytes: self.core.bytes,
-            active: self.core.active,
-            operation_owner: PhantomData,
-        };
-        self.core.active = false;
-        LiveReservation { core }
+    /// Transfers positioned attribution onto the original shared ledger without allocating.
+    pub(crate) fn take_storage_owner(&mut self) -> RetainedStorageAttribution
+    where
+        P: Send + Sync + 'static,
+        D: Send + Sync + 'static,
+    {
+        RetainedStorageAttribution::take(&mut self.core)
     }
 
     /// Classifies an allocation-bound output owner without refunding live bytes.
@@ -305,38 +349,19 @@ where
         }
         let owner = self.core.owner.as_ref().ok_or(LedgerCause::OwnerMismatch)?;
         let mut state = lock(owner);
-        if !self.core.active
-            || !matches!(
-                state.publication,
-                super::PublicationState::Open | super::PublicationState::Closing
-            )
-        {
-            return Err(LedgerCause::OwnerMismatch);
-        }
-        let overflow = || LedgerCause::LiveReservationsRemain { bytes: u64::MAX };
-        let bytes = state
-            .retained_output_bytes
-            .checked_add(self.core.bytes)
-            .ok_or_else(overflow)?;
-        let count = state
-            .retained_output_reservations
-            .checked_add(1)
-            .ok_or_else(overflow)?;
-        let dimension_bytes = state.dimensions[self.core.dimension_position]
-            .state
-            .retained_output_bytes
-            .checked_add(self.core.bytes)
-            .ok_or_else(overflow)?;
-        let phase_bytes = state.phase_states[self.core.phase_position]
-            .retained_output_bytes
-            .checked_add(self.core.bytes)
-            .ok_or_else(overflow)?;
-        state.retained_output_bytes = bytes;
-        state.retained_output_reservations = count;
-        state.dimensions[self.core.dimension_position]
-            .state
-            .retained_output_bytes = dimension_bytes;
-        state.phase_states[self.core.phase_position].retained_output_bytes = phase_bytes;
+        retain_storage_positioned_locked(
+            &mut state,
+            self.core.phase_position,
+            self.core.dimension_position,
+            self.core.bytes,
+            self.core.active,
+        )
+        .map_err(|cause| match cause {
+            RetainedStorageAttributionError::OwnerMismatch => LedgerCause::OwnerMismatch,
+            RetainedStorageAttributionError::Overflow => {
+                LedgerCause::LiveReservationsRemain { bytes: u64::MAX }
+            }
+        })?;
         self.core.retained_output = true;
         self.core.retained_output_owner = Some(Arc::downgrade(owner));
         drop(state);

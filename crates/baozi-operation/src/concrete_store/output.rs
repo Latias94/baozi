@@ -21,6 +21,16 @@ impl TerminalStoreLineage {
 
 /// Concrete numerical roles. The domain retains its own closed tables and validation result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoreExecutionPolicy<P, D> {
+    pub phase: P,
+    pub work_dimension: D,
+    pub scratch_dimension: D,
+    pub retained_dimension: D,
+    pub semantic_bytes_dimension: Option<D>,
+}
+
+/// Additional publication roles retained by the finite edit protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StoreOutputPolicy {
     pub phase: StorePhaseKey,
     pub work_dimension: StoreDimensionKey,
@@ -32,6 +42,16 @@ pub struct StoreOutputPolicy {
 }
 
 impl StoreOutputPolicy {
+    pub const fn execution(self) -> StoreExecutionPolicy<StorePhaseKey, StoreDimensionKey> {
+        StoreExecutionPolicy {
+            phase: self.phase,
+            work_dimension: self.work_dimension,
+            scratch_dimension: self.scratch_dimension,
+            retained_dimension: self.retained_dimension,
+            semantic_bytes_dimension: self.semantic_bytes_dimension,
+        }
+    }
+
     pub(in crate::concrete_store) fn validate(
         self,
         domain: &StoreKeyDomain,
@@ -64,22 +84,22 @@ impl StoreOutputPolicy {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StoreOutputStorageBuildError<R: Copy> {
-    Runtime(StoreRuntimeError),
+pub enum StoreOutputStorageBuildError<R: Copy, P = StorePhaseKey, D = StoreDimensionKey> {
+    Runtime(StoreRuntimeError<P, D>),
     Rejected(R),
 }
-impl<R: Copy> From<StoreRuntimeError> for StoreOutputStorageBuildError<R> {
-    fn from(cause: StoreRuntimeError) -> Self {
+impl<R: Copy, P, D> From<StoreRuntimeError<P, D>> for StoreOutputStorageBuildError<R, P, D> {
+    fn from(cause: StoreRuntimeError<P, D>) -> Self {
         Self::Runtime(cause)
     }
 }
-impl<R: Copy> From<StoreWorkError> for StoreOutputStorageBuildError<R> {
-    fn from(cause: StoreWorkError) -> Self {
+impl<R: Copy, P, D> From<StoreWorkError<P, D>> for StoreOutputStorageBuildError<R, P, D> {
+    fn from(cause: StoreWorkError<P, D>) -> Self {
         Self::Runtime(cause.into())
     }
 }
-impl StoreOutputStorageBuildError<Infallible> {
-    pub fn into_runtime(self) -> StoreRuntimeError {
+impl<P, D> StoreOutputStorageBuildError<Infallible, P, D> {
+    pub fn into_runtime(self) -> StoreRuntimeError<P, D> {
         match self {
             Self::Runtime(cause) => cause,
             Self::Rejected(cause) => match cause {},
@@ -190,10 +210,17 @@ pub struct StoreOutputFinalizationPermit<
     closure: RetainedTypedOutputClosure,
 }
 
-impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> DirectStoreOperation<O, PP, U> {
-    pub fn with_output_execution<R, E: From<StoreRuntimeError>>(
+impl<
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+> DirectStoreOperation<O, PP, U, P, D>
+{
+    pub fn with_output_execution<R, E: From<StoreRuntimeError<P, D>>>(
         &mut self,
-        body: impl for<'op> FnOnce(&mut StoreOutputExecution<'op, O, PP, U>) -> Result<R, E>,
+        body: impl for<'op> FnOnce(&mut StoreOutputExecution<'op, O, PP, U, P, D>) -> Result<R, E>,
     ) -> Result<R, E> {
         let origin = StoreOutputOrigin {
             identity: self.raw.as_ref().expect("live direct operation").identity(),
@@ -204,14 +231,7 @@ impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> DirectStoreOperation
             .expect("live direct operation")
             .exclusive_parts()
             .map_err(execution::map_execution_error)?;
-        execution::execute_store_output_parts(
-            parts,
-            self.domain.as_ref().expect("original direct domain"),
-            self.policy,
-            None,
-            origin,
-            body,
-        )
+        execution::execute_store_output_parts(parts, self.policy, None, origin, body)
     }
 }
 
@@ -239,7 +259,7 @@ impl<'inv, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, L>
             .loan_mut()
             .exclusive_parts()
             .map_err(execution::map_execution_error)?;
-        execution::execute_store_output_parts(parts, &self.domain, policy, source, origin, body)
+        execution::execute_store_output_parts(parts, policy.execution(), source, origin, body)
     }
 
     pub fn try_output_assembly(
@@ -303,14 +323,7 @@ impl<'inv, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
         let parts = op
             .exclusive_parts()
             .map_err(execution::map_execution_error)?;
-        execution::execute_store_output_parts(
-            parts,
-            &self.inner.domain,
-            policy,
-            source,
-            origin,
-            body,
-        )
+        execution::execute_store_output_parts(parts, policy.execution(), source, origin, body)
     }
 
     pub fn validate_evidence<Kind, Tag>(
@@ -487,7 +500,7 @@ impl<'inv, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, L>
         let parts = loan
             .exclusive_parts()
             .map_err(execution::map_execution_error)?;
-        execution::execute_store_output_parts(parts, domain, policy, source, origin, body)
+        execution::execute_store_output_parts(parts, policy.execution(), source, origin, body)
     }
 
     pub fn try_output_assembly(
@@ -561,7 +574,7 @@ impl<'inv, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
         let parts = op
             .exclusive_parts()
             .map_err(execution::map_execution_error)?;
-        execution::execute_store_output_parts(parts, domain, policy, source, origin, body)
+        execution::execute_store_output_parts(parts, policy.execution(), source, origin, body)
     }
 
     pub fn validate_typed_evidence<Kind, Tag>(

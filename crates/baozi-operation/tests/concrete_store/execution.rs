@@ -856,12 +856,7 @@ fn binding_rejects_foreign_unplanned_and_protected_keys_before_zero_work() {
         };
         let result = operation.with_exclusive_execution::<_, StoreInvocationError>(|context| {
             match context.bind_group([keys.dimension, invalid_dimension]) {
-                Err(StoreRuntimeError::ForeignDimensionDomain { dimension }) => {
-                    assert_eq!(invalid_role, 0);
-                    assert_eq!(dimension, invalid_dimension);
-                }
                 Err(StoreRuntimeError::Ledger(LedgerCause::UnknownDimension { dimension })) => {
-                    assert_ne!(invalid_role, 0);
                     assert_eq!(dimension, invalid_dimension);
                 }
                 _ => panic!("binding must validate every lane before any amount, including zero"),
@@ -920,13 +915,12 @@ fn bound_storage_rejects_foreign_keys_before_polling_or_admitting_bytes() {
                     context.ordinary_storage().reserve(phase, dimension, 8)
                 };
                 match result {
-                    Err(StoreRuntimeError::ForeignPhaseDomain { phase: rejected }) => {
+                    Err(StoreRuntimeError::Ledger(LedgerCause::UnknownPhase)) => {
                         assert!(invalid_phase);
-                        assert_eq!(rejected, phase);
                     }
-                    Err(StoreRuntimeError::ForeignDimensionDomain {
+                    Err(StoreRuntimeError::Ledger(LedgerCause::UnknownDimension {
                         dimension: rejected,
-                    }) => {
+                    })) => {
                         assert!(!invalid_phase);
                         assert_eq!(rejected, dimension);
                     }

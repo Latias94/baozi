@@ -90,25 +90,32 @@ fn mark_unwind(
 }
 
 /// Trusted error construction can reserve/reconcile storage, but cannot admit body work.
-pub struct StoreFailureStorage<'borrow, 'op, O, PP, U> {
-    context: &'borrow mut StoreInvocation<'op, O, PP, U>,
+pub struct StoreFailureStorage<'borrow, 'op, O, PP, U, P = StorePhaseKey, D = StoreDimensionKey> {
+    context: &'borrow mut StoreInvocation<'op, O, PP, U, P, D>,
 }
-impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreFailureStorage<'_, '_, O, PP, U> {
+impl<
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+> StoreFailureStorage<'_, '_, O, PP, U, P, D>
+{
     pub fn reserve(
         &mut self,
-        phase: StorePhaseKey,
-        dimension: StoreDimensionKey,
+        phase: P,
+        dimension: D,
         bytes: u64,
         allocations: u64,
-    ) -> Result<RetainedStoreReservation<O>, StoreInvocationError> {
+    ) -> Result<RetainedStoreReservation<O, P, D>, StoreInvocationError<P, D>> {
         self.context
             .reserve_failure_storage(phase, dimension, bytes, allocations)
     }
     pub fn resize(
         &self,
-        reservation: &mut RetainedStoreReservation<O>,
+        reservation: &mut RetainedStoreReservation<O, P, D>,
         bytes: u64,
-    ) -> Result<(), StoreInvocationError> {
+    ) -> Result<(), StoreInvocationError<P, D>> {
         self.context.resize_failure_storage(reservation, bytes)
     }
 }
@@ -275,9 +282,8 @@ pub struct StoreInvocationLayout<'op, const N: usize> {
 ///     std::thread::scope(|threads| { threads.spawn(move || context.checkpoint()); });
 /// }
 /// ```
-pub struct StoreInvocation<'op, O, PP, U> {
-    parts: ExclusiveOperationParts<'op, O, StorePhaseKey, PP, U, StoreDimensionKey>,
-    domain: &'op StoreKeyDomain,
+pub struct StoreInvocation<'op, O, PP, U, P = StorePhaseKey, D = StoreDimensionKey> {
+    parts: ExclusiveOperationParts<'op, O, P, PP, U, D>,
     share_layout: Option<WorkLayout<2>>,
     boundary: Option<&'op StoreImporterBoundary>,
     brand: PhantomData<fn(&'op ()) -> &'op ()>,
@@ -288,10 +294,10 @@ fn record(slot: &Cell<Option<PreparationFailureCode>>, cause: PreparationFailure
     record_terminal_cause_with_precedence(slot, cause);
 }
 
-fn runtime_ledger<T>(
+fn runtime_ledger<T, P, D>(
     slot: &Cell<Option<PreparationFailureCode>>,
-    result: Result<T, LedgerCause<StoreDimensionKey>>,
-) -> Result<T, StoreRuntimeError> {
+    result: Result<T, LedgerCause<D>>,
+) -> Result<T, StoreRuntimeError<P, D>> {
     result.map_err(|cause| {
         record(slot, PreparationFailureCode::ledger());
         StoreRuntimeError::Ledger(cause)
@@ -299,8 +305,9 @@ fn runtime_ledger<T>(
 }
 
 /// Only the host owns this guard. A forgotten client borrow cannot forget the frame.
-pub(in crate::concrete_store) struct ActionHost<'a, 'op, const N: usize> {
-    work: &'a mut WorkView<'op, StoreDimensionKey>,
+pub(in crate::concrete_store) struct ActionHost<'a, 'op, const N: usize, D: Copy + Ord + fmt::Debug>
+{
+    work: &'a mut WorkView<'op, D>,
     layout: WorkLayout<N>,
     frame: WorkFrame<N>,
     admitted: [u64; N],
@@ -309,11 +316,11 @@ pub(in crate::concrete_store) struct ActionHost<'a, 'op, const N: usize> {
     boundary: Option<&'a StoreImporterBoundary>,
 }
 
-impl<const N: usize> ActionHost<'_, '_, N> {
+impl<const N: usize, D: Copy + Ord + fmt::Debug> ActionHost<'_, '_, N, D> {
     pub(in crate::concrete_store) fn complete(
         &mut self,
         amounts: [u64; N],
-    ) -> Result<(), LedgerCause<StoreDimensionKey>> {
+    ) -> Result<(), LedgerCause<D>> {
         let result = self
             .frame
             .complete_batch_with_outcome(&self.layout, self.work, amounts)
@@ -326,9 +333,7 @@ impl<const N: usize> ActionHost<'_, '_, N> {
         result
     }
 
-    pub(in crate::concrete_store) fn finish(
-        mut self,
-    ) -> Result<(), LedgerCause<StoreDimensionKey>> {
+    pub(in crate::concrete_store) fn finish(mut self) -> Result<(), LedgerCause<D>> {
         let result = self.frame.resolve(&self.layout, self.work, false);
         if result.is_err() {
             record(self.failure, PreparationFailureCode::ledger());
@@ -336,9 +341,7 @@ impl<const N: usize> ActionHost<'_, '_, N> {
         result
     }
 
-    pub(in crate::concrete_store) fn finish_partial(
-        self,
-    ) -> Result<(), LedgerCause<StoreDimensionKey>> {
+    pub(in crate::concrete_store) fn finish_partial(self) -> Result<(), LedgerCause<D>> {
         if self.frame.active {
             self.finish()
         } else {
@@ -347,7 +350,7 @@ impl<const N: usize> ActionHost<'_, '_, N> {
     }
 }
 
-impl<const N: usize> Drop for ActionHost<'_, '_, N> {
+impl<const N: usize, D: Copy + Ord + fmt::Debug> Drop for ActionHost<'_, '_, N, D> {
     fn drop(&mut self) {
         if self.frame.active {
             mark_unwind(self.execution_state, self.failure, self.boundary);
@@ -358,24 +361,32 @@ impl<const N: usize> Drop for ActionHost<'_, '_, N> {
     }
 }
 
-impl AdmittedShareWork<StoreDimensionKey> for ActionHost<'_, '_, 2> {
-    fn complete_reference_clone(&mut self) -> Result<(), LedgerCause<StoreDimensionKey>> {
+impl<D: Copy + Ord + fmt::Debug> AdmittedShareWork<D> for ActionHost<'_, '_, 2, D> {
+    fn complete_reference_clone(&mut self) -> Result<(), LedgerCause<D>> {
         self.complete([self.admitted[0], 0])
     }
-    fn complete_typed_handle(mut self) -> Result<(), LedgerCause<StoreDimensionKey>> {
+    fn complete_typed_handle(mut self) -> Result<(), LedgerCause<D>> {
         self.complete([0, self.admitted[1]])?;
         self.finish()
     }
-    fn finish_partial(self) -> Result<(), LedgerCause<StoreDimensionKey>> {
+    fn finish_partial(self) -> Result<(), LedgerCause<D>> {
         ActionHost::finish_partial(self)
     }
 }
 
-impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation<'op, O, PP, U> {
+impl<
+    'op,
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+> StoreInvocation<'op, O, PP, U, P, D>
+{
     pub(in crate::concrete_store) fn before_metered_action(
         &mut self,
         cost: u16,
-    ) -> Result<(), StoreRuntimeError> {
+    ) -> Result<(), StoreRuntimeError<P, D>> {
         self.parts
             .ordinary
             .before_action(cost)
@@ -385,7 +396,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
     pub(in crate::concrete_store) fn completed_metered_action(
         &mut self,
         cost: u16,
-    ) -> Result<(), StoreRuntimeError> {
+    ) -> Result<(), StoreRuntimeError<P, D>> {
         self.parts
             .ordinary
             .completed_action(cost)
@@ -394,8 +405,8 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
 
     pub(in crate::concrete_store) fn validate_live_owner(
         &self,
-        reservation: &RetainedStoreReservation<O>,
-    ) -> Result<(), StoreRuntimeError> {
+        reservation: &RetainedStoreReservation<O, P, D>,
+    ) -> Result<(), StoreRuntimeError<P, D>> {
         runtime_ledger(
             self.parts.ordinary.failure,
             self.parts
@@ -405,7 +416,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         )
     }
 
-    fn running(&self) -> Result<(), StoreInvocationError> {
+    fn running(&self) -> Result<(), StoreInvocationError<P, D>> {
         crate::retained::check_execution_state(
             self.parts.ordinary.failure,
             self.parts.ordinary.execution_state,
@@ -414,7 +425,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         .map_err(map_execution_error)
     }
 
-    fn reject(&self, cause: StoreRuntimeError) -> StoreInvocationError {
+    fn reject(&self, cause: StoreRuntimeError<P, D>) -> StoreInvocationError<P, D> {
         record(
             self.parts.ordinary.failure,
             PreparationFailureCode::ledger(),
@@ -425,25 +436,16 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
     /// Binds membership, duplicate representatives and catalog completion order exactly once.
     pub fn bind_group<const N: usize>(
         &mut self,
-        dimensions: [StoreDimensionKey; N],
-    ) -> Result<StoreInvocationLayout<'op, N>, StoreInvocationError> {
+        dimensions: [D; N],
+    ) -> Result<StoreInvocationLayout<'op, N>, StoreInvocationError<P, D>> {
         self.bind_work(dimensions)
     }
 
     pub(in crate::concrete_store) fn bind_work<const N: usize>(
         &mut self,
-        dimensions: [StoreDimensionKey; N],
-    ) -> Result<StoreInvocationLayout<'op, N>, StoreRuntimeError> {
+        dimensions: [D; N],
+    ) -> Result<StoreInvocationLayout<'op, N>, StoreRuntimeError<P, D>> {
         self.parts.ordinary.running().map_err(map_execution_error)?;
-        for dimension in dimensions {
-            if !self.domain.owns_dimension(dimension) {
-                record(
-                    self.parts.ordinary.failure,
-                    PreparationFailureCode::ledger(),
-                );
-                return Err(StoreRuntimeError::ForeignDimensionDomain { dimension });
-            }
-        }
         let raw = runtime_ledger(
             self.parts.ordinary.failure,
             self.parts.work.bind(dimensions),
@@ -456,7 +458,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
     }
 
     /// Real cancellation/deadline checkpoint; resets only this invocation's qualified debt.
-    pub fn checkpoint(&mut self) -> Result<(), StoreInvocationError> {
+    pub fn checkpoint(&mut self) -> Result<(), StoreInvocationError<P, D>> {
         self.running()?;
         self.prescribed_exit_checkpoint()
     }
@@ -468,7 +470,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         unit: U,
         completed: u64,
         total: Option<u64>,
-    ) -> Result<(), StoreInvocationError> {
+    ) -> Result<(), StoreInvocationError<P, D>> {
         self.checkpoint()?;
         self.parts
             .progress
@@ -490,7 +492,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
     }
 
     /// Trusted host-only exit poll. It never reopens body execution or clears a cause.
-    pub fn prescribed_exit_checkpoint(&mut self) -> Result<(), StoreInvocationError> {
+    pub fn prescribed_exit_checkpoint(&mut self) -> Result<(), StoreInvocationError<P, D>> {
         crate::retained::poll_execution(
             &mut self.parts.ordinary.poll,
             self.parts.ordinary.failure,
@@ -500,14 +502,13 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
     }
 
     /// Borrows ordinary storage and poll fields, excluding work and progress.
-    pub fn ordinary_storage(&mut self) -> StoreOrdinaryStorage<'_, 'op, O, PP, U> {
+    pub fn ordinary_storage(&mut self) -> StoreOrdinaryStorage<'_, 'op, O, PP, U, P, D> {
         StoreOrdinaryStorage {
-            domain: self.domain,
             raw: &mut self.parts.ordinary,
         }
     }
 
-    fn before(&mut self, cost: u16) -> Result<(), StoreInvocationError> {
+    fn before(&mut self, cost: u16) -> Result<(), StoreInvocationError<P, D>> {
         self.running()?;
         let next = checked_action_debt(self.parts.ordinary.debt.get(), cost).map_err(|()| {
             record(
@@ -522,7 +523,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         Ok(())
     }
 
-    fn completed(&mut self, captured_cost: u16) -> Result<(), StoreInvocationError> {
+    fn completed(&mut self, captured_cost: u16) -> Result<(), StoreInvocationError<P, D>> {
         match checked_action_debt(self.parts.ordinary.debt.get(), captured_cost) {
             Ok(Some(next)) => {
                 self.parts.ordinary.debt.set(next);
@@ -546,19 +547,19 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         amounts: [u64; N],
         control_cost: u16,
         action: impl FnOnce() -> T,
-    ) -> Result<T, StoreInvocationError> {
+    ) -> Result<T, StoreInvocationError<P, D>> {
         self.run_action_outcome(layout, amounts, Some(control_cost), action, |_| true)
     }
 
     /// A detector or validating host consumes its chunk only when the physical callback succeeds.
     /// Panics still unwind through the actual action guard to the caller's existing catch boundary.
-    pub fn run_fallible_action<T, P, const N: usize>(
+    pub fn run_fallible_action<T, E, const N: usize>(
         &mut self,
         layout: StoreInvocationLayout<'op, N>,
         amounts: [u64; N],
         control_cost: u16,
-        action: impl FnOnce() -> Result<T, P>,
-    ) -> Result<Result<T, P>, StoreInvocationError> {
+        action: impl FnOnce() -> Result<T, E>,
+    ) -> Result<Result<T, E>, StoreInvocationError<P, D>> {
         self.run_action_outcome(layout, amounts, Some(control_cost), action, Result::is_ok)
     }
 
@@ -569,16 +570,16 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         layout: StoreInvocationLayout<'op, N>,
         amounts: [u64; N],
         action: impl FnOnce() -> T,
-    ) -> Result<T, StoreInvocationError> {
+    ) -> Result<T, StoreInvocationError<P, D>> {
         self.run_action_outcome(layout, amounts, None, action, |_| true)
     }
 
-    pub fn run_observed_fallible_action<T, P, const N: usize>(
+    pub fn run_observed_fallible_action<T, E, const N: usize>(
         &mut self,
         layout: StoreInvocationLayout<'op, N>,
         amounts: [u64; N],
-        action: impl FnOnce() -> Result<T, P>,
-    ) -> Result<Result<T, P>, StoreInvocationError> {
+        action: impl FnOnce() -> Result<T, E>,
+    ) -> Result<Result<T, E>, StoreInvocationError<P, D>> {
         self.run_action_outcome(layout, amounts, None, action, Result::is_ok)
     }
 
@@ -589,7 +590,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         control_cost: Option<u16>,
         action: impl FnOnce() -> T,
         consumes: impl FnOnce(&T) -> bool,
-    ) -> Result<T, StoreInvocationError> {
+    ) -> Result<T, StoreInvocationError<P, D>> {
         let captured_cost = control_cost;
         if let Some(cost) = captured_cost {
             self.before(cost)?;
@@ -618,7 +619,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         &mut self,
         layout: StoreInvocationLayout<'op, N>,
         amounts: [u64; N],
-    ) -> Result<ActionHost<'_, 'op, N>, StoreRuntimeError> {
+    ) -> Result<ActionHost<'_, 'op, N, D>, StoreRuntimeError<P, D>> {
         let frame = runtime_ledger(
             self.parts.ordinary.failure,
             layout
@@ -639,13 +640,10 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
     /// Installs a real joint work/storage policy between closed actions, with the old error order.
     pub fn tighten_dimension_policy(
         &mut self,
-        dimension: StoreDimensionKey,
+        dimension: D,
         policy: DimensionPolicy,
-    ) -> Result<(), StoreInvocationError> {
+    ) -> Result<(), StoreInvocationError<P, D>> {
         self.running()?;
-        if !self.domain.owns_dimension(dimension) {
-            return Err(self.reject(StoreRuntimeError::ForeignDimensionDomain { dimension }));
-        }
         runtime_ledger(
             self.parts.ordinary.failure,
             self.parts
@@ -657,11 +655,8 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
     /// Cold exact work observation, including pending competition. This does not allocate.
     pub fn work_counters(
         &self,
-        dimension: StoreDimensionKey,
-    ) -> Result<(u64, u64, u64), StoreInvocationError> {
-        if !self.domain.owns_dimension(dimension) {
-            return Err(self.reject(StoreRuntimeError::ForeignDimensionDomain { dimension }));
-        }
+        dimension: D,
+    ) -> Result<(u64, u64, u64), StoreInvocationError<P, D>> {
         runtime_ledger(
             self.parts.ordinary.failure,
             self.parts.work.counters(dimension),
@@ -672,17 +667,18 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
     /// The returned owner remains live scratch; this method never classifies it as output.
     pub fn allocate_bytes(
         &mut self,
-        phase: StorePhaseKey,
-        dimension: StoreDimensionKey,
+        phase: P,
+        dimension: D,
         count: usize,
-    ) -> Result<crate::retained::RetainedStorage<Vec<u8>>, StoreInvocationError> {
+    ) -> Result<crate::retained::RetainedStorage<Vec<u8>>, StoreInvocationError<P, D>> {
         self.running()?;
-        if !self.domain.owns_phase(phase) {
-            return Err(self.reject(StoreRuntimeError::ForeignPhaseDomain { phase }));
-        }
-        if !self.domain.owns_dimension(dimension) {
-            return Err(self.reject(StoreRuntimeError::ForeignDimensionDomain { dimension }));
-        }
+        runtime_ledger(
+            self.parts.ordinary.failure,
+            self.parts
+                .ordinary
+                .storage
+                .validate_labels(phase, dimension),
+        )?;
         let plan = CapacityPlan::for_type::<u8>(0, 0, count).map_err(|_| {
             self.reject(StoreRuntimeError::Build(
                 StoreBuildError::capacity_envelope_violated(),
@@ -736,11 +732,11 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
 
     fn reserve_backing(
         &mut self,
-        phase: StorePhaseKey,
-        dimension: StoreDimensionKey,
+        phase: P,
+        dimension: D,
         bytes: u64,
         allocations: u64,
-    ) -> Result<RetainedStoreReservation<O>, StoreRuntimeError> {
+    ) -> Result<RetainedStoreReservation<O, P, D>, StoreRuntimeError<P, D>> {
         let share_charges = self.parts.share_work.charges();
         let share_layout = match self.share_layout {
             Some(layout) => layout,
@@ -800,11 +796,11 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
     /// This is the existing retained reserve sequence, not allocate_bytes' extra allocation polls.
     pub fn reserve_failure_storage(
         &mut self,
-        phase: StorePhaseKey,
-        dimension: StoreDimensionKey,
+        phase: P,
+        dimension: D,
         bytes: u64,
         allocations: u64,
-    ) -> Result<RetainedStoreReservation<O>, StoreInvocationError> {
+    ) -> Result<RetainedStoreReservation<O, P, D>, StoreInvocationError<P, D>> {
         if self.parts.ordinary.failure.get().is_some()
             || !matches!(
                 self.parts.ordinary.execution_state.get(),
@@ -813,23 +809,24 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         {
             return Err(StoreRuntimeError::FallbackOnly);
         }
-        if !self.domain.owns_phase(phase) {
-            return Err(self.reject(StoreRuntimeError::ForeignPhaseDomain { phase }));
-        }
-        if !self.domain.owns_dimension(dimension) {
-            return Err(self.reject(StoreRuntimeError::ForeignDimensionDomain { dimension }));
-        }
+        runtime_ledger(
+            self.parts.ordinary.failure,
+            self.parts
+                .ordinary
+                .storage
+                .validate_labels(phase, dimension),
+        )?;
         self.prescribed_exit_checkpoint()?;
         self.retain_backing(phase, dimension, bytes, allocations)
     }
 
     fn retain_backing(
         &mut self,
-        phase: StorePhaseKey,
-        dimension: StoreDimensionKey,
+        phase: P,
+        dimension: D,
         bytes: u64,
         allocations: u64,
-    ) -> Result<RetainedStoreReservation<O>, StoreInvocationError> {
+    ) -> Result<RetainedStoreReservation<O, P, D>, StoreInvocationError<P, D>> {
         let mut reservation = self.reserve_backing(phase, dimension, bytes, allocations)?;
         if let Err(cause) = runtime_ledger(
             self.parts.ordinary.failure,
@@ -844,9 +841,9 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
     /// Reconciles the actual retained envelope using the same logical and physical authorities.
     pub fn resize_failure_storage(
         &self,
-        reservation: &mut RetainedStoreReservation<O>,
+        reservation: &mut RetainedStoreReservation<O, P, D>,
         bytes: u64,
-    ) -> Result<(), StoreInvocationError> {
+    ) -> Result<(), StoreInvocationError<P, D>> {
         resize_store_reservation(
             &self.parts.ordinary.storage,
             self.parts.ordinary.failure,
@@ -855,7 +852,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         )
     }
 
-    pub fn failure_storage(&mut self) -> StoreFailureStorage<'_, 'op, O, PP, U> {
+    pub fn failure_storage(&mut self) -> StoreFailureStorage<'_, 'op, O, PP, U, P, D> {
         StoreFailureStorage { context: self }
     }
 
@@ -881,7 +878,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
         amounts: [u64; N],
         control_cost: u16,
         action: impl FnOnce() -> T,
-    ) -> Result<StoreExtensionResult<T>, StoreInvocationError> {
+    ) -> Result<StoreExtensionResult<T>, StoreInvocationError<P, D>> {
         self.before(control_cost)?;
         let frame = runtime_ledger(
             self.parts.ordinary.failure,
@@ -916,8 +913,8 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> StoreInvocation
     }
 }
 
-struct RegionHost<'op, O, PP, U> {
-    context: StoreInvocation<'op, O, PP, U>,
+struct RegionHost<'op, O, PP, U, P, D> {
+    context: StoreInvocation<'op, O, PP, U, P, D>,
     guard: InvocationRegionGuard<'op>,
 }
 
@@ -935,7 +932,7 @@ enum RegionPolicy {
 }
 
 impl<'op> InvocationRegionGuard<'op> {
-    fn new<O, PP, U>(context: &StoreInvocation<'op, O, PP, U>) -> Self {
+    fn new<O, PP, U, P, D>(context: &StoreInvocation<'op, O, PP, U, P, D>) -> Self {
         Self {
             state: context.parts.ordinary.execution_state,
             failure: context.parts.ordinary.failure,
@@ -1005,7 +1002,7 @@ impl<'inv, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, L>
             .loan_mut()
             .service_parts()
             .map_err(map_execution_error)?;
-        let context = bind_invocation_context(parts, &self.domain, Some(boundary))?;
+        let context = bind_invocation_context(parts, Some(boundary));
         execute_invocation_region(context, RegionPolicy::Service, body)
     }
 
@@ -1042,37 +1039,40 @@ impl<'inv, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, L>
             .loan_mut()
             .exclusive_parts()
             .map_err(map_execution_error)?;
-        bind_invocation_context(parts, &self.domain, boundary)
+        Ok(bind_invocation_context(parts, boundary))
     }
 }
 
-impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> DirectStoreOperation<O, PP, U> {
+impl<
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+> DirectStoreOperation<O, PP, U, P, D>
+{
     /// Admits bounded session storage before the first control or extension callback.
     pub fn reserve_initial_storage(
         &mut self,
-        phase: StorePhaseKey,
-        dimension: StoreDimensionKey,
+        phase: P,
+        dimension: D,
         bytes: u64,
         allocations: u64,
-    ) -> Result<RetainedStoreReservation<O>, StoreRuntimeError> {
+    ) -> Result<RetainedStoreReservation<O, P, D>, StoreRuntimeError<P, D>> {
         let parts = self
             .raw
             .as_mut()
             .expect("live direct operation")
             .exclusive_parts()
             .map_err(map_execution_error)?;
-        let mut context = bind_invocation_context(
-            parts,
-            self.domain.as_ref().expect("original direct domain"),
-            None,
-        )?;
+        let mut context = bind_invocation_context(parts, None);
         context.retain_backing(phase, dimension, bytes, allocations)
     }
 
     /// Lends the existing numeric execution without constructing a publication baseline.
-    pub fn with_exclusive_execution<R, E: From<StoreInvocationError>>(
+    pub fn with_exclusive_execution<R, E: From<StoreInvocationError<P, D>>>(
         &mut self,
-        body: impl for<'op> FnOnce(&mut StoreInvocation<'op, O, PP, U>) -> Result<R, E>,
+        body: impl for<'op> FnOnce(&mut StoreInvocation<'op, O, PP, U, P, D>) -> Result<R, E>,
     ) -> Result<R, E> {
         let parts = self
             .raw
@@ -1080,17 +1080,13 @@ impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> DirectStoreOperation
             .expect("live direct operation")
             .exclusive_parts()
             .map_err(map_execution_error)?;
-        execute_store_parts(
-            parts,
-            self.domain.as_ref().expect("original direct domain"),
-            body,
-        )
+        execute_store_parts(parts, body)
     }
 
-    pub fn with_root_execution<R, E: From<StoreInvocationError>>(
+    pub fn with_root_execution<R, E: From<StoreInvocationError<P, D>>>(
         &mut self,
         boundary: &StoreImporterBoundary,
-        body: impl for<'op> FnOnce(&mut StoreInvocation<'op, O, PP, U>) -> Result<R, E>,
+        body: impl for<'op> FnOnce(&mut StoreInvocation<'op, O, PP, U, P, D>) -> Result<R, E>,
     ) -> Result<R, E> {
         let parts = self
             .raw
@@ -1098,18 +1094,14 @@ impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> DirectStoreOperation
             .expect("live direct operation")
             .exclusive_parts()
             .map_err(map_execution_error)?;
-        let context = bind_invocation_context(
-            parts,
-            self.domain.as_ref().expect("original direct domain"),
-            Some(boundary),
-        )?;
+        let context = bind_invocation_context(parts, Some(boundary));
         execute_invocation_region(context, RegionPolicy::RootLoan, body)
     }
 
-    pub fn with_service_execution<R, E: From<StoreInvocationError>>(
+    pub fn with_service_execution<R, E: From<StoreInvocationError<P, D>>>(
         &mut self,
         boundary: &StoreImporterBoundary,
-        body: impl for<'op> FnOnce(&mut StoreInvocation<'op, O, PP, U>) -> Result<R, E>,
+        body: impl for<'op> FnOnce(&mut StoreInvocation<'op, O, PP, U, P, D>) -> Result<R, E>,
     ) -> Result<R, E> {
         let parts = self
             .raw
@@ -1117,11 +1109,7 @@ impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> DirectStoreOperation
             .expect("live direct operation")
             .service_parts()
             .map_err(map_execution_error)?;
-        let context = bind_invocation_context(
-            parts,
-            self.domain.as_ref().expect("original direct domain"),
-            Some(boundary),
-        )?;
+        let context = bind_invocation_context(parts, Some(boundary));
         execute_invocation_region(context, RegionPolicy::Service, body)
     }
 }
@@ -1145,7 +1133,7 @@ impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, L>
         body: impl for<'op> FnOnce(&mut StoreInvocation<'op, O, PP, U>) -> Result<R, E>,
     ) -> Result<R, E> {
         let parts = self.raw.exclusive_parts().map_err(map_execution_error)?;
-        let context = bind_invocation_context(parts, &self.domain, Some(boundary))?;
+        let context = bind_invocation_context(parts, Some(boundary));
         execute_invocation_region(context, RegionPolicy::RootLoan, body)
     }
 
@@ -1156,7 +1144,7 @@ impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, L>
         body: impl for<'op> FnOnce(&mut StoreInvocation<'op, O, PP, U>) -> Result<R, E>,
     ) -> Result<R, E> {
         let parts = self.raw.service_parts().map_err(map_execution_error)?;
-        let context = bind_invocation_context(parts, &self.domain, Some(boundary))?;
+        let context = bind_invocation_context(parts, Some(boundary));
         execute_invocation_region(context, RegionPolicy::Service, body)
     }
 
@@ -1164,37 +1152,43 @@ impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, L>
         &mut self,
     ) -> Result<StoreInvocation<'_, O, PP, U>, StoreRuntimeError> {
         let parts = self.raw.exclusive_parts().map_err(map_execution_error)?;
-        bind_invocation_context(parts, &self.domain, None)
+        Ok(bind_invocation_context(parts, None))
     }
 }
 
-fn bind_invocation_context<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>(
-    parts: ExclusiveOperationParts<'op, O, StorePhaseKey, PP, U, StoreDimensionKey>,
-    domain: &'op StoreKeyDomain,
+fn bind_invocation_context<
+    'op,
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+>(
+    parts: ExclusiveOperationParts<'op, O, P, PP, U, D>,
     boundary: Option<&'op StoreImporterBoundary>,
-) -> Result<StoreInvocation<'op, O, PP, U>, StoreRuntimeError> {
-    Ok(StoreInvocation {
+) -> StoreInvocation<'op, O, PP, U, P, D> {
+    StoreInvocation {
         parts,
-        domain,
         share_layout: None,
         boundary,
         brand: PhantomData,
         local: PhantomData,
-    })
+    }
 }
 
-pub(in crate::concrete_store) fn execute_store_parts<'op, O, PP, U, R, E>(
-    parts: ExclusiveOperationParts<'op, O, StorePhaseKey, PP, U, StoreDimensionKey>,
-    domain: &'op StoreKeyDomain,
-    body: impl for<'region> FnOnce(&mut StoreInvocation<'region, O, PP, U>) -> Result<R, E>,
+pub(in crate::concrete_store) fn execute_store_parts<'op, O, PP, U, P, D, R, E>(
+    parts: ExclusiveOperationParts<'op, O, P, PP, U, D>,
+    body: impl for<'region> FnOnce(&mut StoreInvocation<'region, O, PP, U, P, D>) -> Result<R, E>,
 ) -> Result<R, E>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    E: From<StoreInvocationError>,
+    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+    E: From<StoreInvocationError<P, D>>,
 {
-    let context = bind_invocation_context(parts, domain, None)?;
+    let context = bind_invocation_context(parts, None);
     execute_invocation_region(context, RegionPolicy::Exclusive, body)
 }
 
@@ -1203,12 +1197,14 @@ fn execute_invocation_region<
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
+    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
     R,
-    E: From<StoreInvocationError>,
+    E: From<StoreInvocationError<P, D>>,
 >(
-    context: StoreInvocation<'op, O, PP, U>,
+    context: StoreInvocation<'op, O, PP, U, P, D>,
     policy: RegionPolicy,
-    body: impl FnOnce(&mut StoreInvocation<'op, O, PP, U>) -> Result<R, E>,
+    body: impl FnOnce(&mut StoreInvocation<'op, O, PP, U, P, D>) -> Result<R, E>,
 ) -> Result<R, E> {
     let mut host = RegionHost {
         guard: InvocationRegionGuard::new(&context),

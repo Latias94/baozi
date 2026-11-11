@@ -1,51 +1,72 @@
 use super::*;
+use crate::LedgerLimits;
 
 /// One coordinator and physical account, consumed by its domain's eventual completion.
-pub struct DirectStoreOperation<O, PP, U>
+pub struct DirectStoreOperation<O, PP, U, P = StorePhaseKey, D = StoreDimensionKey>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
+    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
 {
-    pub(super) raw:
-        Option<crate::retained::DirectOperation<O, StorePhaseKey, PP, U, StoreDimensionKey>>,
-    pub(super) domain: Option<StoreKeyDomain>,
-    pub(super) policy: StoreOutputPolicy,
-    terminal_storage: Option<RetainedStoreReservation<O>>,
+    pub(super) raw: Option<crate::retained::DirectOperation<O, P, PP, U, D>>,
+    pub(super) policy: StoreExecutionPolicy<P, D>,
+    terminal_storage: Option<RetainedStoreReservation<O, P, D>>,
 }
 
-pub struct DirectStoreFinished<T, G> {
+pub struct DirectStoreFinished<T, G, P = StorePhaseKey, D = StoreDimensionKey> {
     pub output: Option<(T, G, crate::retained::StoreOutputLineage)>,
-    pub ledger_evidence: StoreLedgerEvidence,
+    pub snapshot: crate::retained::RetainedStorage<crate::LedgerSnapshot<P, D>>,
+    pub terminal_cause: StoreTerminalCause,
     pub control_cause: Option<ControlCause>,
 }
 
-impl<O, PP, U> DirectStoreOperation<O, PP, U>
+impl<O, PP, U, P, D> DirectStoreOperation<O, PP, U, P, D>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
+    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
 {
     pub fn try_new(
         control: OperationControl<PP, U>,
-        plan: StoreLedgerPlan,
+        limits: LedgerLimits<D>,
+        phases: &[P],
         account: PhysicalStorageAccount,
-        share: RetainedStoreSharePlan,
-        policy: StoreOutputPolicy,
-    ) -> Result<Self, StoreRuntimeError> {
-        let (domain, limits, phases) = plan.into_parts();
-        policy.validate(&domain)?;
+        share: RetainedStoreSharePlan<D>,
+        policy: StoreExecutionPolicy<P, D>,
+        snapshot_phase: P,
+    ) -> Result<Self, StoreRuntimeError<P, D>> {
+        if !phases.contains(&policy.phase) || !phases.contains(&snapshot_phase) {
+            return Err(StoreRuntimeError::Ledger(LedgerCause::UnknownPhase));
+        }
+        for dimension in [
+            Some(policy.work_dimension),
+            Some(policy.scratch_dimension),
+            Some(policy.retained_dimension),
+            policy.semantic_bytes_dimension,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if limits.dimension(dimension).is_none() {
+                return Err(StoreRuntimeError::Ledger(LedgerCause::UnknownDimension {
+                    dimension,
+                }));
+            }
+        }
         let raw = crate::retained::DirectOperation::try_new(
             control,
             limits,
-            &phases,
+            phases,
             account,
             share.into_raw(),
         )
         .map_err(StoreRuntimeError::Ledger)?;
         let mut owner = Self {
             raw: Some(raw),
-            domain: Some(domain),
             policy,
             terminal_storage: None,
         };
@@ -56,8 +77,8 @@ where
             .snapshot_backing_capacity()
             .map_err(|cause| StoreRuntimeError::Ledger(LedgerCause::Evidence { cause }))?;
         owner.terminal_storage = Some(owner.reserve_initial_storage(
-            policy.phase,
-            policy.evidence_dimension,
+            snapshot_phase,
+            policy.scratch_dimension,
             bytes,
             allocations,
         )?);
@@ -68,7 +89,7 @@ where
         self.raw.as_ref().expect("live direct operation").account()
     }
 
-    pub fn poll(&mut self) -> Result<(), StoreRuntimeError> {
+    pub fn poll(&mut self) -> Result<(), StoreRuntimeError<P, D>> {
         self.raw
             .as_mut()
             .expect("live direct operation")
@@ -76,7 +97,7 @@ where
             .map_err(StoreRuntimeError::Control)
     }
 
-    pub fn check_execution_running(&self) -> Result<(), StoreRuntimeError> {
+    pub fn check_execution_running(&self) -> Result<(), StoreRuntimeError<P, D>> {
         self.raw
             .as_ref()
             .expect("live direct operation")
@@ -100,11 +121,10 @@ where
 
     pub fn admit_service_work<const N: usize>(
         &mut self,
-        dimensions: [StoreDimensionKey; N],
+        dimensions: [D; N],
         amounts: [u64; N],
-    ) -> Result<(), StoreRuntimeError> {
-        let hints =
-            dimensions.map(|key| usize::try_from(key.local_id().get() - 1).unwrap_or(usize::MAX));
+        hints: [usize; N],
+    ) -> Result<(), StoreRuntimeError<P, D>> {
         self.raw
             .as_mut()
             .expect("live direct operation")
@@ -115,8 +135,8 @@ where
     #[cfg(test)]
     fn dimension_state(
         &self,
-        dimension: StoreDimensionKey,
-    ) -> Result<RetainedStoreDimensionState, StoreRuntimeError> {
+        dimension: D,
+    ) -> Result<RetainedStoreDimensionState, StoreRuntimeError<P, D>> {
         let snapshot = self
             .raw
             .as_ref()
@@ -138,7 +158,7 @@ where
         requested: Option<u32>,
         progress: FinalProgress<PP, U>,
         reserve_generation: impl FnOnce() -> Result<G, u32>,
-    ) -> Result<DirectStoreFinished<T, G>, StorePrepareError> {
+    ) -> Result<DirectStoreFinished<T, G, P, D>, StorePrepareError> {
         let candidate = match candidate {
             Some((origin, value))
                 if origin.identity
@@ -166,13 +186,7 @@ where
             .raw
             .take()
             .expect("live direct operation")
-            .finish(
-                candidate,
-                requested,
-                self.policy.output_dimension,
-                progress,
-                reserve_generation,
-            )
+            .finish(candidate, requested, progress, reserve_generation)
             .map_err(StorePrepareError::FinalizationContainment)?;
         let crate::retained::DirectOperationFinished {
             output,
@@ -188,18 +202,20 @@ where
         });
         Ok(DirectStoreFinished {
             output,
-            ledger_evidence: StoreLedgerEvidence::from_direct_snapshot(
-                snapshot,
-                terminal_cause,
-                self.domain.take().expect("original direct domain"),
-            ),
+            snapshot,
+            terminal_cause,
             control_cause,
         })
     }
 }
 
-impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> Drop
-    for DirectStoreOperation<O, PP, U>
+impl<
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+> Drop for DirectStoreOperation<O, PP, U, P, D>
 {
     fn drop(&mut self) {
         if let Some(raw) = self.raw.as_mut() {

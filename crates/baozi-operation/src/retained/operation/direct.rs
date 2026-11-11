@@ -23,10 +23,10 @@ pub(crate) struct DirectOperationFinished<T, G, P, D> {
 impl<O, P, PP, U, D> DirectOperation<O, P, PP, U, D>
 where
     O: OperationOwner,
-    P: TerminalEvidenceKey,
+    P: Copy + Ord,
     PP: ProgressPhase,
     U: ProgressUnit,
-    D: TerminalEvidenceKey + fmt::Debug,
+    D: Copy + Ord + fmt::Debug,
 {
     pub(crate) fn try_new(
         control: OperationControl<PP, U>,
@@ -156,7 +156,6 @@ where
         self,
         mut candidate: Option<T>,
         requested: Option<u32>,
-        output_dimension: D,
         progress: FinalProgress<PP, U>,
         reserve_generation: impl FnOnce() -> Result<G, u32>,
     ) -> Result<DirectOperationFinished<T, G, P, D>, FinalizationContainmentError> {
@@ -181,9 +180,9 @@ where
             drop(candidate.take());
         }
         let ledger = owner.common.coordinator.retained_ledger_mut();
-        let admission = ledger.seal_ordinary_work().and_then(|()| {
-            ledger.check_direct_output(candidate.as_ref().map(|_| (output_dimension, 1)))
-        });
+        let admission = ledger
+            .seal_ordinary_work()
+            .and_then(|()| ledger.check_direct_output(None));
         if admission.is_err() {
             record_terminal_cause_with_precedence(
                 &owner.common.lifecycle.sticky_terminal_cause,
@@ -247,7 +246,7 @@ where
             .common
             .coordinator
             .retained_ledger_mut()
-            .finish_direct_output(candidate.as_ref().map(|_| (output_dimension, 1)));
+            .finish_direct_output(None);
         drop(health);
         if committed.is_err() {
             record_terminal_cause_with_precedence(
@@ -368,7 +367,6 @@ mod tests {
                 owner.finish(
                     unwind.then(|| PanicOnDrop),
                     Some(17),
-                    1,
                     FinalProgress::new(Progress, Progress, 1),
                     || Ok(()),
                 )

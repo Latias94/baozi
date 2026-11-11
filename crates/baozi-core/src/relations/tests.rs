@@ -1,13 +1,10 @@
-use std::num::NonZeroU64;
-
 use baozi_operation::__retained_store_integration::authority::{
-    DirectStoreOperation, RetainedStoreSharePlan, StoreOutputPolicy,
+    DirectStoreOperation, RetainedStoreSharePlan, StoreExecutionPolicy,
 };
 use baozi_operation::{
     DimensionPolicy, FinalProgress, LedgerLimits, OperationControl, OperationOwner,
     PhysicalStorageAccount, PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
-    PhysicalStorageAccountLimits, ProgressPhase, ProgressUnit, StoreDimensionSemanticId,
-    StoreKeyDomain, StoreLedgerPlan, StorePhaseSemanticId, StoreSemanticCatalogId,
+    PhysicalStorageAccountLimits, ProgressPhase, ProgressUnit,
 };
 
 use super::*;
@@ -68,41 +65,39 @@ impl ProgressUnit for Unit {
     }
 }
 
-// Store-local test helpers are private to that module. Use the existing integration rail here
-// so these fixtures still undergo central validation and retain real accounting owners.
-fn test_owner(account: PhysicalStorageAccount) -> DirectStoreOperation<TestOwner, Phase, Unit> {
-    let catalog = StoreSemanticCatalogId::new(*b"baozi-relations!", NonZeroU32::MIN);
-    let domain = StoreKeyDomain::try_new(catalog).unwrap();
-    let phase = domain
-        .try_admit_phase(StorePhaseSemanticId::new(catalog, NonZeroU64::MIN))
-        .unwrap();
-    let dimension = domain
-        .try_admit_dimension(StoreDimensionSemanticId::new(catalog, NonZeroU64::MIN))
-        .unwrap();
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Dimension {
+    Storage,
+}
+
+fn test_owner(
+    account: PhysicalStorageAccount,
+) -> DirectStoreOperation<TestOwner, Phase, Unit, Phase, Dimension> {
+    let phase = Phase::Validate;
+    let dimension = Dimension::Storage;
     let limits = LedgerLimits::new(
         u64::MAX,
         [(
             dimension,
-            DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, 1, u64::MAX),
+            DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, 0, u64::MAX),
         )],
     )
     .unwrap();
-    let ledger = StoreLedgerPlan::try_new(domain, limits, &[phase]).unwrap();
-    let policy = StoreOutputPolicy {
+    let policy = StoreExecutionPolicy {
         phase,
         work_dimension: dimension,
         scratch_dimension: dimension,
         retained_dimension: dimension,
-        output_dimension: dimension,
-        evidence_dimension: dimension,
         semantic_bytes_dimension: Some(dimension),
     };
     DirectStoreOperation::try_new(
         OperationControl::default(),
-        ledger,
+        limits,
+        &[Phase::Validate, Phase::Publish],
         account,
         RetainedStoreSharePlan::new(dimension, dimension),
         policy,
+        Phase::Publish,
     )
     .unwrap()
 }
@@ -236,7 +231,7 @@ fn publish_scene(
         .unwrap();
     assert!(completed.control_cause.is_none());
     let scene = completed.scene.expect("valid relations fixture Scene");
-    drop(completed.ledger_evidence);
+    drop(completed.snapshot);
     (scene, factory)
 }
 

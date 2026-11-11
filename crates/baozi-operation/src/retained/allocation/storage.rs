@@ -12,9 +12,8 @@ use super::{
     UnarmedRetainedFinalOwner, map_faulted_pending_rollback, map_pending_rollback_or,
     map_retained_final_owner_error,
 };
-use crate::concrete_store::{StoreDimensionKey, StorePhaseKey};
 use crate::control::discard_untrusted_panic_payload;
-use crate::ledger::{LiveReservation, RetainedStorageOperation};
+use crate::ledger::{RetainedStorageAttribution, RetainedStorageAttributionError};
 use std::mem::size_of;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -30,8 +29,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 #[must_use = "retained storage must keep its payload and physical lease together"]
 pub struct RetainedStorage<T> {
     inner: RetainedFinalOwnerInner<RetainedPayload<T>, LeafRetainedPolicy>,
-    attribution:
-        Option<LiveReservation<RetainedStorageOperation, StorePhaseKey, StoreDimensionKey>>,
+    attribution: Option<RetainedStorageAttribution>,
 }
 
 /// A typed table whose immutable allocation can be shared across Scene generations.
@@ -40,8 +38,7 @@ pub struct RetainedStorage<T> {
 /// table's backing capacities. Ordinary inline evidence storage does not require this header.
 pub struct SharedRetainedStorage<T> {
     allocation: Option<RetainedAllocation<T>>,
-    attribution:
-        Option<LiveReservation<RetainedStorageOperation, StorePhaseKey, StoreDimensionKey>>,
+    attribution: Option<RetainedStorageAttribution>,
 }
 
 impl<T> SharedRetainedStorage<T> {
@@ -57,10 +54,7 @@ impl<T> SharedRetainedStorage<T> {
             .map_err(map_retained_final_owner_error)
     }
 
-    pub(crate) fn with_attribution(
-        mut self,
-        attribution: LiveReservation<RetainedStorageOperation, StorePhaseKey, StoreDimensionKey>,
-    ) -> Self {
+    pub(crate) fn with_attribution(mut self, attribution: RetainedStorageAttribution) -> Self {
         self.attribution = Some(attribution);
         self
     }
@@ -84,13 +78,9 @@ impl<T> SharedRetainedStorage<T> {
         }
     }
 
-    pub fn prepare_retained_output(
-        &mut self,
-    ) -> Result<(), crate::concrete_store::StoreRuntimeError> {
+    pub fn prepare_retained_output(&mut self) -> Result<(), RetainedStorageAttributionError> {
         if let Some(attribution) = &mut self.attribution {
-            attribution
-                .retain_for_output()
-                .map_err(crate::concrete_store::StoreRuntimeError::Ledger)?;
+            attribution.retain_for_output()?;
         }
         Ok(())
     }
@@ -310,22 +300,15 @@ impl<T> RetainedStorage<T> {
         })
     }
 
-    pub(crate) fn with_attribution(
-        mut self,
-        attribution: LiveReservation<RetainedStorageOperation, StorePhaseKey, StoreDimensionKey>,
-    ) -> Self {
+    pub(crate) fn with_attribution(mut self, attribution: RetainedStorageAttribution) -> Self {
         self.attribution = Some(attribution);
         self
     }
 
     /// Freezes the actual owner's operation attribution without ending its physical lease.
-    pub fn prepare_retained_output(
-        &mut self,
-    ) -> Result<(), crate::concrete_store::StoreRuntimeError> {
+    pub fn prepare_retained_output(&mut self) -> Result<(), RetainedStorageAttributionError> {
         if let Some(attribution) = &mut self.attribution {
-            attribution
-                .retain_for_output()
-                .map_err(crate::concrete_store::StoreRuntimeError::Ledger)?;
+            attribution.retain_for_output()?;
         }
         Ok(())
     }

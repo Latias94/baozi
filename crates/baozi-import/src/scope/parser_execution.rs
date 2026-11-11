@@ -1,12 +1,19 @@
 //! Private host operation access for dependencies, evidence and admitted storage.
 use super::*;
 use crate::ledger::ImportOperationOwner;
-use crate::store::{ImportExecutionFailure, ImportStoreVocabulary, project_store_runtime_error};
+use crate::store::{ImportExecutionFailure, ImportStoreHostError};
 use baozi_operation::__retained_store_integration::authority::{
     StoreFailureStorage, StoreInvocationError, StoreInvocationServices,
 };
-type FailureStorage<'b, 'op> =
-    StoreFailureStorage<'b, 'op, ImportOperationOwner, ImportProgressPhase, ImportProgressUnit>;
+type FailureStorage<'b, 'op> = StoreFailureStorage<
+    'b,
+    'op,
+    ImportOperationOwner,
+    ImportProgressPhase,
+    ImportProgressUnit,
+    ImportLedgerPhase,
+    ImportDimension,
+>;
 
 pub(super) struct ParseViews<'borrow, 'session> {
     pub(super) entry: &'borrow RegistryEntry,
@@ -39,16 +46,14 @@ impl<'session> ParseViews<'_, 'session> {
     }
     fn runtime(
         &self,
-        vocabulary: &ImportStoreVocabulary,
-        cause: StoreInvocationError,
+        cause: StoreInvocationError<ImportLedgerPhase, ImportDimension>,
     ) -> ParseFailure {
-        self.abort(project_store_runtime_error(vocabulary, cause).into_scope_abort_cause())
+        self.abort(ImportStoreHostError::from(cause).into_scope_abort_cause())
     }
 }
 
 pub(crate) struct ParseOperation<'borrow, 'op, 'session> {
     pub(super) store: crate::store::ImportRootExecution<'borrow, 'op>,
-    vocabulary: &'borrow ImportStoreVocabulary,
     pub(super) views: ParseViews<'borrow, 'session>,
     pub(super) resolver: ResolverBinding<'session>,
     pub(super) resource_graph: &'session RefCell<ResourceGraph>,
@@ -66,12 +71,13 @@ impl<'borrow, 'op, 'session> ParseServices<'borrow, 'op, 'session> {
             ImportOperationOwner,
             ImportProgressPhase,
             ImportProgressUnit,
+            ImportLedgerPhase,
+            ImportDimension,
         >,
-        vocabulary: &'borrow ImportStoreVocabulary,
         views: &'borrow ParseViews<'borrow, 'session>,
     ) -> Self {
         Self {
-            store: crate::store::ImportStoreServices::new(numeric, vocabulary),
+            store: crate::store::ImportStoreServices::new(numeric),
             views,
         }
     }
@@ -88,22 +94,20 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
             if self.callback_active.get() {
                 return Err(self.descriptor_contract_failure("parse-capability-reentered"));
             }
-            let result = self
-                .store_owner
-                .with_failure_storage(|storage, vocabulary| {
-                    capture_format_failure(
-                        FormatFailureHost::bind(
-                            (storage, vocabulary),
-                            &self.entry,
-                            self.terminal,
-                            &self.callback_active,
-                            self.format_failure_storage,
-                        ),
-                        producer
-                            .take()
-                            .expect("failure capture executes at most once"),
-                    )
-                });
+            let result = self.store_owner.with_failure_storage(|storage| {
+                capture_format_failure(
+                    FormatFailureHost::bind(
+                        storage,
+                        &self.entry,
+                        self.terminal,
+                        &self.callback_active,
+                        self.format_failure_storage,
+                    ),
+                    producer
+                        .take()
+                        .expect("failure capture executes at most once"),
+                )
+            });
             match result {
                 Ok(failure) => Ok(failure),
                 Err(cause) => Err(self
@@ -163,27 +167,24 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
             loss_evidence: self.loss_evidence,
             source_scope_record: self.source_scope_record,
         };
-        let result = self
-            .store_owner
-            .with_service_execution(|numeric, vocabulary| {
-                let mut root = ParseOperation {
-                    store: crate::store::ImportRootExecution::new(numeric, vocabulary),
-                    vocabulary,
-                    views,
-                    resolver: self.resolver,
-                    resource_graph: self.resource_graph,
-                    optional_dependency_evidence: self.optional_dependency_evidence,
-                    dependency_failure: &self.dependency_failure,
-                    dependency_failure_context: &self.dependency_failure_context,
-                };
-                let result = action(&mut root);
-                result.map_err(ImportExecutionFailure::Owned)
-            });
+        let result = self.store_owner.with_service_execution(|numeric| {
+            let mut root = ParseOperation {
+                store: crate::store::ImportRootExecution::new(numeric),
+                views,
+                resolver: self.resolver,
+                resource_graph: self.resource_graph,
+                optional_dependency_evidence: self.optional_dependency_evidence,
+                dependency_failure: &self.dependency_failure,
+                dependency_failure_context: &self.dependency_failure_context,
+            };
+            let result = action(&mut root);
+            result.map_err(ImportExecutionFailure::Owned)
+        });
         match result {
             Ok(value) => Ok(value),
             Err(ImportExecutionFailure::Owned(cause)) => Err(cause),
             Err(ImportExecutionFailure::Runtime(cause)) => {
-                // All start/close runtime diagnostics use the real vocabulary after the borrow.
+                // Entry and exit diagnostics retain their original typed cause after the borrow.
                 Err(E::from(
                     self.store_owner
                         .parser_runtime_failure(cause, self.terminal),
@@ -196,20 +197,13 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
 impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
     pub(crate) fn services(&mut self) -> ParseResult<ParseServices<'_, 'op, 'session>> {
         self.views.preflight()?;
-        Ok(ParseServices::bind(
-            self.store.raw.services(),
-            self.vocabulary,
-            &self.views,
-        ))
+        Ok(ParseServices::bind(self.store.raw.services(), &self.views))
     }
     #[cfg(test)]
     pub(super) fn storage(&mut self) -> ParseResult<ParseStorage<'_, 'op, 'session>> {
         self.views.preflight()?;
         Ok(ParseStorage::new(
-            crate::store::ImportOrdinaryStorage::new(
-                self.store.raw.ordinary_storage(),
-                self.vocabulary,
-            ),
+            crate::store::ImportOrdinaryStorage::new(self.store.raw.ordinary_storage()),
             StorageIdentity {
                 issuer: self.views.issuer,
                 terminal: self.views.terminal,
@@ -228,13 +222,12 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
         self.store
             .raw
             .checkpoint()
-            .map_err(|cause| self.views.runtime(self.vocabulary, cause))
+            .map_err(|cause| self.views.runtime(cause))
     }
 }
 
 pub(super) struct FormatFailureHost<'b, 'op> {
     storage: FailureStorage<'b, 'op>,
-    vocabulary: &'b ImportStoreVocabulary,
     entry: &'b RegistryEntry,
     terminal: &'b RefCell<Option<ScopeAbortCause>>,
     callback_active: &'b Cell<bool>,
@@ -242,7 +235,7 @@ pub(super) struct FormatFailureHost<'b, 'op> {
 }
 impl<'b, 'op> FormatFailureHost<'b, 'op> {
     pub(crate) fn bind(
-        (storage, vocabulary): (FailureStorage<'b, 'op>, &'b ImportStoreVocabulary),
+        storage: FailureStorage<'b, 'op>,
         entry: &'b RegistryEntry,
         terminal: &'b RefCell<Option<ScopeAbortCause>>,
         callback_active: &'b Cell<bool>,
@@ -250,7 +243,6 @@ impl<'b, 'op> FormatFailureHost<'b, 'op> {
     ) -> Self {
         Self {
             storage,
-            vocabulary,
             entry,
             terminal,
             callback_active,
@@ -315,14 +307,12 @@ impl<'b, 'op> FormatFailureHost<'b, 'op> {
         let (phase, dimension) = class.accounting();
         ImportStoreReservation::reserve_failure_storage(
             &mut self.storage,
-            self.vocabulary.phase(phase),
-            self.vocabulary.dimension(dimension),
+            phase,
+            dimension,
             bytes,
             allocations,
         )
-        .map_err(|cause| {
-            project_store_runtime_error(self.vocabulary, cause).into_scope_abort_cause()
-        })
+        .map_err(|cause| ImportStoreHostError::from(cause).into_scope_abort_cause())
     }
     fn resize_live(
         &mut self,
@@ -333,9 +323,7 @@ impl<'b, 'op> FormatFailureHost<'b, 'op> {
         let result = reservation
             .reservation
             .resize_failure_storage(&self.storage, bytes)
-            .map_err(|cause| {
-                project_store_runtime_error(self.vocabulary, cause).into_scope_abort_cause()
-            });
+            .map_err(|cause| ImportStoreHostError::from(cause).into_scope_abort_cause());
         result.map_err(|cause| self.abort(cause))?;
         Ok(())
     }

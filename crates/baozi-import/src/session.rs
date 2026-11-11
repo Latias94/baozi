@@ -10,8 +10,9 @@ use crate::error::{
 };
 use crate::format::{DetectionOutcome, Probe, ReadConfidence, discard_untrusted_panic_payload};
 use crate::ledger::{
-    ImportDimension, ImportLedgerPhase, ImportOperationControl, ImportProgressPhase,
-    ImportProgressUnit, ImportTerminalCause, tighten_selected_format_limits,
+    ImportDimension, ImportLedgerPhase, ImportLedgerSnapshot, ImportOperationControl,
+    ImportProgressPhase, ImportProgressUnit, ImportTerminalCause, ImportTerminalFailureClass,
+    tighten_selected_format_limits,
 };
 use crate::limits::ResourceLimits;
 use crate::loss::ImportLossEvidence;
@@ -32,15 +33,14 @@ use crate::store::ImportParserOutcome;
 use crate::store::{
     ImportRootExecution, ImportStoreFailureCauseAuthority, ImportStoreFinish, ImportStorePlan,
     ImportStorePlanError, ImportStoreReservation, ImportStoreSceneBoundary,
-    ImportStoreSessionOwner, ImportStoreTerminalEvidence, ImportStoreTerminalOutcome, finish_scene,
-    try_import_store_plan,
+    ImportStoreSessionOwner, ImportStoreTerminalOutcome, finish_scene, try_import_store_plan,
 };
 use baozi_core::FormatId;
 use baozi_io::{
     __semantic_identity::same_authority_resolver_v1, AssetIo, AssetOpenError, AssetOpenErrorKind,
     AssetOpenStage, AssetPath, AuthorityDomain, OpenedAsset,
 };
-use baozi_operation::{ControlCause, LedgerLimitsError, PhysicalStorageAccount};
+use baozi_operation::{ControlCause, PhysicalStorageAccount};
 use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -147,10 +147,9 @@ fn prepare_import_entry(
     plan: Result<ImportStorePlan, ImportStorePlanError>,
 ) -> Result<(PhysicalStorageAccount, ImportStorePlan), ImportInitializationError> {
     let plan = plan.map_err(|cause| match cause {
-        ImportStorePlanError::StoreLedgerLimits(LedgerLimitsError::Evidence { cause }) => {
-            ImportInitializationError::ledger_limits(LedgerLimitsError::Evidence { cause })
+        ImportStorePlanError::LedgerLimits(cause) => {
+            ImportInitializationError::ledger_limits(cause)
         }
-        _ => ImportInitializationError::retained_store("retained-store-plan-rejected"),
     })?;
     let account = request.try_create_storage_account().map_err(|_| {
         ImportInitializationError::retained_store("physical-storage-account-unavailable")
@@ -1112,7 +1111,7 @@ impl ImportSessionData<'_> {
                     loss_evidence,
                     source_scope_record,
                     resources,
-                    ledger: crate::ImportLedgerSnapshot::from_store(evidence),
+                    ledger: evidence,
                     last_completed,
                 }))
             }
@@ -1138,7 +1137,7 @@ impl ImportSessionData<'_> {
                     source,
                     Some(format.id().clone()),
                     staging,
-                    crate::ImportLedgerSnapshot::from_store(evidence),
+                    evidence,
                     last_completed,
                 )))
             }
@@ -1178,7 +1177,7 @@ impl ImportSessionData<'_> {
                     source,
                     selected_format,
                     staging,
-                    crate::ImportLedgerSnapshot::from_store(evidence),
+                    evidence,
                     last_completed,
                 )
             }
@@ -1257,8 +1256,8 @@ struct TerminalReportEvidence {
     source_scope_record: Option<SourceScopeRecord>,
 }
 
-fn operation_terminal_cause(evidence: &ImportStoreTerminalEvidence) -> ImportCause {
-    match ImportTerminalCause::from_store(evidence.cause()) {
+fn operation_terminal_cause(evidence: &ImportLedgerSnapshot) -> ImportCause {
+    match evidence.terminal_cause() {
         ImportTerminalCause::Failure(failure) => ImportCause::OperationTerminal(failure),
         ImportTerminalCause::Success => {
             unreachable!("a failure owner cannot retain a successful terminal cause")
@@ -1268,7 +1267,7 @@ fn operation_terminal_cause(evidence: &ImportStoreTerminalEvidence) -> ImportCau
 
 fn select_terminal_failure_cause(
     mut original: TerminalFailureCause,
-    evidence: &ImportStoreTerminalEvidence,
+    evidence: &ImportLedgerSnapshot,
     control_cause: Option<ControlCause>,
     cause_authority: ImportStoreFailureCauseAuthority,
 ) -> TerminalFailureCause {
@@ -1284,7 +1283,11 @@ fn select_terminal_failure_cause(
         return original;
     }
     if let Some(cause) = control_cause {
-        if evidence.cause().class() == crate::store::ImportStoreTerminalClass::Control {
+        if matches!(
+            evidence.terminal_cause(),
+            ImportTerminalCause::Failure(failure)
+                if failure.class() == ImportTerminalFailureClass::Control
+        ) {
             original
                 .context
                 .replace_cause(ImportCause::Scope(ScopeAbort::new(
@@ -1595,7 +1598,7 @@ mod tests {
                         ResolverBinding::custom(&DenyDependencies),
                         None,
                         control,
-                        Err(ImportStorePlanError::StoreLedgerLimits(
+                        Err(ImportStorePlanError::LedgerLimits(
                             LedgerLimitsError::Evidence { cause: injected },
                         )),
                     )
@@ -1611,7 +1614,7 @@ mod tests {
                 ResolverBinding::custom(&DenyDependencies),
                 None,
                 control,
-                Err(ImportStorePlanError::StoreLedgerLimits(
+                Err(ImportStorePlanError::LedgerLimits(
                     LedgerLimitsError::Evidence { cause: injected },
                 )),
             )

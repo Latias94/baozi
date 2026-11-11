@@ -34,7 +34,10 @@ S1 is committed as `9058646`: ordinary import consumes one direct session, and i
 resource/replay products with observations and migrates detection results; its
 [qualification](../reviews/2026-11-11-resource-observations.md) records two repeated gains,
 no new repeated regression and 24/55 then 23/55 endpoints still above 3x Assimp.
-S2, S3, S5 and final S6 acceptance remain open.
+S2 now uses fixed Import enum rows on that original operation. Its
+[qualification](../reviews/2026-11-11-fixed-import-rows.md) records a corrected indexed-service
+regression and a final two-round subset with zero repeated gains or regressions; 23/55 then 22/55
+endpoints remain above 3x Assimp. S3, S5 and final S6 acceptance remain open.
 Until each affected route switches, its current ADR describes the current implementation. Amend
 ADRs 0044–0047 and the format onboarding material with the corresponding implementation change.
 

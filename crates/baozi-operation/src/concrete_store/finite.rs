@@ -552,11 +552,7 @@ where
             .raw
             .exclusive_parts()
             .map_err(execution::map_execution_error)?;
-        execution::execute_store_parts(
-            parts,
-            self.domain.as_ref().expect("bound original domain"),
-            body,
-        )
+        execution::execute_store_parts(parts, body)
     }
 
     pub fn with_action_execution<R, E: From<StoreRuntimeError>>(
@@ -568,12 +564,7 @@ where
             .raw
             .exclusive_parts()
             .map_err(execution::map_execution_error)?;
-        execution::execute_store_action_parts(
-            parts,
-            self.domain.as_ref().expect("bound original domain"),
-            dimension,
-            body,
-        )
+        execution::execute_store_action_parts(parts, dimension, body)
     }
 
     pub(super) fn defer_unattached(

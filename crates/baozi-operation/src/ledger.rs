@@ -40,13 +40,13 @@ use commitment::{
     validate_typed_commitment_batches, validate_typed_commitment_pair, validate_typed_commitments,
 };
 
-pub use reservation::LiveReservation;
 pub(crate) use reservation::{
     AttributionBatchPlan, AttributionReservationBatch, FallbackBaselineRejection,
     FallbackBatchBaseline, FallbackBatchReadView, FallbackBatchView,
-    OperationAttributionReservation, RetainedStorageOperation, StorageCoveringReservation,
+    OperationAttributionReservation, RetainedStorageAttribution, StorageCoveringReservation,
 };
 use reservation::{DetachedAttributionBatch, ReservationCore};
+pub use reservation::{LiveReservation, RetainedStorageAttributionError};
 
 pub(crate) use snapshot::DimensionSnapshotScalars;
 pub use snapshot::{DimensionSnapshot, LedgerSnapshot, PhaseSnapshot};

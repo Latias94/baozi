@@ -82,12 +82,13 @@ pub mod __retained_store_integration {
             FiniteBoundStoreOperation, FiniteStoreEntry, FiniteStoreEvidenceOutputPermit,
             FiniteStoreOutputAssembly, FiniteStoreOutputFinalizationPermit,
             FiniteStoreOutputPublication, PendingFiniteStoreOperation, PendingStoreOutput,
-            StoreOutputAssembly, StoreOutputEvidence, StoreOutputEvidenceSeal,
-            StoreOutputExecution, StoreOutputFinalizationPermit, StoreOutputOpenError,
-            StoreOutputOpenFailure, StoreOutputOrigin, StoreOutputPolicy, StoreOutputPublication,
-            StoreOutputRejection, StoreOutputStorageBuildControl, StoreOutputStorageBuildError,
-            TypedStoreOutputEvidenceSeal,
+            StoreExecutionPolicy, StoreOutputAssembly, StoreOutputEvidence,
+            StoreOutputEvidenceSeal, StoreOutputExecution, StoreOutputFinalizationPermit,
+            StoreOutputOpenError, StoreOutputOpenFailure, StoreOutputOrigin, StoreOutputPolicy,
+            StoreOutputPublication, StoreOutputRejection, StoreOutputStorageBuildControl,
+            StoreOutputStorageBuildError, TypedStoreOutputEvidenceSeal,
         };
+        pub use crate::ledger::RetainedStorageAttributionError;
         pub use crate::retained::StoreOutputLineage;
         pub use crate::retained::{RetainedStorage, SharedRetainedStorage};
     }

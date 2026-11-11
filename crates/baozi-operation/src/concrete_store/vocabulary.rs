@@ -636,28 +636,25 @@ impl RetainedStoreWriterPlan {
 
 /// Work dimensions charged before a same-account retained handle is shared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RetainedStoreSharePlan {
-    clone_dimension: StoreDimensionKey,
-    retained_handle_dimension: StoreDimensionKey,
+pub struct RetainedStoreSharePlan<D = StoreDimensionKey> {
+    clone_dimension: D,
+    retained_handle_dimension: D,
 }
 
-impl RetainedStoreSharePlan {
+impl<D: Copy + PartialEq> RetainedStoreSharePlan<D> {
     /// Creates the work plan used by every inherited block share.
-    pub const fn new(
-        clone_dimension: StoreDimensionKey,
-        retained_handle_dimension: StoreDimensionKey,
-    ) -> Self {
+    pub const fn new(clone_dimension: D, retained_handle_dimension: D) -> Self {
         Self {
             clone_dimension,
             retained_handle_dimension,
         }
     }
 
-    pub(super) const fn into_raw(self) -> RetainedHandleSharePlan<StoreDimensionKey> {
+    pub(super) const fn into_raw(self) -> RetainedHandleSharePlan<D> {
         RetainedHandleSharePlan::new(self.clone_dimension, self.retained_handle_dimension)
     }
 
-    fn contains(self, dimension: StoreDimensionKey) -> bool {
+    fn contains(self, dimension: D) -> bool {
         self.clone_dimension == dimension || self.retained_handle_dimension == dimension
     }
 }

@@ -1888,11 +1888,13 @@ pub type DerivedRetainedStoreOperation<'inv, O, PP, U> =
 /// The raw ledger token remains private. Producers can only return this capability to the
 /// checkpoint that created it for owner validation, resizing, transition, or RAII release.
 #[must_use = "dropping a retained-store reservation releases its live-byte accounting"]
-pub struct RetainedStoreReservation<O>
+pub struct RetainedStoreReservation<O, P = StorePhaseKey, D = StoreDimensionKey>
 where
     O: OperationOwner,
+    P: Copy + Ord,
+    D: Copy + Ord,
 {
-    raw: LiveReservation<O, StorePhaseKey, StoreDimensionKey>,
+    raw: LiveReservation<O, P, D>,
     physical: Option<crate::retained::RetainedStorageLease>,
 }
 
@@ -1961,22 +1963,27 @@ where
 /// }
 /// ```
 #[derive(Clone, Copy)]
-pub struct StoreStorageObservation<'op> {
-    raw: crate::ledger::LedgerStorageObservation<'op, StorePhaseKey, StoreDimensionKey>,
+pub struct StoreStorageObservation<'op, P = StorePhaseKey, D = StoreDimensionKey> {
+    raw: crate::ledger::LedgerStorageObservation<'op, P, D>,
 }
 
-impl<'op> StoreStorageObservation<'op> {
+impl<
+    'op,
+    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+> StoreStorageObservation<'op, P, D>
+{
     /// Returns the issuing dimension's logical live bytes within this execution region.
     pub fn live_bytes<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>(
         &self,
-        context: &StoreInvocation<'op, O, PP, U>,
+        context: &StoreInvocation<'op, O, PP, U, P, D>,
     ) -> u64 {
         context.observation_live_bytes(self.raw)
     }
 }
 
-impl<O: OperationOwner> RetainedStoreReservation<O> {
-    fn live(raw: LiveReservation<O, StorePhaseKey, StoreDimensionKey>) -> Self {
+impl<O: OperationOwner, P: Copy + Ord, D: Copy + Ord> RetainedStoreReservation<O, P, D> {
+    fn live(raw: LiveReservation<O, P, D>) -> Self {
         Self {
             raw,
             physical: None,
@@ -1984,7 +1991,7 @@ impl<O: OperationOwner> RetainedStoreReservation<O> {
     }
 
     /// Registers actual retained output without ending either storage lifetime.
-    pub fn prepare_retained_output(&mut self) -> Result<(), StoreRuntimeError> {
+    pub fn prepare_retained_output(&mut self) -> Result<(), StoreRuntimeError<P, D>> {
         if self.raw.bytes() != 0 && self.physical.is_none() {
             return Err(StoreRuntimeError::ConstructionInvariantUnverified);
         }
@@ -2010,7 +2017,11 @@ impl<O: OperationOwner> RetainedStoreReservation<O> {
     pub fn bind_storage<T>(
         mut self,
         value: T,
-    ) -> Result<crate::retained::RetainedStorage<T>, StoreRuntimeError> {
+    ) -> Result<crate::retained::RetainedStorage<T>, StoreRuntimeError<P, D>>
+    where
+        P: Send + Sync + 'static,
+        D: Send + Sync + 'static,
+    {
         let physical = self
             .physical
             .take()
@@ -2020,7 +2031,7 @@ impl<O: OperationOwner> RetainedStoreReservation<O> {
     }
 }
 
-impl<O: OperationOwner> Drop for RetainedStoreReservation<O> {
+impl<O: OperationOwner, P: Copy + Ord, D: Copy + Ord> Drop for RetainedStoreReservation<O, P, D> {
     fn drop(&mut self) {
         // A bare pre-allocation capability is not proof that an allocated payload was destroyed.
         // Adapters resolve it with `release_storage`, including a verified empty rollback.
@@ -2034,9 +2045,11 @@ impl<O: OperationOwner> Drop for RetainedStoreReservation<O> {
 }
 
 #[cfg(test)]
-impl<O> RetainedStoreReservation<O>
+impl<O, P, D> RetainedStoreReservation<O, P, D>
 where
     O: OperationOwner,
+    P: Copy + Ord,
+    D: Copy + Ord,
 {
     fn covered_bytes_for_test(&self) -> u64 {
         self.raw.bytes()

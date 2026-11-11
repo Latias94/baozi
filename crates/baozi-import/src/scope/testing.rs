@@ -5,14 +5,13 @@ use crate::descriptor::{
     TextBomPolicy, TextControlPolicy, TextHardCaps, TextLexicalMode, TextNewline, TextProfile,
     TextSourceEncoding,
 };
+use baozi_operation::__retained_store_integration::authority::StoreStorageObservation;
 
 struct FixtureFormat;
 
 pub(crate) fn observation_live_bytes<'op>(
     exec: &ParseOperation<'_, 'op, '_>,
-    observation: &baozi_operation::__retained_store_integration::authority::StoreStorageObservation<
-        'op,
-    >,
+    observation: &StoreStorageObservation<'op, ImportLedgerPhase, ImportDimension>,
 ) -> u64 {
     exec.store.observation_live_bytes(observation)
 }
@@ -20,7 +19,7 @@ pub(crate) fn observation_live_bytes<'op>(
 pub(crate) fn storage_observation<'op>(
     exec: &ParseOperation<'_, 'op, '_>,
     dimension: ImportDimension,
-) -> baozi_operation::__retained_store_integration::authority::StoreStorageObservation<'op> {
+) -> StoreStorageObservation<'op, ImportLedgerPhase, ImportDimension> {
     exec.store.storage_observation(dimension)
 }
 

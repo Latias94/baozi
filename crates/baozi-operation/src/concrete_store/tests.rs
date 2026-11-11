@@ -1851,15 +1851,21 @@ fn phase_completion_validates_domain_and_catalog_before_monotonic_progress() {
 #[test]
 fn phase_completion_mapping_preserves_lifecycle_and_catalog_failures() {
     assert_eq!(
-        map_phase_completion_error(PhaseCompletionError::<StorePhaseKey>::PublicationPending),
+        map_phase_completion_error::<StorePhaseKey, StoreDimensionKey>(
+            PhaseCompletionError::PublicationPending,
+        ),
         StoreRuntimeError::PhaseCompletionPublicationPending
     );
     assert_eq!(
-        map_phase_completion_error(PhaseCompletionError::<StorePhaseKey>::PublicationCompleted),
+        map_phase_completion_error::<StorePhaseKey, StoreDimensionKey>(
+            PhaseCompletionError::PublicationCompleted,
+        ),
         StoreRuntimeError::PhaseCompletionPublicationCompleted
     );
     assert_eq!(
-        map_phase_completion_error(PhaseCompletionError::<StorePhaseKey>::CatalogShapeMismatch),
+        map_phase_completion_error::<StorePhaseKey, StoreDimensionKey>(
+            PhaseCompletionError::CatalogShapeMismatch,
+        ),
         StoreRuntimeError::PhaseCompletionCatalogShapeMismatch
     );
 }

@@ -5,12 +5,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use baozi_operation::{CancellationToken, ControlCause, ProgressDecision};
 
-use super::super::ImportStoreTerminalClass;
 use super::super::tests::{
-    request_scene_body, run_scene_body, submit_invalid_parent, submit_two_node,
+    request_scene_body, run_scene_body, submit_invalid_parent, submit_two_node, terminal_failure,
 };
 use super::*;
-use crate::ledger::ImportOperationControl;
+use crate::ledger::{ImportOperationControl, ImportTerminalFailureClass};
 use crate::limits::ResourceLimits;
 
 #[test]
@@ -47,8 +46,8 @@ fn a_late_terminal_cancellation_preserves_the_already_selected_ledger_failure() 
     );
     let terminal = prepared.unwrap();
     assert_eq!(
-        terminal.evidence().cause().class(),
-        ImportStoreTerminalClass::Ledger
+        terminal_failure(terminal.evidence()).class(),
+        ImportTerminalFailureClass::Ledger
     );
     assert!(matches!(
         terminal.control_cause(),
@@ -116,8 +115,8 @@ fn terminal_cancellation_supplements_the_original_semantic_rejection() {
     );
     let terminal = prepared.unwrap();
     assert_eq!(
-        terminal.evidence().cause().class(),
-        ImportStoreTerminalClass::Control
+        terminal_failure(terminal.evidence()).class(),
+        ImportTerminalFailureClass::Control
     );
     assert!(matches!(
         terminal.control_cause(),
@@ -181,12 +180,12 @@ fn foreign_candidates_finish_on_the_original_operations_without_publication() {
     assert!(!left.is_success());
     assert!(!right.is_success());
     assert_eq!(
-        left.evidence().cause().class(),
-        ImportStoreTerminalClass::ProductGraph
+        terminal_failure(left.evidence()).class(),
+        ImportTerminalFailureClass::ProductGraph
     );
     assert_eq!(
-        right.evidence().cause().class(),
-        ImportStoreTerminalClass::ProductGraph
+        terminal_failure(right.evidence()).class(),
+        ImportTerminalFailureClass::ProductGraph
     );
     assert_eq!(left.evidence().committed_scene_publications(), 0);
     assert_eq!(right.evidence().committed_scene_publications(), 0);

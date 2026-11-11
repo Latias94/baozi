@@ -317,6 +317,16 @@ impl<'op, O: OperationOwner, P: Copy + Ord, D: Copy + Ord + fmt::Debug>
         )
     }
 
+    pub(crate) fn validate_labels(&self, phase: P, dimension: D) -> Result<(), LedgerCause<D>> {
+        if !self.phases.iter().any(|entry| entry.phase == phase) {
+            return Err(LedgerCause::UnknownPhase);
+        }
+        self.catalog
+            .binary_search(&dimension)
+            .map(|_| ())
+            .map_err(|_| LedgerCause::UnknownDimension { dimension })
+    }
+
     pub(crate) fn transition(
         &self,
         reservation: &mut LiveReservation<O, P, D>,

@@ -210,16 +210,16 @@ pub enum StoreDestination {
 /// cause captured from another operation from being replayed as current cancellation or budget
 /// evidence.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StoreWorkError {
-    cause: StoreRuntimeError,
+pub struct StoreWorkError<P = StorePhaseKey, D = StoreDimensionKey> {
+    cause: StoreRuntimeError<P, D>,
 }
 
-impl StoreWorkError {
-    pub(in crate::concrete_store) fn from_runtime(cause: StoreRuntimeError) -> Self {
+impl<P, D> StoreWorkError<P, D> {
+    pub(in crate::concrete_store) fn from_runtime(cause: StoreRuntimeError<P, D>) -> Self {
         Self { cause }
     }
 
-    pub fn runtime_cause(&self) -> Option<&StoreRuntimeError> {
+    pub fn runtime_cause(&self) -> Option<&StoreRuntimeError<P, D>> {
         match &self.cause {
             StoreRuntimeError::Control(_) | StoreRuntimeError::Ledger(_) => None,
             cause => Some(cause),
@@ -232,7 +232,7 @@ impl StoreWorkError {
         }
     }
 
-    pub(super) const fn ledger(cause: LedgerCause<StoreDimensionKey>) -> Self {
+    pub(super) const fn ledger(cause: LedgerCause<D>) -> Self {
         Self {
             cause: StoreRuntimeError::Ledger(cause),
         }
@@ -247,19 +247,19 @@ impl StoreWorkError {
     }
 
     /// Returns the work-ledger failure, when observed work could not be charged.
-    pub const fn ledger_cause(&self) -> Option<&LedgerCause<StoreDimensionKey>> {
+    pub const fn ledger_cause(&self) -> Option<&LedgerCause<D>> {
         match &self.cause {
             StoreRuntimeError::Ledger(cause) => Some(cause),
             _ => None,
         }
     }
 
-    pub(super) fn into_runtime(self) -> StoreRuntimeError {
+    pub(super) fn into_runtime(self) -> StoreRuntimeError<P, D> {
         self.cause
     }
 }
 
-impl fmt::Display for StoreWorkError {
+impl<P: fmt::Debug, D: fmt::Debug> fmt::Display for StoreWorkError<P, D> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.cause {
             StoreRuntimeError::Control(cause) => {
@@ -273,7 +273,7 @@ impl fmt::Display for StoreWorkError {
     }
 }
 
-impl std::error::Error for StoreWorkError {
+impl<P: fmt::Debug + 'static, D: fmt::Debug + 'static> std::error::Error for StoreWorkError<P, D> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match &self.cause {
             StoreRuntimeError::Control(cause) => Some(cause),
@@ -283,8 +283,8 @@ impl std::error::Error for StoreWorkError {
     }
 }
 
-impl From<StoreWorkError> for StoreRuntimeError {
-    fn from(cause: StoreWorkError) -> Self {
+impl<P, D> From<StoreWorkError<P, D>> for StoreRuntimeError<P, D> {
+    fn from(cause: StoreWorkError<P, D>) -> Self {
         cause.into_runtime()
     }
 }
@@ -375,22 +375,22 @@ impl std::error::Error for StoreControlledError {
 /// Public failure vocabulary for the concrete retained store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum StoreRuntimeError {
+pub enum StoreRuntimeError<P = StorePhaseKey, D = StoreDimensionKey> {
     Plan(StorePlanError),
     BatchCapacity,
     BatchAllocationFailed,
     Control(ControlCause),
-    Ledger(LedgerCause<StoreDimensionKey>),
+    Ledger(LedgerCause<D>),
     ForeignPhaseDomain {
-        phase: StorePhaseKey,
+        phase: P,
     },
     ForeignDimensionDomain {
-        dimension: StoreDimensionKey,
+        dimension: D,
     },
     /// Semantic phase completion attempted to move backward in the frozen catalog.
     PhaseCompletionRegression {
-        last_completed_phase: StorePhaseKey,
-        phase: StorePhaseKey,
+        last_completed_phase: P,
+        phase: P,
     },
     /// A reversible publication transaction currently seals semantic phase completion.
     PhaseCompletionPublicationPending,
@@ -455,7 +455,7 @@ pub enum StoreRuntimeError {
     Poisoned,
 }
 
-impl fmt::Display for StoreRuntimeError {
+impl<P: fmt::Debug, D: fmt::Debug> fmt::Display for StoreRuntimeError<P, D> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Plan(cause) => write!(formatter, "invalid retained store plan: {cause}"),
@@ -561,7 +561,9 @@ impl fmt::Display for StoreRuntimeError {
     }
 }
 
-impl std::error::Error for StoreRuntimeError {
+impl<P: fmt::Debug + 'static, D: fmt::Debug + 'static> std::error::Error
+    for StoreRuntimeError<P, D>
+{
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Plan(cause) => Some(cause),
@@ -576,7 +578,9 @@ impl std::error::Error for StoreRuntimeError {
     }
 }
 
-pub(super) fn map_allocation_error(error: &RetainedAllocationError) -> StoreRuntimeError {
+pub(super) fn map_allocation_error<P, D>(
+    error: &RetainedAllocationError,
+) -> StoreRuntimeError<P, D> {
     match error {
         RetainedAllocationError::InlinePayloadTooLarge { .. } => {
             StoreRuntimeError::InvalidPublicationPlan
@@ -614,9 +618,9 @@ pub(super) fn map_allocation_error(error: &RetainedAllocationError) -> StoreRunt
     }
 }
 
-pub(super) fn map_writer_error(
-    error: &RetainedWriterError<StoreDimensionKey>,
-) -> StoreRuntimeError {
+pub(super) fn map_writer_error<P, D: Clone>(
+    error: &RetainedWriterError<D>,
+) -> StoreRuntimeError<P, D> {
     match error {
         RetainedWriterError::BatchCapacity => StoreRuntimeError::BatchCapacity,
         RetainedWriterError::BatchAllocationFailed => StoreRuntimeError::BatchAllocationFailed,
@@ -634,9 +638,9 @@ pub(super) fn map_writer_error(
     }
 }
 
-pub(super) fn map_phase_completion_error(
-    error: PhaseCompletionError<StorePhaseKey>,
-) -> StoreRuntimeError {
+pub(super) fn map_phase_completion_error<P, D>(
+    error: PhaseCompletionError<P>,
+) -> StoreRuntimeError<P, D> {
     match error {
         PhaseCompletionError::PublicationPending => {
             StoreRuntimeError::PhaseCompletionPublicationPending

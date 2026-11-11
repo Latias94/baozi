@@ -4,16 +4,16 @@ use super::*;
 use crate::CapacityPlan;
 use crate::concrete_store::StoreWorkError;
 use crate::concrete_store::output::{
-    StoreOutputOrigin, StoreOutputPolicy, StoreOutputStorageBuildError,
+    StoreExecutionPolicy, StoreOutputOrigin, StoreOutputStorageBuildError,
 };
 use crate::ledger::ReservedProducerRow;
 use crate::retained::{ExecutionOrdinaryStorage, SharedRetainedStorage, StoreOutputLineage};
 
-fn reject_output_work(
+fn reject_output_work<P: Clone, D: Clone>(
     failure: &Cell<Option<PreparationFailureCode>>,
-    sticky: &mut Option<StoreRuntimeError>,
-    cause: StoreRuntimeError,
-) -> StoreWorkError {
+    sticky: &mut Option<StoreRuntimeError<P, D>>,
+    cause: StoreRuntimeError<P, D>,
+) -> StoreWorkError<P, D> {
     record(
         failure,
         match &cause {
@@ -26,11 +26,18 @@ fn reject_output_work(
 }
 
 /// The original numeric execution region. No domain output or semantic proof lives here.
-pub struct StoreOutputExecution<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> {
-    actions: StoreActionExecution<'op, O, PP, U>,
-    policy: StoreOutputPolicy,
+pub struct StoreOutputExecution<
+    'op,
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    P: Copy + Ord + fmt::Debug + Send + Sync + 'static = StorePhaseKey,
+    D: Copy + Ord + fmt::Debug + Send + Sync + 'static = StoreDimensionKey,
+> {
+    actions: StoreActionExecution<'op, O, PP, U, P, D>,
+    policy: StoreExecutionPolicy<P, D>,
     source: Option<&'op StoreOutputLineage>,
-    sticky: Option<StoreRuntimeError>,
+    sticky: Option<StoreRuntimeError<P, D>>,
     origin: StoreOutputOrigin,
 }
 
@@ -41,23 +48,29 @@ pub struct StoreOutputStorageBuildControl<
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
+    P: Copy + Ord + fmt::Debug + Send + Sync + 'static = StorePhaseKey,
+    D: Copy + Ord + fmt::Debug + Send + Sync + 'static = StoreDimensionKey,
 > {
-    row: Option<ReservedProducerRow<'borrow, StoreDimensionKey>>,
-    ordinary:
-        &'borrow mut ExecutionOrdinaryStorage<'op, O, StorePhaseKey, PP, U, StoreDimensionKey>,
-    sticky: &'borrow mut Option<StoreRuntimeError>,
+    row: Option<ReservedProducerRow<'borrow, D>>,
+    ordinary: &'borrow mut ExecutionOrdinaryStorage<'op, O, P, PP, U, D>,
+    sticky: &'borrow mut Option<StoreRuntimeError<P, D>>,
     strings_remaining: u64,
     action_pending: bool,
 }
 
-impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
-    StoreOutputStorageBuildControl<'_, '_, O, PP, U>
+impl<
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+> StoreOutputStorageBuildControl<'_, '_, O, PP, U, P, D>
 {
-    fn reject(&mut self, cause: StoreRuntimeError) -> StoreWorkError {
+    fn reject(&mut self, cause: StoreRuntimeError<P, D>) -> StoreWorkError<P, D> {
         reject_output_work(self.ordinary.failure, self.sticky, cause)
     }
 
-    pub fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, StoreWorkError> {
+    pub fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, StoreWorkError<P, D>> {
         if let Some(cause) = &self.sticky {
             return Err(StoreWorkError::from_runtime(cause.clone()));
         }
@@ -84,7 +97,10 @@ impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
         Ok(value)
     }
 
-    pub fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, StoreWorkError> {
+    pub fn run_string_unit<R>(
+        &mut self,
+        action: impl FnOnce() -> R,
+    ) -> Result<R, StoreWorkError<P, D>> {
         if let Some(cause) = &self.sticky {
             return Err(StoreWorkError::from_runtime(cause.clone()));
         }
@@ -100,8 +116,14 @@ impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
     }
 }
 
-impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
-    StoreOutputExecution<'op, O, PP, U>
+impl<
+    'op,
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+> StoreOutputExecution<'op, O, PP, U, P, D>
 {
     pub fn origin(&self) -> StoreOutputOrigin {
         StoreOutputOrigin {
@@ -109,7 +131,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
         }
     }
 
-    fn reject(&mut self, cause: StoreRuntimeError) -> StoreWorkError {
+    fn reject(&mut self, cause: StoreRuntimeError<P, D>) -> StoreWorkError<P, D> {
         reject_output_work(
             self.actions.context.parts.ordinary.failure,
             &mut self.sticky,
@@ -117,11 +139,14 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
         )
     }
 
-    fn preserve<R>(&mut self, result: Result<R, StoreRuntimeError>) -> Result<R, StoreWorkError> {
+    fn preserve<R>(
+        &mut self,
+        result: Result<R, StoreRuntimeError<P, D>>,
+    ) -> Result<R, StoreWorkError<P, D>> {
         result.map_err(|cause| self.reject(cause))
     }
 
-    pub fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, StoreWorkError> {
+    pub fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, StoreWorkError<P, D>> {
         self.run_action(1, action)
     }
 
@@ -129,7 +154,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
         &mut self,
         cost: u16,
         action: impl FnOnce() -> R,
-    ) -> Result<R, StoreWorkError> {
+    ) -> Result<R, StoreWorkError<P, D>> {
         if let Some(cause) = &self.sticky {
             return Err(StoreWorkError::from_runtime(cause.clone()));
         }
@@ -145,7 +170,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
         &mut self,
         max_cost: u16,
         action: impl FnOnce() -> R + Copy,
-    ) -> Result<R, StoreWorkError> {
+    ) -> Result<R, StoreWorkError<P, D>> {
         if let Some(cause) = &self.sticky {
             return Err(StoreWorkError::from_runtime(cause.clone()));
         }
@@ -161,12 +186,15 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
         self.preserve(result)
     }
 
-    pub fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, StoreWorkError> {
+    pub fn run_string_unit<R>(
+        &mut self,
+        action: impl FnOnce() -> R,
+    ) -> Result<R, StoreWorkError<P, D>> {
         self.run_unit(action)
     }
 
     /// Charges new name bytes only when the operation has an independent semantic-byte budget.
-    pub fn charge_semantic_bytes(&mut self, bytes: u64) -> Result<(), StoreWorkError> {
+    pub fn charge_semantic_bytes(&mut self, bytes: u64) -> Result<(), StoreWorkError<P, D>> {
         let Some(dimension) = self.policy.semantic_bytes_dimension else {
             return Ok(());
         };
@@ -176,7 +204,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
         self.preserve(result)
     }
 
-    pub fn checkpoint(&mut self) -> Result<(), StoreWorkError> {
+    pub fn checkpoint(&mut self) -> Result<(), StoreWorkError<P, D>> {
         let result = self.actions.checkpoint();
         self.preserve(result)
     }
@@ -187,7 +215,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
         unit: U,
         completed: u64,
         total: Option<u64>,
-    ) -> Result<(), StoreWorkError> {
+    ) -> Result<(), StoreWorkError<P, D>> {
         let result = self
             .actions
             .context
@@ -199,7 +227,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
         &mut self,
         bytes: u64,
         allocations: u64,
-    ) -> Result<RetainedStoreReservation<O>, StoreWorkError> {
+    ) -> Result<RetainedStoreReservation<O, P, D>, StoreWorkError<P, D>> {
         self.checkpoint()?;
         let result = if allocations == 0 {
             self.actions.context.ordinary_storage().reserve(
@@ -220,17 +248,17 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
 
     pub fn validate_live_owner(
         &mut self,
-        reservation: &RetainedStoreReservation<O>,
-    ) -> Result<(), StoreWorkError> {
+        reservation: &RetainedStoreReservation<O, P, D>,
+    ) -> Result<(), StoreWorkError<P, D>> {
         let result = self.actions.context.validate_live_owner(reservation);
         self.preserve(result)
     }
 
     pub fn resize(
         &mut self,
-        reservation: &mut RetainedStoreReservation<O>,
+        reservation: &mut RetainedStoreReservation<O, P, D>,
         bytes: u64,
-    ) -> Result<(), StoreWorkError> {
+    ) -> Result<(), StoreWorkError<P, D>> {
         let result = self.actions.resize(reservation, bytes);
         self.preserve(result)
     }
@@ -238,7 +266,7 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
     pub fn try_share_storage<T: Send + Sync + 'static>(
         &mut self,
         source: &SharedRetainedStorage<T>,
-    ) -> Result<SharedRetainedStorage<T>, StoreRuntimeError> {
+    ) -> Result<SharedRetainedStorage<T>, StoreRuntimeError<P, D>> {
         self.checkpoint().map_err(StoreRuntimeError::from)?;
         let lineage = self.source.ok_or(StoreRuntimeError::InvalidSourceSlot)?;
         let context = &mut self.actions.context;
@@ -277,9 +305,9 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
         work: u64,
         semantic_bytes: u64,
         build: impl FnOnce(
-            &mut StoreOutputStorageBuildControl<'_, 'op, O, PP, U>,
-        ) -> Result<(T, u64, u64), StoreOutputStorageBuildError<R>>,
-    ) -> Result<SharedRetainedStorage<T>, StoreOutputStorageBuildError<R>>
+            &mut StoreOutputStorageBuildControl<'_, 'op, O, PP, U, P, D>,
+        ) -> Result<(T, u64, u64), StoreOutputStorageBuildError<R, P, D>>,
+    ) -> Result<SharedRetainedStorage<T>, StoreOutputStorageBuildError<R, P, D>>
     where
         T: Send + Sync + 'static,
     {
@@ -295,17 +323,17 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
     /// After preparation, admits the planned factory envelope upfront, consumes only returned
     /// actions, and releases unused pending work on exit.
     /// Actual backing totals are reconciled before binding the shared owner header.
-    pub fn try_retain_storage_prepared<P, T, R: Copy, const N: usize>(
+    pub fn try_retain_storage_prepared<Prepared, T, R: Copy, const N: usize>(
         &mut self,
         capacities: [CapacityPlan; N],
         work: u64,
         semantic_bytes: u64,
-        prepare: impl FnOnce(&mut Self) -> Result<P, StoreRuntimeError>,
+        prepare: impl FnOnce(&mut Self) -> Result<Prepared, StoreRuntimeError<P, D>>,
         build: impl FnOnce(
-            P,
-            &mut StoreOutputStorageBuildControl<'_, 'op, O, PP, U>,
-        ) -> Result<(T, u64, u64), StoreOutputStorageBuildError<R>>,
-    ) -> Result<SharedRetainedStorage<T>, StoreOutputStorageBuildError<R>>
+            Prepared,
+            &mut StoreOutputStorageBuildControl<'_, 'op, O, PP, U, P, D>,
+        ) -> Result<(T, u64, u64), StoreOutputStorageBuildError<R, P, D>>,
+    ) -> Result<SharedRetainedStorage<T>, StoreOutputStorageBuildError<R, P, D>>
     where
         T: Send + Sync + 'static,
     {
@@ -499,22 +527,22 @@ impl<'op, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>
 #[cfg(test)]
 mod tests;
 
-pub(in crate::concrete_store) fn execute_store_output_parts<'op, O, PP, U, R, E>(
-    parts: ExclusiveOperationParts<'op, O, StorePhaseKey, PP, U, StoreDimensionKey>,
-    domain: &'op StoreKeyDomain,
-    policy: StoreOutputPolicy,
+pub(in crate::concrete_store) fn execute_store_output_parts<'op, O, PP, U, P, D, R, E>(
+    parts: ExclusiveOperationParts<'op, O, P, PP, U, D>,
+    policy: StoreExecutionPolicy<P, D>,
     source: Option<&'op StoreOutputLineage>,
     origin: StoreOutputOrigin,
-    body: impl for<'region> FnOnce(&mut StoreOutputExecution<'region, O, PP, U>) -> Result<R, E>,
+    body: impl for<'region> FnOnce(&mut StoreOutputExecution<'region, O, PP, U, P, D>) -> Result<R, E>,
 ) -> Result<R, E>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    E: From<StoreRuntimeError>,
+    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+    E: From<StoreRuntimeError<P, D>>,
 {
-    policy.validate(domain)?;
-    let mut context = bind_invocation_context(parts, domain, None)?;
+    let mut context = bind_invocation_context(parts, None);
     let mut guard = InvocationRegionGuard::new(&context);
     context.checkpoint()?;
     let layout = runtime_ledger(

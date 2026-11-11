@@ -121,7 +121,9 @@ Large construction state must be admitted before execution and borrowed through 
 Failure transitions cannot allocate replacement state. Every safely finalizable path consumes the
 original direct operation after parser scratch has been destroyed. No bind/attach, publication
 assembly, retry, or second numerical fallback owner participates in ordinary import completion.
-The import state slot and semantic vocabulary live in one startup-admitted `AccountedVec` cell.
+The import state slot lives in one startup-admitted `AccountedVec` cell. Its numerical operation
+uses `ImportLedgerPhase` and `ImportDimension` directly; no runtime Store domain, semantic-key
+registration, vocabulary translation or copied terminal row directory is constructed.
 The state slot is an ordinary exclusively accessed value, without a whole-owner `RefCell` or a
 saved host that parser containers can reacquire. Execution regions borrow disjoint work, storage,
 and control views from the existing dormant owner. Short per-service cells and ADR 0047's numeric

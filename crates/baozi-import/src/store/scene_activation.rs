@@ -1,12 +1,12 @@
 use baozi_core::__scene_integration::integration::{SceneCandidate, SceneConstruction};
 use baozi_operation::{ControlCause, FinalProgress};
 
-use crate::ledger::{ImportProgressPhase, ImportProgressUnit};
+use crate::ledger::{ImportLedgerSnapshot, ImportProgressPhase, ImportProgressUnit};
 
 use super::{
     ImportStoreActivationError, ImportStoreFailureCauseAuthority, ImportStoreHostError,
     ImportStoreOperation, ImportStoreSessionData, ImportStoreSessionOwner,
-    ImportStoreTerminalEvidence, ImportStoreTerminalOutcome,
+    ImportStoreTerminalOutcome,
 };
 
 #[cfg(test)]
@@ -103,9 +103,7 @@ impl ImportStoreSessionOwner {
                 let detail = rejection.scene_validation_error();
                 let control_cause = rejection.control_cause().cloned();
                 let ledger_cause = match rejection.runtime_error() {
-                    Some(baozi_operation::StoreRuntimeError::Ledger(cause)) => {
-                        super::project_store_ledger_cause(&data.vocabulary, cause.clone())
-                    }
+                    Some(baozi_operation::StoreRuntimeError::Ledger(cause)) => Some(cause.clone()),
                     _ => None,
                 };
                 let cause_authority = match (detail, ledger_cause.is_some()) {
@@ -141,7 +139,6 @@ impl ImportStoreSessionOwner {
             operation,
             pending,
             submission_rejected,
-            vocabulary: _,
             importer_boundary: _,
         } = self.into_body_state();
         ImportStoreFinish {
@@ -170,8 +167,12 @@ pub(crate) fn finish_scene(
             let finished = candidate
                 .complete_direct(operation, scene_final_progress())
                 .map_err(ImportStoreActivationError::Preparation)?;
-            let evidence =
-                ImportStoreTerminalEvidence::from_admitted_ledger(finished.ledger_evidence);
+            let publications = u64::from(finished.scene.is_some());
+            let evidence = ImportLedgerSnapshot::from_admitted_snapshot(
+                finished.snapshot,
+                finished.terminal_cause,
+                publications,
+            );
             return Ok(match finished.scene {
                 Some(scene) => ImportStoreTerminalOutcome::Success { scene, evidence },
                 None => ImportStoreTerminalOutcome::Failure {
@@ -211,7 +212,11 @@ pub(crate) fn finish_scene(
         })
         .map_err(ImportStoreActivationError::Preparation)?;
     Ok(ImportStoreTerminalOutcome::Failure {
-        evidence: ImportStoreTerminalEvidence::from_admitted_ledger(finished.ledger_evidence),
+        evidence: ImportLedgerSnapshot::from_admitted_snapshot(
+            finished.snapshot,
+            finished.terminal_cause,
+            0,
+        ),
         control_cause: control_cause.or(finished.control_cause),
         cause_authority,
     })

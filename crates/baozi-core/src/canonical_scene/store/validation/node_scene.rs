@@ -3,8 +3,6 @@
     reason = "validation propagates the original operation cause without a failure-path allocation"
 )]
 
-use baozi_operation::StoreWorkError;
-
 use crate::identity::SceneGenerationId;
 
 mod profile;
@@ -194,9 +192,9 @@ fn validate_node_structure_metered<C>(
     expected_source_roots: usize,
     tables: &SceneTables,
     scratch: &mut NodeSceneMeteredValidationScratch<'_>,
-) -> Result<Option<NodeMeteredStructure>, StoreWorkError>
+) -> Result<Option<NodeMeteredStructure>, C::Error>
 where
-    C: TypedStorageValidationControl<Error = StoreWorkError>,
+    C: TypedStorageValidationControl,
 {
     if scratch.camera_placement_counts.len() != counts.camera_count as usize
         || scratch.light_placement_counts.len() != counts.light_count as usize
@@ -236,9 +234,9 @@ pub(in crate::canonical_scene::store) fn validate_scene_tables_metered<C>(
     tables: &SceneTables,
     validation_plan: NodeSceneCentralValidationPlan,
     scratch: &mut NodeSceneMeteredValidationScratch<'_>,
-) -> Result<Option<NodeSceneValidationProof>, StoreWorkError>
+) -> Result<Option<NodeSceneValidationProof>, C::Error>
 where
-    C: TypedStorageValidationControl<Error = StoreWorkError>,
+    C: TypedStorageValidationControl,
 {
     if !tables.spatial.as_ref().validate(
         control,

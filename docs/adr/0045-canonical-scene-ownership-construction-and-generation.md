@@ -301,7 +301,7 @@ Runtime, resource, control or structural rejection can precede an ordinary inval
 has not been observed. Once a cause is observed, existing first-cause and cleanup ownership
 rules apply. Unpublished historical prevalidation ordering does not require another float pass.
 
-Import catalog `baozi-import-led` revision 4 retains each nonempty source-check chunk of at most
+Import's fixed semantic rows retain each nonempty source-check chunk of at most
 32 original primitive indices, projected F32 source scalars, or projection indices as one work
 action. Chunk boundaries restart for each source slice: a successful slice of length `n` contributes
 `n / 32 + (n % 32 != 0)` actions, with no action for an empty slice. Each Copy action searches

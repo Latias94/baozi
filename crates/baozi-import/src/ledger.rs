@@ -1,11 +1,11 @@
 use crate::limits::ResourceLimits;
-use crate::store::{
-    ImportStoreHostError, ImportStoreTerminalCause, ImportStoreTerminalEvidence,
-    ImportStoreTerminalFailureClass,
-};
+use crate::store::ImportStoreHostError;
+use baozi_operation::__retained_store_integration::authority::RetainedStorage;
 use baozi_operation::{
-    DimensionPolicy, OperationControl, OperationOwner, ProgressPhase, ProgressUnit,
+    DimensionPolicy, DimensionSnapshot, LedgerSnapshot, OperationControl, OperationOwner,
+    ProgressPhase, ProgressUnit, StorePreparationFailureClass, StoreTerminalCause,
 };
+use std::fmt;
 
 #[derive(Debug)]
 pub(crate) struct ImportOperationOwner;
@@ -71,7 +71,7 @@ impl ProgressPhase for ImportProgressPhase {
     }
 }
 
-/// Stable terminal failure classes projected from the unique retained-store ledger header.
+/// Stable terminal failure classes from the unique operation finish.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImportTerminalFailureClass {
     Requested,
@@ -88,14 +88,12 @@ pub struct ImportTerminalFailure {
 }
 
 impl ImportTerminalFailure {
-    const fn from_store(class: ImportStoreTerminalFailureClass, code: u32) -> Self {
+    fn from_store(class: StorePreparationFailureClass, code: u32) -> Self {
         let class = match class {
-            ImportStoreTerminalFailureClass::Requested => ImportTerminalFailureClass::Requested,
-            ImportStoreTerminalFailureClass::Control => ImportTerminalFailureClass::Control,
-            ImportStoreTerminalFailureClass::ProductGraph => {
-                ImportTerminalFailureClass::ProductGraph
-            }
-            ImportStoreTerminalFailureClass::Ledger => ImportTerminalFailureClass::Ledger,
+            StorePreparationFailureClass::Requested => ImportTerminalFailureClass::Requested,
+            StorePreparationFailureClass::Control => ImportTerminalFailureClass::Control,
+            StorePreparationFailureClass::ProductGraph => ImportTerminalFailureClass::ProductGraph,
+            StorePreparationFailureClass::Ledger => ImportTerminalFailureClass::Ledger,
         };
         Self { class, code }
     }
@@ -109,7 +107,7 @@ impl ImportTerminalFailure {
     }
 }
 
-/// Terminal cause projected once from the sole import ledger.
+/// Terminal cause frozen by the sole import operation finish.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImportTerminalCause {
     Success,
@@ -117,12 +115,13 @@ pub enum ImportTerminalCause {
 }
 
 impl ImportTerminalCause {
-    pub(crate) const fn from_store(cause: ImportStoreTerminalCause) -> Self {
+    fn from_store(cause: StoreTerminalCause) -> Self {
         match cause {
-            ImportStoreTerminalCause::Success => Self::Success,
-            ImportStoreTerminalCause::Failure { class, code } => {
-                Self::Failure(ImportTerminalFailure::from_store(class, code))
-            }
+            StoreTerminalCause::Success => Self::Success,
+            StoreTerminalCause::Failure(cause) => Self::Failure(ImportTerminalFailure::from_store(
+                cause.class(),
+                cause.code(),
+            )),
         }
     }
 }
@@ -368,65 +367,104 @@ const _: () =
     assert!(ImportDimension::ALL.len() == ImportDimension::DependencyAcquisitionWork as usize + 1);
 
 pub type ImportOperationControl = OperationControl<ImportProgressPhase, ImportProgressUnit>;
-/// Immutable owner of the unique retained terminal ledger, queried without copying its tables.
-#[derive(Debug, PartialEq, Eq)]
+/// Immutable owner of the admitted terminal snapshot and its original physical lease.
 pub struct ImportLedgerSnapshot {
-    evidence: ImportStoreTerminalEvidence,
+    snapshot: RetainedStorage<LedgerSnapshot<ImportLedgerPhase, ImportDimension>>,
+    terminal_cause: ImportTerminalCause,
+    committed_scene_publications: u64,
 }
 
 impl ImportLedgerSnapshot {
-    pub(crate) const fn from_store(evidence: ImportStoreTerminalEvidence) -> Self {
-        Self { evidence }
+    pub(crate) fn from_admitted_snapshot(
+        snapshot: RetainedStorage<LedgerSnapshot<ImportLedgerPhase, ImportDimension>>,
+        terminal_cause: StoreTerminalCause,
+        committed_scene_publications: u64,
+    ) -> Self {
+        Self {
+            snapshot,
+            terminal_cause: ImportTerminalCause::from_store(terminal_cause),
+            committed_scene_publications,
+        }
     }
 
-    pub const fn current_live_bytes(&self) -> u64 {
-        self.evidence.current_live_bytes()
+    pub fn current_live_bytes(&self) -> u64 {
+        self.snapshot.as_ref().current_live_bytes()
     }
 
-    pub const fn peak_live_bytes(&self) -> u64 {
-        self.evidence.peak_live_bytes()
+    pub fn peak_live_bytes(&self) -> u64 {
+        self.snapshot.as_ref().peak_live_bytes()
     }
 
-    pub const fn active_reservations(&self) -> u64 {
-        self.evidence.active_reservations()
+    pub fn active_reservations(&self) -> u64 {
+        self.snapshot.as_ref().active_reservations()
     }
 
     /// Returns ledger-owned administrative bytes at terminal capture.
     ///
     /// This includes actual metadata still owned at that boundary. Publication retires those
     /// owners after capture; the frozen value is not rewritten to describe their later disposal.
-    pub const fn current_administrative_bytes(&self) -> u64 {
-        self.evidence.current_administrative_bytes()
+    pub fn current_administrative_bytes(&self) -> u64 {
+        self.snapshot.as_ref().current_administrative_bytes()
     }
 
     /// Returns the peak administrative bytes retained while producing this terminal.
-    pub const fn peak_administrative_bytes(&self) -> u64 {
-        self.evidence.peak_administrative_bytes()
+    pub fn peak_administrative_bytes(&self) -> u64 {
+        self.snapshot.as_ref().peak_administrative_bytes()
     }
 
     /// Returns the sole terminal cause frozen in this import ledger.
     pub const fn terminal_cause(&self) -> ImportTerminalCause {
-        ImportTerminalCause::from_store(self.evidence.cause())
+        self.terminal_cause
     }
 
     /// Returns the number of canonical Scene outputs committed by this operation.
     ///
     /// A successful import commits one actual typed Scene. The producer-visible
     /// [`ImportDimension::CanonicalOutputBytes`] row records the physical storage attribution.
-    pub fn committed_scene_publications(&self) -> u64 {
-        self.evidence.committed_scene_publications()
+    pub const fn committed_scene_publications(&self) -> u64 {
+        self.committed_scene_publications
     }
 
     pub fn dimension(&self, dimension: ImportDimension) -> Option<ImportDimensionSnapshot> {
-        self.evidence
+        self.snapshot
+            .as_ref()
             .dimension(dimension)
-            .map(ImportDimensionSnapshot::from_store)
+            .map(ImportDimensionSnapshot::from_snapshot)
     }
 
-    pub const fn last_completed_phase(&self) -> Option<ImportLedgerPhase> {
-        self.evidence.last_completed_phase()
+    pub fn last_completed_phase(&self) -> Option<ImportLedgerPhase> {
+        self.snapshot.as_ref().last_completed_phase()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn snapshot(&self) -> &LedgerSnapshot<ImportLedgerPhase, ImportDimension> {
+        self.snapshot.as_ref()
     }
 }
+
+impl fmt::Debug for ImportLedgerSnapshot {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ImportLedgerSnapshot")
+            .field("snapshot", self.snapshot.as_ref())
+            .field("terminal_cause", &self.terminal_cause)
+            .field(
+                "committed_scene_publications",
+                &self.committed_scene_publications,
+            )
+            .finish()
+    }
+}
+
+impl PartialEq for ImportLedgerSnapshot {
+    fn eq(&self, other: &Self) -> bool {
+        self.snapshot.as_ref() == other.snapshot.as_ref()
+            && self.terminal_cause == other.terminal_cause
+            && self.committed_scene_publications == other.committed_scene_publications
+    }
+}
+
+impl Eq for ImportLedgerSnapshot {}
 
 /// Import-owned accounting evidence for one producer-visible dimension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -440,7 +478,7 @@ pub struct ImportDimensionSnapshot {
 }
 
 impl ImportDimensionSnapshot {
-    const fn from_store(evidence: crate::store::ImportStoreDimensionEvidence) -> Self {
+    const fn from_snapshot(evidence: &DimensionSnapshot) -> Self {
         Self {
             attempted: evidence.attempted(),
             consumed: evidence.consumed(),
@@ -498,7 +536,7 @@ mod tests {
     use std::any::TypeId;
 
     #[test]
-    fn import_ledger_phase_catalog_is_complete_unique_and_canonical() {
+    fn import_ledger_phases_are_complete_unique_and_ordered() {
         let expected = [
             ImportLedgerPhase::PrimarySnapshot,
             ImportLedgerPhase::Detection,
@@ -514,14 +552,14 @@ mod tests {
         for (index, phase) in ImportLedgerPhase::ALL.iter().enumerate() {
             assert!(
                 !ImportLedgerPhase::ALL[..index].contains(phase),
-                "import ledger phase catalog contains a duplicate: {phase:?}"
+                "import ledger phases contain a duplicate: {phase:?}"
             );
         }
         assert!(
             ImportLedgerPhase::ALL
                 .windows(2)
                 .all(|pair| pair[0] < pair[1]),
-            "import ledger phase catalog must follow canonical Ord order"
+            "import ledger phases must follow canonical Ord order"
         );
     }
 

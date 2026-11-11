@@ -1062,6 +1062,19 @@ fn directory_storage_denial_follows_ordinal_reservation_before_any_transfer() {
         0
     );
     let limit = reserved.failure.ledger().peak_live_bytes();
+    let scratch_baseline = reserved
+        .failure
+        .ledger()
+        .dimension(ImportDimension::ScratchBytes)
+        .unwrap()
+        .peak_live_bytes();
+    let primary_bytes = reserved
+        .failure
+        .ledger()
+        .dimension(ImportDimension::PrimaryBytes)
+        .unwrap()
+        .peak_live_bytes();
+    assert_eq!(limit, scratch_baseline + primary_bytes);
 
     let completed = run(
         |ctx, physical, token| {
@@ -1136,15 +1149,20 @@ fn directory_storage_denial_follows_ordinal_reservation_before_any_transfer() {
     let ImportCause::Scope(abort) = denied.failure.cause() else {
         panic!("the storage denial must survive the later cancellation poll");
     };
-    assert!(matches!(
+    assert!(
+        matches!(
+            abort.cause(),
+            ScopeAbortCause::Ledger(baozi_operation::LedgerCause::LimitExceeded {
+                class: baozi_operation::CounterClass::Live,
+                dimension: ImportDimension::ScratchBytes,
+                value,
+                limit: denied_limit,
+            }) if *denied_limit == limit && *value == scratch_baseline + completed.physical as u64
+        ),
+        "cause={:?}, baseline={limit}, directory={}",
         abort.cause(),
-        ScopeAbortCause::Ledger(baozi_operation::LedgerCause::LimitExceeded {
-            class: baozi_operation::CounterClass::Live,
-            dimension: ImportDimension::ScratchBytes,
-            value,
-            limit: denied_limit,
-        }) if *denied_limit == limit && *value == limit + completed.physical as u64
-    ));
+        completed.physical,
+    );
 }
 
 #[test]

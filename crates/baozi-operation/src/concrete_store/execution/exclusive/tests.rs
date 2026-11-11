@@ -56,11 +56,20 @@ impl CancellationSignal for HostPolls {
     }
 }
 
+#[derive(Clone, Copy)]
+struct HostStorageKeys {
+    phase: StorePhaseKey,
+    dimension: StoreDimensionKey,
+    missing_phase: StorePhaseKey,
+    missing_dimension: StoreDimensionKey,
+}
+
 fn with_operation(
     body: impl FnOnce(
         &mut RetainedStoreOperation<'_, Owner, HostProgress, HostUnit>,
         StoreDimensionKey,
         &AtomicUsize,
+        HostStorageKeys,
     ),
 ) {
     with_cancellable_operation(CancellationToken::new(), body);
@@ -72,12 +81,19 @@ fn with_cancellable_operation(
         &mut RetainedStoreOperation<'_, Owner, HostProgress, HostUnit>,
         StoreDimensionKey,
         &AtomicUsize,
+        HostStorageKeys,
     ),
 ) {
     let catalog = StoreSemanticCatalogId::new(*b"service-host-v1_", NonZeroU32::MIN);
     let domain = StoreKeyDomain::try_new(catalog).unwrap();
     let phase = domain
         .try_admit_phase(crate::StorePhaseSemanticId::new(catalog, NonZeroU64::MIN))
+        .unwrap();
+    let missing_phase = domain
+        .try_admit_phase(crate::StorePhaseSemanticId::new(
+            catalog,
+            NonZeroU64::new(2).unwrap(),
+        ))
         .unwrap();
     let [storage_key, work_key, failure_key] = [1, 2, 3].map(|local| {
         domain
@@ -87,6 +103,12 @@ fn with_cancellable_operation(
             ))
             .unwrap()
     });
+    let missing_dimension = domain
+        .try_admit_dimension(StoreDimensionSemanticId::new(
+            catalog,
+            NonZeroU64::new(4).unwrap(),
+        ))
+        .unwrap();
     let failure_work =
         RetainedStoreFailureTerminalWorkPlan::new(failure_key, 1, u64::MAX, u64::MAX).unwrap();
     let storage_policy = DimensionPolicy::reservable_bytes(
@@ -134,7 +156,17 @@ fn with_cancellable_operation(
         RetainedStoreOperation::try_start(&mut root, control, ledger_plan, &account, start)
             .unwrap();
     polls.store(0, Ordering::SeqCst);
-    body(&mut operation, work_key, &polls);
+    body(
+        &mut operation,
+        work_key,
+        &polls,
+        HostStorageKeys {
+            phase,
+            dimension: storage_key,
+            missing_phase,
+            missing_dimension,
+        },
+    );
     drop(operation);
     drop(root);
     assert_eq!(account.snapshot().live_retained_bytes(), 0);
@@ -145,7 +177,7 @@ fn with_cancellable_operation(
 #[test]
 fn copy_actions_reject_invalid_cost_before_admitting_work() {
     for max_cost in [0, 257] {
-        with_operation(|operation, key, _polls| {
+        with_operation(|operation, key, _polls, _storage| {
             let mut context = operation.invocation_context(None).unwrap();
             let layout = context.bind_work([key]).unwrap();
             let mut pending = None;
@@ -335,7 +367,7 @@ fn cleanup_fault_precedes_later_import_disposition_and_preserves_the_actual_pref
 
 #[test]
 fn fallible_chunks_and_normally_returned_io_errors_keep_distinct_real_completion_policies() {
-    with_operation(|operation, key, _polls| {
+    with_operation(|operation, key, _polls, _storage| {
         let cause = Rc::new(17_u8);
         let mut calls = 0;
         operation
@@ -376,7 +408,7 @@ fn fallible_chunks_and_normally_returned_io_errors_keep_distinct_real_completion
 
 #[test]
 fn a_fallible_chunk_panic_reaches_the_actual_caller_catch_and_blocks_reuse() {
-    with_operation(|operation, key, _polls| {
+    with_operation(|operation, key, _polls, _storage| {
         let mut calls = 0;
         let mut following = false;
         let result = operation.with_exclusive_execution::<_, StoreInvocationError>(|context| {
@@ -413,7 +445,7 @@ fn a_fallible_chunk_panic_reaches_the_actual_caller_catch_and_blocks_reuse() {
 
 #[test]
 fn observed_root_calls_preserve_their_explicit_poll_policy_and_bound_numeric_prefixes() {
-    with_operation(|operation, key, polls| {
+    with_operation(|operation, key, polls, _storage| {
         let mut calls = 0;
         operation
             .with_exclusive_execution::<_, StoreInvocationError>(|context| {
@@ -451,7 +483,7 @@ fn observed_root_calls_preserve_their_explicit_poll_policy_and_bound_numeric_pre
 
 #[test]
 fn ordinary_root_loans_preserve_entry_and_explicit_control_frontiers() {
-    with_operation(|operation, key, polls| {
+    with_operation(|operation, key, polls, _storage| {
         let boundary = StoreImporterBoundary::default();
         operation
             .with_root_execution::<_, StoreInvocationError>(&boundary, |context| {
@@ -482,7 +514,7 @@ fn ordinary_root_loans_preserve_entry_and_explicit_control_frontiers() {
 
 #[test]
 fn ordinary_root_denial_returns_the_original_ledger_error_without_an_exit_poll() {
-    with_operation(|operation, key, polls| {
+    with_operation(|operation, key, polls, _storage| {
         let boundary = StoreImporterBoundary::default();
         let denied =
             operation.with_root_execution::<_, StoreInvocationError>(&boundary, |context| {
@@ -517,7 +549,7 @@ fn ordinary_root_denial_returns_the_original_ledger_error_without_an_exit_poll()
 
 #[test]
 fn ordinary_root_preserves_a_caught_extension_result_until_the_next_real_frontier() {
-    with_operation(|operation, key, polls| {
+    with_operation(|operation, key, polls, _storage| {
         let boundary = StoreImporterBoundary::default();
         let result = operation
             .with_root_execution::<_, StoreInvocationError>(&boundary, |context| {
@@ -551,7 +583,7 @@ fn ordinary_root_preserves_a_caught_extension_result_until_the_next_real_frontie
 
 #[test]
 fn importer_return_settles_the_original_caught_unwind_without_polling() {
-    with_operation(|operation, key, polls| {
+    with_operation(|operation, key, polls, _storage| {
         let boundary = StoreImporterBoundary::default();
         assert!(boundary.begin());
         operation.check_execution_running().unwrap();
@@ -586,18 +618,11 @@ fn importer_return_settles_the_original_caught_unwind_without_polling() {
 
 #[test]
 fn borrowed_storage_observations_follow_atomic_transitions_and_actual_token_release() {
-    with_operation(|operation, _key, _polls| {
+    with_operation(|operation, _key, _polls, keys| {
+        let phase = keys.phase;
+        let storage_key = keys.dimension;
         operation
             .with_exclusive_execution::<_, StoreInvocationError>(|context| {
-                let catalog = StoreSemanticCatalogId::new(*b"service-host-v1_", NonZeroU32::MIN);
-                let phase = context
-                    .domain
-                    .try_admit_phase(crate::StorePhaseSemanticId::new(catalog, NonZeroU64::MIN))
-                    .unwrap();
-                let storage_key = context
-                    .domain
-                    .try_admit_dimension(StoreDimensionSemanticId::new(catalog, NonZeroU64::MIN))
-                    .unwrap();
                 let observation = context.storage_observation(storage_key)?;
                 let baseline = observation.live_bytes(context);
                 let mut reservation = context.ordinary_storage().reserve(phase, storage_key, 8)?;
@@ -619,17 +644,10 @@ fn borrowed_storage_observations_follow_atomic_transitions_and_actual_token_rele
 
 #[test]
 fn borrowed_storage_transition_keeps_the_original_retained_output_rejection() {
-    with_operation(|operation, _key, _polls| {
+    with_operation(|operation, _key, _polls, keys| {
+        let phase = keys.phase;
+        let storage_key = keys.dimension;
         let result = operation.with_exclusive_execution::<_, StoreInvocationError>(|context| {
-            let catalog = StoreSemanticCatalogId::new(*b"service-host-v1_", NonZeroU32::MIN);
-            let phase = context
-                .domain
-                .try_admit_phase(crate::StorePhaseSemanticId::new(catalog, NonZeroU64::MIN))
-                .unwrap();
-            let storage_key = context
-                .domain
-                .try_admit_dimension(StoreDimensionSemanticId::new(catalog, NonZeroU64::MIN))
-                .unwrap();
             let observation = context.storage_observation(storage_key)?;
             let baseline = observation.live_bytes(context);
             let mut retained = context
@@ -658,9 +676,74 @@ fn borrowed_storage_transition_keeps_the_original_retained_output_rejection() {
 }
 
 #[test]
+fn missing_and_foreign_service_storage_labels_fail_before_side_effects() {
+    let catalog = StoreSemanticCatalogId::new(*b"service-host-v1_", NonZeroU32::MIN);
+    let foreign_domain = StoreKeyDomain::try_new(catalog).unwrap();
+    let foreign_phase = foreign_domain
+        .try_admit_phase(crate::StorePhaseSemanticId::new(catalog, NonZeroU64::MIN))
+        .unwrap();
+    let foreign_dimension = foreign_domain
+        .try_admit_dimension(StoreDimensionSemanticId::new(catalog, NonZeroU64::MIN))
+        .unwrap();
+    for (reject_phase, foreign) in [(false, false), (true, false), (false, true), (true, true)] {
+        with_operation(|operation, key, polls, keys| {
+            let rejected_phase = if foreign {
+                foreign_phase
+            } else {
+                keys.missing_phase
+            };
+            let rejected_dimension = if foreign {
+                foreign_dimension
+            } else {
+                keys.missing_dimension
+            };
+            let expected = StoreRuntimeError::Ledger(if reject_phase {
+                LedgerCause::UnknownPhase
+            } else {
+                LedgerCause::UnknownDimension {
+                    dimension: rejected_dimension,
+                }
+            });
+            let result = operation.with_exclusive_execution::<_, StoreInvocationError>(|context| {
+                let observation = context.storage_observation(keys.dimension)?;
+                let before_live = observation.live_bytes(context);
+                let before_work = context.work_counters(key)?;
+                let before_share_work = context.work_counters(keys.dimension)?;
+                let before_account = context.parts.account.snapshot();
+                let before_debt = context.parts.ordinary.debt.get();
+                let before_polls = polls.load(Ordering::SeqCst);
+                let result = context.services().reserve_retained(
+                    if reject_phase {
+                        rejected_phase
+                    } else {
+                        keys.phase
+                    },
+                    if reject_phase {
+                        keys.dimension
+                    } else {
+                        rejected_dimension
+                    },
+                    8,
+                    1,
+                );
+                assert_eq!(result.as_ref().err(), Some(&expected));
+                assert_eq!(observation.live_bytes(context), before_live);
+                assert_eq!(context.work_counters(key)?, before_work);
+                assert_eq!(context.work_counters(keys.dimension)?, before_share_work);
+                assert_eq!(context.parts.account.snapshot(), before_account);
+                assert_eq!(context.parts.ordinary.debt.get(), before_debt);
+                assert_eq!(polls.load(Ordering::SeqCst), before_polls);
+                result.map(|reservation| reservation.release_storage(()))
+            });
+            assert_eq!(result, Err(expected));
+        });
+    }
+}
+
+#[test]
 fn service_regions_poll_only_at_actual_service_frontiers() {
     let token = CancellationToken::new();
-    with_cancellable_operation(token.clone(), |operation, key, polls| {
+    with_cancellable_operation(token.clone(), |operation, key, polls, _storage| {
         let boundary = StoreImporterBoundary::default();
         assert!(boundary.begin());
         token.cancel();
@@ -694,7 +777,7 @@ fn service_regions_poll_only_at_actual_service_frontiers() {
 
 #[test]
 fn direct_service_admission_retains_attempts_and_latches_limit_failure() {
-    with_operation(|operation, key, polls| {
+    with_operation(|operation, key, polls, _storage| {
         operation.admit_service_work([key, key], [2, 3]).unwrap();
         let context = operation.invocation_context(None).unwrap();
         assert_eq!(context.work_counters(key).unwrap(), (5, 0, 0));
@@ -719,7 +802,7 @@ fn direct_service_admission_retains_attempts_and_latches_limit_failure() {
 #[test]
 fn direct_service_admission_checks_control_before_work() {
     let token = CancellationToken::new();
-    with_cancellable_operation(token.clone(), |operation, key, polls| {
+    with_cancellable_operation(token.clone(), |operation, key, polls, _storage| {
         token.cancel();
         assert!(matches!(
             operation.admit_service_work([key], [513]),
@@ -733,7 +816,7 @@ fn direct_service_admission_checks_control_before_work() {
 
 #[test]
 fn service_return_does_not_classify_unwind_owned_by_the_registry() {
-    with_operation(|operation, key, _polls| {
+    with_operation(|operation, key, _polls, _storage| {
         let boundary = StoreImporterBoundary::default();
         assert!(boundary.begin());
         let context = operation.invocation_context(Some(&boundary)).unwrap();
@@ -770,7 +853,7 @@ fn service_semantic_error_keeps_its_owner_and_stops_later_borrows_without_pollin
             Self::Runtime(cause)
         }
     }
-    with_operation(|operation, _key, polls| {
+    with_operation(|operation, _key, polls, _storage| {
         let boundary = StoreImporterBoundary::default();
         assert!(boundary.begin());
         let identity = std::rc::Rc::new(());
@@ -797,7 +880,7 @@ fn service_semantic_error_keeps_its_owner_and_stops_later_borrows_without_pollin
 
 #[test]
 fn service_region_guard_records_unwind_before_any_action_without_classifying_it() {
-    with_operation(|operation, _key, _polls| {
+    with_operation(|operation, _key, _polls, _storage| {
         let boundary = StoreImporterBoundary::default();
         assert!(boundary.begin());
         let context = operation.invocation_context(Some(&boundary)).unwrap();

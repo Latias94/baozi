@@ -19,8 +19,9 @@ pub(crate) struct ImportStoreServices<'loan, 'op> {
         ImportOperationOwner,
         ImportProgressPhase,
         ImportProgressUnit,
+        ImportLedgerPhase,
+        ImportDimension,
     >,
-    vocabulary: &'loan ImportStoreVocabulary,
 }
 
 impl<'loan, 'op> ImportStoreServices<'loan, 'op> {
@@ -31,24 +32,19 @@ impl<'loan, 'op> ImportStoreServices<'loan, 'op> {
             ImportOperationOwner,
             ImportProgressPhase,
             ImportProgressUnit,
+            ImportLedgerPhase,
+            ImportDimension,
         >,
-        vocabulary: &'loan ImportStoreVocabulary,
     ) -> Self {
-        Self { raw, vocabulary }
-    }
-
-    fn runtime_error(&self, cause: StoreInvocationError) -> ImportStoreHostError {
-        project_store_runtime_error(self.vocabulary, cause)
+        Self { raw }
     }
 
     pub(crate) fn ordinary(&mut self) -> ImportOrdinaryStorage<'_, 'op> {
-        ImportOrdinaryStorage::new(self.raw.ordinary_storage(), self.vocabulary)
+        ImportOrdinaryStorage::new(self.raw.ordinary_storage())
     }
 
     pub(crate) fn poll(&mut self) -> Result<(), ImportStoreHostError> {
-        self.raw
-            .checkpoint()
-            .map_err(|cause| self.runtime_error(cause))
+        self.raw.checkpoint().map_err(ImportStoreHostError::from)
     }
 
     pub(crate) fn report_progress(
@@ -60,7 +56,7 @@ impl<'loan, 'op> ImportStoreServices<'loan, 'op> {
     ) -> Result<(), ImportStoreHostError> {
         self.raw
             .report_progress(phase, unit, completed, total)
-            .map_err(|cause| self.runtime_error(cause))
+            .map_err(ImportStoreHostError::from)
     }
 
     pub(crate) fn reserve(
@@ -81,13 +77,8 @@ impl<'loan, 'op> ImportStoreServices<'loan, 'op> {
     ) -> Result<ImportStoreReservation, ImportStoreHostError> {
         let raw = self
             .raw
-            .reserve_retained(
-                self.vocabulary.phase(phase),
-                self.vocabulary.dimension(dimension),
-                bytes,
-                allocations,
-            )
-            .map_err(|cause| self.runtime_error(cause))?;
+            .reserve_retained(phase, dimension, bytes, allocations)
+            .map_err(ImportStoreHostError::from)?;
         Ok(ImportStoreReservation {
             raw: Some(raw),
             bytes,
@@ -107,7 +98,7 @@ impl<'loan, 'op> ImportStoreServices<'loan, 'op> {
                     .expect("a live import reservation owns its backing"),
                 bytes,
             )
-            .map_err(|cause| self.runtime_error(cause))?;
+            .map_err(ImportStoreHostError::from)?;
         reservation.bytes = bytes;
         Ok(())
     }
@@ -118,8 +109,8 @@ impl<'loan, 'op> ImportStoreServices<'loan, 'op> {
         amount: u64,
     ) -> Result<(), ImportStoreHostError> {
         self.raw
-            .charge_attempted([self.vocabulary.dimension(dimension)], [amount])
-            .map_err(|cause| self.runtime_error(cause))
+            .charge_attempted([dimension], [amount])
+            .map_err(ImportStoreHostError::from)
     }
 
     pub(crate) fn charge_consumed(
@@ -128,8 +119,8 @@ impl<'loan, 'op> ImportStoreServices<'loan, 'op> {
         amount: u64,
     ) -> Result<(), ImportStoreHostError> {
         self.raw
-            .complete_observed([self.vocabulary.dimension(dimension)], [amount])
-            .map_err(|cause| self.runtime_error(cause))
+            .complete_observed([dimension], [amount])
+            .map_err(ImportStoreHostError::from)
     }
 
     pub(crate) fn charge_observed_batch<const N: usize>(
@@ -138,10 +129,10 @@ impl<'loan, 'op> ImportStoreServices<'loan, 'op> {
     ) -> Result<(), ImportStoreHostError> {
         self.raw
             .charge_observed(
-                charges.map(|(dimension, _)| self.vocabulary.dimension(dimension)),
+                charges.map(|(dimension, _)| dimension),
                 charges.map(|(_, amount)| amount),
             )
-            .map_err(|cause| self.runtime_error(cause))
+            .map_err(ImportStoreHostError::from)
     }
 
     pub(crate) fn charge_consumed_batch<const N: usize>(
@@ -150,10 +141,10 @@ impl<'loan, 'op> ImportStoreServices<'loan, 'op> {
     ) -> Result<(), ImportStoreHostError> {
         self.raw
             .complete_direct(
-                charges.map(|(dimension, _)| self.vocabulary.dimension(dimension)),
+                charges.map(|(dimension, _)| dimension),
                 charges.map(|(_, amount)| amount),
             )
-            .map_err(|cause| self.runtime_error(cause))
+            .map_err(ImportStoreHostError::from)
     }
 }
 
@@ -164,8 +155,9 @@ pub(crate) struct ImportOrdinaryStorage<'b, 'op: 'b> {
         ImportOperationOwner,
         ImportProgressPhase,
         ImportProgressUnit,
+        ImportLedgerPhase,
+        ImportDimension,
     >,
-    vocabulary: &'b ImportStoreVocabulary,
 }
 impl<'b, 'op: 'b> ImportOrdinaryStorage<'b, 'op> {
     pub(crate) fn new(
@@ -175,15 +167,14 @@ impl<'b, 'op: 'b> ImportOrdinaryStorage<'b, 'op> {
             ImportOperationOwner,
             ImportProgressPhase,
             ImportProgressUnit,
+            ImportLedgerPhase,
+            ImportDimension,
         >,
-        vocabulary: &'b ImportStoreVocabulary,
     ) -> Self {
-        Self { raw, vocabulary }
+        Self { raw }
     }
     pub(crate) fn poll(&mut self) -> Result<(), ImportStoreHostError> {
-        self.raw
-            .checkpoint()
-            .map_err(|cause| project_store_runtime_error(self.vocabulary, cause))
+        self.raw.checkpoint().map_err(ImportStoreHostError::from)
     }
     pub(crate) fn reserve(
         &mut self,
@@ -193,12 +184,8 @@ impl<'b, 'op: 'b> ImportOrdinaryStorage<'b, 'op> {
     ) -> Result<ImportStoreReservation, ImportStoreHostError> {
         let raw = self
             .raw
-            .reserve(
-                self.vocabulary.phase(phase),
-                self.vocabulary.dimension(dimension),
-                bytes,
-            )
-            .map_err(|cause| project_store_runtime_error(self.vocabulary, cause))?;
+            .reserve(phase, dimension, bytes)
+            .map_err(ImportStoreHostError::from)?;
         Ok(ImportStoreReservation {
             raw: Some(raw),
             bytes,
@@ -217,18 +204,20 @@ impl<'b, 'op: 'b> ImportOrdinaryStorage<'b, 'op> {
                     .expect("a live import reservation owns its backing"),
                 bytes,
             )
-            .map_err(|cause| project_store_runtime_error(self.vocabulary, cause))?;
+            .map_err(ImportStoreHostError::from)?;
         reservation.bytes = bytes;
         Ok(())
     }
 }
 
 pub(crate) enum ImportExecutionFailure<E> {
-    Runtime(StoreInvocationError),
+    Runtime(StoreInvocationError<ImportLedgerPhase, ImportDimension>),
     Owned(E),
 }
-impl<E> From<StoreInvocationError> for ImportExecutionFailure<E> {
-    fn from(cause: StoreInvocationError) -> Self {
+impl<E> From<StoreInvocationError<ImportLedgerPhase, ImportDimension>>
+    for ImportExecutionFailure<E>
+{
+    fn from(cause: StoreInvocationError<ImportLedgerPhase, ImportDimension>) -> Self {
         Self::Runtime(cause)
     }
 }
@@ -241,12 +230,14 @@ impl ImportStoreReservation {
             ImportOperationOwner,
             ImportProgressPhase,
             ImportProgressUnit,
+            ImportLedgerPhase,
+            ImportDimension,
         >,
-        phase: StorePhaseKey,
-        dimension: StoreDimensionKey,
+        phase: ImportLedgerPhase,
+        dimension: ImportDimension,
         bytes: u64,
         allocations: u64,
-    ) -> Result<Self, StoreInvocationError> {
+    ) -> Result<Self, StoreInvocationError<ImportLedgerPhase, ImportDimension>> {
         let raw = storage.reserve(phase, dimension, bytes, allocations)?;
         Ok(Self {
             raw: Some(raw),
@@ -262,9 +253,11 @@ impl ImportStoreReservation {
             ImportOperationOwner,
             ImportProgressPhase,
             ImportProgressUnit,
+            ImportLedgerPhase,
+            ImportDimension,
         >,
         bytes: u64,
-    ) -> Result<(), StoreInvocationError> {
+    ) -> Result<(), StoreInvocationError<ImportLedgerPhase, ImportDimension>> {
         storage.resize(
             self.raw
                 .as_mut()
@@ -282,17 +275,14 @@ impl ImportStoreSessionOwner {
         charges: [(ImportDimension, u64); N],
     ) -> Result<(), ImportStoreHostError> {
         self.check_execution_running()?;
-        let ImportStoreSessionData {
-            operation,
-            vocabulary,
-            ..
-        } = &mut self.storage[0];
-        operation
+        self.storage[0]
+            .operation
             .admit_service_work(
-                charges.map(|(dimension, _)| vocabulary.dimension(dimension)),
+                charges.map(|(dimension, _)| dimension),
                 charges.map(|(_, amount)| amount),
+                charges.map(|(dimension, _)| dimension as usize),
             )
-            .map_err(|cause| project_store_runtime_error(vocabulary, cause))
+            .map_err(ImportStoreHostError::from)
     }
 
     pub(crate) fn with_root_execution<R, E: From<ImportStoreHostError>>(
@@ -303,38 +293,40 @@ impl ImportStoreSessionOwner {
         let data = &mut self.storage[0];
         let ImportStoreSessionData {
             operation,
-            vocabulary,
             importer_boundary,
             ..
         } = data;
         operation
             .with_root_execution(importer_boundary, |numeric| {
-                action(&mut super::ImportRootExecution::new(numeric, vocabulary))
+                action(&mut super::ImportRootExecution::new(numeric))
                     .map_err(ImportExecutionFailure::Owned)
             })
             .map_err(|cause| match cause {
                 ImportExecutionFailure::Owned(cause) => cause,
-                ImportExecutionFailure::Runtime(cause) => {
-                    project_store_runtime_error(vocabulary, cause).into()
-                }
+                ImportExecutionFailure::Runtime(cause) => ImportStoreHostError::from(cause).into(),
             })
     }
 
     pub(crate) fn parser_runtime_failure(
         &self,
-        cause: StoreInvocationError,
+        cause: StoreInvocationError<ImportLedgerPhase, ImportDimension>,
         terminal: &std::cell::RefCell<Option<ScopeAbortCause>>,
     ) -> crate::ParseFailure {
-        let cause = project_store_runtime_error(&self.storage[0].vocabulary, cause)
-            .into_scope_abort_cause();
+        let cause = ImportStoreHostError::from(cause).into_scope_abort_cause();
         crate::scope::latch_abort(terminal, cause)
     }
 
     pub(crate) fn with_service_execution<R, E>(
         &mut self,
         action: impl for<'op> FnOnce(
-            &mut StoreInvocation<'op, ImportOperationOwner, ImportProgressPhase, ImportProgressUnit>,
-            &ImportStoreVocabulary,
+            &mut StoreInvocation<
+                'op,
+                ImportOperationOwner,
+                ImportProgressPhase,
+                ImportProgressUnit,
+                ImportLedgerPhase,
+                ImportDimension,
+            >,
         ) -> Result<R, ImportExecutionFailure<E>>,
     ) -> Result<R, ImportExecutionFailure<E>> {
         if !matches!(
@@ -349,11 +341,10 @@ impl ImportStoreSessionOwner {
         let data = &mut self.storage[0];
         let ImportStoreSessionData {
             operation,
-            vocabulary,
             importer_boundary,
             ..
         } = data;
-        operation.with_service_execution(importer_boundary, |numeric| action(numeric, vocabulary))
+        operation.with_service_execution(importer_boundary, action)
     }
 
     pub(crate) fn with_failure_storage<R>(
@@ -365,18 +356,18 @@ impl ImportStoreSessionOwner {
                 ImportOperationOwner,
                 ImportProgressPhase,
                 ImportProgressUnit,
+                ImportLedgerPhase,
+                ImportDimension,
             >,
-            &ImportStoreVocabulary,
         ) -> R,
-    ) -> Result<R, StoreInvocationError> {
+    ) -> Result<R, StoreInvocationError<ImportLedgerPhase, ImportDimension>> {
         let ImportStoreSessionData {
             operation,
-            vocabulary,
             importer_boundary,
             ..
         } = &mut self.storage[0];
         operation.with_service_execution(importer_boundary, |numeric| {
-            Ok(action(numeric.failure_storage(), vocabulary))
+            Ok(action(numeric.failure_storage()))
         })
     }
 }

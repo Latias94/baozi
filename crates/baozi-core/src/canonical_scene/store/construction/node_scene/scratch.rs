@@ -1,11 +1,10 @@
-use std::num::NonZeroU64;
+use std::{fmt::Debug, num::NonZeroU64};
 
 use baozi_operation::__retained_store_integration::authority::{
     RetainedStoreReservation, StoreOutputExecution,
 };
 use baozi_operation::{
     CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StorePlanError, StoreRuntimeError,
-    StoreWorkError,
 };
 
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
@@ -356,14 +355,16 @@ pub(in crate::canonical_scene::store) struct NodeSceneMeteredValidationScratch<'
     pub(in crate::canonical_scene::store) profile: ProfileMeteredScratch<'scratch>,
 }
 
-impl<O> ScopedNodeSceneValidationScratchOwner<RetainedStoreReservation<O>>
+impl<O, P, D> ScopedNodeSceneValidationScratchOwner<RetainedStoreReservation<O, P, D>>
 where
     O: OperationOwner,
+    P: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Ord + Debug + Send + Sync + 'static,
 {
     pub(in crate::canonical_scene::store) fn try_allocate<PP, U>(
-        execution: &mut StoreOutputExecution<'_, O, PP, U>,
+        execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
         plan: NodeSceneValidationScratchPlan,
-    ) -> Result<Self, StoreRuntimeError>
+    ) -> Result<Self, StoreRuntimeError<P, D>>
     where
         PP: ProgressPhase,
         U: ProgressUnit,
@@ -407,9 +408,9 @@ impl<R> ScopedNodeSceneValidationScratchOwner<R> {
         &mut self,
         session: &mut C,
         plan: NodeSceneValidationScratchPlan,
-    ) -> Result<bool, StoreWorkError>
+    ) -> Result<bool, C::Error>
     where
-        C: TypedStorageValidationControl<Error = StoreWorkError>,
+        C: TypedStorageValidationControl,
     {
         macro_rules! initialize {
             ($field:ident, $value:expr) => {
@@ -456,7 +457,7 @@ impl ScratchCapacityPlan {
         self.count
     }
 
-    fn capacity_plan<T>(self) -> Result<CapacityPlan, StoreRuntimeError> {
+    fn capacity_plan<T, P, D>(self) -> Result<CapacityPlan, StoreRuntimeError<P, D>> {
         let plan = CapacityPlan::for_type::<T>(0, 0, self.count)
             .map_err(|_| StoreRuntimeError::Plan(StorePlanError::SizeOverflow))?;
         if plan.envelope_delta_bytes().ok() != Some(self.envelope_bytes) {
@@ -478,8 +479,8 @@ fn scratch_capacity_plan<T>(count: usize) -> Result<ScratchCapacityPlan, StorePl
     })
 }
 
-fn allocate_scratch<T>(plan: ScratchCapacityPlan) -> Result<Vec<T>, StoreRuntimeError> {
-    let plan = plan.capacity_plan::<T>()?;
+fn allocate_scratch<T, P, D>(plan: ScratchCapacityPlan) -> Result<Vec<T>, StoreRuntimeError<P, D>> {
+    let plan = plan.capacity_plan::<T, P, D>()?;
     plan.verify_preflight(0, 0)
         .map_err(|_| StoreRuntimeError::Plan(StorePlanError::SizeOverflow))?;
     let mut values = Vec::new();
@@ -489,11 +490,11 @@ fn allocate_scratch<T>(plan: ScratchCapacityPlan) -> Result<Vec<T>, StoreRuntime
     Ok(values)
 }
 
-fn qualified_bytes<T>(
+fn qualified_bytes<T, P, D>(
     plan: ScratchCapacityPlan,
     values: &Vec<T>,
-) -> Result<u64, StoreRuntimeError> {
-    plan.capacity_plan::<T>()?
+) -> Result<u64, StoreRuntimeError<P, D>> {
+    plan.capacity_plan::<T, P, D>()?
         .finish(values.len(), values.capacity())
         .map_err(|_| StoreRuntimeError::Plan(StorePlanError::SizeOverflow))
 }
@@ -503,9 +504,9 @@ fn initialize_scratch_values<C, T>(
     values: &mut Vec<T>,
     plan: ScratchCapacityPlan,
     value: T,
-) -> Result<bool, StoreWorkError>
+) -> Result<bool, C::Error>
 where
-    C: TypedStorageValidationControl<Error = StoreWorkError>,
+    C: TypedStorageValidationControl,
     T: Copy,
 {
     if !values.is_empty() || values.capacity() < plan.desired_capacity() {

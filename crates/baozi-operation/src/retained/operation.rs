@@ -308,10 +308,10 @@ where
 impl<O, P, PP, U, D> OperationInvocation<O, P, PP, U, D>
 where
     O: OperationOwner,
-    P: TerminalEvidenceKey,
+    P: Copy + Ord,
     PP: ProgressPhase,
     U: ProgressUnit,
-    D: TerminalEvidenceKey + fmt::Debug,
+    D: Copy + Ord + fmt::Debug,
 {
     fn preflight_exclusive(&self) -> Result<(), ExecutionError<D>> {
         self.lifecycle.preflight_exclusive(

@@ -44,9 +44,11 @@ impl<'session, T> SessionVec<'session, T> {
             ImportOperationOwner,
             ImportProgressPhase,
             ImportProgressUnit,
+            ImportLedgerPhase,
+            ImportDimension,
         >,
-        phase: StorePhaseKey,
-        dimension: StoreDimensionKey,
+        phase: ImportLedgerPhase,
+        dimension: ImportDimension,
         required_capacity: usize,
     ) {
         assert!(
@@ -75,10 +77,8 @@ fn staged_animation_descriptors_borrow_outer_payloads_before_complete_submission
         ImportParserOutcome::Accepted,
         |owner, _account| {
             let issuer = DependencyOriginIssuer::new();
-            let storage_phase = owner
-                .vocabulary
-                .phase(ImportLedgerPhase::FormatNormalization);
-            let storage_dimension = owner.vocabulary.dimension(ImportDimension::ScratchBytes);
+            let storage_phase = ImportLedgerPhase::FormatNormalization;
+            let storage_dimension = ImportDimension::ScratchBytes;
             let (times, values) = with_execution(owner, |exec| {
                 let mut times = SessionVec::new(&issuer);
                 times.reserve_capacity(

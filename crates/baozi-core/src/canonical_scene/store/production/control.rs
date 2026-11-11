@@ -4,11 +4,15 @@
 )]
 
 use std::error::Error;
+use std::fmt::Debug;
 
 use baozi_operation::__retained_store_integration::authority::{
     RetainedStoreReservation, StoreOutputExecution,
 };
-use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
+use baozi_operation::{
+    OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey, StorePhaseKey,
+    StoreRuntimeError,
+};
 
 use crate::SceneValidationWork;
 
@@ -67,36 +71,49 @@ pub(in crate::canonical_scene::store) trait CanonicalAuthoringControl {
 /// their scheduling shape without introducing a second work counter or permitting scratch work to
 /// cross a pending cancellation checkpoint. The execution borrow stays inside the authoring
 /// callback while reservations remain owned by the resulting private plans.
-pub(in crate::canonical_scene::store) struct ScopedAuthoringControl<'borrow, 'op, O, PP, U>
-where
+pub(in crate::canonical_scene::store) struct ScopedAuthoringControl<
+    'borrow,
+    'op,
+    O,
+    PP,
+    U,
+    P = StorePhaseKey,
+    D = StoreDimensionKey,
+> where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
+    P: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Ord + Debug + Send + Sync + 'static,
 {
-    execution: &'borrow mut StoreOutputExecution<'op, O, PP, U>,
+    execution: &'borrow mut StoreOutputExecution<'op, O, PP, U, P, D>,
 }
 
-impl<'borrow, 'op, O, PP, U> ScopedAuthoringControl<'borrow, 'op, O, PP, U>
+impl<'borrow, 'op, O, PP, U, P, D> ScopedAuthoringControl<'borrow, 'op, O, PP, U, P, D>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
+    P: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Ord + Debug + Send + Sync + 'static,
 {
     pub(in crate::canonical_scene::store) const fn new(
-        execution: &'borrow mut StoreOutputExecution<'op, O, PP, U>,
+        execution: &'borrow mut StoreOutputExecution<'op, O, PP, U, P, D>,
     ) -> Self {
         Self { execution }
     }
 }
 
-impl<O, PP, U> CanonicalAuthoringControl for ScopedAuthoringControl<'_, '_, O, PP, U>
+impl<O, PP, U, P, D> CanonicalAuthoringControl for ScopedAuthoringControl<'_, '_, O, PP, U, P, D>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
+    P: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Ord + Debug + Send + Sync + 'static,
 {
-    type Error = StoreRuntimeError;
-    type Reservation = RetainedStoreReservation<O>;
+    type Error = StoreRuntimeError<P, D>;
+    type Reservation = RetainedStoreReservation<O, P, D>;
 
     fn poll(&mut self) -> Result<(), Self::Error> {
         self.execution.checkpoint().map_err(StoreRuntimeError::from)

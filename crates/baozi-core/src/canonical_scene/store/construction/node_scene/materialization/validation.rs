@@ -15,9 +15,12 @@ use crate::canonical_scene::store::production::{
     SpatialAuthoringSemanticError,
 };
 
-pub(super) fn scene_validation_error(
-    cause: &super::NodeSceneConstructionRejection<super::StoreRuntimeError>,
-) -> Option<SceneValidationError> {
+pub(super) fn scene_validation_error<E>(
+    cause: &super::NodeSceneConstructionRejection<E>,
+) -> Option<SceneValidationError>
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
     use super::NodeSceneConstructionRejection as Rejection;
     use crate::canonical_scene::store::production::{
         AnimationAuthoringFailure, AppearanceAuthoringFailure, DeformationAuthoringFailure,

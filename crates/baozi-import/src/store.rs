@@ -6,27 +6,22 @@ mod scene_activation;
 pub(crate) use execution::{ImportExecutionFailure, ImportOrdinaryStorage, ImportStoreServices};
 
 use std::fmt;
-use std::num::{NonZeroU32, NonZeroU64};
 
 use baozi_core::{SceneValidationLimits, ValidatedScene as CanonicalValidatedScene};
 use baozi_operation::__retained_store_integration::authority::{
     DirectStoreOperation, RetainedStoreDimensionState, RetainedStoreReservation,
-    RetainedStoreSharePlan, StoreImporterBoundary, StoreOutputPolicy,
+    RetainedStoreSharePlan, StoreExecutionPolicy, StoreImporterBoundary,
 };
 use baozi_operation::{
     ControlCause, DimensionPolicy, LedgerCause, LedgerLimits, LedgerLimitsError,
-    PhysicalStorageAccount, StoreDimensionKey, StoreDimensionSemanticId, StoreDimensionSnapshot,
-    StoreKeyDomain, StoreKeyDomainCreateError, StoreLedgerEvidence, StoreLedgerPlan,
-    StoreLedgerPlanError, StorePhaseKey, StorePhaseSemanticId, StorePhaseSnapshot,
-    StorePreparationFailureClass, StorePrepareError, StoreRuntimeError, StoreSemanticCatalogId,
-    StoreTerminalCause,
+    PhysicalStorageAccount, StorePrepareError, StoreRuntimeError,
 };
 
 use crate::error::ScopeAbortCause;
 use crate::ledger::ImportOperationControl;
 use crate::ledger::{
-    ImportDimension, ImportLedgerPhase, ImportOperationOwner, ImportProgressPhase,
-    ImportProgressUnit,
+    ImportDimension, ImportLedgerPhase, ImportLedgerSnapshot, ImportOperationOwner,
+    ImportProgressPhase, ImportProgressUnit,
 };
 use crate::limits::ResourceLimits;
 use crate::metered_storage::AccountedVec;
@@ -35,391 +30,13 @@ pub(crate) use scene_activation::{
     ImportParserOutcome, ImportStoreFinish, ImportStoreSceneBoundary, finish_scene,
 };
 
-const IMPORT_STORE_CATALOG: StoreSemanticCatalogId = StoreSemanticCatalogId::new(
-    *b"baozi-import-led",
-    NonZeroU32::new(5).expect("the import semantic catalog revision is nonzero"),
-);
-const IMPORT_DIMENSION_COUNT: usize = ImportDimension::DependencyAcquisitionWork as usize + 1;
-const IMPORT_STORE_TERMINAL_DIMENSION_COUNT: usize = 2;
-#[cfg(test)]
-const IMPORT_STORE_EVIDENCE_DIMENSION_COUNT: usize =
-    IMPORT_DIMENSION_COUNT + IMPORT_STORE_TERMINAL_DIMENSION_COUNT;
-
-type ImportStoreOperation =
-    DirectStoreOperation<ImportOperationOwner, ImportProgressPhase, ImportProgressUnit>;
-
-/// Import-owned terminal classification copied from the unique ledger header.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ImportStoreTerminalCause {
-    Success,
-    Failure {
-        class: ImportStoreTerminalFailureClass,
-        code: u32,
-    },
-}
-
-impl ImportStoreTerminalCause {
-    pub(crate) const fn class(self) -> ImportStoreTerminalClass {
-        match self {
-            Self::Success => ImportStoreTerminalClass::Success,
-            Self::Failure { class, .. } => match class {
-                ImportStoreTerminalFailureClass::Requested => ImportStoreTerminalClass::Requested,
-                ImportStoreTerminalFailureClass::Control => ImportStoreTerminalClass::Control,
-                ImportStoreTerminalFailureClass::ProductGraph => {
-                    ImportStoreTerminalClass::ProductGraph
-                }
-                ImportStoreTerminalFailureClass::Ledger => ImportStoreTerminalClass::Ledger,
-            },
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn code(self) -> Option<u32> {
-        match self {
-            Self::Success => None,
-            Self::Failure { code, .. } => Some(code),
-        }
-    }
-}
-
-/// Import-owned flattened terminal class for reporting and outcome projection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ImportStoreTerminalClass {
-    Success,
-    Requested,
-    Control,
-    ProductGraph,
-    Ledger,
-}
-
-/// Import-owned failure class copied from the ledger's first terminal cause.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ImportStoreTerminalFailureClass {
-    Requested,
-    Control,
-    ProductGraph,
-    Ledger,
-}
-
-/// Import-owned identity for the terminal-only retained-store dimensions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ImportStoreTerminalDimension {
-    LedgerStorage,
-    ScenePublications,
-}
-
-impl ImportStoreTerminalDimension {
-    const ALL: [Self; IMPORT_STORE_TERMINAL_DIMENSION_COUNT] =
-        [Self::LedgerStorage, Self::ScenePublications];
-
-    const fn semantic_id(self) -> StoreDimensionSemanticId {
-        match self {
-            Self::LedgerStorage => LEDGER_STORAGE_SEMANTIC,
-            Self::ScenePublications => SCENE_PUBLICATIONS_SEMANTIC,
-        }
-    }
-}
-
-/// Import-owned copied accounting for one terminal phase.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ImportStorePhaseEvidence {
-    phase: ImportLedgerPhase,
-    current_live_bytes: u64,
-    peak_live_bytes: u64,
-}
-
-impl ImportStorePhaseEvidence {
-    fn from_store(phase: ImportLedgerPhase, snapshot: StorePhaseSnapshot) -> Self {
-        Self {
-            phase,
-            current_live_bytes: snapshot.current_live_bytes(),
-            peak_live_bytes: snapshot.peak_live_bytes(),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn phase(self) -> ImportLedgerPhase {
-        self.phase
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn current_live_bytes(self) -> u64 {
-        self.current_live_bytes
-    }
-}
-
-/// Import-owned copied accounting for one producer-visible import dimension.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ImportStoreDimensionEvidence {
-    dimension: ImportDimension,
-    attempted: u64,
-    consumed: u64,
-    current_live_bytes: u64,
-    peak_live_bytes: u64,
-    pending_publication: u64,
-    committed: u64,
-    committed_canonical_output: u64,
-    published_outcome_evidence: u64,
-}
-
-impl ImportStoreDimensionEvidence {
-    fn from_store(dimension: ImportDimension, snapshot: StoreDimensionSnapshot) -> Self {
-        Self {
-            dimension,
-            attempted: snapshot.attempted(),
-            consumed: snapshot.consumed(),
-            current_live_bytes: snapshot.current_live_bytes(),
-            peak_live_bytes: snapshot.peak_live_bytes(),
-            pending_publication: snapshot.pending_publication(),
-            committed: snapshot.committed(),
-            committed_canonical_output: snapshot.committed_canonical_output(),
-            published_outcome_evidence: snapshot.published_outcome_evidence(),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn dimension(self) -> ImportDimension {
-        self.dimension
-    }
-
-    pub(crate) const fn attempted(self) -> u64 {
-        self.attempted
-    }
-
-    pub(crate) const fn consumed(self) -> u64 {
-        self.consumed
-    }
-
-    pub(crate) const fn current_live_bytes(self) -> u64 {
-        self.current_live_bytes
-    }
-
-    pub(crate) const fn peak_live_bytes(self) -> u64 {
-        self.peak_live_bytes
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn pending_publication(self) -> u64 {
-        self.pending_publication
-    }
-
-    pub(crate) const fn committed(self) -> u64 {
-        self.committed
-    }
-
-    pub(crate) const fn published_outcome_evidence(self) -> u64 {
-        self.published_outcome_evidence
-    }
-}
-
-/// Import-owned copied accounting for one terminal-only dimension.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ImportStoreTerminalDimensionEvidence {
-    dimension: ImportStoreTerminalDimension,
-    attempted: u64,
-    consumed: u64,
-    current_live_bytes: u64,
-    peak_live_bytes: u64,
-    pending_publication: u64,
-    committed: u64,
-    committed_canonical_output: u64,
-    published_outcome_evidence: u64,
-}
-
-impl ImportStoreTerminalDimensionEvidence {
-    fn from_store(
-        dimension: ImportStoreTerminalDimension,
-        snapshot: StoreDimensionSnapshot,
-    ) -> Self {
-        Self {
-            dimension,
-            attempted: snapshot.attempted(),
-            consumed: snapshot.consumed(),
-            current_live_bytes: snapshot.current_live_bytes(),
-            peak_live_bytes: snapshot.peak_live_bytes(),
-            pending_publication: snapshot.pending_publication(),
-            committed: snapshot.committed(),
-            committed_canonical_output: snapshot.committed_canonical_output(),
-            published_outcome_evidence: snapshot.published_outcome_evidence(),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn dimension(self) -> ImportStoreTerminalDimension {
-        self.dimension
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn current_live_bytes(self) -> u64 {
-        self.current_live_bytes
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn pending_publication(self) -> u64 {
-        self.pending_publication
-    }
-
-    pub(crate) const fn committed_canonical_output(self) -> u64 {
-        self.committed_canonical_output
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn published_outcome_evidence(self) -> u64 {
-        self.published_outcome_evidence
-    }
-}
-
-/// Import-owned immutable projection of one real canonical Scene terminal.
-///
-/// Owns the already retained frozen ledger. Accounting access projects one row at a time through
-/// the complete import semantic catalog, without a second full copy of every dimension.
-/// No raw retained-store key, domain, or ledger authority escapes this value.
-pub(crate) struct ImportStoreTerminalEvidence {
-    cause: ImportStoreTerminalCause,
-    last_completed_phase: Option<ImportLedgerPhase>,
-    current_live_bytes: u64,
-    peak_live_bytes: u64,
-    active_reservations: u64,
-    current_administrative_bytes: u64,
-    peak_administrative_bytes: u64,
-    ledger: StoreLedgerEvidence,
-}
-
-impl ImportStoreTerminalEvidence {
-    fn from_admitted_ledger(evidence: StoreLedgerEvidence) -> Self {
-        let header = evidence.header();
-        let cause = import_terminal_cause(header.terminal_cause());
-        let last_completed_phase = header.last_completed_phase().map(|semantic| {
-            ImportLedgerPhase::ALL
-                .into_iter()
-                .find(|phase| import_phase_semantic_id(*phase) == semantic)
-                .expect("the admitted immutable Import catalog contains every completed phase")
-        });
-
-        Self {
-            cause,
-            last_completed_phase,
-            current_live_bytes: header.current_live_bytes(),
-            peak_live_bytes: header.peak_live_bytes(),
-            active_reservations: header.active_reservations(),
-            current_administrative_bytes: header.current_administrative_bytes(),
-            peak_administrative_bytes: header.peak_administrative_bytes(),
-            ledger: evidence,
-        }
-    }
-
-    pub(crate) const fn cause(&self) -> ImportStoreTerminalCause {
-        self.cause
-    }
-
-    pub(crate) const fn last_completed_phase(&self) -> Option<ImportLedgerPhase> {
-        self.last_completed_phase
-    }
-
-    pub(crate) const fn current_live_bytes(&self) -> u64 {
-        self.current_live_bytes
-    }
-
-    pub(crate) const fn peak_live_bytes(&self) -> u64 {
-        self.peak_live_bytes
-    }
-
-    pub(crate) const fn active_reservations(&self) -> u64 {
-        self.active_reservations
-    }
-
-    pub(crate) const fn current_administrative_bytes(&self) -> u64 {
-        self.current_administrative_bytes
-    }
-
-    pub(crate) const fn peak_administrative_bytes(&self) -> u64 {
-        self.peak_administrative_bytes
-    }
-
-    #[cfg(test)]
-    pub(crate) fn phases(&self) -> [ImportStorePhaseEvidence; ImportLedgerPhase::ALL.len()] {
-        ImportLedgerPhase::ALL.map(|phase| {
-            self.phase(phase)
-                .expect("the immutable terminal catalog was validated at handoff")
-        })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn dimensions(&self) -> [ImportStoreDimensionEvidence; IMPORT_DIMENSION_COUNT] {
-        ImportDimension::ALL.map(|dimension| {
-            self.dimension(dimension)
-                .expect("the immutable terminal catalog was validated at handoff")
-        })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn terminal_dimensions(
-        &self,
-    ) -> [ImportStoreTerminalDimensionEvidence; IMPORT_STORE_TERMINAL_DIMENSION_COUNT] {
-        ImportStoreTerminalDimension::ALL.map(|dimension| {
-            self.terminal_dimension(dimension)
-                .expect("the immutable terminal catalog was validated at handoff")
-        })
-    }
-
-    fn phase(&self, phase: ImportLedgerPhase) -> Option<ImportStorePhaseEvidence> {
-        self.ledger
-            .phase_by_semantic(import_phase_semantic_id(phase))
-            .map(|row| ImportStorePhaseEvidence::from_store(phase, row))
-    }
-
-    pub(crate) fn dimension(
-        &self,
-        dimension: ImportDimension,
-    ) -> Option<ImportStoreDimensionEvidence> {
-        self.ledger
-            .dimension_by_semantic(import_dimension_semantic_id(dimension))
-            .map(|row| ImportStoreDimensionEvidence::from_store(dimension, row))
-    }
-
-    fn terminal_dimension(
-        &self,
-        dimension: ImportStoreTerminalDimension,
-    ) -> Option<ImportStoreTerminalDimensionEvidence> {
-        self.ledger
-            .dimension_by_semantic(dimension.semantic_id())
-            .map(|row| ImportStoreTerminalDimensionEvidence::from_store(dimension, row))
-    }
-
-    pub(crate) fn committed_scene_publications(&self) -> u64 {
-        self.terminal_dimension(ImportStoreTerminalDimension::ScenePublications)
-            .expect("the immutable terminal catalog was validated at handoff")
-            .committed_canonical_output()
-    }
-}
-
-impl fmt::Debug for ImportStoreTerminalEvidence {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ImportStoreTerminalEvidence")
-            .field("header", &self.ledger.header())
-            .finish_non_exhaustive()
-    }
-}
-
-impl PartialEq for ImportStoreTerminalEvidence {
-    fn eq(&self, other: &Self) -> bool {
-        self.ledger.header() == other.ledger.header()
-            && ImportLedgerPhase::ALL
-                .into_iter()
-                .all(|phase| self.phase(phase) == other.phase(phase))
-            && ImportDimension::ALL
-                .into_iter()
-                .all(|dimension| self.dimension(dimension) == other.dimension(dimension))
-            && ImportStoreTerminalDimension::ALL
-                .into_iter()
-                .all(|dimension| {
-                    self.terminal_dimension(dimension) == other.terminal_dimension(dimension)
-                })
-    }
-}
-
-impl Eq for ImportStoreTerminalEvidence {}
+type ImportStoreOperation = DirectStoreOperation<
+    ImportOperationOwner,
+    ImportProgressPhase,
+    ImportProgressUnit,
+    ImportLedgerPhase,
+    ImportDimension,
+>;
 
 /// Selects which pre-terminal cause remains authoritative after a failed import.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -438,10 +55,10 @@ pub(crate) enum ImportStoreFailureCauseAuthority {
 pub(crate) enum ImportStoreTerminalOutcome {
     Success {
         scene: CanonicalValidatedScene,
-        evidence: ImportStoreTerminalEvidence,
+        evidence: ImportLedgerSnapshot,
     },
     Failure {
-        evidence: ImportStoreTerminalEvidence,
+        evidence: ImportLedgerSnapshot,
         control_cause: Option<ControlCause>,
         cause_authority: ImportStoreFailureCauseAuthority,
     },
@@ -449,7 +66,7 @@ pub(crate) enum ImportStoreTerminalOutcome {
 
 #[cfg(test)]
 impl ImportStoreTerminalOutcome {
-    fn evidence(&self) -> &ImportStoreTerminalEvidence {
+    fn evidence(&self) -> &ImportLedgerSnapshot {
         match self {
             Self::Success { evidence, .. } | Self::Failure { evidence, .. } => evidence,
         }
@@ -457,12 +74,6 @@ impl ImportStoreTerminalOutcome {
 
     fn is_success(&self) -> bool {
         matches!(self, Self::Success { .. })
-    }
-
-    fn ledger_evidence(&self) -> &StoreLedgerEvidence {
-        match self {
-            Self::Success { evidence, .. } | Self::Failure { evidence, .. } => &evidence.ledger,
-        }
     }
 
     fn control_cause(&self) -> Option<&ControlCause> {
@@ -473,32 +84,8 @@ impl ImportStoreTerminalOutcome {
     }
 }
 
-fn import_terminal_cause(cause: StoreTerminalCause) -> ImportStoreTerminalCause {
-    match cause {
-        StoreTerminalCause::Success => ImportStoreTerminalCause::Success,
-        StoreTerminalCause::Failure(cause) => {
-            let class = import_terminal_failure_class(cause.class());
-            ImportStoreTerminalCause::Failure {
-                class,
-                code: cause.code(),
-            }
-        }
-    }
-}
-
-fn import_terminal_failure_class(
-    class: StorePreparationFailureClass,
-) -> ImportStoreTerminalFailureClass {
-    match class {
-        StorePreparationFailureClass::Requested => ImportStoreTerminalFailureClass::Requested,
-        StorePreparationFailureClass::Control => ImportStoreTerminalFailureClass::Control,
-        StorePreparationFailureClass::ProductGraph => ImportStoreTerminalFailureClass::ProductGraph,
-        StorePreparationFailureClass::Ledger => ImportStoreTerminalFailureClass::Ledger,
-    }
-}
-
 pub(crate) struct ImportStoreReservation {
-    raw: Option<RetainedStoreReservation<ImportOperationOwner>>,
+    raw: Option<RetainedStoreReservation<ImportOperationOwner, ImportLedgerPhase, ImportDimension>>,
     bytes: u64,
 }
 
@@ -535,154 +122,9 @@ impl Drop for ImportStoreReservation {
     }
 }
 
-const LEDGER_STORAGE_SEMANTIC: StoreDimensionSemanticId = StoreDimensionSemanticId::new(
-    IMPORT_STORE_CATALOG,
-    NonZeroU64::new(IMPORT_DIMENSION_COUNT as u64 + 1)
-        .expect("the ledger-storage semantic id is nonzero"),
-);
-const SCENE_PUBLICATIONS_SEMANTIC: StoreDimensionSemanticId = StoreDimensionSemanticId::new(
-    IMPORT_STORE_CATALOG,
-    NonZeroU64::new(IMPORT_DIMENSION_COUNT as u64 + 3)
-        .expect("the Scene-publications semantic id is nonzero"),
-);
-/// Complete host-minted mapping from import semantics to one operation retained-store domain.
-///
-/// The process-local keys are crate-private and never become stable identity. The matching
-/// [`StoreKeyDomain`] is consumed into the plan's [`StoreLedgerPlan`], which retains the
-/// authority anchor for the operation lifetime.
-pub(crate) struct ImportStoreVocabulary {
-    phases: [(ImportLedgerPhase, StorePhaseKey); ImportLedgerPhase::ALL.len()],
-    dimensions: [(ImportDimension, StoreDimensionKey); IMPORT_DIMENSION_COUNT],
-    ledger_storage: StoreDimensionKey,
-    scene_publications: StoreDimensionKey,
-}
-
-impl ImportStoreVocabulary {
-    fn try_admit(domain: &StoreKeyDomain) -> Result<Self, ImportStorePlanError> {
-        let phases = [
-            admit_phase(domain, ImportLedgerPhase::PrimarySnapshot)?,
-            admit_phase(domain, ImportLedgerPhase::Detection)?,
-            admit_phase(domain, ImportLedgerPhase::DependencyAcquisition)?,
-            admit_phase(domain, ImportLedgerPhase::BackendDecode)?,
-            admit_phase(domain, ImportLedgerPhase::FormatNormalization)?,
-            admit_phase(domain, ImportLedgerPhase::SceneConstruction)?,
-            admit_phase(domain, ImportLedgerPhase::Validation)?,
-            admit_phase(domain, ImportLedgerPhase::OutcomeFinalization)?,
-        ];
-        let dimensions = [
-            admit_dimension(domain, ImportDimension::AssetOpen)?,
-            admit_dimension(domain, ImportDimension::DependencyReference)?,
-            admit_dimension(domain, ImportDimension::PrimaryBytes)?,
-            admit_dimension(domain, ImportDimension::DependencyBytes)?,
-            admit_dimension(domain, ImportDimension::TotalAssetBytes)?,
-            admit_dimension(domain, ImportDimension::DataUriBytes)?,
-            admit_dimension(domain, ImportDimension::DiagnosticCount)?,
-            admit_dimension(domain, ImportDimension::DiagnosticBytes)?,
-            admit_dimension(domain, ImportDimension::DecodedTextBytes)?,
-            admit_dimension(domain, ImportDimension::LineIndexBytes)?,
-            admit_dimension(domain, ImportDimension::RecoveryCount)?,
-            admit_dimension(domain, ImportDimension::RecoveryRawBytes)?,
-            admit_dimension(domain, ImportDimension::LossEvidenceCount)?,
-            admit_dimension(domain, ImportDimension::LossEvidenceBytes)?,
-            admit_dimension(domain, ImportDimension::SourceScopeRecordCount)?,
-            admit_dimension(domain, ImportDimension::SourceScopeItemCount)?,
-            admit_dimension(domain, ImportDimension::SourceScopeDetailCount)?,
-            admit_dimension(domain, ImportDimension::SourceScopeDetailBytes)?,
-            admit_dimension(domain, ImportDimension::SourceScopeDigestBytes)?,
-            admit_dimension(domain, ImportDimension::DetectionWork)?,
-            admit_dimension(domain, ImportDimension::WorkUnits)?,
-            admit_dimension(domain, ImportDimension::Tokens)?,
-            admit_dimension(domain, ImportDimension::Records)?,
-            admit_dimension(domain, ImportDimension::Meshes)?,
-            admit_dimension(domain, ImportDimension::Vertices)?,
-            admit_dimension(domain, ImportDimension::Faces)?,
-            admit_dimension(domain, ImportDimension::GraphNodes)?,
-            admit_dimension(domain, ImportDimension::GraphEdges)?,
-            admit_dimension(domain, ImportDimension::GraphDepth)?,
-            admit_dimension(domain, ImportDimension::GraphWork)?,
-            admit_dimension(domain, ImportDimension::ResourceGraphNodes)?,
-            admit_dimension(domain, ImportDimension::ResourceGraphRelations)?,
-            admit_dimension(domain, ImportDimension::ResourceGraphWork)?,
-            admit_dimension(domain, ImportDimension::Primitives)?,
-            admit_dimension(domain, ImportDimension::AttributeStreams)?,
-            admit_dimension(domain, ImportDimension::Solids)?,
-            admit_dimension(domain, ImportDimension::DecodeWork)?,
-            admit_dimension(domain, ImportDimension::ScratchBytes)?,
-            admit_dimension(domain, ImportDimension::CanonicalNodes)?,
-            admit_dimension(domain, ImportDimension::CanonicalPrimitives)?,
-            admit_dimension(domain, ImportDimension::AttributeCells)?,
-            admit_dimension(domain, ImportDimension::TopologyCells)?,
-            admit_dimension(domain, ImportDimension::InfluenceCells)?,
-            admit_dimension(domain, ImportDimension::MorphCells)?,
-            admit_dimension(domain, ImportDimension::AnimationCells)?,
-            admit_dimension(domain, ImportDimension::CanonicalStringBytes)?,
-            admit_dimension(domain, ImportDimension::CanonicalPayloadBytes)?,
-            admit_dimension(domain, ImportDimension::CanonicalOutputBytes)?,
-            admit_dimension(domain, ImportDimension::ArchiveBytes)?,
-            admit_dimension(domain, ImportDimension::CompressedBytes)?,
-            admit_dimension(domain, ImportDimension::DecompressedBytes)?,
-            admit_dimension(domain, ImportDimension::DependencyAcquisitionWork)?,
-        ];
-        let ledger_storage = domain
-            .try_admit_dimension(LEDGER_STORAGE_SEMANTIC)
-            .ok_or(ImportStorePlanError::KeyAdmissionInvariant)?;
-        let scene_publications = domain
-            .try_admit_dimension(SCENE_PUBLICATIONS_SEMANTIC)
-            .ok_or(ImportStorePlanError::KeyAdmissionInvariant)?;
-        Ok(Self {
-            phases,
-            dimensions,
-            ledger_storage,
-            scene_publications,
-        })
-    }
-
-    pub(crate) fn phase(&self, phase: ImportLedgerPhase) -> StorePhaseKey {
-        self.phases[phase_index(phase)].1
-    }
-
-    pub(crate) fn dimension(&self, dimension: ImportDimension) -> StoreDimensionKey {
-        let index = dimension as usize;
-        debug_assert_eq!(self.dimensions[index].0, dimension);
-        self.dimensions[index].1
-    }
-
-    fn import_dimension(&self, key: StoreDimensionKey) -> Option<ImportDimension> {
-        self.dimensions
-            .iter()
-            .find_map(|(dimension, candidate)| (*candidate == key).then_some(*dimension))
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn ledger_storage_dimension(&self) -> StoreDimensionKey {
-        self.ledger_storage
-    }
-
-    pub(crate) const fn scene_publication_dimension(&self) -> StoreDimensionKey {
-        self.scene_publications
-    }
-
-    fn phase_keys(&self) -> [StorePhaseKey; ImportLedgerPhase::ALL.len()] {
-        self.phases.map(|(_, key)| key)
-    }
-
-    fn output_policy(&self) -> StoreOutputPolicy {
-        StoreOutputPolicy {
-            phase: self.phase(ImportLedgerPhase::SceneConstruction),
-            work_dimension: self.dimension(ImportDimension::WorkUnits),
-            scratch_dimension: self.dimension(ImportDimension::ScratchBytes),
-            retained_dimension: self.dimension(ImportDimension::CanonicalOutputBytes),
-            output_dimension: self.scene_publications,
-            evidence_dimension: self.ledger_storage,
-            semantic_bytes_dimension: Some(self.dimension(ImportDimension::CanonicalStringBytes)),
-        }
-    }
-}
-
 pub(crate) struct ImportStorePlan {
-    vocabulary: ImportStoreVocabulary,
-    ledger_plan: StoreLedgerPlan,
-    share_plan: RetainedStoreSharePlan,
+    limits: LedgerLimits<ImportDimension>,
+    share_plan: RetainedStoreSharePlan<ImportDimension>,
 }
 
 /// The original operation and core-owned Scene candidate for one import session.
@@ -699,7 +141,6 @@ pub(crate) struct ImportStoreSessionData {
     operation: ImportStoreOperation,
     pending: scene_activation::ImportPendingScene,
     submission_rejected: std::cell::Cell<bool>,
-    vocabulary: ImportStoreVocabulary,
     importer_boundary: StoreImporterBoundary,
 }
 
@@ -713,7 +154,7 @@ impl std::ops::Deref for ImportStoreSessionOwner {
 
 #[derive(Debug)]
 pub(crate) enum ImportStoreSessionStartError {
-    Start(StoreRuntimeError),
+    Start(StoreRuntimeError<ImportLedgerPhase, ImportDimension>),
     Storage(ScopeAbortCause),
 }
 
@@ -742,22 +183,31 @@ impl ImportStoreSessionOwner {
         account: PhysicalStorageAccount,
         plan: ImportStorePlan,
     ) -> Result<Self, ImportStoreSessionStartError> {
-        let ImportStorePlan {
-            vocabulary,
-            ledger_plan,
+        let ImportStorePlan { limits, share_plan } = plan;
+        let policy = StoreExecutionPolicy {
+            phase: ImportLedgerPhase::SceneConstruction,
+            work_dimension: ImportDimension::WorkUnits,
+            scratch_dimension: ImportDimension::ScratchBytes,
+            retained_dimension: ImportDimension::CanonicalOutputBytes,
+            semantic_bytes_dimension: Some(ImportDimension::CanonicalStringBytes),
+        };
+        let mut operation = ImportStoreOperation::try_new(
+            control,
+            limits,
+            &ImportLedgerPhase::ALL,
+            account,
             share_plan,
-        } = plan;
-        let policy = vocabulary.output_policy();
-        let mut operation =
-            ImportStoreOperation::try_new(control, ledger_plan, account, share_plan, policy)
-                .map_err(ImportStoreSessionStartError::Start)?;
+            policy,
+            ImportLedgerPhase::OutcomeFinalization,
+        )
+        .map_err(ImportStoreSessionStartError::Start)?;
         let mut storage = AccountedVec::new();
         storage
             .try_reserve_capacity(1, "import-session-state", |bytes| {
                 operation
                     .reserve_initial_storage(
-                        vocabulary.phase(ImportLedgerPhase::PrimarySnapshot),
-                        vocabulary.dimension(ImportDimension::ScratchBytes),
+                        ImportLedgerPhase::PrimarySnapshot,
+                        ImportDimension::ScratchBytes,
                         bytes,
                         1,
                     )
@@ -765,16 +215,13 @@ impl ImportStoreSessionOwner {
                         raw: Some(raw),
                         bytes,
                     })
-                    .map_err(|cause| {
-                        project_store_runtime_error(&vocabulary, cause).into_scope_abort_cause()
-                    })
+                    .map_err(|cause| ImportStoreHostError::from(cause).into_scope_abort_cause())
             })
             .map_err(ImportStoreSessionStartError::Storage)?;
         storage.push_reserved_infallible(ImportStoreSessionData {
             operation,
             pending: scene_activation::ImportPendingScene::Unsubmitted,
             submission_rejected: std::cell::Cell::new(false),
-            vocabulary,
             importer_boundary: StoreImporterBoundary::default(),
         });
         Ok(Self { storage })
@@ -806,7 +253,7 @@ impl ImportStoreSessionOwner {
         }
         data.operation
             .check_execution_running()
-            .map_err(|cause| project_store_runtime_error(&data.vocabulary, cause))
+            .map_err(ImportStoreHostError::from)
     }
 
     pub(crate) fn begin_importer_boundary(&self) -> bool {
@@ -843,9 +290,7 @@ impl ImportStoreSessionOwner {
         ) {
             return Ok(());
         }
-        data.operation
-            .poll()
-            .map_err(|cause| project_store_runtime_error(&data.vocabulary, cause))
+        data.operation.poll().map_err(ImportStoreHostError::from)
     }
 }
 
@@ -985,249 +430,53 @@ impl std::error::Error for ImportStoreHostError {
     }
 }
 
-pub(crate) fn project_store_runtime_error(
-    vocabulary: &ImportStoreVocabulary,
-    cause: StoreRuntimeError,
-) -> ImportStoreHostError {
-    match cause {
-        StoreRuntimeError::Control(cause) => ImportStoreHostError::Control(cause),
-        StoreRuntimeError::Ledger(cause) => match project_store_ledger_cause(vocabulary, cause) {
-            Some(cause) => ImportStoreHostError::Ledger(cause),
-            None => ImportStoreHostError::Contract {
-                code: "import-store-ledger-dimension-projection",
+impl From<StoreRuntimeError<ImportLedgerPhase, ImportDimension>> for ImportStoreHostError {
+    fn from(cause: StoreRuntimeError<ImportLedgerPhase, ImportDimension>) -> Self {
+        match cause {
+            StoreRuntimeError::Control(cause) => Self::Control(cause),
+            StoreRuntimeError::Ledger(cause) => Self::Ledger(cause),
+            StoreRuntimeError::ObservedWorkOutstanding => Self::Contract {
+                code: "import-store-observed-work-outstanding",
             },
-        },
-        StoreRuntimeError::ObservedWorkOutstanding => ImportStoreHostError::Contract {
-            code: "import-store-observed-work-outstanding",
-        },
-        StoreRuntimeError::ObservedWorkExceedsAdmitted => ImportStoreHostError::Contract {
-            code: "import-store-observed-work-overrun",
-        },
-        StoreRuntimeError::ObservedWorkIncomplete => ImportStoreHostError::Contract {
-            code: "import-store-observed-work-incomplete",
-        },
-        _ => ImportStoreHostError::Contract {
-            code: "import-store-runtime-contract",
-        },
+            StoreRuntimeError::ObservedWorkExceedsAdmitted => Self::Contract {
+                code: "import-store-observed-work-overrun",
+            },
+            StoreRuntimeError::ObservedWorkIncomplete => Self::Contract {
+                code: "import-store-observed-work-incomplete",
+            },
+            _ => Self::Contract {
+                code: "import-store-runtime-contract",
+            },
+        }
     }
-}
-
-fn project_store_ledger_cause(
-    vocabulary: &ImportStoreVocabulary,
-    cause: LedgerCause<StoreDimensionKey>,
-) -> Option<LedgerCause<ImportDimension>> {
-    let dimension = |key| vocabulary.import_dimension(key);
-    Some(match cause {
-        LedgerCause::UnknownDimension { dimension: key } => LedgerCause::UnknownDimension {
-            dimension: dimension(key)?,
-        },
-        LedgerCause::UnknownPhase => LedgerCause::UnknownPhase,
-        LedgerCause::DuplicatePhase => LedgerCause::DuplicatePhase,
-        LedgerCause::OwnerIdentityExhausted => LedgerCause::OwnerIdentityExhausted,
-        LedgerCause::DimensionPolicyShapeMismatch { dimension: key } => {
-            LedgerCause::DimensionPolicyShapeMismatch {
-                dimension: dimension(key)?,
-            }
-        }
-        LedgerCause::DimensionNotReservable { dimension: key } => {
-            LedgerCause::DimensionNotReservable {
-                dimension: dimension(key)?,
-            }
-        }
-        LedgerCause::ArithmeticOverflow {
-            class,
-            dimension: key,
-        } => LedgerCause::ArithmeticOverflow {
-            class,
-            dimension: dimension(key)?,
-        },
-        LedgerCause::LimitExceeded {
-            class,
-            dimension: key,
-            value,
-            limit,
-        } => LedgerCause::LimitExceeded {
-            class,
-            dimension: dimension(key)?,
-            value,
-            limit,
-        },
-        LedgerCause::ConsumedExceedsAttempted {
-            dimension: key,
-            consumed,
-            attempted,
-        } => LedgerCause::ConsumedExceedsAttempted {
-            dimension: dimension(key)?,
-            consumed,
-            attempted,
-        },
-        LedgerCause::ConsumedBatchOutOfOrder {
-            previous,
-            dimension: key,
-        } => LedgerCause::ConsumedBatchOutOfOrder {
-            previous: dimension(previous)?,
-            dimension: dimension(key)?,
-        },
-        LedgerCause::OwnerMismatch => LedgerCause::OwnerMismatch,
-        LedgerCause::InactiveReservation => LedgerCause::InactiveReservation,
-        LedgerCause::InactiveLinearWorkPermit => LedgerCause::InactiveLinearWorkPermit,
-        LedgerCause::SplitExceedsReservation {
-            requested,
-            available,
-        } => LedgerCause::SplitExceedsReservation {
-            requested,
-            available,
-        },
-        LedgerCause::PublicationAlreadyPending => LedgerCause::PublicationAlreadyPending,
-        LedgerCause::PublicationAlreadyCompleted => LedgerCause::PublicationAlreadyCompleted,
-        LedgerCause::InactivePublication => LedgerCause::InactivePublication,
-        LedgerCause::PublicationLiveMismatch {
-            transaction_bytes,
-            ledger_bytes,
-        } => LedgerCause::PublicationLiveMismatch {
-            transaction_bytes,
-            ledger_bytes,
-        },
-        LedgerCause::LiveReservationsRemain { bytes } => {
-            LedgerCause::LiveReservationsRemain { bytes }
-        }
-        LedgerCause::ActiveReservationsRemain { count } => {
-            LedgerCause::ActiveReservationsRemain { count }
-        }
-        LedgerCause::OutstandingLinearWorkPermits { count } => {
-            LedgerCause::OutstandingLinearWorkPermits { count }
-        }
-        LedgerCause::PendingPublicationsRemain => LedgerCause::PendingPublicationsRemain,
-        LedgerCause::Evidence { cause } => LedgerCause::Evidence { cause },
-        LedgerCause::FinalSnapshotShapeMismatch => LedgerCause::FinalSnapshotShapeMismatch,
-        _ => return None,
-    })
 }
 
 pub(crate) fn try_import_store_plan(
     limits: &ResourceLimits,
 ) -> Result<ImportStorePlan, ImportStorePlanError> {
-    let policies = ImportDimension::ALL.map(|dimension| dimension.policy(limits));
-    let domain =
-        StoreKeyDomain::try_new(IMPORT_STORE_CATALOG).map_err(ImportStorePlanError::KeyDomain)?;
-    let vocabulary = ImportStoreVocabulary::try_admit(&domain)?;
-    let scene_publication_policy = DimensionPolicy::counter(0, 0, 1);
-    let ledger_storage_policy = DimensionPolicy::reservable_bytes(0, 0, 0, limits.max_live_bytes);
-    let store_limits = LedgerLimits::new(
+    let ledger_limits = LedgerLimits::new(
         limits.max_live_bytes,
-        vocabulary
-            .dimensions
-            .iter()
-            .zip(policies)
-            .map(|((_, key), policy)| (*key, policy))
-            .chain([
-                (vocabulary.ledger_storage, ledger_storage_policy),
-                (
-                    vocabulary.scene_publication_dimension(),
-                    scene_publication_policy,
-                ),
-            ]),
+        ImportDimension::ALL.map(|dimension| (dimension, dimension.policy(limits))),
     )
-    .map_err(ImportStorePlanError::StoreLedgerLimits)?;
-    let phase_keys = vocabulary.phase_keys();
-    let ledger_plan = StoreLedgerPlan::try_new(domain, store_limits, &phase_keys)
-        .map_err(ImportStorePlanError::LedgerPlan)?;
-    let share_plan = RetainedStoreSharePlan::new(
-        vocabulary.dimension(ImportDimension::WorkUnits),
-        vocabulary.dimension(ImportDimension::WorkUnits),
-    );
+    .map_err(ImportStorePlanError::LedgerLimits)?;
+    let share_plan =
+        RetainedStoreSharePlan::new(ImportDimension::WorkUnits, ImportDimension::WorkUnits);
     Ok(ImportStorePlan {
-        vocabulary,
-        ledger_plan,
+        limits: ledger_limits,
         share_plan,
     })
 }
 
-fn admit_phase(
-    domain: &StoreKeyDomain,
-    phase: ImportLedgerPhase,
-) -> Result<(ImportLedgerPhase, StorePhaseKey), ImportStorePlanError> {
-    let key = domain
-        .try_admit_phase(import_phase_semantic_id(phase))
-        .ok_or(ImportStorePlanError::KeyAdmissionInvariant)?;
-    Ok((phase, key))
-}
-
-fn admit_dimension(
-    domain: &StoreKeyDomain,
-    dimension: ImportDimension,
-) -> Result<(ImportDimension, StoreDimensionKey), ImportStorePlanError> {
-    let key = domain
-        .try_admit_dimension(import_dimension_semantic_id(dimension))
-        .ok_or(ImportStorePlanError::KeyAdmissionInvariant)?;
-    Ok((dimension, key))
-}
-
-const fn import_phase_semantic_id(phase: ImportLedgerPhase) -> StorePhaseSemanticId {
-    let local = match phase {
-        ImportLedgerPhase::PrimarySnapshot => 1,
-        ImportLedgerPhase::Detection => 2,
-        ImportLedgerPhase::DependencyAcquisition => 3,
-        ImportLedgerPhase::BackendDecode => 4,
-        ImportLedgerPhase::FormatNormalization => 5,
-        ImportLedgerPhase::SceneConstruction => 6,
-        ImportLedgerPhase::Validation => 7,
-        ImportLedgerPhase::OutcomeFinalization => 8,
-    };
-    StorePhaseSemanticId::new(
-        IMPORT_STORE_CATALOG,
-        NonZeroU64::new(local).expect("import phase semantic ids are nonzero"),
-    )
-}
-
-const fn import_dimension_semantic_id(dimension: ImportDimension) -> StoreDimensionSemanticId {
-    StoreDimensionSemanticId::new(
-        IMPORT_STORE_CATALOG,
-        NonZeroU64::new(dimension as u64 + 1).expect("import dimension semantic ids are nonzero"),
-    )
-}
-
-const fn phase_index(phase: ImportLedgerPhase) -> usize {
-    match phase {
-        ImportLedgerPhase::PrimarySnapshot => 0,
-        ImportLedgerPhase::Detection => 1,
-        ImportLedgerPhase::DependencyAcquisition => 2,
-        ImportLedgerPhase::BackendDecode => 3,
-        ImportLedgerPhase::FormatNormalization => 4,
-        ImportLedgerPhase::SceneConstruction => 5,
-        ImportLedgerPhase::Validation => 6,
-        ImportLedgerPhase::OutcomeFinalization => 7,
-    }
-}
-
 #[derive(Debug)]
 pub(crate) enum ImportStorePlanError {
-    KeyDomain(StoreKeyDomainCreateError),
-    KeyAdmissionInvariant,
-    StoreLedgerLimits(LedgerLimitsError<StoreDimensionKey>),
-    LedgerPlan(StoreLedgerPlanError),
+    LedgerLimits(LedgerLimitsError<ImportDimension>),
 }
 
 impl fmt::Display for ImportStorePlanError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::KeyDomain(cause) => {
-                write!(formatter, "cannot create import store domain: {cause}")
-            }
-            Self::KeyAdmissionInvariant => {
-                formatter.write_str("cannot admit the normalized import store vocabulary")
-            }
-            Self::StoreLedgerLimits(cause) => {
-                write!(
-                    formatter,
-                    "cannot map import policy into store limits: {cause}"
-                )
-            }
-            Self::LedgerPlan(cause) => {
-                write!(
-                    formatter,
-                    "cannot freeze the import store ledger plan: {cause}"
-                )
+            Self::LedgerLimits(cause) => {
+                write!(formatter, "cannot build import ledger limits: {cause}")
             }
         }
     }
@@ -1236,10 +485,7 @@ impl fmt::Display for ImportStorePlanError {
 impl std::error::Error for ImportStorePlanError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::KeyDomain(cause) => Some(cause),
-            Self::StoreLedgerLimits(cause) => Some(cause),
-            Self::LedgerPlan(cause) => Some(cause),
-            Self::KeyAdmissionInvariant => None,
+            Self::LedgerLimits(cause) => Some(cause),
         }
     }
 }
@@ -1267,10 +513,22 @@ mod tests {
     use baozi_core::SceneValidationLimits;
     use baozi_operation::{
         CancellationOrigin, CancellationSignal, PhysicalStorageAccountFactory,
-        PhysicalStorageAccountFactoryLimits, PhysicalStorageAccountLimits, StoreTerminalCause,
+        PhysicalStorageAccountFactoryLimits, PhysicalStorageAccountLimits,
     };
 
-    use crate::ledger::ImportOperationControl;
+    use crate::ledger::{
+        ImportOperationControl, ImportTerminalCause, ImportTerminalFailure,
+        ImportTerminalFailureClass,
+    };
+
+    pub(super) fn terminal_failure(evidence: &ImportLedgerSnapshot) -> ImportTerminalFailure {
+        match evidence.terminal_cause() {
+            ImportTerminalCause::Failure(failure) => failure,
+            ImportTerminalCause::Success => {
+                panic!("the operation must retain its original failure")
+            }
+        }
+    }
 
     #[test]
     fn retained_session_owner_has_a_bounded_inline_stack_footprint() {
@@ -1372,12 +630,11 @@ mod tests {
         dimension: ImportDimension,
         amount: u64,
     ) {
-        let key = owner.storage[0].vocabulary.dimension(dimension);
         with_root(owner, |exec| {
             let layout = exec
                 .raw
-                .bind_group([key])
-                .expect("the observed prefix must bind the real store key");
+                .bind_group([dimension])
+                .expect("the observed prefix must bind the original import row");
             exec.raw
                 .charge_observed_bound(layout, [amount])
                 .expect("the observed prefix must complete on the real operation");
@@ -1499,49 +756,44 @@ mod tests {
     }
 
     #[test]
-    fn plan_maps_the_complete_import_vocabulary_into_one_store_domain() {
-        assert_eq!(IMPORT_STORE_CATALOG.namespace(), *b"baozi-import-led");
-        assert_eq!(IMPORT_STORE_CATALOG.revision().get(), 5);
-        let plan = try_import_store_plan(&ResourceLimits::default())
-            .expect("default import store plan must be valid");
-        let ImportStorePlan {
-            vocabulary,
-            ledger_plan,
-            share_plan: _,
-        } = plan;
-
-        assert_eq!(ledger_plan.phase_count(), ImportLedgerPhase::ALL.len());
-        assert_eq!(
-            ledger_plan.dimension_count(),
-            IMPORT_STORE_EVIDENCE_DIMENSION_COUNT
+    fn snapshot_backing_is_admitted_against_the_real_scratch_budget_before_callbacks() {
+        let limits = ResourceLimits {
+            max_live_bytes: 0,
+            ..ResourceLimits::default()
+        };
+        let callbacks = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&callbacks);
+        let control = ImportOperationControl::default().with_progress_observer(
+            move |_: baozi_operation::ProgressEvent<ImportProgressPhase, ImportProgressUnit>| {
+                observed.fetch_add(1, Ordering::AcqRel);
+                baozi_operation::ProgressDecision::Continue
+            },
         );
-        for (phase, key) in vocabulary.phases {
-            assert_eq!(
-                ledger_plan.domain().resolve_phase(key),
-                Some(import_phase_semantic_id(phase))
-            );
-        }
-        for ((dimension, key), expected) in
-            vocabulary.dimensions.into_iter().zip(ImportDimension::ALL)
-        {
-            assert_eq!(dimension, expected);
-            assert_eq!(
-                ledger_plan.domain().resolve_dimension(key),
-                Some(import_dimension_semantic_id(dimension))
-            );
-        }
-        assert_eq!(
-            ledger_plan
-                .domain()
-                .resolve_dimension(vocabulary.ledger_storage_dimension()),
-            Some(LEDGER_STORAGE_SEMANTIC)
+        let factory = PhysicalStorageAccountFactory::try_new(
+            PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
+        )
+        .unwrap();
+        let account = factory
+            .try_create_account(PhysicalStorageAccountLimits::new(u64::MAX, u64::MAX).unwrap())
+            .unwrap();
+        let result = ImportStoreSessionOwner::try_new(
+            control,
+            account,
+            try_import_store_plan(&limits).unwrap(),
         );
-        assert_eq!(
-            ledger_plan
-                .domain()
-                .resolve_dimension(vocabulary.scene_publication_dimension()),
-            Some(SCENE_PUBLICATIONS_SEMANTIC)
-        );
+        assert!(matches!(
+            result,
+            Err(ImportStoreSessionStartError::Start(StoreRuntimeError::Ledger(
+                LedgerCause::LimitExceeded {
+                    class: baozi_operation::CounterClass::Live,
+                    dimension: ImportDimension::ScratchBytes,
+                    value,
+                    limit: 0,
+                }
+            ))) if value > 0
+        ));
+        assert_eq!(callbacks.load(Ordering::Acquire), 0);
+        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 
     #[test]
@@ -1566,39 +818,32 @@ mod tests {
             },
         );
         let terminal = prepared.expect("the accepted centrally validated candidate must prepare");
-        let terminal_evidence = terminal.ledger_evidence();
-        assert!(
-            terminal.is_success(),
-            "NodeScene terminal cause: {:?}; work: {:?}; canonical: {:?}; evidence: {:?}",
-            terminal_evidence.header().terminal_cause(),
-            terminal_evidence
-                .dimension_by_semantic(import_dimension_semantic_id(ImportDimension::WorkUnits)),
-            terminal_evidence.dimension_by_semantic(SCENE_PUBLICATIONS_SEMANTIC),
-            terminal_evidence.dimension_by_semantic(LEDGER_STORAGE_SEMANTIC),
-        );
-        let evidence = terminal_evidence;
-        assert!(matches!(
-            evidence.header().terminal_cause(),
-            StoreTerminalCause::Success
-        ));
+        let evidence = terminal.evidence();
+        assert!(terminal.is_success(), "NodeScene terminal: {evidence:?}");
+        assert_eq!(evidence.terminal_cause(), ImportTerminalCause::Success);
         let detection = evidence
-            .dimension_by_semantic(import_dimension_semantic_id(ImportDimension::DetectionWork))
+            .dimension(ImportDimension::DetectionWork)
             .expect("the terminal ledger retains producer work before Scene submission");
         assert_eq!(detection.attempted(), 1);
         assert_eq!(detection.consumed(), 1);
         let work = evidence
-            .dimension_by_semantic(import_dimension_semantic_id(ImportDimension::WorkUnits))
+            .dimension(ImportDimension::WorkUnits)
             .expect("the terminal ledger retains canonical work");
         assert!(work.attempted() > 0);
         assert_eq!(work.attempted(), work.consumed());
+        assert_eq!(evidence.committed_scene_publications(), 1);
         let canonical = evidence
-            .dimension_by_semantic(SCENE_PUBLICATIONS_SEMANTIC)
-            .expect("the terminal ledger retains the private canonical destination");
-        assert_eq!(canonical.committed_canonical_output(), 1);
-        let outcome_evidence = evidence
-            .dimension_by_semantic(LEDGER_STORAGE_SEMANTIC)
-            .expect("the terminal ledger retains the private evidence destination");
-        assert_eq!(outcome_evidence.published_outcome_evidence(), 0);
+            .dimension(ImportDimension::CanonicalOutputBytes)
+            .expect("the terminal ledger retains the actual output byte attribution");
+        assert!(canonical.peak_live_bytes() > 0);
+        assert_eq!(canonical.current_live_bytes(), 0);
+        assert_eq!(canonical.committed(), 0);
+        assert_eq!(canonical.published_outcome_evidence(), 0);
+        let scratch = evidence
+            .dimension(ImportDimension::ScratchBytes)
+            .expect("snapshot backing is admitted through the real scratch byte row");
+        assert!(scratch.peak_live_bytes() > 0);
+        assert_eq!(scratch.published_outcome_evidence(), 0);
 
         drop(terminal);
         assert_eq!(factory.snapshot().live_accounts(), 0);
@@ -1647,20 +892,24 @@ mod tests {
         let ImportStoreTerminalOutcome::Success { scene, evidence } = outcome else {
             panic!("the accepted candidate must preserve the successful Scene owners")
         };
-        assert_eq!(evidence.cause(), ImportStoreTerminalCause::Success);
+        assert_eq!(evidence.terminal_cause(), ImportTerminalCause::Success);
         assert_eq!(scene.node_count(), 2);
         assert_eq!(evidence.committed_scene_publications(), 1);
+        assert!(
+            evidence
+                .snapshot()
+                .phase(ImportLedgerPhase::OutcomeFinalization)
+                .unwrap()
+                .peak_live_bytes()
+                > 0
+        );
         assert_eq!(
             evidence
-                .terminal_dimension(ImportStoreTerminalDimension::LedgerStorage)
+                .dimension(ImportDimension::ScratchBytes)
                 .unwrap()
                 .published_outcome_evidence(),
             0,
         );
-        assert!(matches!(
-            evidence.ledger.header().terminal_cause(),
-            StoreTerminalCause::Success
-        ));
 
         assert_eq!(factory.snapshot().live_accounts(), 1);
         drop(scene);
@@ -1758,29 +1007,26 @@ mod tests {
             prepared.expect("an import without a Scene must prepare the failed direct operation");
         assert!(!terminal.is_success());
         assert!(matches!(
-            terminal.ledger_evidence().header().terminal_cause(),
-            StoreTerminalCause::Failure(cause)
+            terminal.evidence().terminal_cause(),
+            ImportTerminalCause::Failure(cause)
                 if cause.code() == IMPORT_SCENE_NOT_SUBMITTED_CODE
         ));
 
         let evidence = terminal.evidence();
         assert_eq!(
-            evidence.cause().class(),
-            ImportStoreTerminalClass::Requested
+            terminal_failure(evidence).class(),
+            ImportTerminalFailureClass::Requested
         );
         assert_eq!(
-            evidence.cause().code(),
-            Some(IMPORT_SCENE_NOT_SUBMITTED_CODE)
+            terminal_failure(evidence).code(),
+            IMPORT_SCENE_NOT_SUBMITTED_CODE
         );
         let detection = evidence
             .dimension(ImportDimension::DetectionWork)
             .expect("the terminal must retain pre-activation producer work");
         assert_eq!(detection.attempted(), 1);
         assert_eq!(detection.consumed(), 1);
-        let canonical = evidence
-            .terminal_dimension(ImportStoreTerminalDimension::ScenePublications)
-            .expect("the terminal must project the private canonical destination");
-        assert_eq!(canonical.committed_canonical_output(), 0);
+        assert_eq!(evidence.committed_scene_publications(), 0);
 
         drop(terminal);
         assert_eq!(factory.snapshot().live_accounts(), 0);
@@ -1834,57 +1080,46 @@ mod tests {
     }
 
     #[test]
-    fn terminal_projection_maps_the_complete_import_vocabulary() {
-        let (prepared, _account) = run_scene_body(
+    fn terminal_snapshot_contains_the_complete_fixed_rows_without_a_second_directory() {
+        let (prepared, factory) = run_scene_body(
             ResourceLimits::default(),
             ImportOperationControl::default(),
             ImportParserOutcome::Accepted,
-            |owner, _account| {
-                submit_two_node(owner)
-                    .expect("the import owner must activate the exact NodeScene request");
-            },
+            |owner, _| submit_two_node(owner).unwrap(),
         );
-        let terminal = prepared.expect("the accepted centrally validated candidate must prepare");
-
+        let terminal = prepared.unwrap();
         let evidence = terminal.evidence();
-        assert_eq!(evidence.cause(), ImportStoreTerminalCause::Success);
-        assert_eq!(evidence.cause().class(), ImportStoreTerminalClass::Success);
-        assert_eq!(evidence.cause().code(), None);
+        let snapshot = evidence.snapshot();
+        assert_eq!(evidence.terminal_cause(), ImportTerminalCause::Success);
         assert_eq!(evidence.current_live_bytes(), 0);
         assert_eq!(evidence.active_reservations(), 0);
-        assert_eq!(evidence.phases().len(), ImportLedgerPhase::ALL.len());
-        assert_eq!(evidence.dimensions().len(), ImportDimension::ALL.len());
-        assert_eq!(
-            evidence.terminal_dimensions().len(),
-            ImportStoreTerminalDimension::ALL.len()
+        assert_eq!(snapshot.phases().len(), ImportLedgerPhase::ALL.len());
+        assert_eq!(snapshot.dimensions().len(), ImportDimension::ALL.len());
+        assert!(
+            snapshot
+                .phases()
+                .map(|(phase, _)| phase)
+                .eq(ImportLedgerPhase::ALL)
         );
-        for expected_phase in ImportLedgerPhase::ALL {
-            let phase = evidence
-                .phase(expected_phase)
-                .expect("every import phase must be projected");
-            assert_eq!(phase.phase(), expected_phase);
-            assert_eq!(phase.current_live_bytes(), 0);
+        assert!(
+            snapshot
+                .dimensions()
+                .map(|(dimension, _)| dimension)
+                .eq(ImportDimension::ALL)
+        );
+        for (_, row) in snapshot.phases() {
+            assert_eq!(row.current_live_bytes(), 0);
         }
-        for dimension in ImportDimension::ALL {
-            let projected = evidence
-                .dimension(dimension)
-                .expect("every import dimension must be projected");
-            assert_eq!(projected.dimension(), dimension);
-            assert_eq!(projected.current_live_bytes(), 0);
-            assert_eq!(projected.pending_publication(), 0);
+        for (_, row) in snapshot.dimensions() {
+            assert_eq!(row.current_live_bytes(), 0);
+            assert_eq!(row.pending_publication(), 0);
         }
-        for dimension in ImportStoreTerminalDimension::ALL {
-            let projected = evidence
-                .terminal_dimension(dimension)
-                .expect("every terminal-only dimension must be projected");
-            assert_eq!(projected.dimension(), dimension);
-            assert_eq!(projected.current_live_bytes(), 0);
-            assert_eq!(projected.pending_publication(), 0);
-        }
+        drop(terminal);
+        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 
     #[test]
-    fn terminal_projection_preserves_original_cause_authority_for_a_rejected_parser() {
+    fn terminal_snapshot_preserves_original_cause_authority_for_a_rejected_parser() {
         let (prepared, _account) = run_scene_body(
             ResourceLimits::default(),
             ImportOperationControl::default(),
@@ -1895,19 +1130,12 @@ mod tests {
             },
         );
         let terminal = prepared.expect("a rejected parser must prepare its candidate as a failure");
-        let StoreTerminalCause::Failure(header_cause) =
-            terminal.ledger_evidence().header().terminal_cause()
-        else {
-            panic!("a rejected parser must publish a failure cause")
-        };
-
         let evidence = terminal.evidence();
         assert_eq!(
-            evidence.cause().class(),
-            ImportStoreTerminalClass::Requested
+            terminal_failure(evidence).class(),
+            ImportTerminalFailureClass::Requested
         );
-        assert_eq!(evidence.cause().code(), Some(header_cause.code()));
-        assert_eq!(header_cause.code(), 0x494d_0004);
+        assert_eq!(terminal_failure(evidence).code(), 0x494d_0004);
         assert!(matches!(
             &terminal,
             ImportStoreTerminalOutcome::Failure {
@@ -1918,7 +1146,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_projection_reads_requested_cause_from_authoring_rejection() {
+    fn terminal_snapshot_reads_requested_cause_from_authoring_rejection() {
         let (prepared, _account) = run_scene_body(
             ResourceLimits::default(),
             ImportOperationControl::default(),
@@ -1938,18 +1166,13 @@ mod tests {
             },
         );
         let terminal = prepared.expect("the authoring rejection must retain its exact terminal");
-        let StoreTerminalCause::Failure(header_cause) =
-            terminal.ledger_evidence().header().terminal_cause()
-        else {
-            panic!("an authoring rejection must publish a failure cause")
-        };
+        assert_eq!(terminal_failure(terminal.evidence()).code(), 0x5343_1101);
 
         let evidence = terminal.evidence();
         assert_eq!(
-            evidence.cause().class(),
-            ImportStoreTerminalClass::Requested
+            terminal_failure(evidence).class(),
+            ImportTerminalFailureClass::Requested
         );
-        assert_eq!(evidence.cause().code(), Some(header_cause.code()));
         assert!(matches!(
             &terminal,
             ImportStoreTerminalOutcome::Failure {
@@ -1966,15 +1189,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_projection_maps_product_graph_header_class() {
-        assert_eq!(
-            import_terminal_failure_class(StorePreparationFailureClass::ProductGraph),
-            ImportStoreTerminalFailureClass::ProductGraph
-        );
-    }
-
-    #[test]
-    fn terminal_projection_reads_control_cause_from_cancelled_scene_terminal() {
+    fn terminal_snapshot_reads_control_cause_from_cancelled_scene_terminal() {
         let cancellation = CancelOnSignalPoll::new();
         let control = ImportOperationControl::default().with_cancellation(cancellation.clone());
 
@@ -1995,27 +1210,25 @@ mod tests {
             },
         );
         let terminal = prepared.expect("cancelled authoring must retain its exact terminal");
+        assert_eq!(terminal_failure(terminal.evidence()).code(), 1);
         assert!(matches!(
             terminal.control_cause(),
             Some(ControlCause::Cancelled {
                 origin: CancellationOrigin::Signal
             })
         ));
-        let StoreTerminalCause::Failure(header_cause) =
-            terminal.ledger_evidence().header().terminal_cause()
-        else {
-            panic!("cancelled authoring must publish a failure cause")
-        };
 
         let evidence = terminal.evidence();
-        assert_eq!(evidence.cause().class(), ImportStoreTerminalClass::Control);
-        assert_eq!(evidence.cause().code(), Some(header_cause.code()));
+        assert_eq!(
+            terminal_failure(evidence).class(),
+            ImportTerminalFailureClass::Control
+        );
         assert_eq!(evidence.current_live_bytes(), 0);
         assert_eq!(evidence.active_reservations(), 0);
     }
 
     #[test]
-    fn terminal_projection_reads_ledger_cause_from_exhausted_scene_work() {
+    fn terminal_snapshot_reads_ledger_cause_from_exhausted_scene_work() {
         let limits = ResourceLimits {
             max_work_units: 10,
             ..ResourceLimits::default()
@@ -2026,21 +1239,79 @@ mod tests {
             ImportOperationControl::default(),
             ImportParserOutcome::Rejected,
             |owner, _account| {
-                submit_two_node(owner).expect_err("work exhaustion must reject construction");
+                let cause =
+                    submit_two_node(owner).expect_err("work exhaustion must reject construction");
+                assert!(matches!(
+                    cause,
+                    ImportStoreActivationError::Ledger(LedgerCause::LimitExceeded {
+                        class: baozi_operation::CounterClass::Attempted,
+                        dimension: ImportDimension::WorkUnits,
+                        value,
+                        limit: 10,
+                    }) if value > 10
+                ));
             },
         );
         let terminal = prepared.expect("work exhaustion must retain its exact terminal");
-        let StoreTerminalCause::Failure(header_cause) =
-            terminal.ledger_evidence().header().terminal_cause()
-        else {
-            panic!("work exhaustion must publish a failure cause")
-        };
+        assert_eq!(terminal_failure(terminal.evidence()).code(), 1);
 
         let evidence = terminal.evidence();
-        assert_eq!(evidence.cause().class(), ImportStoreTerminalClass::Ledger);
-        assert_eq!(evidence.cause().code(), Some(header_cause.code()));
+        assert_eq!(
+            terminal_failure(evidence).class(),
+            ImportTerminalFailureClass::Ledger
+        );
         assert_eq!(evidence.current_live_bytes(), 0);
         assert_eq!(evidence.active_reservations(), 0);
+    }
+
+    #[test]
+    fn scene_output_bytes_are_denied_on_the_original_import_row_without_publication() {
+        let limits = ResourceLimits {
+            max_canonical_payload_bytes: 0,
+            ..ResourceLimits::default()
+        };
+        let (prepared, factory) = run_scene_body(
+            limits,
+            ImportOperationControl::default(),
+            ImportParserOutcome::Rejected,
+            |owner, _| {
+                let cause = submit_two_node(owner)
+                    .expect_err("real table storage must obey the canonical byte budget");
+                assert!(matches!(
+                    cause,
+                    ImportStoreActivationError::Ledger(LedgerCause::LimitExceeded {
+                        class: baozi_operation::CounterClass::Live,
+                        dimension: ImportDimension::CanonicalOutputBytes,
+                        value,
+                        limit: 0,
+                    }) if value > 0
+                ));
+                assert_eq!(owner.completed_scene_boundary().unwrap(), None);
+            },
+        );
+        let terminal = prepared.unwrap();
+        let evidence = terminal.evidence();
+        assert_eq!(
+            terminal_failure(evidence).class(),
+            ImportTerminalFailureClass::Ledger
+        );
+        assert_eq!(evidence.committed_scene_publications(), 0);
+        let output = evidence
+            .dimension(ImportDimension::CanonicalOutputBytes)
+            .unwrap();
+        assert_eq!(output.current_live_bytes(), 0);
+        assert_eq!(output.committed(), 0);
+        assert_eq!(evidence.current_live_bytes(), 0);
+        assert_eq!(evidence.active_reservations(), 0);
+        assert!(matches!(
+            &terminal,
+            ImportStoreTerminalOutcome::Failure {
+                cause_authority: ImportStoreFailureCauseAuthority::OriginalImport,
+                ..
+            }
+        ));
+        drop(terminal);
+        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 
     #[test]
@@ -2063,15 +1334,17 @@ mod tests {
         let terminal = prepared.expect("a rejected parser must prepare its candidate as a failure");
         assert!(!terminal.is_success());
         assert!(matches!(
-            terminal.ledger_evidence().header().terminal_cause(),
-            StoreTerminalCause::Failure(_)
+            terminal.evidence().terminal_cause(),
+            ImportTerminalCause::Failure(_)
         ));
         let evidence = terminal.evidence();
         let canonical = evidence
-            .terminal_dimension(ImportStoreTerminalDimension::ScenePublications)
-            .expect("the rejected candidate must retain its canonical destination evidence");
+            .snapshot()
+            .dimension(ImportDimension::CanonicalOutputBytes)
+            .expect("the rejected candidate retains its actual byte row");
         assert_eq!(canonical.pending_publication(), 0);
         assert_eq!(canonical.committed_canonical_output(), 0);
+        assert_eq!(evidence.committed_scene_publications(), 0);
         assert_eq!(evidence.current_live_bytes(), 0);
         assert_eq!(evidence.active_reservations(), 0);
 
@@ -2177,8 +1450,8 @@ mod tests {
             assert_eq!(detection.attempted(), amount);
             assert_eq!(detection.consumed(), amount);
             assert_eq!(
-                terminal.evidence().cause(),
-                ImportStoreTerminalCause::Success
+                terminal.evidence().terminal_cause(),
+                ImportTerminalCause::Success
             );
         }
         drop((left, right));
@@ -2218,7 +1491,7 @@ mod tests {
             prepared.expect("a swallowed duplicate must retain the original error and ledger");
         assert!(!terminal.is_success());
         assert_eq!(terminal.evidence().committed_scene_publications(), 0);
-        assert_eq!(terminal.evidence().cause().code(), Some(0x494d_0003));
+        assert_eq!(terminal_failure(terminal.evidence()).code(), 0x494d_0003);
 
         drop(terminal);
         assert_eq!(factory.snapshot().live_accounts(), 0);
@@ -2262,8 +1535,8 @@ mod tests {
             prepared.expect("the quiescent session must prepare its deferred authoring failure");
         assert!(!terminal.is_success());
         assert!(matches!(
-            terminal.ledger_evidence().header().terminal_cause(),
-            StoreTerminalCause::Failure(_)
+            terminal.evidence().terminal_cause(),
+            ImportTerminalCause::Failure(_)
         ));
 
         drop(terminal);
@@ -2295,7 +1568,10 @@ mod tests {
             .expect("a quiescent ledger rejection must still prepare its terminal evidence");
         assert!(!terminal.is_success());
         let evidence = terminal.evidence();
-        assert_eq!(evidence.cause().class(), ImportStoreTerminalClass::Ledger);
+        assert_eq!(
+            terminal_failure(evidence).class(),
+            ImportTerminalFailureClass::Ledger
+        );
 
         drop(terminal);
         assert_eq!(factory.snapshot().live_accounts(), 0);
@@ -2415,11 +1691,8 @@ mod tests {
         clippy::result_large_err,
         reason = "the completion-denial test retains the real inline ledger cause without failure-path allocation"
     )]
-    fn execution_tightens_import_policy_without_exposing_store_keys() {
+    fn execution_tightens_the_original_import_row_before_callbacks() {
         inspect_store_body(|owner, _account| {
-            let key = owner.storage[0]
-                .vocabulary
-                .dimension(ImportDimension::DetectionWork);
             with_root(owner, |exec| {
                 exec.tighten_dimension_policy(
                     ImportDimension::DetectionWork,
@@ -2427,7 +1700,10 @@ mod tests {
                 )
                 .expect("the import execution must tighten its own qualified dimension");
 
-                let group = exec.raw.bind_group([key]).unwrap();
+                let group = exec
+                    .raw
+                    .bind_group([ImportDimension::DetectionWork])
+                    .unwrap();
                 let mut completed = false;
                 let result = exec.raw.run_observed_action(group, [3], || {
                     completed = true;
@@ -2436,7 +1712,15 @@ mod tests {
                     !completed,
                     "the tightened action budget rejects before execution"
                 );
-                assert!(matches!(result, Err(StoreRuntimeError::Ledger(_))));
+                assert!(matches!(
+                    result,
+                    Err(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
+                        class: baozi_operation::CounterClass::Consumed,
+                        dimension: ImportDimension::DetectionWork,
+                        value: 3,
+                        limit: 2,
+                    }))
+                ));
                 let state = exec
                     .dimension_state(ImportDimension::DetectionWork)
                     .expect("the tightened dimension must remain observable");
@@ -2449,7 +1733,7 @@ mod tests {
     }
 
     #[test]
-    fn execution_projects_runtime_ledger_keys_back_to_import_semantics() {
+    fn execution_preserves_the_original_typed_ledger_cause() {
         inspect_store_body(|owner, _account| {
             with_root(owner, |exec| {
                 exec.tighten_dimension_policy(
@@ -2471,9 +1755,9 @@ mod tests {
                     }) if *dimension == ImportDimension::DetectionWork && *value == 2 && *limit == 1
                 ));
 
-                let projected = cause.into_scope_abort_cause();
+                let cause = cause.into_scope_abort_cause();
                 assert!(matches!(
-                    projected,
+                    cause,
                     ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
                         dimension: ImportDimension::DetectionWork,
                         value: 2,
@@ -2485,22 +1769,5 @@ mod tests {
             })
             .expect("the dormant owner must lend execution");
         });
-    }
-
-    #[test]
-    fn private_store_roles_are_reserved_outside_public_import_dimensions() {
-        let private_roles = [LEDGER_STORAGE_SEMANTIC, SCENE_PUBLICATIONS_SEMANTIC];
-        for dimension in
-            ImportDimension::AssetOpen as u8..=ImportDimension::DependencyAcquisitionWork as u8
-        {
-            for role in private_roles {
-                assert_ne!(u64::from(dimension) + 1, role.local().get());
-            }
-        }
-        for (index, role) in private_roles.iter().enumerate() {
-            for other in &private_roles[index + 1..] {
-                assert_ne!(role, other);
-            }
-        }
     }
 }

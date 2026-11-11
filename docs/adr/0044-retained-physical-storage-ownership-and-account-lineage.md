@@ -125,11 +125,17 @@ may change its private data structures and concrete APIs without revising this A
 Core owns shareable private typed tables and immutable pools through an operation-owned
 `SharedRetainedStorage<T>`. Its single shared header and complete backing capacities are admitted
 before allocation; derived generations share the existing final-owner allocation and charge.
-Import uses the inline `RetainedStorage<T>` mechanism for actual manifest, diagnostic,
+Import uses the inline `RetainedStorage<T>` mechanism for actual resource observations, diagnostic,
 loss, source-scope, failure data, and terminal ledger backing without adding a shared header for every path or row. Both
 forms use the same account and storage-first final release. This replaces the opaque-aggregate-only restriction: an owning
 header may expose borrowed typed data while keeping its physical lease private and inseparable.
 It does not grant Scene identity, validation authority, or an independent publication route.
+
+An allocation-bound attribution edge keeps the original numerical ledger allocation and its
+positions independently of producer label types. Its private Arc/Weak coercion adds no allocation
+or shared header. Typed reservation ownership is checked before transfer, and classification and
+release use the same underlying ledger operations. Published Scene storage therefore does not
+acquire generic parameters for the importing or editing crate's accounting vocabulary.
 
 An inline owner does not allocate another shared header for every path or vector. Its containing
 allocation covers its inline fields; its lease covers only its own qualified backing allocations.
