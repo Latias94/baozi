@@ -1,7 +1,7 @@
 ---
 status: superseded
 date: 2026-07-09
-updated: 2026-11-02
+updated: 2026-11-11
 authors:
   - Codex
 decision_type: architecture
@@ -265,7 +265,7 @@ canonical inheritance between independent Scenes.
 1. successfully bootstrap the session and private outcome builder with one pre-admitted account-bound
    minimal terminal envelope, or return `SessionStartError` before a session exists;
 2. bind one immutable primary snapshot and its session-issued root-origin capability through either
-   policy-authorized IO acquisition or admitted direct-byte copying;
+   policy-authorized IO acquisition or an admitted immutable direct-byte borrow;
 3. build one shared probe and select/force a format with evidence;
 4. after format selection and effective-limit freeze, create exactly one session-bound core
    `SceneConstruction` without dormant operation authority or canonical publication ownership, retain

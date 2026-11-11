@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-10
-updated: 2026-07-13
+updated: 2026-11-11
 authors:
   - Codex
 decision_type: architecture
@@ -32,12 +32,12 @@ requires a separate ADR and cannot weaken this contract implicitly.
 
 ## Decision
 
-One `ImportSession` binds the primary exactly once into one Baozi-owned, immutable, bounded snapshot.
+One `ImportSession` binds the primary exactly once into one immutable, bounded snapshot view.
 An IO-backed import performs one policy-authorized open and may use multiple bounded chunk reads
 without reopening or reacquiring the source. A direct-byte import performs no physical open: after
-byte and live-capacity admission, the session copies the caller slice exactly once into its own
-accounted snapshot and never retains or parses from the caller-owned allocation. Every detector
-receives the same read-only `Probe` over that snapshot, and the selected parser borrows the same
+logical byte admission, the synchronous session borrows the caller's immutable slice. Rust's shared
+borrow keeps the input valid and immutable until import returns; no report retains that borrow.
+Every detector receives the same read-only `Probe` over that snapshot, and the selected parser borrows the same
 backing allocation. Detectors never own IO, a seek cursor, rewind, report construction, or lifecycle
 advancement.
 
@@ -55,10 +55,11 @@ The session is created before binding the source. Public logical source identity
 
 - An IO-backed request performs one ADR 0010-authorized open, enforces the primary byte limit while
   reading, and stores the first immutable snapshot or terminal acquisition failure.
-- A direct-byte request admits the input size and live capacity under ADR 0047, copies the caller
-  slice once into session-owned immutable storage, and retains no borrow of the caller allocation.
-  The caller allocation is not session live memory, and physical-open attempted/consumed evidence is
-  zero.
+- A direct-byte request admits the logical input size under ADR 0047 and keeps the caller's shared
+  slice borrow through detection, parsing and input hashing. The caller allocation is not
+  Baozi-owned live storage and needs no physical reservation. PrimaryBytes and TotalAssetBytes
+  attempted/consumed evidence still records the complete admitted input; physical-open evidence
+  is zero. Canonical Scene data, report evidence and retained image bytes own their output.
 
 Both paths expose the same snapshot contract to detection and parsing. The snapshot is never copied
 into a second detection buffer or reacquired for parsing.
@@ -78,7 +79,7 @@ The probe exposes only the admitted prefix/ranges and total source length needed
 beyond admitted probe bytes returns `Inconclusive(ProbeExhausted)` rather than EOF or `NoMatch`.
 Detectors cannot retain the borrowed probe after selection.
 
-The primary snapshot capacity is a live reservation under ADR 0047. Open/read/short-read/policy and
+An acquired primary snapshot's capacity is a live reservation under ADR 0047. Open/read/short-read/policy and
 allocation failures are primary failures, not importer-local detector faults.
 
 ### Detector Outcome
@@ -164,7 +165,7 @@ sequenceDiagram
         IO-->>Session: immutable snapshot or terminal failure
     else direct bytes
         Facade->>Session: caller slice + public logical identity
-        Session->>Session: admit and copy once into owned snapshot
+        Session->>Session: admit and borrow immutable input through completion
     end
     Session->>Registry: immutable registry snapshot
     Registry->>Detectors: same bounded Probe + hint
@@ -189,7 +190,8 @@ evidence. Rejected.
 
 ### Option C: One immutable snapshot, typed outcomes, and deterministic aggregate evidence
 
-This costs one bounded retained primary buffer but removes cursor poisoning, reopen races, and
+IO-backed imports retain one bounded primary buffer; direct-byte imports borrow the caller's
+immutable input for the synchronous session. Both remove cursor poisoning, reopen races, and
 string-based failure inference. Chosen.
 
 ## Consequences
@@ -204,7 +206,8 @@ Positive:
 Negative:
 
 - The complete bounded primary snapshot remains live through parsing.
-- Direct-byte import performs one deliberate owned copy instead of borrowing caller memory.
+- Direct-byte import borrows caller memory only for its synchronous execution. A future retained
+  or asynchronous input API must establish its own ownership rather than extending that borrow.
 - Probe admission may produce an inconclusive result that callers must distinguish from unsupported.
 - True streaming requires a future explicit API rather than reuse of this facade.
 
@@ -224,8 +227,8 @@ Negative:
 | Contract | Testable acceptance |
 | --- | --- |
 | IO-backed snapshot | Instrumented mutable IO observes one physical primary open and one logical acquisition; detector and parser share one backing allocation. |
-| Direct-byte snapshot | Detector and parser observe one identical session-owned allocation distinct from the caller slice; no second detection copy exists. |
-| Direct-byte evidence | Physical-open attempted and consumed are both zero; primary-byte admission precedes the copy, consumed bytes follow only a successful copy, and live capacity covers the owned snapshot. |
+| Direct-byte snapshot | Detector and parser observe the original caller slice; no input copy or escaped caller borrow exists. |
+| Direct-byte evidence | Physical-open attempted and consumed are both zero; logical primary/total byte admission precedes input processing, and borrowed input creates no physical live charge. |
 | Direct-byte authority | Reused public source labels do not reuse the fresh session authority domain; dependency requests perform no backend open and required dependencies fail. |
 | Probe boundaries | Zero, below, exact, and above probe limits distinguish `Inconclusive` from `NoMatch`. |
 | Order independence | Every registration permutation yields identical selected format, ambiguity, and sorted evidence. |

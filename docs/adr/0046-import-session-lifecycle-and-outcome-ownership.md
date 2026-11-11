@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-08-19
-updated: 2026-11-10
+updated: 2026-11-11
 authors:
   - Codex
 decision_type: architecture
@@ -97,6 +97,10 @@ session; independent invocations remain concurrent. Clones share the compiled in
 storage-account admission limit rather than resetting that limit. Direct-byte input still grants
 no secondary asset authority; asset and resolver methods retain the object-bound authorization and
 stable snapshot rules of ADRs 0010 and 0029.
+
+Direct-byte execution borrows its immutable caller slice for the synchronous session. File input
+owns the acquired buffer. Both lend one stable primary view through detection, parsing and
+input hashing; terminal reports and canonical output retain no borrow of either session view.
 
 ### One Session Owner
 

@@ -25,6 +25,7 @@ use baozi_io::{
     AuthorityDomain, ImmutableMemoryAssetIo, OpenedAsset,
 };
 use baozi_operation::{CancellationToken, LedgerCause, ProgressDecision};
+use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -1919,21 +1920,44 @@ fn variable_length_primary_aggregate_and_backend_limits_accept_eof_and_reject_ex
 }
 
 #[test]
-fn direct_bytes_uses_one_admitted_snapshot_for_detection_and_parsing() {
+fn direct_bytes_borrows_the_callers_snapshot_for_detection_and_parsing() {
     let source = AssetPath::new("asset.direct").unwrap();
     let importer = RecordingImporter::plain("dev.baozi.test.direct", "direct");
     let addresses = Arc::clone(&importer.primary_addresses);
     let request = request_for(importer);
-    let input = b"direct primary bytes";
+    let input = b"direct primary bytes".to_vec();
     let input_address = input.as_ptr() as usize;
+    let input_length = input.len() as u64;
+    let input_digest: [u8; 32] = Sha256::digest(&input).into();
 
-    let report = read_bytes(&request, source, input, ImportOperationControl::default())
-        .expect("direct bytes import");
+    let report = read_bytes(
+        &request,
+        source.clone(),
+        &input,
+        ImportOperationControl::default(),
+    )
+    .expect("direct bytes import");
+    drop(input);
 
     let addresses = addresses.lock().unwrap();
-    assert_eq!(addresses.len(), 2);
-    assert_eq!(addresses[0], addresses[1]);
-    assert_ne!(addresses[0], input_address);
+    assert_eq!(*addresses, [input_address, input_address]);
+    assert_eq!(report.source(), &source);
+    let manifest = report.successful_input_manifest();
+    assert_eq!(manifest.node_classes().len(), 1);
+    let primary = &manifest.node_classes()[0];
+    assert_eq!(primary.digest(), manifest.primary());
+    assert_eq!(primary.identity().value(), &source);
+    assert_eq!(primary.byte_length(), input_length);
+    assert_eq!(primary.content_digest().as_bytes(), input_digest);
+    for dimension in [
+        ImportDimension::PrimaryBytes,
+        ImportDimension::TotalAssetBytes,
+    ] {
+        let evidence = report.ledger().dimension(dimension).unwrap();
+        assert_eq!(evidence.attempted(), input_length);
+        assert_eq!(evidence.consumed(), input_length);
+        assert_eq!(evidence.peak_live_bytes(), 0);
+    }
     assert_eq!(
         report
             .ledger()
@@ -1942,50 +1966,131 @@ fn direct_bytes_uses_one_admitted_snapshot_for_detection_and_parsing() {
             .attempted(),
         0
     );
+    assert_eq!(report.last_completed().phase(), ImportPhase::Validated);
+    assert_eq!(report.ledger().committed_scene_publications(), 1);
     assert_eq!(report.ledger().current_live_bytes(), 0);
 }
 
 #[test]
-fn direct_bytes_rejects_primary_and_live_limits_before_copying() {
+fn direct_bytes_rejects_logical_byte_limits_before_input_work() {
     let small_input = b"direct primary bytes";
     let large_input = vec![0x5a; 256 * 1024];
-    let default_live_bytes = ResourceLimits::default().max_live_bytes;
-    for (input, max_primary_asset_bytes, max_live_bytes) in [
-        (
-            small_input.as_slice(),
-            u64::try_from(small_input.len() - 1).unwrap(),
-            default_live_bytes,
-        ),
-        (
-            large_input.as_slice(),
-            u64::try_from(large_input.len()).unwrap(),
-            128 * 1024,
-        ),
-    ] {
-        let source = AssetPath::new("asset.direct-limit").unwrap();
-        let importer = RecordingImporter::plain("dev.baozi.test.direct-limit", "direct-limit");
-        let addresses = Arc::clone(&importer.primary_addresses);
-        let mut limits = ResourceLimits::default();
-        limits.max_primary_asset_bytes = max_primary_asset_bytes;
-        limits.max_live_bytes = max_live_bytes;
-        let request = request_for_with_limits(importer, limits);
+    for input in [small_input.as_slice(), large_input.as_slice()] {
+        let input_length = input.len() as u64;
+        for dimension in [
+            ImportDimension::PrimaryBytes,
+            ImportDimension::TotalAssetBytes,
+        ] {
+            let source = AssetPath::new("asset.direct-limit").unwrap();
+            let importer = RecordingImporter::plain("dev.baozi.test.direct-limit", "direct-limit");
+            let addresses = Arc::clone(&importer.primary_addresses);
+            let mut limits = ResourceLimits::default();
+            limits.max_primary_asset_bytes =
+                input_length - u64::from(dimension == ImportDimension::PrimaryBytes);
+            limits.max_total_asset_bytes =
+                input_length - u64::from(dimension == ImportDimension::TotalAssetBytes);
+            limits.max_live_bytes = 128 * 1024;
+            let request = request_for_with_limits(importer, limits);
 
-        let failure = read_bytes(&request, source, input, ImportOperationControl::default())
-            .expect_err("direct snapshot admission must fail");
+            let failure = read_bytes(&request, source, input, ImportOperationControl::default())
+                .expect_err("logical byte admission must fail before inspecting the input");
 
-        assert!(matches!(failure.cause(), ImportCause::Scope(_)));
-        assert!(addresses.lock().unwrap().is_empty());
-        let primary = failure
-            .ledger()
-            .dimension(ImportDimension::PrimaryBytes)
-            .unwrap();
-        assert_eq!(primary.consumed(), 0);
-        assert_eq!(primary.peak_live_bytes(), 0);
-        assert_eq!(
-            failure.last_completed().phase(),
-            ImportPhase::SessionCreated
-        );
+            assert!(matches!(
+                failure.cause(),
+                ImportCause::Scope(abort)
+                    if matches!(abort.cause(), ScopeAbortCause::Ledger(
+                        LedgerCause::LimitExceeded { dimension: rejected, .. }
+                    ) if *rejected == dimension)
+            ));
+            assert!(addresses.lock().unwrap().is_empty());
+            let primary = failure
+                .ledger()
+                .dimension(ImportDimension::PrimaryBytes)
+                .unwrap();
+            assert_eq!(primary.attempted(), input_length);
+            assert_eq!(primary.consumed(), 0);
+            assert_eq!(primary.peak_live_bytes(), 0);
+            let total = failure
+                .ledger()
+                .dimension(ImportDimension::TotalAssetBytes)
+                .unwrap();
+            assert_eq!(
+                total.attempted(),
+                if dimension == ImportDimension::PrimaryBytes {
+                    0
+                } else {
+                    input_length
+                }
+            );
+            assert_eq!(total.consumed(), 0);
+            assert_eq!(
+                failure
+                    .ledger()
+                    .dimension(ImportDimension::ResourceGraphNodes)
+                    .unwrap()
+                    .attempted(),
+                0
+            );
+            assert_eq!(
+                failure.last_completed().phase(),
+                ImportPhase::SessionCreated
+            );
+            assert_eq!(failure.ledger().current_live_bytes(), 0);
+            assert_eq!(failure.ledger().committed_scene_publications(), 0);
+        }
     }
+}
+
+#[test]
+fn direct_bytes_above_live_budget_reaches_a_bounded_parser_without_publishing() {
+    let input = vec![0x5a; 256 * 1024];
+    let input_length = input.len() as u64;
+    let visits = Arc::new(AtomicUsize::new(0));
+    let importer =
+        LifecycleFailureImporter::returning(FailureEvidenceMode::Normal, Arc::clone(&visits));
+    let mut limits = ResourceLimits::default();
+    limits.max_primary_asset_bytes = input_length;
+    limits.max_total_asset_bytes = input_length;
+    limits.max_live_bytes = 128 * 1024;
+    let request = request_for_with_limits(importer, limits);
+
+    let failure = read_bytes(
+        &request,
+        AssetPath::new("asset.lifecycle-failure").unwrap(),
+        &input,
+        ImportOperationControl::default(),
+    )
+    .expect_err("the bounded parser's detailed failure must survive primary binding");
+    drop(input);
+
+    let ImportCause::Format(envelope) = failure.cause() else {
+        panic!(
+            "borrowed primary bytes must reach the parser: {:?}",
+            failure.cause()
+        )
+    };
+    assert_eq!(envelope.code(), "test.lifecycle_failure");
+    assert!(matches!(
+        envelope.details().get(0).unwrap().value(),
+        FormatFailureDetailValue::Unsigned(7)
+    ));
+    assert_eq!(visits.load(Ordering::Acquire), 1);
+    for dimension in [
+        ImportDimension::PrimaryBytes,
+        ImportDimension::TotalAssetBytes,
+    ] {
+        let evidence = failure.ledger().dimension(dimension).unwrap();
+        assert_eq!(evidence.attempted(), input_length);
+        assert_eq!(evidence.consumed(), input_length);
+        assert_eq!(evidence.peak_live_bytes(), 0);
+    }
+    assert_eq!(
+        failure.last_completed().phase(),
+        ImportPhase::SelectionCompleted
+    );
+    assert!(failure.ledger().peak_live_bytes() < input_length);
+    assert_eq!(failure.ledger().current_live_bytes(), 0);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
 }
 
 #[test]
