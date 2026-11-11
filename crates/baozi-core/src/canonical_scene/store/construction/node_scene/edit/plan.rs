@@ -108,23 +108,11 @@ impl<'scene> NodeSceneEditFixedCounts<'scene> {
         evidence.profile_attachment_count = counts.attachment_count;
         evidence.profile_metadata_entry_count = counts.metadata_entry_count;
         let source_central_validation = input.proof.central_validation_plan();
-        let mut central_validation_plan = source_central_validation.try_rebind_profile_edit(
+        let central_validation_plan = source_central_validation.try_rebind_profile_edit(
             evidence,
             counts,
             profile.maximum_depth,
         )?;
-        let geometry_work = match program {
-            NodeSceneEditProgram::SelectedGeometry(plan) => plan.validation_work(),
-            NodeSceneEditProgram::ConvertSpace(plan) => plan.geometry().validation_work(),
-        };
-        central_validation_plan = central_validation_plan.try_rebind_geometry(
-            input
-                .read_geometry()
-                .validation_work()
-                .ok_or(StorePlanError::SizeOverflow)?,
-            geometry_work,
-        )?;
-
         let source_node_rows =
             CheckedCount::try_from_usize(source_node_rows, "source node row count")?;
         let source_root_rows =

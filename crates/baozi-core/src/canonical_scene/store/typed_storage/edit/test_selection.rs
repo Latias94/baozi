@@ -21,7 +21,6 @@ pub(super) struct TestSelection<'a> {
     pub uv_domain: crate::attribute::AttributeDomain,
     pub capacities: [CapacityPlan; 9],
     pub work: u64,
-    pub validation_work: u64,
     pub mapping: LocalMapping,
 }
 struct Silent;
@@ -66,7 +65,6 @@ impl<'a> TestSelection<'a> {
             uv_domain: crate::attribute::AttributeDomain::Vertex,
             capacities: [empty; 9],
             work: 0,
-            validation_work: 0,
             mapping: LocalMapping {
                 row: target,
                 source_start: 0,
@@ -113,7 +111,6 @@ impl<'a> TestSelection<'a> {
         )?;
         self.capacities = plan.capacities();
         self.work = plan.work();
-        self.validation_work = plan.validation_work();
         self.mapping = plan.mapping(0);
         Ok(self)
     }

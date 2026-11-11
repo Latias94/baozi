@@ -18,9 +18,10 @@ use crate::canonical_scene::store::validation::{
 use super::SceneEvidenceCounts;
 use crate::canonical_scene::store::typed_storage::SceneTables;
 use crate::canonical_scene::store::typed_storage::animation::validation::relation_work;
+use crate::canonical_scene::store::typed_storage::geometry::relations::geometry_relation_work;
 
 /// Remaining unmigrated domains retain their current validation schedule.
-/// Animation relation work and scratch are derived from the actual destination tables per call.
+/// Geometry/animation relation work and algorithm scratch come from actual destination tables.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::canonical_scene::store) struct NodeSceneCentralValidationPlan {
     scratch: NodeSceneValidationScratchPlan,
@@ -50,32 +51,20 @@ impl NodeSceneCentralValidationPlan {
     ) -> Result<u64, StorePlanError> {
         let animation = tables.animation.as_ref();
         let requirements = animation_requirements(tables)?;
+        let geometry_work =
+            geometry_relation_work(tables.geometry.as_ref()).ok_or(StorePlanError::SizeOverflow)?;
+        let animation_work = relation_work(animation.clips.len(), animation.channels.len())
+            .ok_or(StorePlanError::SizeOverflow)?;
         self.work
             .get()
-            .checked_add(
-                relation_work(animation.clips.len(), animation.channels.len())
-                    .ok_or(StorePlanError::SizeOverflow)?,
-            )
+            .checked_add(geometry_work)
+            .and_then(|work| work.checked_add(animation_work))
             .and_then(|work| {
                 requirements
                     .initialization_work_units()
                     .and_then(|initialization| work.checked_add(initialization))
             })
             .ok_or(StorePlanError::SizeOverflow)
-    }
-
-    pub(super) fn try_rebind_geometry(
-        self,
-        source_work: u64,
-        output_work: u64,
-    ) -> Result<Self, StorePlanError> {
-        let work = self
-            .work
-            .get()
-            .checked_sub(source_work)
-            .and_then(|work| work.checked_add(output_work))
-            .ok_or(StorePlanError::SizeOverflow)?;
-        Self::try_new(self.scratch, work)
     }
 
     pub(super) fn try_rebind_profile_edit(

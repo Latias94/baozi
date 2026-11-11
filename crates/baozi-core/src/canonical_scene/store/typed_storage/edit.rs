@@ -53,13 +53,6 @@ impl<const N: usize> VectorValues<'_, N> {
         matches!(self, Self::F64(_))
     }
 
-    fn get(self, index: usize) -> Option<[f64; N]> {
-        match self {
-            Self::F32(values) => values.get(index).map(|value| value.map(f64::from)),
-            Self::F64(values) => values.get(index).copied(),
-        }
-    }
-
     const fn unit_length_tolerance(self) -> f64 {
         if self.is_f64() {
             8.0 * f64::EPSILON
@@ -109,9 +102,6 @@ impl<'a> GeometryTriangulationPlan<'a> {
     pub(in crate::canonical_scene::store) const fn work(self) -> u64 {
         self.fixture.work
     }
-    pub(in crate::canonical_scene::store) const fn validation_work(self) -> u64 {
-        self.fixture.validation_work
-    }
     pub(in crate::canonical_scene::store) fn output_face_count(self) -> u32 {
         self.fixture.origins.unwrap().triangles.len() as u32
     }
@@ -147,6 +137,10 @@ fn overflow<E>() -> TypedStorageBuildError<E> {
 mod tests {
     use super::*;
     use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
+    use crate::canonical_scene::store::typed_storage::geometry::relations::geometry_relation_work;
+    use crate::canonical_scene::store::typed_storage::tests::{
+        relation_appearance, relation_nodes,
+    };
     use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
     use crate::canonical_scene::store::typed_storage::{
         StoredAttributeSemantic, StoredLogicalMeshIndex, StoredNodeIndex, TextRange,
@@ -224,7 +218,6 @@ mod tests {
         }
         f32_values.extend_from_slice(&[2.0, 0.0, 0.0, 3.0, 0.0, 0.0, 2.0, 1.0, 0.0]);
         GeometryStorage {
-            integer_attribute_scalar_count: 8,
             logical_meshes: vec![StoredLogicalMesh {
                 primitives: TableRange::new(0, 2),
                 name: Some(mesh_name),
@@ -338,8 +331,12 @@ mod tests {
     fn rewrite_preserves_vertex_identity_f64_bits_and_explicit_sparse_defaults() {
         let source = geometry();
         assert_eq!(
-            source.validate(&mut Control::default(), [1, 2, 7, 1], 2, 1),
-            Ok(true)
+            source.validate_relations(
+                &mut Control::default(),
+                &relation_nodes(2),
+                &relation_appearance(1)
+            ),
+            Ok(Ok(true))
         );
         let source_values = source.f64_values.as_ptr();
         let plan =
@@ -356,16 +353,14 @@ mod tests {
         assert_eq!(build.strings, source.names.len() as u64);
         let mut validation = Control::default();
         assert_eq!(
-            output.validate(&mut validation, [1, 2, 7, 1], 2, 1),
-            Ok(true)
+            output.validate_relations(&mut validation, &relation_nodes(2), &relation_appearance(1)),
+            Ok(Ok(true))
         );
-        assert_eq!(validation.completed, plan.validation_work());
-        // Surviving validation: 1 mesh + 2 * 2 primitive visits + 7 attributes
-        // + 1 instance + 5 sparse index/boundary cells; primitive indices and floats
-        // qualify at their write boundaries.
-        assert_eq!(validation.completed, 18);
-        assert_eq!(source.integer_attribute_scalar_count, 8);
-        assert_eq!(output.integer_attribute_scalar_count, 10);
+        assert_eq!(
+            validation.completed,
+            geometry_relation_work(&output).unwrap()
+        );
+        assert_eq!(validation.completed, 3);
         assert_eq!(output.primitives[0].topology, TopologyKind::TriangleList);
         assert_eq!(output.primitives[0].material, source.primitives[0].material);
         assert_eq!(output.primitives[0].vertex_count, 5);
@@ -486,10 +481,6 @@ mod tests {
             ),
         ] {
             let mut source = geometry();
-            source.integer_attribute_scalar_count -= source.attributes[row]
-                .payload
-                .integer_value_count()
-                .unwrap();
             let indices = match source.attributes[row].payload {
                 StoredAttributePayload::SparseI32 { indices, .. } => {
                     source.i32_values.clear();
@@ -516,8 +507,12 @@ mod tests {
             };
             let source_bits: Vec<_> = source.f64_values.iter().map(|v| v.to_bits()).collect();
             assert_eq!(
-                source.validate(&mut Control::default(), [1, 2, 7, 1], 2, 1),
-                Ok(true)
+                source.validate_relations(
+                    &mut Control::default(),
+                    &relation_nodes(2),
+                    &relation_appearance(1)
+                ),
+                Ok(Ok(true))
             );
             let plan =
                 GeometryTriangulationPlan::try_new(&source, 0, origins(), &mut Control::default())
@@ -531,10 +526,17 @@ mod tests {
             assert_eq!(build.completed, plan.work());
             let mut validation = Control::default();
             assert_eq!(
-                output.validate(&mut validation, [1, 2, 7, 1], 2, 1),
-                Ok(true)
+                output.validate_relations(
+                    &mut validation,
+                    &relation_nodes(2),
+                    &relation_appearance(1)
+                ),
+                Ok(Ok(true))
             );
-            assert_eq!(validation.completed, plan.validation_work());
+            assert_eq!(
+                validation.completed,
+                geometry_relation_work(&output).unwrap()
+            );
             assert_eq!(
                 output.attributes[row].semantic,
                 source.attributes[row].semantic
@@ -656,7 +658,6 @@ mod tests {
             [1.0, 0.0, 0.0, 1.0],
         ];
         let source = GeometryStorage {
-            integer_attribute_scalar_count: 0,
             logical_meshes: vec![StoredLogicalMesh {
                 primitives: TableRange::new(0, 1),
                 name: None,
@@ -702,8 +703,12 @@ mod tests {
             i32_values: vec![],
         };
         assert_eq!(
-            source.validate(&mut Control::default(), [1, 1, 2, 0], 1, 0),
-            Ok(true)
+            source.validate_relations(
+                &mut Control::default(),
+                &relation_nodes(1),
+                &relation_appearance(0)
+            ),
+            Ok(Ok(true))
         );
         let triangles = [[0, 1, 2], [0, 2, 3]];
         let offsets = [0, 2];
@@ -722,8 +727,12 @@ mod tests {
         assert_eq!(output.attributes[1].tangent_conventions, declarations);
         assert_eq!(output.names, source.names);
         assert_eq!(
-            output.validate(&mut Control::default(), [1, 1, 2, 0], 1, 0),
-            Ok(true)
+            output.validate_relations(
+                &mut Control::default(),
+                &relation_nodes(1),
+                &relation_appearance(0)
+            ),
+            Ok(Ok(true))
         );
         let StoredAttributePayload::DenseF32(range) = output.attributes[1].payload else {
             panic!("authored tangents retain F32 width");

@@ -4,10 +4,14 @@ use std::fmt::Debug;
 
 #[cfg(test)]
 use super::NodeSceneBuildFaults;
-use crate::canonical_scene::store::production::{PreparedGeometryBatch, ValidatedNodeBatch};
+use crate::canonical_scene::store::production::{
+    GeometryAuthoringSemanticError, ValidatedNodeBatch,
+};
 use crate::canonical_scene::store::typed_storage::build::{
-    GeometryStorageBuildError, GeometryStoragePlan, NodeStoragePlan, NonFiniteGeometryValue,
-    TypedStorageBuildControl, TypedStorageBuildError,
+    NodeStoragePlan, TypedStorageBuildControl, TypedStorageBuildError,
+};
+use crate::canonical_scene::store::typed_storage::geometry::build::{
+    GeometryConstruction, GeometryStorageBuildError,
 };
 use crate::canonical_scene::store::typed_storage::{GeometryStorage, NodeStorage};
 use baozi_operation::__retained_store_integration::authority::{
@@ -33,6 +37,15 @@ where
 
     fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
         StoreOutputStorageBuildControl::run_string_unit(self, action)
+            .map_err(StoreRuntimeError::from)
+    }
+
+    fn run_bounded_unit<R>(
+        &mut self,
+        max_cost: u16,
+        action: impl FnOnce() -> R,
+    ) -> Result<R, Self::Error> {
+        StoreOutputStorageBuildControl::run_bounded(self, max_cost, action)
             .map_err(StoreRuntimeError::from)
     }
 }
@@ -85,14 +98,13 @@ where
         .map_err(StoreOutputStorageBuildError::into_runtime)
 }
 
-pub(super) fn retain_geometry<O, PP, U, R, NR, P, D>(
+pub(super) fn retain_geometry<O, PP, U, P, D>(
     execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
-    plan: GeometryStoragePlan,
-    batch: &PreparedGeometryBatch<'_, R>,
-    nodes: &ValidatedNodeBatch<'_, NR>,
+    construction: GeometryConstruction<'_>,
+    canonical_index_by_local: &[u32],
 ) -> Result<
     RetainedStorage<GeometryStorage>,
-    StoreOutputStorageBuildError<NonFiniteGeometryValue, P, D>,
+    StoreOutputStorageBuildError<GeometryAuthoringSemanticError, P, D>,
 >
 where
     O: OperationOwner,
@@ -102,16 +114,17 @@ where
     D: Copy + Ord + Debug + Send + Sync + 'static,
 {
     execution.try_retain_storage(
-        plan.capacities(),
-        plan.work().map_err(StoreRuntimeError::Plan)?,
-        plan.name_bytes() as u64,
+        construction.capacities().map_err(StoreRuntimeError::Plan)?,
+        construction.work().map_err(StoreRuntimeError::Plan)?,
+        construction.name_bytes() as u64,
         |control| {
-            plan.build(batch, nodes, control)
+            construction
+                .build(canonical_index_by_local, control)
                 .map_err(|error| match error {
                     GeometryStorageBuildError::Storage(error) => {
                         StoreOutputStorageBuildError::Runtime(map_build(error))
                     }
-                    GeometryStorageBuildError::NonFinite(value) => {
+                    GeometryStorageBuildError::Semantic(value) => {
                         StoreOutputStorageBuildError::Rejected(value)
                     }
                 })

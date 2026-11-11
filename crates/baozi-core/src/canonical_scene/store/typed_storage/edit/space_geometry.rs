@@ -45,7 +45,6 @@ pub(in crate::canonical_scene::store) struct GeometrySpacePlan<'a> {
     conversion: SpaceConversion,
     capacities: [CapacityPlan; 9],
     work: u64,
-    validation_work: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -56,7 +55,7 @@ enum SpatialTuple {
 }
 
 impl<'a> GeometrySpacePlan<'a> {
-    /// The source is already centrally valid. This preflight checks capabilities, final capacities,
+    /// The source is an immutable geometry owner. This preflight checks capabilities, final capacities,
     /// and the actual spatial tuples, so ordinary numeric errors precede retained admission.
     pub(in crate::canonical_scene::store) fn try_new<C: TypedStorageBuildControl>(
         source: &'a GeometryStorage,
@@ -211,13 +210,11 @@ impl<'a> GeometrySpacePlan<'a> {
             .checked_add(payload_work)
             .and_then(|work| work.checked_add(source.names.len() as u64))
             .ok_or_else(plan_overflow)?;
-        let validation_work = source.validation_work().ok_or_else(plan_overflow)?;
         Ok(Self {
             source,
             conversion,
             capacities,
             work,
-            validation_work,
         })
     }
 
@@ -230,9 +227,6 @@ impl<'a> GeometrySpacePlan<'a> {
     pub(in crate::canonical_scene::store) const fn correspondence_work(self) -> u64 {
         self.work
     }
-    pub(in crate::canonical_scene::store) const fn validation_work(self) -> u64 {
-        self.validation_work
-    }
     pub(in crate::canonical_scene::store) fn name_bytes(self) -> usize {
         self.capacities[4].desired_capacity()
     }
@@ -243,7 +237,6 @@ impl<'a> GeometrySpacePlan<'a> {
     ) -> BuildResult<(GeometryStorage, u64, u64), C::Error> {
         let c = self.capacities;
         let mut output = GeometryStorage {
-            integer_attribute_scalar_count: self.source.integer_attribute_scalar_count,
             logical_meshes: allocate(c[0])?,
             primitives: allocate(c[1])?,
             attributes: allocate(c[2])?,
@@ -276,18 +269,13 @@ impl<'a> GeometrySpacePlan<'a> {
         }
         // All attribute U32 ranges precede all primitive U32 ranges, including synthesized indices.
         for primitive in &self.source.primitives {
-            let polygon_boundaries = match primitive.polygon_boundaries {
-                Some(range) => Some(
-                    output.u32_values.append(
-                        c[7],
-                        range
-                            .get(&self.source.u32_values)
-                            .ok_or(TypedStorageBuildError::Invariant)?,
-                        control,
-                    )?,
-                ),
-                None => None,
-            };
+            let polygon_boundaries = copy_polygon_boundaries(
+                self.source,
+                primitive,
+                &mut output.u32_values,
+                c[7],
+                control,
+            )?;
             let indices =
                 self.copy_primitive_indices(primitive, &mut output.u32_values, control)?;
             room(&output.primitives, c[1], 1)?;
@@ -364,6 +352,7 @@ impl<'a> GeometrySpacePlan<'a> {
                     .ok_or(TypedStorageBuildError::Invariant)?;
                 let indices = copy_sparse_indices(
                     ids,
+                    attribute.element_count,
                     remap,
                     &mut output.u32_values,
                     self.capacities[7],
@@ -424,6 +413,7 @@ impl<'a> GeometrySpacePlan<'a> {
                     .ok_or(TypedStorageBuildError::Invariant)?;
                 let indices = copy_sparse_indices(
                     ids,
+                    attribute.element_count,
                     remap,
                     &mut output.u32_values,
                     self.capacities[7],
@@ -1216,12 +1206,14 @@ fn copy_float_tuples<T: SpatialFloat, C: TypedStorageBuildControl>(
 
 fn copy_sparse_indices<C: TypedStorageBuildControl>(
     ids: &[u32],
+    element_count: u32,
     remap: bool,
     output: &mut GeometryU32Pool,
     capacity: CapacityPlan,
     control: &mut C,
 ) -> BuildResult<TableRange<u32>, C::Error> {
     let start = output.len();
+    let mut previous = None;
     for ordinal in 0..ids.len() {
         room(output, capacity, 1)?;
         control
@@ -1231,14 +1223,59 @@ fn copy_sparse_indices<C: TypedStorageBuildControl>(
                 let id = corner_ordinal(ids[source] as usize, remap)
                     .and_then(|id| u32::try_from(id).ok())
                     .ok_or(TypedStorageBuildError::Invariant)?;
-                if !output.try_push(id, capacity) {
+                if id >= element_count
+                    || previous.is_some_and(|previous| previous >= id)
+                    || !output.try_push(id, capacity)
+                {
                     return Err(TypedStorageBuildError::Invariant);
                 }
+                previous = Some(id);
                 Ok(())
             })
             .map_err(TypedStorageBuildError::Control)??;
     }
     Ok(TableRange::new(start, ids.len()))
+}
+
+fn copy_polygon_boundaries<C: TypedStorageBuildControl>(
+    source: &GeometryStorage,
+    primitive: &StoredPrimitive,
+    output: &mut GeometryU32Pool,
+    capacity: CapacityPlan,
+    control: &mut C,
+) -> BuildResult<Option<TableRange<u32>>, C::Error> {
+    let Some(range) = primitive.polygon_boundaries else {
+        return Ok(None);
+    };
+    let values = range
+        .get(&source.u32_values)
+        .ok_or(TypedStorageBuildError::Invariant)?;
+    let start = output.len();
+    let mut corners = 0_u32;
+    for &value in values {
+        control
+            .run_unit(|| {
+                if value < 3 {
+                    return Err(TypedStorageBuildError::Invariant);
+                }
+                let total = corners
+                    .checked_add(value)
+                    .ok_or(TypedStorageBuildError::Invariant)?;
+                if !output.try_push(value, capacity) {
+                    return Err(TypedStorageBuildError::Invariant);
+                }
+                corners = total;
+                Ok(())
+            })
+            .map_err(TypedStorageBuildError::Control)??;
+    }
+    if primitive.topology != TopologyKind::Polygons
+        || values.len() != primitive.face_count as usize
+        || corners != primitive.corner_count
+    {
+        return Err(TypedStorageBuildError::Invariant);
+    }
+    Ok(Some(TableRange::new(start, values.len())))
 }
 
 fn compare_sparse_indices<C: TypedStorageValidationControl>(

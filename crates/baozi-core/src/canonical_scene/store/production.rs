@@ -13,6 +13,9 @@ pub(super) use super::typed_storage::animation::error::{
     AnimationAuthoringLimit, AnimationAuthoringSemanticError, AnimationRateKind,
     AnimationSamplePart,
 };
+pub(super) use super::typed_storage::geometry::error::{
+    GeometryAuthoringFailure, GeometryAuthoringLimit, GeometryAuthoringSemanticError,
+};
 #[cfg(test)]
 pub(super) use crate::animation::{
     AnimationExtrapolation, AnimationInterpolation, AnimationTimeDomain,
@@ -45,13 +48,13 @@ pub(super) use input::deformation::{
     MorphTargetIdentity, PrimitiveDeformationAuthoring, PrimitiveMorphTargetAuthoring,
     SkinAuthoring, SkinLocalId,
 };
-#[cfg(test)]
 pub(super) use input::geometry::GeometryAuthoringBatch;
 #[cfg(test)]
 pub(super) use input::geometry::{
     AuthoringRange, GeometryAttributeAuthoring, GeometryLogicalMeshAuthoring,
     GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring, LogicalMeshLocalId,
 };
+#[cfg(test)]
 pub(super) use input::geometry::{GeometryAttributePayloadAuthoring, GeometryTopologyAuthoring};
 #[cfg(test)]
 pub(super) use input::lineage::{
@@ -81,10 +84,6 @@ pub(super) use plan::deformation::{
     DeformationAuthoringFailure, ValidatedDeformationBatch, validate_deformation_batch_with_control,
 };
 pub(super) use plan::deformation::{DeformationAuthoringLimit, DeformationAuthoringSemanticError};
-pub(super) use plan::geometry::{
-    GeometryAuthoringFailure, PreparedGeometryBatch, prepare_geometry_batch_with_control,
-};
-pub(super) use plan::geometry::{GeometryAuthoringLimit, GeometryAuthoringSemanticError};
 pub(super) use plan::profile::{
     CanonicalMetadataOwner, CanonicalProfileOwner, ProfileAuthoringFailure, ProfileOwnerCatalog,
     ProfileOwnerCatalogError, ProfileOwnerCounts, ProfileOwnerLayout, ValidatedProfileBatch,
@@ -103,3 +102,5 @@ pub(super) use scene::{
     deformation_limits_after_geometry, geometry_limits_after_appearance, node_limits_after_spatial,
     profile_limits_after_animation, validate_scene_aggregate, validate_scene_input_envelope,
 };
+
+pub(super) use scene::geometry_metrics;

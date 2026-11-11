@@ -42,6 +42,8 @@ enum Input {
     Triangle,
     InvalidParent,
     InvalidVertexIndex,
+    InvalidPrimitiveMaterial,
+    InvalidInstanceMesh,
     InvalidVertexIndexPastChunk,
     InvalidAttributeCardinality,
     InvalidTextureImage,
@@ -227,13 +229,23 @@ fn submit_triangle(scope: &mut ParseContext<'_, '_>, input: Input) -> ParseResul
         } else {
             &indices[..]
         }),
-        baozi_import::authoring::MaterialAssignment::Unspecified,
+        if matches!(input, Input::InvalidPrimitiveMaterial) {
+            baozi_import::authoring::MaterialAssignment::Authored(
+                baozi_import::authoring::MaterialLocalId::new(2),
+            )
+        } else {
+            baozi_import::authoring::MaterialAssignment::Unspecified
+        },
         AuthoringRange::new(0, 2),
     )];
     let logical_meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
     let mesh_instances = [GeometryMeshInstanceAuthoring::new(
         NodeLocalId::new(0),
-        LogicalMeshLocalId::new(0),
+        LogicalMeshLocalId::new(if matches!(input, Input::InvalidInstanceMesh) {
+            2
+        } else {
+            0
+        }),
     )];
     let logical_morphs = [LogicalMorphAuthoring::new(AuthoringRange::new(0, 0), &[])];
     let primitive_deformations = [PrimitiveDeformationAuthoring::new(Presence::Absent, &[])];
@@ -823,4 +835,36 @@ fn animation_local_write_rejection_cannot_claim_a_built_draft() {
         assert_eq!(failure.ledger().committed_scene_publications(), 0);
         assert_requested_failure(&failure);
     }
+}
+
+#[test]
+fn geometry_material_relation_rejection_preserves_built_draft_and_original_material() {
+    let failure = failure(Input::InvalidPrimitiveMaterial);
+    assert_eq!(
+        failure.scene_validation_error(),
+        Some(&SceneValidationError::MaterialOutOfRange {
+            primitive: 0,
+            material: 2,
+            appearance_material_count: 0,
+        })
+    );
+    assert_eq!(failure.last_completed().phase(), ImportPhase::DraftBuilt);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
+    assert_requested_failure(&failure);
+}
+
+#[test]
+fn geometry_instance_mesh_relation_is_not_masked_by_deformation_preparation() {
+    let failure = failure(Input::InvalidInstanceMesh);
+    assert_eq!(
+        failure.scene_validation_error(),
+        Some(&SceneValidationError::InstanceMeshOutOfRange {
+            instance: 0,
+            logical_mesh: 2,
+            logical_mesh_count: 1,
+        })
+    );
+    assert_eq!(failure.last_completed().phase(), ImportPhase::DraftBuilt);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
+    assert_requested_failure(&failure);
 }

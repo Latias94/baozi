@@ -13,6 +13,7 @@ use crate::deform::{MorphDeltaSemantic, SkinMatrixSpace, SkinMatrixSpaces};
 use crate::entity::{EntityNameError, validate_entity_name_str};
 use crate::{SCENE_VALIDATION_POLL_INTERVAL, SceneValidationLimits, SceneValidationWork};
 
+use super::super::super::typed_storage::GeometryStorage;
 use super::super::super::typed_storage::deformation::build::DeformationStoragePlan;
 use super::super::control::CanonicalAuthoringControl;
 use super::super::input::Presence;
@@ -24,7 +25,6 @@ use super::super::input::deformation::{
 };
 use super::super::input::geometry::AuthoringRange;
 use super::ValidatedNodeBatch;
-use super::geometry::PreparedGeometryBatch;
 
 const MORPH_DELTA_LANES: u32 = 3;
 const INVERSE_BIND_SCALARS: u32 = 16;
@@ -1212,15 +1212,10 @@ impl<'control, C: CanonicalAuthoringControl> DeformationValidationContext<'contr
     }
 }
 
-pub(in crate::canonical_scene::store) fn validate_deformation_batch_with_control<
-    'input,
-    NR,
-    GR,
-    C,
->(
+pub(in crate::canonical_scene::store) fn validate_deformation_batch_with_control<'input, NR, C>(
     input: DeformationAuthoringBatch<'input>,
     nodes: &ValidatedNodeBatch<'_, NR>,
-    geometry: &PreparedGeometryBatch<'_, GR>,
+    geometry: &GeometryStorage,
     limits: SceneValidationLimits,
     control: &mut C,
 ) -> Result<ValidatedDeformationBatch<'input, C::Reservation>, DeformationAuthoringFailure<C::Error>>
@@ -1230,10 +1225,10 @@ where
     validate_deformation_batch_inner(input, nodes, geometry, limits, control)
 }
 
-fn validate_deformation_batch_inner<'input, NR, GR, C>(
+fn validate_deformation_batch_inner<'input, NR, C>(
     input: DeformationAuthoringBatch<'input>,
     nodes: &ValidatedNodeBatch<'_, NR>,
-    geometry: &PreparedGeometryBatch<'_, GR>,
+    geometry: &GeometryStorage,
     limits: SceneValidationLimits,
     control: &mut C,
 ) -> Result<ValidatedDeformationBatch<'input, C::Reservation>, DeformationAuthoringFailure<C::Error>>
@@ -1245,17 +1240,17 @@ where
 
     require_geometry_cardinality(
         "logical morphs",
-        geometry.logical_mesh_count(),
+        geometry.logical_meshes.len(),
         input.logical_meshes().len(),
     )?;
     require_geometry_cardinality(
         "primitive deformation",
-        geometry.primitive_count(),
+        geometry.primitives.len(),
         input.primitives().len(),
     )?;
     require_geometry_cardinality(
         "mesh instance deformation",
-        geometry.mesh_instance_count(),
+        geometry.mesh_instances.len(),
         input.mesh_instances().len(),
     )?;
 
@@ -1906,9 +1901,9 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-fn validate_primitives<C, GR>(
+fn validate_primitives<C>(
     input: DeformationAuthoringBatch<'_>,
-    geometry: &PreparedGeometryBatch<'_, GR>,
+    geometry: &GeometryStorage,
     influence_row_offset_count: &mut u32,
     influence_count: &mut u32,
     morph_value_count: &mut u32,
@@ -1919,13 +1914,7 @@ fn validate_primitives<C, GR>(
 where
     C: CanonicalAuthoringControl,
 {
-    for (logical_mesh_index, geometry_mesh) in geometry
-        .input()
-        .logical_meshes()
-        .iter()
-        .copied()
-        .enumerate()
-    {
+    for (logical_mesh_index, geometry_mesh) in geometry.logical_meshes.iter().copied().enumerate() {
         let (logical_plan, primitive_range) =
             context.run_unit(SceneValidationWork::Traversal, || {
                 let logical_plan = storage
@@ -1935,14 +1924,12 @@ where
                     .ok_or(DeformationAuthoringSemanticError::AccountingOverflow {
                         dimension: "logical morph plan",
                     })?;
-                let primitive_range = checked_range(
-                    geometry_mesh.primitives(),
-                    usize::try_from(geometry.primitive_count()).map_err(|_| {
-                        DeformationAuthoringSemanticError::AccountingOverflow {
-                            dimension: "geometry primitive count",
-                        }
-                    })?,
-                )?;
+                let primitive_range = geometry_mesh
+                    .primitives
+                    .checked(geometry.primitives.len())
+                    .ok_or(DeformationAuthoringSemanticError::AccountingOverflow {
+                        dimension: "geometry primitive range",
+                    })?;
                 Ok::<_, DeformationAuthoringSemanticError>((logical_plan, primitive_range))
             })??;
         let mut maximum = None;
@@ -1952,15 +1939,15 @@ where
                     dimension: "primitive deformation input",
                 },
             )?;
-            let geometry_primitive = geometry.primitive(primitive_index).ok_or(
+            let geometry_primitive = geometry.primitives.get(primitive_index).ok_or(
                 DeformationAuthoringSemanticError::AccountingOverflow {
-                    dimension: "validated geometry primitive",
+                    dimension: "geometry primitive",
                 },
             )?;
             let candidate = validate_primitive(
                 primitive_index,
                 authored,
-                geometry_primitive.vertex_count(),
+                geometry_primitive.vertex_count,
                 logical_plan.target_count,
                 influence_row_offset_count,
                 influence_count,
@@ -2480,9 +2467,9 @@ where
     Ok(ValidatedMorphDeltaPlan { semantic })
 }
 
-fn validate_mesh_instances<C, GR>(
+fn validate_mesh_instances<C>(
     input: DeformationAuthoringBatch<'_>,
-    geometry: &PreparedGeometryBatch<'_, GR>,
+    geometry: &GeometryStorage,
     morph_weight_cursor: &mut u32,
     storage: &mut DeformationValidationScratch<C::Reservation>,
     context: &mut DeformationValidationContext<'_, C>,
@@ -2492,14 +2479,13 @@ where
 {
     for (instance_index, authored) in input.mesh_instances().iter().copied().enumerate() {
         let skin = context.run_unit(SceneValidationWork::Entity, || {
-            let geometry_instance = *geometry
-                .input()
-                .mesh_instances()
-                .get(instance_index)
-                .ok_or(DeformationAuthoringSemanticError::AccountingOverflow {
+            let geometry_instance = *geometry.mesh_instances.get(instance_index).ok_or(
+                DeformationAuthoringSemanticError::AccountingOverflow {
                     dimension: "geometry mesh instance",
-                })?;
-            let logical_mesh = geometry_instance.logical_mesh().index();
+                },
+            )?;
+            let logical_mesh = geometry_instance.logical_mesh.0;
+            // Geometry closes unresolved mesh targets during final destination relations.
             let logical_plan = storage
                 .logical_morph_plans
                 .get(usize::try_from(logical_mesh).map_err(|_| {
@@ -2507,10 +2493,7 @@ where
                         dimension: "instance logical mesh index",
                     }
                 })?)
-                .copied()
-                .ok_or(DeformationAuthoringSemanticError::AccountingOverflow {
-                    dimension: "instance logical morph plan",
-                })?;
+                .copied();
             let skin = match authored.skin() {
                 Presence::Absent => None,
                 Presence::Present(skin) => {
@@ -2532,7 +2515,7 @@ where
                         .ok_or(DeformationAuthoringSemanticError::AccountingOverflow {
                             dimension: "instance skin plan",
                         })?;
-                    if let Some(maximum) = logical_plan.maximum_palette_joint
+                    if let Some(maximum) = logical_plan.and_then(|plan| plan.maximum_palette_joint)
                         && maximum.palette_joint >= skin_plan.joint_count
                     {
                         return Err(DeformationAuthoringSemanticError::PaletteJointOutOfRange {
@@ -2548,7 +2531,8 @@ where
                     Some(skin)
                 }
             };
-            if let Presence::Present(weights) = authored.morph_weights()
+            if let Some(logical_plan) = logical_plan
+                && let Presence::Present(weights) = authored.morph_weights()
                 && weights.len()
                     != usize::try_from(logical_plan.target_count).map_err(|_| {
                         DeformationAuthoringSemanticError::AccountingOverflow {
@@ -2638,9 +2622,10 @@ fn deformation_capacity_plans(
 
 fn require_geometry_cardinality(
     table: &'static str,
-    expected: u32,
+    expected: usize,
     actual: usize,
 ) -> Result<(), DeformationAuthoringSemanticError> {
+    let expected = collection_count(expected, table)?;
     if usize::try_from(expected) == Ok(actual) {
         Ok(())
     } else {

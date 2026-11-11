@@ -1,7 +1,8 @@
 use std::fmt;
 
 use baozi_operation::__retained_store_integration::authority::{
-    StoreOutputExecution, StoreOutputStorageBuildError,
+    RetainedStoreReservation, SharedRetainedStorage, StoreOutputExecution,
+    StoreOutputStorageBuildError,
 };
 use baozi_operation::{
     OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey, StorePhaseKey, StorePlanError,
@@ -10,12 +11,11 @@ use baozi_operation::{
 
 use crate::SceneValidationLimits;
 use crate::canonical_scene::store::production::{
-    CanonicalAuthoringControl, PreparedGeometryBatch, ProfileOwnerCatalog, SceneAuthoringBatch,
-    ScopedAuthoringControl, ValidatedAppearanceBatch, ValidatedDeformationBatch,
-    ValidatedNodeBatch, ValidatedProfileBatch, ValidatedSpatialBatch,
+    ProfileOwnerCatalog, SceneAuthoringBatch, ScopedAuthoringControl, ValidatedAppearanceBatch,
+    ValidatedDeformationBatch, ValidatedNodeBatch, ValidatedProfileBatch, ValidatedSpatialBatch,
     animation_limits_after_deformation, appearance_limits_after_nodes,
-    deformation_limits_after_geometry, geometry_limits_after_appearance, node_limits_after_spatial,
-    prepare_geometry_batch_with_control, profile_limits_after_animation,
+    deformation_limits_after_geometry, geometry_limits_after_appearance, geometry_metrics,
+    node_limits_after_spatial, profile_limits_after_animation,
     validate_appearance_batch_with_control, validate_deformation_batch_with_control,
     validate_node_batch_with_control, validate_profile_batch_with_control,
     validate_scene_aggregate, validate_scene_input_envelope, validate_spatial_batch_with_control,
@@ -29,10 +29,10 @@ use crate::canonical_scene::store::typed_storage::appearance::{
 use crate::canonical_scene::store::typed_storage::deformation::{
     build::DeformationStoragePlan, validation::DeformationMeteredCounts,
 };
+use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConstruction;
 use crate::canonical_scene::store::typed_storage::spatial::build::SpatialStoragePlan;
 use crate::canonical_scene::store::typed_storage::{
-    SceneTables,
-    build::{GeometryStoragePlan, NodeStoragePlan},
+    GeometryStorage, SceneTables, build::NodeStoragePlan,
 };
 use crate::canonical_scene::store::validation::{
     NodeSceneValidationFailure, validate_scene_tables_metered,
@@ -169,6 +169,7 @@ where
             self.0,
             NodeSceneConstructionRejection::CentralValidation
                 | NodeSceneConstructionRejection::CentralValidationInterrupted(_)
+                | NodeSceneConstructionRejection::GeometryRelations(_)
                 | NodeSceneConstructionRejection::AnimationRelations(_)
                 | NodeSceneConstructionRejection::SceneRelations(_)
         )
@@ -322,11 +323,7 @@ impl<'input> NodeSceneConstruction<'input> {
         P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
         D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
     {
-        let batches = validate_node_scene_batches(
-            self.input,
-            self.limits,
-            &mut ScopedAuthoringControl::new(execution),
-        )?;
+        let batches = build_scene_batches(self.input, self.limits, execution)?;
         let plans = NodeSceneMaterializationPlans::new(&batches)
             .map_err(NodeSceneConstructionRejection::Planning)?;
         let scratch_plan = NodeSceneValidationScratchPlan::try_new(
@@ -410,6 +407,12 @@ impl<'input> NodeSceneConstruction<'input> {
             NodeSceneValidationFailure::Control(cause) => {
                 SceneConstructionRejection::central_interrupted(cause.into())
             }
+            NodeSceneValidationFailure::Geometry(cause) => match cause
+                .into_authoring(self.input.geometry())
+            {
+                Some(detail) => NodeSceneConstructionRejection::GeometryRelations(detail).into(),
+                None => SceneConstructionRejection::construction_invariant(),
+            },
             NodeSceneValidationFailure::Animation(cause) => match cause
                 .into_authoring(self.input.animations())
             {
@@ -423,73 +426,115 @@ impl<'input> NodeSceneConstruction<'input> {
     }
 }
 
-fn validate_node_scene_batches<'input, C>(
+#[allow(
+    clippy::type_complexity,
+    reason = "construction returns its original typed reservation and rejection without an extra wrapper"
+)]
+fn build_scene_batches<'input, O, PP, U, P, D>(
     input: SceneAuthoringBatch<'input>,
     limits: SceneValidationLimits,
-    control: &mut C,
-) -> Result<SceneStorageBatches<'input, C::Reservation>, NodeSceneConstructionRejection<C::Error>>
+    execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
+) -> Result<
+    SceneStorageBatches<'input, RetainedStoreReservation<O, P, D>>,
+    SceneConstructionRejection<P, D>,
+>
 where
-    C: CanonicalAuthoringControl,
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
 {
-    let spatial =
-        validate_spatial_batch_with_control(input.spatial(), input.nodes(), limits, control)
-            .map_err(NodeSceneConstructionRejection::SpatialAuthoring)?;
+    let spatial = validate_spatial_batch_with_control(
+        input.spatial(),
+        input.nodes(),
+        limits,
+        &mut ScopedAuthoringControl::new(execution),
+    )
+    .map_err(NodeSceneConstructionRejection::SpatialAuthoring)?;
     let node_limits = node_limits_after_spatial(&spatial, limits)
         .map_err(NodeSceneConstructionRejection::Aggregate)?;
-    let nodes = validate_node_batch_with_control(spatial.node_input(), node_limits, control)
-        .map_err(NodeSceneConstructionRejection::NodeAuthoring)?;
+    let nodes = validate_node_batch_with_control(
+        spatial.node_input(),
+        node_limits,
+        &mut ScopedAuthoringControl::new(execution),
+    )
+    .map_err(NodeSceneConstructionRejection::NodeAuthoring)?;
     let appearance_limits = appearance_limits_after_nodes(&nodes, node_limits)
         .map_err(NodeSceneConstructionRejection::Aggregate)?;
     let appearance = validate_appearance_batch_with_control(
         input.appearance(),
         input.profile().resource_snapshots(),
         appearance_limits,
-        control,
+        &mut ScopedAuthoringControl::new(execution),
     )
     .map_err(NodeSceneConstructionRejection::AppearanceAuthoring)?;
     let geometry_limits = geometry_limits_after_appearance(&appearance, appearance_limits)
         .map_err(NodeSceneConstructionRejection::Aggregate)?;
-    let geometry = prepare_geometry_batch_with_control(
+    let geometry_construction = GeometryConstruction::measure(
         input.geometry(),
-        nodes.authored_node_count(),
-        appearance.material_count(),
         geometry_limits,
-        control,
+        &mut ScopedAuthoringControl::new(execution),
     )
     .map_err(NodeSceneConstructionRejection::GeometryAuthoring)?;
-    let deformation_limits = deformation_limits_after_geometry(&geometry, geometry_limits)
+    let geometry_metrics = geometry_metrics(&geometry_construction);
+    let deformation_limits = deformation_limits_after_geometry(geometry_metrics, geometry_limits)
         .map_err(NodeSceneConstructionRejection::Aggregate)?;
+    let geometry = match retain_geometry(
+        execution,
+        geometry_construction,
+        nodes.canonical_index_by_local(),
+    ) {
+        Ok(storage) => storage,
+        Err(StoreOutputStorageBuildError::Runtime(cause)) => return Err(cause.into()),
+        Err(StoreOutputStorageBuildError::Rejected(cause)) => {
+            return Err(NodeSceneConstructionRejection::GeometryAuthoring(
+                crate::canonical_scene::store::production::GeometryAuthoringFailure::Semantic(
+                    cause,
+                ),
+            )
+            .into());
+        }
+    };
     let deformation = validate_deformation_batch_with_control(
         input.deformation(),
         &nodes,
-        &geometry,
+        geometry.as_ref(),
         deformation_limits,
-        control,
+        &mut ScopedAuthoringControl::new(execution),
     )
     .map_err(NodeSceneConstructionRejection::DeformationAuthoring)?;
     let animation_limits = animation_limits_after_deformation(&deformation, deformation_limits)
         .map_err(NodeSceneConstructionRejection::Aggregate)?;
-    let animations = AnimationConstruction::measure(input.animations(), animation_limits, control)
-        .map_err(NodeSceneConstructionRejection::AnimationAuthoring)?;
+    let animations = AnimationConstruction::measure(
+        input.animations(),
+        animation_limits,
+        &mut ScopedAuthoringControl::new(execution),
+    )
+    .map_err(NodeSceneConstructionRejection::AnimationAuthoring)?;
     let profile_limits = profile_limits_after_animation(&animations, animation_limits)
         .map_err(NodeSceneConstructionRejection::Aggregate)?;
     let owners = ProfileOwnerCatalog::from_validated(
         &spatial,
         &nodes,
         &appearance,
-        &geometry,
+        geometry.as_ref(),
         &deformation,
         animations.row_counts().map(|count| count as u32),
     )
     .map_err(NodeSceneConstructionRejection::ProfileOwnerCatalog)?;
-    let profile =
-        validate_profile_batch_with_control(input.profile(), owners, profile_limits, control)
-            .map_err(NodeSceneConstructionRejection::ProfileAuthoring)?;
+    let profile = validate_profile_batch_with_control(
+        input.profile(),
+        owners,
+        profile_limits,
+        &mut ScopedAuthoringControl::new(execution),
+    )
+    .map_err(NodeSceneConstructionRejection::ProfileAuthoring)?;
     validate_scene_aggregate(
         &spatial,
         &nodes,
         &appearance,
-        &geometry,
+        geometry_metrics,
         &deformation,
         &animations,
         &profile,
@@ -507,23 +552,11 @@ where
     })
 }
 
-#[cfg(test)]
-pub(in crate::canonical_scene::store) fn validate_node_scene_batches_for_test<'input, C>(
-    input: SceneAuthoringBatch<'input>,
-    limits: SceneValidationLimits,
-    control: &mut C,
-) -> Result<(), NodeSceneConstructionRejection<C::Error>>
-where
-    C: CanonicalAuthoringControl,
-{
-    validate_node_scene_batches(input, limits, control).map(drop)
-}
-
 struct SceneStorageBatches<'input, R> {
     profile: ValidatedProfileBatch<'input, R>,
     animations: AnimationConstruction<'input>,
     deformation: ValidatedDeformationBatch<'input, R>,
-    geometry: PreparedGeometryBatch<'input, R>,
+    geometry: SharedRetainedStorage<GeometryStorage>,
     appearance: ValidatedAppearanceBatch<'input, R>,
     nodes: ValidatedNodeBatch<'input, R>,
     spatial: ValidatedSpatialBatch<'input, R>,
@@ -533,7 +566,7 @@ struct NodeSceneMaterializationPlans {
     nodes: NodeStoragePlan,
     spatial: SpatialStoragePlan,
     appearance: AppearanceStoragePlan,
-    geometry: GeometryStoragePlan,
+    geometry_counts: [u32; 4],
     deformation: DeformationStoragePlan,
     animation_counts: [u32; 2],
     profile: ProfileMaterializationPlans,
@@ -549,7 +582,6 @@ impl NodeSceneMaterializationPlans {
         [
             self.nodes.validation_work()?,
             self.spatial.validation_work()?,
-            self.geometry.validation_work()?,
             self.profile.validation_work_units()?,
             validation_scratch.initialization_work_units(),
             validation_scratch.semantic_validation_work_units(),
@@ -573,10 +605,10 @@ impl NodeSceneMaterializationPlans {
             texture_count: self.appearance.row_counts()[2] as u32,
             material_count: self.appearance.row_counts()[4] as u32,
             material_binding_count: self.appearance.row_counts()[3] as u32,
-            logical_mesh_count: self.geometry.logical_mesh_count(),
-            primitive_count: self.geometry.primitive_count(),
-            attribute_count: self.geometry.attribute_count(),
-            mesh_instance_count: self.geometry.mesh_instance_count(),
+            logical_mesh_count: self.geometry_counts[0],
+            primitive_count: self.geometry_counts[1],
+            attribute_count: self.geometry_counts[2],
+            mesh_instance_count: self.geometry_counts[3],
             skin_count: self.deformation.row_counts()[0] as u32,
             logical_morph_count: self.deformation.row_counts()[1] as u32,
             morph_definition_count: self.deformation.row_counts()[2] as u32,
@@ -611,7 +643,16 @@ impl NodeSceneMaterializationPlans {
         let nodes = NodeStoragePlan::new(nodes_batch)?;
         let spatial = SpatialStoragePlan::new(spatial_batch)?;
         let appearance = AppearanceStoragePlan::new(appearance_batch)?;
-        let geometry = GeometryStoragePlan::new(geometry_batch)?;
+        let geometry = geometry_batch.as_ref();
+        let geometry_counts = [
+            geometry.logical_meshes.len(),
+            geometry.primitives.len(),
+            geometry.attributes.len(),
+            geometry.mesh_instances.len(),
+        ]
+        .map(|count| u32::try_from(count).map_err(|_| StorePlanError::SizeOverflow));
+        let [a, b, c, d] = geometry_counts;
+        let geometry_counts = [a?, b?, c?, d?];
         let deformation = DeformationStoragePlan::new(deformation_batch)?;
         let animation_counts = [
             animation_batch.clip_count(),
@@ -623,7 +664,7 @@ impl NodeSceneMaterializationPlans {
             nodes,
             spatial,
             appearance,
-            geometry,
+            geometry_counts,
             deformation,
             animation_counts,
             profile,
@@ -754,31 +795,7 @@ where
         rows: appearance_rows,
         payloads: appearance_payloads,
     };
-    let geometry =
-        match retain_geometry(execution, plans.geometry, &batches.geometry, &batches.nodes) {
-            Ok(geometry) => geometry,
-            Err(error) => {
-                use crate::canonical_scene::store::production::{
-                    GeometryAuthoringFailure, GeometryAuthoringSemanticError,
-                };
-                let rejection = match error {
-                    StoreOutputStorageBuildError::Runtime(cause) => {
-                        NodeSceneConstructionRejection::Materialization(cause)
-                    }
-                    StoreOutputStorageBuildError::Rejected(value) => {
-                        NodeSceneConstructionRejection::GeometryAuthoring(
-                            GeometryAuthoringFailure::Semantic(
-                                GeometryAuthoringSemanticError::NonFiniteAttributeValue {
-                                    attribute: value.attribute,
-                                    scalar: value.scalar,
-                                },
-                            ),
-                        )
-                    }
-                };
-                return Err(rejection.into());
-            }
-        };
+    let geometry = batches.geometry;
     let deformation_capacities = materialize!(
         plans
             .deformation

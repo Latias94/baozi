@@ -7,7 +7,6 @@ use crate::canonical_scene::store::typed_storage::{
     GeometryStorage, StoredAttributePayload, StoredAttributeSemantic, StoredTangentBasis,
     StoredTangentEncoding, TableRange,
 };
-use crate::canonical_scene::store::validation::NodeSceneValidationProof;
 use crate::geometry::TopologyKind;
 
 use super::{NodeSceneSemanticResult, invariant};
@@ -19,26 +18,21 @@ pub(in crate::canonical_scene::store) struct NodeSceneGeometryTables<'scene> {
 }
 
 impl<'scene> NodeSceneGeometryTables<'scene> {
-    pub(in crate::canonical_scene::store) fn try_new(
-        storage: &'scene GeometryStorage,
-        proof: &NodeSceneValidationProof,
-    ) -> NodeSceneSemanticResult<Self> {
-        if [
-            storage.logical_meshes.len(),
-            storage.primitives.len(),
-            storage.attributes.len(),
-            storage.mesh_instances.len(),
-        ] != [
-            proof.logical_mesh_count(),
-            proof.primitive_count(),
-            proof.attribute_count(),
-            proof.mesh_instance_count(),
-        ] {
-            return Err(invariant(
-                "typed geometry tables disagree with central validation proof",
-            ));
-        }
-        Ok(Self { storage })
+    pub(in crate::canonical_scene::store) const fn new(storage: &'scene GeometryStorage) -> Self {
+        Self { storage }
+    }
+
+    pub(super) fn logical_mesh_count(&self) -> usize {
+        self.storage.logical_meshes.len()
+    }
+    pub(super) fn primitive_count(&self) -> usize {
+        self.storage.primitives.len()
+    }
+    pub(super) fn attribute_count(&self) -> usize {
+        self.storage.attributes.len()
+    }
+    pub(super) fn mesh_instance_count(&self) -> usize {
+        self.storage.mesh_instances.len()
     }
 
     pub(super) const fn into_cursor(self) -> NodeSceneGeometryCursor<'scene> {

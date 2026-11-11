@@ -1,9 +1,13 @@
 use crate::canonical_scene::store::production::CanonicalMetadataOwner;
 use std::cell::Cell;
+use std::convert::Infallible;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
 use crate::canonical_scene::store::profile_provenance::issued_profile_segment_nonce_count_for_test;
+use crate::canonical_scene::store::typed_storage::GeometryStorage;
+use crate::canonical_scene::store::typed_storage::build::TypedStorageBuildControl;
+use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConstruction;
 use crate::extension::{ExtensionArrayRef, ExtensionValueRef};
 use crate::math::Vec3;
 use crate::namespaced::NamespacedName;
@@ -16,15 +20,14 @@ use crate::{FormatId, SceneValidationLimits, SceneValidationWork};
 
 use super::super::plan::appearance::validate_appearance_batch_with_control;
 use super::super::plan::deformation::validate_deformation_batch_with_control;
-use super::super::plan::geometry::prepare_geometry_batch_with_control;
 use super::super::plan::spatial::validate_spatial_batch_with_control;
 use super::super::{
     AppearanceAuthoringBatch, CanonicalProfileOwner, DeformationAuthoringBatch,
     GeometryAuthoringBatch, LineageAuthoringBatch, MetadataAuthoringBatch, MetadataAuthoringEntry,
     NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, ObservedResourceAuthoring,
-    OwnerProvenanceAuthoring, PreparedGeometryBatch, Presence, ProfileAuthoringBatch,
-    ProfileAuthoringFailure, ProfileAuthoringLimit, ProfileAuthoringSemanticError, ProfileOwner,
-    ProfileOwnerCatalog, ProvenanceLocalId, ProvenanceNodeAuthoring, ProvenanceOperationAuthoring,
+    OwnerProvenanceAuthoring, Presence, ProfileAuthoringBatch, ProfileAuthoringFailure,
+    ProfileAuthoringLimit, ProfileAuthoringSemanticError, ProfileOwner, ProfileOwnerCatalog,
+    ProvenanceLocalId, ProvenanceNodeAuthoring, ProvenanceOperationAuthoring,
     ResourceIdentityLocalId, ResourceIdentityStability, SessionOpaqueReason,
     SourceIdentityAuthoring, SourceIdentityLocalId, SpatialAuthoringBatch,
     StableResourceIdentityFixture, ValidatedAppearanceBatch, ValidatedDeformationBatch,
@@ -89,11 +92,25 @@ fn mandatory_owner_rows<'input>(
     ]
 }
 
+struct GeometryBuildControl;
+
+impl TypedStorageBuildControl for GeometryBuildControl {
+    type Error = Infallible;
+
+    fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
+        Ok(action())
+    }
+
+    fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
+        Ok(action())
+    }
+}
+
 struct ValidatedDomains<'input> {
     spatial: ValidatedSpatialBatch<'input, TestReservation>,
     nodes: ValidatedNodeBatch<'input, TestReservation>,
     appearance: ValidatedAppearanceBatch<'input, TestReservation>,
-    geometry: PreparedGeometryBatch<'input, TestReservation>,
+    geometry: GeometryStorage,
     deformation: ValidatedDeformationBatch<'input, TestReservation>,
 }
 
@@ -150,14 +167,11 @@ fn validated_domains<'input>(
         control,
     )
     .expect("the fixture appearance domain must validate");
-    let geometry = prepare_geometry_batch_with_control(
-        GeometryAuthoringBatch::empty(),
-        roots.len(),
-        appearance.material_count(),
-        limits,
-        control,
-    )
-    .expect("the fixture geometry domain must validate");
+    let geometry = GeometryConstruction::measure(GeometryAuthoringBatch::empty(), limits, control)
+        .expect("the fixture geometry measurement must succeed")
+        .build(nodes.canonical_index_by_local(), GeometryBuildControl)
+        .expect("the fixture geometry storage must build")
+        .0;
     let deformation = validate_deformation_batch_with_control(
         DeformationAuthoringBatch::empty(),
         &nodes,

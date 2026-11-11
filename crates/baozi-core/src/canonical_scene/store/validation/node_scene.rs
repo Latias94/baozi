@@ -4,6 +4,7 @@
 )]
 
 use crate::canonical_scene::store::typed_storage::animation::validation::AnimationRelationError;
+use crate::canonical_scene::store::typed_storage::geometry::relations::GeometryRelationError;
 use crate::identity::SceneGenerationId;
 
 mod profile;
@@ -117,18 +118,6 @@ impl NodeSceneValidationProof {
         count_as_usize(self.counts.material_binding_count)
     }
 
-    pub(in crate::canonical_scene::store) fn logical_mesh_count(&self) -> usize {
-        count_as_usize(self.counts.logical_mesh_count)
-    }
-
-    pub(in crate::canonical_scene::store) fn primitive_count(&self) -> usize {
-        count_as_usize(self.counts.primitive_count)
-    }
-
-    pub(in crate::canonical_scene::store) fn attribute_count(&self) -> usize {
-        count_as_usize(self.counts.attribute_count)
-    }
-
     pub(in crate::canonical_scene::store) fn mesh_instance_count(&self) -> usize {
         count_as_usize(self.counts.mesh_instance_count)
     }
@@ -222,6 +211,7 @@ where
 pub(in crate::canonical_scene::store) enum NodeSceneValidationFailure<E> {
     Control(E),
     Animation(AnimationRelationError),
+    Geometry(GeometryRelationError),
 }
 
 impl<E> From<E> for NodeSceneValidationFailure<E> {
@@ -271,17 +261,14 @@ where
     }
 
     let geometry = tables.geometry.as_ref();
-    if !geometry.validate(
-        control,
-        [
-            expected_counts.logical_mesh_count as usize,
-            expected_counts.primitive_count as usize,
-            expected_counts.attribute_count as usize,
-            expected_counts.mesh_instance_count as usize,
-        ],
-        expected_counts.node_count as usize,
-        expected_counts.material_count as usize,
-    )? {
+    if !geometry
+        .validate_relations(
+            control,
+            tables.nodes.as_ref(),
+            tables.appearance.rows.as_ref(),
+        )?
+        .map_err(NodeSceneValidationFailure::Geometry)?
+    {
         return Ok(None);
     }
     let deformation_counts = scratch_plan.deformation_counts();

@@ -1,5 +1,7 @@
 use super::*;
 use crate::canonical_scene::store::typed_storage::finite::{FiniteScalar, FiniteScalarPool};
+use crate::canonical_scene::store::typed_storage::geometry::relations::geometry_relation_work;
+use crate::canonical_scene::store::typed_storage::tests::{relation_appearance, relation_nodes};
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use crate::canonical_scene::store::typed_storage::{
     StoredLogicalMeshIndex, StoredNodeIndex, TextRange,
@@ -81,7 +83,6 @@ fn attribute(
     payload: StoredAttributePayload,
 ) -> u32 {
     let index = storage.attributes.len() as u32;
-    storage.integer_attribute_scalar_count += payload.integer_value_count().unwrap();
     storage.attributes.push(StoredAttribute {
         tangent_conventions: if semantic == StoredAttributeSemantic::Tangent {
             Some(crate::canonical_scene::store::typed_storage::StoredTangentConventions::UNKNOWN)
@@ -101,7 +102,6 @@ fn attribute(
 /// and Tangent are sparse, so deletion must compact both their F32 and U32 scalar ranges.
 fn geometry(normal: bool, tangent: bool) -> GeometryStorage {
     let mut storage = GeometryStorage {
-        integer_attribute_scalar_count: 0,
         logical_meshes: Vec::new(),
         primitives: Vec::new(),
         attributes: Vec::new(),
@@ -401,13 +401,12 @@ fn removing_tangents_removes_only_their_schema_text_and_rebases_surviving_name_r
         },
     });
     assert_eq!(
-        source.validate(
+        source.validate_relations(
             &mut Control::default(),
-            [1, 3, source.attributes.len(), 2],
-            3,
-            2
+            &relation_nodes(3),
+            &relation_appearance(2)
         ),
-        Ok(true)
+        Ok(Ok(true))
     );
     let plan = plan(&source);
     assert_eq!(plan.name_bytes(), original_names.len());
@@ -423,13 +422,12 @@ fn removing_tangents_removes_only_their_schema_text_and_rebases_surviving_name_r
             .all(|attribute| attribute.tangent_conventions.is_none())
     );
     assert_eq!(
-        output.validate(
+        output.validate_relations(
             &mut Control::default(),
-            [1, 3, output.attributes.len(), 2],
-            3,
-            2
+            &relation_nodes(3),
+            &relation_appearance(2)
         ),
-        Ok(true)
+        Ok(Ok(true))
     );
 }
 
@@ -507,13 +505,12 @@ fn removing_target_tangent_preserves_other_primitive_tangent_conventions_and_nam
     source.primitives[2].attributes =
         TableRange::new(right_attributes.start(), right_attributes.len() + 1);
     assert_eq!(
-        source.validate(
+        source.validate_relations(
             &mut Control::default(),
-            [1, 3, source.attributes.len(), 2],
-            3,
-            2
+            &relation_nodes(3),
+            &relation_appearance(2)
         ),
-        Ok(true)
+        Ok(Ok(true))
     );
 
     let mut expected_names = original_names[..custom_name_bytes].to_vec();
@@ -596,10 +593,13 @@ fn removing_target_tangent_preserves_other_primitive_tangent_conventions_and_nam
     );
     let mut validation = Control::default();
     assert_eq!(
-        output.validate(&mut validation, [1, 3, output.attributes.len(), 2], 3, 2),
-        Ok(true)
+        output.validate_relations(&mut validation, &relation_nodes(3), &relation_appearance(2)),
+        Ok(Ok(true))
     );
-    assert_eq!(validation.completed, plan.validation_work());
+    assert_eq!(
+        validation.completed,
+        geometry_relation_work(&output).unwrap()
+    );
 }
 
 #[test]
@@ -607,10 +607,13 @@ fn replace_and_add_keep_canonical_order_preserve_payloads_and_compact_removed_ra
     for normal in [false, true] {
         for tangent in [false, true] {
             let source = geometry(normal, tangent);
-            let rows = [1, 3, source.attributes.len(), 2];
             assert_eq!(
-                source.validate(&mut Control::default(), rows, 3, 2),
-                Ok(true)
+                source.validate_relations(
+                    &mut Control::default(),
+                    &relation_nodes(3),
+                    &relation_appearance(2)
+                ),
+                Ok(Ok(true))
             );
             let write = if normal {
                 NormalWritePolicy::Replace
@@ -641,13 +644,20 @@ fn replace_and_add_keep_canonical_order_preserve_payloads_and_compact_removed_ra
                 plan.output_attribute_count(),
                 output.attributes.len() as u32
             );
-            assert_eq!(output.validation_work(), Some(plan.validation_work()));
+
             let mut validation = Control::default();
             assert_eq!(
-                output.validate(&mut validation, [1, 3, output.attributes.len(), 2], 3, 2),
-                Ok(true)
+                output.validate_relations(
+                    &mut validation,
+                    &relation_nodes(3),
+                    &relation_appearance(2)
+                ),
+                Ok(Ok(true))
             );
-            assert_eq!(validation.completed, plan.validation_work());
+            assert_eq!(
+                validation.completed,
+                geometry_relation_work(&output).unwrap()
+            );
             assert_eq!(output.names, source.names);
             assert_eq!(
                 source.primitives[0].attributes,
@@ -895,10 +905,13 @@ fn generated_f64_normals_use_the_f64_pool_and_preserve_candidate_bits() {
         assert_eq!(output.f32_values.len(), expected_f32);
         let mut validation = Control::default();
         assert_eq!(
-            output.validate(&mut validation, [1, 3, output.attributes.len(), 2], 3, 2),
-            Ok(true)
+            output.validate_relations(&mut validation, &relation_nodes(3), &relation_appearance(2)),
+            Ok(Ok(true))
         );
-        assert_eq!(validation.completed, plan.validation_work());
+        assert_eq!(
+            validation.completed,
+            geometry_relation_work(&output).unwrap()
+        );
         let row = output.attributes[plan.normal_attribute() as usize];
         let StoredAttributePayload::DenseF64(range) = row.payload else {
             panic!("F64 generated normals must retain their selected width");
@@ -925,7 +938,7 @@ fn generated_f64_normals_use_the_f64_pool_and_preserve_candidate_bits() {
 }
 
 #[test]
-fn f64_normal_validation_uses_f64_unit_tolerance_and_rejects_nonfinite_candidates() {
+fn f64_normal_writes_use_f64_unit_tolerance_and_reject_nonfinite_candidates() {
     let source = geometry(true, false);
     for invalid in [
         [0.0; 3],
@@ -945,7 +958,8 @@ fn f64_normal_validation_uses_f64_unit_tolerance_and_rejects_nonfinite_candidate
                 NormalWritePolicy::Replace,
                 TangentPolicy::Reject,
                 &mut Control::default(),
-            ),
+            )
+            .and_then(|plan| plan.materialize(&mut Control::default())),
             Err(TypedStorageBuildError::Invariant)
         ));
     }
@@ -963,6 +977,7 @@ fn f64_normal_validation_uses_f64_unit_tolerance_and_rejects_nonfinite_candidate
                 TangentPolicy::Reject,
                 &mut Control::default(),
             )
+            .and_then(|plan| plan.materialize(&mut Control::default()))
             .is_ok()
         );
     }
@@ -992,7 +1007,6 @@ fn sparse_f64_survives_normal_addition_and_replacement_with_exact_work() {
             unreachable!();
         };
         let removed = old_values.len() + old_default.len();
-        source.integer_attribute_scalar_count -= removed as u64;
         source.i32_values = source.i32_values[removed..].to_vec();
         for row in &mut source.attributes {
             if let StoredAttributePayload::DenseI32(range) = &mut row.payload {
@@ -1005,13 +1019,12 @@ fn sparse_f64_survives_normal_addition_and_replacement_with_exact_work() {
             default: float_values(&mut source.f64_values, &explicit[..2]),
         };
         assert_eq!(
-            source.validate(
+            source.validate_relations(
                 &mut Control::default(),
-                [1, 3, source.attributes.len(), 2],
-                3,
-                2
+                &relation_nodes(3),
+                &relation_appearance(2)
             ),
-            Ok(true)
+            Ok(Ok(true))
         );
         let plan = GeometryNormalsPlan::try_new(
             &source,
@@ -1040,10 +1053,13 @@ fn sparse_f64_survives_normal_addition_and_replacement_with_exact_work() {
         assert_eq!(build.completed, plan.work());
         let mut validation = Control::default();
         assert_eq!(
-            output.validate(&mut validation, [1, 3, output.attributes.len(), 2], 3, 2),
-            Ok(true)
+            output.validate_relations(&mut validation, &relation_nodes(3), &relation_appearance(2)),
+            Ok(Ok(true))
         );
-        assert_eq!(validation.completed, plan.validation_work());
+        assert_eq!(
+            validation.completed,
+            geometry_relation_work(&output).unwrap()
+        );
         let StoredAttributePayload::SparseF64 {
             indices,
             values,
@@ -1108,10 +1124,13 @@ fn add_at_end_of_position_only_range_preserves_later_primitives_and_their_tangen
     );
     let mut validation = Control::default();
     assert_eq!(
-        output.validate(&mut validation, [1, 3, output.attributes.len(), 2], 3, 2),
-        Ok(true)
+        output.validate_relations(&mut validation, &relation_nodes(3), &relation_appearance(2)),
+        Ok(Ok(true))
     );
-    assert_eq!(validation.completed, plan.validation_work());
+    assert_eq!(
+        validation.completed,
+        geometry_relation_work(&output).unwrap()
+    );
 }
 
 #[test]
@@ -1210,7 +1229,7 @@ fn mapping_matches_sequence_edits_in_both_directions_at_every_small_boundary() {
 }
 
 #[test]
-fn planning_allocates_nothing_and_rejects_wrong_policy_cardinality_topology_and_normals() {
+fn planning_checks_policy_cardinality_topology_and_writes_qualify_normals() {
     let source = geometry(true, true);
     let mut planned = None;
     let allocations = allocation_counter::measure(|| planned = Some(plan(&source)));
@@ -1306,7 +1325,8 @@ fn planning_allocates_nothing_and_rejects_wrong_policy_cardinality_topology_and_
                 NormalWritePolicy::Replace,
                 TangentPolicy::Remove,
                 &mut Control::default()
-            ),
+            )
+            .and_then(|plan| plan.materialize(&mut Control::default())),
             Err(TypedStorageBuildError::Invariant)
         ));
     }
@@ -1320,6 +1340,7 @@ fn planning_allocates_nothing_and_rejects_wrong_policy_cardinality_topology_and_
             TangentPolicy::Remove,
             &mut Control::default()
         )
+        .and_then(|plan| plan.materialize(&mut Control::default()))
         .is_ok()
     );
 }

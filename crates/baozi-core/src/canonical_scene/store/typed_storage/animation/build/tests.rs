@@ -8,11 +8,11 @@ use crate::canonical_scene::store::production::{
     GeometryTopologyAuthoring, LogicalMeshLocalId, LogicalMorphAuthoring,
     MeshInstanceDeformationAuthoring, MorphTargetDefinitionAuthoring, MorphTargetIdentity,
     NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, NodeParent, PrimitiveDeformationAuthoring,
-    PrimitiveMorphTargetAuthoring, prepare_geometry_batch_with_control,
-    validate_deformation_batch_with_control, validate_node_batch_with_control,
+    PrimitiveMorphTargetAuthoring, validate_deformation_batch_with_control,
+    validate_node_batch_with_control,
 };
-use crate::canonical_scene::store::typed_storage::build::GeometryStoragePlan;
 use crate::canonical_scene::store::typed_storage::deformation::build::DeformationStoragePlan;
+use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConstruction;
 use crate::entity::AuthoredTransform;
 use crate::{SceneValidationLimits, SceneValidationWork};
 
@@ -133,14 +133,15 @@ fn with_fixture<T>(
         GeometryMeshInstanceAuthoring::new(NodeLocalId::new(0), LogicalMeshLocalId::new(0)),
         GeometryMeshInstanceAuthoring::new(NodeLocalId::new(2), LogicalMeshLocalId::new(0)),
     ];
-    let geometry = prepare_geometry_batch_with_control(
+    let geometry_storage = GeometryConstruction::measure(
         GeometryAuthoringBatch::new(&meshes, &primitives, &[], &instances),
-        source_nodes.len(),
-        0,
         limits,
         &mut authoring,
     )
-    .unwrap();
+    .unwrap()
+    .build(nodes.canonical_index_by_local(), &mut Control::default())
+    .unwrap()
+    .0;
     let definitions = [2, 0, 1].map(|identity| {
         MorphTargetDefinitionAuthoring::new(MorphTargetIdentity::new(identity), Presence::Absent)
     });
@@ -164,16 +165,11 @@ fn with_fixture<T>(
             &deformations,
         ),
         &nodes,
-        &geometry,
+        &geometry_storage,
         limits,
         &mut authoring,
     )
     .unwrap();
-    let geometry_storage = GeometryStoragePlan::new(&geometry)
-        .unwrap()
-        .build(&geometry, &nodes, &mut Control::default())
-        .unwrap()
-        .0;
     let deformation_storage = DeformationStoragePlan::new(&deformation)
         .unwrap()
         .build(&deformation, &nodes, &mut Control::default())
@@ -761,19 +757,20 @@ fn derived_width_rejects_empty_misaligned_or_wrong_trs_shape_without_panicking()
 }
 
 fn empty_targets() -> (GeometryStorage, DeformationStorage) {
-    use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
-    let geometry = GeometryStorage {
-        integer_attribute_scalar_count: 0,
-        logical_meshes: Vec::new(),
-        primitives: Vec::new(),
-        attributes: Vec::new(),
-        mesh_instances: Vec::new(),
-        names: Vec::new(),
-        f32_values: FiniteScalarPool::fixture(&[]),
-        f64_values: FiniteScalarPool::fixture(&[]),
-        u32_values: Vec::new().into(),
-        i32_values: Vec::new(),
-    };
+    let limits = SceneValidationLimits::default();
+    let mut authoring = AuthoringControl;
+    let nodes = validate_node_batch_with_control(
+        NodeAuthoringBatch::new(Presence::Present(&[]), &[]),
+        limits,
+        &mut authoring,
+    )
+    .unwrap();
+    let geometry =
+        GeometryConstruction::measure(GeometryAuthoringBatch::empty(), limits, &mut authoring)
+            .unwrap()
+            .build(nodes.canonical_index_by_local(), &mut Control::default())
+            .unwrap()
+            .0;
     let deformation = DeformationStorage {
         skins: Vec::new(),
         logical_morphs: Vec::new(),
@@ -1420,89 +1417,119 @@ fn nonfinite_morph_coordinates_use_actual_definitions_and_invalid_shape_stays_ty
             mesh_instance_count: 0
         }
     ));
-    let (mut geometry, mut deformation) = empty_targets();
-    use crate::canonical_scene::store::typed_storage::deformation::{
-        StoredLogicalMorph, StoredMeshInstanceDeformation, StoredMorphDefinition,
-    };
-    use crate::canonical_scene::store::typed_storage::{
-        StoredLogicalMesh, StoredLogicalMeshIndex, StoredMeshInstance,
-    };
-    geometry.logical_meshes.push(StoredLogicalMesh {
-        primitives: TableRange::new(0, 0),
-        name: None,
-    });
-    geometry.mesh_instances.push(StoredMeshInstance {
-        owner_node: StoredNodeIndex(1),
-        logical_mesh: StoredLogicalMeshIndex(0),
-    });
-    deformation.logical_morphs.push(StoredLogicalMorph {
-        definitions: TableRange::new(0, 0),
-        default_weights: TableRange::new(0, 0),
-    });
-    deformation
-        .mesh_instances
-        .push(StoredMeshInstanceDeformation {
-            skin: None,
-            morph_weights: None,
-        });
-    let result = measure(AnimationAuthoringBatch::new(&clips, &channels)).build(
-        &[1],
-        &geometry,
-        &deformation,
-        &mut Control::default(),
-    );
-    assert!(matches!(
-        result,
-        Err(AnimationStorageBuildError::Semantic(
-            AnimationAuthoringSemanticError::MorphTargetWidthZero {
-                clip: 0,
-                channel: 0,
-                mesh_instance: 0
-            }
-        ))
-    ));
-
-    // Derivative coordinates follow the actual two-definition mesh, not a TRS width.
-    deformation.morph_definitions = (0..2)
-        .map(|target_ordinal| StoredMorphDefinition {
-            logical_mesh: StoredLogicalMeshIndex(0),
-            target_ordinal,
-            stable_identity: MorphTargetIdentity::new(target_ordinal),
-            name: None,
-        })
-        .collect();
-    deformation.logical_morphs[0].definitions = TableRange::new(0, 2);
-    deformation.logical_morphs[0].default_weights = TableRange::new(0, 2);
-    deformation.morph_weights = vec![0.0; 2];
-    let channels = [AnimationChannelAuthoring::new(
-        29,
-        AnimationTargetAuthoring::MeshInstanceMorphWeights(0),
-        AnimationInterpolation::CubicSpline,
-        AnimationExtrapolation::Repeat,
-        AnimationExtrapolation::Linear,
-        &[0.0, 1.0],
-        &[0.0; 4],
-        Presence::Present(&[0.0; 4]),
-        Presence::Present(&[0.0, 0.0, 0.0, f32::INFINITY]),
+    let limits = SceneValidationLimits::default();
+    let mut authoring = AuthoringControl;
+    let source_nodes = [node(Presence::Absent)];
+    let roots = [NodeLocalId::new(0)];
+    let nodes = validate_node_batch_with_control(
+        NodeAuthoringBatch::new(Presence::Present(&roots), &source_nodes),
+        limits,
+        &mut authoring,
+    )
+    .unwrap();
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+    let primitives = [GeometryPrimitiveAuthoring::new(
+        GeometryTopologyAuthoring::Points,
+        Presence::Absent,
+        crate::MaterialAssignment::Unspecified,
+        AuthoringRange::new(0, 0),
     )];
-    let result = measure(AnimationAuthoringBatch::new(&clips, &channels)).build(
-        &[1],
-        &geometry,
-        &deformation,
-        &mut Control::default(),
-    );
-    assert!(matches!(
-        result,
-        Err(AnimationStorageBuildError::Semantic(
-            AnimationAuthoringSemanticError::NonFiniteSample {
-                clip: 0,
-                channel: 0,
-                part: AnimationSamplePart::OutTangents,
-                sample: 1,
-                component: 1
-            }
-        ))
-    ));
+    let instances = [GeometryMeshInstanceAuthoring::new(
+        NodeLocalId::new(0),
+        LogicalMeshLocalId::new(0),
+    )];
+    let geometry = GeometryConstruction::measure(
+        GeometryAuthoringBatch::new(&meshes, &primitives, &[], &instances),
+        limits,
+        &mut authoring,
+    )
+    .unwrap()
+    .build(nodes.canonical_index_by_local(), &mut Control::default())
+    .unwrap()
+    .0;
+    for target_count in [0, 2] {
+        let definitions = (0..target_count)
+            .map(|identity| {
+                MorphTargetDefinitionAuthoring::new(
+                    MorphTargetIdentity::new(identity),
+                    Presence::Absent,
+                )
+            })
+            .collect::<Vec<_>>();
+        let weights = vec![0.0; target_count as usize];
+        let logical = [LogicalMorphAuthoring::new(
+            AuthoringRange::new(0, target_count),
+            &weights,
+        )];
+        let targets = vec![PrimitiveMorphTargetAuthoring::new(&[]); target_count as usize];
+        let primitives = [PrimitiveDeformationAuthoring::new(
+            Presence::Absent,
+            &targets,
+        )];
+        let instances = [MeshInstanceDeformationAuthoring::new(
+            Presence::Absent,
+            Presence::Absent,
+        )];
+        let deformation = validate_deformation_batch_with_control(
+            DeformationAuthoringBatch::new(&[], &definitions, &logical, &primitives, &instances),
+            &nodes,
+            &geometry,
+            limits,
+            &mut authoring,
+        )
+        .unwrap();
+        let deformation = DeformationStoragePlan::new(&deformation)
+            .unwrap()
+            .build(&deformation, &nodes, &mut Control::default())
+            .unwrap()
+            .0;
+        let channels = if target_count == 0 {
+            channels
+        } else {
+            [AnimationChannelAuthoring::new(
+                29,
+                AnimationTargetAuthoring::MeshInstanceMorphWeights(0),
+                AnimationInterpolation::CubicSpline,
+                AnimationExtrapolation::Repeat,
+                AnimationExtrapolation::Linear,
+                &[0.0, 1.0],
+                &[0.0; 4],
+                Presence::Present(&[0.0; 4]),
+                Presence::Present(&[0.0, 0.0, 0.0, f32::INFINITY]),
+            )]
+        };
+        let result = measure(AnimationAuthoringBatch::new(&clips, &channels)).build(
+            nodes.canonical_index_by_local(),
+            &geometry,
+            &deformation,
+            &mut Control::default(),
+        );
+        if target_count == 0 {
+            assert!(matches!(
+                result,
+                Err(AnimationStorageBuildError::Semantic(
+                    AnimationAuthoringSemanticError::MorphTargetWidthZero {
+                        clip: 0,
+                        channel: 0,
+                        mesh_instance: 0
+                    }
+                ))
+            ));
+        } else {
+            assert!(matches!(
+                result,
+                Err(AnimationStorageBuildError::Semantic(
+                    AnimationAuthoringSemanticError::NonFiniteSample {
+                        clip: 0,
+                        channel: 0,
+                        part: AnimationSamplePart::OutTangents,
+                        sample: 1,
+                        component: 1
+                    }
+                ))
+            ));
+        }
+    }
 }
 
 #[test]

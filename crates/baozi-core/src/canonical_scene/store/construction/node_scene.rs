@@ -15,8 +15,6 @@ mod geometry;
 mod materialization;
 pub(in crate::canonical_scene::store) use materialization::NodeSceneConstruction;
 pub use materialization::SceneConstructionRejection;
-#[cfg(test)]
-pub(in crate::canonical_scene::store) use materialization::validate_node_scene_batches_for_test;
 mod profile;
 mod publication;
 pub use publication::{SceneCandidate, SceneDirectCompletion};
@@ -148,6 +146,8 @@ where
     Materialization(#[source] E),
     #[error("Scene relation workspace exceeds the configured limit")]
     SceneRelations(#[source] SceneAuthoringAggregateError),
+    #[error("geometry relations rejected the actual Scene tables")]
+    GeometryRelations(#[source] super::super::production::GeometryAuthoringSemanticError),
     #[error("animation relations rejected the actual Scene tables")]
     AnimationRelations(#[source] super::super::production::AnimationAuthoringSemanticError),
     #[error("central validation rejected the actual Scene tables")]
@@ -165,7 +165,9 @@ where
             Self::SpatialAuthoring(_) => NODE_SCENE_SPATIAL_AUTHORING_REJECTION_CODE,
             Self::NodeAuthoring(_) => NODE_SCENE_NODE_AUTHORING_REJECTION_CODE,
             Self::AppearanceAuthoring(_) => NODE_SCENE_APPEARANCE_AUTHORING_REJECTION_CODE,
-            Self::GeometryAuthoring(_) => NODE_SCENE_GEOMETRY_AUTHORING_REJECTION_CODE,
+            Self::GeometryAuthoring(_) | Self::GeometryRelations(_) => {
+                NODE_SCENE_GEOMETRY_AUTHORING_REJECTION_CODE
+            }
             Self::DeformationAuthoring(_) => NODE_SCENE_DEFORMATION_AUTHORING_REJECTION_CODE,
             Self::AnimationAuthoring(_) | Self::AnimationRelations(_) => {
                 NODE_SCENE_ANIMATION_AUTHORING_REJECTION_CODE

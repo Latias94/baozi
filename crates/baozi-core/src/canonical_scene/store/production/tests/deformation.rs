@@ -1,6 +1,8 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use crate::canonical_scene::store::typed_storage::build::TypedStorageBuildControl;
+use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConstruction;
 use crate::deform::{MorphDeltaSemantic, SkinMatrixCorrection, SkinMatrixSpace, SkinMatrixSpaces};
 use crate::math::Mat4;
 
@@ -8,15 +10,29 @@ use super::super::plan::deformation::{
     DeformationAuthoringFailure, DeformationAuthoringLimit, DeformationAuthoringSemanticError,
     validate_deformation_batch_with_control,
 };
-use super::super::plan::geometry::prepare_geometry_batch_with_control;
 use super::super::{
     AuthoringRange, DeformationAuthoringBatch, GeometryAuthoringBatch,
-    GeometryLogicalMeshAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
-    LogicalMorphAuthoring, MorphDeltaAuthoring, MorphDeltaPayloadAuthoring,
+    GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring,
+    GeometryTopologyAuthoring, LogicalMeshLocalId, LogicalMorphAuthoring,
+    MeshInstanceDeformationAuthoring, MorphDeltaAuthoring, MorphDeltaPayloadAuthoring,
     MorphTargetDefinitionAuthoring, MorphTargetIdentity, NodeLocalId, Presence,
-    PrimitiveDeformationAuthoring, PrimitiveMorphTargetAuthoring, SkinAuthoring,
+    PrimitiveDeformationAuthoring, PrimitiveMorphTargetAuthoring, SkinAuthoring, SkinLocalId,
 };
 use super::{SceneValidationLimits, TestControl, TestControlError, TestReservation, trs, validate};
+
+struct GeometryBuildControl;
+
+impl TypedStorageBuildControl for GeometryBuildControl {
+    type Error = std::convert::Infallible;
+
+    fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
+        Ok(action())
+    }
+
+    fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
+        Ok(action())
+    }
+}
 
 fn validate_single_skin<'input>(
     skins: &'input [SkinAuthoring<'input>],
@@ -44,14 +60,18 @@ fn validate_skin_batch<'input>(
         &mut setup_control,
     )
     .expect("the deformation fixture node must validate");
-    let geometry = prepare_geometry_batch_with_control(
+    let geometry = GeometryConstruction::measure(
         GeometryAuthoringBatch::empty(),
-        nodes.len(),
-        0,
         SceneValidationLimits::default(),
         &mut setup_control,
     )
-    .expect("empty geometry must validate for the deformation fixture");
+    .expect("empty geometry measurement must succeed for the deformation fixture")
+    .build(
+        validated_nodes.canonical_index_by_local(),
+        GeometryBuildControl,
+    )
+    .expect("empty geometry construction must succeed for the deformation fixture")
+    .0;
     validate_deformation_batch_with_control(
         DeformationAuthoringBatch::new(skins, &[], &[], &[], &[]),
         &validated_nodes,
@@ -218,6 +238,100 @@ fn authoring_rejects_finite_projective_inverse_binds() {
 }
 
 #[test]
+fn unresolved_geometry_mesh_targets_leave_closure_to_final_relations() {
+    let roots = [NodeLocalId::new(0)];
+    let source_nodes = [trs(Presence::Absent)];
+    let limits = SceneValidationLimits::default();
+    let mut setup = TestControl::default();
+    let nodes = validate(Presence::Present(&roots), &source_nodes, limits, &mut setup).unwrap();
+    let geometry_instances = [GeometryMeshInstanceAuthoring::new(
+        NodeLocalId::new(0),
+        LogicalMeshLocalId::new(0),
+    )];
+    let geometry = GeometryConstruction::measure(
+        GeometryAuthoringBatch::new(&[], &[], &[], &geometry_instances),
+        limits,
+        &mut setup,
+    )
+    .unwrap()
+    .build(nodes.canonical_index_by_local(), GeometryBuildControl)
+    .unwrap()
+    .0;
+    let skins = [SkinAuthoring::new(
+        Presence::Absent,
+        &[],
+        &[],
+        Presence::Absent,
+        SkinMatrixSpaces::canonical(),
+    )];
+    let instances = [MeshInstanceDeformationAuthoring::new(
+        Presence::Present(SkinLocalId::new(0)),
+        Presence::Present(&[0.5]),
+    )];
+    let mut control = TestControl::default();
+    let batch = validate_deformation_batch_with_control(
+        DeformationAuthoringBatch::new(&skins, &[], &[], &[], &instances),
+        &nodes,
+        &geometry,
+        limits,
+        &mut control,
+    )
+    .unwrap();
+    assert_eq!(
+        batch.mesh_instance(0).unwrap().skin(),
+        Some(SkinLocalId::new(0))
+    );
+    assert_eq!(batch.instance_morph_weight_count(), 1);
+    assert_eq!(control.live.get(), 1);
+    drop(batch);
+    assert_eq!(control.live.get(), 0);
+
+    let instances = [MeshInstanceDeformationAuthoring::new(
+        Presence::Present(SkinLocalId::new(1)),
+        Presence::Absent,
+    )];
+    assert!(matches!(
+        validate_deformation_batch_with_control(
+            DeformationAuthoringBatch::new(&skins, &[], &[], &[], &instances),
+            &nodes,
+            &geometry,
+            limits,
+            &mut control,
+        ),
+        Err(DeformationAuthoringFailure::Semantic(
+            DeformationAuthoringSemanticError::InstanceSkinOutOfRange {
+                instance: 0,
+                skin: 1,
+                skin_count: 1,
+            }
+        ))
+    ));
+    assert_eq!(control.live.get(), 0);
+
+    let instances = [MeshInstanceDeformationAuthoring::new(
+        Presence::Present(SkinLocalId::new(0)),
+        Presence::Present(&[f32::NAN]),
+    )];
+    assert!(matches!(
+        validate_deformation_batch_with_control(
+            DeformationAuthoringBatch::new(&skins, &[], &[], &[], &instances),
+            &nodes,
+            &geometry,
+            limits,
+            &mut control,
+        ),
+        Err(DeformationAuthoringFailure::Semantic(
+            DeformationAuthoringSemanticError::NonFiniteInstanceMorphWeight {
+                instance: 0,
+                target: 0,
+            }
+        ))
+    ));
+    assert_eq!(control.live.get(), 0);
+    assert_eq!(control.current_bytes.get(), 0);
+}
+
+#[test]
 fn nested_descriptors_and_uniqueness_growth_release_at_each_control_failure() {
     use crate::canonical_scene::store::typed_storage::deformation::{
         DeformationStorage, StoredLogicalMorph, StoredMorphDefinition, StoredMorphDelta,
@@ -238,14 +352,15 @@ fn nested_descriptors_and_uniqueness_growth_release_at_each_control_failure() {
         crate::MaterialAssignment::Unspecified,
         AuthoringRange::new(0, 0),
     )];
-    let geometry = prepare_geometry_batch_with_control(
+    let geometry = GeometryConstruction::measure(
         GeometryAuthoringBatch::new(&meshes, &primitives, &[], &[]),
-        0,
-        0,
         SceneValidationLimits::default(),
         &mut setup,
     )
-    .unwrap();
+    .unwrap()
+    .build(nodes.canonical_index_by_local(), GeometryBuildControl)
+    .unwrap()
+    .0;
     let definitions = [0, 1, 2].map(|identity| {
         MorphTargetDefinitionAuthoring::new(MorphTargetIdentity::new(identity), Presence::Absent)
     });
@@ -425,14 +540,18 @@ fn borrowed_deformation_names_preserve_empty_unicode_and_bounded_errors() {
         crate::MaterialAssignment::Unspecified,
         AuthoringRange::new(0, 0),
     )];
-    let geometry = prepare_geometry_batch_with_control(
+    let geometry = GeometryConstruction::measure(
         GeometryAuthoringBatch::new(&meshes, &primitives, &[], &[]),
-        nodes.len(),
-        0,
         SceneValidationLimits::default(),
         &mut setup,
     )
-    .unwrap();
+    .unwrap()
+    .build(
+        validated_nodes.canonical_index_by_local(),
+        GeometryBuildControl,
+    )
+    .unwrap()
+    .0;
     let logical = [LogicalMorphAuthoring::new(
         AuthoringRange::new(0, 1),
         &[0.0],

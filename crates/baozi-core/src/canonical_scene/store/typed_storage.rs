@@ -21,6 +21,7 @@ pub(super) mod build;
 pub(super) mod deformation;
 pub(super) mod edit;
 pub(super) mod finite;
+pub(super) mod geometry;
 pub(super) mod indices;
 pub(super) mod profile;
 pub(super) mod spatial;
@@ -240,22 +241,6 @@ pub(super) enum StoredAttributePayload {
     },
 }
 
-impl StoredAttributePayload {
-    fn integer_value_count(self) -> Option<u64> {
-        match self {
-            Self::DenseU32(values) => Some(values.len() as u64),
-            Self::DenseI32(values) => Some(values.len() as u64),
-            Self::SparseU32 {
-                values, default, ..
-            } => (values.len() as u64).checked_add(default.len() as u64),
-            Self::SparseI32 {
-                values, default, ..
-            } => (values.len() as u64).checked_add(default.len() as u64),
-            _ => Some(0),
-        }
-    }
-}
-
 /// Attribute-owned declarations; extension text lives in this geometry owner's names pool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct StoredTangentConventions {
@@ -269,26 +254,6 @@ impl StoredTangentConventions {
         basis: StoredTangentBasis::Unknown,
         encoding: StoredTangentEncoding::Unknown,
     };
-
-    pub(super) fn schema_names(self) -> impl Iterator<Item = TextRange> {
-        [
-            match self.basis {
-                StoredTangentBasis::Namespaced { name, .. } => Some(name),
-                _ => None,
-            },
-            match self.encoding {
-                StoredTangentEncoding::Namespaced { name, .. } => Some(name),
-                _ => None,
-            },
-        ]
-        .into_iter()
-        .flatten()
-    }
-
-    pub(super) const fn is_valid(self) -> bool {
-        !matches!(self.basis, StoredTangentBasis::MikkTspace)
-            || matches!(self.encoding, StoredTangentEncoding::SignInW)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -351,8 +316,6 @@ pub(super) struct StoredMeshInstance {
 
 /// One immutable geometry owner; every scalar lane remains contiguous and directly borrowable.
 pub(super) struct GeometryStorage {
-    // Retain this metadata fact so work queries never rescan attribute values or rows.
-    pub(super) integer_attribute_scalar_count: u64,
     pub(super) logical_meshes: Vec<StoredLogicalMesh>,
     pub(super) primitives: Vec<StoredPrimitive>,
     pub(super) attributes: Vec<StoredAttribute>,
@@ -362,25 +325,4 @@ pub(super) struct GeometryStorage {
     pub(super) f64_values: finite::FiniteScalarPool<f64>,
     pub(super) u32_values: indices::GeometryU32Pool,
     pub(super) i32_values: Vec<i32>,
-}
-
-impl GeometryStorage {
-    pub(in crate::canonical_scene::store) fn validation_work(&self) -> Option<u64> {
-        let primitive_indices = self.primitives.iter().try_fold(0_u64, |sum, primitive| {
-            sum.checked_add(primitive.indices.map_or(0, |range| range.len() as u64))
-        })?;
-        let indices = (self.u32_values.len() as u64)
-            .checked_add(self.i32_values.len() as u64)?
-            .checked_sub(self.integer_attribute_scalar_count)?
-            .checked_sub(primitive_indices)?;
-        [
-            self.logical_meshes.len(),
-            self.primitives.len(),
-            self.primitives.len(),
-            self.attributes.len(),
-            self.mesh_instances.len(),
-        ]
-        .into_iter()
-        .try_fold(indices, |sum, count| sum.checked_add(count as u64))
-    }
 }

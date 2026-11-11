@@ -293,12 +293,17 @@ Geometry float pools establish finiteness at their closed write boundary. Initia
 selected reconstruction and bounded spatial tuple writes qualify the final-width values inside
 their existing admitted action before initializing the contiguous F32/F64 pool. Only immutable
 slices escape that pool; neither a mutable slice nor an unchecked Vec conversion is available.
-Central geometry validation therefore checks the actual ranges, coverage, shape, topology,
-sparse indices and references without rescanning stored floats. Other domains retain their
-own finite-value and stronger numeric checks. Generated unit normals, tangent signs, exact
+The geometry writer also owns source ranges, coverage, attribute shape/schema, topology,
+sparse index order and primitive index bounds. Final geometry validation closes material and
+instance mesh/node targets against actual destination owners. Other unmigrated domains retain
+their current local checks. Generated unit normals, tangent signs, exact
 bit correspondence and spatial overflow/underflow remain separate obligations.
 
-The internal geometry preparation batch proves structural facts and capacities. Ordinary dense
+One source-bound geometry construction measures descriptor lengths and checked capacity totals,
+then consumes that same input to write actual tables. It owns no primitive/attribute descriptor
+vectors, validated batch, scratch reservation or independently pairable storage plan. Deformation
+compilation reads the completed geometry rows instead of a prepared mirror. A later profile or
+deformation rejection drops that real geometry through its original physical owner. Ordinary dense
 and sparse float values, including sparse defaults with no explicit entries, are qualified
 when written. Projected F32 input still checks its entire source before projection indices,
 including present-empty projections and unselected values. Rejection coordinates refer to the
@@ -308,20 +313,21 @@ Runtime, resource, control or structural rejection can precede an ordinary inval
 has not been observed. Once a cause is observed, existing first-cause and cleanup ownership
 rules apply. Unpublished historical prevalidation ordering does not require another float pass.
 
-Import's fixed semantic rows retain each nonempty source-check chunk of at most
-32 original primitive indices, projected F32 source scalars, or projection indices as one work
-action. Chunk boundaries restart for each source slice: a successful slice of length `n` contributes
-`n / 32 + (n % 32 != 0)` actions, with no action for an empty slice. Each Copy action searches
-its admitted slice for the first invalid offset; a normally returned rejecting search consumes
-one action and retains the original primitive/corner or attribute/scalar/element coordinates.
-The complete projected F32 source remains checked before any projection index, including an
-empty projection. Canonical scalar, cell and byte counts, writes, and central validation work
-retain their full counts. Work actions and cancellation cost remain separate: each chunk declares
-its actual length as a conservative scalar/comparison cost. Both geometry preparation and the
-operation's global executor poll before admitting a chunk that would exceed 256 outstanding
-control-cost credits, and retain the due post-action poll at exactly 256. This preserves the
-256-credit cancellation bound while changing source work admission and evidence. The selected-edit
-`typed-scene-preparation-actions/v9` contract describes the concrete construction, validation and publication actions.
+Import's fixed semantic rows count the geometry writer's real row/payload/text actions, descriptor
+measurement and necessary complete projected-source checks. Authored primitive indices qualify
+and copy in batches of at most 32 indices. Sparse selectors qualify in their actual append actions;
+source projection qualifies every source scalar before
+selecting tuples, including an empty projection. The complete source check uses batches of at most
+32 scalars. Each batch consumes one work action, declares its actual scalar count to the original
+weighted polling kernel, and reports the first invalid original scalar. It does not weaken the
+256-cost cancellation frontier. Each projected selector and finite tuple write share one action
+with control cost `lanes + 1`; ordinary scalar payloads retain their scalar actions. A normally
+returned rejection completes its actual
+attempt while retaining original primitive/corner or attribute/scalar/element coordinates. Work and
+polling follow the same operation's bounded action frontier; deleted preparation scans do not keep
+their historical counts. Geometry and animation final relation work is derived from actual output
+rows per invocation instead of inherited scalar/layout schedules. The selected-edit
+`typed-scene-preparation-actions/v10` contract describes the concrete construction, validation and publication actions.
 
 A node-transform edit replaces its node table and shares the unchanged geometry, spatial,
 deformation, and animation owners and both appearance children.

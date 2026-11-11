@@ -445,7 +445,8 @@ fn retain_controlled_edit(
                 &mut scratch.metered_view(),
             ).map_err(|failure| match failure {
                 crate::canonical_scene::store::validation::NodeSceneValidationFailure::Control(cause) => cause.into(),
-                crate::canonical_scene::store::validation::NodeSceneValidationFailure::Animation(_) => StoreRuntimeError::ConstructionInvariantUnverified,
+                crate::canonical_scene::store::validation::NodeSceneValidationFailure::Geometry(_)
+            | crate::canonical_scene::store::validation::NodeSceneValidationFailure::Animation(_) => StoreRuntimeError::ConstructionInvariantUnverified,
             })?
             .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
             Ok((

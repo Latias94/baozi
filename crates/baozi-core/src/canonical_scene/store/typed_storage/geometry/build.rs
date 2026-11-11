@@ -1,0 +1,1636 @@
+//! Source-bound capacity measurement and checked geometry writes.
+
+use baozi_operation::{CapacityPlan, StorePlanError};
+
+use crate::attribute::{
+    AttributeDomain, AttributeSemantic, AttributeSemanticKind, TangentBasisConvention,
+    TangentConventions, TangentConventionsValidationError, TangentHandednessEncoding,
+};
+use crate::canonical_scene::store::production::CanonicalAuthoringControl;
+use crate::canonical_scene::store::production::input::Presence;
+use crate::canonical_scene::store::production::input::geometry::{
+    GeometryAttributeAuthoring, GeometryAttributePayloadAuthoring, GeometryAuthoringBatch,
+    GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
+};
+use crate::entity::validate_entity_name_str;
+use crate::geometry::TopologyKind;
+use crate::{SCENE_VALIDATION_POLL_INTERVAL, SceneValidationLimits, SceneValidationWork};
+
+use super::super::build::{
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append, append_name,
+    backing_totals, capacity, finish, push,
+};
+use super::super::finite::{FiniteScalar, FiniteScalarPool, FiniteWriteError};
+use super::super::indices::GeometryU32Pool;
+use super::super::{
+    GeometryStorage, StoredAttribute, StoredAttributePayload, StoredAttributeSemantic,
+    StoredLogicalMesh, StoredLogicalMeshIndex, StoredMeshInstance, StoredNodeIndex,
+    StoredPrimitive, StoredPrimitiveView, StoredTangentBasis, StoredTangentConventions,
+    StoredTangentEncoding, TableRange, TextRange,
+};
+use super::error::{
+    GeometryAuthoringFailure, GeometryAuthoringLimit, GeometryAuthoringSemanticError,
+};
+
+const MESHES: usize = 0;
+const PRIMITIVES: usize = 1;
+const ATTRIBUTES: usize = 2;
+const INSTANCES: usize = 3;
+const NAMES: usize = 4;
+const F32: usize = 5;
+const F64: usize = 6;
+const U32: usize = 7;
+const I32: usize = 8;
+const SOURCE_CHECK_SCALARS: usize = 32;
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Debug)]
+pub(in crate::canonical_scene::store) enum GeometryStorageBuildError<E> {
+    Storage(TypedStorageBuildError<E>),
+    Semantic(GeometryAuthoringSemanticError),
+}
+
+impl<E> From<TypedStorageBuildError<E>> for GeometryStorageBuildError<E> {
+    fn from(error: TypedStorageBuildError<E>) -> Self {
+        Self::Storage(error)
+    }
+}
+
+impl<E> From<GeometryAuthoringSemanticError> for GeometryStorageBuildError<E> {
+    fn from(error: GeometryAuthoringSemanticError) -> Self {
+        Self::Semantic(error)
+    }
+}
+
+type GeometryBuildResult<T, E> = Result<T, GeometryStorageBuildError<E>>;
+
+/// One immutable input and fixed numeric admission facts, consumed by its only build.
+/// Measurement allocates no descriptor directory, payload scratch, or reservation.
+#[derive(Debug)]
+pub(in crate::canonical_scene::store) struct GeometryConstruction<'input> {
+    input: GeometryAuthoringBatch<'input>,
+    lengths: [u64; 9],
+    payload_work: u64,
+    relations: u64,
+    canonical_bytes: u64,
+    construction_work: u64,
+    semantic_cells: u64,
+}
+
+impl<'input> GeometryConstruction<'input> {
+    pub(in crate::canonical_scene::store) fn measure<C: CanonicalAuthoringControl>(
+        input: GeometryAuthoringBatch<'input>,
+        limits: SceneValidationLimits,
+        control: &mut C,
+    ) -> Result<Self, GeometryAuthoringFailure<C::Error>> {
+        control.poll().map_err(GeometryAuthoringFailure::Control)?;
+        enforce_limit(GeometryAuthoringLimit::Work, 1, limits.max_work())?;
+        let rows = control
+            .run_copy_unit(SceneValidationWork::Traversal, || {
+                Ok::<_, GeometryAuthoringSemanticError>([
+                    u64::from(collection_count(
+                        input.logical_meshes().len(),
+                        "logical meshes",
+                    )?),
+                    u64::from(collection_count(input.primitives().len(), "primitives")?),
+                    u64::from(collection_count(input.attributes().len(), "attributes")?),
+                    u64::from(collection_count(
+                        input.mesh_instances().len(),
+                        "mesh instances",
+                    )?),
+                ])
+            })
+            .map_err(GeometryAuthoringFailure::Control)??;
+        let mut lengths = [0; 9];
+        lengths[..NAMES].copy_from_slice(&rows);
+        let mut relations = checked_sum(
+            [
+                rows[PRIMITIVES],
+                rows[ATTRIBUTES],
+                checked_mul(rows[INSTANCES], 2, "geometry relations")?,
+            ],
+            "geometry relations",
+        )?;
+        let mut payload_work = 0;
+        check_limits(lengths, payload_work, relations, limits)?;
+        let mut measured = 1_u64;
+        for mesh in input.logical_meshes() {
+            let bytes = control
+                .run_copy_unit(SceneValidationWork::Entity, || {
+                    usize_count(
+                        match mesh.name() {
+                            Presence::Absent => 0,
+                            Presence::Present(name) => name.len(),
+                        },
+                        "geometry name bytes",
+                    )
+                })
+                .map_err(GeometryAuthoringFailure::Control)??;
+            lengths[NAMES] = checked_add(lengths[NAMES], bytes, "geometry name bytes")?;
+            check_limits(lengths, payload_work, relations, limits)?;
+            measure_checkpoint(control, &mut measured)?;
+        }
+        for primitive in input.primitives() {
+            let (indices, boundaries, material) = control
+                .run_copy_unit(SceneValidationWork::Entity, || {
+                    Ok::<_, GeometryAuthoringSemanticError>((
+                        match primitive.indices() {
+                            Presence::Absent => 0,
+                            Presence::Present(values) => {
+                                u64::from(collection_count(values.len(), "primitive indices")?)
+                            }
+                        },
+                        match primitive.topology() {
+                            GeometryTopologyAuthoring::Polygons(values) => {
+                                u64::from(collection_count(values.len(), "polygon faces")?)
+                            }
+                            _ => 0,
+                        },
+                        u64::from(primitive.material_assignment().effective().is_some()),
+                    ))
+                })
+                .map_err(GeometryAuthoringFailure::Control)??;
+            lengths[U32] =
+                checked_sum([lengths[U32], indices, boundaries], "geometry u32 scalars")?;
+            payload_work = checked_add(
+                payload_work,
+                checked_add(
+                    indices.div_ceil(GeometryU32Pool::INDICES_PER_ACTION as u64),
+                    boundaries,
+                    "geometry primitive payload work",
+                )?,
+                "geometry primitive payload work",
+            )?;
+            relations = checked_add(relations, material, "geometry relations")?;
+            check_limits(lengths, payload_work, relations, limits)?;
+            measure_checkpoint(control, &mut measured)?;
+        }
+        for (index, attribute) in input.attributes().iter().enumerate() {
+            let (shape, name_bytes) = control
+                .run_copy_unit(SceneValidationWork::Entity, || {
+                    Ok::<_, GeometryAuthoringSemanticError>((
+                        attribute_shape(index, attribute.payload())?,
+                        attribute_name_bytes(attribute)?,
+                    ))
+                })
+                .map_err(GeometryAuthoringFailure::Control)??;
+            for (length, count) in lengths[F32..].iter_mut().zip(shape.scalars) {
+                *length = checked_add(*length, count, "geometry scalar pool")?;
+            }
+            lengths[NAMES] = checked_add(lengths[NAMES], name_bytes, "geometry name bytes")?;
+            payload_work = checked_add(payload_work, shape.payload_work, "geometry payload work")?;
+            check_limits(lengths, payload_work, relations, limits)?;
+            measure_checkpoint(control, &mut measured)?;
+        }
+        geometry_capacities(lengths).map_err(|_| overflow("typed geometry capacity shape"))?;
+        let (canonical_bytes, construction_work, semantic_cells) =
+            check_limits(lengths, payload_work, relations, limits)?;
+        if !measured.is_multiple_of(SCENE_VALIDATION_POLL_INTERVAL) {
+            control.poll().map_err(GeometryAuthoringFailure::Control)?;
+        }
+        Ok(Self {
+            input,
+            lengths,
+            payload_work,
+            relations,
+            canonical_bytes,
+            construction_work,
+            semantic_cells,
+        })
+    }
+
+    pub(in crate::canonical_scene::store) fn capacities(
+        &self,
+    ) -> Result<[CapacityPlan; 9], StorePlanError> {
+        geometry_capacities(self.lengths)
+    }
+
+    pub(in crate::canonical_scene::store) const fn name_bytes(&self) -> usize {
+        self.lengths[NAMES] as usize
+    }
+
+    pub(in crate::canonical_scene::store) fn work(&self) -> Result<u64, StorePlanError> {
+        geometry_work(self.lengths, self.payload_work)
+    }
+
+    pub(in crate::canonical_scene::store) const fn entity_count(&self) -> u64 {
+        self.lengths[MESHES]
+            + self.lengths[PRIMITIVES]
+            + self.lengths[ATTRIBUTES]
+            + self.lengths[INSTANCES]
+    }
+
+    pub(in crate::canonical_scene::store) const fn edge_count(&self) -> u64 {
+        self.relations
+    }
+    pub(in crate::canonical_scene::store) const fn reference_count(&self) -> u64 {
+        self.relations
+    }
+    pub(in crate::canonical_scene::store) const fn semantic_cell_count(&self) -> u64 {
+        self.semantic_cells
+    }
+    pub(in crate::canonical_scene::store) const fn canonical_bytes(&self) -> u64 {
+        self.canonical_bytes
+    }
+    pub(in crate::canonical_scene::store) const fn construction_work(&self) -> u64 {
+        self.construction_work
+    }
+    pub(in crate::canonical_scene::store) const fn scratch_bytes(&self) -> u64 {
+        0
+    }
+
+    /// The caller admits these nine capacities before the first allocation.
+    pub(in crate::canonical_scene::store) fn build<C: TypedStorageBuildControl>(
+        self,
+        canonical_index_by_local: &[u32],
+        mut control: C,
+    ) -> GeometryBuildResult<(GeometryStorage, u64, u64), C::Error> {
+        let plans = self
+            .capacities()
+            .map_err(|_| TypedStorageBuildError::Invariant)?;
+        let mut storage = GeometryStorage {
+            logical_meshes: allocate(plans[MESHES])?,
+            primitives: allocate(plans[PRIMITIVES])?,
+            attributes: allocate(plans[ATTRIBUTES])?,
+            mesh_instances: allocate(plans[INSTANCES])?,
+            names: allocate(plans[NAMES])?,
+            f32_values: FiniteScalarPool::allocate(plans[F32])?,
+            f64_values: FiniteScalarPool::allocate(plans[F64])?,
+            u32_values: GeometryU32Pool::allocate(plans[U32])?,
+            i32_values: allocate(plans[I32])?,
+        };
+
+        // Keep attribute U32 payloads ahead of primitive boundaries and indices, so existing
+        // immutable-copy and Space packing correspondence continue to describe the real pools.
+        for (primitive_index, primitive) in self.input.primitives().iter().copied().enumerate() {
+            let (range, shape) =
+                control
+                    .run_unit(|| {
+                        let range = primitive.attributes();
+                        if range.offset() as usize != storage.attributes.len() {
+                            return Err(
+                                GeometryAuthoringSemanticError::PrimitiveAttributeRangeOrder {
+                                    primitive: primitive_index,
+                                    expected: storage.attributes.len() as u32,
+                                    actual: range.offset(),
+                                },
+                            );
+                        }
+                        let end = range.offset().checked_add(range.count())
+                        .map(|end| end as usize)
+                        .filter(|&end| end <= self.input.attributes().len())
+                        .ok_or(GeometryAuthoringSemanticError::PrimitiveAttributeRangeOutOfBounds {
+                            primitive: primitive_index,
+                            attribute_count: self.input.attributes().len(),
+                        })?;
+                        let range = range.offset() as usize..end;
+                        let first = self
+                            .input
+                            .attributes()
+                            .get(range.clone())
+                            .and_then(|attributes| attributes.first());
+                        let position = first.filter(|attribute| {
+                            matches!(attribute.semantic(), AttributeSemantic::Position)
+                        });
+                        let vertex_count = match position {
+                            Some(attribute) => {
+                                attribute_shape(range.start, attribute.payload())?.element_count
+                            }
+                            None => 0,
+                        };
+                        Ok((
+                            range,
+                            primitive_shape(
+                                primitive_index,
+                                primitive,
+                                vertex_count,
+                                position.is_some(),
+                            )?,
+                        ))
+                    })
+                    .map_err(TypedStorageBuildError::Control)??;
+            let mut previous_key: Option<(&AttributeSemantic, AttributeDomain)> = None;
+            let mut inferred_vertices = 0;
+            for attribute_index in range {
+                let attribute = &self.input.attributes()[attribute_index];
+                let attribute_shape = control
+                    .run_unit(|| {
+                        let key = (attribute.semantic(), attribute.domain());
+                        if let Some(previous) = previous_key {
+                            match previous.cmp(&key) {
+                                std::cmp::Ordering::Equal => {
+                                    return Err(
+                                        GeometryAuthoringSemanticError::DuplicateAttributeKey {
+                                            primitive: primitive_index,
+                                            attribute: attribute_index,
+                                        },
+                                    );
+                                }
+                                std::cmp::Ordering::Greater => {
+                                    return Err(GeometryAuthoringSemanticError::AttributeOrder {
+                                        primitive: primitive_index,
+                                        attribute: attribute_index,
+                                    });
+                                }
+                                std::cmp::Ordering::Less => {}
+                            }
+                        }
+                        let measured = attribute_shape(attribute_index, attribute.payload())?;
+                        validate_attribute_declaration(attribute_index, attribute, measured)?;
+                        if shape.has_position || attribute.domain() != AttributeDomain::Vertex {
+                            validate_cardinality(
+                                attribute_index,
+                                attribute,
+                                measured.element_count,
+                                shape,
+                            )?;
+                        }
+                        Ok::<_, GeometryAuthoringSemanticError>(measured)
+                    })
+                    .map_err(TypedStorageBuildError::Control)??;
+                previous_key = Some((attribute.semantic(), attribute.domain()));
+                if attribute.domain() == AttributeDomain::Vertex {
+                    inferred_vertices = inferred_vertices.max(attribute_shape.element_count);
+                }
+                let custom = match attribute.semantic() {
+                    AttributeSemantic::Custom(name) => append_name(
+                        &mut storage.names,
+                        plans[NAMES],
+                        Presence::Present(name.as_str()),
+                        &mut control,
+                    )?
+                    .ok_or(TypedStorageBuildError::Invariant)?,
+                    _ => TextRange(TableRange::new(0, 0)),
+                };
+                let tangent_conventions = append_tangent_conventions(
+                    &mut storage.names,
+                    plans[NAMES],
+                    attribute.tangent_conventions(),
+                    &mut control,
+                )?;
+                let payload = append_payload(
+                    &mut storage,
+                    plans,
+                    attribute.payload(),
+                    attribute_index,
+                    &mut control,
+                )?;
+                push(
+                    &mut storage.attributes,
+                    plans[ATTRIBUTES],
+                    StoredAttribute {
+                        semantic: StoredAttributeSemantic::from_authored(
+                            attribute.semantic(),
+                            custom,
+                        ),
+                        tangent_conventions,
+                        domain: attribute.domain(),
+                        lanes: attribute_shape.lanes,
+                        element_count: attribute_shape.element_count,
+                        payload,
+                    },
+                    &mut control,
+                )?;
+            }
+            // A nonempty index stream without POSITION is an error path. Only that path
+            // reconstructs max(index)+1 for the original MissingPosition diagnostic.
+            if !shape.has_position
+                && matches!(primitive.indices(), Presence::Present(indices) if !indices.is_empty())
+            {
+                inferred_vertices =
+                    infer_missing_position(primitive, inferred_vertices, &mut control)?;
+            }
+            control
+                .run_unit(|| {
+                    if !shape.has_position && inferred_vertices != 0 {
+                        Err(GeometryAuthoringSemanticError::MissingPosition {
+                            primitive: primitive_index,
+                            vertex_count: inferred_vertices,
+                        })
+                    } else {
+                        Ok(())
+                    }
+                })
+                .map_err(TypedStorageBuildError::Control)??;
+        }
+        control
+            .run_unit(|| {
+                if storage.attributes.len() == self.input.attributes().len() {
+                    Ok(())
+                } else {
+                    Err(GeometryAuthoringSemanticError::UnownedAttributes {
+                        unowned: self.input.attributes().len() - storage.attributes.len(),
+                    })
+                }
+            })
+            .map_err(TypedStorageBuildError::Control)??;
+
+        for (primitive_index, primitive) in self.input.primitives().iter().copied().enumerate() {
+            let shape = control
+                .run_unit(|| {
+                    let first = storage
+                        .attributes
+                        .get(primitive.attributes().offset() as usize)
+                        .filter(|_| primitive.attributes().count() != 0);
+                    let position = first.filter(|attribute| {
+                        matches!(attribute.semantic, StoredAttributeSemantic::Position)
+                    });
+                    primitive_shape(
+                        primitive_index,
+                        primitive,
+                        position.map_or(0, |attribute| attribute.element_count),
+                        position.is_some(),
+                    )
+                })
+                .map_err(TypedStorageBuildError::Control)??;
+            let (polygon_boundaries, boundary_corners) = match primitive.topology() {
+                GeometryTopologyAuthoring::Polygons(values) => {
+                    let (range, sum) = append_boundaries(
+                        &mut storage.u32_values,
+                        plans[U32],
+                        primitive_index,
+                        values,
+                        &mut control,
+                    )?;
+                    (Some(range), Some(sum))
+                }
+                _ => (None, None),
+            };
+            let indices = storage.u32_values.append_authored_indices(
+                plans[U32],
+                primitive_index,
+                shape.vertex_count,
+                primitive.indices(),
+                &mut control,
+            )?;
+            ensure_room(&storage.primitives, plans[PRIMITIVES])?;
+            control
+                .run_unit(|| -> GeometryBuildResult<(), C::Error> {
+                    if let Some(boundary_corners) = boundary_corners
+                        && boundary_corners != shape.corner_count
+                    {
+                        return Err(GeometryAuthoringSemanticError::PolygonCornerCountMismatch {
+                            primitive: primitive_index,
+                            boundary_corners,
+                            corner_count: shape.corner_count,
+                        }
+                        .into());
+                    }
+                    storage.primitives.push(StoredPrimitive::new(
+                        StoredPrimitiveView {
+                            topology: shape.topology,
+                            vertex_count: shape.vertex_count,
+                            corner_count: shape.corner_count,
+                            face_count: shape.face_count,
+                            polygon_boundaries,
+                            indices: None,
+                            material: primitive.material_assignment().map(|id| id.index()),
+                            attributes: TableRange::new(
+                                primitive.attributes().offset() as usize,
+                                primitive.attributes().count() as usize,
+                            ),
+                        },
+                        indices,
+                    )?);
+                    Ok(())
+                })
+                .map_err(TypedStorageBuildError::Control)??;
+        }
+
+        let mut primitive_cursor = 0;
+        for (mesh_index, mesh) in self.input.logical_meshes().iter().copied().enumerate() {
+            let end = control
+                .run_unit(|| {
+                    let range = mesh.primitives();
+                    if range.count() == 0 {
+                        return Err(GeometryAuthoringSemanticError::EmptyLogicalMesh {
+                            logical_mesh: mesh_index,
+                        });
+                    }
+                    if range.offset() != primitive_cursor {
+                        return Err(GeometryAuthoringSemanticError::LogicalMeshRangeOrder {
+                            logical_mesh: mesh_index,
+                            expected: primitive_cursor,
+                            actual: range.offset(),
+                        });
+                    }
+                    let end = range
+                        .offset()
+                        .checked_add(range.count())
+                        .filter(|&end| end as usize <= storage.primitives.len())
+                        .ok_or(
+                            GeometryAuthoringSemanticError::LogicalMeshRangeOutOfBounds {
+                                logical_mesh: mesh_index,
+                                primitive_count: storage.primitives.len(),
+                            },
+                        )?;
+                    if let Presence::Present(name) = mesh.name() {
+                        validate_entity_name_str(name).map_err(|source| {
+                            GeometryAuthoringSemanticError::InvalidLogicalMeshName {
+                                logical_mesh: mesh_index,
+                                source,
+                            }
+                        })?;
+                    }
+                    Ok::<_, GeometryAuthoringSemanticError>(end)
+                })
+                .map_err(TypedStorageBuildError::Control)??;
+            let name = append_name(&mut storage.names, plans[NAMES], mesh.name(), &mut control)?;
+            push(
+                &mut storage.logical_meshes,
+                plans[MESHES],
+                StoredLogicalMesh {
+                    primitives: TableRange::new(
+                        primitive_cursor as usize,
+                        (end - primitive_cursor) as usize,
+                    ),
+                    name,
+                },
+                &mut control,
+            )?;
+            primitive_cursor = end;
+        }
+        control
+            .run_unit(|| {
+                if primitive_cursor as usize == storage.primitives.len() {
+                    Ok(())
+                } else {
+                    Err(GeometryAuthoringSemanticError::UnownedPrimitives {
+                        unowned: storage.primitives.len() - primitive_cursor as usize,
+                    })
+                }
+            })
+            .map_err(TypedStorageBuildError::Control)??;
+        for (index, instance) in self.input.mesh_instances().iter().copied().enumerate() {
+            ensure_room(&storage.mesh_instances, plans[INSTANCES])?;
+            control
+                .run_unit(|| {
+                    let owner = canonical_index_by_local
+                        .get(instance.owner().index() as usize)
+                        .copied()
+                        .ok_or(GeometryAuthoringSemanticError::InstanceOwnerOutOfRange {
+                            instance: index,
+                            owner: instance.owner().index(),
+                            node_count: canonical_index_by_local.len(),
+                        })?;
+                    storage.mesh_instances.push(StoredMeshInstance {
+                        owner_node: StoredNodeIndex(owner),
+                        logical_mesh: StoredLogicalMeshIndex(instance.logical_mesh().index()),
+                    });
+                    Ok::<_, GeometryAuthoringSemanticError>(())
+                })
+                .map_err(TypedStorageBuildError::Control)??;
+        }
+        let (bytes, allocations) = backing_totals([
+            finish(&storage.logical_meshes, plans[MESHES])?,
+            finish(&storage.primitives, plans[PRIMITIVES])?,
+            finish(&storage.attributes, plans[ATTRIBUTES])?,
+            finish(&storage.mesh_instances, plans[INSTANCES])?,
+            finish(&storage.names, plans[NAMES])?,
+            storage.f32_values.finish(plans[F32])?,
+            storage.f64_values.finish(plans[F64])?,
+            finish(&storage.u32_values, plans[U32])?,
+            finish(&storage.i32_values, plans[I32])?,
+        ])?;
+        Ok((storage, bytes, allocations))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GeometryAttributeScalarKind {
+    F32,
+    F64,
+    U32,
+    I32,
+}
+
+#[derive(Clone, Copy)]
+struct AttributeShape {
+    kind: GeometryAttributeScalarKind,
+    lanes: u8,
+    element_count: u32,
+    scalars: [u64; 4],
+    payload_work: u64,
+}
+
+/// Length facts only. This never reads a scalar, selector, boundary, or name byte.
+fn attribute_shape(
+    index: usize,
+    payload: GeometryAttributePayloadAuthoring<'_>,
+) -> Result<AttributeShape, GeometryAuthoringSemanticError> {
+    use GeometryAttributePayloadAuthoring as Payload;
+    use GeometryAttributeScalarKind as Kind;
+    let dense = |kind, lanes, count, pool| {
+        let element_count = scalar_element_count(index, lanes, count)?;
+        let mut scalars = [0; 4];
+        scalars[pool] = usize_count(count, "geometry attribute scalars")?;
+        Ok::<_, GeometryAuthoringSemanticError>(AttributeShape {
+            kind,
+            lanes,
+            element_count,
+            scalars,
+            payload_work: scalars[pool],
+        })
+    };
+    match payload {
+        Payload::DenseF32 {
+            lanes,
+            source_values,
+            source_indices,
+        } => {
+            let mut shape = dense(Kind::F32, lanes, source_values.len(), 0)?;
+            if let Presence::Present(indices) = source_indices {
+                shape.element_count =
+                    collection_count(indices.len(), "attribute source projection elements")?;
+                shape.scalars[0] = checked_mul(
+                    u64::from(shape.element_count),
+                    u64::from(lanes),
+                    "projected attribute scalars",
+                )?;
+                shape.payload_work = checked_add(
+                    usize_count(
+                        source_values.len().div_ceil(SOURCE_CHECK_SCALARS),
+                        "projected source checks",
+                    )?,
+                    usize_count(indices.len(), "projected selector and tuple actions")?,
+                    "geometry payload work",
+                )?;
+            }
+            Ok(shape)
+        }
+        Payload::DenseF64 { lanes, values } => dense(Kind::F64, lanes, values.len(), 1),
+        Payload::DenseU32 { lanes, values } => dense(Kind::U32, lanes, values.len(), 2),
+        Payload::DenseI32 { lanes, values } => dense(Kind::I32, lanes, values.len(), 3),
+        Payload::SparseF32 {
+            lanes,
+            logical_count,
+            indices,
+            values,
+            default,
+        } => sparse_shape(
+            index,
+            Kind::F32,
+            0,
+            lanes,
+            logical_count,
+            indices.len(),
+            values.len(),
+            default.len(),
+        ),
+        Payload::SparseF64 {
+            lanes,
+            logical_count,
+            indices,
+            values,
+            default,
+        } => sparse_shape(
+            index,
+            Kind::F64,
+            1,
+            lanes,
+            logical_count,
+            indices.len(),
+            values.len(),
+            default.len(),
+        ),
+        Payload::SparseU32 {
+            lanes,
+            logical_count,
+            indices,
+            values,
+            default,
+        } => sparse_shape(
+            index,
+            Kind::U32,
+            2,
+            lanes,
+            logical_count,
+            indices.len(),
+            values.len(),
+            default.len(),
+        ),
+        Payload::SparseI32 {
+            lanes,
+            logical_count,
+            indices,
+            values,
+            default,
+        } => sparse_shape(
+            index,
+            Kind::I32,
+            3,
+            lanes,
+            logical_count,
+            indices.len(),
+            values.len(),
+            default.len(),
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sparse_shape(
+    attribute: usize,
+    kind: GeometryAttributeScalarKind,
+    pool: usize,
+    lanes: u8,
+    logical_count: u32,
+    index_count: usize,
+    value_count: usize,
+    default_count: usize,
+) -> Result<AttributeShape, GeometryAuthoringSemanticError> {
+    let explicit = scalar_element_count(attribute, lanes, value_count)?;
+    if default_count != usize::from(lanes) {
+        return Err(GeometryAuthoringSemanticError::SparseDefaultShape {
+            attribute,
+            lanes,
+            actual: default_count,
+        });
+    }
+    if explicit != collection_count(index_count, "sparse attribute indices")? {
+        return Err(GeometryAuthoringSemanticError::SparseValueCount {
+            attribute,
+            index_count,
+            value_elements: explicit as usize,
+        });
+    }
+    let mut scalars = [0; 4];
+    scalars[pool] = checked_add(
+        usize_count(value_count, "sparse values")?,
+        usize_count(default_count, "sparse default")?,
+        "sparse scalars",
+    )?;
+    scalars[2] = checked_add(
+        scalars[2],
+        usize_count(index_count, "sparse selectors")?,
+        "sparse u32 scalars",
+    )?;
+    Ok(AttributeShape {
+        kind,
+        lanes,
+        element_count: logical_count,
+        scalars,
+        payload_work: checked_add(
+            checked_add(
+                usize_count(index_count, "sparse selector actions")?,
+                usize_count(value_count, "sparse value actions")?,
+                "sparse payload work",
+            )?,
+            usize_count(default_count, "sparse default actions")?,
+            "sparse payload work",
+        )?,
+    })
+}
+
+fn scalar_element_count(
+    attribute: usize,
+    lanes: u8,
+    count: usize,
+) -> Result<u32, GeometryAuthoringSemanticError> {
+    if lanes == 0 {
+        return Err(GeometryAuthoringSemanticError::ZeroAttributeLanes { attribute });
+    }
+    if !count.is_multiple_of(usize::from(lanes)) {
+        return Err(GeometryAuthoringSemanticError::AttributeScalarShape { attribute, lanes });
+    }
+    collection_count(count / usize::from(lanes), "attribute elements")
+}
+
+fn attribute_name_bytes(
+    attribute: &GeometryAttributeAuthoring<'_>,
+) -> Result<u64, GeometryAuthoringSemanticError> {
+    let mut bytes = match attribute.semantic() {
+        AttributeSemantic::Custom(name) => {
+            usize_count(name.as_str().len(), "custom attribute name")?
+        }
+        _ => 0,
+    };
+    if let Some(conventions) = attribute.tangent_conventions() {
+        for schema in [
+            conventions.basis.schema_id(),
+            conventions.encoding.schema_id(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            bytes = checked_add(
+                bytes,
+                usize_count(schema.name().as_str().len(), "tangent schema name")?,
+                "geometry name bytes",
+            )?;
+        }
+    }
+    Ok(bytes)
+}
+
+#[derive(Clone, Copy)]
+struct PrimitiveShape {
+    has_position: bool,
+    vertex_count: u32,
+    corner_count: u32,
+    face_count: u32,
+    topology: TopologyKind,
+}
+
+fn primitive_shape(
+    primitive: usize,
+    input: GeometryPrimitiveAuthoring<'_>,
+    vertex_count: u32,
+    has_position: bool,
+) -> Result<PrimitiveShape, GeometryAuthoringSemanticError> {
+    let corner_count = match input.indices() {
+        Presence::Absent => vertex_count,
+        Presence::Present(indices) => collection_count(indices.len(), "primitive indices")?,
+    };
+    let (topology, face_count) = match input.topology() {
+        GeometryTopologyAuthoring::Points => (TopologyKind::Points, corner_count),
+        GeometryTopologyAuthoring::LineList => (
+            TopologyKind::LineList,
+            list_face_count(primitive, TopologyKind::LineList, corner_count, 2)?,
+        ),
+        GeometryTopologyAuthoring::LineStrip => {
+            (TopologyKind::LineStrip, corner_count.saturating_sub(1))
+        }
+        GeometryTopologyAuthoring::LineLoop => (
+            TopologyKind::LineLoop,
+            if corner_count < 2 { 0 } else { corner_count },
+        ),
+        GeometryTopologyAuthoring::TriangleList => (
+            TopologyKind::TriangleList,
+            list_face_count(primitive, TopologyKind::TriangleList, corner_count, 3)?,
+        ),
+        GeometryTopologyAuthoring::TriangleStrip => {
+            (TopologyKind::TriangleStrip, corner_count.saturating_sub(2))
+        }
+        GeometryTopologyAuthoring::TriangleFan => {
+            (TopologyKind::TriangleFan, corner_count.saturating_sub(2))
+        }
+        GeometryTopologyAuthoring::Polygons(boundaries) => (
+            TopologyKind::Polygons,
+            collection_count(boundaries.len(), "polygon faces")?,
+        ),
+    };
+    Ok(PrimitiveShape {
+        has_position,
+        vertex_count,
+        corner_count,
+        face_count,
+        topology,
+    })
+}
+
+fn list_face_count(
+    primitive: usize,
+    topology: TopologyKind,
+    corner_count: u32,
+    corners_per_face: u32,
+) -> Result<u32, GeometryAuthoringSemanticError> {
+    if !corner_count.is_multiple_of(corners_per_face) {
+        return Err(GeometryAuthoringSemanticError::ListCornerCount {
+            primitive,
+            topology,
+            corner_count,
+            corners_per_face,
+        });
+    }
+    Ok(corner_count / corners_per_face)
+}
+
+fn validate_attribute_declaration(
+    index: usize,
+    input: &GeometryAttributeAuthoring<'_>,
+    shape: AttributeShape,
+) -> Result<(), GeometryAuthoringSemanticError> {
+    match (input.semantic(), input.tangent_conventions()) {
+        (AttributeSemantic::Tangent, Some(conventions)) => conventions.validate(),
+        (AttributeSemantic::Tangent, None) => {
+            Err(TangentConventionsValidationError::MissingConventions)
+        }
+        (_, Some(_)) => Err(TangentConventionsValidationError::UnexpectedConventions),
+        (_, None) => Ok(()),
+    }
+    .map_err(
+        |source| GeometryAuthoringSemanticError::TangentConventions {
+            attribute: index,
+            source,
+        },
+    )?;
+    validate_attribute_schema(index, input, shape.kind, shape.lanes)?;
+    if matches!(
+        input.payload(),
+        GeometryAttributePayloadAuthoring::DenseF32 {
+            source_indices: Presence::Present(_),
+            ..
+        }
+    ) && input.domain() != AttributeDomain::Corner
+    {
+        return Err(GeometryAuthoringSemanticError::SourceProjectionDomain { attribute: index });
+    }
+    Ok(())
+}
+
+fn validate_cardinality(
+    index: usize,
+    input: &GeometryAttributeAuthoring<'_>,
+    actual: u32,
+    shape: PrimitiveShape,
+) -> Result<(), GeometryAuthoringSemanticError> {
+    let expected = match input.domain() {
+        AttributeDomain::Vertex => shape.vertex_count,
+        AttributeDomain::Corner => shape.corner_count,
+        AttributeDomain::Face => shape.face_count,
+        AttributeDomain::Instance => {
+            return Err(GeometryAuthoringSemanticError::AttributeSchema { attribute: index });
+        }
+    };
+    if expected != actual {
+        if let GeometryAttributePayloadAuthoring::DenseF32 {
+            source_indices: Presence::Present(indices),
+            ..
+        } = input.payload()
+        {
+            return Err(
+                GeometryAuthoringSemanticError::SourceProjectionCardinality {
+                    attribute: index,
+                    expected,
+                    actual: indices.len(),
+                },
+            );
+        }
+        return Err(GeometryAuthoringSemanticError::AttributeCardinality {
+            attribute: index,
+            domain: input.domain(),
+            expected,
+            actual,
+        });
+    }
+    Ok(())
+}
+
+fn infer_missing_position<C: TypedStorageBuildControl>(
+    primitive: GeometryPrimitiveAuthoring<'_>,
+    mut inferred: u32,
+    control: &mut C,
+) -> GeometryBuildResult<u32, C::Error> {
+    if let Presence::Present(indices) = primitive.indices() {
+        for chunk in indices.chunks(GeometryU32Pool::INDICES_PER_ACTION) {
+            inferred = control
+                .run_bounded_unit(chunk.len() as u16, || {
+                    chunk.iter().try_fold(inferred, |maximum, index| {
+                        index.checked_add(1).map(|count| maximum.max(count)).ok_or(
+                            GeometryAuthoringSemanticError::CountDomainTooLarge {
+                                collection: "primitive vertices",
+                            },
+                        )
+                    })
+                })
+                .map_err(TypedStorageBuildError::Control)??;
+        }
+    }
+    Ok(inferred)
+}
+
+fn geometry_capacities(lengths: [u64; 9]) -> Result<[CapacityPlan; 9], StorePlanError> {
+    Ok([
+        capacity::<StoredLogicalMesh>(lengths[MESHES])?,
+        capacity::<StoredPrimitive>(lengths[PRIMITIVES])?,
+        capacity::<StoredAttribute>(lengths[ATTRIBUTES])?,
+        capacity::<StoredMeshInstance>(lengths[INSTANCES])?,
+        capacity::<u8>(lengths[NAMES])?,
+        capacity::<f32>(lengths[F32])?,
+        capacity::<f64>(lengths[F64])?,
+        capacity::<u32>(lengths[U32])?,
+        capacity::<i32>(lengths[I32])?,
+    ])
+}
+
+/// Writes plus the real owner/attribute/shape checks and complete projected-source traversal.
+fn geometry_work(lengths: [u64; 9], payload_work: u64) -> Result<u64, StorePlanError> {
+    lengths[..=NAMES]
+        .iter()
+        .copied()
+        .chain([
+            lengths[MESHES],
+            lengths[ATTRIBUTES],
+            lengths[PRIMITIVES]
+                .checked_mul(3)
+                .ok_or(StorePlanError::SizeOverflow)?,
+            payload_work,
+            2,
+        ])
+        .try_fold(0_u64, |sum, count| {
+            sum.checked_add(count).ok_or(StorePlanError::SizeOverflow)
+        })
+}
+
+fn check_limits(
+    lengths: [u64; 9],
+    payload_work: u64,
+    relations: u64,
+    limits: SceneValidationLimits,
+) -> Result<(u64, u64, u64), GeometryAuthoringSemanticError> {
+    let entities = checked_sum(
+        [
+            lengths[MESHES],
+            lengths[PRIMITIVES],
+            lengths[ATTRIBUTES],
+            lengths[INSTANCES],
+        ],
+        "geometry entities",
+    )?;
+    let cells = checked_sum(
+        [
+            lengths[NAMES],
+            lengths[F32],
+            lengths[F64],
+            lengths[U32],
+            lengths[I32],
+        ],
+        "geometry semantic cells",
+    )?;
+    let widths = [
+        std::mem::size_of::<StoredLogicalMesh>(),
+        std::mem::size_of::<StoredPrimitive>(),
+        std::mem::size_of::<StoredAttribute>(),
+        std::mem::size_of::<StoredMeshInstance>(),
+        1,
+        std::mem::size_of::<f32>(),
+        std::mem::size_of::<f64>(),
+        std::mem::size_of::<u32>(),
+        std::mem::size_of::<i32>(),
+    ];
+    let bytes = lengths.into_iter().zip(widths).try_fold(
+        usize_count(
+            std::mem::size_of::<GeometryStorage>(),
+            "typed geometry header",
+        )?,
+        |sum, (count, width)| {
+            checked_add(
+                sum,
+                checked_mul(
+                    count,
+                    usize_count(width, "geometry scalar width")?,
+                    "geometry initialized bytes",
+                )?,
+                "geometry initialized bytes",
+            )
+        },
+    )?;
+    let measurement_work = checked_sum(
+        [1, lengths[MESHES], lengths[PRIMITIVES], lengths[ATTRIBUTES]],
+        "geometry measure work",
+    )?;
+    let work = checked_add(
+        geometry_work(lengths, payload_work).map_err(|_| overflow("geometry writer work"))?,
+        measurement_work,
+        "geometry construction work",
+    )?;
+    for (limit, actual, maximum) in [
+        (
+            GeometryAuthoringLimit::Entities,
+            entities,
+            limits.max_entities(),
+        ),
+        (GeometryAuthoringLimit::Edges, relations, limits.max_edges()),
+        (
+            GeometryAuthoringLimit::References,
+            relations,
+            limits.max_references(),
+        ),
+        (
+            GeometryAuthoringLimit::SemanticCells,
+            cells,
+            limits.max_payload_cells(),
+        ),
+        (
+            GeometryAuthoringLimit::CanonicalBytes,
+            bytes,
+            limits.max_canonical_bytes(),
+        ),
+        (GeometryAuthoringLimit::Work, work, limits.max_work()),
+    ] {
+        enforce_limit(limit, actual, maximum)?;
+    }
+    Ok((bytes, work, cells))
+}
+
+fn measure_checkpoint<C: CanonicalAuthoringControl>(
+    control: &mut C,
+    measured: &mut u64,
+) -> Result<(), GeometryAuthoringFailure<C::Error>> {
+    *measured += 1;
+    if measured.is_multiple_of(SCENE_VALIDATION_POLL_INTERVAL) {
+        control.poll().map_err(GeometryAuthoringFailure::Control)?;
+    }
+    Ok(())
+}
+
+fn overflow(dimension: &'static str) -> GeometryAuthoringSemanticError {
+    GeometryAuthoringSemanticError::AccountingOverflow { dimension }
+}
+
+fn checked_add(
+    left: u64,
+    right: u64,
+    dimension: &'static str,
+) -> Result<u64, GeometryAuthoringSemanticError> {
+    left.checked_add(right).ok_or(overflow(dimension))
+}
+
+fn checked_mul(
+    left: u64,
+    right: u64,
+    dimension: &'static str,
+) -> Result<u64, GeometryAuthoringSemanticError> {
+    left.checked_mul(right).ok_or(overflow(dimension))
+}
+
+fn checked_sum<const N: usize>(
+    values: [u64; N],
+    dimension: &'static str,
+) -> Result<u64, GeometryAuthoringSemanticError> {
+    values
+        .into_iter()
+        .try_fold(0, |sum, value| checked_add(sum, value, dimension))
+}
+
+fn usize_count(
+    value: usize,
+    dimension: &'static str,
+) -> Result<u64, GeometryAuthoringSemanticError> {
+    u64::try_from(value).map_err(|_| overflow(dimension))
+}
+
+fn collection_count(
+    value: usize,
+    collection: &'static str,
+) -> Result<u32, GeometryAuthoringSemanticError> {
+    u32::try_from(value)
+        .map_err(|_| GeometryAuthoringSemanticError::CountDomainTooLarge { collection })
+}
+
+fn enforce_limit(
+    limit: GeometryAuthoringLimit,
+    actual: u64,
+    maximum: u64,
+) -> Result<(), GeometryAuthoringSemanticError> {
+    if actual > maximum {
+        Err(GeometryAuthoringSemanticError::LimitExceeded {
+            limit,
+            actual,
+            maximum,
+        })
+    } else {
+        Ok(())
+    }
+}
+
+fn ensure_room<T, E>(values: &Vec<T>, plan: CapacityPlan) -> BuildResult<(), E> {
+    if values.len() >= plan.desired_capacity() || values.len() == values.capacity() {
+        Err(TypedStorageBuildError::Invariant)
+    } else {
+        Ok(())
+    }
+}
+
+fn append_payload<C: TypedStorageBuildControl>(
+    storage: &mut GeometryStorage,
+    plans: [CapacityPlan; 9],
+    payload: GeometryAttributePayloadAuthoring<'_>,
+    attribute: usize,
+    control: &mut C,
+) -> GeometryBuildResult<StoredAttributePayload, C::Error> {
+    use GeometryAttributePayloadAuthoring as Payload;
+    Ok(match payload {
+        Payload::DenseF32 {
+            lanes,
+            source_values,
+            source_indices,
+        } => {
+            let start = storage.f32_values.len();
+            match source_indices {
+                Presence::Absent => {
+                    append_finite(
+                        &mut storage.f32_values,
+                        plans[F32],
+                        source_values,
+                        attribute,
+                        0,
+                        control,
+                    )?;
+                }
+                Presence::Present(indices) => {
+                    // Projection destroys information. Qualify every source scalar first,
+                    // including tuples discarded by an empty or partial selector stream.
+                    for (chunk_index, chunk) in
+                        source_values.chunks(SOURCE_CHECK_SCALARS).enumerate()
+                    {
+                        let invalid = control
+                            .run_bounded_unit(chunk.len() as u16, || {
+                                chunk.iter().position(|value| !value.is_finite())
+                            })
+                            .map_err(TypedStorageBuildError::Control)?;
+                        if let Some(offset) = invalid {
+                            return Err(GeometryAuthoringSemanticError::NonFiniteAttributeValue {
+                                attribute,
+                                scalar: chunk_index * SOURCE_CHECK_SCALARS + offset,
+                            }
+                            .into());
+                        }
+                    }
+                    let source_count = scalar_element_count(attribute, lanes, source_values.len())?;
+                    for (element, index) in indices.iter().copied().enumerate() {
+                        control
+                            .run_bounded_unit(
+                                u16::from(lanes)
+                                    .checked_add(1)
+                                    .ok_or(TypedStorageBuildError::Invariant)?,
+                                || -> GeometryBuildResult<(), C::Error> {
+                                    if index >= source_count {
+                                        return Err(
+                                            GeometryAuthoringSemanticError::SourceProjectionOutOfRange {
+                                                attribute,
+                                                element,
+                                                index,
+                                                source_count,
+                                            }
+                                            .into(),
+                                        );
+                                    }
+                                    let offset = (index as usize)
+                                        .checked_mul(usize::from(lanes))
+                                        .ok_or(TypedStorageBuildError::Invariant)?;
+                                    let end = offset
+                                        .checked_add(usize::from(lanes))
+                                        .ok_or(TypedStorageBuildError::Invariant)?;
+                                    let values = source_values
+                                        .get(offset..end)
+                                        .ok_or(TypedStorageBuildError::Invariant)?;
+                                    match storage.f32_values.try_extend_tuple(values, plans[F32]) {
+                                        Ok(()) => Ok(()),
+                                        Err(FiniteWriteError::Capacity) => {
+                                            Err(TypedStorageBuildError::Invariant.into())
+                                        }
+                                        Err(FiniteWriteError::NonFinite { scalar }) => {
+                                            Err(GeometryAuthoringSemanticError::NonFiniteAttributeValue {
+                                                attribute,
+                                                scalar: offset
+                                                    .checked_add(scalar)
+                                                    .ok_or(TypedStorageBuildError::Invariant)?,
+                                            }
+                                            .into())
+                                        }
+                                    }
+                                },
+                            )
+                            .map_err(TypedStorageBuildError::Control)??;
+                    }
+                }
+            }
+            StoredAttributePayload::DenseF32(TableRange::new(
+                start,
+                storage.f32_values.len() - start,
+            ))
+        }
+        Payload::DenseF64 { values, .. } => StoredAttributePayload::DenseF64(append_finite(
+            &mut storage.f64_values,
+            plans[F64],
+            values,
+            attribute,
+            0,
+            control,
+        )?),
+        Payload::DenseU32 { values, .. } => StoredAttributePayload::DenseU32(
+            storage.u32_values.append(plans[U32], values, control)?,
+        ),
+        Payload::DenseI32 { values, .. } => StoredAttributePayload::DenseI32(append(
+            &mut storage.i32_values,
+            plans[I32],
+            values,
+            control,
+        )?),
+        Payload::SparseF32 {
+            logical_count,
+            indices,
+            values,
+            default,
+            ..
+        } => StoredAttributePayload::SparseF32 {
+            indices: append_sparse_indices(
+                &mut storage.u32_values,
+                plans[U32],
+                attribute,
+                logical_count,
+                indices,
+                control,
+            )?,
+            values: append_finite(
+                &mut storage.f32_values,
+                plans[F32],
+                values,
+                attribute,
+                0,
+                control,
+            )?,
+            default: append_finite(
+                &mut storage.f32_values,
+                plans[F32],
+                default,
+                attribute,
+                values.len(),
+                control,
+            )?,
+        },
+        Payload::SparseF64 {
+            logical_count,
+            indices,
+            values,
+            default,
+            ..
+        } => StoredAttributePayload::SparseF64 {
+            indices: append_sparse_indices(
+                &mut storage.u32_values,
+                plans[U32],
+                attribute,
+                logical_count,
+                indices,
+                control,
+            )?,
+            values: append_finite(
+                &mut storage.f64_values,
+                plans[F64],
+                values,
+                attribute,
+                0,
+                control,
+            )?,
+            default: append_finite(
+                &mut storage.f64_values,
+                plans[F64],
+                default,
+                attribute,
+                values.len(),
+                control,
+            )?,
+        },
+        Payload::SparseU32 {
+            logical_count,
+            indices,
+            values,
+            default,
+            ..
+        } => StoredAttributePayload::SparseU32 {
+            indices: append_sparse_indices(
+                &mut storage.u32_values,
+                plans[U32],
+                attribute,
+                logical_count,
+                indices,
+                control,
+            )?,
+            values: storage.u32_values.append(plans[U32], values, control)?,
+            default: storage.u32_values.append(plans[U32], default, control)?,
+        },
+        Payload::SparseI32 {
+            logical_count,
+            indices,
+            values,
+            default,
+            ..
+        } => StoredAttributePayload::SparseI32 {
+            indices: append_sparse_indices(
+                &mut storage.u32_values,
+                plans[U32],
+                attribute,
+                logical_count,
+                indices,
+                control,
+            )?,
+            values: append(&mut storage.i32_values, plans[I32], values, control)?,
+            default: append(&mut storage.i32_values, plans[I32], default, control)?,
+        },
+    })
+}
+
+fn append_finite<T: FiniteScalar, C: TypedStorageBuildControl>(
+    values: &mut FiniteScalarPool<T>,
+    plan: CapacityPlan,
+    source: &[T],
+    attribute: usize,
+    scalar_offset: usize,
+    control: &mut C,
+) -> GeometryBuildResult<TableRange<T>, C::Error> {
+    let start = values.len();
+    for (relative_scalar, value) in source.iter().enumerate() {
+        let result = control
+            .run_unit(|| values.try_push(*value, plan))
+            .map_err(TypedStorageBuildError::Control)?;
+        match result {
+            Ok(()) => {}
+            Err(FiniteWriteError::Capacity) => return Err(TypedStorageBuildError::Invariant.into()),
+            Err(FiniteWriteError::NonFinite { .. }) => {
+                let scalar = scalar_offset
+                    .checked_add(relative_scalar)
+                    .ok_or(TypedStorageBuildError::Invariant)?;
+                return Err(GeometryAuthoringSemanticError::NonFiniteAttributeValue {
+                    attribute,
+                    scalar,
+                }
+                .into());
+            }
+        }
+    }
+    Ok(TableRange::new(start, source.len()))
+}
+
+fn append_sparse_indices<C: TypedStorageBuildControl>(
+    pool: &mut GeometryU32Pool,
+    plan: CapacityPlan,
+    attribute: usize,
+    logical_count: u32,
+    indices: &[u32],
+    control: &mut C,
+) -> GeometryBuildResult<TableRange<u32>, C::Error> {
+    let start = pool.len();
+    let mut previous = None;
+    for (element, index) in indices.iter().enumerate() {
+        previous = Some(
+            control
+                .run_unit(|| -> GeometryBuildResult<u32, C::Error> {
+                    let index = *index;
+                    if index >= logical_count {
+                        return Err(GeometryAuthoringSemanticError::SparseIndexOutOfRange {
+                            attribute,
+                            element,
+                            index,
+                            logical_count,
+                        }
+                        .into());
+                    }
+                    if previous.is_some_and(|previous| index <= previous) {
+                        return Err(GeometryAuthoringSemanticError::SparseIndexOrder {
+                            attribute,
+                            element,
+                        }
+                        .into());
+                    }
+                    if !pool.try_push(index, plan) {
+                        return Err(TypedStorageBuildError::Invariant.into());
+                    }
+                    Ok(index)
+                })
+                .map_err(TypedStorageBuildError::Control)??,
+        );
+    }
+    Ok(TableRange::new(start, indices.len()))
+}
+
+fn append_boundaries<C: TypedStorageBuildControl>(
+    pool: &mut GeometryU32Pool,
+    plan: CapacityPlan,
+    primitive: usize,
+    boundaries: &[u32],
+    control: &mut C,
+) -> GeometryBuildResult<(TableRange<u32>, u32), C::Error> {
+    let start = pool.len();
+    let mut sum = 0_u32;
+    for (face, boundary) in boundaries.iter().enumerate() {
+        sum = control
+            .run_unit(|| -> GeometryBuildResult<u32, C::Error> {
+                let corner_count = *boundary;
+                if corner_count < 3 {
+                    return Err(GeometryAuthoringSemanticError::PolygonFaceTooSmall {
+                        primitive,
+                        face,
+                        corner_count,
+                    }
+                    .into());
+                }
+                let next = sum.checked_add(corner_count).ok_or(
+                    GeometryAuthoringSemanticError::PolygonCornerCountOverflow { primitive, face },
+                )?;
+                if !pool.try_push(corner_count, plan) {
+                    return Err(TypedStorageBuildError::Invariant.into());
+                }
+                Ok(next)
+            })
+            .map_err(TypedStorageBuildError::Control)??;
+    }
+    Ok((TableRange::new(start, boundaries.len()), sum))
+}
+
+fn validate_attribute_schema(
+    attribute_index: usize,
+    attribute: &GeometryAttributeAuthoring<'_>,
+    scalar_kind: GeometryAttributeScalarKind,
+    lanes: u8,
+) -> Result<(), GeometryAuthoringSemanticError> {
+    let kind = attribute.semantic().kind();
+    if attribute.domain() == AttributeDomain::Instance {
+        return Err(GeometryAuthoringSemanticError::AttributeSchema {
+            attribute: attribute_index,
+        });
+    }
+
+    let floating_geometry = matches!(
+        scalar_kind,
+        GeometryAttributeScalarKind::F32 | GeometryAttributeScalarKind::F64
+    );
+    let valid = match kind {
+        AttributeSemanticKind::Position => {
+            attribute.domain() == AttributeDomain::Vertex && floating_geometry && lanes == 3
+        }
+        AttributeSemanticKind::Normal => {
+            matches!(
+                attribute.domain(),
+                AttributeDomain::Vertex | AttributeDomain::Corner | AttributeDomain::Face
+            ) && floating_geometry
+                && lanes == 3
+        }
+        AttributeSemanticKind::Tangent => {
+            matches!(
+                attribute.domain(),
+                AttributeDomain::Vertex | AttributeDomain::Corner
+            ) && floating_geometry
+                && lanes == 4
+        }
+        AttributeSemanticKind::Texcoord => {
+            matches!(
+                attribute.domain(),
+                AttributeDomain::Vertex | AttributeDomain::Corner
+            ) && floating_geometry
+                && (1..=3).contains(&lanes)
+        }
+        AttributeSemanticKind::Color => {
+            matches!(
+                attribute.domain(),
+                AttributeDomain::Vertex | AttributeDomain::Corner | AttributeDomain::Face
+            ) && floating_geometry
+                && matches!(lanes, 3 | 4)
+        }
+        AttributeSemanticKind::SmoothingGroup => {
+            attribute.domain() == AttributeDomain::Face
+                && scalar_kind == GeometryAttributeScalarKind::U32
+                && lanes == 1
+        }
+        AttributeSemanticKind::Custom => {
+            matches!(
+                scalar_kind,
+                GeometryAttributeScalarKind::F32
+                    | GeometryAttributeScalarKind::F64
+                    | GeometryAttributeScalarKind::U32
+                    | GeometryAttributeScalarKind::I32
+            ) && (1..=16).contains(&lanes)
+        }
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(GeometryAuthoringSemanticError::AttributeSchema {
+            attribute: attribute_index,
+        })
+    }
+}
+
+fn append_tangent_conventions<C: TypedStorageBuildControl>(
+    names: &mut Vec<u8>,
+    plan: CapacityPlan,
+    conventions: Option<&TangentConventions>,
+    unit: &mut C,
+) -> BuildResult<Option<StoredTangentConventions>, C::Error> {
+    let Some(conventions) = conventions else {
+        return Ok(None);
+    };
+    let basis = match &conventions.basis {
+        TangentBasisConvention::Unknown => StoredTangentBasis::Unknown,
+        TangentBasisConvention::MikkTspace => StoredTangentBasis::MikkTspace,
+        TangentBasisConvention::TriangleUvDerivative => StoredTangentBasis::TriangleUvDerivative,
+        TangentBasisConvention::Namespaced { schema_id } => StoredTangentBasis::Namespaced {
+            name: append_name(
+                names,
+                plan,
+                Presence::Present(schema_id.name().as_str()),
+                unit,
+            )?
+            .ok_or(TypedStorageBuildError::Invariant)?,
+            version: schema_id.version(),
+        },
+    };
+    let encoding = match &conventions.encoding {
+        TangentHandednessEncoding::Unknown => StoredTangentEncoding::Unknown,
+        TangentHandednessEncoding::SignInW => StoredTangentEncoding::SignInW,
+        TangentHandednessEncoding::Namespaced { schema_id } => StoredTangentEncoding::Namespaced {
+            name: append_name(
+                names,
+                plan,
+                Presence::Present(schema_id.name().as_str()),
+                unit,
+            )?
+            .ok_or(TypedStorageBuildError::Invariant)?,
+            version: schema_id.version(),
+        },
+    };
+    Ok(Some(StoredTangentConventions { basis, encoding }))
+}

@@ -71,6 +71,15 @@ impl<
     }
 
     pub fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, StoreWorkError<P, D>> {
+        self.run_bounded(1, action)
+    }
+
+    /// One bounded action consumes one admitted work unit and its real control cost.
+    pub fn run_bounded<R>(
+        &mut self,
+        max_cost: u16,
+        action: impl FnOnce() -> R,
+    ) -> Result<R, StoreWorkError<P, D>> {
         if let Some(cause) = &self.sticky {
             return Err(StoreWorkError::from_runtime(cause.clone()));
         }
@@ -80,7 +89,7 @@ impl<
         if self.row.as_ref().is_none_or(|row| row.remaining() == 0) {
             return Err(self.reject(StoreRuntimeError::ObservedWorkExceedsAdmitted));
         }
-        if let Err(cause) = self.ordinary.before_action(1) {
+        if let Err(cause) = self.ordinary.before_action(max_cost) {
             return Err(self.reject(map_execution_error(cause)));
         }
         // A builder may catch the action's unwind; it must not regain success eligibility.
@@ -91,7 +100,7 @@ impl<
             .expect("the factory owns its admitted row throughout the action")
             .complete_unit();
         self.action_pending = false;
-        if let Err(cause) = self.ordinary.completed_action(1) {
+        if let Err(cause) = self.ordinary.completed_action(max_cost) {
             return Err(self.reject(map_execution_error(cause)));
         }
         Ok(value)

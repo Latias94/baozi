@@ -2,11 +2,12 @@ use thiserror::Error;
 
 use crate::SceneValidationLimits;
 use crate::canonical_scene::store::typed_storage::animation::build::AnimationConstruction;
+use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConstruction;
 
 use super::input::{Presence, SceneAuthoringBatch};
 use super::{
-    PreparedGeometryBatch, ValidatedAppearanceBatch, ValidatedDeformationBatch, ValidatedNodeBatch,
-    ValidatedProfileBatch, ValidatedSpatialBatch,
+    ValidatedAppearanceBatch, ValidatedDeformationBatch, ValidatedNodeBatch, ValidatedProfileBatch,
+    ValidatedSpatialBatch,
 };
 
 /// Checks top-level count domains and input-envelope limits.
@@ -228,7 +229,7 @@ pub(in crate::canonical_scene::store) enum SceneAuthoringAggregateError {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct SceneDomainMetrics {
+pub(in crate::canonical_scene::store) struct SceneDomainMetrics {
     entities: u64,
     edges: u64,
     references: u64,
@@ -259,11 +260,11 @@ pub(in crate::canonical_scene::store) fn geometry_limits_after_appearance<R>(
     remaining_limits_after(appearance_metrics(appearance), remaining_limits)
 }
 
-pub(in crate::canonical_scene::store) fn deformation_limits_after_geometry<R>(
-    geometry: &PreparedGeometryBatch<'_, R>,
+pub(in crate::canonical_scene::store) fn deformation_limits_after_geometry(
+    geometry: SceneDomainMetrics,
     remaining_limits: SceneValidationLimits,
 ) -> Result<SceneValidationLimits, SceneAuthoringAggregateError> {
-    remaining_limits_after(geometry_metrics(geometry), remaining_limits)
+    remaining_limits_after(geometry, remaining_limits)
 }
 
 pub(in crate::canonical_scene::store) fn animation_limits_after_deformation<R>(
@@ -281,11 +282,11 @@ pub(in crate::canonical_scene::store) fn profile_limits_after_animation(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(in crate::canonical_scene::store) fn validate_scene_aggregate<SR, NR, AR, GR, DR, PR>(
+pub(in crate::canonical_scene::store) fn validate_scene_aggregate<SR, NR, AR, DR, PR>(
     spatial: &ValidatedSpatialBatch<'_, SR>,
     nodes: &ValidatedNodeBatch<'_, NR>,
     appearance: &ValidatedAppearanceBatch<'_, AR>,
-    geometry: &PreparedGeometryBatch<'_, GR>,
+    geometry: SceneDomainMetrics,
     deformation: &ValidatedDeformationBatch<'_, DR>,
     animation: &AnimationConstruction<'_>,
     profile: &ValidatedProfileBatch<'_, PR>,
@@ -295,7 +296,7 @@ pub(in crate::canonical_scene::store) fn validate_scene_aggregate<SR, NR, AR, GR
         spatial_metrics(spatial),
         node_metrics(nodes),
         appearance_metrics(appearance),
-        geometry_metrics(geometry),
+        geometry,
         deformation_metrics(deformation),
         animation_metrics(animation),
         profile_metrics(profile),
@@ -373,13 +374,15 @@ const fn appearance_metrics<R>(appearance: &ValidatedAppearanceBatch<'_, R>) -> 
     }
 }
 
-const fn geometry_metrics<R>(geometry: &PreparedGeometryBatch<'_, R>) -> SceneDomainMetrics {
+pub(in crate::canonical_scene::store) fn geometry_metrics(
+    geometry: &GeometryConstruction<'_>,
+) -> SceneDomainMetrics {
     SceneDomainMetrics {
         entities: geometry.entity_count(),
         edges: geometry.edge_count(),
         references: geometry.reference_count(),
         semantic_cells: geometry.semantic_cell_count(),
-        work: geometry.validation_work(),
+        work: geometry.construction_work(),
         canonical_bytes: geometry.canonical_bytes(),
         scratch_bytes: geometry.scratch_bytes(),
     }

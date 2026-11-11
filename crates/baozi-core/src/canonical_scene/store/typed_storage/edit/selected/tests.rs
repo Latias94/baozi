@@ -1,6 +1,8 @@
 use super::*;
 use crate::canonical_scene::store::typed_storage::StoredAttributeSemantic;
 use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
+use crate::canonical_scene::store::typed_storage::geometry::relations::geometry_relation_work;
+use crate::canonical_scene::store::typed_storage::tests::{relation_appearance, relation_nodes};
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use crate::identity::{LogicalMeshId, SceneGenerationId};
 
@@ -31,7 +33,6 @@ impl TypedStorageValidationControl for Control {
 }
 fn source(count: usize, topology: TopologyKind) -> GeometryStorage {
     let mut geometry = GeometryStorage {
-        integer_attribute_scalar_count: 0,
         logical_meshes: vec![StoredLogicalMesh {
             primitives: TableRange::new(0, count),
             name: None,
@@ -109,10 +110,10 @@ fn planning_admits_span_sizes_without_consuming_future_scalar_writes() {
     let mut edits = requests(1);
     edits[0].normals = Some(VectorValues::F64(&normals));
     let mut mappings = Vec::with_capacity(1);
-    // Validate every new vector, with a fixed allowance for the source descriptors and plan.
+    // Planning admits descriptors and lengths; generated vectors qualify at actual writes.
     let mut planning = Control {
         completed: 0,
-        stop: Some(CORNERS.div_ceil(GENERATED_VECTORS_PER_ACTION) as u64 + 32),
+        stop: Some(32),
     };
     let plan = GeometrySelectionPlan::try_new(
         &source,
@@ -173,10 +174,13 @@ fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
         assert_eq!(build.completed, plan.work());
         let mut validation = Control::default();
         assert_eq!(
-            output.validate(&mut validation, [1, count, count * 2, 0], 1, 0),
-            Ok(true)
+            output.validate_relations(&mut validation, &relation_nodes(1), &relation_appearance(0)),
+            Ok(Ok(true))
         );
-        assert_eq!(validation.completed, plan.validation_work());
+        assert_eq!(
+            validation.completed,
+            geometry_relation_work(&output).unwrap()
+        );
         if let Some(work) = previous {
             assert!(plan.work() <= work * 4);
             assert!(plan.work() >= work * 4 - 16);
@@ -235,8 +239,12 @@ fn lowering_checks_exact_strip_parity_and_fan_origin_rotation() {
             Some(expected.as_flattened())
         );
         assert_eq!(
-            output.validate(&mut Control::default(), [1, 1, 1, 0], 1, 0),
-            Ok(true)
+            output.validate_relations(
+                &mut Control::default(),
+                &relation_nodes(1),
+                &relation_appearance(0)
+            ),
+            Ok(Ok(true))
         );
         let rotated = expected.map(|[a, b, c]| [b, c, a]);
         let mut invalid = requests(1);
@@ -289,10 +297,14 @@ fn indexed_lowering_uses_source_vertex_indices_and_rejects_an_invalid_writer_val
                     .get(&output.u32_values),
                 Some(&[3, 0, 2, 0, 1, 2][..])
             );
-            assert_eq!(output.validation_work(), Some(plan.validation_work()));
+
             assert_eq!(
-                output.validate(&mut Control::default(), [1, 1, 1, 0], 1, 0),
-                Ok(true)
+                output.validate_relations(
+                    &mut Control::default(),
+                    &relation_nodes(1),
+                    &relation_appearance(0)
+                ),
+                Ok(Ok(true))
             );
         }
         assert_eq!(source.u32_values.as_slice(), &[3, 0, 2, bad.unwrap_or(1)]);
@@ -353,18 +365,19 @@ fn generated_field_batches_check_invalid_rows_across_the_short_tail() {
             edits[0].normals = Some(VectorValues::F64(&normals));
             edits[0].tangents = Some(VectorValues::F64(&tangents));
             let mut mappings = Vec::with_capacity(1);
-            let result = GeometrySelectionPlan::try_new(
+            let plan = GeometrySelectionPlan::try_new(
                 &source,
                 &edits,
                 SceneGeometryPlanScratch::for_test(&mut mappings),
                 &mut Control::default(),
-            );
+            )
+            .unwrap();
+            let mut build = Control::default();
+            let result = plan.materialize(&mut build);
             if invalid.is_some() {
                 assert!(matches!(result, Err(TypedStorageBuildError::Invariant)));
             } else {
-                let plan = result.unwrap();
-                let mut build = Control::default();
-                let output = plan.materialize(&mut build).unwrap().0;
+                let output = result.unwrap().0;
                 assert_eq!(build.completed, plan.work());
                 assert_eq!(output.u32_values.as_slice(), &[0, 1, 2, 0, 1, 2, 0, 1, 2]);
                 let Payload::DenseF64(range) = output.attributes[2].payload else {
@@ -384,6 +397,137 @@ fn generated_field_batches_check_invalid_rows_across_the_short_tail() {
                         .collect::<Vec<_>>(),
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn generated_vector_writes_keep_only_complete_valid_batches_and_preserve_control_errors() {
+    for f64_width in [false, true] {
+        for invalid in [0, 7, 8] {
+            for stop in [None, Some((invalid / GENERATED_VECTORS_PER_ACTION) as u64)] {
+                let mut values = [[0.0_f64, -0.0, 1.0]; 9];
+                values[invalid][2] = 0.5;
+                let f32_values = values.map(|value| value.map(|value| value as f32));
+                let mut capacities = [CapacityPlan::for_type::<u8>(0, 0, 0).unwrap(); 9];
+                capacities[5] = CapacityPlan::for_type::<f32>(0, 0, 27).unwrap();
+                capacities[6] = CapacityPlan::for_type::<f64>(0, 0, 27).unwrap();
+                let mut output = source(0, TopologyKind::TriangleList);
+                output.f32_values = FiniteScalarPool::allocate::<u64>(capacities[5]).unwrap();
+                output.f64_values = FiniteScalarPool::allocate::<u64>(capacities[6]).unwrap();
+                let mut control = Control { completed: 0, stop };
+                let result = {
+                    let mut writer =
+                        Writer::new(Mode::Build(&mut output, &capacities), &mut control);
+                    let mut result = Ok(());
+                    for (batch, f32_batch) in values
+                        .chunks(GENERATED_VECTORS_PER_ACTION)
+                        .zip(f32_values.chunks(GENERATED_VECTORS_PER_ACTION))
+                    {
+                        result = if f64_width {
+                            writer.f64_tuple(batch)
+                        } else {
+                            writer.f32_tuple(f32_batch)
+                        };
+                        if result.is_err() {
+                            break;
+                        }
+                    }
+                    result
+                };
+                if let Some(stop) = stop {
+                    assert!(
+                        matches!(result, Err(TypedStorageBuildError::Control(at)) if at == stop)
+                    );
+                    assert_eq!(control.completed, stop);
+                } else {
+                    assert!(matches!(result, Err(TypedStorageBuildError::Invariant)));
+                    assert_eq!(
+                        control.completed,
+                        (invalid / GENERATED_VECTORS_PER_ACTION + 1) as u64
+                    );
+                }
+                let retained =
+                    invalid / GENERATED_VECTORS_PER_ACTION * GENERATED_VECTORS_PER_ACTION * 3;
+                assert_eq!(
+                    output.f64_values.len(),
+                    if f64_width { retained } else { 0 }
+                );
+                assert_eq!(
+                    output.f32_values.len(),
+                    if f64_width { 0 } else { retained }
+                );
+                assert!(output.attributes.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn selected_sparse_writes_reject_invalid_selectors_before_they_reach_the_pool() {
+    for (values, expected) in [
+        (&[0, 0][..], &[0][..]),
+        (&[2, 1][..], &[2][..]),
+        (&[1, 3][..], &[1][..]),
+    ] {
+        for stop in [None, Some(1)] {
+            let mut capacities = [CapacityPlan::for_type::<u8>(0, 0, 0).unwrap(); 9];
+            capacities[7] = CapacityPlan::for_type::<u32>(0, 0, values.len()).unwrap();
+            let mut output = source(0, TopologyKind::TriangleList);
+            output.u32_values = GeometryU32Pool::allocate::<u64>(capacities[7]).unwrap();
+            let mut control = Control { completed: 0, stop };
+            let result = {
+                let mut writer = Writer::new(Mode::Build(&mut output, &capacities), &mut control);
+                let mut previous = None;
+                values
+                    .iter()
+                    .try_for_each(|&value| writer.sparse_index(value, 3, &mut previous))
+            };
+            if stop.is_some() {
+                assert!(matches!(result, Err(TypedStorageBuildError::Control(1))));
+                assert_eq!(control.completed, 1);
+            } else {
+                assert!(matches!(result, Err(TypedStorageBuildError::Invariant)));
+                assert_eq!(control.completed, 2);
+            }
+            assert_eq!(output.u32_values.as_slice(), expected);
+        }
+    }
+}
+
+#[test]
+fn selected_polygon_boundary_writes_never_return_a_range_for_a_rejected_prefix() {
+    for (values, corners, faces, expected) in [
+        (&[3, 2, 4][..], 9, 3, &[3][..]),
+        (&[u32::MAX, 3][..], u32::MAX, 2, &[u32::MAX][..]),
+        (&[3, 3][..], 5, 2, &[3, 3][..]),
+        (&[3, 3][..], 6, 3, &[3, 3][..]),
+    ] {
+        let mut geometry = source(1, TopologyKind::Polygons);
+        geometry.u32_values = values.to_vec().into();
+        geometry.primitives[0].corner_count = corners;
+        geometry.primitives[0].face_count = faces;
+        geometry.primitives[0].polygon_boundaries = Some(TableRange::new(0, values.len()));
+        for stop in [None, Some(1)] {
+            let mut capacities = [CapacityPlan::for_type::<u8>(0, 0, 0).unwrap(); 9];
+            capacities[7] = CapacityPlan::for_type::<u32>(0, 0, values.len()).unwrap();
+            let mut output = source(0, TopologyKind::TriangleList);
+            output.u32_values = GeometryU32Pool::allocate::<u64>(capacities[7]).unwrap();
+            let mut control = Control { completed: 0, stop };
+            let result = {
+                let mut writer = Writer::new(Mode::Build(&mut output, &capacities), &mut control);
+                writer.boundaries(&geometry, &geometry.primitives[0])
+            };
+            if stop.is_some() {
+                assert!(matches!(result, Err(TypedStorageBuildError::Control(1))));
+                assert_eq!(output.u32_values.as_slice(), &values[..1]);
+                assert_eq!(control.completed, 1);
+            } else {
+                assert!(matches!(result, Err(TypedStorageBuildError::Invariant)));
+                assert_eq!(output.u32_values.as_slice(), expected);
+                assert_eq!(control.completed, 2);
+            }
+            assert_eq!(geometry.u32_values.as_slice(), values);
         }
     }
 }
@@ -445,8 +589,12 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
         assert_eq!(plan.output_attribute(normal), Some(normal));
         let output = plan.materialize(&mut Control::default()).unwrap().0;
         assert_eq!(
-            output.validate(&mut Control::default(), [1, 1, 6, 0], 1, 0),
-            Ok(true)
+            output.validate_relations(
+                &mut Control::default(),
+                &relation_nodes(1),
+                &relation_appearance(0)
+            ),
+            Ok(Ok(true))
         );
         assert_eq!(plan.mapping(0).output_tangent, Some(4));
         let Payload::DenseF64(range) = output.attributes[4].payload else {

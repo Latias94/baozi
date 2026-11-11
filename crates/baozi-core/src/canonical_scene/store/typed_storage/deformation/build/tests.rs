@@ -4,14 +4,17 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use crate::attribute::{AttributeDomain, AttributeSemantic};
 use crate::canonical_scene::store::production::{
     AuthoringRange, CanonicalAuthoringControl, DeformationAuthoringBatch,
-    GeometryAttributeAuthoring, GeometryAuthoringBatch, GeometryLogicalMeshAuthoring,
-    GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
-    InfluenceAuthoring, InfluenceRowsAuthoring, LogicalMeshLocalId, LogicalMorphAuthoring,
+    DeformationAuthoringFailure, DeformationAuthoringSemanticError, GeometryAttributeAuthoring,
+    GeometryAuthoringBatch, GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring,
+    GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, InfluenceAuthoring,
+    InfluenceRowsAuthoring, LogicalMeshLocalId, LogicalMorphAuthoring,
     MeshInstanceDeformationAuthoring, MorphDeltaAuthoring, MorphTargetDefinitionAuthoring,
     NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, NodeParent, PrimitiveDeformationAuthoring,
-    PrimitiveMorphTargetAuthoring, SkinLocalId, prepare_geometry_batch_with_control,
-    validate_deformation_batch_with_control, validate_node_batch_with_control,
+    PrimitiveMorphTargetAuthoring, SkinLocalId, validate_deformation_batch_with_control,
+    validate_node_batch_with_control,
 };
+use crate::canonical_scene::store::typed_storage::GeometryStorage;
+use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConstruction;
 use crate::deform::{SkinMatrixCorrection, SkinMatrixSpace};
 use crate::entity::AuthoredTransform;
 use crate::{SceneValidationLimits, SceneValidationWork};
@@ -104,7 +107,12 @@ fn node(parent: Presence<NodeParent>) -> NodeAuthoringNode<'static> {
 }
 
 fn with_fixture<T>(
-    action: impl FnOnce(&ValidatedDeformationBatch<'_, u64>, &ValidatedNodeBatch<'_, u64>) -> T,
+    action: impl FnOnce(
+        &ValidatedDeformationBatch<'_, u64>,
+        &ValidatedNodeBatch<'_, u64>,
+        &GeometryStorage,
+        DeformationAuthoringBatch<'_>,
+    ) -> T,
 ) -> T {
     let limits = SceneValidationLimits::default();
     let mut authoring = AuthoringControl;
@@ -123,57 +131,63 @@ fn with_fixture<T>(
     .unwrap();
     assert_eq!(validated_nodes.canonical_index_by_local(), [3, 2, 1]);
 
-    let meshes = [
-        GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 2)),
-        GeometryLogicalMeshAuthoring::new(AuthoringRange::new(2, 1)),
-    ];
-    let positions = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
-    let attributes = [GeometryAttributeAuthoring::f32(
-        AttributeSemantic::Position,
-        AttributeDomain::Vertex,
-        3,
-        &positions,
-        Presence::Absent,
-    )];
-    let geometry_primitives = [
-        GeometryPrimitiveAuthoring::new(
-            GeometryTopologyAuthoring::TriangleList,
+    let geometry = {
+        let meshes = [
+            GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 2)),
+            GeometryLogicalMeshAuthoring::new(AuthoringRange::new(2, 1)),
+        ];
+        let positions = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let attributes = [GeometryAttributeAuthoring::f32(
+            AttributeSemantic::Position,
+            AttributeDomain::Vertex,
+            3,
+            &positions,
             Presence::Absent,
-            crate::MaterialAssignment::Unspecified,
-            AuthoringRange::new(0, 1),
-        ),
-        GeometryPrimitiveAuthoring::new(
-            GeometryTopologyAuthoring::Points,
-            Presence::Absent,
-            crate::MaterialAssignment::Unspecified,
-            AuthoringRange::new(1, 0),
-        ),
-        GeometryPrimitiveAuthoring::new(
-            GeometryTopologyAuthoring::Points,
-            Presence::Absent,
-            crate::MaterialAssignment::Unspecified,
-            AuthoringRange::new(1, 0),
-        ),
-    ];
-    let geometry_instances = [
-        GeometryMeshInstanceAuthoring::new(NodeLocalId::new(2), LogicalMeshLocalId::new(0)),
-        GeometryMeshInstanceAuthoring::new(NodeLocalId::new(1), LogicalMeshLocalId::new(0)),
-        GeometryMeshInstanceAuthoring::new(NodeLocalId::new(2), LogicalMeshLocalId::new(1)),
-        GeometryMeshInstanceAuthoring::new(NodeLocalId::new(1), LogicalMeshLocalId::new(1)),
-    ];
-    let geometry = prepare_geometry_batch_with_control(
-        GeometryAuthoringBatch::new(
-            &meshes,
-            &geometry_primitives,
-            &attributes,
-            &geometry_instances,
-        ),
-        nodes.len(),
-        0,
-        limits,
-        &mut authoring,
-    )
-    .unwrap();
+        )];
+        let geometry_primitives = [
+            GeometryPrimitiveAuthoring::new(
+                GeometryTopologyAuthoring::TriangleList,
+                Presence::Absent,
+                crate::MaterialAssignment::Unspecified,
+                AuthoringRange::new(0, 1),
+            ),
+            GeometryPrimitiveAuthoring::new(
+                GeometryTopologyAuthoring::Points,
+                Presence::Absent,
+                crate::MaterialAssignment::Unspecified,
+                AuthoringRange::new(1, 0),
+            ),
+            GeometryPrimitiveAuthoring::new(
+                GeometryTopologyAuthoring::Points,
+                Presence::Absent,
+                crate::MaterialAssignment::Unspecified,
+                AuthoringRange::new(1, 0),
+            ),
+        ];
+        let geometry_instances = [
+            GeometryMeshInstanceAuthoring::new(NodeLocalId::new(2), LogicalMeshLocalId::new(0)),
+            GeometryMeshInstanceAuthoring::new(NodeLocalId::new(1), LogicalMeshLocalId::new(0)),
+            GeometryMeshInstanceAuthoring::new(NodeLocalId::new(2), LogicalMeshLocalId::new(1)),
+            GeometryMeshInstanceAuthoring::new(NodeLocalId::new(1), LogicalMeshLocalId::new(1)),
+        ];
+        GeometryConstruction::measure(
+            GeometryAuthoringBatch::new(
+                &meshes,
+                &geometry_primitives,
+                &attributes,
+                &geometry_instances,
+            ),
+            limits,
+            &mut authoring,
+        )
+        .unwrap()
+        .build(
+            validated_nodes.canonical_index_by_local(),
+            &mut Control::default(),
+        )
+        .unwrap()
+        .0
+    };
 
     let joints = [NodeLocalId::new(0), NodeLocalId::new(2)];
     let mut second_inverse_bind = Mat4::IDENTITY;
@@ -291,26 +305,27 @@ fn with_fixture<T>(
         MeshInstanceDeformationAuthoring::new(Presence::Absent, Presence::Present(&[])),
         MeshInstanceDeformationAuthoring::new(Presence::Absent, Presence::Absent),
     ];
+    let input = DeformationAuthoringBatch::new(
+        &skins,
+        &definitions,
+        &logical_morphs,
+        &primitives,
+        &instances,
+    );
     let deformation = validate_deformation_batch_with_control(
-        DeformationAuthoringBatch::new(
-            &skins,
-            &definitions,
-            &logical_morphs,
-            &primitives,
-            &instances,
-        ),
+        input,
         &validated_nodes,
         &geometry,
         limits,
         &mut authoring,
     )
     .unwrap();
-    action(&deformation, &validated_nodes)
+    action(&deformation, &validated_nodes, &geometry, input)
 }
 
 #[test]
 fn build_owns_exact_source_bits_presence_order_and_seventeen_compact_buffers() {
-    let (mut storage, plan, control) = with_fixture(|batch, nodes| {
+    let (mut storage, plan, control) = with_fixture(|batch, nodes, _, _| {
         let plan = DeformationStoragePlan::new(batch).unwrap();
         assert_eq!(plan.row_counts(), [3, 2, 2, 3, 4, 4, 4]);
         assert_eq!(plan.payload_counts(), [2, 2, 9, 5, 3, 3, 3, 4, 12, 1]);
@@ -470,8 +485,229 @@ fn build_owns_exact_source_bits_presence_order_and_seventeen_compact_buffers() {
 }
 
 #[test]
+fn actual_geometry_rows_define_deformation_table_cardinality() {
+    with_fixture(|_, nodes, geometry, input| {
+        for (logical, primitives, instances, table, expected, actual) in [
+            (
+                &input.logical_meshes()[..1],
+                input.primitives(),
+                input.mesh_instances(),
+                "logical morphs",
+                2,
+                1,
+            ),
+            (
+                input.logical_meshes(),
+                &input.primitives()[..2],
+                input.mesh_instances(),
+                "primitive deformation",
+                3,
+                2,
+            ),
+            (
+                input.logical_meshes(),
+                input.primitives(),
+                &input.mesh_instances()[..3],
+                "mesh instance deformation",
+                4,
+                3,
+            ),
+        ] {
+            let result = validate_deformation_batch_with_control(
+                DeformationAuthoringBatch::new(
+                    input.skins(),
+                    input.morph_target_definitions(),
+                    logical,
+                    primitives,
+                    instances,
+                ),
+                nodes,
+                geometry,
+                SceneValidationLimits::default(),
+                &mut AuthoringControl,
+            );
+            assert!(matches!(
+                result,
+                Err(DeformationAuthoringFailure::Semantic(
+                    DeformationAuthoringSemanticError::GeometryTableCardinality {
+                        table: actual_table,
+                        expected: actual_expected,
+                        actual: actual_count,
+                    }
+                )) if actual_table == table && actual_expected == expected && actual_count == actual
+            ));
+        }
+    });
+}
+
+#[test]
+fn stored_vertex_counts_keep_influence_and_morph_shape_errors_typed() {
+    with_fixture(|_, nodes, geometry, input| {
+        let error = |primitives: &[PrimitiveDeformationAuthoring<'_>]| {
+            validate_deformation_batch_with_control(
+                DeformationAuthoringBatch::new(
+                    input.skins(),
+                    input.morph_target_definitions(),
+                    input.logical_meshes(),
+                    primitives,
+                    input.mesh_instances(),
+                ),
+                nodes,
+                geometry,
+                SceneValidationLimits::default(),
+                &mut AuthoringControl,
+            )
+            .unwrap_err()
+        };
+        let first = input.primitives()[0];
+        let mut primitives = [first, input.primitives()[1], input.primitives()[2]];
+        primitives[0] = PrimitiveDeformationAuthoring::new(
+            Presence::Present(InfluenceRowsAuthoring::new(&[0, 0], &[])),
+            first.morph_targets(),
+        );
+        assert!(matches!(
+            error(&primitives),
+            DeformationAuthoringFailure::Semantic(
+                DeformationAuthoringSemanticError::InfluenceOffsetCountMismatch {
+                    primitive: 0,
+                    expected: 4,
+                    actual: 2,
+                }
+            )
+        ));
+
+        let dense = [MorphDeltaAuthoring::new(
+            MorphDeltaSemantic::Position,
+            MorphDeltaPayloadAuthoring::Dense { values: &[0.0; 6] },
+        )];
+        let targets = [
+            PrimitiveMorphTargetAuthoring::new(&dense),
+            first.morph_targets()[1],
+        ];
+        primitives[0] = PrimitiveDeformationAuthoring::new(first.influences(), &targets);
+        assert!(matches!(
+            error(&primitives),
+            DeformationAuthoringFailure::Semantic(
+                DeformationAuthoringSemanticError::DenseMorphScalarCount {
+                    primitive: 0,
+                    target: 0,
+                    semantic: MorphDeltaSemantic::Position,
+                    expected: 9,
+                    actual: 6,
+                }
+            )
+        ));
+
+        let sparse = [MorphDeltaAuthoring::new(
+            MorphDeltaSemantic::Normal,
+            MorphDeltaPayloadAuthoring::Sparse {
+                logical_count: 2,
+                indices: &[],
+                values: &[],
+            },
+        )];
+        let targets = [
+            PrimitiveMorphTargetAuthoring::new(&sparse),
+            first.morph_targets()[1],
+        ];
+        primitives[0] = PrimitiveDeformationAuthoring::new(first.influences(), &targets);
+        assert!(matches!(
+            error(&primitives),
+            DeformationAuthoringFailure::Semantic(
+                DeformationAuthoringSemanticError::SparseMorphLogicalCount {
+                    primitive: 0,
+                    target: 0,
+                    semantic: MorphDeltaSemantic::Normal,
+                    expected: 3,
+                    actual: 2,
+                }
+            )
+        ));
+    });
+}
+
+#[test]
+fn stored_mesh_instances_keep_skin_palette_and_morph_width_errors_typed() {
+    with_fixture(|_, nodes, geometry, input| {
+        let validate = |instances: &[MeshInstanceDeformationAuthoring<'_>]| {
+            validate_deformation_batch_with_control(
+                DeformationAuthoringBatch::new(
+                    input.skins(),
+                    input.morph_target_definitions(),
+                    input.logical_meshes(),
+                    input.primitives(),
+                    instances,
+                ),
+                nodes,
+                geometry,
+                SceneValidationLimits::default(),
+                &mut AuthoringControl,
+            )
+            .map(drop)
+        };
+        let mut instances = [
+            input.mesh_instances()[0],
+            input.mesh_instances()[1],
+            input.mesh_instances()[2],
+            input.mesh_instances()[3],
+        ];
+        instances[2] = MeshInstanceDeformationAuthoring::new(
+            Presence::Present(SkinLocalId::new(1)),
+            Presence::Present(&[]),
+        );
+        validate(&instances).unwrap();
+
+        instances[1] = MeshInstanceDeformationAuthoring::new(
+            Presence::Present(SkinLocalId::new(1)),
+            Presence::Absent,
+        );
+        assert!(matches!(
+            validate(&instances),
+            Err(DeformationAuthoringFailure::Semantic(
+                DeformationAuthoringSemanticError::PaletteJointOutOfRange {
+                    instance: 1,
+                    logical_mesh: 0,
+                    skin: 1,
+                    joint_count: 0,
+                    primitive: 0,
+                    influence: 0,
+                    palette_joint: 1,
+                }
+            ))
+        ));
+        instances[1] = input.mesh_instances()[1];
+        instances[2] = MeshInstanceDeformationAuthoring::new(
+            Presence::Present(SkinLocalId::new(3)),
+            Presence::Absent,
+        );
+        assert!(matches!(
+            validate(&instances),
+            Err(DeformationAuthoringFailure::Semantic(
+                DeformationAuthoringSemanticError::InstanceSkinOutOfRange {
+                    instance: 2,
+                    skin: 3,
+                    skin_count: 3,
+                }
+            ))
+        ));
+        instances[2] =
+            MeshInstanceDeformationAuthoring::new(Presence::Absent, Presence::Present(&[1.0]));
+        assert!(matches!(
+            validate(&instances),
+            Err(DeformationAuthoringFailure::Semantic(
+                DeformationAuthoringSemanticError::InstanceMorphWidth {
+                    instance: 2,
+                    expected: 0,
+                    actual: 1,
+                }
+            ))
+        ));
+    });
+}
+
+#[test]
 fn every_materialization_action_releases_partial_buffers_on_control_failure_and_unwind() {
-    with_fixture(|batch, nodes| {
+    with_fixture(|batch, nodes, _, _| {
         let plan = DeformationStoragePlan::new(batch).unwrap();
         for before in 0..usize::try_from(plan.work().unwrap()).unwrap() {
             let mut control = Control {
@@ -543,14 +779,12 @@ fn affine_bind_and_inline_correction_preserve_shear_reflection_and_singular_bits
     )
     .unwrap();
     assert_eq!(nodes.canonical_index_by_local(), [2, 1]);
-    let geometry = prepare_geometry_batch_with_control(
-        GeometryAuthoringBatch::empty(),
-        2,
-        0,
-        limits,
-        &mut authoring,
-    )
-    .unwrap();
+    let geometry =
+        GeometryConstruction::measure(GeometryAuthoringBatch::empty(), limits, &mut authoring)
+            .unwrap()
+            .build(nodes.canonical_index_by_local(), &mut Control::default())
+            .unwrap()
+            .0;
     let skins = [skin];
     let batch = validate_deformation_batch_with_control(
         DeformationAuthoringBatch::new(&skins, &[], &[], &[], &[]),
@@ -602,14 +836,12 @@ fn empty_deformation_has_seventeen_empty_capacities_and_only_its_initialized_hea
         &mut authoring,
     )
     .unwrap();
-    let geometry = prepare_geometry_batch_with_control(
-        GeometryAuthoringBatch::empty(),
-        0,
-        0,
-        limits,
-        &mut authoring,
-    )
-    .unwrap();
+    let geometry =
+        GeometryConstruction::measure(GeometryAuthoringBatch::empty(), limits, &mut authoring)
+            .unwrap()
+            .build(nodes.canonical_index_by_local(), &mut Control::default())
+            .unwrap()
+            .0;
     let batch = validate_deformation_batch_with_control(
         DeformationAuthoringBatch::empty(),
         &nodes,
@@ -666,7 +898,7 @@ fn checked_shapes_reject_unrepresentable_rows_mismatched_columns_and_overflow() 
         DeformationStoragePlan::canonical_bytes_for_shape([u64::MAX; 7], [u64::MAX; 10]),
         Err(StorePlanError::SizeOverflow),
     ));
-    with_fixture(|batch, nodes| {
+    with_fixture(|batch, nodes, _, _| {
         let empty = DeformationStoragePlan::for_shape([0; 7], [0; 10]).unwrap();
         let mut control = Control::default();
         assert!(matches!(

@@ -7,8 +7,10 @@ use baozi_operation::CapacityPlan;
 use super::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append,
 };
+use super::geometry::build::GeometryStorageBuildError;
+use super::geometry::error::GeometryAuthoringSemanticError;
 use super::{StoredPrimitiveView, TableRange};
-use crate::canonical_scene::store::production::{PreparedGeometryBatch, Presence};
+use crate::canonical_scene::store::production::Presence;
 
 /// The vertex domain was checked before this span was written. Pool values cannot be mutated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,7 +82,7 @@ pub(in crate::canonical_scene::store) struct GeometryU32Pool {
 }
 
 impl GeometryU32Pool {
-    pub(in crate::canonical_scene::store) const INHERITED_INDICES_PER_ACTION: usize = 32;
+    pub(in crate::canonical_scene::store) const INDICES_PER_ACTION: usize = 32;
 
     pub(in crate::canonical_scene::store) fn allocate<E>(
         plan: CapacityPlan,
@@ -132,25 +134,49 @@ impl GeometryU32Pool {
         true
     }
 
-    /// Preparation checked every source index with its exact primitive and corner error.
-    /// The borrowed batch keeps both that source slice and its vertex domain immutable.
-    pub(in crate::canonical_scene::store) fn append_prepared<R, C: TypedStorageBuildControl>(
+    /// Authored indices qualify in the bounded action that appends each slice. A failed prefix
+    /// never yields a sealed span, and diagnostics retain original primitive/corner IDs.
+    pub(in crate::canonical_scene::store) fn append_authored_indices<
+        C: TypedStorageBuildControl,
+    >(
         &mut self,
         plan: CapacityPlan,
-        batch: &PreparedGeometryBatch<'_, R>,
         primitive: usize,
+        vertex_count: u32,
+        source: Presence<&[u32]>,
         control: &mut C,
-    ) -> BuildResult<Option<PrimitiveIndices>, C::Error> {
-        let primitive = batch
-            .primitive(primitive)
-            .ok_or(TypedStorageBuildError::Invariant)?;
-        match primitive.authored_indices() {
-            Presence::Absent => Ok(None),
-            Presence::Present(values) => Ok(Some(PrimitiveIndices {
-                range: self.append(plan, values, control)?,
-                vertex_count: primitive.vertex_count(),
-            })),
+    ) -> Result<Option<PrimitiveIndices>, GeometryStorageBuildError<C::Error>> {
+        let Presence::Present(values) = source else {
+            return Ok(None);
+        };
+        let start = self.values.len();
+        for (chunk_index, chunk) in values.chunks(Self::INDICES_PER_ACTION).enumerate() {
+            control
+                .run_bounded_unit(
+                    chunk.len() as u16,
+                    || -> Result<(), GeometryStorageBuildError<C::Error>> {
+                        if let Some(offset) = chunk.iter().position(|&index| index >= vertex_count)
+                        {
+                            return Err(GeometryAuthoringSemanticError::VertexIndexOutOfRange {
+                                primitive,
+                                corner: chunk_index * Self::INDICES_PER_ACTION + offset,
+                                index: chunk[offset],
+                                vertex_count,
+                            }
+                            .into());
+                        }
+                        if !self.try_extend_tuple(chunk, plan) {
+                            return Err(TypedStorageBuildError::Invariant.into());
+                        }
+                        Ok(())
+                    },
+                )
+                .map_err(TypedStorageBuildError::Control)??;
         }
+        Ok(Some(PrimitiveIndices {
+            range: TableRange::new(start, values.len()),
+            vertex_count,
+        }))
     }
 
     /// New or remapped indices qualify at the same action that writes each value.
@@ -201,7 +227,7 @@ impl GeometryU32Pool {
             .get(&source.u32_values)
             .ok_or(TypedStorageBuildError::Invariant)?;
         let start = self.values.len();
-        for chunk in values.chunks(Self::INHERITED_INDICES_PER_ACTION) {
+        for chunk in values.chunks(Self::INDICES_PER_ACTION) {
             if !control
                 .run_unit(|| self.try_extend_tuple(chunk, plan))
                 .map_err(TypedStorageBuildError::Control)?
@@ -344,5 +370,48 @@ mod tests {
             pool.append_indices(allocation, 0, [Ok(0)], &mut Control::default(),),
             Err(TypedStorageBuildError::Invariant)
         ));
+    }
+
+    #[test]
+    fn authored_indices_keep_original_coordinates_and_deny_before_observing_a_bad_value() {
+        let plan = capacity::<u32>(300).unwrap();
+        let mut values = [0; 300];
+        values[257] = 3;
+        let mut pool = GeometryU32Pool::allocate::<()>(plan).unwrap();
+        let mut control = Control::default();
+        assert!(matches!(
+            pool.append_authored_indices(plan, 4, 3, Presence::Present(&values), &mut control),
+            Err(GeometryStorageBuildError::Semantic(
+                GeometryAuthoringSemanticError::VertexIndexOutOfRange {
+                    primitive: 4,
+                    corner: 257,
+                    index: 3,
+                    vertex_count: 3,
+                }
+            ))
+        ));
+        assert_eq!(pool.len(), 256);
+        assert_eq!(control.completed, 9);
+        let mut pool = GeometryU32Pool::allocate::<()>(plan).unwrap();
+        let mut denied = Control {
+            completed: 0,
+            stop: Some(8),
+        };
+        assert!(matches!(
+            pool.append_authored_indices(plan, 4, 3, Presence::Present(&values), &mut denied),
+            Err(GeometryStorageBuildError::Storage(
+                TypedStorageBuildError::Control(())
+            ))
+        ));
+        assert_eq!(pool.len(), 256);
+        assert_eq!(denied.completed, 8);
+        let missing = pool
+            .append_authored_indices(plan, 4, 3, Presence::Absent, &mut Control::default())
+            .unwrap();
+        let empty = pool
+            .append_authored_indices(plan, 4, 3, Presence::Present(&[]), &mut Control::default())
+            .unwrap();
+        assert!(missing.is_none());
+        assert!(empty.unwrap().is_empty());
     }
 }

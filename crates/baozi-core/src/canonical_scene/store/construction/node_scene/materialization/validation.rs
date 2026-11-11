@@ -32,9 +32,8 @@ where
         Rejection::NodeAuthoring(NodeAuthoringFailure::Semantic(cause)) => {
             node_validation_error(cause)
         }
-        Rejection::GeometryAuthoring(GeometryAuthoringFailure::Semantic(cause)) => {
-            geometry_validation_error(cause)
-        }
+        Rejection::GeometryAuthoring(GeometryAuthoringFailure::Semantic(cause))
+        | Rejection::GeometryRelations(cause) => geometry_validation_error(cause),
         Rejection::AppearanceAuthoring(AppearanceAuthoringFailure::Semantic(cause)) => {
             appearance_validation_error(cause)
         }
@@ -527,14 +526,11 @@ pub(super) fn geometry_validation_error(
                 GeometryAuthoringLimit::SemanticCells => SceneValidationLimit::SemanticCells,
                 GeometryAuthoringLimit::CanonicalBytes => SceneValidationLimit::CanonicalBytes,
                 GeometryAuthoringLimit::Work => SceneValidationLimit::Work,
-                GeometryAuthoringLimit::ScratchBytes => SceneValidationLimit::ScratchBytes,
             },
             actual: *actual,
             maximum: *maximum,
         },
-        Source::AccountingOverflow { .. }
-        | Source::ScratchCapacity { .. }
-        | Source::ScratchAllocation { .. } => return None,
+        Source::AccountingOverflow { .. } => return None,
         Source::CountDomainTooLarge { .. } => return None,
     })
 }

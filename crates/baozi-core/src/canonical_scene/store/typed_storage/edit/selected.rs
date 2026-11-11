@@ -111,8 +111,6 @@ pub(in crate::canonical_scene::store) struct GeometrySelectionPlan<'a> {
     mappings: &'a [LocalMapping],
     capacities: [CapacityPlan; 9],
     work: u64,
-    validation_work: u64,
-    integer_attribute_scalar_count: u64,
     changes_fields: bool,
 }
 
@@ -171,7 +169,7 @@ impl<'a> GeometrySelectionPlan<'a> {
                     .ok_or_else(overflow)?;
             }
         }
-        let (counts, work, integer_attribute_scalar_count, primitive_index_count) = {
+        let (counts, work) = {
             let mut writer = Writer::new(Mode::Plan, control);
             reconstruct(
                 source,
@@ -179,12 +177,7 @@ impl<'a> GeometrySelectionPlan<'a> {
                 MappingPass::Planning(&mut *mappings),
                 &mut writer,
             )?;
-            (
-                writer.counts,
-                writer.build_work,
-                writer.integer_attribute_scalar_count,
-                writer.primitive_index_count,
-            )
+            (writer.counts, writer.build_work)
         };
         u32::try_from(counts[2]).map_err(|_| overflow())?;
         let mut changes_fields = false;
@@ -208,24 +201,12 @@ impl<'a> GeometrySelectionPlan<'a> {
             capacity::<u32, C::Error>(counts[7])?,
             capacity::<i32, C::Error>(counts[8])?,
         ];
-        let indices = (counts[7] as u64)
-            .checked_add(counts[8] as u64)
-            .and_then(|count| count.checked_sub(integer_attribute_scalar_count))
-            .and_then(|count| count.checked_sub(primitive_index_count))
-            .ok_or_else(overflow)?;
-        let validation_work = [counts[0], counts[1], counts[1], counts[2], counts[3]]
-            .into_iter()
-            .try_fold(indices, |sum, n| {
-                sum.checked_add(n as u64).ok_or_else(overflow)
-            })?;
         Ok(Self {
             source,
             edits,
             mappings,
             capacities,
             work,
-            validation_work,
-            integer_attribute_scalar_count,
             changes_fields,
         })
     }
@@ -236,9 +217,6 @@ impl<'a> GeometrySelectionPlan<'a> {
     /// Future materialization actions, independent of the planner's actual consumed prefix.
     pub(in crate::canonical_scene::store) const fn work(self) -> u64 {
         self.work
-    }
-    pub(in crate::canonical_scene::store) const fn validation_work(self) -> u64 {
-        self.validation_work
     }
     pub(in crate::canonical_scene::store) const fn changes_fields(self) -> bool {
         self.changes_fields
@@ -277,7 +255,6 @@ impl<'a> GeometrySelectionPlan<'a> {
     ) -> EditResult<(GeometryStorage, u64, u64), C::Error> {
         let p = self.capacities;
         let mut output = GeometryStorage {
-            integer_attribute_scalar_count: self.integer_attribute_scalar_count,
             logical_meshes: allocate(p[0])?,
             primitives: allocate(p[1])?,
             attributes: allocate(p[2])?,
@@ -296,10 +273,7 @@ impl<'a> GeometrySelectionPlan<'a> {
                 MappingPass::Sealed(self.mappings),
                 &mut writer,
             )?;
-            if writer.counts != p.map(|p| p.desired_capacity())
-                || writer.build_work != self.work
-                || writer.integer_attribute_scalar_count != self.integer_attribute_scalar_count
-            {
+            if writer.counts != p.map(|p| p.desired_capacity()) || writer.build_work != self.work {
                 return Err(TypedStorageBuildError::Invariant);
             }
         }
@@ -516,47 +490,6 @@ fn validate_local<C: TypedStorageBuildControl>(
         None => p.corner_count as usize,
     };
     u32::try_from(corners).map_err(|_| overflow())?;
-    if let Some(normals) = edit.normals {
-        for start in (0..normals.len()).step_by(GENERATED_VECTORS_PER_ACTION) {
-            let end = (start + GENERATED_VECTORS_PER_ACTION).min(normals.len());
-            if !control
-                .run_copy_unit(|| {
-                    normals.len() == corners
-                        && (start..end).all(|i| {
-                            normals.get(i).is_some_and(|v| {
-                                v.iter().all(|v| v.is_finite())
-                                    && (v.iter().map(|v| v * v).sum::<f64>() - 1.0).abs()
-                                        <= normals.unit_length_tolerance()
-                            })
-                        })
-                })
-                .map_err(TypedStorageBuildError::Control)?
-            {
-                return Err(TypedStorageBuildError::Invariant);
-            }
-        }
-    }
-    if let Some(tangents) = edit.tangents {
-        for start in (0..tangents.len()).step_by(GENERATED_VECTORS_PER_ACTION) {
-            let end = (start + GENERATED_VECTORS_PER_ACTION).min(tangents.len());
-            if !control
-                .run_copy_unit(|| {
-                    tangents.len() == corners
-                        && (start..end).all(|i| {
-                            tangents.get(i).is_some_and(|v| {
-                                v.iter().all(|v| v.is_finite())
-                                    && v[3].abs() == 1.0
-                                    && (v[..3].iter().map(|v| v * v).sum::<f64>() - 1.0).abs()
-                                        <= tangents.unit_length_tolerance()
-                            })
-                        })
-                })
-                .map_err(TypedStorageBuildError::Control)?
-            {
-                return Err(TypedStorageBuildError::Invariant);
-            }
-        }
-    }
     if edit.normals.is_some_and(|v| v.len() != corners)
         || edit.tangents.is_some_and(|v| v.len() != corners)
     {
@@ -763,24 +696,7 @@ fn reconstruct<C: TypedStorageBuildControl>(
             output.polygon_boundaries = None;
             output_indices
         } else {
-            let mut copy =
-                |range: Option<TableRange<u32>>| -> EditResult<Option<TableRange<u32>>, C::Error> {
-                    range
-                        .map(|r| {
-                            let start = w.counts[7];
-                            let values = r
-                                .get(&source.u32_values)
-                                .ok_or(TypedStorageBuildError::Invariant)?;
-                            if !w.plan_span(7, values.len(), 0)? {
-                                for &value in values {
-                                    w.u32(value)?;
-                                }
-                            }
-                            Ok(TableRange::new(start, w.counts[7] - start))
-                        })
-                        .transpose()
-                };
-            output.polygon_boundaries = copy(primitive.polygon_boundaries)?;
+            output.polygon_boundaries = w.boundaries(source, &primitive)?;
             w.inherited_indices(source, row)?
         };
         w.primitive(output, output_indices)?;
@@ -850,7 +766,7 @@ fn copy_payload<C: TypedStorageBuildControl>(
             } else {
                 values.len()
             };
-            // Source validation seals lane shape; validate_local seals every origin domain.
+            // The immutable source owns lane shape; validate_local checks every origin domain.
             if !w.plan_span($slot, length, if remapped { count as u64 } else { 0 })? {
                 if remapped {
                     for destination in 0..count {
@@ -909,16 +825,22 @@ fn copy_payload<C: TypedStorageBuildControl>(
                 None
             };
             if planned_values.is_none() {
+                let element_count = u32::try_from(count).map_err(|_| overflow())?;
+                let mut previous = None;
                 if remapped {
                     for destination in 0..count {
                         let index = source_element(a, edit, destination, &mut face, w)?;
                         if lookup(indices, index, w)?.is_some() {
-                            w.u32(destination as u32)?;
+                            w.sparse_index(
+                                u32::try_from(destination).map_err(|_| overflow())?,
+                                element_count,
+                                &mut previous,
+                            )?;
                         }
                     }
                 } else {
                     for &index in indices {
-                        w.u32(index)?;
+                        w.sparse_index(index, element_count, &mut previous)?;
                     }
                 }
             }
@@ -1048,7 +970,7 @@ fn generated<const N: usize, C: TypedStorageBuildControl>(
                 values.len().div_ceil(GENERATED_VECTORS_PER_ACTION) as u64,
             )? {
                 for value in values.chunks(GENERATED_VECTORS_PER_ACTION) {
-                    w.f32_tuple(value.as_flattened())?;
+                    w.f32_tuple(value)?;
                 }
             }
             Payload::DenseF32(TableRange::new(first, w.counts[5] - first))
@@ -1061,7 +983,7 @@ fn generated<const N: usize, C: TypedStorageBuildControl>(
                 values.len().div_ceil(GENERATED_VECTORS_PER_ACTION) as u64,
             )? {
                 for value in values.chunks(GENERATED_VECTORS_PER_ACTION) {
-                    w.f64_tuple(value.as_flattened())?;
+                    w.f64_tuple(value)?;
                 }
             }
             Payload::DenseF64(TableRange::new(first, w.counts[6] - first))

@@ -18,10 +18,7 @@ use crate::identity::{
 mod tests;
 
 fn tables(scene: &ValidatedScene) -> NodeSceneGeometryTables<'_> {
-    expect_validated(NodeSceneGeometryTables::try_new(
-        scene.as_node_scene().read_geometry(),
-        scene.as_node_scene().read_proof(),
-    ))
+    NodeSceneGeometryTables::new(scene.as_node_scene().read_geometry())
 }
 
 /// An allocation-free semantic, including borrowed namespaced custom names.
@@ -630,16 +627,16 @@ impl fmt::Debug for MeshInstanceRef<'_> {
 
 impl ValidatedScene {
     pub fn mesh_count(&self) -> usize {
-        self.as_node_scene().read_proof().logical_mesh_count()
+        self.as_node_scene().read_geometry().logical_meshes.len()
     }
     pub fn primitive_count(&self) -> usize {
-        self.as_node_scene().read_proof().primitive_count()
+        self.as_node_scene().read_geometry().primitives.len()
     }
     pub fn attribute_count(&self) -> usize {
-        self.as_node_scene().read_proof().attribute_count()
+        self.as_node_scene().read_geometry().attributes.len()
     }
     pub fn mesh_instance_count(&self) -> usize {
-        self.as_node_scene().read_proof().mesh_instance_count()
+        self.as_node_scene().read_geometry().mesh_instances.len()
     }
     pub fn meshes(
         &self,

@@ -1,92 +1,6 @@
 use super::*;
 
 #[test]
-fn precision_contract_sparse_f64_charges_explicit_values_defaults_and_indices_at_exact_limits() {
-    let indices = [0, u32::MAX - 1];
-    let values = [
-        16_777_217.0_f64,
-        -0.0,
-        f64::from_bits(1),
-        f64::MAX,
-        1.0,
-        -1.0,
-    ];
-    let default = [-0.0, f64::from_bits(1), 0.0];
-    let attributes = [GeometryAttributeAuthoring::sparse_f64(
-        AttributeSemantic::Position,
-        AttributeDomain::Vertex,
-        3,
-        u32::MAX,
-        &indices,
-        &values,
-        &default,
-    )];
-    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
-    let primitives = [GeometryPrimitiveAuthoring::new(
-        GeometryTopologyAuthoring::Points,
-        Presence::Absent,
-        crate::MaterialAssignment::Unspecified,
-        AuthoringRange::new(0, 1),
-    )];
-    let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
-    let bytes = expected_geometry_bytes([1, 1, 1, 0], [0, 9, 2, 0], 0);
-    let limits = SceneValidationLimits::default()
-        .with_max_canonical_bytes(bytes)
-        .with_max_payload_cells(11)
-        .with_max_work(15);
-    let mut control = TestControl::default();
-    let batch = prepare_geometry_batch_with_control(input, 0, 0, limits, &mut control)
-        .expect("sparse F64 storage must depend only on explicit data and one default");
-    assert_eq!(batch.canonical_bytes(), bytes);
-    assert_eq!(batch.semantic_cell_count(), 11);
-    assert_eq!(batch.f32_scalar_count(), 0);
-    assert_eq!(batch.f64_scalar_count(), 9);
-    assert_eq!(batch.u32_scalar_count(), 2);
-    assert_eq!(batch.payload_block_count(), 3);
-    assert_eq!(batch.primitive(0).unwrap().vertex_count(), u32::MAX);
-    let attribute = batch.attribute(0).unwrap();
-    assert_eq!(attribute.scalar_kind(), GeometryAttributeScalarKind::F64);
-    assert_eq!(
-        attribute.payload_kind(),
-        GeometryAttributePayloadKind::Sparse
-    );
-    assert_eq!(attribute.element_count(), u32::MAX);
-    assert_eq!(attribute.explicit_element_count(), 2);
-    assert_eq!(attribute.canonical_scalar_count(), 9);
-    let work = batch.validation_work();
-    assert_eq!(work, 15);
-    assert_eq!(control.work, 15);
-    drop(batch);
-    assert_eq!(control.live.get(), 0);
-
-    for (limits, expected_limit, expected_actual) in [
-        (
-            limits.with_max_canonical_bytes(bytes - 1),
-            GeometryAuthoringLimit::CanonicalBytes,
-            bytes,
-        ),
-        (
-            limits.with_max_payload_cells(10),
-            GeometryAuthoringLimit::SemanticCells,
-            11,
-        ),
-        (
-            limits.with_max_work(work - 1),
-            GeometryAuthoringLimit::Work,
-            work,
-        ),
-    ] {
-        let mut control = TestControl::default();
-        assert!(matches!(
-            expect_semantic(prepare_geometry_batch_with_control(input, 0, 0, limits, &mut control)),
-            GeometryAuthoringSemanticError::LimitExceeded { limit, actual, maximum }
-                if limit == expected_limit && actual == expected_actual && maximum + 1 == actual
-        ));
-        assert_eq!(control.live.get(), 0);
-    }
-}
-
-#[test]
 fn precision_contract_f64_builtins_reject_nonfinite_dense_sparse_and_default_writes() {
     let positions = [0.0_f32; 3];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
@@ -165,10 +79,7 @@ fn precision_contract_f64_builtins_reject_nonfinite_dense_sparse_and_default_wri
                         attributes,
                         &[],
                     )),
-                    NonFiniteGeometryValue {
-                        attribute: attribute_index,
-                        scalar: scalar_index,
-                    }
+                    (attribute_index, scalar_index)
                 );
             }
         }
@@ -331,8 +242,169 @@ fn precision_contract_sparse_f64_checks_indices_tuple_shapes_and_domain_cardinal
 }
 
 #[test]
-fn precision_contract_sparse_f64_default_only_geometry_is_bounded_and_cancellable() {
-    let default = [-0.0_f64, f64::from_bits(1), 16_777_217.0];
+fn native_scalar_pools_retain_all_four_widths_and_exact_sparse_defaults() {
+    let f32_values = [-0.0_f32, f32::from_bits(1), 16_777_216.0];
+    let f64_values = [-0.0_f64, f64::from_bits(1), 1.0e200];
+    let u32_values = [0, 16_777_217, u32::MAX];
+    let i32_values = [i32::MIN, -1, i32::MAX];
+    let name = |value| AttributeSemantic::Custom(CustomAttributeSemantic::new(value).unwrap());
+    let attributes = [
+        GeometryAttributeAuthoring::f64(
+            AttributeSemantic::Position,
+            AttributeDomain::Vertex,
+            3,
+            &[1.0e200; 9],
+        ),
+        GeometryAttributeAuthoring::f32(
+            name("ply:a"),
+            AttributeDomain::Vertex,
+            1,
+            &f32_values,
+            Presence::Absent,
+        ),
+        GeometryAttributeAuthoring::f64(name("ply:b"), AttributeDomain::Corner, 1, &f64_values),
+        GeometryAttributeAuthoring::u32(name("ply:c"), AttributeDomain::Face, 1, &u32_values),
+        GeometryAttributeAuthoring::i32(name("ply:d"), AttributeDomain::Vertex, 1, &i32_values),
+        GeometryAttributeAuthoring::sparse_f32(
+            name("ply:e"),
+            AttributeDomain::Vertex,
+            1,
+            3,
+            &[2],
+            &f32_values[1..2],
+            &f32_values[..1],
+        ),
+        GeometryAttributeAuthoring::sparse_f64(
+            name("ply:f"),
+            AttributeDomain::Corner,
+            1,
+            3,
+            &[1],
+            &f64_values[2..],
+            &f64_values[..1],
+        ),
+        GeometryAttributeAuthoring::sparse_u32(
+            name("ply:g"),
+            AttributeDomain::Face,
+            1,
+            3,
+            &[2],
+            &u32_values[2..],
+            &u32_values[1..2],
+        ),
+        GeometryAttributeAuthoring::sparse_i32(
+            name("ply:h"),
+            AttributeDomain::Vertex,
+            1,
+            3,
+            &[0],
+            &i32_values[..1],
+            &i32_values[2..],
+        ),
+    ];
+    let primitives = [GeometryPrimitiveAuthoring::new(
+        GeometryTopologyAuthoring::Points,
+        Presence::Absent,
+        crate::MaterialAssignment::Unspecified,
+        AuthoringRange::new(0, 9),
+    )];
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+    let storage = build_geometry(
+        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+        &[],
+    );
+    let StoredAttributePayload::DenseF32(range) = storage.attributes[1].payload else {
+        panic!("F32 dense")
+    };
+    assert_eq!(
+        range
+            .get(&storage.f32_values)
+            .unwrap()
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>(),
+        f32_values.map(f32::to_bits)
+    );
+    let StoredAttributePayload::DenseF64(range) = storage.attributes[2].payload else {
+        panic!("F64 dense")
+    };
+    assert_eq!(
+        range
+            .get(&storage.f64_values)
+            .unwrap()
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>(),
+        f64_values.map(f64::to_bits)
+    );
+    let StoredAttributePayload::DenseU32(range) = storage.attributes[3].payload else {
+        panic!("U32 dense")
+    };
+    assert_eq!(range.get(&storage.u32_values).unwrap(), &u32_values);
+    let StoredAttributePayload::DenseI32(range) = storage.attributes[4].payload else {
+        panic!("I32 dense")
+    };
+    assert_eq!(range.get(&storage.i32_values).unwrap(), &i32_values);
+    let StoredAttributePayload::SparseF32 {
+        indices,
+        values,
+        default,
+    } = storage.attributes[5].payload
+    else {
+        panic!("F32 sparse")
+    };
+    assert_eq!(indices.get(&storage.u32_values).unwrap(), &[2]);
+    assert_eq!(values.get(&storage.f32_values).unwrap()[0].to_bits(), 1);
+    assert_eq!(
+        default.get(&storage.f32_values).unwrap()[0].to_bits(),
+        (-0.0_f32).to_bits()
+    );
+    let StoredAttributePayload::SparseF64 {
+        indices,
+        values,
+        default,
+    } = storage.attributes[6].payload
+    else {
+        panic!("F64 sparse")
+    };
+    assert_eq!(indices.get(&storage.u32_values).unwrap(), &[1]);
+    assert_eq!(
+        values.get(&storage.f64_values).unwrap()[0].to_bits(),
+        1.0e200_f64.to_bits()
+    );
+    assert_eq!(
+        default.get(&storage.f64_values).unwrap()[0].to_bits(),
+        (-0.0_f64).to_bits()
+    );
+    let StoredAttributePayload::SparseU32 {
+        indices,
+        values,
+        default,
+    } = storage.attributes[7].payload
+    else {
+        panic!("U32 sparse")
+    };
+    assert_eq!(indices.get(&storage.u32_values).unwrap(), &[2]);
+    assert_eq!(values.get(&storage.u32_values).unwrap(), &[u32::MAX]);
+    assert_eq!(default.get(&storage.u32_values).unwrap(), &[16_777_217]);
+    let StoredAttributePayload::SparseI32 {
+        indices,
+        values,
+        default,
+    } = storage.attributes[8].payload
+    else {
+        panic!("I32 sparse")
+    };
+    assert_eq!(indices.get(&storage.u32_values).unwrap(), &[0]);
+    assert_eq!(values.get(&storage.i32_values).unwrap(), &[i32::MIN]);
+    assert_eq!(default.get(&storage.i32_values).unwrap(), &[i32::MAX]);
+    assert_eq!(storage.attributes[8].element_count, 3);
+    assert_eq!(storage.names, b"ply:aply:bply:cply:dply:eply:fply:gply:h");
+}
+
+#[test]
+fn sparse_f64_storage_depends_on_explicit_values_and_one_default_not_logical_count() {
+    let default = [-0.0_f64, f64::from_bits(1), 1.0e200];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
     let primitives = [GeometryPrimitiveAuthoring::new(
         GeometryTopologyAuthoring::Points,
@@ -351,47 +423,27 @@ fn precision_contract_sparse_f64_default_only_geometry_is_bounded_and_cancellabl
             &default,
         )];
         let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
-        let mut control = TestControl::default();
-        let batch = prepare_geometry_batch_with_control(
-            input,
-            0,
-            0,
-            SceneValidationLimits::default(),
-            &mut control,
-        )
-        .unwrap();
-        assert_eq!(batch.f64_scalar_count(), 3);
-        assert_eq!(batch.u32_scalar_count(), 0);
-        assert_eq!(batch.payload_block_count(), 1);
+        let construction = measure(input);
         assert_eq!(
-            batch.canonical_bytes(),
+            construction.canonical_bytes(),
             expected_geometry_bytes([1, 1, 1, 0], [0, 3, 0, 0], 0)
         );
-        assert_eq!(batch.validation_work(), 13);
-        assert_eq!(control.work, 13);
-        drop(batch);
-        assert_eq!(control.live.get(), 0);
-
-        let mut cancelled = TestControl {
-            cancel_on_poll: Some(2),
-            ..TestControl::default()
-        };
-        assert!(matches!(
-            prepare_geometry_batch_with_control(
-                input,
-                0,
-                0,
-                SceneValidationLimits::default(),
-                &mut cancelled
-            ),
-            Err(GeometryAuthoringFailure::Control(
-                TestControlError::Cancelled
-            ))
-        ));
-        assert_eq!(cancelled.polls, 2);
-        assert_eq!(cancelled.work, 13);
-        assert_eq!(cancelled.live.get(), 0);
-
+        assert_eq!(construction.semantic_cell_count(), 3);
+        let mut control = BuildControl::default();
+        let storage = construction.build(&[], &mut control).unwrap().0;
+        assert_eq!(storage.f64_values.len(), 3);
+        assert!(storage.u32_values.is_empty());
+        assert_eq!(storage.primitives[0].vertex_count, count);
+        assert_eq!(storage.attributes[0].element_count, count);
+        assert_eq!(
+            storage
+                .f64_values
+                .iter()
+                .map(|value| value.to_bits())
+                .collect::<Vec<_>>(),
+            default.map(f64::to_bits)
+        );
+        assert!(control.completed < 32);
         for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let invalid_default = [default[0], default[1], invalid];
             let attributes = [GeometryAttributeAuthoring::sparse_f64(
@@ -408,81 +460,10 @@ fn precision_contract_sparse_f64_default_only_geometry_is_bounded_and_cancellabl
                     &meshes,
                     &primitives,
                     &attributes,
-                    &[],
+                    &[]
                 )),
-                NonFiniteGeometryValue {
-                    attribute: 0,
-                    scalar: 2,
-                }
+                (0, 2)
             );
         }
     }
-}
-
-#[test]
-fn precision_contract_sparse_f64_index_validation_cancels_before_the_next_invalid_index() {
-    let mut indices: [u32; 300] = std::array::from_fn(|index| index as u32);
-    indices[247] = 300;
-    let values = [f64::from_bits(1); 900];
-    let default = [-0.0_f64; 3];
-    let attributes = [GeometryAttributeAuthoring::sparse_f64(
-        AttributeSemantic::Position,
-        AttributeDomain::Vertex,
-        3,
-        300,
-        &indices,
-        &values,
-        &default,
-    )];
-    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
-    let primitives = [GeometryPrimitiveAuthoring::new(
-        GeometryTopologyAuthoring::Points,
-        Presence::Absent,
-        crate::MaterialAssignment::Unspecified,
-        AuthoringRange::new(0, 1),
-    )];
-    let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
-    let mut control = TestControl {
-        cancel_on_poll: Some(2),
-        ..TestControl::default()
-    };
-    assert!(matches!(
-        prepare_geometry_batch_with_control(
-            input,
-            0,
-            0,
-            SceneValidationLimits::default(),
-            &mut control,
-        ),
-        Err(GeometryAuthoringFailure::Control(
-            TestControlError::Cancelled
-        ))
-    ));
-    assert_eq!(control.polls, 2);
-    assert_eq!(control.work, crate::SCENE_VALIDATION_POLL_INTERVAL);
-    assert_eq!(
-        control.last_work(),
-        Some(crate::SceneValidationWork::PayloadCell)
-    );
-    assert_eq!(control.live.get(), 0);
-
-    let mut observed = TestControl::default();
-    assert!(matches!(
-        expect_semantic(prepare_geometry_batch_with_control(
-            input,
-            0,
-            0,
-            SceneValidationLimits::default(),
-            &mut observed,
-        )),
-        GeometryAuthoringSemanticError::SparseIndexOutOfRange {
-            attribute: 0,
-            element: 247,
-            index: 300,
-            logical_count: 300,
-        }
-    ));
-    assert_eq!(observed.work, crate::SCENE_VALIDATION_POLL_INTERVAL + 1);
-    assert_eq!(observed.live.get(), 0);
-    assert_eq!(observed.current_bytes.get(), 0);
 }

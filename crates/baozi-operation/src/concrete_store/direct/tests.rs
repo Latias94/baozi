@@ -270,6 +270,60 @@ fn direct_startup_and_execution_need_no_retained_fallback_product() {
 }
 
 #[test]
+fn retained_copy_actions_count_batches_and_poll_at_the_weighted_source_frontier() {
+    let cancellation = crate::CancellationToken::new();
+    let (_factory, mut operation, _, _, work) =
+        operation(OperationControl::default().with_cancellation(cancellation.clone()));
+    let completed = std::cell::Cell::new(0_u64);
+    let before = operation.account().snapshot();
+    let initial_work = operation.dimension_state(work).unwrap();
+    let result = operation.with_output_execution::<_, StoreRuntimeError<TestPhase, TestDimension>>(
+        |execution| {
+            execution
+                .try_retain_storage::<_, u8, 0>([], 9, 0, |control| {
+                    for _ in 0..9 {
+                        let completed = &completed;
+                        let cancellation = &cancellation;
+                        control.run_bounded(32, || {
+                            completed.set(completed.get() + 1);
+                            cancellation.cancel();
+                        })?;
+                    }
+                    Ok(((), 0, 0))
+                })
+                .map_err(|cause| match cause {
+                    StoreOutputStorageBuildError::Runtime(cause) => cause,
+                    StoreOutputStorageBuildError::Rejected(_) => unreachable!(),
+                })
+        },
+    );
+    assert!(matches!(result, Err(StoreRuntimeError::Control(_))));
+    assert_eq!(completed.get(), 8);
+    let after_work = operation.dimension_state(work).unwrap();
+    let attempted = after_work.attempted() - initial_work.attempted();
+    let consumed = after_work.consumed() - initial_work.consumed();
+    // Physical handle sharing also consumes work; only the denied ninth batch is unfinished.
+    assert_eq!(attempted - consumed, 1);
+    let after = operation.account().snapshot();
+    assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
+    assert_eq!(
+        after.live_retained_allocations(),
+        before.live_retained_allocations()
+    );
+    assert!(after.peak_retained_bytes() > before.peak_retained_bytes());
+    let finished = operation
+        .finish_output::<(), ()>(None, Some(17), progress(), || {
+            panic!("cancelled source qualification cannot reserve a generation")
+        })
+        .unwrap();
+    assert!(finished.output.is_none());
+    assert!(matches!(
+        finished.control_cause,
+        Some(crate::ControlCause::Cancelled { .. })
+    ));
+}
+
+#[test]
 fn direct_execution_observes_cancellation_before_the_action() {
     let cancellation = crate::CancellationToken::new();
     let (_factory, mut operation, _, _, work) =

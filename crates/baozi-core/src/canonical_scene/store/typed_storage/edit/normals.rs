@@ -172,10 +172,6 @@ impl<'a> GeometryNormalsPlan<'a> {
         self.fixture.work
     }
 
-    pub(in crate::canonical_scene::store) const fn validation_work(&self) -> u64 {
-        self.fixture.validation_work
-    }
-
     pub(in crate::canonical_scene::store) const fn name_bytes(&self) -> usize {
         self.fixture.capacities[4].desired_capacity()
     }

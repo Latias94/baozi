@@ -1,4 +1,6 @@
+use super::appearance::{AppearanceRows, StoredMaterial};
 use super::finite::FiniteScalarPool;
+use super::geometry::relations::{GeometryRelationError, geometry_relation_work};
 use super::validation::TypedStorageValidationControl;
 use super::*;
 
@@ -6,6 +8,7 @@ use super::*;
 struct Control {
     completed: usize,
     reject_before: Option<usize>,
+    skip_before: Option<usize>,
 }
 
 impl TypedStorageValidationControl for Control {
@@ -15,6 +18,9 @@ impl TypedStorageValidationControl for Control {
         if self.reject_before == Some(self.completed) {
             return Err(());
         }
+        if self.skip_before == Some(self.completed) {
+            return Ok(None);
+        }
         let value = action();
         self.completed += 1;
         Ok(Some(value))
@@ -23,7 +29,6 @@ impl TypedStorageValidationControl for Control {
 
 fn geometry() -> GeometryStorage {
     GeometryStorage {
-        integer_attribute_scalar_count: 1,
         logical_meshes: vec![StoredLogicalMesh {
             primitives: TableRange::new(0, 1),
             name: None,
@@ -94,73 +99,8 @@ fn geometry() -> GeometryStorage {
     }
 }
 
-fn tangent_geometry() -> GeometryStorage {
-    GeometryStorage {
-        integer_attribute_scalar_count: 0,
-        logical_meshes: vec![StoredLogicalMesh {
-            primitives: TableRange::new(0, 1),
-            name: None,
-        }],
-        primitives: vec![
-            crate::canonical_scene::store::typed_storage::StoredPrimitiveView {
-                topology: TopologyKind::TriangleList,
-                vertex_count: 3,
-                corner_count: 3,
-                face_count: 1,
-                polygon_boundaries: None,
-                indices: None,
-                material: crate::MaterialAssignment::Unspecified,
-                attributes: TableRange::new(0, 3),
-            }
-            .into(),
-        ],
-        attributes: vec![
-            StoredAttribute {
-                semantic: StoredAttributeSemantic::Position,
-                tangent_conventions: None,
-                domain: AttributeDomain::Vertex,
-                lanes: 3,
-                element_count: 3,
-                payload: StoredAttributePayload::DenseF32(TableRange::new(0, 9)),
-            },
-            StoredAttribute {
-                semantic: StoredAttributeSemantic::Tangent,
-                tangent_conventions: Some(StoredTangentConventions::UNKNOWN),
-                domain: AttributeDomain::Vertex,
-                lanes: 4,
-                element_count: 3,
-                payload: StoredAttributePayload::DenseF32(TableRange::new(9, 12)),
-            },
-            StoredAttribute {
-                semantic: StoredAttributeSemantic::Tangent,
-                tangent_conventions: Some(StoredTangentConventions {
-                    basis: StoredTangentBasis::Namespaced {
-                        name: TextRange(TableRange::new(0, 10)),
-                        version: std::num::NonZeroU32::new(2).unwrap(),
-                    },
-                    encoding: StoredTangentEncoding::Namespaced {
-                        name: TextRange(TableRange::new(10, 9)),
-                        version: std::num::NonZeroU32::new(3).unwrap(),
-                    },
-                }),
-                domain: AttributeDomain::Corner,
-                lanes: 4,
-                element_count: 3,
-                payload: StoredAttributePayload::DenseF32(TableRange::new(21, 12)),
-            },
-        ],
-        mesh_instances: vec![],
-        names: b"test:basistest:sign".to_vec(),
-        f32_values: FiniteScalarPool::fixture(&[0.0; 33]),
-        f64_values: FiniteScalarPool::fixture(&[]),
-        u32_values: vec![].into(),
-        i32_values: vec![],
-    }
-}
-
 fn f64_geometry() -> GeometryStorage {
     GeometryStorage {
-        integer_attribute_scalar_count: 0,
         logical_meshes: vec![StoredLogicalMesh {
             primitives: TableRange::new(0, 1),
             name: None,
@@ -233,260 +173,262 @@ fn f64_geometry() -> GeometryStorage {
     }
 }
 
+/// Actual target rows for geometry relation fixtures, including the synthetic root.
+pub(super) fn relation_nodes(count: usize) -> NodeStorage {
+    NodeStorage {
+        transform_scalar_count: count.saturating_sub(1) * 10,
+        nodes: (0..count)
+            .map(|index| StoredNode {
+                children: TableRange::new(
+                    if index == 0 { 0 } else { count - 1 },
+                    if index == 0 { count - 1 } else { 0 },
+                ),
+                transform: if index == 0 {
+                    StoredTransform::Synthetic
+                } else {
+                    StoredTransform::from_authored(AuthoredTransform::identity_trs()).unwrap()
+                },
+                name: None,
+                camera: None,
+                light: None,
+            })
+            .collect(),
+        children: (1..count)
+            .map(|index| StoredNodeIndex(index as u32))
+            .collect(),
+        names: vec![],
+    }
+}
+
+pub(super) fn relation_appearance(count: usize) -> AppearanceRows {
+    AppearanceRows {
+        images: vec![],
+        samplers: vec![],
+        textures: vec![],
+        bindings: vec![],
+        materials: (0..count)
+            .map(|_| StoredMaterial {
+                bindings: TableRange::new(0, 0),
+                shading: crate::appearance::ShadingModel::Unspecified,
+                alpha: crate::appearance::AlphaMode::Opaque,
+                double_sided: false,
+                factors: crate::appearance::MaterialFactors::default(),
+                name: None,
+            })
+            .collect(),
+    }
+}
+
 #[test]
-fn precision_contract_central_f64_validation_is_allocation_free_and_interruptible() {
-    let storage = f64_geometry();
+fn geometry_relations_borrow_actual_targets_without_allocating_or_changing_scalar_bits() {
+    let storage = geometry();
+    let nodes = relation_nodes(2);
+    let appearance = relation_appearance(0);
+    let before = storage.f32_values.as_ptr();
     let mut control = Control::default();
     let allocations = allocation_counter::measure(|| {
-        assert_eq!(storage.validate(&mut control, [1, 1, 4, 0], 1, 0), Ok(true));
+        assert_eq!(
+            storage.validate_relations(&mut control, &nodes, &appearance),
+            Ok(Ok(true))
+        );
     });
     assert_eq!(allocations.count_total, 0);
     assert_eq!(allocations.bytes_total, 0);
-    assert_eq!(control.completed, 10);
+    assert_eq!(control.completed, 2);
+    assert_eq!(geometry_relation_work(&storage), Some(2));
+    assert_eq!(storage.f32_values.as_ptr(), before);
+    assert_eq!(&storage.f64_values[..], &[1.0e200, 2.0e200, 3.0e200]);
+
+    let storage = f64_geometry();
+    let mut control = Control::default();
     assert_eq!(
-        control.completed,
-        storage.validation_work().unwrap() as usize
+        storage.validate_relations(&mut control, &nodes, &appearance),
+        Ok(Ok(true))
     );
+    assert_eq!(control.completed, 1);
     assert_eq!(storage.f64_values[0].to_bits(), (-0.0_f64).to_bits());
     assert_eq!(storage.f64_values[1].to_bits(), 1);
     assert_eq!(storage.f64_values[2].to_bits(), 16_777_217.0_f64.to_bits());
-    for completed in 0..control.completed {
-        let mut control = Control {
-            completed: 0,
-            reject_before: Some(completed),
-        };
-        assert_eq!(storage.validate(&mut control, [1, 1, 4, 0], 1, 0), Err(()));
-        assert_eq!(control.completed, completed);
-    }
 }
 
 #[test]
-fn precision_contract_central_f64_validation_rejects_corrupt_sparse_ranges_and_schema() {
-    let corruptions: [fn(&mut GeometryStorage); 13] = [
-        |s| s.attributes[0].payload = StoredAttributePayload::DenseF64(TableRange::new(1, 12)),
-        |s| s.attributes[0].domain = AttributeDomain::Corner,
-        |s| s.attributes[1].domain = AttributeDomain::Face,
-        |s| s.attributes[1].element_count = 5,
-        |s| {
-            s.attributes[1].payload = StoredAttributePayload::SparseF64 {
-                indices: TableRange::new(0, 2),
-                values: TableRange::new(12, 5),
-                default: TableRange::new(17, 3),
-            }
-        },
-        |s| {
-            s.attributes[1].payload = StoredAttributePayload::SparseF64 {
-                indices: TableRange::new(0, 2),
-                values: TableRange::new(12, 6),
-                default: TableRange::new(18, 2),
-            }
-        },
-        |s| {
-            s.attributes[1].payload = StoredAttributePayload::SparseF64 {
-                indices: TableRange::new(0, 2),
-                values: TableRange::new(12, 6),
-                default: TableRange::new(19, 3),
-            }
-        },
-        |s| s.u32_values[1] = 0,
-        |s| s.u32_values[1] = 6,
-        |s| s.attributes[2].tangent_conventions = None,
-        |s| s.attributes[2].lanes = 3,
-        |s| s.attributes[3].semantic = StoredAttributeSemantic::Color(0),
-        |s| {
-            let mut values = s.f64_values.to_vec();
-            values.push(1.0);
-            s.f64_values = FiniteScalarPool::fixture(&values);
-        },
-    ];
-    for corrupt in corruptions {
-        let mut storage = f64_geometry();
-        corrupt(&mut storage);
-        assert_eq!(
-            storage.validate(&mut Control::default(), [1, 1, 4, 0], 1, 0),
-            Ok(false)
-        );
-    }
-}
-
-#[test]
-fn precision_contract_central_sparse_f64_default_only_validation_does_not_expand_logical_count() {
-    for count in [0, u32::MAX] {
-        let mut storage = f64_geometry();
-        storage.primitives[0] = crate::canonical_scene::store::typed_storage::StoredPrimitiveView {
-            topology: TopologyKind::Points,
-            vertex_count: count,
-            corner_count: count,
-            face_count: count,
-            polygon_boundaries: None,
-            indices: None,
-            material: crate::MaterialAssignment::Unspecified,
-            attributes: TableRange::new(0, 1),
-        }
-        .into();
-        storage.attributes.truncate(1);
-        storage.attributes[0].element_count = count;
-        storage.attributes[0].payload = StoredAttributePayload::SparseF64 {
-            indices: TableRange::new(0, 0),
-            values: TableRange::new(0, 0),
-            default: TableRange::new(0, 3),
-        };
-        storage.f64_values = FiniteScalarPool::fixture(&storage.f64_values[..3]);
-        storage.u32_values.clear();
-        let mut control = Control::default();
-        let allocations = allocation_counter::measure(|| {
-            assert_eq!(storage.validate(&mut control, [1, 1, 1, 0], 1, 0), Ok(true));
-        });
-        assert_eq!(allocations.count_total, 0);
-        assert_eq!(allocations.bytes_total, 0);
-        assert_eq!(control.completed, 4);
-    }
-}
-
-#[test]
-fn material_assignment_tags_share_effective_range_validation() {
+fn material_assignment_tags_close_against_actual_material_rows_with_typed_coordinates() {
     for assignment in [
         crate::MaterialAssignment::Authored(0),
         crate::MaterialAssignment::ImplicitDefault(0),
     ] {
-        let mut storage = f64_geometry();
+        let mut storage = geometry();
         storage.primitives[0].material = assignment;
+        let nodes = relation_nodes(2);
         assert_eq!(
-            storage.validate(&mut Control::default(), [1, 1, 4, 0], 1, 0),
-            Ok(false)
+            storage.validate_relations(&mut Control::default(), &nodes, &relation_appearance(0)),
+            Ok(Err(GeometryRelationError::Material {
+                primitive: 0,
+                material: 0,
+                appearance_material_count: 0,
+            }))
         );
         assert_eq!(
-            storage.validate(&mut Control::default(), [1, 1, 4, 0], 1, 1),
-            Ok(true)
+            storage.validate_relations(&mut Control::default(), &nodes, &relation_appearance(1)),
+            Ok(Ok(true))
         );
     }
-    let mut storage = f64_geometry();
-    storage.primitives[0].material = crate::MaterialAssignment::Unspecified;
+    let storage = geometry();
     assert_eq!(
-        storage.validate(&mut Control::default(), [1, 1, 4, 0], 1, 0),
-        Ok(true)
+        storage.validate_relations(
+            &mut Control::default(),
+            &relation_nodes(2),
+            &relation_appearance(0)
+        ),
+        Ok(Ok(true))
     );
 }
 
 #[test]
-fn tangent_declarations_are_inline_and_central_validation_closes_their_exact_text_ranges() {
-    let storage = tangent_geometry();
-    let allocations = allocation_counter::measure(|| {
+fn instance_relations_reject_synthetic_root_missing_node_and_missing_mesh() {
+    let nodes = relation_nodes(2);
+    let appearance = relation_appearance(0);
+    for owner in [0, 2] {
+        let mut storage = geometry();
+        storage.mesh_instances[0].owner_node = StoredNodeIndex(owner);
+        let mut control = Control::default();
         assert_eq!(
-            storage.validate(&mut Control::default(), [1, 1, 3, 0], 1, 0),
-            Ok(true)
+            storage.validate_relations(&mut control, &nodes, &appearance),
+            Ok(Err(GeometryRelationError::InstanceOwner {
+                instance: 0,
+                owner,
+                node_count: 2,
+            }))
         );
-    });
-    assert_eq!(allocations.count_total, 0);
-    let corruptions: [fn(&mut GeometryStorage); 7] = [
-        |s| s.attributes[0].tangent_conventions = Some(StoredTangentConventions::UNKNOWN),
-        |s| s.attributes[1].tangent_conventions = None,
-        |s| {
-            s.attributes[1].tangent_conventions.as_mut().unwrap().basis =
-                StoredTangentBasis::MikkTspace
-        },
-        |s| {
-            s.attributes[2].tangent_conventions.as_mut().unwrap().basis =
-                StoredTangentBasis::Namespaced {
-                    name: TextRange(TableRange::new(1, 9)),
-                    version: std::num::NonZeroU32::new(2).unwrap(),
-                };
-        },
-        |s| {
-            s.attributes[2]
-                .tangent_conventions
-                .as_mut()
-                .unwrap()
-                .encoding = StoredTangentEncoding::Namespaced {
-                name: TextRange(TableRange::new(0, 9)),
-                version: std::num::NonZeroU32::new(3).unwrap(),
-            };
-        },
-        |s| s.names[0] = b'T',
-        |s| s.names.push(b'x'),
-    ];
-    for corrupt in corruptions {
-        let mut storage = tangent_geometry();
-        corrupt(&mut storage);
-        assert_eq!(
-            storage.validate(&mut Control::default(), [1, 1, 3, 0], 1, 0),
-            Ok(false)
-        );
+        assert_eq!(control.completed, 2);
     }
+    let mut storage = geometry();
+    storage.mesh_instances[0].logical_mesh = StoredLogicalMeshIndex(1);
+    assert_eq!(
+        storage.validate_relations(&mut Control::default(), &nodes, &appearance),
+        Ok(Err(GeometryRelationError::InstanceMesh {
+            instance: 0,
+            logical_mesh: 1,
+            logical_mesh_count: 1,
+        }))
+    );
 }
 
 #[test]
-fn validation_borrows_vertex_corner_face_sparse_and_f64_tables_without_allocating() {
-    let storage = geometry();
-    let before = storage.f32_values.as_ptr();
-    let mut control = Control::default();
-    let allocations = allocation_counter::measure(|| {
-        assert_eq!(storage.validate(&mut control, [1, 1, 4, 1], 2, 0), Ok(true));
-    });
-    assert_eq!(allocations.count_total, 0);
-    assert_eq!(control.completed, 10);
-    assert_eq!(storage.f32_values.as_ptr(), before);
-    assert_eq!(&storage.f64_values[..], &[1.0e200, 2.0e200, 3.0e200]);
+fn relation_failures_recover_original_authoring_coordinates_only_on_failure() {
+    use crate::canonical_scene::store::production::{
+        AuthoringRange, GeometryAuthoringBatch, GeometryAuthoringSemanticError,
+        GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
+        LogicalMeshLocalId, MaterialLocalId, NodeLocalId, Presence,
+    };
+    let primitives = [
+        GeometryPrimitiveAuthoring::new(
+            GeometryTopologyAuthoring::Points,
+            Presence::Absent,
+            crate::MaterialAssignment::Unspecified,
+            AuthoringRange::new(0, 0),
+        ),
+        GeometryPrimitiveAuthoring::new(
+            GeometryTopologyAuthoring::Points,
+            Presence::Absent,
+            crate::MaterialAssignment::ImplicitDefault(MaterialLocalId::new(7)),
+            AuthoringRange::new(0, 0),
+        ),
+    ];
+    let instances = [GeometryMeshInstanceAuthoring::new(
+        NodeLocalId::new(19),
+        LogicalMeshLocalId::new(3),
+    )];
+    let input = GeometryAuthoringBatch::new(&[], &primitives, &[], &instances);
+    assert!(matches!(
+        GeometryRelationError::Material {
+            primitive: 1,
+            material: 7,
+            appearance_material_count: 2,
+        }
+        .into_authoring(input),
+        Some(GeometryAuthoringSemanticError::MaterialOutOfRange {
+            primitive: 1,
+            material: 7,
+            appearance_material_count: 2,
+        })
+    ));
+    assert!(matches!(
+        GeometryRelationError::InstanceMesh {
+            instance: 0,
+            logical_mesh: 3,
+            logical_mesh_count: 1,
+        }
+        .into_authoring(input),
+        Some(GeometryAuthoringSemanticError::InstanceMeshOutOfRange {
+            instance: 0,
+            logical_mesh: 3,
+            logical_mesh_count: 1,
+        })
+    ));
+    assert!(matches!(
+        GeometryRelationError::InstanceOwner {
+            instance: 0,
+            owner: 27,
+            node_count: 3,
+        }
+        .into_authoring(input),
+        Some(GeometryAuthoringSemanticError::InstanceOwnerOutOfRange {
+            instance: 0,
+            owner: 19,
+            node_count: 2,
+        })
+    ));
+    assert!(
+        GeometryRelationError::InstanceOwner {
+            instance: 0,
+            owner: 0,
+            node_count: 3,
+        }
+        .into_authoring(input)
+        .is_none()
+    );
 }
 
 #[test]
-fn every_geometry_validation_action_is_interruptible_before_its_effect() {
+fn every_geometry_relation_action_is_interruptible_before_observation() {
     let storage = geometry();
-    for completed in 0..storage.validation_work().unwrap() as usize {
+    let nodes = relation_nodes(2);
+    let appearance = relation_appearance(0);
+    for completed in 0..geometry_relation_work(&storage).unwrap() as usize {
         let mut control = Control {
             completed: 0,
             reject_before: Some(completed),
+            ..Control::default()
         };
-        assert_eq!(storage.validate(&mut control, [1, 1, 4, 1], 2, 0), Err(()));
+        assert_eq!(
+            storage.validate_relations(&mut control, &nodes, &appearance),
+            Err(())
+        );
+        assert_eq!(control.completed, completed);
+        let mut control = Control {
+            skip_before: Some(completed),
+            ..Control::default()
+        };
+        assert_eq!(
+            storage.validate_relations(&mut control, &nodes, &appearance),
+            Ok(Ok(false))
+        );
         assert_eq!(control.completed, completed);
     }
-}
-
-#[test]
-fn typed_ranges_reject_foreign_domain_targets_and_uncovered_payloads() {
-    let mut storage = geometry();
-    storage.mesh_instances[0].owner_node = StoredNodeIndex(0);
+    let mut storage = storage;
+    storage.primitives[0].material = crate::MaterialAssignment::Authored(8);
     assert_eq!(
-        storage.validate(&mut Control::default(), [1, 1, 4, 1], 2, 0),
-        Ok(false)
+        storage.validate_relations(
+            &mut Control {
+                reject_before: Some(0),
+                ..Control::default()
+            },
+            &nodes,
+            &appearance,
+        ),
+        Err(())
     );
-    storage.mesh_instances[0].owner_node = StoredNodeIndex(1);
-    storage.u32_values[1] = 0;
-    assert_eq!(
-        storage.validate(&mut Control::default(), [1, 1, 4, 1], 2, 0),
-        Ok(false)
-    );
-    storage.u32_values[1] = 2;
-    let mut values = storage.f32_values.to_vec();
-    values.push(17.0);
-    storage.f32_values = FiniteScalarPool::fixture(&values);
-    assert_eq!(
-        storage.validate(&mut Control::default(), [1, 1, 4, 1], 2, 0),
-        Ok(false)
-    );
-}
-
-#[test]
-fn typed_geometry_rejects_invalid_ranges_cardinality_schema_and_counts() {
-    let corruptions: [fn(&mut GeometryStorage); 7] = [
-        |storage| storage.primitives[0].attributes = TableRange::new(usize::MAX, 2),
-        |storage| storage.attributes[1].element_count = 2,
-        |storage| storage.attributes[0].domain = AttributeDomain::Corner,
-        |storage| {
-            storage.attributes[3].payload = StoredAttributePayload::DenseF64(TableRange::new(0, 2))
-        },
-        |storage| storage.names[7] = b'\n',
-        |storage| storage.integer_attribute_scalar_count = 0,
-        |storage| storage.integer_attribute_scalar_count = u64::MAX,
-    ];
-    for corrupt in corruptions {
-        let mut storage = geometry();
-        corrupt(&mut storage);
-        assert_eq!(
-            storage.validate(&mut Control::default(), [1, 1, 4, 1], 2, 0),
-            Ok(false),
-        );
-    }
 }
 
 #[test]

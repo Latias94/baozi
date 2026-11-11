@@ -190,7 +190,7 @@ impl<'scene> NodeSceneSemanticView<'scene> {
             scene.read_appearance().payloads.as_ref(),
             proof,
         )?;
-        let geometry = geometry::NodeSceneGeometryTables::try_new(scene.read_geometry(), proof)?;
+        let geometry = geometry::NodeSceneGeometryTables::new(scene.read_geometry());
         let deformation =
             deformation::NodeSceneDeformationTables::try_new(scene.read_deformation(), proof)?;
         let animation =
@@ -271,19 +271,19 @@ impl<'scene> NodeSceneSemanticView<'scene> {
     }
 
     pub(in crate::canonical_scene::store) fn logical_mesh_count(&self) -> usize {
-        self.proof.logical_mesh_count()
+        self.geometry.logical_mesh_count()
     }
 
     pub(in crate::canonical_scene::store) fn primitive_count(&self) -> usize {
-        self.proof.primitive_count()
+        self.geometry.primitive_count()
     }
 
     pub(in crate::canonical_scene::store) fn attribute_count(&self) -> usize {
-        self.proof.attribute_count()
+        self.geometry.attribute_count()
     }
 
     pub(in crate::canonical_scene::store) fn mesh_instance_count(&self) -> usize {
-        self.proof.mesh_instance_count()
+        self.geometry.mesh_instance_count()
     }
 
     pub(in crate::canonical_scene::store) fn skin_count(&self) -> usize {

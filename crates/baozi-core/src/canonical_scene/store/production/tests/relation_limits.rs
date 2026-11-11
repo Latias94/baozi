@@ -10,10 +10,6 @@ use crate::canonical_scene::store::production::plan::deformation::{
     DeformationAuthoringFailure, DeformationAuthoringLimit, DeformationAuthoringSemanticError,
     validate_deformation_batch_with_control,
 };
-use crate::canonical_scene::store::production::plan::geometry::{
-    GeometryAuthoringFailure, GeometryAuthoringLimit, GeometryAuthoringSemanticError,
-    prepare_geometry_batch_with_control,
-};
 use crate::canonical_scene::store::production::plan::profile::{
     ProfileAuthoringFailure, ProfileAuthoringLimit, ProfileAuthoringSemanticError,
     ProfileOwnerCatalog, validate_profile_batch_with_control,
@@ -37,8 +33,11 @@ use crate::canonical_scene::store::production::{
 };
 use crate::canonical_scene::store::production::{
     AnimationAuthoringFailure, AnimationAuthoringLimit, AnimationAuthoringSemanticError,
+    GeometryAuthoringFailure, GeometryAuthoringLimit, GeometryAuthoringSemanticError,
 };
 use crate::canonical_scene::store::typed_storage::animation::build::AnimationConstruction;
+use crate::canonical_scene::store::typed_storage::build::TypedStorageBuildControl;
+use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConstruction;
 use crate::deform::SkinMatrixSpaces;
 use crate::entity::{
     AuthoredTransform, CameraProjection, LightDefinition, LightEmission, LightKind,
@@ -50,13 +49,21 @@ use crate::{LocalAxes, SceneValidationLimits, SceneValidationWork};
 
 use super::{TestControl, parent, profile_fixture, trs, validate};
 
-#[derive(Default)]
-struct RelationWorkControl {
-    graph_edges: u64,
-    references: u64,
+struct RelationControl;
+
+impl TypedStorageBuildControl for RelationControl {
+    type Error = Infallible;
+
+    fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
+        Ok(action())
+    }
+
+    fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
+        Ok(action())
+    }
 }
 
-impl CanonicalAuthoringControl for RelationWorkControl {
+impl CanonicalAuthoringControl for RelationControl {
     type Error = Infallible;
     type Reservation = ();
 
@@ -66,16 +73,10 @@ impl CanonicalAuthoringControl for RelationWorkControl {
 
     fn run_unit<R>(
         &mut self,
-        work: SceneValidationWork,
+        _work: SceneValidationWork,
         mut action: impl FnMut() -> R,
     ) -> Result<R, Self::Error> {
-        let result = action();
-        match work {
-            SceneValidationWork::GraphEdge => self.graph_edges += 1,
-            SceneValidationWork::Reference => self.references += 1,
-            _ => {}
-        }
-        Ok(result)
+        Ok(action())
     }
 
     fn reserve_scratch(&mut self, _bytes: u64) -> Result<Self::Reservation, Self::Error> {
@@ -109,12 +110,12 @@ fn expect_node_semantic(
 }
 
 #[test]
-fn node_relation_limit_failures_preserve_the_exact_completed_prefix() {
+fn node_relation_limits_reject_each_one_short() {
     let roots = [NodeLocalId::new(0)];
     let nodes = [trs(Presence::Absent), trs(parent(0, 0))];
     let input = NodeAuthoringBatch::new(Presence::Present(&roots), &nodes);
 
-    let mut edge_control = RelationWorkControl::default();
+    let mut edge_control = RelationControl;
     let edge_error = expect_node_semantic(validate_node_batch_with_control(
         input,
         SceneValidationLimits::default().with_max_edges(1),
@@ -128,10 +129,7 @@ fn node_relation_limit_failures_preserve_the_exact_completed_prefix() {
             maximum: 1,
         }
     ));
-    assert_eq!(edge_control.graph_edges, 3);
-    assert_eq!(edge_control.references, 1);
-
-    let mut reference_control = RelationWorkControl::default();
+    let mut reference_control = RelationControl;
     let reference_error = expect_node_semantic(validate_node_batch_with_control(
         input,
         SceneValidationLimits::default().with_max_references(1),
@@ -145,8 +143,6 @@ fn node_relation_limit_failures_preserve_the_exact_completed_prefix() {
             maximum: 1,
         }
     ));
-    assert_eq!(reference_control.graph_edges, 3);
-    assert_eq!(reference_control.references, 2);
 }
 
 fn expect_appearance_semantic(
@@ -163,7 +159,7 @@ fn expect_appearance_semantic(
 }
 
 #[test]
-fn appearance_relation_limit_failures_preserve_the_exact_completed_prefix() {
+fn appearance_relation_limits_reject_each_one_short() {
     let image_bytes = [1_u8];
     let images = [ImageAuthoring::encoded(&image_bytes, Presence::Absent)];
     let samplers = [SamplerAuthoring::new(SamplerState::CANONICAL_DEFAULT)];
@@ -173,7 +169,7 @@ fn appearance_relation_limit_failures_preserve_the_exact_completed_prefix() {
     )];
     let input = AppearanceAuthoringBatch::new(&images, &samplers, &textures, &[], &[]);
 
-    let mut edge_control = RelationWorkControl::default();
+    let mut edge_control = RelationControl;
     let edge_error = expect_appearance_semantic(validate_appearance_batch_with_control(
         input,
         crate::canonical_scene::store::production::ResourceSnapshotAuthoringTable::empty(),
@@ -188,10 +184,7 @@ fn appearance_relation_limit_failures_preserve_the_exact_completed_prefix() {
             maximum: 1,
         }
     ));
-    assert_eq!(edge_control.graph_edges, 2);
-    assert_eq!(edge_control.references, 1);
-
-    let mut reference_control = RelationWorkControl::default();
+    let mut reference_control = RelationControl;
     let reference_error = expect_appearance_semantic(validate_appearance_batch_with_control(
         input,
         crate::canonical_scene::store::production::ResourceSnapshotAuthoringTable::empty(),
@@ -206,27 +199,20 @@ fn appearance_relation_limit_failures_preserve_the_exact_completed_prefix() {
             maximum: 1,
         }
     ));
-    assert_eq!(reference_control.graph_edges, 2);
-    assert_eq!(reference_control.references, 2);
 }
 
 fn expect_geometry_semantic(
-    result: Result<
-        super::super::plan::geometry::PreparedGeometryBatch<'_, ()>,
-        GeometryAuthoringFailure<Infallible>,
-    >,
+    result: Result<GeometryConstruction<'_>, GeometryAuthoringFailure<Infallible>>,
 ) -> GeometryAuthoringSemanticError {
     match result {
         Err(GeometryAuthoringFailure::Semantic(error)) => error,
         Err(GeometryAuthoringFailure::Control(error)) => match error {},
-        Ok(batch) => panic!("expected geometry semantic failure, got {batch:?}"),
+        Ok(_) => panic!("expected geometry semantic failure"),
     }
 }
 
-fn validate_two_geometry_relations(
-    limits: SceneValidationLimits,
-    control: &mut RelationWorkControl,
-) -> GeometryAuthoringSemanticError {
+#[test]
+fn geometry_measurement_accepts_exact_relation_limits_and_rejects_each_one_short() {
     let positions = [0.0_f32, 0.0, 0.0];
     let attributes = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Position,
@@ -243,48 +229,41 @@ fn validate_two_geometry_relations(
     )];
     let logical_meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
 
-    expect_geometry_semantic(prepare_geometry_batch_with_control(
-        GeometryAuthoringBatch::new(&logical_meshes, &primitives, &attributes, &[]),
-        0,
-        0,
-        limits,
-        control,
-    ))
-}
+    let input = GeometryAuthoringBatch::new(&logical_meshes, &primitives, &attributes, &[]);
+    let exact = SceneValidationLimits::default()
+        .with_max_edges(2)
+        .with_max_references(2);
+    let mut control = RelationControl;
+    let measured = GeometryConstruction::measure(input, exact, &mut control)
+        .expect("exact geometry relation limits must accept the input");
+    assert_eq!(measured.edge_count(), 2);
+    assert_eq!(measured.reference_count(), 2);
+    let _geometry = measured
+        .build(&[], RelationControl)
+        .expect("geometry admitted at exact relation limits must build")
+        .0;
 
-#[test]
-fn geometry_relation_limit_failures_preserve_the_exact_completed_prefix() {
-    let mut edge_control = RelationWorkControl::default();
-    let edge_error = validate_two_geometry_relations(
-        SceneValidationLimits::default().with_max_edges(1),
-        &mut edge_control,
-    );
-    assert!(matches!(
-        edge_error,
-        GeometryAuthoringSemanticError::LimitExceeded {
-            limit: GeometryAuthoringLimit::Edges,
-            actual: 2,
-            maximum: 1,
-        }
-    ));
-    assert_eq!(edge_control.graph_edges, 2);
-    assert_eq!(edge_control.references, 1);
-
-    let mut reference_control = RelationWorkControl::default();
-    let reference_error = validate_two_geometry_relations(
-        SceneValidationLimits::default().with_max_references(1),
-        &mut reference_control,
-    );
-    assert!(matches!(
-        reference_error,
-        GeometryAuthoringSemanticError::LimitExceeded {
-            limit: GeometryAuthoringLimit::References,
-            actual: 2,
-            maximum: 1,
-        }
-    ));
-    assert_eq!(reference_control.graph_edges, 2);
-    assert_eq!(reference_control.references, 2);
+    for (limit, one_short) in [
+        (GeometryAuthoringLimit::Edges, exact.with_max_edges(1)),
+        (
+            GeometryAuthoringLimit::References,
+            exact.with_max_references(1),
+        ),
+    ] {
+        let error = expect_geometry_semantic(GeometryConstruction::measure(
+            input,
+            one_short,
+            &mut control,
+        ));
+        assert!(matches!(
+            error,
+            GeometryAuthoringSemanticError::LimitExceeded {
+                limit: actual_limit,
+                actual: 2,
+                maximum: 1,
+            } if actual_limit == limit
+        ));
+    }
 }
 
 fn expect_animation_semantic(
@@ -320,7 +299,7 @@ fn animation_measurement_accepts_exact_limits_and_rejects_each_one_short() {
     )];
     let input = AnimationAuthoringBatch::new(&clips, &channels);
 
-    let mut control = RelationWorkControl::default();
+    let mut control = RelationControl;
     let measured =
         AnimationConstruction::measure(input, SceneValidationLimits::default(), &mut control)
             .expect("animation construction metrics are representable");
@@ -399,7 +378,7 @@ fn expect_deformation_semantic(
 }
 
 #[test]
-fn deformation_relation_limit_failures_preserve_the_exact_completed_prefix() {
+fn deformation_relation_limits_reject_each_one_short() {
     let roots = [NodeLocalId::new(0)];
     let nodes = [trs(Presence::Absent), trs(parent(0, 0))];
     let mut setup_control = TestControl::default();
@@ -410,14 +389,15 @@ fn deformation_relation_limit_failures_preserve_the_exact_completed_prefix() {
         &mut setup_control,
     )
     .expect("the two skin-joint nodes must validate");
-    let validated_geometry = prepare_geometry_batch_with_control(
+    let geometry = GeometryConstruction::measure(
         GeometryAuthoringBatch::empty(),
-        nodes.len(),
-        0,
         SceneValidationLimits::default(),
         &mut setup_control,
     )
-    .expect("empty geometry must validate for the skin fixture");
+    .expect("empty geometry measurement must succeed for the skin fixture")
+    .build(validated_nodes.canonical_index_by_local(), RelationControl)
+    .expect("empty geometry storage must build for the skin fixture")
+    .0;
     let joints = [NodeLocalId::new(0), NodeLocalId::new(1)];
     let inverse_bind_matrices = [Mat4::IDENTITY, Mat4::IDENTITY];
     let skins = [SkinAuthoring::new(
@@ -429,11 +409,11 @@ fn deformation_relation_limit_failures_preserve_the_exact_completed_prefix() {
     )];
     let input = DeformationAuthoringBatch::new(&skins, &[], &[], &[], &[]);
 
-    let mut edge_control = RelationWorkControl::default();
+    let mut edge_control = RelationControl;
     let edge_error = expect_deformation_semantic(validate_deformation_batch_with_control(
         input,
         &validated_nodes,
-        &validated_geometry,
+        &geometry,
         SceneValidationLimits::default().with_max_edges(1),
         &mut edge_control,
     ));
@@ -445,14 +425,11 @@ fn deformation_relation_limit_failures_preserve_the_exact_completed_prefix() {
             maximum: 1,
         }
     ));
-    assert_eq!(edge_control.graph_edges, 2);
-    assert_eq!(edge_control.references, 1);
-
-    let mut reference_control = RelationWorkControl::default();
+    let mut reference_control = RelationControl;
     let reference_error = expect_deformation_semantic(validate_deformation_batch_with_control(
         input,
         &validated_nodes,
-        &validated_geometry,
+        &geometry,
         SceneValidationLimits::default().with_max_references(1),
         &mut reference_control,
     ));
@@ -464,8 +441,6 @@ fn deformation_relation_limit_failures_preserve_the_exact_completed_prefix() {
             maximum: 1,
         }
     ));
-    assert_eq!(reference_control.graph_edges, 2);
-    assert_eq!(reference_control.references, 2);
 }
 
 fn expect_spatial_semantic(
@@ -482,7 +457,7 @@ fn expect_spatial_semantic(
 }
 
 #[test]
-fn spatial_relation_limit_failures_preserve_the_exact_completed_prefix() {
+fn spatial_relation_limits_reject_each_one_short() {
     let roots = [NodeLocalId::new(0)];
     let nodes = [NodeAuthoringNode::new(
         Presence::Absent,
@@ -507,7 +482,7 @@ fn spatial_relation_limit_failures_preserve_the_exact_completed_prefix() {
     let input = SpatialAuthoringBatch::new(&SceneSpace::STANDARD_TARGET, &cameras, &lights);
     let node_input = NodeAuthoringBatch::new(Presence::Present(&roots), &nodes);
 
-    let mut edge_control = RelationWorkControl::default();
+    let mut edge_control = RelationControl;
     let edge_error = expect_spatial_semantic(validate_spatial_batch_with_control(
         input,
         node_input,
@@ -522,10 +497,7 @@ fn spatial_relation_limit_failures_preserve_the_exact_completed_prefix() {
             maximum: 1,
         }
     ));
-    assert_eq!(edge_control.graph_edges, 2);
-    assert_eq!(edge_control.references, 1);
-
-    let mut reference_control = RelationWorkControl::default();
+    let mut reference_control = RelationControl;
     let reference_error = expect_spatial_semantic(validate_spatial_batch_with_control(
         input,
         node_input,
@@ -540,8 +512,6 @@ fn spatial_relation_limit_failures_preserve_the_exact_completed_prefix() {
             maximum: 1,
         }
     ));
-    assert_eq!(reference_control.graph_edges, 2);
-    assert_eq!(reference_control.references, 2);
 }
 
 fn expect_profile_semantic(
@@ -558,7 +528,7 @@ fn expect_profile_semantic(
 }
 
 #[test]
-fn profile_relation_limit_failures_preserve_the_exact_completed_prefix() {
+fn profile_relation_limits_reject_each_one_short() {
     let roots = [NodeLocalId::new(0)];
     let nodes = [trs(Presence::Absent)];
     let spatial_input = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
@@ -597,18 +567,19 @@ fn profile_relation_limit_failures_preserve_the_exact_completed_prefix() {
         &mut setup_control,
     )
     .expect("empty appearance must validate for the profile owner catalog");
-    let validated_geometry = prepare_geometry_batch_with_control(
+    let geometry = GeometryConstruction::measure(
         geometry_input,
-        nodes.len(),
-        validated_appearance.material_count(),
         SceneValidationLimits::default(),
         &mut setup_control,
     )
-    .expect("empty geometry must validate for the profile owner catalog");
+    .expect("empty geometry measurement must succeed for the profile owner catalog")
+    .build(validated_nodes.canonical_index_by_local(), RelationControl)
+    .expect("empty geometry storage must build for the profile owner catalog")
+    .0;
     let validated_deformation = validate_deformation_batch_with_control(
         deformation_input,
         &validated_nodes,
-        &validated_geometry,
+        &geometry,
         SceneValidationLimits::default(),
         &mut setup_control,
     )
@@ -617,13 +588,13 @@ fn profile_relation_limit_failures_preserve_the_exact_completed_prefix() {
         &validated_spatial,
         &validated_nodes,
         &validated_appearance,
-        &validated_geometry,
+        &geometry,
         &validated_deformation,
         [0, 0],
     )
     .expect("the validated fixture domains must form one profile owner catalog");
 
-    let mut edge_control = RelationWorkControl::default();
+    let mut edge_control = RelationControl;
     let edge_error = expect_profile_semantic(validate_profile_batch_with_control(
         profile.batch(),
         owners,
@@ -638,10 +609,7 @@ fn profile_relation_limit_failures_preserve_the_exact_completed_prefix() {
             maximum: 0,
         }
     ));
-    assert_eq!(edge_control.graph_edges, 1);
-    assert_eq!(edge_control.references, 0);
-
-    let mut reference_control = RelationWorkControl::default();
+    let mut reference_control = RelationControl;
     let reference_error = expect_profile_semantic(validate_profile_batch_with_control(
         profile.batch(),
         owners,
@@ -656,6 +624,4 @@ fn profile_relation_limit_failures_preserve_the_exact_completed_prefix() {
             maximum: 0,
         }
     ));
-    assert_eq!(reference_control.graph_edges, 1);
-    assert_eq!(reference_control.references, 1);
 }

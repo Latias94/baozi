@@ -3,7 +3,7 @@ use crate::attribute::{AttributeDomain, AttributeSemantic, TangentConventions};
 use super::appearance::MaterialLocalId;
 use super::{NodeLocalId, Presence};
 
-/// One checked-at-validation contiguous range in a flat authoring table.
+/// One contiguous input range checked while writing its actual owner table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AuthoringRange {
     offset: u32,
@@ -137,8 +137,7 @@ impl<'a> GeometryAttributeAuthoring<'a> {
     /// Authors a dense F64 attribute without reducing its precision.
     ///
     /// Position, Normal, Tangent, Texcoord, and custom semantics retain F64 values.
-    /// Structural preparation checks the semantic's lanes and domain cardinality;
-    /// retained writes require finite final-width values. Color retains its F32 contract.
+    /// Checked writes qualify semantic lanes, domain cardinality and finite final-width values.
     pub const fn f64(
         semantic: AttributeSemantic,
         domain: AttributeDomain,
@@ -308,7 +307,7 @@ impl<'a> GeometryAttributeAuthoring<'a> {
 
     /// Declares construction and reconstruction conventions for this exact tangent attribute.
     ///
-    /// Central validation rejects this declaration on any other semantic.
+    /// Checked writes reject this declaration on any other semantic.
     pub fn with_tangent_conventions(mut self, conventions: TangentConventions) -> Self {
         self.tangent_conventions = Some(conventions);
         self

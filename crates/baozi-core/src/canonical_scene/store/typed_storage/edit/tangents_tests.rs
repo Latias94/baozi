@@ -1,5 +1,7 @@
 use super::*;
 use crate::canonical_scene::store::typed_storage::finite::{FiniteScalar, FiniteScalarPool};
+use crate::canonical_scene::store::typed_storage::geometry::relations::geometry_relation_work;
+use crate::canonical_scene::store::typed_storage::tests::{relation_appearance, relation_nodes};
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use crate::canonical_scene::store::typed_storage::{
     StoredAttributePayload, StoredLogicalMeshIndex, StoredNodeIndex, TextRange,
@@ -111,7 +113,6 @@ fn external_conventions(source: &mut GeometryStorage, basis: &str) -> StoredTang
 /// two UV domains. Replacing its external tangent must compact only that descriptor's names.
 fn geometry(tangent: bool) -> GeometryStorage {
     let mut source = GeometryStorage {
-        integer_attribute_scalar_count: 3,
         logical_meshes: Vec::new(),
         primitives: Vec::new(),
         attributes: Vec::new(),
@@ -326,13 +327,12 @@ fn add_and_replace_preserve_sparse_payloads_and_exact_name_owner_layouts() {
     for had_tangent in [false, true] {
         let source = geometry(had_tangent);
         assert_eq!(
-            source.validate(
+            source.validate_relations(
                 &mut Control::default(),
-                [1, 3, source.attributes.len(), 1],
-                2,
-                0
+                &relation_nodes(2),
+                &relation_appearance(0)
             ),
-            Ok(true)
+            Ok(Ok(true))
         );
         let mut planned = None;
         let allocation = allocation_counter::measure(|| {
@@ -344,13 +344,16 @@ fn add_and_replace_preserve_sparse_payloads_and_exact_name_owner_layouts() {
         let output = plan.materialize(&mut build).unwrap().0;
         assert_eq!(build.completed, plan.work());
         assert_eq!(build.strings, plan.name_bytes() as u64);
-        assert_eq!(output.validation_work(), Some(plan.validation_work()));
+
         let mut validation = Control::default();
         assert_eq!(
-            output.validate(&mut validation, [1, 3, output.attributes.len(), 1], 2, 0),
-            Ok(true)
+            output.validate_relations(&mut validation, &relation_nodes(2), &relation_appearance(0)),
+            Ok(Ok(true))
         );
-        assert_eq!(validation.completed, plan.validation_work());
+        assert_eq!(
+            validation.completed,
+            geometry_relation_work(&output).unwrap()
+        );
         let mapping = plan.attribute_mapping();
         assert_eq!(mapping.tangent_attribute(), 5);
         assert_eq!(mapping.source_position(), 2);
@@ -506,10 +509,13 @@ fn generated_f64_tangents_use_the_f64_pool_and_preserve_candidate_bits() {
         assert_eq!(output.f32_values.len(), expected_f32);
         let mut validation = Control::default();
         assert_eq!(
-            output.validate(&mut validation, [1, 3, output.attributes.len(), 1], 2, 0),
-            Ok(true)
+            output.validate_relations(&mut validation, &relation_nodes(2), &relation_appearance(0)),
+            Ok(Ok(true))
         );
-        assert_eq!(validation.completed, plan.validation_work());
+        assert_eq!(
+            validation.completed,
+            geometry_relation_work(&output).unwrap()
+        );
         let row = output.attributes[plan.attribute_mapping().tangent_attribute() as usize];
         assert_eq!(row.tangent_conventions, Some(GENERATED_CONVENTIONS));
         let StoredAttributePayload::DenseF64(range) = row.payload else {
@@ -533,7 +539,7 @@ fn generated_f64_tangents_use_the_f64_pool_and_preserve_candidate_bits() {
 }
 
 #[test]
-fn f64_tangent_validation_checks_unit_tolerance_handedness_and_finite_candidates() {
+fn f64_tangent_writes_check_unit_tolerance_handedness_and_finite_candidates() {
     let source = geometry(true);
     for invalid in [
         [0.0; 4],
@@ -558,7 +564,8 @@ fn f64_tangent_validation_checks_unit_tolerance_handedness_and_finite_candidates
                 AttributeDomain::Corner,
                 &CONVENTIONS,
                 &mut Control::default(),
-            ),
+            )
+            .and_then(|plan| plan.materialize(&mut Control::default())),
             Err(TypedStorageBuildError::Invariant)
         ));
     }
@@ -575,6 +582,7 @@ fn f64_tangent_validation_checks_unit_tolerance_handedness_and_finite_candidates
             &CONVENTIONS,
             &mut Control::default(),
         )
+        .and_then(|plan| plan.materialize(&mut Control::default()))
         .is_ok()
     );
 }
@@ -600,7 +608,6 @@ fn sparse_f64_survives_tangent_addition_and_replacement_with_exact_work() {
             unreachable!();
         };
         source.i32_values.clear();
-        source.integer_attribute_scalar_count = 0;
         let dense_values =
             std::mem::replace(&mut source.f64_values, FiniteScalarPool::fixture(&[]));
         source.attributes[source_row].lanes = 2;
@@ -617,13 +624,12 @@ fn sparse_f64_survives_tangent_addition_and_replacement_with_exact_work() {
         }
         float_values(&mut source.f64_values, &dense_values);
         assert_eq!(
-            source.validate(
+            source.validate_relations(
                 &mut Control::default(),
-                [1, 3, source.attributes.len(), 1],
-                2,
-                0
+                &relation_nodes(2),
+                &relation_appearance(0)
             ),
-            Ok(true)
+            Ok(Ok(true))
         );
         let plan = plan(&source, had_tangent);
         assert_eq!(
@@ -641,10 +647,13 @@ fn sparse_f64_survives_tangent_addition_and_replacement_with_exact_work() {
         assert_eq!(build.completed, plan.work());
         let mut validation = Control::default();
         assert_eq!(
-            output.validate(&mut validation, [1, 3, output.attributes.len(), 1], 2, 0),
-            Ok(true)
+            output.validate_relations(&mut validation, &relation_nodes(2), &relation_appearance(0)),
+            Ok(Ok(true))
         );
-        assert_eq!(validation.completed, plan.validation_work());
+        assert_eq!(
+            validation.completed,
+            geometry_relation_work(&output).unwrap()
+        );
         let StoredAttributePayload::SparseF64 {
             indices,
             values,
@@ -818,7 +827,8 @@ fn invalid_generated_values_and_counts_are_rejected() {
                 AttributeDomain::Corner,
                 &CONVENTIONS,
                 &mut Control::default()
-            ),
+            )
+            .and_then(|plan| plan.materialize(&mut Control::default())),
             Err(TypedStorageBuildError::Invariant)
         ));
     }

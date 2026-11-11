@@ -15,8 +15,6 @@ pub(super) struct Writer<'a, C> {
     /// Exact materialization actions, including future actions during planning.
     /// Only work actually performed by the planner enters its control's consumed prefix.
     pub(super) build_work: u64,
-    pub(super) integer_attribute_scalar_count: u64,
-    pub(super) primitive_index_count: u64,
 }
 
 impl<'a, C: TypedStorageBuildControl> Writer<'a, C> {
@@ -26,8 +24,6 @@ impl<'a, C: TypedStorageBuildControl> Writer<'a, C> {
             control,
             counts: [0; 9],
             build_work: 0,
-            integer_attribute_scalar_count: 0,
-            primitive_index_count: 0,
         }
     }
 
@@ -106,10 +102,6 @@ impl<'a, C: TypedStorageBuildControl> Writer<'a, C> {
         } else {
             return Err(TypedStorageBuildError::Invariant);
         };
-        self.primitive_index_count = self
-            .primitive_index_count
-            .checked_add((self.counts[7] - start) as u64)
-            .ok_or_else(overflow)?;
         Ok(indices)
     }
 
@@ -158,7 +150,7 @@ impl<'a, C: TypedStorageBuildControl> Writer<'a, C> {
             return Ok(None);
         };
         let length = indices.len();
-        let work = length.div_ceil(GeometryU32Pool::INHERITED_INDICES_PER_ACTION) as u64;
+        let work = length.div_ceil(GeometryU32Pool::INDICES_PER_ACTION) as u64;
         let start = self.counts[7];
         let indices = if self.plan_span_work(7, length, work)? {
             None
@@ -175,10 +167,6 @@ impl<'a, C: TypedStorageBuildControl> Writer<'a, C> {
         } else {
             return Err(TypedStorageBuildError::Invariant);
         };
-        self.primitive_index_count = self
-            .primitive_index_count
-            .checked_add(length as u64)
-            .ok_or_else(overflow)?;
         Ok(indices)
     }
 
@@ -198,6 +186,81 @@ impl<'a, C: TypedStorageBuildControl> Writer<'a, C> {
             }
         }
         Ok(TextRange(TableRange::new(start, self.counts[4] - start)))
+    }
+
+    pub(super) fn sparse_index(
+        &mut self,
+        value: u32,
+        element_count: u32,
+        previous: &mut Option<u32>,
+    ) -> EditResult<(), C::Error> {
+        let index = self.counts[7];
+        self.build_work = self.build_work.checked_add(1).ok_or_else(overflow)?;
+        let mode = &mut self.mode;
+        self.control
+            .run_unit(|| {
+                if value >= element_count || previous.is_some_and(|prior| prior >= value) {
+                    return Err(TypedStorageBuildError::Invariant);
+                }
+                let Mode::Build(output, capacities) = mode else {
+                    return Err(TypedStorageBuildError::Invariant);
+                };
+                if !output.u32_values.try_push(value, capacities[7]) {
+                    return Err(TypedStorageBuildError::Invariant);
+                }
+                *previous = Some(value);
+                Ok(())
+            })
+            .map_err(TypedStorageBuildError::Control)??;
+        self.counts[7] = index.checked_add(1).ok_or_else(overflow)?;
+        Ok(())
+    }
+
+    pub(super) fn boundaries(
+        &mut self,
+        source: &GeometryStorage,
+        primitive: &StoredPrimitive,
+    ) -> EditResult<Option<TableRange<u32>>, C::Error> {
+        let Some(range) = primitive.polygon_boundaries else {
+            return Ok(None);
+        };
+        let values = range
+            .get(&source.u32_values)
+            .ok_or(TypedStorageBuildError::Invariant)?;
+        let start = self.counts[7];
+        if !self.plan_span(7, values.len(), 0)? {
+            let mut corners = 0_u32;
+            for &value in values {
+                let mode = &mut self.mode;
+                self.build_work = self.build_work.checked_add(1).ok_or_else(overflow)?;
+                self.control
+                    .run_unit(|| {
+                        if value < 3 {
+                            return Err(TypedStorageBuildError::Invariant);
+                        }
+                        let total = corners
+                            .checked_add(value)
+                            .ok_or(TypedStorageBuildError::Invariant)?;
+                        let Mode::Build(output, capacities) = mode else {
+                            return Err(TypedStorageBuildError::Invariant);
+                        };
+                        if !output.u32_values.try_push(value, capacities[7]) {
+                            return Err(TypedStorageBuildError::Invariant);
+                        }
+                        corners = total;
+                        Ok(())
+                    })
+                    .map_err(TypedStorageBuildError::Control)??;
+                self.counts[7] = self.counts[7].checked_add(1).ok_or_else(overflow)?;
+            }
+            if primitive.topology != TopologyKind::Polygons
+                || values.len() != primitive.face_count as usize
+                || corners != primitive.corner_count
+            {
+                return Err(TypedStorageBuildError::Invariant);
+            }
+        }
+        Ok(Some(TableRange::new(start, self.counts[7] - start)))
     }
 }
 
@@ -247,7 +310,7 @@ macro_rules! emit {
 }
 
 emit!(mesh, logical_meshes, 0, StoredLogicalMesh);
-emit!(attribute_row, attributes, 2, StoredAttribute);
+emit!(attribute, attributes, 2, StoredAttribute);
 emit!(instance, mesh_instances, 3, StoredMeshInstance);
 emit!(
     f32,
@@ -273,47 +336,55 @@ emit!(
 emit!(i32, i32_values, 8, i32);
 
 macro_rules! emit_tuple {
-    ($method:ident, $field:ident, $pool:expr, $ty:ty) => {
+    ($method:ident, $field:ident, $pool:expr, $ty:ty, $variant:ident) => {
         impl<C: TypedStorageBuildControl> Writer<'_, C> {
-            pub(super) fn $method(&mut self, values: &[$ty]) -> EditResult<(), C::Error> {
+            pub(super) fn $method<const N: usize>(
+                &mut self,
+                values: &[[$ty; N]],
+            ) -> EditResult<(), C::Error> {
                 let index = self.counts[$pool];
                 let mode = &mut self.mode;
                 self.build_work = self.build_work.checked_add(1).ok_or_else(overflow)?;
                 let valid = self
                     .control
-                    .run_unit(|| match mode {
-                        Mode::Build(output, capacities) => output
-                            .$field
-                            .try_extend_tuple(values, capacities[$pool])
-                            .is_ok(),
-                        Mode::Plan => false,
+                    .run_unit(|| {
+                        let tolerance = VectorValues::$variant(values).unit_length_tolerance();
+                        if !matches!(N, 3 | 4)
+                            || !values.iter().all(|value| {
+                                let value = value.map(f64::from);
+                                value.iter().all(|v| v.is_finite())
+                                    && (value[..3].iter().map(|v| v * v).sum::<f64>() - 1.0).abs()
+                                        <= tolerance
+                                    && (N == 3 || value[3].abs() == 1.0)
+                            })
+                        {
+                            return false;
+                        }
+                        match mode {
+                            Mode::Build(output, capacities) => output
+                                .$field
+                                .try_extend_tuple(values.as_flattened(), capacities[$pool])
+                                .is_ok(),
+                            Mode::Plan => false,
+                        }
                     })
                     .map_err(TypedStorageBuildError::Control)?;
                 if !valid {
                     return Err(TypedStorageBuildError::Invariant);
                 }
-                self.counts[$pool] = index.checked_add(values.len()).ok_or_else(overflow)?;
+                self.counts[$pool] = index
+                    .checked_add(values.as_flattened().len())
+                    .ok_or_else(overflow)?;
                 Ok(())
             }
         }
     };
 }
 
-emit_tuple!(f32_tuple, f32_values, 5, f32);
-emit_tuple!(f64_tuple, f64_values, 6, f64);
+emit_tuple!(f32_tuple, f32_values, 5, f32, F32);
+emit_tuple!(f64_tuple, f64_values, 6, f64, F64);
 
 impl<C: TypedStorageBuildControl> Writer<'_, C> {
-    pub(super) fn attribute(&mut self, value: StoredAttribute) -> EditResult<usize, C::Error> {
-        let integer_count = value
-            .payload
-            .integer_value_count()
-            .and_then(|count| self.integer_attribute_scalar_count.checked_add(count))
-            .ok_or_else(overflow)?;
-        let index = self.attribute_row(value)?;
-        self.integer_attribute_scalar_count = integer_count;
-        Ok(index)
-    }
-
     fn byte(&mut self, value: u8) -> EditResult<(), C::Error> {
         let index = self.counts[4];
         let mode = &mut self.mode;

@@ -214,11 +214,17 @@ construction interface; it has no claimed speedup for the static comparison inpu
 profile then remove costs actually exercised by those inputs. Only the last domain's migration
 retires the complete old central plan/proof, rather than fabricating it for unaffected callers.
 
-The animation subdomain now implements this cut; its
+The animation subdomain implements this cut; its
 [qualification](../reviews/2026-11-12-checked-animation-construction.md) records the source-bound
 measurement/writer, actual destination relations, both finite consumers and deletion of the old
-batch/channel/storage plans. Remaining domains still use their current mechanisms until their own
-complete migration. The action contract is v9; full S3 and final performance acceptance stay open.
+batch/channel/storage plans. The geometry subdomain now measures and consumes one input, builds
+actual geometry before deformation compilation, and closes only material/instance targets at the
+destination. Its [qualification](../reviews/2026-11-12-checked-geometry-construction.md) records
+writer, edit and lifetime coverage, including a measured batching correction. The final two-round
+55-memory-endpoint subset has four repeated gains and no repeated regressions, with 20/55 still
+above 3x Assimp in each round. Remaining domains still use their
+current mechanisms until their own complete migration. The action contract is v10; full S3 and
+final performance acceptance stay open.
 
 ### S4. Simplify resource and detection records at their product boundary
 

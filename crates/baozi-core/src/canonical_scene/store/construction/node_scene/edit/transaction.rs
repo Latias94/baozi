@@ -530,7 +530,8 @@ impl<'a> SceneEditTransaction<'a> {
             ) => SceneEditRejection::Runtime(cause.into()),
             // Edit requests cannot change animation targets or target widths. A failed relation
             // here is an invalid reconstruction of the accepted source, not a new authoring input.
-            crate::canonical_scene::store::validation::NodeSceneValidationFailure::Animation(_) => {
+            crate::canonical_scene::store::validation::NodeSceneValidationFailure::Geometry(_)
+            | crate::canonical_scene::store::validation::NodeSceneValidationFailure::Animation(_) => {
                 SceneEditRejection::construction_invariant()
             }
         })?
@@ -592,12 +593,6 @@ impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> TypedStorageBuildCon
     type Error = StoreRuntimeError;
     fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
         StoreOutputExecution::run_unit(self, action).map_err(StoreRuntimeError::from)
-    }
-    fn run_copy_unit<R: Copy>(
-        &mut self,
-        action: impl FnOnce() -> R + Copy,
-    ) -> Result<R, Self::Error> {
-        StoreOutputExecution::run_copy(self, 1, action).map_err(StoreRuntimeError::from)
     }
     fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
         StoreOutputExecution::run_string_unit(self, action).map_err(StoreRuntimeError::from)

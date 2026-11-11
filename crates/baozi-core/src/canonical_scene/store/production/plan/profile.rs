@@ -32,8 +32,8 @@ use super::super::input::metadata::{
 use super::ValidatedNodeBatch;
 use super::appearance::ValidatedAppearanceBatch;
 use super::deformation::ValidatedDeformationBatch;
-use super::geometry::PreparedGeometryBatch;
 use super::spatial::ValidatedSpatialBatch;
+use crate::canonical_scene::store::typed_storage::GeometryStorage;
 
 mod lineage;
 mod metadata;
@@ -468,11 +468,11 @@ pub(in crate::canonical_scene::store) struct ProfileOwnerCatalog<'nodes> {
 }
 
 impl<'nodes> ProfileOwnerCatalog<'nodes> {
-    pub(in crate::canonical_scene::store) fn from_validated<SR, NR, AR, GR, DR>(
+    pub(in crate::canonical_scene::store) fn from_validated<SR, NR, AR, DR>(
         spatial: &ValidatedSpatialBatch<'_, SR>,
         nodes: &'nodes ValidatedNodeBatch<'_, NR>,
         appearance: &ValidatedAppearanceBatch<'_, AR>,
-        geometry: &PreparedGeometryBatch<'_, GR>,
+        geometry: &GeometryStorage,
         deformation: &ValidatedDeformationBatch<'_, DR>,
         animation_rows: [u32; 2],
     ) -> Result<Self, ProfileOwnerCatalogError> {
@@ -497,10 +497,14 @@ impl<'nodes> ProfileOwnerCatalog<'nodes> {
             textures: appearance.texture_count(),
             texture_bindings: appearance.binding_count(),
             materials: appearance.material_count(),
-            logical_meshes: geometry.logical_mesh_count(),
-            primitives: geometry.primitive_count(),
-            attributes: geometry.attribute_count(),
-            mesh_instances: geometry.mesh_instance_count(),
+            logical_meshes: u32::try_from(geometry.logical_meshes.len())
+                .map_err(|_| ProfileOwnerCatalogError::AccountingOverflow)?,
+            primitives: u32::try_from(geometry.primitives.len())
+                .map_err(|_| ProfileOwnerCatalogError::AccountingOverflow)?,
+            attributes: u32::try_from(geometry.attributes.len())
+                .map_err(|_| ProfileOwnerCatalogError::AccountingOverflow)?,
+            mesh_instances: u32::try_from(geometry.mesh_instances.len())
+                .map_err(|_| ProfileOwnerCatalogError::AccountingOverflow)?,
             skins: deformation.skin_count(),
             morph_definitions: deformation.morph_definition_count(),
             morph_deltas: deformation.morph_delta_count(),
