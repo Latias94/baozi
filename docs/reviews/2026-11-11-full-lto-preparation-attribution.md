@@ -132,6 +132,23 @@ new absence policy, bypass or helper. If the static default-path premise fails, 
 ordinary timing. Arbitrary controls still execute exactly the existing disposal and panic
 containment; the original read-only failure and cancellation contracts remain required.
 
+## KTD34: unchanged Drop visibility is a static no-op
+
+The isolated ThinLTO build adds only `#[inline(always)]` to the existing generic
+`OperationControl::drop`. The default-success call remains at `0x10001faf4`; the caller
+still spans 20,484 bytes. More conclusively, the entire resulting ordinary executable is
+byte-identical to the accepted reference: SHA-256
+`b5c358b19aea1163bc46493ad78617e098620e2dc2329924ff6b4e86f3920e3d`.
+The required static premise therefore fails. No tests or runtime measurement are run for
+this variant. Its single owned isolated file is restored and all 1,666 reference hashes
+verified; main remains unchanged. Exact patch, source/build hashes, address-bounded caller
+assembly and decision use `visible-control-drop-*`.
+
+This closes the annotation-only attempt. The linked default cleanup remains real, but
+neither its body size nor the previous instrumented stage gap justifies another attribute
+variant. Any further investigation must account for ownership and actual disposal rather
+than promising a win from source visibility.
+
 ## Evidence and cleanup
 
 The first setup guard miscounted the number of diagnostic references and failed before source
