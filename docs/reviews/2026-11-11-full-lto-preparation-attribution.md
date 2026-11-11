@@ -93,6 +93,45 @@ use `full-lto-prepare-caller-attribution-*`; its successful summary is
 profile overlays are restored, the exact new driver removed, and all 1,666 baseline hashes
 verified. Main runtime/profile remains unchanged.
 
+## KTD33: existing read-only API stages
+
+A third isolated capture adds a fixed four-value snapshot for actual effect inspection,
+host-prefix projection, read-only control completion and report construction. Its thread-local
+snapshot and clocks are primed, while library operations are not. It validates another 184
+fresh complete pipelines with the same order, warmup and retained protocol. All pass. Three
+source overlays and three profile overlays are restored, both exact new diagnostic files are
+removed, and all 1,666 baseline hashes match. No diagnostic framework enters production.
+
+This deeper instrumentation **changes the distribution of the profile gap**. In particular,
+full-LTO inspection becomes slower, and the outer call difference shrinks to 0.542–0.895 µs.
+The children cannot be used to apportion the entire original ordinary gain.
+
+| No-effect case | Thin inspect | Full inspect | Thin control finish | Full control finish |
+| --- | ---: | ---: | ---: | ---: |
+| STL1 | 1.270 (0.240) | 1.979 (0.302) | 0.916 (0.146) | 0.312 (0.125) |
+| GLB1 | 1.271 (0.229) | 1.770 (0.437) | 0.875 (0.093) | 0.292 (0.052) |
+| grid2 | 1.292 (0.177) | 2.104 (0.344) | 0.875 (0.177) | 0.250 (0.083) |
+
+Values are median microseconds (IQR). Prefix projection and report creation resolve at about
+zero to one 42 ns tick, so they are not priced removable stages. Changed OBJ takes the canonical
+path and records no read-only snapshot; its zero cells mean not captured, not free execution.
+Raw inputs, binaries, manifests, observations and cleanup use `readonly-api-attribution-*`.
+
+The control-completion difference is smaller than the original gain but survives across all
+three no-effect cases beyond both IQRs in this capture. Bounded inspection of the original
+ordinary executables confirms a real unconditional `OperationControl` drop-glue call on that
+route. Thin/full bodies span 596/532 bytes and retain default-success loads/branches through
+cleanup. These sizes and the instrumented difference are a premise to test code availability,
+not evidence that all disposal work can be removed.
+
+The next bounded experiment can expose the **unchanged existing Drop body** to the caller with
+one inline attribute, requiring the actual default no-effect route to eliminate its cleanup
+call before behavioral/performance qualification. This differs from the old `empty-control`
+candidate, which added runtime absence branches and changed outcome projection. It adds no
+new absence policy, bypass or helper. If the static default-path premise fails, stop without
+ordinary timing. Arbitrary controls still execute exactly the existing disposal and panic
+containment; the original read-only failure and cancellation contracts remain required.
+
 ## Evidence and cleanup
 
 The first setup guard miscounted the number of diagnostic references and failed before source
