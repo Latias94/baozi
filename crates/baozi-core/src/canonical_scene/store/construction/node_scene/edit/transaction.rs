@@ -538,6 +538,9 @@ impl<'a> SceneEditTransaction<'a> {
             // Edit requests cannot change animation targets or target widths. A failed relation
             // here is an invalid reconstruction of the accepted source, not a new authoring input.
             crate::canonical_scene::store::validation::NodeSceneValidationFailure::Geometry(_)
+            | crate::canonical_scene::store::validation::NodeSceneValidationFailure::Appearance(
+                _,
+            )
             | crate::canonical_scene::store::validation::NodeSceneValidationFailure::Animation(_)
             | crate::canonical_scene::store::validation::NodeSceneValidationFailure::Profile(_) => {
                 SceneEditRejection::construction_invariant()

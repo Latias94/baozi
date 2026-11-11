@@ -15,7 +15,13 @@ use crate::image::SamplerState;
 use super::{TableRange, TextRange};
 
 pub(in crate::canonical_scene::store) mod build;
-pub(in crate::canonical_scene::store) mod validation;
+pub(in crate::canonical_scene::store) mod construction;
+pub(in crate::canonical_scene::store) mod error;
+pub(in crate::canonical_scene::store) mod relations;
+
+pub(in crate::canonical_scene::store) use error::{
+    AppearanceAuthoringFailure, AppearanceAuthoringLimit, AppearanceAuthoringSemanticError,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::canonical_scene::store) struct StoredImageIndex(
@@ -61,8 +67,8 @@ pub(in crate::canonical_scene::store) struct StoredBinding {
 
 impl StoredBinding {
     /// Borrows the row's behavior values and an optional descriptive source key.
-    /// Central validation checks the actual key text separately without copying
-    /// its bounded buffer into every row or granting it binding authority.
+    /// Actual writes check key text without copying its bounded buffer into every
+    /// row. Descriptive source keys never grant material-local binding authority.
     pub(in crate::canonical_scene::store) const fn semantics<'view>(
         &self,
         source_key: Option<&'view TextureSourceKey>,

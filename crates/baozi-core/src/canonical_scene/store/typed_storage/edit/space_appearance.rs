@@ -8,7 +8,10 @@
 
 use baozi_operation::{CapacityPlan, StorePlanError};
 
-use crate::appearance::{AlphaMode, TextureRole, TextureStrength, ThicknessFactors};
+use crate::appearance::{
+    AlphaMode, TextureRole, TextureStrength, ThicknessFactors, validate_material_semantics,
+    validate_texture_binding_semantics,
+};
 use crate::space_conversion::{NumericConversionError, SpaceConversion};
 
 use super::super::appearance::build::AppearanceStoragePlan;
@@ -225,6 +228,13 @@ fn materialize_rows<C: TypedStorageBuildControl>(
             .run_unit(|| {
                 let converted = convert_binding(source, conversion)
                     .map_err(|_| TypedStorageBuildError::Invariant)?;
+                if converted.transform.validate().is_err()
+                    || converted.strength.validate().is_err()
+                    || !converted.channels.is_valid()
+                    || validate_texture_binding_semantics(converted.semantics(None)).is_err()
+                {
+                    return Err(TypedStorageBuildError::Invariant);
+                }
                 output.bindings.push(converted);
                 Ok(())
             })
@@ -240,6 +250,12 @@ fn materialize_rows<C: TypedStorageBuildControl>(
             .run_unit(|| {
                 let converted = convert_material(source, conversion)
                     .map_err(|_| TypedStorageBuildError::Invariant)?;
+                if converted.alpha.validate().is_err()
+                    || converted.factors.validate().is_err()
+                    || validate_material_semantics(converted.semantics()).is_err()
+                {
+                    return Err(TypedStorageBuildError::Invariant);
+                }
                 output.materials.push(converted);
                 Ok(())
             })

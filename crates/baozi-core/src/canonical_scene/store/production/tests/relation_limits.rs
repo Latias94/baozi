@@ -2,10 +2,6 @@ use std::convert::Infallible;
 
 use crate::attribute::{AttributeDomain, AttributeSemantic};
 use crate::canonical_scene::store::production::control::CanonicalAuthoringControl;
-use crate::canonical_scene::store::production::plan::appearance::{
-    AppearanceAuthoringFailure, AppearanceAuthoringLimit, AppearanceAuthoringSemanticError,
-    validate_appearance_batch_with_control,
-};
 use crate::canonical_scene::store::production::plan::deformation::{
     DeformationAuthoringFailure, DeformationAuthoringLimit, DeformationAuthoringSemanticError,
     validate_deformation_batch_with_control,
@@ -30,6 +26,10 @@ use crate::canonical_scene::store::production::{
 use crate::canonical_scene::store::production::{
     AnimationAuthoringFailure, AnimationAuthoringLimit, AnimationAuthoringSemanticError,
     GeometryAuthoringFailure, GeometryAuthoringLimit, GeometryAuthoringSemanticError,
+};
+use crate::canonical_scene::store::production::{
+    AppearanceAuthoringFailure, AppearanceAuthoringLimit, AppearanceAuthoringSemanticError,
+    AppearanceConstruction,
 };
 use crate::canonical_scene::store::production::{
     ProfileAuthoringFailure, ProfileAuthoringLimit, ProfileAuthoringSemanticError,
@@ -147,15 +147,12 @@ fn node_relation_limits_reject_each_one_short() {
 }
 
 fn expect_appearance_semantic(
-    result: Result<
-        super::super::plan::appearance::ValidatedAppearanceBatch<'_, ()>,
-        AppearanceAuthoringFailure<Infallible>,
-    >,
+    result: Result<AppearanceConstruction<'_>, AppearanceAuthoringFailure<Infallible>>,
 ) -> AppearanceAuthoringSemanticError {
     match result {
         Err(AppearanceAuthoringFailure::Semantic(error)) => error,
         Err(AppearanceAuthoringFailure::Control(error)) => match error {},
-        Ok(batch) => panic!("expected appearance semantic failure, got {batch:?}"),
+        Ok(_) => panic!("expected appearance semantic failure"),
     }
 }
 
@@ -171,7 +168,7 @@ fn appearance_relation_limits_reject_each_one_short() {
     let input = AppearanceAuthoringBatch::new(&images, &samplers, &textures, &[], &[]);
 
     let mut edge_control = RelationControl;
-    let edge_error = expect_appearance_semantic(validate_appearance_batch_with_control(
+    let edge_error = expect_appearance_semantic(AppearanceConstruction::measure(
         input,
         crate::canonical_scene::store::production::ResourceSnapshotAuthoringTable::empty(),
         SceneValidationLimits::default().with_max_edges(1),
@@ -186,7 +183,7 @@ fn appearance_relation_limits_reject_each_one_short() {
         }
     ));
     let mut reference_control = RelationControl;
-    let reference_error = expect_appearance_semantic(validate_appearance_batch_with_control(
+    let reference_error = expect_appearance_semantic(AppearanceConstruction::measure(
         input,
         crate::canonical_scene::store::production::ResourceSnapshotAuthoringTable::empty(),
         SceneValidationLimits::default().with_max_references(1),

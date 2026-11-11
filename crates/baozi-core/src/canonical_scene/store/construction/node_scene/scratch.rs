@@ -9,18 +9,19 @@ use baozi_operation::{
 
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use crate::canonical_scene::store::validation::{
-    AnimationValidationScratch, AnimationValidationScratchRequirements, AppearanceMeteredCounts,
-    DeformationMeteredCounts, DeformationValidationScratch,
-    DeformationValidationScratchRequirements, NodeSceneValidationScratch,
+    AnimationValidationScratch, AnimationValidationScratchRequirements, DeformationMeteredCounts,
+    DeformationValidationScratch, DeformationValidationScratchRequirements,
+    NodeSceneValidationScratch,
 };
 
 use super::SceneEvidenceCounts;
 use crate::canonical_scene::store::typed_storage::SceneTables;
 use crate::canonical_scene::store::typed_storage::animation::validation::relation_work;
+use crate::canonical_scene::store::typed_storage::appearance::relations::appearance_relation_work;
 use crate::canonical_scene::store::typed_storage::geometry::relations::geometry_relation_work;
 
 /// Remaining unmigrated domains retain their current validation schedule.
-/// Geometry/animation relation work and algorithm scratch come from actual destination tables.
+/// Migrated domains derive relation work and algorithm scratch from actual destination tables.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::canonical_scene::store) struct NodeSceneCentralValidationPlan {
     scratch: NodeSceneValidationScratchPlan,
@@ -56,6 +57,8 @@ impl NodeSceneCentralValidationPlan {
                 .and_then(SceneEvidenceCounts::profile_owner_layout)
                 .ok_or(StorePlanError::SizeOverflow)?,
         ).ok_or(StorePlanError::SizeOverflow)?;
+        let appearance_work = appearance_relation_work(tables.appearance.rows.as_ref())
+            .ok_or(StorePlanError::SizeOverflow)?;
         let geometry_work =
             geometry_relation_work(tables.geometry.as_ref()).ok_or(StorePlanError::SizeOverflow)?;
         let animation_work = relation_work(animation.clips.len(), animation.channels.len())
@@ -63,6 +66,7 @@ impl NodeSceneCentralValidationPlan {
         self.work
             .get()
             .checked_add(profile_work)
+            .and_then(|work| work.checked_add(appearance_work))
             .and_then(|work| work.checked_add(geometry_work))
             .and_then(|work| work.checked_add(animation_work))
             .and_then(|work| {
@@ -81,7 +85,6 @@ pub(in crate::canonical_scene::store) struct NodeSceneValidationScratchPlan {
     light_placement_counts: ScratchCapacityPlan,
     deformation_palette_maxima: ScratchCapacityPlan,
     deformation_uniqueness_marks: ScratchCapacityPlan,
-    appearance_counts: AppearanceMeteredCounts,
     deformation_counts: DeformationMeteredCounts,
     deformation_requirements: DeformationValidationScratchRequirements,
     envelope_bytes: u64,
@@ -92,7 +95,6 @@ pub(in crate::canonical_scene::store) struct NodeSceneValidationScratchPlan {
 impl NodeSceneValidationScratchPlan {
     pub(super) fn try_new(
         counts: SceneEvidenceCounts,
-        appearance_counts: AppearanceMeteredCounts,
         deformation_counts: DeformationMeteredCounts,
         deformation_uniqueness_capacity: usize,
     ) -> Result<Self, StorePlanError> {
@@ -106,14 +108,6 @@ impl NodeSceneValidationScratchPlan {
         )
         .ok_or(StorePlanError::SizeOverflow)?;
         if [
-            (appearance_counts.image_count, counts.image_count),
-            (appearance_counts.sampler_count, counts.sampler_count),
-            (appearance_counts.texture_count, counts.texture_count),
-            (
-                appearance_counts.binding_count,
-                counts.material_binding_count,
-            ),
-            (appearance_counts.material_count, counts.material_count),
             (deformation_counts.skin_count, counts.skin_count),
             (
                 deformation_counts.logical_morph_count,
@@ -182,13 +176,8 @@ impl NodeSceneValidationScratchPlan {
                     .ok_or(StorePlanError::SizeOverflow)?,
             )
             .ok_or(StorePlanError::SizeOverflow)?;
-        let semantic_validation_work = appearance_counts
+        let semantic_validation_work = deformation_counts
             .validation_work()
-            .and_then(|work| {
-                deformation_counts
-                    .validation_work()
-                    .and_then(|deformation| work.checked_add(deformation))
-            })
             .ok_or(StorePlanError::SizeOverflow)?;
 
         Ok(Self {
@@ -196,7 +185,6 @@ impl NodeSceneValidationScratchPlan {
             light_placement_counts,
             deformation_palette_maxima,
             deformation_uniqueness_marks,
-            appearance_counts,
             deformation_counts,
             deformation_requirements,
             envelope_bytes,
@@ -215,15 +203,9 @@ impl NodeSceneValidationScratchPlan {
             .ok_or(StorePlanError::SizeOverflow)
     }
 
-    /// Remaining appearance/deformation scans; animation relations use actual table lengths.
+    /// Remaining deformation scans; migrated domains use actual table lengths.
     pub(super) const fn semantic_validation_work_units(&self) -> u64 {
         self.semantic_validation_work
-    }
-
-    pub(in crate::canonical_scene::store) const fn appearance_counts(
-        &self,
-    ) -> AppearanceMeteredCounts {
-        self.appearance_counts
     }
 
     pub(in crate::canonical_scene::store) const fn deformation_requirements(

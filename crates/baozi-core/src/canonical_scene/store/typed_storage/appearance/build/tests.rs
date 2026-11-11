@@ -10,7 +10,7 @@ use crate::canonical_scene::store::production::{
     AppearanceAuthoringBatch, AuthoringRange, CanonicalAuthoringControl, ImageAuthoring,
     ImageLocalId, MaterialAuthoring, MaterialBindingAuthoring, ResourceIdentityLocalId,
     ResourceSnapshotAuthoring, ResourceSnapshotAuthoringTable, SamplerAuthoring, SamplerLocalId,
-    TextureAuthoring, TextureLocalId, validate_appearance_batch_with_control,
+    TextureAuthoring, TextureLocalId,
 };
 use crate::extension::ExtensionMediaType;
 use crate::image::{MipmapFilter, TexelFilter, TextureAddressMode};
@@ -130,7 +130,7 @@ fn full_factors() -> MaterialFactors {
         ))
 }
 
-fn with_fixture<T>(action: impl FnOnce(&ValidatedAppearanceBatch<'_, u64>) -> T) -> T {
+fn with_fixture<T>(action: impl FnOnce(&AppearanceConstruction<'_>) -> T) -> T {
     let image_a = vec![0_u8, 255, 7];
     let resource_bytes = vec![42_u8, 128, 0, 99];
     let image_c = vec![3_u8, 1];
@@ -264,7 +264,7 @@ fn with_fixture<T>(action: impl FnOnce(&ValidatedAppearanceBatch<'_, u64>) -> T)
         material
     });
     let mut control = AuthoringControl;
-    let batch = validate_appearance_batch_with_control(
+    let batch = AppearanceConstruction::measure(
         AppearanceAuthoringBatch::new(&images, &samplers, &textures, &bindings, &materials),
         ResourceSnapshotAuthoringTable::new(1, &snapshots),
         SceneValidationLimits::default(),
@@ -359,12 +359,14 @@ fn assert_factor_bits(actual: MaterialFactors, expected: MaterialFactors) {
 #[test]
 fn build_owns_resolved_images_and_compact_text_in_source_order_with_exact_work() {
     let (storage, plan, rows_control, payload_control) = with_fixture(|batch| {
-        let plan = AppearanceStoragePlan::new(batch).unwrap();
+        let plan = batch.storage_plan();
         assert_eq!(plan.row_counts(), [3, 2, 3, 4, 5]);
         assert_eq!(plan.payload_counts(), [9, 45]);
         assert_eq!(plan.rows_work().unwrap(), 17);
         assert_eq!(plan.payload_work().unwrap(), 66);
         assert_eq!(plan.work().unwrap(), 83);
+        assert_eq!(batch.construction_work(), 95);
+        assert_eq!(batch.scratch_bytes(), 0);
         assert_eq!(
             plan.rows_capacities()
                 .unwrap()
@@ -382,8 +384,8 @@ fn build_owns_resolved_images_and_compact_text_in_source_order_with_exact_work()
         let mut built = None;
         let observed = allocation_counter::measure(|| {
             built = Some((
-                plan.build_rows(batch, &mut rows_control).unwrap(),
-                plan.build_payloads(batch, &mut payload_control).unwrap(),
+                batch.build_rows(&mut rows_control).unwrap(),
+                batch.build_payloads(&mut payload_control).unwrap(),
             ));
         });
         let ((rows, row_bytes, row_allocations), (payloads, payload_bytes, payload_allocations)) =
@@ -607,15 +609,15 @@ fn build_owns_resolved_images_and_compact_text_in_source_order_with_exact_work()
 #[test]
 fn each_row_action_releases_partial_rows_on_error_and_unwind() {
     with_fixture(|batch| {
-        let plan = AppearanceStoragePlan::new(batch).unwrap();
+        let plan = batch.storage_plan();
         for before in 0..usize::try_from(plan.rows_work().unwrap()).unwrap() {
             let mut control = Control {
                 reject_before: Some(before),
                 ..Control::default()
             };
             let allocations = allocation_counter::measure(|| {
-                assert!(matches!(plan.build_rows(batch, &mut control),
-                    Err(TypedStorageBuildError::Control(Interrupted(completed))) if completed == before));
+                assert!(matches!(batch.build_rows(&mut control),
+                    Err(AppearanceStorageBuildError::Storage(TypedStorageBuildError::Control(Interrupted(completed)))) if completed == before));
             });
             assert_eq!(control.completed, before);
             assert_eq!(control.string_completed, 0);
@@ -626,8 +628,7 @@ fn each_row_action_releases_partial_rows_on_error_and_unwind() {
                 ..Control::default()
             };
             let allocations = allocation_counter::measure(|| {
-                let result =
-                    catch_unwind(AssertUnwindSafe(|| plan.build_rows(batch, &mut control)));
+                let result = catch_unwind(AssertUnwindSafe(|| batch.build_rows(&mut control)));
                 assert!(result.is_err());
                 drop(result);
             });
@@ -642,16 +643,16 @@ fn each_row_action_releases_partial_rows_on_error_and_unwind() {
 #[test]
 fn each_payload_descriptor_byte_and_string_action_releases_buffers_on_error_and_unwind() {
     with_fixture(|batch| {
-        let plan = AppearanceStoragePlan::new(batch).unwrap();
+        let plan = batch.storage_plan();
         for before in 0..usize::try_from(plan.payload_work().unwrap()).unwrap() {
             let mut control = Control {
                 reject_before: Some(before),
                 ..Control::default()
             };
             let allocations = allocation_counter::measure(|| {
-                let rows = plan.build_rows(batch, Control::default()).unwrap().0;
-                assert!(matches!(plan.build_payloads(batch, &mut control),
-                    Err(TypedStorageBuildError::Control(Interrupted(completed))) if completed == before));
+                let rows = batch.build_rows(Control::default()).unwrap().0;
+                assert!(matches!(batch.build_payloads(&mut control),
+                    Err(AppearanceStorageBuildError::Storage(TypedStorageBuildError::Control(Interrupted(completed)))) if completed == before));
                 drop(rows);
             });
             assert_eq!(control.completed, before);
@@ -663,8 +664,8 @@ fn each_payload_descriptor_byte_and_string_action_releases_buffers_on_error_and_
             };
             let allocations = allocation_counter::measure(|| {
                 let result = catch_unwind(AssertUnwindSafe(|| {
-                    let rows = plan.build_rows(batch, Control::default()).unwrap().0;
-                    let payloads = plan.build_payloads(batch, &mut control).unwrap().0;
+                    let rows = batch.build_rows(Control::default()).unwrap().0;
+                    let payloads = batch.build_payloads(&mut control).unwrap().0;
                     BuiltAppearance { rows, payloads }
                 }));
                 assert!(result.is_err());
@@ -680,7 +681,7 @@ fn each_payload_descriptor_byte_and_string_action_releases_buffers_on_error_and_
 #[test]
 fn initialized_footprint_counts_inline_fields_once_and_excludes_spare_capacity() {
     with_fixture(|batch| {
-        let plan = AppearanceStoragePlan::new(batch).unwrap();
+        let plan = batch.storage_plan();
         let expected = (std::mem::size_of::<AppearanceStorage>()
             + std::mem::size_of::<AppearanceRows>()
             + std::mem::size_of::<AppearancePayloads>()
@@ -693,8 +694,8 @@ fn initialized_footprint_counts_inline_fields_once_and_excludes_spare_capacity()
             + 45) as u64;
         assert_eq!(plan.canonical_bytes().unwrap(), expected);
         let mut storage = BuiltAppearance {
-            rows: plan.build_rows(batch, Control::default()).unwrap().0,
-            payloads: plan.build_payloads(batch, Control::default()).unwrap().0,
+            rows: batch.build_rows(Control::default()).unwrap().0,
+            payloads: batch.build_payloads(Control::default()).unwrap().0,
         };
         storage.rows.images.reserve(100);
         storage.rows.materials.reserve(20);
@@ -717,14 +718,14 @@ fn initialized_footprint_counts_inline_fields_once_and_excludes_spare_capacity()
 #[test]
 fn empty_owners_have_separate_empty_capacities_and_zero_allocations_or_work() {
     let mut authoring = AuthoringControl;
-    let batch = validate_appearance_batch_with_control(
+    let batch = AppearanceConstruction::measure(
         AppearanceAuthoringBatch::empty(),
         ResourceSnapshotAuthoringTable::empty(),
         SceneValidationLimits::default(),
         &mut authoring,
     )
     .unwrap();
-    let plan = AppearanceStoragePlan::new(&batch).unwrap();
+    let plan = batch.storage_plan();
     assert_eq!(plan.row_counts(), [0; 5]);
     assert_eq!(plan.payload_counts(), [0; 2]);
     assert_eq!(
@@ -743,6 +744,8 @@ fn empty_owners_have_separate_empty_capacities_and_zero_allocations_or_work() {
     assert_eq!(plan.rows_work().unwrap(), 0);
     assert_eq!(plan.payload_work().unwrap(), 0);
     assert_eq!(plan.work().unwrap(), 0);
+    assert_eq!(batch.construction_work(), 0);
+    assert_eq!(batch.scratch_bytes(), 0);
     assert_eq!(
         plan.canonical_bytes().unwrap(),
         (std::mem::size_of::<AppearanceStorage>()
@@ -752,8 +755,8 @@ fn empty_owners_have_separate_empty_capacities_and_zero_allocations_or_work() {
     let mut control = Control::default();
     let allocations = allocation_counter::measure(|| {
         let storage = BuiltAppearance {
-            rows: plan.build_rows(&batch, &mut control).unwrap().0,
-            payloads: plan.build_payloads(&batch, &mut control).unwrap().0,
+            rows: batch.build_rows(&mut control).unwrap().0,
+            payloads: batch.build_payloads(&mut control).unwrap().0,
         };
         assert!(
             storage.rows.images.is_empty()
@@ -780,20 +783,20 @@ fn absent_and_empty_names_still_require_payload_descriptor_actions_without_alloc
         ),
     );
     let materials = [material, material.with_name(""), material];
-    let batch = validate_appearance_batch_with_control(
+    let batch = AppearanceConstruction::measure(
         AppearanceAuthoringBatch::new(&[], &[], &[], &[], &materials),
         ResourceSnapshotAuthoringTable::empty(),
         SceneValidationLimits::default(),
         &mut AuthoringControl,
     )
     .unwrap();
-    let plan = AppearanceStoragePlan::new(&batch).unwrap();
+    let plan = batch.storage_plan();
     assert_eq!(plan.rows_work().unwrap(), 3);
     assert_eq!(plan.payload_work().unwrap(), 3);
     assert_eq!(plan.work().unwrap(), 6);
     assert_eq!(plan.name_bytes(), 0);
     let mut rows_control = Control::default();
-    let rows = plan.build_rows(&batch, &mut rows_control).unwrap().0;
+    let rows = batch.build_rows(&mut rows_control).unwrap().0;
     assert_eq!(rows.materials[0].name, None);
     assert_eq!(
         rows.materials[1].name,
@@ -805,7 +808,7 @@ fn absent_and_empty_names_still_require_payload_descriptor_actions_without_alloc
 
     let mut payload_control = Control::default();
     let allocations = allocation_counter::measure(|| {
-        let payloads = plan.build_payloads(&batch, &mut payload_control).unwrap().0;
+        let payloads = batch.build_payloads(&mut payload_control).unwrap().0;
         assert!(payloads.image_bytes.is_empty());
         assert!(payloads.text.is_empty());
         assert_eq!(
@@ -823,8 +826,8 @@ fn absent_and_empty_names_still_require_payload_descriptor_actions_without_alloc
             ..Control::default()
         };
         let allocations = allocation_counter::measure(|| {
-            assert!(matches!(plan.build_payloads(&batch, &mut control),
-                Err(TypedStorageBuildError::Control(Interrupted(completed))) if completed == before));
+            assert!(matches!(batch.build_payloads(&mut control),
+                Err(AppearanceStorageBuildError::Storage(TypedStorageBuildError::Control(Interrupted(completed)))) if completed == before));
         });
         assert_eq!(control.completed, before);
         assert_eq!(control.string_completed, 0);
@@ -833,7 +836,7 @@ fn absent_and_empty_names_still_require_payload_descriptor_actions_without_alloc
 }
 
 #[test]
-fn checked_shape_is_lean_and_stale_plan_fails_before_allocation() {
+fn checked_shape_describes_capacity_without_an_independent_build_entry() {
     assert!(
         std::mem::size_of::<AppearanceStoragePlan>() < std::mem::size_of::<[CapacityPlan; 7]>()
     );
@@ -846,26 +849,4 @@ fn checked_shape_is_lean_and_stale_plan_fails_before_allocation() {
         AppearanceStoragePlan::canonical_bytes_for_shape([u64::MAX; 5], [u64::MAX; 2]),
         Err(StorePlanError::SizeOverflow)
     ));
-    with_fixture(|batch| {
-        let original = AppearanceStoragePlan::new(batch).unwrap();
-        for incorrect in [
-            AppearanceStoragePlan::for_shape([3, 2, 3, 3, 5], original.payload_counts()).unwrap(),
-            AppearanceStoragePlan::for_shape(original.row_counts(), [9, 44]).unwrap(),
-        ] {
-            let mut control = Control::default();
-            let allocations = allocation_counter::measure(|| {
-                assert!(matches!(
-                    incorrect.build_rows(batch, &mut control),
-                    Err(TypedStorageBuildError::Invariant)
-                ));
-                assert!(matches!(
-                    incorrect.build_payloads(batch, &mut control),
-                    Err(TypedStorageBuildError::Invariant)
-                ));
-            });
-            assert_eq!(control.completed, 0);
-            assert_eq!(control.string_completed, 0);
-            assert_eq!(allocations.count_total, 0);
-        }
-    });
 }

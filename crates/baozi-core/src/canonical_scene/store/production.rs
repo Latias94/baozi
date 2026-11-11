@@ -13,6 +13,10 @@ pub(super) use super::typed_storage::animation::error::{
     AnimationAuthoringLimit, AnimationAuthoringSemanticError, AnimationRateKind,
     AnimationSamplePart,
 };
+pub(super) use super::typed_storage::appearance::construction::AppearanceConstruction;
+pub(super) use super::typed_storage::appearance::error::{
+    AppearanceAuthoringFailure, AppearanceAuthoringLimit, AppearanceAuthoringSemanticError,
+};
 pub(super) use super::typed_storage::geometry::error::{
     GeometryAuthoringFailure, GeometryAuthoringLimit, GeometryAuthoringSemanticError,
 };
@@ -84,10 +88,6 @@ pub(super) use input::spatial::{CameraLocalId, LightLocalId, SpatialAuthoringBat
 #[cfg(test)]
 pub(super) use input::{NodeAuthoringNode, NodeLocalId, NodeParent};
 pub(super) use input::{Presence, SceneAuthoringBatch};
-pub(super) use plan::appearance::{
-    AppearanceAuthoringFailure, ValidatedAppearanceBatch, validate_appearance_batch_with_control,
-};
-pub(super) use plan::appearance::{AppearanceAuthoringLimit, AppearanceAuthoringSemanticError};
 pub(super) use plan::deformation::{
     DeformationAuthoringFailure, ValidatedDeformationBatch, validate_deformation_batch_with_control,
 };

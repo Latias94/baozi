@@ -11,7 +11,7 @@ use crate::canonical_scene::store::typed_storage::build::TypedStorageBuildContro
 use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConstruction;
 use crate::canonical_scene::store::typed_storage::profile::construction::ProfileConstruction;
 
-use super::super::plan::appearance::validate_appearance_batch_with_control;
+use super::super::AppearanceConstruction;
 use super::super::plan::deformation::validate_deformation_batch_with_control;
 use super::super::plan::spatial::validate_spatial_batch_with_control;
 use super::super::scene::{
@@ -401,7 +401,7 @@ fn scene_aggregate_accepts_exact_limits_and_rejects_each_one_short() {
             .expect("empty spatial domain validates independently");
     let node_batch = validate(Presence::Present(&roots), &nodes, defaults, &mut control)
         .expect("node domain validates independently");
-    let appearance_batch = validate_appearance_batch_with_control(
+    let appearance_batch = AppearanceConstruction::measure(
         appearance_input,
         super::super::ResourceSnapshotAuthoringTable::empty(),
         defaults,
@@ -437,11 +437,11 @@ fn scene_aggregate_accepts_exact_limits_and_rejects_each_one_short() {
         nodes: u32::try_from(node_batch.canonical_index_by_local().len()).unwrap(),
         cameras: spatial_batch.camera_count(),
         lights: spatial_batch.light_count(),
-        images: appearance_batch.row_counts()[0] as u32,
-        samplers: appearance_batch.row_counts()[1] as u32,
-        textures: appearance_batch.row_counts()[2] as u32,
-        texture_bindings: appearance_batch.row_counts()[3] as u32,
-        materials: appearance_batch.row_counts()[4] as u32,
+        images: appearance_input.images().len() as u32,
+        samplers: appearance_input.samplers().len() as u32,
+        textures: appearance_input.textures().len() as u32,
+        texture_bindings: appearance_input.bindings().len() as u32,
+        materials: appearance_input.materials().len() as u32,
         logical_meshes: u32::try_from(geometry.logical_meshes.len()).unwrap(),
         primitives: u32::try_from(geometry.primitives.len()).unwrap(),
         attributes: u32::try_from(geometry.attributes.len()).unwrap(),
@@ -507,7 +507,7 @@ fn scene_aggregate_accepts_exact_limits_and_rejects_each_one_short() {
     let work = checked_total([
         spatial_batch.validation_work(),
         node_batch.validation_work(),
-        appearance_batch.validation_work(),
+        appearance_batch.construction_work(),
         geometry_work,
         deformation_batch.validation_work(),
         animation_batch.construction_work(),
@@ -544,8 +544,9 @@ fn scene_aggregate_accepts_exact_limits_and_rejects_each_one_short() {
         .expect("spatial metrics fit the exact Scene limits");
     let appearance_limits = appearance_limits_after_nodes(&node_batch, node_limits)
         .expect("node metrics fit the exact Scene limits");
-    let geometry_limits = geometry_limits_after_appearance(&appearance_batch, appearance_limits)
-        .expect("appearance metrics fit the remaining Scene limits");
+    let geometry_limits =
+        geometry_limits_after_appearance(appearance_metrics(&appearance_batch), appearance_limits)
+            .expect("appearance metrics fit the remaining Scene limits");
     let deformation_limits = deformation_limits_after_geometry(geometry_metrics, geometry_limits)
         .expect("geometry metrics fit the remaining Scene limits");
     let animation_limits =
@@ -624,7 +625,6 @@ fn scene_aggregate_accepts_exact_limits_and_rejects_each_one_short() {
 
     drop(deformation_batch);
     drop(geometry);
-    drop(appearance_batch);
     drop(node_batch);
     drop(spatial_batch);
     assert_eq!(control.live.get(), 0);

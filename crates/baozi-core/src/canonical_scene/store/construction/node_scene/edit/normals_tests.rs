@@ -449,6 +449,7 @@ fn retain_controlled_edit(
             ).map_err(|failure| match failure {
                 crate::canonical_scene::store::validation::NodeSceneValidationFailure::Control(cause) => cause.into(),
                 crate::canonical_scene::store::validation::NodeSceneValidationFailure::Geometry(_)
+            | crate::canonical_scene::store::validation::NodeSceneValidationFailure::Appearance(_)
             | crate::canonical_scene::store::validation::NodeSceneValidationFailure::Profile(_)
             | crate::canonical_scene::store::validation::NodeSceneValidationFailure::Animation(_) => StoreRuntimeError::ConstructionInvariantUnverified,
             })?

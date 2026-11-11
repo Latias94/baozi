@@ -34,9 +34,8 @@ where
         }
         Rejection::GeometryAuthoring(GeometryAuthoringFailure::Semantic(cause))
         | Rejection::GeometryRelations(cause) => geometry_validation_error(cause),
-        Rejection::AppearanceAuthoring(AppearanceAuthoringFailure::Semantic(cause)) => {
-            appearance_validation_error(cause)
-        }
+        Rejection::AppearanceAuthoring(AppearanceAuthoringFailure::Semantic(cause))
+        | Rejection::AppearanceRelations(cause) => appearance_validation_error(cause),
         Rejection::DeformationAuthoring(DeformationAuthoringFailure::Semantic(cause)) => {
             deformation_validation_error(cause)
         }
@@ -662,14 +661,11 @@ pub(super) fn appearance_validation_error(
                 AppearanceAuthoringLimit::SemanticCells => SceneValidationLimit::SemanticCells,
                 AppearanceAuthoringLimit::CanonicalBytes => SceneValidationLimit::CanonicalBytes,
                 AppearanceAuthoringLimit::Work => SceneValidationLimit::Work,
-                AppearanceAuthoringLimit::ScratchBytes => SceneValidationLimit::ScratchBytes,
             },
             actual: *actual,
             maximum: *maximum,
         },
-        Source::AccountingOverflow { .. }
-        | Source::ScratchCapacity { .. }
-        | Source::ScratchAllocation { .. } => return None,
+        Source::AccountingOverflow { .. } => return None,
     })
 }
 

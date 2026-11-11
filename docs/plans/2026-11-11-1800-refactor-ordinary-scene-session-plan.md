@@ -214,6 +214,22 @@ construction interface; it has no claimed speedup for the static comparison inpu
 profile then remove costs actually exercised by those inputs. Only the last domain's migration
 retires the complete old central plan/proof, rather than fabricating it for unaffected callers.
 
+The final integration must carry the existing Scene work remainder through actual relation sizing,
+scratch initialization and closure, before those actions execute. Current construction aggregate
+checks and the separate final-validation work amount do not yet form that cumulative Core envelope;
+the original Operation ledger still enforces its one hard total. Extend the existing checked
+remainder arithmetic when deleting the last central plan, without a second ledger or full allowance
+per domain. Emit Validate before data-sized relation sizing, using an unknown progress total when
+necessary. Exact and one-short cumulative Core limits need a focused regression independent of the
+Operation's larger test limit.
+
+After appearance, implement the deformation and node/spatial leaves as one final S3 integration.
+Their source-bound writers and actual relations have disjoint implementation scopes; the parent
+wires the one lexical constructor, readers, changed edits and final relation scratch. This avoids
+adding an intermediate deformation-to-old-central-plan adapter that the immediately following
+node/spatial cut would delete. Delete the last full plan/proof only when all real consumers have
+moved; qualify this integrated runtime against the committed appearance runtime.
+
 The animation subdomain implements this cut; its
 [qualification](../reviews/2026-11-12-checked-animation-construction.md) records the source-bound
 measurement/writer, actual destination relations, both finite consumers and deletion of the old
@@ -227,9 +243,13 @@ normalizes directly into final owner buckets, and closes actual destination addr
 depth/count mirrors or inherited validation work. Its
 [qualification](../reviews/2026-11-12-checked-profile-construction.md) records 3,702 passing
 workspace tests and two ordinary rounds with zero repeated gains or regressions; 19/55 endpoints
-remain above 3x Assimp in each round. Remaining domains still use their current mechanisms until
-their own complete migration. The action contract is v11; full S3 and final performance acceptance
-stay open.
+remain above 3x Assimp in each round. Appearance now binds original resource snapshots, checks
+local values while writing the two real owners, and closes only actual targets and binding
+ownership. Its [qualification](../reviews/2026-11-12-checked-appearance-construction.md) records
+3,714 passing workspace tests and two ordinary rounds with zero repeated gains or regressions;
+20/55 endpoints remain above 3x Assimp in each round. Remaining domains still use their current
+mechanisms until the final integrated cut. The action contract is v12; full S3 and final performance
+acceptance stay open.
 
 ### S4. Simplify resource and detection records at their product boundary
 

@@ -10,6 +10,7 @@ use baozi_operation::__retained_store_integration::authority::StoreOutputLineage
 use baozi_operation::{StorePlanError, StoreRuntimeError};
 use thiserror::Error;
 
+pub(in crate::canonical_scene::store) mod appearance;
 pub(crate) mod edit;
 mod geometry;
 mod materialization;
@@ -54,7 +55,6 @@ const NODE_SCENE_PLANNING_REJECTION_CODE: u32 = 0x5343_110a;
 #[derive(Clone, Copy)]
 struct NodeSceneBuildFaults {
     alter_first_authored_transform: bool,
-    appearance: Option<test_support::AppearanceBuildFault>,
     spatial: Option<test_support::SpatialBuildFault>,
     deformation: Option<test_support::DeformationBuildFault>,
     panic_central_validator: bool,
@@ -65,7 +65,6 @@ impl NodeSceneBuildFaults {
     const fn none() -> Self {
         Self {
             alter_first_authored_transform: false,
-            appearance: None,
             spatial: None,
             deformation: None,
             panic_central_validator: false,
@@ -82,13 +81,6 @@ impl NodeSceneBuildFaults {
     const fn altered_spatial(fault: test_support::SpatialBuildFault) -> Self {
         Self {
             spatial: Some(fault),
-            ..Self::none()
-        }
-    }
-
-    const fn altered_appearance(fault: test_support::AppearanceBuildFault) -> Self {
-        Self {
-            appearance: Some(fault),
             ..Self::none()
         }
     }
@@ -139,6 +131,8 @@ where
     SceneRelations(#[source] SceneAuthoringAggregateError),
     #[error("geometry relations rejected the actual Scene tables")]
     GeometryRelations(#[source] super::super::production::GeometryAuthoringSemanticError),
+    #[error("appearance relations rejected the actual Scene tables")]
+    AppearanceRelations(#[source] super::super::production::AppearanceAuthoringSemanticError),
     #[error("animation relations rejected the actual Scene tables")]
     AnimationRelations(#[source] super::super::production::AnimationAuthoringSemanticError),
     #[error("profile relations rejected the actual Scene tables")]
@@ -157,7 +151,9 @@ where
         match self {
             Self::SpatialAuthoring(_) => NODE_SCENE_SPATIAL_AUTHORING_REJECTION_CODE,
             Self::NodeAuthoring(_) => NODE_SCENE_NODE_AUTHORING_REJECTION_CODE,
-            Self::AppearanceAuthoring(_) => NODE_SCENE_APPEARANCE_AUTHORING_REJECTION_CODE,
+            Self::AppearanceAuthoring(_) | Self::AppearanceRelations(_) => {
+                NODE_SCENE_APPEARANCE_AUTHORING_REJECTION_CODE
+            }
             Self::GeometryAuthoring(_) | Self::GeometryRelations(_) => {
                 NODE_SCENE_GEOMETRY_AUTHORING_REJECTION_CODE
             }

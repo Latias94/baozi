@@ -312,11 +312,6 @@ impl TextureChannelSwizzle {
             .get(..usize::from(self.lane_count))
             .is_some_and(|channels| Self::try_new(channels).is_ok())
     }
-
-    #[cfg(test)]
-    pub(crate) fn corrupt_lane_count_for_test(&mut self, count: u8) {
-        self.lane_count = count;
-    }
 }
 
 /// Why a fixed channel swizzle was rejected.
@@ -681,7 +676,7 @@ pub enum AppearanceLimitDimension {
 }
 
 /// Why material or texture-binding semantics could not be admitted.
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum AppearanceBuildError {
     #[error("{shading:?} material requires factor group {required:?}")]
     MissingFactorGroup {

@@ -11,12 +11,65 @@ use crate::canonical_scene::store::production::{
     ImageAuthoring, ImageLocalId, MaterialAuthoring, MaterialBindingAuthoring, SamplerAuthoring,
     SamplerLocalId, TextureAuthoring, TextureLocalId,
 };
-use crate::canonical_scene::store::typed_storage::appearance::validation::AppearanceMeteredCounts;
+use crate::canonical_scene::store::typed_storage::appearance::relations::appearance_relation_work;
 use crate::canonical_scene::store::typed_storage::edit::space::SceneSpacePlan;
 use crate::space_conversion::{SpaceConversion, TargetSpace};
 use crate::{SamplerState, Vec3};
 
 fn source_appearance(account: &PhysicalStorageAccount, nonzero: bool) -> NodeSceneSuccessParts {
+    source_appearance_geometry(account, nonzero, false)
+}
+
+fn source_appearance_geometry(
+    account: &PhysicalStorageAccount,
+    nonzero: bool,
+    with_geometry: bool,
+) -> NodeSceneSuccessParts {
+    use crate::canonical_scene::store::production::{
+        GeometryAttributeAuthoring, GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring,
+        GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, LogicalMeshLocalId,
+        LogicalMorphAuthoring, MeshInstanceDeformationAuthoring, PrimitiveDeformationAuthoring,
+    };
+    let attributes = [GeometryAttributeAuthoring::f32(
+        crate::attribute::AttributeSemantic::Position,
+        crate::attribute::AttributeDomain::Vertex,
+        3,
+        &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        Presence::Absent,
+    )];
+    let primitives = [GeometryPrimitiveAuthoring::new(
+        GeometryTopologyAuthoring::TriangleList,
+        Presence::Absent,
+        crate::MaterialAssignment::Unspecified,
+        AuthoringRange::new(0, 1),
+    )];
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+    let instances = [GeometryMeshInstanceAuthoring::new(
+        NodeLocalId::new(0),
+        LogicalMeshLocalId::new(0),
+    )];
+    let logical_morphs = [LogicalMorphAuthoring::new(AuthoringRange::new(0, 0), &[])];
+    let primitive_deformations = [PrimitiveDeformationAuthoring::new(Presence::Absent, &[])];
+    let instance_deformations = [MeshInstanceDeformationAuthoring::new(
+        Presence::Absent,
+        Presence::Absent,
+    )];
+    let geometry = if with_geometry {
+        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances)
+    } else {
+        GeometryAuthoringBatch::empty()
+    };
+    let deformation = if with_geometry {
+        DeformationAuthoringBatch::new(
+            &[],
+            &[],
+            &logical_morphs,
+            &primitive_deformations,
+            &instance_deformations,
+        )
+    } else {
+        DeformationAuthoringBatch::empty()
+    };
     let images = [ImageAuthoring::encoded(
         &[0xde, 0xad, 0xbe, 0xef],
         Presence::Absent,
@@ -93,8 +146,22 @@ fn source_appearance(account: &PhysicalStorageAccount, nonzero: bool) -> NodeSce
     )];
     // Distinct markers make own+Scene parent unions observable, even though the observed
     // document is shared. No test-only retained owner is constructed.
-    let provenance = owners.map(|_| ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(0)));
-    let markers: [_; 12] = std::array::from_fn(|index| [ProvenanceLocalId::new(index as u32)]);
+    let mut owners = owners.to_vec();
+    if with_geometry {
+        owners.extend([
+            ProfileOwner::LogicalMesh(0),
+            ProfileOwner::Primitive(0),
+            ProfileOwner::Attribute(0),
+            ProfileOwner::MeshInstance(0),
+        ]);
+    }
+    let provenance: Vec<_> = owners
+        .iter()
+        .map(|_| ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(0)))
+        .collect();
+    let markers: Vec<_> = (0..owners.len())
+        .map(|index| [ProvenanceLocalId::new(index as u32)])
+        .collect();
     let owners: Vec<_> = owners
         .into_iter()
         .zip(&markers)
@@ -104,8 +171,8 @@ fn source_appearance(account: &PhysicalStorageAccount, nonzero: bool) -> NodeSce
         SpatialAuthoringBatch::new(&SceneSpace::STANDARD_TARGET, &[], &[]),
         single_trs_batch(),
         appearance,
-        GeometryAuthoringBatch::empty(),
-        DeformationAuthoringBatch::empty(),
+        geometry,
+        deformation,
         AnimationAuthoringBatch::empty(),
         ProfileAuthoringBatch::new(
             LineageAuthoringBatch::new(&resources, &sources, &provenance, &owners),
@@ -201,15 +268,17 @@ fn changed_lengths_retain_only_rows_and_rebind_exact_owners_to_own_and_scene_par
         8.0
     );
     assert_eq!(after.rows.as_ref().bindings[0].strength.get(), -4.0);
-    let counts =
-        AppearanceMeteredCounts::for_storage(after.rows.as_ref(), after.payloads.as_ref()).unwrap();
+    assert_eq!(appearance_relation_work(after.rows.as_ref()), Some(8));
+    let mut relations = Control::default();
     assert!(
         after
             .rows
             .as_ref()
-            .validate(after.payloads.as_ref(), &mut Control::default(), counts)
+            .validate_relations(&mut relations)
+            .unwrap()
             .unwrap()
     );
+    assert_eq!(relations.0, 8);
     for owner in [
         CanonicalProfileOwner::Material(0),
         CanonicalProfileOwner::TextureBinding(0),
@@ -324,10 +393,86 @@ fn unchanged_lengths_share_both_owners_and_equal_bytes_cannot_substitute_payload
         source.scene.tables.appearance.payloads.as_ref(),
         output.output().appearance.payloads.as_ref()
     ));
+    let mut relations = Control::default();
+    assert!(
+        output
+            .output()
+            .appearance
+            .rows
+            .as_ref()
+            .validate_relations(&mut relations)
+            .unwrap()
+            .unwrap()
+    );
+    assert_eq!(relations.0, 8);
     drop(source);
     drop(sibling);
     drop(output);
     drop(invocation_root_2);
+    assert_eq!(account.snapshot().live_retained_allocations(), 0);
+    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+}
+
+#[test]
+fn selected_edit_shares_both_appearance_owners_and_closes_relations_after_source_drop() {
+    let factory = test_factory();
+    let account = test_account(&factory, 1_024);
+    let source = source_appearance_geometry(&account, true, true);
+    let mut mappings = Vec::with_capacity(1);
+    let normals = [[0.0, 0.0, 1.0]; 3];
+    let mut replacement = SceneGeometryReplacement::new(crate::identity::PrimitiveId::new(
+        crate::identity::LogicalMeshId::new(source.scene.generation, 0),
+        0,
+    ));
+    replacement.normals = Some(VectorValues::F32(&normals));
+    replacement.normal_domain = crate::attribute::AttributeDomain::Vertex;
+    let edits = [replacement];
+    let geometry = GeometrySelectionPlan::try_new(
+        source.scene.read_geometry(),
+        &edits,
+        SceneGeometryPlanScratch::for_test(&mut mappings),
+        &mut Control::default(),
+    )
+    .unwrap();
+    let pending = BoundPendingNodeSceneEdit::try_selected_geometry(
+        &source.scene,
+        geometry,
+        OptionsDigest::sha256([54; 32]),
+        &mut || Ok(()),
+    )
+    .unwrap();
+    let mut invocation_root =
+        crate::canonical_scene::store::construction::SceneInvocationRoot::new();
+    let output = retain_edit(&mut invocation_root, pending);
+    assert!(std::ptr::eq(
+        source.scene.tables.appearance.rows.as_ref(),
+        output.output().appearance.rows.as_ref()
+    ));
+    assert!(std::ptr::eq(
+        source.scene.tables.appearance.payloads.as_ref(),
+        output.output().appearance.payloads.as_ref()
+    ));
+    drop(source);
+    let appearance = &output.output().appearance;
+    assert_eq!(
+        appearance.payloads.as_ref().image_bytes,
+        [0xde, 0xad, 0xbe, 0xef]
+    );
+    assert_eq!(appearance.rows.as_ref().bindings[0].strength.get(), -2.0);
+    assert_eq!(appearance_relation_work(appearance.rows.as_ref()), Some(8));
+    let mut relations = Control::default();
+    assert!(
+        appearance
+            .rows
+            .as_ref()
+            .validate_relations(&mut relations)
+            .unwrap()
+            .unwrap()
+    );
+    assert_eq!(relations.0, 8);
+    drop(output);
+    drop(invocation_root);
+    assert!(!account.snapshot().poisoned());
     assert_eq!(account.snapshot().live_retained_allocations(), 0);
     assert_eq!(account.snapshot().live_retained_bytes(), 0);
 }

@@ -457,3 +457,88 @@ fn late_profile_rejection_releases_geometry_built_before_deformation() {
     drop(finished);
     assert_eq!(factory.snapshot().live_accounts(), 0);
 }
+
+#[test]
+fn direct_appearance_relation_failure_preserves_coordinate_and_draft_owners() {
+    use crate::canonical_scene::store::production::{
+        ImageLocalId, SamplerLocalId, TextureAuthoring,
+    };
+
+    let validation_events = std::sync::Arc::new(AtomicU64::new(0));
+    let observed = validation_events.clone();
+    let control = OperationControl::default().with_progress_observer(
+        move |event: ProgressEvent<SceneConstructionPhase, SceneConstructionUnit>| {
+            if event.phase() == SceneConstructionPhase::Validation {
+                observed.fetch_add(1, Ordering::Relaxed);
+            }
+            ProgressDecision::Continue
+        },
+    );
+    let (factory, mut operation) = operation(control);
+    let physical_before = operation.account().snapshot();
+    let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
+    let nodes = single_trs_batch();
+    let textures = [TextureAuthoring::new(
+        ImageLocalId::new(7),
+        SamplerLocalId::new(0),
+    )];
+    let appearance = AppearanceAuthoringBatch::new(&[], &[], &textures, &[], &[]);
+    let geometry = GeometryAuthoringBatch::empty();
+    let deformation = DeformationAuthoringBatch::empty();
+    let animation = AnimationAuthoringBatch::empty();
+    let profile = profile_fixture(spatial, nodes, appearance, geometry, deformation, animation);
+    let construction = SceneConstruction::try_new(
+        SceneAuthoringBatch::new(
+            spatial,
+            nodes,
+            appearance,
+            geometry,
+            deformation,
+            animation,
+            profile.batch(),
+        ),
+        SceneValidationLimits::default(),
+    )
+    .unwrap();
+    let rejection = operation
+        .with_output_execution(|execution| {
+            construction.materialize(
+                execution,
+                SceneConstructionPhase::Validation,
+                SceneConstructionUnit::WorkUnits,
+            )
+        })
+        .err()
+        .expect("actual texture relation must reject the original image target");
+    assert_eq!(validation_events.load(Ordering::Relaxed), 1);
+    assert!(rejection.is_draft_built());
+    assert!(rejection.is_authoring_rejection());
+    assert!(matches!(
+        rejection.scene_validation_error(),
+        Some(crate::SceneValidationError::TextureImageOutOfRange {
+            texture: 0,
+            image: 7,
+            image_count: 0,
+        })
+    ));
+    assert_eq!(
+        operation.account().snapshot().live_retained_bytes(),
+        physical_before.live_retained_bytes()
+    );
+    assert_eq!(
+        operation.account().snapshot().live_retained_allocations(),
+        physical_before.live_retained_allocations()
+    );
+    let finished = operation
+        .finish_output::<(), ()>(
+            None,
+            Some(rejection.stable_code()),
+            final_progress(),
+            || panic!("a rejected texture cannot reserve a generation"),
+        )
+        .unwrap();
+    assert!(finished.output.is_none());
+    assert_failed_snapshot(finished.snapshot.as_ref(), finished.terminal_cause);
+    drop(finished);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
+}

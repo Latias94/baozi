@@ -299,6 +299,16 @@ instance mesh/node targets against actual destination owners. Other unmigrated d
 their current local checks. Generated unit normals, tangent signs, exact
 bit correspondence and spatial overflow/underflow remain separate obligations.
 
+Appearance construction binds the original immutable appearance input and resource snapshot table.
+It measures descriptor lengths and factor presence without a resolved-image directory or semantic
+prepass, then writes the two real row/payload owners. Image lengths, material factors, binding
+semantics and names qualify at those writes. Final appearance relations check only texture
+targets, complete material binding ownership and material-local role authority against the actual
+destination. Source identity, encoded bytes, digest ownership and all present closed material
+values remain unchanged. Selected and Space use that same final relation closure; Space also
+retains its numeric preflight and exact source/result correspondence. No full appearance scalar,
+text or private-layout scan remains.
+
 One source-bound geometry construction measures descriptor lengths and checked capacity totals,
 then consumes that same input to write actual tables. It owns no primitive/attribute descriptor
 vectors, validated batch, scratch reservation or independently pairable storage plan. Deformation
@@ -325,9 +335,9 @@ with control cost `lanes + 1`; ordinary scalar payloads retain their scalar acti
 returned rejection completes its actual
 attempt while retaining original primitive/corner or attribute/scalar/element coordinates. Work and
 polling follow the same operation's bounded action frontier; deleted preparation scans do not keep
-their historical counts. Geometry and animation final relation work is derived from actual output
+their historical counts. Geometry, appearance and animation final relation work is derived from actual output
 rows per invocation instead of inherited scalar/layout schedules. The selected-edit
-`typed-scene-preparation-actions/v11` contract describes the concrete construction, validation and publication actions.
+`typed-scene-preparation-actions/v12` contract describes the concrete construction, validation and publication actions.
 
 A node-transform edit replaces its node table and shares the unchanged geometry, spatial,
 deformation, and animation owners and both appearance children.

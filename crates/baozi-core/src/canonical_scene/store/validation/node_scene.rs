@@ -4,6 +4,7 @@
 )]
 
 use crate::canonical_scene::store::typed_storage::animation::validation::AnimationRelationError;
+use crate::canonical_scene::store::typed_storage::appearance::error::AppearanceRelationError;
 use crate::canonical_scene::store::typed_storage::geometry::relations::GeometryRelationError;
 use crate::canonical_scene::store::typed_storage::profile::relations::ProfileRelationError;
 use crate::identity::SceneGenerationId;
@@ -203,6 +204,7 @@ pub(in crate::canonical_scene::store) enum NodeSceneValidationFailure<E> {
     Animation(AnimationRelationError),
     Geometry(GeometryRelationError),
     Profile(ProfileRelationError),
+    Appearance(AppearanceRelationError),
 }
 
 impl<E> From<E> for NodeSceneValidationFailure<E> {
@@ -242,12 +244,13 @@ where
         return Ok(None);
     };
     let scratch_plan = validation_plan.scratch_plan();
-    let appearance_counts = scratch_plan.appearance_counts();
-    if !tables.appearance.rows.as_ref().validate(
-        tables.appearance.payloads.as_ref(),
-        control,
-        appearance_counts,
-    )? {
+    if !tables
+        .appearance
+        .rows
+        .as_ref()
+        .validate_relations(control)?
+        .map_err(NodeSceneValidationFailure::Appearance)?
+    {
         return Ok(None);
     }
 
@@ -308,23 +311,6 @@ where
         return Ok(None);
     }
     for (actual, expected) in [
-        (appearance_counts.image_count, expected_counts.image_count),
-        (
-            appearance_counts.sampler_count,
-            expected_counts.sampler_count,
-        ),
-        (
-            appearance_counts.texture_count,
-            expected_counts.texture_count,
-        ),
-        (
-            appearance_counts.material_count,
-            expected_counts.material_count,
-        ),
-        (
-            appearance_counts.binding_count,
-            expected_counts.material_binding_count,
-        ),
         (deformation_counts.skin_count, expected_counts.skin_count),
         (
             deformation_counts.logical_morph_count,

@@ -1510,7 +1510,8 @@ fn partially_completed_construction_respects_the_numeric_work_budget() {
         .dimension_by_semantic(STORE_DIMENSION)
         .expect("construction work evidence");
     let denied_action = work.attempted() - work.consumed();
-    assert!((1..=2).contains(&denied_action));
+    // Retained-owner admission can request several real actions together.
+    assert!(denied_action > 0);
     assert!(work.consumed() <= work_limit);
     assert!(work.attempted() > work_limit);
     assert!(work_limit - work.consumed() < denied_action);

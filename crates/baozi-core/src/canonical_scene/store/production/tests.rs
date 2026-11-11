@@ -228,7 +228,6 @@ struct TestControl {
     peak_bytes: Rc<Cell<u64>>,
     polls: u64,
     work: u64,
-    traversal_work: u64,
     last_work: Option<SceneValidationWork>,
     reserves: u64,
     resizes: u64,
@@ -241,10 +240,6 @@ struct TestControl {
 impl TestControl {
     fn peak_bytes(&self) -> u64 {
         self.peak_bytes.get()
-    }
-
-    fn traversal_work(&self) -> u64 {
-        self.traversal_work
     }
 
     fn last_work(&self) -> Option<SceneValidationWork> {
@@ -285,9 +280,6 @@ impl CanonicalAuthoringControl for TestControl {
         let result = action();
         self.work = final_work;
         self.last_work = Some(work);
-        if matches!(work, SceneValidationWork::Traversal) {
-            self.traversal_work = self.traversal_work.saturating_add(1);
-        }
         Ok(result)
     }
 

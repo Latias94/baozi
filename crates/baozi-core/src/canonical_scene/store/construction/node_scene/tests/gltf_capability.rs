@@ -1600,65 +1600,6 @@ fn with_gltf_scene_input<R>(
 }
 
 #[test]
-fn central_validation_rejects_corrupted_typed_appearance_before_generation() {
-    use super::super::NodeSceneBuildFaults;
-    use super::super::test_support::AppearanceBuildFault;
-
-    let factory = test_factory();
-    let account = test_account(&factory, 512);
-    let generation_source = AtomicU64::new(0);
-    for fault in AppearanceBuildFault::ALL {
-        with_gltf_scene_input(
-            GltfCapabilityScope::All,
-            GltfCapabilityMutation::Baseline,
-            |input| {
-                let mut invocation_root_1 =
-                    crate::canonical_scene::store::construction::SceneInvocationRoot::new();
-                let terminal = NodeSceneTestTransaction::with_account(
-                    &mut invocation_root_1,
-                    &account,
-                    test_limits(),
-                    input,
-                    SceneValidationLimits::default(),
-                )
-                .expect("typed appearance corruption fixture admission")
-                .finish_draft_with_faults(NodeSceneBuildFaults::altered_appearance(fault))
-                .expect("central appearance rejection must prepare cleanly")
-                .publish_with_generation_source_for_test(|| {
-                    SceneGenerationId::reserve_from(&generation_source)
-                })
-                .expect("central appearance rejection must publish bounded evidence");
-                let failure = rejected_scene(terminal);
-                assert_eq!(
-                    generation_source.load(std::sync::atomic::Ordering::Relaxed),
-                    0,
-                    "{fault:?}"
-                );
-                assert_eq!(
-                    terminal_failure_code(failure.ledger_evidence()),
-                    super::super::NODE_SCENE_BUILD_INVARIANT_CODE,
-                    "{fault:?}",
-                );
-                let ledger = failure.ledger_evidence();
-                assert_eq!(ledger.header().current_live_bytes(), 0, "{fault:?}");
-                assert_eq!(ledger.header().active_reservations(), 0, "{fault:?}");
-                assert_eq!(
-                    ledger
-                        .dimension_by_semantic(STORE_DIMENSION)
-                        .unwrap()
-                        .committed_canonical_output(),
-                    0,
-                    "{fault:?}",
-                );
-                drop(invocation_root_1);
-                assert_released(failure, &account);
-                assert!(!account.snapshot().poisoned(), "{fault:?}");
-            },
-        );
-    }
-}
-
-#[test]
 fn central_validation_rejects_corrupted_typed_deformation_before_generation() {
     use super::super::NodeSceneBuildFaults;
     use super::super::test_support::DeformationBuildFault;

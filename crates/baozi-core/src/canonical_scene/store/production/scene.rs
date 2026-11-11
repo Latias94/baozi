@@ -2,13 +2,12 @@ use thiserror::Error;
 
 use crate::SceneValidationLimits;
 use crate::canonical_scene::store::typed_storage::animation::build::AnimationConstruction;
+use crate::canonical_scene::store::typed_storage::appearance::construction::AppearanceConstruction;
 use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConstruction;
 use crate::canonical_scene::store::typed_storage::profile::construction::ProfileConstruction;
 
 use super::input::{Presence, SceneAuthoringBatch};
-use super::{
-    ValidatedAppearanceBatch, ValidatedDeformationBatch, ValidatedNodeBatch, ValidatedSpatialBatch,
-};
+use super::{ValidatedDeformationBatch, ValidatedNodeBatch, ValidatedSpatialBatch};
 
 /// Checks top-level count domains and input-envelope limits.
 ///
@@ -253,11 +252,11 @@ pub(in crate::canonical_scene::store) fn appearance_limits_after_nodes<R>(
     remaining_limits_after(node_metrics(nodes), limits)
 }
 
-pub(in crate::canonical_scene::store) fn geometry_limits_after_appearance<R>(
-    appearance: &ValidatedAppearanceBatch<'_, R>,
+pub(in crate::canonical_scene::store) fn geometry_limits_after_appearance(
+    appearance: SceneDomainMetrics,
     remaining_limits: SceneValidationLimits,
 ) -> Result<SceneValidationLimits, SceneAuthoringAggregateError> {
-    remaining_limits_after(appearance_metrics(appearance), remaining_limits)
+    remaining_limits_after(appearance, remaining_limits)
 }
 
 pub(in crate::canonical_scene::store) fn deformation_limits_after_geometry(
@@ -350,15 +349,15 @@ pub(in crate::canonical_scene::store) const fn node_metrics<R>(
     }
 }
 
-pub(in crate::canonical_scene::store) const fn appearance_metrics<R>(
-    appearance: &ValidatedAppearanceBatch<'_, R>,
+pub(in crate::canonical_scene::store) fn appearance_metrics(
+    appearance: &AppearanceConstruction<'_>,
 ) -> SceneDomainMetrics {
     SceneDomainMetrics {
         entities: appearance.entity_count(),
         edges: appearance.edge_count(),
         references: appearance.reference_count(),
         semantic_cells: appearance.semantic_cell_count(),
-        work: appearance.validation_work(),
+        work: appearance.construction_work(),
         canonical_bytes: appearance.canonical_bytes(),
         scratch_bytes: appearance.scratch_bytes(),
     }

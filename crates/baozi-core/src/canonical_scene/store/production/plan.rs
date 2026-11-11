@@ -3,7 +3,6 @@
     reason = "node authoring failures retain bounded control evidence inline without a failure-path allocation"
 )]
 
-pub(super) mod appearance;
 pub(super) mod deformation;
 pub(super) mod spatial;
 

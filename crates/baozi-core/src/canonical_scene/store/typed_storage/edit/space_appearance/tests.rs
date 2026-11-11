@@ -6,6 +6,7 @@ use crate::appearance::{
     TextureBlendOperation, TextureChannelSwizzle, TextureTransform, ThicknessFactors,
     TransmissionFactors,
 };
+use crate::canonical_scene::store::typed_storage::appearance::relations::appearance_relation_work;
 use crate::canonical_scene::store::typed_storage::appearance::{
     AppearancePayloads, StoredImage, StoredImageIndex, StoredSamplerIndex, StoredTexture,
     StoredTextureIndex,
@@ -22,6 +23,7 @@ use super::*;
 // + 5 bindings + 3 materials. Preflight visits only the 5 bindings and 3 materials.
 const FIXTURE_ROW_WORK: u64 = 14;
 const FIXTURE_PREFLIGHT_WORK: u64 = 8;
+const FIXTURE_RELATION_WORK: u64 = 11;
 
 #[derive(Default)]
 struct Control {
@@ -339,6 +341,60 @@ fn reflected_conversion_scales_only_thickness_and_displacement_with_exact_row_wo
         (correspondence.completed, correspondence.strings),
         (FIXTURE_ROW_WORK, 0)
     );
+    assert_eq!(
+        appearance_relation_work(&actual),
+        Some(FIXTURE_RELATION_WORK)
+    );
+    let mut relations = Control::default();
+    let allocations = allocation_counter::measure(|| {
+        assert!(actual.validate_relations(&mut relations).unwrap().unwrap());
+    });
+    assert_eq!(
+        (relations.completed, relations.strings),
+        (FIXTURE_RELATION_WORK, 0)
+    );
+    assert_eq!(allocations.count_total, 0);
+    assert_eq!(allocations.bytes_total, 0);
+}
+
+#[test]
+fn height_strength_keeps_its_bits_while_displacement_and_thickness_scale() {
+    let mut source = fixture();
+    source.bindings[2] = binding(TextureRole::Height, -f32::MAX);
+    source.bindings[4].strength = TextureStrength::try_new(-f32::from_bits(1)).unwrap();
+    source.materials[1].factors = MaterialFactors::empty()
+        .with_thickness(Some(ThicknessFactors::try_new(f32::from_bits(1)).unwrap()));
+    let capacities = shape(&source).rows_capacities().unwrap();
+    let conversion = units(0.5);
+    assert!(preflight_rows(&source, conversion, &mut Control::default()).unwrap());
+    let actual = materialize_rows(&source, conversion, capacities, &mut Control::default())
+        .unwrap()
+        .0;
+    assert!(same_binding(source.bindings[2], actual.bindings[2]));
+    assert_eq!(actual.bindings[0].strength.get(), -1.5);
+    assert_eq!(
+        actual.bindings[4].strength.get().to_bits(),
+        (-f32::from_bits(2)).to_bits()
+    );
+    assert_eq!(
+        actual.materials[1]
+            .factors
+            .thickness()
+            .unwrap()
+            .thickness()
+            .to_bits(),
+        f32::from_bits(2).to_bits()
+    );
+    assert!(
+        validate_rows_correspondence(&source, &actual, conversion, &mut Control::default())
+            .unwrap()
+    );
+    assert!(
+        actual
+            .validate_relations(&mut Control::default())
+            .unwrap()
+            .unwrap()
+    );
 }
 
 #[test]
@@ -530,6 +586,17 @@ fn later_numeric_failures_report_exact_material_or_displacement_row() {
                 if source == expected
         ));
         assert_eq!(control.completed, 5);
+        let capacities = shape(&source).rows_capacities().unwrap();
+        let mut build = Control::default();
+        let allocations = allocation_counter::measure(|| {
+            assert!(matches!(
+                materialize_rows(&source, conversion, capacities, &mut build),
+                Err(TypedStorageBuildError::Invariant)
+            ));
+        });
+        assert_eq!(build.completed, 11);
+        assert_eq!(allocations.count_current, 0);
+        assert_eq!(allocations.bytes_current, 0);
 
         let mut source = fixture();
         source.materials[2].factors = factors(value);
@@ -540,6 +607,17 @@ fn later_numeric_failures_report_exact_material_or_displacement_row() {
                 if source == expected
         ));
         assert_eq!(control.completed, 8);
+        let capacities = shape(&source).rows_capacities().unwrap();
+        let mut build = Control::default();
+        let allocations = allocation_counter::measure(|| {
+            assert!(matches!(
+                materialize_rows(&source, conversion, capacities, &mut build),
+                Err(TypedStorageBuildError::Invariant)
+            ));
+        });
+        assert_eq!(build.completed, FIXTURE_ROW_WORK);
+        assert_eq!(allocations.count_current, 0);
+        assert_eq!(allocations.bytes_current, 0);
     }
 }
 
