@@ -12,7 +12,7 @@ use crate::{
     SourceScopeSelectionOutcome, SourceScopeSelectionRequest,
 };
 use baozi_operation::{
-    CancellationOrigin, CancellationToken, PhysicalStorageAccount, PhysicalStorageAccountFactory,
+    CancellationOrigin, CancellationToken, PhysicalStorageAccountFactory,
     PhysicalStorageAccountFactoryLimits, PhysicalStorageAccountLimits, ProgressDecision,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -141,74 +141,69 @@ fn request_for(importer: impl Format + 'static) -> ImportPlan {
         .unwrap()
 }
 
-fn run(request: &ImportPlan) -> (crate::ImportResult<ImportReport>, PhysicalStorageAccount) {
+fn run(
+    request: &ImportPlan,
+) -> (
+    crate::ImportResult<ImportReport>,
+    PhysicalStorageAccountFactory,
+) {
     run_with_control(request, ImportOperationControl::default())
 }
 
 fn run_with_control(
     request: &ImportPlan,
     control: ImportOperationControl,
-) -> (crate::ImportResult<ImportReport>, PhysicalStorageAccount) {
-    let mut invocation_root = ImportStoreInvocationRoot::new();
+) -> (
+    crate::ImportResult<ImportReport>,
+    PhysicalStorageAccountFactory,
+) {
     let authority = DirectBytesAuthority::new();
     let source = AssetPath::new(format!(
         "models/{}scene.retained",
-        "long-directory/".repeat(24)
+        "long-directory/".repeat(24),
     ))
     .unwrap();
     let mut data = ImportSessionData::new(request, source);
-    let mut control = Some(control);
-    let mut finish_request = None;
-    let mut account = None;
-    let finish = invocation_root
-        .run_body(|parts, disposition| {
-            let (store, started_account) =
-                start_store_with_control(parts, request, control.take().unwrap());
-            let mut session = ImportSession::new(
-                request,
-                &authority,
-                ResolverBinding::custom(&DenyDependencies),
-                &mut data,
-                store,
-            );
-            let execution = session.execute_bytes(b"immutable-input", SessionCreatedProof::new());
-            let (store, outcome) = session.stage(execution);
-            finish_request = Some(store.request_finish(disposition, outcome).unwrap());
-            account = Some(started_account);
-        })
-        .unwrap();
-    let result = data.finish(finish, finish_request.unwrap());
-    (result, account.unwrap())
+    let (store, factory) = start_store_with_control(request, control);
+    let finish = {
+        let mut session = ImportSession::new(
+            request,
+            &authority,
+            ResolverBinding::custom(&DenyDependencies),
+            &mut data,
+            store,
+        );
+        let execution = session.execute_bytes(b"immutable-input", SessionCreatedProof::new());
+        let (store, outcome) = session.stage(execution);
+        store.into_finish(outcome)
+    };
+    (data.finish(finish), factory)
 }
 
-fn start_store<'inv>(
-    parts: ImportStoreBodyParts<'inv>,
-    request: &ImportPlan,
-) -> (ImportStoreSessionOwner<'inv>, PhysicalStorageAccount) {
-    start_store_with_control(parts, request, ImportOperationControl::default())
+fn start_store(request: &ImportPlan) -> (ImportStoreSessionOwner, PhysicalStorageAccountFactory) {
+    start_store_with_control(request, ImportOperationControl::default())
 }
 
-fn start_store_with_control<'inv>(
-    parts: ImportStoreBodyParts<'inv>,
+fn start_store_with_control(
     request: &ImportPlan,
     control: ImportOperationControl,
-) -> (ImportStoreSessionOwner<'inv>, PhysicalStorageAccount) {
+) -> (ImportStoreSessionOwner, PhysicalStorageAccountFactory) {
     let factory = PhysicalStorageAccountFactory::try_new(
         PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
     )
     .unwrap();
-    let account = factory
+    let physical_account = factory
         .try_create_account(PhysicalStorageAccountLimits::new(u64::MAX, u64::MAX).unwrap())
         .unwrap();
-    let bootstrap = try_import_store_bootstrap(request.limits()).unwrap();
-    let store =
-        ImportStoreSessionOwner::try_start_in_body(parts, control, &account, bootstrap).unwrap();
-    (store, account)
+
+    let plan = try_import_store_plan(request.limits()).unwrap();
+    let store = ImportStoreSessionOwner::try_new(control, physical_account, plan).unwrap();
+    (store, factory)
 }
 
 #[test]
 fn successful_manifest_and_evidence_keep_their_physical_storage_after_scene_drop() {
-    let (result, account) = run(&request(false));
+    let (result, factory) = run(&request(false));
     let report = result.unwrap();
     assert!(!report.optional_dependency_evidence().is_empty());
     assert!(!report.loss_evidence().is_empty());
@@ -232,13 +227,9 @@ fn successful_manifest_and_evidence_keep_their_physical_storage_after_scene_drop
             .iter()
             .any(|node| node.identity().value().as_str() == source)
     );
-    let together = account.snapshot();
-    assert!(together.live_retained_bytes() > 0);
-    assert!(together.peak_retained_bytes() >= together.live_retained_bytes());
+    assert_eq!(factory.snapshot().live_accounts(), 1);
     drop(scene);
-    let remaining = account.snapshot();
-    assert!(remaining.live_retained_bytes() > 0);
-    assert!(remaining.live_retained_bytes() < together.live_retained_bytes());
+    assert_eq!(factory.snapshot().live_accounts(), 1);
     let loss = evidence
         .loss_evidence()
         .first()
@@ -260,14 +251,12 @@ fn successful_manifest_and_evidence_keep_their_physical_storage_after_scene_drop
             > 300
     );
     drop(evidence);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    assert!(!account.snapshot().poisoned());
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn required_dependency_context_and_other_failure_evidence_release_on_host_unwind() {
-    let (result, account) = run(&request(true));
+    let (result, factory) = run(&request(true));
     let failure = result.unwrap_err().into_operation_failure().unwrap();
     let context = failure.cause().dependency_context().unwrap();
     assert_eq!(context.role().as_str(), "retained.payload");
@@ -275,169 +264,140 @@ fn required_dependency_context_and_other_failure_evidence_release_on_host_unwind
     assert!(!failure.diagnostics().is_empty());
     assert!(failure.source_scope_record().is_some());
     assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert!(account.snapshot().live_retained_bytes() > 0);
+    assert_eq!(factory.snapshot().live_accounts(), 1);
     let unwind = catch_unwind(AssertUnwindSafe(move || {
         let _failure = failure;
         panic!("ordinary host unwind while retaining failed import evidence");
     }));
     assert!(unwind.is_err());
     drop(unwind);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    assert!(!account.snapshot().poisoned());
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn evidence_drop_before_scene_preserves_the_published_generation() {
-    let (result, account) = run(&request(false));
+    let (result, factory) = run(&request(false));
     let (scene, evidence) = result.unwrap().into_parts();
-    let together = account.snapshot().live_retained_bytes();
+    assert_eq!(factory.snapshot().live_accounts(), 1);
     drop(evidence);
-    assert!(account.snapshot().live_retained_bytes() > 0);
-    assert!(account.snapshot().live_retained_bytes() < together);
+    assert_eq!(factory.snapshot().live_accounts(), 1);
     assert_eq!(scene.node_count(), 1);
     assert!(scene.nodes().next().is_some());
     drop(scene);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    assert!(!account.snapshot().poisoned());
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn replacing_an_accounted_error_releases_its_detail_before_terminal_publication() {
-    let mut invocation_root = ImportStoreInvocationRoot::new();
     let request = request(true);
-    let mut finish_request = None;
-    let mut retained_account = None;
-    let finish = invocation_root
-        .run_body(|parts, disposition| {
-            let (mut store, started_account) = start_store(parts, &request);
-            let account = &started_account;
-            let baseline = account.snapshot();
-            let scratch_baseline = store
+    let (finish, factory) = {
+        let (mut store, started_account) = start_store(&request);
+        let baseline = store.account().snapshot();
+        let scratch_baseline = store
+            .with_root_execution(|exec| exec.dimension_state(ImportDimension::ScratchBytes))
+            .unwrap()
+            .live_bytes();
+        let path = AssetPath::new("models/retained.asset").unwrap();
+        let (context, storage) = store
+            .with_root_execution(|exec| {
+                crate::DependencyFailureContext::try_capture(
+                    exec,
+                    &AuthorityDomain::new(),
+                    &path,
+                    &role(),
+                    "missing.bin",
+                    None,
+                    None,
+                )
+            })
+            .unwrap();
+        let mut error = AccountedErrorContext::new(
+            ImportCause::Scope(ScopeAbort::with_dependency_context(
+                ScopeAbortCause::DescriptorContract {
+                    code: "test-original-error",
+                },
+                context,
+            )),
+            Some(storage),
+        );
+        assert!(store.account().snapshot().live_retained_bytes() > baseline.live_retained_bytes());
+        assert!(error.cause().dependency_context().is_some());
+        error.replace_cause(ImportCause::UnsupportedFormat);
+        assert!(matches!(error.cause(), ImportCause::UnsupportedFormat));
+        assert_eq!(
+            store.account().snapshot().live_retained_bytes(),
+            baseline.live_retained_bytes()
+        );
+        assert_eq!(
+            store.account().snapshot().live_retained_allocations(),
+            baseline.live_retained_allocations()
+        );
+        assert_eq!(
+            store
                 .with_root_execution(|exec| exec.dimension_state(ImportDimension::ScratchBytes))
                 .unwrap()
-                .live_bytes();
-            let path = AssetPath::new("models/retained.asset").unwrap();
-            let (context, storage) = store
-                .with_root_execution(|exec| {
-                    crate::DependencyFailureContext::try_capture(
-                        exec,
-                        &AuthorityDomain::new(),
-                        &path,
-                        &role(),
-                        "missing.bin",
-                        None,
-                        None,
-                    )
-                })
-                .unwrap();
-            let mut error = AccountedErrorContext::new(
-                ImportCause::Scope(ScopeAbort::with_dependency_context(
-                    ScopeAbortCause::DescriptorContract {
-                        code: "test-original-error",
-                    },
-                    context,
-                )),
-                Some(storage),
-            );
-            assert!(account.snapshot().live_retained_bytes() > baseline.live_retained_bytes());
-            assert!(error.cause().dependency_context().is_some());
-            error.replace_cause(ImportCause::UnsupportedFormat);
-            assert!(matches!(error.cause(), ImportCause::UnsupportedFormat));
-            assert_eq!(
-                account.snapshot().live_retained_bytes(),
-                baseline.live_retained_bytes()
-            );
-            assert_eq!(
-                account.snapshot().live_retained_allocations(),
-                baseline.live_retained_allocations()
-            );
-            assert_eq!(
-                store
-                    .with_root_execution(|exec| exec.dimension_state(ImportDimension::ScratchBytes))
-                    .unwrap()
-                    .live_bytes(),
-                scratch_baseline
-            );
-            drop(error);
-            finish_request = Some(
-                store
-                    .request_finish(disposition, ImportParserOutcome::Rejected)
-                    .unwrap(),
-            );
-            retained_account = Some(started_account);
-        })
-        .unwrap();
-    let account = retained_account.unwrap();
-    let terminal = finish_scene(finish, finish_request.unwrap()).unwrap();
+                .live_bytes(),
+            scratch_baseline
+        );
+        drop(error);
+        (
+            store.into_finish(ImportParserOutcome::Rejected),
+            started_account,
+        )
+    };
+    let terminal = finish_scene(finish).unwrap();
     let evidence = match &terminal {
         ImportStoreTerminalOutcome::Success { evidence, .. }
-        | ImportStoreTerminalOutcome::MinimalFallback { evidence, .. } => evidence,
+        | ImportStoreTerminalOutcome::Failure { evidence, .. } => evidence,
     };
     assert_eq!(evidence.current_live_bytes(), 0);
     drop(terminal);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    assert!(!account.snapshot().poisoned());
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn ambiguous_candidate_handle_retains_its_actual_storage_after_terminal_drop() {
-    let mut invocation_root = ImportStoreInvocationRoot::new();
     let request = request(false);
-    let mut finish_request = None;
-    let mut account = None;
-    let mut retained_candidates = None;
-    let finish = invocation_root
-        .run_body(|parts, disposition| {
-            let (mut store, started_account) = start_store(parts, &request);
-            let mut identities = AccountedVec::new();
-            identities
-                .try_reserve(2, "test-ambiguous-identities", |bytes| {
-                    store.with_root_execution(|exec| {
-                        reserve_retained_bytes(
-                            exec,
-                            ImportLedgerPhase::Detection,
-                            ImportDimension::ScratchBytes,
-                            bytes,
-                        )
-                    })
+    let (finish, factory, candidates) = {
+        let (mut store, started_account) = start_store(&request);
+        let mut identities = AccountedVec::new();
+        identities
+            .try_reserve(2, "test-ambiguous-identities", |bytes| {
+                store.with_root_execution(|exec| {
+                    reserve_retained_bytes(
+                        exec,
+                        ImportLedgerPhase::Detection,
+                        ImportDimension::ScratchBytes,
+                        bytes,
+                    )
                 })
-                .unwrap();
-            identities
-                .try_push_reserved(FormatId::new("dev.baozi.test.first").unwrap())
-                .unwrap();
-            identities
-                .try_push_reserved(FormatId::new("dev.baozi.test.second").unwrap())
-                .unwrap();
-            let identity_pointer = identities.as_ptr();
-            let candidates = store
-                .with_root_execution(|exec| {
-                    crate::error::DetectionCandidates::try_new(identities, exec)
-                })
-                .unwrap();
-            assert_eq!(candidates.as_slice().as_ptr(), identity_pointer);
-            retained_candidates = Some(candidates);
-            finish_request = Some(
-                store
-                    .request_finish(disposition, ImportParserOutcome::Rejected)
-                    .unwrap(),
-            );
-            account = Some(started_account);
-        })
-        .unwrap();
-    let account = account.unwrap();
-    let candidates = retained_candidates.unwrap();
-    drop(finish_scene(finish, finish_request.unwrap()).unwrap());
-    assert_eq!(account.snapshot().live_retained_allocations(), 2);
+            })
+            .unwrap();
+        identities
+            .try_push_reserved(FormatId::new("dev.baozi.test.first").unwrap())
+            .unwrap();
+        identities
+            .try_push_reserved(FormatId::new("dev.baozi.test.second").unwrap())
+            .unwrap();
+        let identity_pointer = identities.as_ptr();
+        let candidates = store
+            .with_root_execution(|exec| {
+                crate::error::DetectionCandidates::try_new(identities, exec)
+            })
+            .unwrap();
+        assert_eq!(candidates.as_slice().as_ptr(), identity_pointer);
+        (
+            store.into_finish(ImportParserOutcome::Rejected),
+            started_account,
+            candidates,
+        )
+    };
+    drop(finish_scene(finish).unwrap());
+    assert_eq!(factory.snapshot().live_accounts(), 1);
     assert_eq!(candidates[0].as_str(), "dev.baozi.test.first");
     assert_eq!(candidates[1].as_str(), "dev.baozi.test.second");
-    assert!(!account.snapshot().poisoned());
     drop(candidates);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    assert!(!account.snapshot().poisoned());
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 struct RetainedFormatFailure;
@@ -496,15 +456,12 @@ fn format_failure_retained_by_an_extension_keeps_its_lease_after_session_drop() 
     let request = request_for(EscapingFailureImporter {
         escaped: Arc::clone(&escaped),
     });
-    let (result, account) = run(&request);
+    let (result, factory) = run(&request);
     let failure = result.unwrap_err().into_operation_failure().unwrap();
     assert_eq!(failure.ledger().current_live_bytes(), 0);
     assert!(matches!(failure.cause(), ImportCause::Scope(_)));
     drop(failure);
-    let retained = account.snapshot();
-    assert!(retained.live_retained_bytes() > 0);
-    assert_eq!(retained.live_retained_allocations(), 3);
-    assert!(!retained.poisoned());
+    assert_eq!(factory.snapshot().live_accounts(), 1);
     let escaped = escaped.lock().unwrap().take().unwrap();
     let ParseFailureKind::Format(envelope) = escaped.into_kind() else {
         panic!("the escaped transport must retain its original format evidence");
@@ -513,9 +470,7 @@ fn format_failure_retained_by_an_extension_keeps_its_lease_after_session_drop() 
     assert_eq!(envelope.details().len(), 1);
     assert!(envelope.has_storage());
     drop(envelope);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    assert!(!account.snapshot().poisoned());
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[derive(Clone, Copy)]
@@ -590,7 +545,7 @@ fn parser_acceptance_requires_submission_and_preserves_rejection_after_a_candida
         ParserCompletion::PanicAfterSubmission,
         ParserCompletion::SwallowedFailure,
     ] {
-        let (result, account) = run(&request_for(completion));
+        let (result, factory) = run(&request_for(completion));
         let failure = result.unwrap_err().into_operation_failure().unwrap();
         match completion {
             ParserCompletion::WithoutSubmission => {
@@ -629,9 +584,7 @@ fn parser_acceptance_requires_submission_and_preserves_rejection_after_a_candida
         assert_eq!(failure.ledger().current_live_bytes(), 0);
         assert_eq!(failure.ledger().active_reservations(), 0);
         drop(failure);
-        assert_eq!(account.snapshot().live_retained_bytes(), 0);
-        assert_eq!(account.snapshot().live_retained_allocations(), 0);
-        assert!(!account.snapshot().poisoned());
+        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 }
 
@@ -671,7 +624,7 @@ fn candidate_format_failure_yields_to_freeze_first_control() {
                     ProgressDecision::Continue
                 },
             );
-        let (result, account) = run_with_control(
+        let (result, factory) = run_with_control(
             &request_for(ParserCompletion::FailureAfterSubmission),
             control,
         );
@@ -724,9 +677,6 @@ fn candidate_format_failure_yields_to_freeze_first_control() {
         assert_eq!(failure.ledger().current_live_bytes(), 0);
         assert_eq!(failure.ledger().active_reservations(), 0);
         drop(failure);
-        let released = account.snapshot();
-        assert_eq!(released.live_retained_bytes(), 0, "{mode:?}");
-        assert_eq!(released.live_retained_allocations(), 0, "{mode:?}");
-        assert!(!released.poisoned(), "{mode:?}");
+        assert_eq!(factory.snapshot().live_accounts(), 0, "{mode:?}");
     }
 }

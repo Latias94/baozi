@@ -207,6 +207,55 @@ impl<P: Copy + Ord, D: Copy + Ord> LedgerSnapshot<P, D> {
     }
 }
 
+#[cfg(test)]
+impl<P, D> LedgerSnapshot<P, D> {
+    /// Returns actual owned vector backing bytes and allocation count, excluding inline fields.
+    /// This observes the existing backing without allocating or copying snapshot rows.
+    pub(crate) fn owned_backing_capacity(&self) -> Result<(u64, u64), LedgerEvidenceError> {
+        snapshot_backing_capacity(&self.dimensions, &self.phases)
+    }
+}
+
+impl<O, P, D> super::Ledger<O, P, D> {
+    /// Measures the actual preallocated vectors that move into the terminal snapshot.
+    /// The direct owner admits their retained physical lifetime before execution begins.
+    pub(crate) fn terminal_snapshot_backing_capacity(
+        &self,
+    ) -> Result<(u64, u64), LedgerEvidenceError> {
+        let state = self.state.read();
+        snapshot_backing_capacity(
+            &state.dimension_snapshot_staging,
+            &state.phase_snapshot_staging,
+        )
+    }
+
+    /// Destroys abandoned terminal backing before its physical coverage is released.
+    /// Scratch owners may keep the shared ledger and its reservation rows alive.
+    pub(crate) fn discard_terminal_snapshot_backing(&mut self) {
+        let staging = {
+            let mut state = self.state.write();
+            (
+                std::mem::take(&mut state.dimension_snapshot_staging),
+                std::mem::take(&mut state.phase_snapshot_staging),
+            )
+        };
+        drop(staging);
+    }
+}
+
+fn snapshot_backing_capacity<P, D>(
+    dimensions: &Vec<(D, DimensionSnapshot)>,
+    phases: &Vec<(P, PhaseSnapshot)>,
+) -> Result<(u64, u64), LedgerEvidenceError> {
+    let dimension_bytes = super::capacity_bytes(dimensions).map_err(snapshot_capacity_error)?;
+    let phase_bytes = super::capacity_bytes(phases).map_err(snapshot_capacity_error)?;
+    let bytes = dimension_bytes
+        .checked_add(phase_bytes)
+        .ok_or_else(|| snapshot_capacity_error(CapacityPlanError::CapacityOverflow))?;
+    let allocations = u64::from(dimension_bytes != 0) + u64::from(phase_bytes != 0);
+    Ok((bytes, allocations))
+}
+
 struct SnapshotEvidenceAssembly<'a, P, D> {
     storage: &'a mut DynamicStorage<P, D>,
     dimensions: Vec<(D, DimensionSnapshot)>,

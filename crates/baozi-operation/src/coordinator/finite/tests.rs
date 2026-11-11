@@ -589,6 +589,50 @@ fn fifth_progress_key_is_rejected_by_the_actual_finite_owner_without_replaying_f
 }
 
 #[test]
+fn terminal_progress_keeps_the_finite_four_row_limit() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&calls);
+    let mut finite = coordinator(
+        OperationControl::default()
+            .with_progress_limits(ProgressDeliveryLimits::new(0, 0, u64::MAX))
+            .with_progress_observer(move |_: ProgressEvent<Phase, Unit>| {
+                observed.fetch_add(1, Ordering::SeqCst);
+                ProgressDecision::Continue
+            }),
+    );
+    for unit in [Unit::Third, Unit::First, Unit::Fourth, Unit::Second] {
+        finite
+            .view()
+            .report_progress(Phase::Prepare, unit, 1, Some(2))
+            .unwrap();
+    }
+    let cause = ControlCause::ProgressStorage {
+        cause: ProgressStorageError::StateLimitExceeded { value: 5, limit: 4 },
+    };
+    assert_eq!(
+        finite
+            .view()
+            .try_prepare_terminal_control(FinalProgress::new(Phase::Finish, Unit::Fifth, 2)),
+        Err(PublicationCause::Control(cause.clone()))
+    );
+    assert_eq!(finite.recorded_control_cause(), Some(cause.clone()));
+    assert_eq!(finite.progress.len, 4);
+    assert_eq!(finite.reported_progress(Phase::Finish, Unit::Fifth), None);
+    assert_eq!(finite.control_state.delivery.next_sequence, 0);
+    assert_eq!(finite.control_state.delivery.delivered_events, 0);
+    assert_eq!(finite.control_state.delivery.delivered_bytes, 0);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        finite
+            .view()
+            .try_prepare_typed_control(FinalProgress::new(Phase::Prepare, Unit::First, 2)),
+        Err(PublicationCause::Control(cause))
+    );
+    finite.view().close_for_terminal_extraction().unwrap();
+    assert_eq!(finite.known_administrative_bytes(), Some(0));
+}
+
+#[test]
 fn shared_storage_releases_actual_zero_and_nonzero_leases_during_extension_disposal() {
     type ReservationSlot = Arc<Mutex<Option<LiveReservation<Owner, u8, u8>>>>;
 

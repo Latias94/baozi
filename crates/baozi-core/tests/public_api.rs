@@ -31,17 +31,11 @@ fn scene_construction_is_nameable_only_as_one_opaque_value() {
 fn scene_bridge_is_available_without_feature_authority() {
     use baozi_core::__scene_integration::authoring::SceneAuthoringBatch;
     use baozi_core::__scene_integration::integration::{
-        SceneCandidate, SceneConstruction, SceneConstructionStartError, ScenePublicationError,
-        ScenePublishedSuccess,
+        SceneCandidate, SceneConstruction, SceneConstructionStartError, SceneDirectCompletion,
     };
 
-    fn accepts_session_types(
-        _: SceneCandidate,
-        _: ScenePublicationError,
-        _: ScenePublishedSuccess,
-    ) {
-    }
-    let _: fn(SceneCandidate, ScenePublicationError, ScenePublishedSuccess) = accepts_session_types;
+    fn accepts_session_types(_: SceneCandidate, _: SceneDirectCompletion) {}
+    let _: fn(SceneCandidate, SceneDirectCompletion) = accepts_session_types;
 
     fn _admit_authority_free_input(input: SceneAuthoringBatch<'_>) {
         let _: Result<SceneConstruction<'_>, SceneConstructionStartError> =

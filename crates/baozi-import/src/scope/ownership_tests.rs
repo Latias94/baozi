@@ -3,34 +3,28 @@
 use super::*;
 use crate::authoring::{Presence, StaticSceneBuilder};
 use crate::ledger::ImportOperationControl;
-use crate::store::ImportParserOutcome;
-use crate::store::{ImportStoreBodyParts, ImportStoreInvocationRoot, try_import_store_bootstrap};
+use crate::store::try_import_store_plan;
 use crate::{SourceScopeDisposition, TextInputOptions};
 use baozi_operation::{
-    PhysicalStorageAccount, PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
+    PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
     PhysicalStorageAccountLimits,
 };
 
-fn start_store<'inv>(
-    parts: ImportStoreBodyParts<'inv>,
-) -> (ImportStoreSessionOwner<'inv>, PhysicalStorageAccount) {
+fn start_store() -> (ImportStoreSessionOwner, PhysicalStorageAccountFactory) {
     let limits = ResourceLimits::default();
     let factory = PhysicalStorageAccountFactory::try_new(
         PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
     )
     .unwrap();
-    let account = factory
+    let physical_account = factory
         .try_create_account(PhysicalStorageAccountLimits::new(u64::MAX, u64::MAX).unwrap())
         .unwrap();
-    let bootstrap = try_import_store_bootstrap(&limits).unwrap();
-    let owner = ImportStoreSessionOwner::try_start_in_body(
-        parts,
-        ImportOperationControl::default(),
-        &account,
-        bootstrap,
-    )
-    .unwrap();
-    (owner, account)
+
+    let plan = try_import_store_plan(&limits).unwrap();
+    let owner =
+        ImportStoreSessionOwner::try_new(ImportOperationControl::default(), physical_account, plan)
+            .unwrap();
+    (owner, factory)
 }
 
 fn with_sessions(
@@ -39,42 +33,12 @@ fn with_sessions(
         &mut ParseContext<'session, 'second_inv>,
     ),
 ) {
-    let mut first_root = ImportStoreInvocationRoot::new();
-    let mut second_root = ImportStoreInvocationRoot::new();
-    let mut accounts = Vec::new();
-    let mut action = Some(action);
-    let first_finish = first_root
-        .run_body(|first_parts, first_disposition| {
-            let (mut first_owner, first_account) = start_store(first_parts);
-            let second_finish = second_root
-                .run_body(|second_parts, second_disposition| {
-                    let (mut second_owner, second_account) = start_store(second_parts);
-                    testing::with_context_pair(
-                        &mut first_owner,
-                        &mut second_owner,
-                        action.take().unwrap(),
-                    );
-                    second_owner
-                        .request_finish(second_disposition, ImportParserOutcome::Rejected)
-                        .unwrap();
-                    accounts.push(second_account);
-                })
-                .unwrap();
-            drop(second_finish);
-            first_owner
-                .request_finish(first_disposition, ImportParserOutcome::Rejected)
-                .unwrap();
-            accounts.push(first_account);
-        })
-        .unwrap();
-    drop(first_finish);
-    drop(first_root);
-    drop(second_root);
-    for account in accounts {
-        let released = account.snapshot();
-        assert_eq!(released.live_retained_bytes(), 0);
-        assert_eq!(released.live_retained_allocations(), 0);
-        assert!(!released.poisoned());
+    let (mut first_owner, first_account) = start_store();
+    let (mut second_owner, second_account) = start_store();
+    testing::with_context_pair(&mut first_owner, &mut second_owner, action);
+    drop((first_owner, second_owner));
+    for factory in [first_account, second_account] {
+        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 }
 

@@ -1,5 +1,3 @@
-//! Concrete Scene construction, validation and retained publication.
-
 use super::super::production::{
     AnimationAuthoringFailure, AppearanceAuthoringFailure, DeformationAuthoringFailure,
     GeometryAuthoringFailure, NodeAuthoringFailure, ProfileAuthoringFailure,
@@ -21,7 +19,7 @@ pub use materialization::SceneConstructionRejection;
 pub(in crate::canonical_scene::store) use materialization::validate_node_scene_batches_for_test;
 mod profile;
 mod publication;
-pub use publication::{SceneCandidate, ScenePublicationError, ScenePublishedSuccess};
+pub use publication::{SceneCandidate, SceneDirectCompletion};
 mod scratch;
 pub(in crate::canonical_scene::store) use scratch::{
     NodeSceneCentralValidationPlan, NodeSceneMeteredValidationScratch,

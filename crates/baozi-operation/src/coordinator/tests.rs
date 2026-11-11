@@ -422,6 +422,263 @@ impl ProgressUnit for ReportUnit {
     }
 }
 
+#[test]
+fn terminal_progress_delivers_and_cancels_without_dynamic_evidence_headroom() {
+    for (decision, cancel_signal) in [
+        (ProgressDecision::Continue, false),
+        (ProgressDecision::Cancel, false),
+        (ProgressDecision::Continue, true),
+    ] {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::new(Mutex::new(None));
+        let events = Arc::clone(&observed);
+        let token = crate::CancellationToken::new();
+        let from_observer = token.clone();
+        let control = OperationControl::default()
+            .with_cancellation(ViewCancellation {
+                token: token.clone(),
+                polls: Arc::clone(&polls),
+            })
+            .with_progress_limits(crate::ProgressDeliveryLimits::new(0, 0, u64::MAX))
+            .with_progress_observer(move |event| {
+                assert!(events.lock().unwrap().replace(event).is_none());
+                if cancel_signal {
+                    from_observer.cancel();
+                }
+                decision
+            });
+        let mut coordinator = ViewDynamicCoordinator::try_new(
+            control,
+            LedgerLimits::new(0, [])
+                .unwrap()
+                .try_with_evidence_byte_limit(0)
+                .unwrap(),
+            &[],
+        )
+        .unwrap();
+        let cause = if decision == ProgressDecision::Cancel {
+            Some(ControlCause::Cancelled {
+                origin: CancellationOrigin::Observer,
+            })
+        } else if cancel_signal {
+            Some(ControlCause::Cancelled {
+                origin: CancellationOrigin::Signal,
+            })
+        } else {
+            None
+        };
+        let expected = cause
+            .clone()
+            .map_or(Ok(()), |cause| Err(PublicationCause::Control(cause)));
+        assert_eq!(
+            coordinator
+                .view()
+                .try_prepare_terminal_control(FinalProgress::new(
+                    ReportPhase::Finish,
+                    ReportUnit::First,
+                    2,
+                )),
+            expected
+        );
+        assert_eq!(coordinator.recorded_control_cause(), cause);
+        let observed = observed.lock().unwrap();
+        let event = observed
+            .as_ref()
+            .expect("final progress reached the observer");
+        assert_eq!(event.phase(), ReportPhase::Finish);
+        assert_eq!(event.unit(), ReportUnit::First);
+        assert_eq!(event.completed(), 2);
+        assert_eq!(event.total(), Some(2));
+        assert_eq!(event.sequence(), 0);
+        drop(observed);
+        let expected_polls = if decision == ProgressDecision::Cancel {
+            1
+        } else {
+            2
+        };
+        assert_eq!(polls.load(Ordering::SeqCst), expected_polls);
+        assert_eq!(coordinator.control_state.delivery.next_sequence, 1);
+        assert_eq!(coordinator.control_state.delivery.delivered_events, 0);
+        assert_eq!(coordinator.control_state.delivery.delivered_bytes, 0);
+        assert_eq!(
+            coordinator.control_state.delivery.last_phase_order,
+            Some(ReportPhase::Finish.order())
+        );
+        assert!(coordinator.progress.is_empty());
+        assert_eq!(coordinator.progress.capacity(), 0);
+        assert_eq!(coordinator.progress_evidence_bytes, 0);
+        assert_eq!(coordinator.known_administrative_bytes(), Some(0));
+        assert_eq!(
+            coordinator
+                .view()
+                .try_prepare_typed_control(FinalProgress::new(
+                    ReportPhase::Prepare,
+                    ReportUnit::Second,
+                    9,
+                )),
+            expected
+        );
+        assert_eq!(polls.load(Ordering::SeqCst), expected_polls);
+        let snapshot = if let Some(cause) = cause {
+            token.cancel();
+            assert_eq!(coordinator.poll(), Err(cause.clone()));
+            let (failure, snapshot) = coordinator.finish().unwrap_err().into_parts();
+            assert_eq!(failure, PublicationCause::Control(cause));
+            snapshot
+        } else {
+            coordinator.finish().unwrap()
+        };
+        assert_eq!(snapshot.current_administrative_bytes(), 0);
+        assert_eq!(snapshot.peak_administrative_bytes(), 0);
+        assert!(snapshot.has_exact_administrative_coverage());
+    }
+}
+
+#[test]
+fn terminal_progress_without_an_observer_never_enters_the_dynamic_allocator() {
+    let _guard = test_evidence_allocation_guard();
+    let mut coordinator = ViewDynamicCoordinator::try_new(
+        OperationControl::default(),
+        LedgerLimits::new(0, []).unwrap(),
+        &[],
+    )
+    .unwrap();
+    let mut allocation_probe = ViewDynamicCoordinator::try_new(
+        OperationControl::default(),
+        LedgerLimits::new(0, []).unwrap(),
+        &[],
+    )
+    .unwrap();
+    test_fail_next_evidence_allocation();
+    coordinator
+        .view()
+        .try_prepare_terminal_control(FinalProgress::new(
+            ReportPhase::Finish,
+            ReportUnit::First,
+            1,
+        ))
+        .expect("completion does not allocate a progress history row");
+    assert!(coordinator.progress.is_empty());
+    assert_eq!(coordinator.progress.capacity(), 0);
+    assert_eq!(coordinator.progress_evidence_bytes, 0);
+    assert_eq!(coordinator.control_state.delivery.next_sequence, 0);
+    assert_eq!(coordinator.known_administrative_bytes(), Some(0));
+    assert!(matches!(
+        allocation_probe.report_progress(ReportPhase::Prepare, ReportUnit::First, 1, None),
+        Err(ControlCause::ProgressStorage {
+            cause: ProgressStorageError::Evidence {
+                cause: LedgerEvidenceError::AllocationFailed {
+                    purpose: crate::LedgerEvidencePurpose::Progress,
+                    requested_bytes,
+                },
+            },
+        }) if requested_bytes > 0
+    ));
+}
+
+#[test]
+fn terminal_progress_reuses_history_and_keeps_final_delivery_outside_transient_limits() {
+    for final_unit in [ReportUnit::First, ReportUnit::Second] {
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let events = Arc::clone(&observed);
+        let event_bytes = estimated_event_bytes(ReportPhase::Finish, ReportUnit::First);
+        let control = OperationControl::default()
+            .with_progress_limits(
+                crate::ProgressDeliveryLimits::new(1, event_bytes, u64::MAX).with_max_states(1),
+            )
+            .with_progress_observer(move |event| {
+                events.lock().unwrap().push(event);
+                ProgressDecision::Continue
+            });
+        let mut coordinator =
+            ViewDynamicCoordinator::try_new(control, LedgerLimits::new(0, []).unwrap(), &[])
+                .unwrap();
+        for completed in [1, 2] {
+            coordinator
+                .report_progress(ReportPhase::Finish, ReportUnit::First, completed, Some(2))
+                .unwrap();
+        }
+        let capacity = coordinator.progress.capacity();
+        let bytes = coordinator.progress_evidence_bytes;
+        assert_eq!(coordinator.progress[0].1.last_delivered, Some(1));
+        coordinator
+            .view()
+            .try_prepare_terminal_control(FinalProgress::new(ReportPhase::Finish, final_unit, 2))
+            .unwrap();
+        assert_eq!(coordinator.progress.len(), 1);
+        assert_eq!(coordinator.progress.capacity(), capacity);
+        assert_eq!(coordinator.progress_evidence_bytes, bytes);
+        assert_eq!(coordinator.known_administrative_bytes(), Some(bytes));
+        assert_eq!(
+            coordinator.reported_progress(ReportPhase::Finish, ReportUnit::First),
+            Some((2, Some(2)))
+        );
+        assert_eq!(
+            coordinator.progress[0].1.last_delivered,
+            Some(if final_unit == ReportUnit::First {
+                2
+            } else {
+                1
+            })
+        );
+        assert_eq!(coordinator.control_state.delivery.delivered_events, 1);
+        assert_eq!(
+            coordinator.control_state.delivery.delivered_bytes,
+            event_bytes
+        );
+        assert_eq!(coordinator.control_state.delivery.next_sequence, 2);
+        let observed = observed.lock().unwrap();
+        assert_eq!(observed.len(), 2);
+        assert_eq!((observed[0].completed(), observed[0].sequence()), (1, 0));
+        assert_eq!(observed[1].unit(), final_unit);
+        assert_eq!(observed[1].total(), Some(2));
+        assert_eq!((observed[1].completed(), observed[1].sequence()), (2, 1));
+    }
+}
+
+#[test]
+fn terminal_progress_checks_phase_and_existing_key_monotonicity_before_delivery() {
+    for (phase, total, violation) in [
+        (ReportPhase::Prepare, 6, ProgressViolation::PhaseRegressed),
+        (
+            ReportPhase::Finish,
+            1,
+            ProgressViolation::CompletedRegressed,
+        ),
+        (ReportPhase::Finish, 4, ProgressViolation::TotalRegressed),
+    ] {
+        let token = crate::CancellationToken::new();
+        let mut coordinator = ViewDynamicCoordinator::try_new(
+            OperationControl::default().with_cancellation(token.clone()),
+            LedgerLimits::new(0, []).unwrap(),
+            &[],
+        )
+        .unwrap();
+        coordinator
+            .report_progress(ReportPhase::Finish, ReportUnit::First, 2, Some(5))
+            .unwrap();
+        let bytes = coordinator.progress_evidence_bytes;
+        let cause = ControlCause::InvalidProgress { violation };
+        assert_eq!(
+            coordinator
+                .view()
+                .try_prepare_terminal_control(FinalProgress::new(phase, ReportUnit::First, total)),
+            Err(PublicationCause::Control(cause.clone()))
+        );
+        assert_eq!(coordinator.progress.len(), 1);
+        assert_eq!(coordinator.progress_evidence_bytes, bytes);
+        assert_eq!(coordinator.known_administrative_bytes(), Some(bytes));
+        assert_eq!(
+            coordinator.reported_progress(ReportPhase::Finish, ReportUnit::First),
+            Some((2, Some(5)))
+        );
+        assert_eq!(coordinator.control_state.delivery.next_sequence, 0);
+        token.cancel();
+        assert_eq!(coordinator.poll(), Err(cause.clone()));
+        assert_eq!(coordinator.recorded_control_cause(), Some(cause));
+    }
+}
+
 fn finite_progress_ledger() -> FiniteLedger<Owner, u8, u8> {
     FiniteLedger::try_new(
         FiniteLedgerLimits::try_new(

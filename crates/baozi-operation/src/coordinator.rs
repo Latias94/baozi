@@ -137,6 +137,7 @@ struct ProgressState {
 enum ProgressDelivery {
     Transient,
     Final,
+    Terminal,
 }
 
 pub(crate) struct FiniteProgress4<PP, U> {
@@ -415,7 +416,7 @@ where
                             || total == Some(completed)
                     })
             }
-            ProgressDelivery::Final => true,
+            ProgressDelivery::Final | ProgressDelivery::Terminal => true,
         };
         let progress_state = ProgressState {
             completed,
@@ -425,7 +426,13 @@ where
         let progress_position = match progress_position {
             Ok(position) => {
                 self.progress.set(position, key, progress_state);
-                position
+                Some(position)
+            }
+            Err(_)
+                if delivery == ProgressDelivery::Terminal
+                    && matches!(&self.progress, ProgressRows::Dynamic { .. }) =>
+            {
+                None
             }
             Err(position) => {
                 if let Err(cause) = self.progress.insert(
@@ -437,7 +444,7 @@ where
                 ) {
                     return self.fail(poll, ControlCause::ProgressStorage { cause });
                 }
-                position
+                Some(position)
             }
         };
         self.delivery.last_phase_order = Some(phase.order());
@@ -458,7 +465,7 @@ where
                 }
                 Some(encoded_bytes)
             }
-            ProgressDelivery::Final => None,
+            ProgressDelivery::Final | ProgressDelivery::Terminal => None,
         };
 
         let event = ProgressEvent::new(phase, unit, completed, total, self.delivery.next_sequence);
@@ -473,14 +480,16 @@ where
                 self.delivery.delivered_bytes.saturating_add(encoded_bytes);
         }
         self.delivery.next_sequence = self.delivery.next_sequence.saturating_add(1);
-        self.progress.set(
-            progress_position,
-            key,
-            ProgressState {
-                last_delivered: Some(completed),
-                ..progress_state
-            },
-        );
+        if let Some(position) = progress_position {
+            self.progress.set(
+                position,
+                key,
+                ProgressState {
+                    last_delivered: Some(completed),
+                    ..progress_state
+                },
+            );
+        }
         if decision == ProgressDecision::Cancel {
             return self.fail(
                 poll,
@@ -590,6 +599,7 @@ impl<PP: ProgressPhase, U: ProgressUnit, D: Copy + Ord + fmt::Debug>
         ledger: &mut LedgerView<'_, O, LP, D>,
         rows: ProgressRows<'_, PP, U>,
         final_progress: FinalProgress<PP, U>,
+        delivery: ProgressDelivery,
     ) -> Result<(), PublicationCause<D>> {
         if let Some(result) = &self.terminal_control_gate {
             return result.clone();
@@ -605,7 +615,7 @@ impl<PP: ProgressPhase, U: ProgressUnit, D: Copy + Ord + fmt::Debug>
                         final_progress.unit,
                         final_progress.total,
                         Some(final_progress.total),
-                        ProgressDelivery::Final,
+                        delivery,
                     )
                     .and_then(|()| poll.poll())
                     .map_err(PublicationCause::Control)

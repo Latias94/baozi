@@ -776,6 +776,12 @@ impl std::ops::Deref for StoreLedgerDomain {
 
 enum StoreLedgerEvidenceStorage {
     Retained(PublishedLedgerEvidence<StorePhaseKey, StoreDimensionKey>),
+    Direct {
+        snapshot: crate::retained::RetainedStorage<
+            crate::LedgerSnapshot<StorePhaseKey, StoreDimensionKey>,
+        >,
+        terminal_cause: StoreTerminalCause,
+    },
     Unattached {
         snapshot: crate::LedgerSnapshot<StorePhaseKey, StoreDimensionKey>,
         terminal_cause: StoreTerminalCause,
@@ -783,6 +789,21 @@ enum StoreLedgerEvidenceStorage {
 }
 
 impl StoreLedgerEvidence {
+    pub(super) fn from_direct_snapshot(
+        snapshot: crate::retained::RetainedStorage<
+            crate::LedgerSnapshot<StorePhaseKey, StoreDimensionKey>,
+        >,
+        terminal_cause: StoreTerminalCause,
+        domain: StoreKeyDomain,
+    ) -> Self {
+        Self {
+            storage: StoreLedgerEvidenceStorage::Direct {
+                snapshot,
+                terminal_cause,
+            },
+            domain: StoreLedgerDomain::Ordinary(domain),
+        }
+    }
     pub(super) const fn from_raw(
         raw: PublishedLedgerEvidence<StorePhaseKey, StoreDimensionKey>,
         domain: StoreKeyDomain,
@@ -852,22 +873,34 @@ impl StoreLedgerEvidence {
             StoreLedgerEvidenceStorage::Unattached {
                 snapshot,
                 terminal_cause,
-            } => StoreLedgerEvidenceHeader {
-                schema_revision: crate::retained::TERMINAL_LEDGER_EVIDENCE_SCHEMA_REVISION,
-                terminal_cause: *terminal_cause,
-                last_completed_phase: snapshot.last_completed_phase().map(|phase| {
-                    self.domain
-                        .resolve_phase(phase)
-                        .unwrap_or_else(|| published_root_invariant("terminal phase domain"))
-                }),
-                dimension_count: snapshot.dimensions().len(),
-                phase_count: snapshot.phases().len(),
-                current_live_bytes: snapshot.current_live_bytes(),
-                peak_live_bytes: snapshot.peak_live_bytes(),
-                active_reservations: snapshot.active_reservations(),
-                current_administrative_bytes: snapshot.current_administrative_bytes(),
-                peak_administrative_bytes: snapshot.peak_administrative_bytes(),
-            },
+            } => self.snapshot_header(snapshot, *terminal_cause),
+            StoreLedgerEvidenceStorage::Direct {
+                snapshot,
+                terminal_cause,
+            } => self.snapshot_header(snapshot.as_ref(), *terminal_cause),
+        }
+    }
+
+    fn snapshot_header(
+        &self,
+        snapshot: &crate::LedgerSnapshot<StorePhaseKey, StoreDimensionKey>,
+        terminal_cause: StoreTerminalCause,
+    ) -> StoreLedgerEvidenceHeader {
+        StoreLedgerEvidenceHeader {
+            schema_revision: crate::retained::TERMINAL_LEDGER_EVIDENCE_SCHEMA_REVISION,
+            terminal_cause,
+            last_completed_phase: snapshot.last_completed_phase().map(|phase| {
+                self.domain
+                    .resolve_phase(phase)
+                    .unwrap_or_else(|| published_root_invariant("terminal phase domain"))
+            }),
+            dimension_count: snapshot.dimensions().len(),
+            phase_count: snapshot.phases().len(),
+            current_live_bytes: snapshot.current_live_bytes(),
+            peak_live_bytes: snapshot.peak_live_bytes(),
+            active_reservations: snapshot.active_reservations(),
+            current_administrative_bytes: snapshot.current_administrative_bytes(),
+            peak_administrative_bytes: snapshot.peak_administrative_bytes(),
         }
     }
 
@@ -884,6 +917,9 @@ impl StoreLedgerEvidence {
             StoreLedgerEvidenceStorage::Retained(raw) => raw.dimension(dimension),
             StoreLedgerEvidenceStorage::Unattached { snapshot, .. } => {
                 snapshot.dimension(dimension).copied()
+            }
+            StoreLedgerEvidenceStorage::Direct { snapshot, .. } => {
+                snapshot.as_ref().dimension(dimension).copied()
             }
         }
         .ok_or(StoreRuntimeError::Ledger(LedgerCause::UnknownDimension {
@@ -913,6 +949,11 @@ impl StoreLedgerEvidence {
                 let semantic = self.domain.resolve_dimension(dimension)?;
                 Some(StoreDimensionSnapshot::from_raw(semantic, *raw))
             }
+            StoreLedgerEvidenceStorage::Direct { snapshot, .. } => {
+                let (dimension, raw) = snapshot.as_ref().dimensions().nth(index)?;
+                let semantic = self.domain.resolve_dimension(dimension)?;
+                Some(StoreDimensionSnapshot::from_raw(semantic, *raw))
+            }
         }
     }
 
@@ -926,6 +967,9 @@ impl StoreLedgerEvidence {
             StoreLedgerEvidenceStorage::Retained(raw) => raw.phase(phase),
             StoreLedgerEvidenceStorage::Unattached { snapshot, .. } => {
                 snapshot.phase(phase).copied()
+            }
+            StoreLedgerEvidenceStorage::Direct { snapshot, .. } => {
+                snapshot.as_ref().phase(phase).copied()
             }
         }
         .ok_or(StoreRuntimeError::Ledger(LedgerCause::UnknownPhase))?;
@@ -947,6 +991,11 @@ impl StoreLedgerEvidence {
             }
             StoreLedgerEvidenceStorage::Unattached { snapshot, .. } => {
                 let (phase, raw) = snapshot.phases().nth(index)?;
+                let semantic = self.domain.resolve_phase(phase)?;
+                Some(StorePhaseSnapshot::from_raw(semantic, *raw))
+            }
+            StoreLedgerEvidenceStorage::Direct { snapshot, .. } => {
+                let (phase, raw) = snapshot.as_ref().phases().nth(index)?;
                 let semantic = self.domain.resolve_phase(phase)?;
                 Some(StorePhaseSnapshot::from_raw(semantic, *raw))
             }

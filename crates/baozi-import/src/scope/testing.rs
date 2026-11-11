@@ -107,7 +107,7 @@ impl SessionFixture {
 
     fn context<'session, 'inv: 'session>(
         &'session self,
-        owner: &'session mut ImportStoreSessionOwner<'inv>,
+        owner: &'inv mut ImportStoreSessionOwner,
     ) -> ParseContext<'session, 'inv> {
         ParseContext::new(ParseContextParts {
             entry: self.entry.clone(),
@@ -135,7 +135,7 @@ impl SessionFixture {
 }
 
 pub(crate) fn with_context<R>(
-    owner: &mut ImportStoreSessionOwner<'_>,
+    owner: &mut ImportStoreSessionOwner,
     action: impl FnOnce(&mut ParseContext<'_, '_>) -> R,
 ) -> R {
     let fixture = SessionFixture::new();
@@ -144,8 +144,8 @@ pub(crate) fn with_context<R>(
 
 /// Shares only the lexical borrow lifetime; each fixture retains its own issuing session.
 pub(crate) fn with_context_pair<'first_inv, 'second_inv, R>(
-    first_owner: &mut ImportStoreSessionOwner<'first_inv>,
-    second_owner: &mut ImportStoreSessionOwner<'second_inv>,
+    first_owner: &'first_inv mut ImportStoreSessionOwner,
+    second_owner: &'second_inv mut ImportStoreSessionOwner,
     action: impl for<'session> FnOnce(
         &mut ParseContext<'session, 'first_inv>,
         &mut ParseContext<'session, 'second_inv>,

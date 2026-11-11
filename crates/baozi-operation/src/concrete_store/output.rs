@@ -190,6 +190,31 @@ pub struct StoreOutputFinalizationPermit<
     closure: RetainedTypedOutputClosure,
 }
 
+impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> DirectStoreOperation<O, PP, U> {
+    pub fn with_output_execution<R, E: From<StoreRuntimeError>>(
+        &mut self,
+        body: impl for<'op> FnOnce(&mut StoreOutputExecution<'op, O, PP, U>) -> Result<R, E>,
+    ) -> Result<R, E> {
+        let origin = StoreOutputOrigin {
+            identity: self.raw.as_ref().expect("live direct operation").identity(),
+        };
+        let parts = self
+            .raw
+            .as_mut()
+            .expect("live direct operation")
+            .exclusive_parts()
+            .map_err(execution::map_execution_error)?;
+        execution::execute_store_output_parts(
+            parts,
+            self.domain.as_ref().expect("original direct domain"),
+            self.policy,
+            None,
+            origin,
+            body,
+        )
+    }
+}
+
 impl<'inv, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, L>
     RetainedStoreOperation<'inv, O, PP, U, L>
 {

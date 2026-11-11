@@ -9,7 +9,6 @@ use crate::loss::ImportLossEvidence;
 use crate::metered_storage::AccountedVec;
 use crate::resource_graph::SuccessfulInputManifest;
 use crate::source_scope::SourceScopeRecord;
-use crate::store::ImportStoreMinimalFallback;
 use baozi_core::{FormatId, SceneGenerationId, ValidatedScene};
 use baozi_io::AssetPath;
 use baozi_operation::LedgerLimitsError;
@@ -484,7 +483,6 @@ pub struct ImportFailure {
     loss_evidence: AccountedVec<ImportLossEvidence>,
     source_scope_record: Option<SourceScopeRecord>,
     ledger: ImportLedgerSnapshot,
-    _store_owner: ImportFailureStoreOwner,
     last_completed: ImportPhaseEvidence,
 }
 
@@ -500,7 +498,6 @@ pub(crate) struct ImportFailureParts {
     pub loss_evidence: AccountedVec<ImportLossEvidence>,
     pub source_scope_record: Option<SourceScopeRecord>,
     pub ledger: ImportLedgerSnapshot,
-    pub store_owner: ImportFailureStoreOwner,
     pub last_completed: ImportPhaseEvidence,
 }
 
@@ -518,7 +515,6 @@ impl ImportFailure {
             loss_evidence: parts.loss_evidence,
             source_scope_record: parts.source_scope_record,
             ledger: parts.ledger,
-            _store_owner: parts.store_owner,
             last_completed: parts.last_completed,
         }
     }
@@ -601,10 +597,6 @@ impl fmt::Debug for ImportFailure {
             .field("last_completed", &self.last_completed)
             .finish()
     }
-}
-
-pub(crate) struct ImportFailureStoreOwner {
-    pub(crate) _owner: ImportStoreMinimalFallback,
 }
 
 impl fmt::Display for ImportFailure {

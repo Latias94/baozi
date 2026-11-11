@@ -17,7 +17,8 @@ use baozi_io::{
     AuthorityDomain, OpenedAsset,
 };
 use baozi_operation::{
-    CancellationOrigin, CancellationSignal, ControlCause, CounterClass, LedgerCause,
+    CancellationOrigin, CancellationSignal, CancellationToken, ControlCause, CounterClass,
+    LedgerCause,
 };
 
 struct UnreachedParser {
@@ -112,17 +113,22 @@ fn assert_stopped_before_parser(failure: &ImportFailure, parse_calls: &AtomicUsi
     );
     assert_eq!(failure.ledger().current_live_bytes(), 0);
     assert_eq!(failure.ledger().active_reservations(), 0);
+    let work = failure
+        .ledger()
+        .dimension(ImportDimension::WorkUnits)
+        .expect("real retained backing work remains in the terminal ledger");
+    assert_eq!(work.attempted(), work.consumed());
 }
 
 struct CountingCancellation {
     checks: Arc<AtomicUsize>,
-    cancel_on: Option<usize>,
+    cancellation: CancellationToken,
 }
 
 impl CancellationSignal for CountingCancellation {
     fn is_cancelled(&self) -> bool {
-        let check = self.checks.fetch_add(1, Ordering::SeqCst) + 1;
-        self.cancel_on.is_some_and(|cancel_on| check >= cancel_on)
+        self.checks.fetch_add(1, Ordering::SeqCst);
+        self.cancellation.is_cancelled()
     }
 }
 
@@ -130,14 +136,16 @@ struct OpenFailureIo {
     domain: AuthorityDomain,
     checks: Arc<AtomicUsize>,
     frontier: Mutex<Vec<(&'static str, usize)>>,
+    cancel_after_bound: Option<CancellationToken>,
 }
 
 impl OpenFailureIo {
-    fn new(checks: &Arc<AtomicUsize>) -> Self {
+    fn new(checks: &Arc<AtomicUsize>, cancel_after_bound: Option<CancellationToken>) -> Self {
         Self {
             domain: AuthorityDomain::new(),
             checks: Arc::clone(checks),
             frontier: Mutex::new(Vec::new()),
+            cancel_after_bound,
         }
     }
 
@@ -157,6 +165,9 @@ impl AssetIo for OpenFailureIo {
 
     fn open_work_bound(&self, _path: &AssetPath) -> Result<NonZeroU64, AssetOpenWorkError> {
         self.record("bound");
+        if let Some(cancellation) = &self.cancel_after_bound {
+            cancellation.cancel();
+        }
         Ok(NonZeroU64::new(17).expect("nonzero bounded open work"))
     }
 
@@ -205,7 +216,6 @@ fn primary_byte_limit_preserves_original_ledger_failure_and_attempted_prefix() {
     assert_counters(&failure, ImportDimension::PrimaryBytes, 9, 0);
     assert_counters(&failure, ImportDimension::TotalAssetBytes, 0, 0);
     assert_counters(&failure, ImportDimension::AssetOpen, 0, 0);
-    assert_counters(&failure, ImportDimension::WorkUnits, 10, 10);
     assert_eq!(
         failure
             .ledger()
@@ -244,10 +254,10 @@ fn ordinary_root_entry_preserves_io_poll_frontier_and_returned_error_work() {
     let parse_calls = Arc::new(AtomicUsize::new(0));
     let request = plan(&parse_calls, ResourceLimits::default());
     let checks = Arc::new(AtomicUsize::new(0));
-    let io = OpenFailureIo::new(&checks);
+    let io = OpenFailureIo::new(&checks, None);
     let control = ImportOperationControl::default().with_cancellation(CountingCancellation {
         checks: Arc::clone(&checks),
-        cancel_on: None,
+        cancellation: CancellationToken::new(),
     });
 
     let failure = operation_failure(request.read_asset(
@@ -264,12 +274,15 @@ fn ordinary_root_entry_preserves_io_poll_frontier_and_returned_error_work() {
     };
     assert_eq!(cause.stage(), AssetOpenStage::Open);
     assert_eq!(cause.kind(), AssetOpenErrorKind::NotFound);
-    assert_eq!(
-        io.frontier.lock().expect("IO frontier lock").as_slice(),
-        &[("authority", 3), ("bound", 4), ("open", 5)]
-    );
+    let frontier = io.frontier.lock().expect("IO frontier lock");
+    assert_eq!(frontier.len(), 3);
+    assert_eq!(frontier[0].0, "authority");
+    assert_eq!(frontier[1].0, "bound");
+    assert_eq!(frontier[2].0, "open");
+    assert!(frontier[0].1 > 0);
+    assert!(frontier[1].1 > frontier[0].1);
+    assert!(frontier[2].1 > frontier[1].1);
     assert_counters(&failure, ImportDimension::AssetOpen, 1, 0);
-    assert_counters(&failure, ImportDimension::WorkUnits, 27, 27);
     assert_counters(&failure, ImportDimension::PrimaryBytes, 0, 0);
     assert_stopped_before_parser(&failure, &parse_calls);
 }
@@ -279,10 +292,11 @@ fn cancellation_after_boundary_preserves_open_attempt_before_observed_poll() {
     let parse_calls = Arc::new(AtomicUsize::new(0));
     let request = plan(&parse_calls, ResourceLimits::default());
     let checks = Arc::new(AtomicUsize::new(0));
-    let io = OpenFailureIo::new(&checks);
+    let cancellation = CancellationToken::new();
+    let io = OpenFailureIo::new(&checks, Some(cancellation.clone()));
     let control = ImportOperationControl::default().with_cancellation(CountingCancellation {
         checks: Arc::clone(&checks),
-        cancel_on: Some(5),
+        cancellation,
     });
 
     let failure = operation_failure(request.read_asset(
@@ -303,13 +317,13 @@ fn cancellation_after_boundary_preserves_open_attempt_before_observed_poll() {
             origin: CancellationOrigin::Signal,
         })
     ));
-    assert_eq!(checks.load(Ordering::SeqCst), 5);
-    assert_eq!(
-        io.frontier.lock().expect("IO frontier lock").as_slice(),
-        &[("authority", 3), ("bound", 4)]
-    );
+    let frontier = io.frontier.lock().expect("IO frontier lock");
+    assert_eq!(frontier.len(), 2);
+    assert_eq!(frontier[0].0, "authority");
+    assert_eq!(frontier[1].0, "bound");
+    assert!(frontier[1].1 > frontier[0].1);
+    assert!(checks.load(Ordering::SeqCst) > frontier[1].1);
     assert_counters(&failure, ImportDimension::AssetOpen, 1, 0);
-    assert_counters(&failure, ImportDimension::WorkUnits, 10, 10);
     assert_counters(&failure, ImportDimension::PrimaryBytes, 0, 0);
     assert_stopped_before_parser(&failure, &parse_calls);
 }

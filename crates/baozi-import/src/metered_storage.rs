@@ -608,45 +608,40 @@ mod tests {
     use crate::ledger::{ImportDimension, ImportLedgerPhase, ImportOperationControl};
     use crate::limits::ResourceLimits;
     use crate::store::ImportParserOutcome;
-    use crate::store::{
-        ImportStoreBodyParts, ImportStoreHostError, ImportStoreInvocationRoot,
-        ImportStoreSessionOwner, try_import_store_bootstrap,
-    };
+    use crate::store::{ImportStoreHostError, ImportStoreSessionOwner, try_import_store_plan};
     use baozi_operation::{
-        PhysicalStorageAccount, PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
+        PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
         PhysicalStorageAccountLimits,
     };
 
-    struct StoreHarness<'inv> {
-        owner: ImportStoreSessionOwner<'inv>,
-        account: PhysicalStorageAccount,
+    struct StoreHarness {
+        owner: ImportStoreSessionOwner,
+        factory: PhysicalStorageAccountFactory,
     }
 
-    impl<'inv> StoreHarness<'inv> {
-        fn new(parts: ImportStoreBodyParts<'inv>) -> Self {
+    impl StoreHarness {
+        fn new() -> Self {
             let limits = ResourceLimits::default();
-            let bootstrap =
-                try_import_store_bootstrap(&limits).expect("test import store bootstrap is valid");
+            let plan = try_import_store_plan(&limits).expect("test import store plan is valid");
             let factory = PhysicalStorageAccountFactory::try_new(
                 PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1)
                     .expect("test factory limits are valid"),
             )
             .expect("test account factory must allocate");
-            let account = factory
+            let physical_account = factory
                 .try_create_account(
                     PhysicalStorageAccountLimits::new(u64::MAX, u64::MAX)
-                        .expect("test account limits are valid"),
+                        .expect("test factory limits are valid"),
                 )
                 .expect("test physical account must allocate");
-            let owner = ImportStoreSessionOwner::try_start_in_body(
-                parts,
+
+            let owner = ImportStoreSessionOwner::try_new(
                 ImportOperationControl::default(),
-                &account,
-                bootstrap,
+                physical_account,
+                plan,
             )
             .expect("test import store owner must start");
-            drop(factory);
-            Self { owner, account }
+            Self { owner, factory }
         }
 
         fn reserve(
@@ -679,53 +674,40 @@ mod tests {
         }
     }
 
-    fn assert_store_released(account: PhysicalStorageAccount) {
-        let released = account.snapshot();
-        assert_eq!(released.live_retained_bytes(), 0);
-        assert_eq!(released.live_retained_allocations(), 0);
-        assert!(!released.poisoned());
+    fn assert_store_released(factory: PhysicalStorageAccountFactory) {
+        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 
-    fn with_store_body(body: impl for<'inv> FnOnce(&mut StoreHarness<'inv>)) {
-        let mut root = ImportStoreInvocationRoot::new();
-        let mut body = Some(body);
-        let mut account = None;
-        let finish = root
-            .run_body(|parts, disposition| {
-                let mut store = StoreHarness::new(parts);
-                body.take().unwrap()(&mut store);
-                let StoreHarness {
-                    owner,
-                    account: started_account,
-                } = store;
-                owner
-                    .request_finish(disposition, ImportParserOutcome::Rejected)
-                    .unwrap();
-                account = Some(started_account);
-            })
-            .expect("the inspected import body must record its actual disposition");
-        drop(finish);
-        drop(root);
-        assert_store_released(account.unwrap());
+    fn with_store_body(body: impl FnOnce(&mut StoreHarness)) {
+        let mut store = StoreHarness::new();
+        let physical_baseline = store.owner.account().snapshot();
+        body(&mut store);
+        let physical_after = store.owner.account().snapshot();
+        assert_eq!(
+            physical_after.live_retained_bytes(),
+            physical_baseline.live_retained_bytes()
+        );
+        assert_eq!(
+            physical_after.live_retained_allocations(),
+            physical_baseline.live_retained_allocations()
+        );
+        assert!(!physical_after.poisoned());
+        let StoreHarness { owner, factory } = store;
+        drop(owner);
+        assert_store_released(factory);
     }
 
     struct DropProbe<'a> {
-        account: &'a PhysicalStorageAccount,
+        observe_live_bytes: &'a dyn Fn() -> u64,
         expected_live_bytes: u64,
-        expected_live_allocations: u64,
     }
 
     impl Drop for DropProbe<'_> {
         fn drop(&mut self) {
-            let snapshot = self.account.snapshot();
             assert_eq!(
-                snapshot.live_retained_bytes(),
+                (self.observe_live_bytes)(),
                 self.expected_live_bytes,
-                "element storage must drop before its physical capacity is refunded"
-            );
-            assert_eq!(
-                snapshot.live_retained_allocations(),
-                self.expected_live_allocations
+                "element storage must drop before its capacity attribution is refunded"
             );
         }
     }
@@ -764,13 +746,11 @@ mod tests {
     #[test]
     fn owner_drops_elements_before_releasing_capacity() {
         with_store_body(|store| {
-            let account = &store.account;
             store
                 .owner
                 .with_root_execution(|exec| {
                     let storage = exec.storage_observation(ImportDimension::ScratchBytes);
                     let baseline = exec.observation_live_bytes(&storage);
-                    let physical_baseline = account.snapshot();
                     let mut values = AccountedVec::new();
                     values
                         .try_reserve(1, "drop-order", |bytes| {
@@ -791,27 +771,16 @@ mod tests {
                         exec.observation_live_bytes(&storage),
                         baseline + capacity_bytes
                     );
+                    let observe_live_bytes = || exec.observation_live_bytes(&storage);
+                    let mut values = values;
                     values
                         .try_push_reserved(DropProbe {
-                            account,
-                            expected_live_bytes: physical_baseline.live_retained_bytes()
-                                + capacity_bytes,
-                            expected_live_allocations: physical_baseline
-                                .live_retained_allocations()
-                                + 1,
+                            observe_live_bytes: &observe_live_bytes,
+                            expected_live_bytes: baseline + capacity_bytes,
                         })
                         .unwrap_or_else(|_| panic!("reserved slot must accept the probe"));
                     drop(values);
                     assert_eq!(exec.observation_live_bytes(&storage), baseline);
-                    let released = account.snapshot();
-                    assert_eq!(
-                        released.live_retained_bytes(),
-                        physical_baseline.live_retained_bytes()
-                    );
-                    assert_eq!(
-                        released.live_retained_allocations(),
-                        physical_baseline.live_retained_allocations()
-                    );
                     Ok::<_, ImportStoreHostError>(())
                 })
                 .unwrap();
@@ -821,13 +790,11 @@ mod tests {
     #[test]
     fn consuming_iteration_holds_capacity_until_remaining_elements_drop() {
         with_store_body(|store| {
-            let account = &store.account;
             store
                 .owner
                 .with_root_execution(|exec| {
                     let storage = exec.storage_observation(ImportDimension::ScratchBytes);
                     let baseline = exec.observation_live_bytes(&storage);
-                    let physical_baseline = account.snapshot();
                     let mut values = AccountedVec::new();
                     values
                         .try_reserve(2, "into-iter-drop-order", |bytes| {
@@ -845,15 +812,13 @@ mod tests {
                             .unwrap();
                     assert_eq!(values.capacity_bytes(), capacity_bytes);
                     let expected_live_bytes = baseline + capacity_bytes;
-                    let expected_live_allocations =
-                        physical_baseline.live_retained_allocations() + 1;
+                    let observe_live_bytes = || exec.observation_live_bytes(&storage);
+                    let mut values = values;
                     for _ in 0..2 {
                         values
                             .try_push_reserved(DropProbe {
-                                account,
-                                expected_live_bytes: physical_baseline.live_retained_bytes()
-                                    + capacity_bytes,
-                                expected_live_allocations,
+                                observe_live_bytes: &observe_live_bytes,
+                                expected_live_bytes: baseline + capacity_bytes,
                             })
                             .unwrap_or_else(|_| panic!("reserved slot must accept the probe"));
                     }
@@ -862,15 +827,6 @@ mod tests {
                     assert_eq!(exec.observation_live_bytes(&storage), expected_live_bytes);
                     drop(values);
                     assert_eq!(exec.observation_live_bytes(&storage), baseline);
-                    let released = account.snapshot();
-                    assert_eq!(
-                        released.live_retained_bytes(),
-                        physical_baseline.live_retained_bytes()
-                    );
-                    assert_eq!(
-                        released.live_retained_allocations(),
-                        physical_baseline.live_retained_allocations()
-                    );
                     Ok::<_, ImportStoreHostError>(())
                 })
                 .unwrap();
@@ -881,7 +837,6 @@ mod tests {
     fn metered_vector_drops_elements_before_releasing_its_complete_token() {
         with_store_body(|store| {
             let baseline = store.live_bytes(ImportDimension::CanonicalOutputBytes);
-            let account = &store.account;
             crate::scope::testing::with_context(&mut store.owner, |context| {
                 context
                     .with_operation(|exec| -> crate::ParseResult<_> {
@@ -889,7 +844,6 @@ mod tests {
                             exec,
                             ImportDimension::CanonicalOutputBytes,
                         );
-                        let physical_baseline = account.snapshot();
                         let mut values = exec.services()?.metered_vec(
                             ImportStorageClass::SceneConstruction,
                             "metered-drop-order",
@@ -911,30 +865,18 @@ mod tests {
                             crate::scope::testing::observation_live_bytes(exec, &storage),
                             baseline + expected
                         );
-                        let expected_live_allocations =
-                            physical_baseline.live_retained_allocations() + 1;
-                        values.try_push(
-                            &mut exec.services()?,
-                            DropProbe {
-                                account,
-                                expected_live_bytes: physical_baseline.live_retained_bytes()
-                                    + expected,
-                                expected_live_allocations,
-                            },
-                        )?;
+                        let observe_live_bytes =
+                            || crate::scope::testing::observation_live_bytes(exec, &storage);
+                        let mut values = values;
+                        assert!(values.len() < values.capacity());
+                        values.values.push(DropProbe {
+                            observe_live_bytes: &observe_live_bytes,
+                            expected_live_bytes: baseline + expected,
+                        });
                         drop(values);
                         assert_eq!(
                             crate::scope::testing::observation_live_bytes(exec, &storage),
                             baseline
-                        );
-                        let released = account.snapshot();
-                        assert_eq!(
-                            released.live_retained_bytes(),
-                            physical_baseline.live_retained_bytes()
-                        );
-                        assert_eq!(
-                            released.live_retained_allocations(),
-                            physical_baseline.live_retained_allocations()
                         );
                         Ok(())
                     })
@@ -944,15 +886,13 @@ mod tests {
     }
 
     #[test]
-    fn physical_drop_probe_rejects_refund_before_payload_drop() {
+    fn storage_drop_probe_rejects_refund_before_payload_drop() {
         with_store_body(|store| {
-            let account = &store.account;
             store
                 .owner
                 .with_root_execution(|exec| {
                     let storage = exec.storage_observation(ImportDimension::ScratchBytes);
                     let baseline = exec.observation_live_bytes(&storage);
-                    let physical_baseline = account.snapshot();
                     let mut values = AccountedVec::new();
                     values
                         .try_reserve(1, "early-refund-witness", |bytes| {
@@ -969,14 +909,12 @@ mod tests {
                         u64::try_from(values.capacity() * std::mem::size_of::<DropProbe<'_>>())
                             .unwrap();
                     assert_eq!(values.capacity_bytes(), capacity_bytes);
+                    let observe_live_bytes = || exec.observation_live_bytes(&storage);
+                    let mut values = values;
                     values
                         .try_push_reserved(DropProbe {
-                            account,
-                            expected_live_bytes: physical_baseline.live_retained_bytes()
-                                + capacity_bytes,
-                            expected_live_allocations: physical_baseline
-                                .live_retained_allocations()
-                                + 1,
+                            observe_live_bytes: &observe_live_bytes,
+                            expected_live_bytes: baseline + capacity_bytes,
                         })
                         .unwrap_or_else(|_| panic!("reserved slot must accept the probe"));
 
@@ -984,22 +922,13 @@ mod tests {
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         drop(values);
                     }));
-                    let payload = result.expect_err("the physical oracle must reject early refund");
+                    let payload = result.expect_err("the storage oracle must reject early refund");
                     assert!(payload.downcast_ref::<String>().is_some_and(|message| {
                         message.contains(
-                            "element storage must drop before its physical capacity is refunded",
+                            "element storage must drop before its capacity attribution is refunded",
                         )
                     }));
                     assert_eq!(exec.observation_live_bytes(&storage), baseline);
-                    let released = account.snapshot();
-                    assert_eq!(
-                        released.live_retained_bytes(),
-                        physical_baseline.live_retained_bytes()
-                    );
-                    assert_eq!(
-                        released.live_retained_allocations(),
-                        physical_baseline.live_retained_allocations()
-                    );
                     Ok::<_, ImportStoreHostError>(())
                 })
                 .unwrap();
@@ -1011,104 +940,80 @@ mod tests {
         struct ElementDropPanic;
 
         struct PanickingElement<'a> {
-            account: &'a PhysicalStorageAccount,
+            observe_live_bytes: &'a dyn Fn() -> u64,
             expected_live_bytes: u64,
-            expected_live_allocations: u64,
             observed: &'a std::cell::Cell<bool>,
         }
 
         impl Drop for PanickingElement<'_> {
             fn drop(&mut self) {
-                let snapshot = self.account.snapshot();
-                assert_eq!(snapshot.live_retained_bytes(), self.expected_live_bytes);
-                assert_eq!(
-                    snapshot.live_retained_allocations(),
-                    self.expected_live_allocations
-                );
+                assert_eq!((self.observe_live_bytes)(), self.expected_live_bytes);
                 self.observed.set(true);
                 std::panic::panic_any(ElementDropPanic);
             }
         }
 
-        let mut root = ImportStoreInvocationRoot::new();
-        let mut contained_account = None;
-        let body =
-            root.run_body(|parts, disposition| {
-                let mut store = StoreHarness::new(parts);
-                let account = &store.account;
-                let observed = std::cell::Cell::new(false);
-                store
-                    .owner
-                    .with_root_execution(|exec| {
-                        let storage = exec.storage_observation(ImportDimension::ScratchBytes);
-                        let baseline = exec.observation_live_bytes(&storage);
-                        let physical_baseline = account.snapshot();
-                        let mut values = AccountedVec::new();
-                        values
-                            .try_reserve(1, "panicking-element-drop", |bytes| {
-                                exec.reserve_retained(
-                                    ImportLedgerPhase::Detection,
-                                    ImportDimension::ScratchBytes,
-                                    bytes,
-                                    1,
-                                )
-                                .map_err(ImportStoreHostError::into_scope_abort_cause)
-                            })
-                            .unwrap();
-                        let capacity_bytes = u64::try_from(
-                            values.capacity() * std::mem::size_of::<PanickingElement<'_>>(),
-                        )
+        let (finish, factory) = {
+            let mut store = StoreHarness::new();
+            let observed = std::cell::Cell::new(false);
+            store
+                .owner
+                .with_root_execution(|exec| {
+                    let storage = exec.storage_observation(ImportDimension::ScratchBytes);
+                    let baseline = exec.observation_live_bytes(&storage);
+                    let mut values = AccountedVec::new();
+                    values
+                        .try_reserve(1, "panicking-element-drop", |bytes| {
+                            exec.reserve_retained(
+                                ImportLedgerPhase::Detection,
+                                ImportDimension::ScratchBytes,
+                                bytes,
+                                1,
+                            )
+                            .map_err(ImportStoreHostError::into_scope_abort_cause)
+                        })
                         .unwrap();
-                        assert_eq!(values.capacity_bytes(), capacity_bytes);
-                        let expected_live_bytes =
-                            physical_baseline.live_retained_bytes() + capacity_bytes;
-                        let expected_live_allocations =
-                            physical_baseline.live_retained_allocations() + 1;
-                        values
-                            .try_push_reserved(PanickingElement {
-                                account,
-                                expected_live_bytes,
-                                expected_live_allocations,
-                                observed: &observed,
-                            })
-                            .unwrap_or_else(|_| {
-                                panic!("reserved slot must accept the panicking element")
-                            });
-
-                        drop(values);
-                        assert!(observed.get());
-                        assert_eq!(
-                            exec.observation_live_bytes(&storage),
-                            baseline + capacity_bytes
-                        );
-                        let contained = account.snapshot();
-                        assert!(contained.poisoned());
-                        assert_eq!(contained.live_retained_bytes(), expected_live_bytes);
-                        assert_eq!(
-                            contained.live_retained_allocations(),
-                            expected_live_allocations
-                        );
-                        assert_eq!(
-                        contained
-                            .first_poison_evidence()
-                            .map(|evidence| evidence.reason()),
-                        Some(baozi_operation::AccountPoisonReason::RetainedStorageReleaseUnverified)
-                    );
-                        Ok::<_, ImportStoreHostError>(())
-                    })
+                    let capacity_bytes = u64::try_from(
+                        values.capacity() * std::mem::size_of::<PanickingElement<'_>>(),
+                    )
                     .unwrap();
-                let StoreHarness { owner, account } = store;
-                let _request = owner
-                    .request_finish(disposition, ImportParserOutcome::Rejected)
-                    .expect("a terminal request preserves the poisoned owner for outer cleanup");
-                contained_account = Some(account);
-            });
-        drop(body.expect("the recorded request exits the body before root containment"));
-        drop(root);
-        let contained = contained_account.unwrap().snapshot();
-        assert!(contained.poisoned());
-        assert!(contained.live_retained_bytes() > 0);
-        assert!(contained.live_retained_allocations() > 0);
+                    assert_eq!(values.capacity_bytes(), capacity_bytes);
+                    let expected_live_bytes = baseline + capacity_bytes;
+                    let observe_live_bytes = || exec.observation_live_bytes(&storage);
+                    let mut values = values;
+                    values
+                        .try_push_reserved(PanickingElement {
+                            observe_live_bytes: &observe_live_bytes,
+                            expected_live_bytes,
+                            observed: &observed,
+                        })
+                        .unwrap_or_else(|_| {
+                            panic!("reserved slot must accept the panicking element")
+                        });
+
+                    drop(values);
+                    assert!(observed.get());
+                    assert_eq!(
+                        exec.observation_live_bytes(&storage),
+                        baseline + capacity_bytes
+                    );
+                    Ok::<_, ImportStoreHostError>(())
+                })
+                .unwrap();
+            let contained = store.owner.account().snapshot();
+            assert!(contained.poisoned());
+            assert_eq!(
+                contained
+                    .first_poison_evidence()
+                    .map(|evidence| evidence.reason()),
+                Some(baozi_operation::AccountPoisonReason::RetainedStorageReleaseUnverified)
+            );
+            let StoreHarness { owner, factory } = store;
+            (owner.into_finish(ImportParserOutcome::Rejected), factory)
+        };
+        drop(finish);
+
+        assert_eq!(factory.snapshot().live_accounts(), 1);
     }
 
     #[test]

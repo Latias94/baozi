@@ -2215,14 +2215,10 @@ mod tests {
     use super::*;
     use crate::dependency::shared_dependency_snapshot_allocation_bytes;
     use crate::ledger::ImportOperationControl;
-    use crate::store::ImportParserOutcome;
-    use crate::store::{
-        ImportStoreBodyParts, ImportStoreInvocationRoot, ImportStoreSessionOwner,
-        try_import_store_bootstrap,
-    };
+    use crate::store::{ImportStoreSessionOwner, try_import_store_plan};
     use baozi_operation::{
-        DimensionPolicy, PhysicalStorageAccount, PhysicalStorageAccountFactory,
-        PhysicalStorageAccountFactoryLimits, PhysicalStorageAccountLimits,
+        DimensionPolicy, PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
+        PhysicalStorageAccountLimits,
     };
 
     mod accounting;
@@ -2231,58 +2227,55 @@ mod tests {
     mod growth;
     mod hashing;
 
-    fn store_owner_and_account<'inv>(
-        parts: ImportStoreBodyParts<'inv>,
+    fn store_owner_and_account(
         limits: &ResourceLimits,
         control: ImportOperationControl,
-    ) -> (ImportStoreSessionOwner<'inv>, PhysicalStorageAccount) {
-        let bootstrap = try_import_store_bootstrap(limits).unwrap();
+    ) -> (ImportStoreSessionOwner, PhysicalStorageAccountFactory) {
+        let plan = try_import_store_plan(limits).unwrap();
         let factory = PhysicalStorageAccountFactory::try_new(
             PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
         )
         .unwrap();
-        let account = factory
+        let physical_account = factory
             .try_create_account(PhysicalStorageAccountLimits::new(u64::MAX, u64::MAX).unwrap())
             .unwrap();
-        let owner = ImportStoreSessionOwner::try_start_in_body(parts, control, &account, bootstrap)
-            .unwrap();
-        (owner, account)
+
+        let owner = ImportStoreSessionOwner::try_new(control, physical_account, plan).unwrap();
+        (owner, factory)
     }
 
-    fn assert_store_released(account: PhysicalStorageAccount) {
-        let released = account.snapshot();
-        assert_eq!(released.live_retained_bytes(), 0);
-        assert_eq!(released.live_retained_allocations(), 0);
-        assert!(!released.poisoned());
+    fn assert_store_released(factory: PhysicalStorageAccountFactory) {
+        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 
     fn with_store_body(
         limits: ResourceLimits,
         control: ImportOperationControl,
-        body: impl for<'loan, 'op> FnOnce(&mut ImportRootExecution<'loan, 'op>, &PhysicalStorageAccount),
+        body: impl for<'loan, 'op> FnOnce(
+            &mut ImportRootExecution<'loan, 'op>,
+            &PhysicalStorageAccountFactory,
+        ),
     ) {
-        let mut root = ImportStoreInvocationRoot::new();
-        let mut startup = Some((control, body));
-        let mut account = None;
-        let finish = root
-            .run_body(|parts, disposition| {
-                let (control, body) = startup.take().unwrap();
-                let (mut owner, started_account) = store_owner_and_account(parts, &limits, control);
-                owner
-                    .with_root_execution(|exec| {
-                        body(exec, &started_account);
-                        Ok::<_, crate::store::ImportStoreHostError>(())
-                    })
-                    .unwrap();
-                owner
-                    .request_finish(disposition, ImportParserOutcome::Rejected)
-                    .unwrap();
-                account = Some(started_account);
+        let (mut owner, factory) = store_owner_and_account(&limits, control);
+        let physical_baseline = owner.account().snapshot();
+        owner
+            .with_root_execution(|exec| {
+                body(exec, &factory);
+                Ok::<_, crate::store::ImportStoreHostError>(())
             })
-            .expect("the inspected import body must record its actual disposition");
-        drop(finish);
-        drop(root);
-        assert_store_released(account.unwrap());
+            .unwrap();
+        let physical_after = owner.account().snapshot();
+        assert_eq!(
+            physical_after.live_retained_bytes(),
+            physical_baseline.live_retained_bytes()
+        );
+        assert_eq!(
+            physical_after.live_retained_allocations(),
+            physical_baseline.live_retained_allocations()
+        );
+        assert!(!physical_after.poisoned());
+        drop(owner);
+        assert_store_released(factory);
     }
 
     fn dependency_identity(authority: &AuthorityDomain, path: &str) -> DependencyIdentity {

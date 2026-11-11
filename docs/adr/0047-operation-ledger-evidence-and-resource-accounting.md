@@ -239,17 +239,26 @@ An operation-live zero at terminal therefore does not assert that physical evide
 
 ### Terminal Accounting
 
-Each operation pre-admits a bounded protected terminal allowance inside the caller's hard total.
-Ordinary work cannot spend that authority. Terminal preparation consumes it to publish rich failure
-evidence or the minimal fail-closed fallback. Handoff exposes already prepared owners and performs no
-new accounting mutation.
+Ordinary import pre-admits the retained lifetime of its terminal snapshot backing inside the
+caller's hard total. Completion moves those actual vectors into the result; it allocates no second
+snapshot, atomic evidence array, or fallback product. The same operation and physical account own
+execution and completion. After parser scratch and rejected candidates end, final control and
+control-owner disposal precede generation. Final account eligibility and the numerical Scene commit
+occur under the account lock. Retained output attribution retires independently of physical leases;
+the numerical ledger is destroyed before any returned physical owner may release its weak
+attribution. A safely finalized rejection keeps its actual error storage and commits zero Scenes.
+
+The retained edit path still pre-admits a bounded protected terminal allowance inside the caller's
+hard total. Ordinary work cannot spend that authority. Terminal preparation consumes it to publish
+rich failure evidence or the minimal fail-closed fallback. Handoff exposes already prepared owners
+and performs no new accounting mutation.
 
 Recoverable central evidence-construction or validation failures return an unprepared linear
 fallback owner when the call may still borrow caller-owned charged scratch. The caller ends those
 borrows, destroys scratch, and only then prepares the protected terminal evidence. Deferring that
 freeze preserves the original failure and cleanup protocol; it does not refund work, relax terminal
-eligibility, or turn uncertain cleanup into an ordinary failure. Import retains this continuation
-until parser storage is released, and geometry edits release their generated values before using it.
+eligibility, or turn uncertain cleanup into an ordinary failure. Geometry edits release their
+generated values before using this retained-path continuation.
 
 Terminal cause is sticky and monotonic. A later contract, control, product-graph, or ledger failure
 cannot be hidden by an earlier requested rejection. Public snapshots expose domain-owned semantic
@@ -307,14 +316,16 @@ changed import or edit commits one actual Scene output. A read-only operation co
 outputs. Outcome-evidence commitments count retained evidence members, never bytes. Logical
 initialized bytes, live allocation envelopes and process RSS remain distinct measurements.
 
-The typed-output terminal path uses the original numerical invocation and physical account. It
+The retained edit typed-output terminal path uses the original numerical invocation and physical account. It
 checks the candidate's non-reused operation identity, real evidence closure, destination commitments,
 final control and account eligibility. It contains no Scene directory or count-mirror allocation and
 cannot classify a changed Scene as evidence-only success. Removing those records also removes their
-construction and validation work; it does not erase work for unrelated retained owners. The import
-catalog revision is 3 and the preparation action contract is `typed-scene-preparation-actions/v8`.
+construction and validation work; it does not erase work for unrelated retained owners. Ordinary
+import instead consumes its direct operation and moves the original terminal backing. Its catalog
+revision is 4, with only real ledger storage and Scene publication as terminal dimensions. The
+preparation action contract remains `typed-scene-preparation-actions/v8`.
 
-Typed publication stages one invocation-bound Scene/evidence commitment pair in its original
+Retained edit publication stages one invocation-bound Scene/evidence commitment pair in its original
 assembly. Complete destination qualification precedes final control and generation; transactional
 binding into the admitted baseline follows them. A zero domain-evidence count still requires a
 valid destination and participates in aggregate policy checks with numerical evidence. An absent

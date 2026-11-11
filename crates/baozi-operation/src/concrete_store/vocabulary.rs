@@ -653,7 +653,7 @@ impl RetainedStoreSharePlan {
         }
     }
 
-    const fn into_raw(self) -> RetainedHandleSharePlan<StoreDimensionKey> {
+    pub(super) const fn into_raw(self) -> RetainedHandleSharePlan<StoreDimensionKey> {
         RetainedHandleSharePlan::new(self.clone_dimension, self.retained_handle_dimension)
     }
 

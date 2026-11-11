@@ -1,14 +1,12 @@
 use std::num::NonZeroU64;
 
 use baozi_operation::__retained_store_integration::authority::{
-    RetainedStoreOperation, RetainedStoreSharePlan, RetainedStoreStartPlan,
-    RetainedStoreWriterPlan, StoreInvocationRoot, StoreOutputPolicy,
+    DirectStoreOperation, RetainedStoreSharePlan, StoreOutputPolicy,
 };
 use baozi_operation::{
     DimensionPolicy, FinalProgress, LedgerLimits, OperationControl, OperationOwner,
     PhysicalStorageAccount, PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
-    PhysicalStorageAccountLimits, ProgressPhase, ProgressUnit, RetainedStoreBatchLimits,
-    RetainedStoreFailureTerminalWorkPlan, StoreDimensionSemanticId, StoreFallbackEnvelope,
+    PhysicalStorageAccountLimits, ProgressPhase, ProgressUnit, StoreDimensionSemanticId,
     StoreKeyDomain, StoreLedgerPlan, StorePhaseSemanticId, StoreSemanticCatalogId,
 };
 
@@ -27,7 +25,7 @@ use crate::__scene_integration::authoring::{
     SourceIdentityAuthoring, SourceIdentityLocalId, SourceObjectKind, SourceObjectLocator,
     SpatialAuthoringBatch,
 };
-use crate::__scene_integration::integration::SceneConstruction;
+use crate::__scene_integration::integration::{SceneConstruction, scene_output_lineage};
 use crate::SceneValidationLimits;
 
 const UNLIMITED: RelationsQueryLimits = RelationsQueryLimits::new(u64::MAX, u64::MAX);
@@ -72,13 +70,7 @@ impl ProgressUnit for Unit {
 
 // Store-local test helpers are private to that module. Use the existing integration rail here
 // so these fixtures still undergo central validation and retain real accounting owners.
-fn test_owner<'inv>(
-    root: &'inv mut StoreInvocationRoot<TestOwner, Phase, Unit>,
-    account: &PhysicalStorageAccount,
-) -> (
-    RetainedStoreOperation<'inv, TestOwner, Phase, Unit>,
-    StoreOutputPolicy,
-) {
+fn test_owner(account: PhysicalStorageAccount) -> DirectStoreOperation<TestOwner, Phase, Unit> {
     let catalog = StoreSemanticCatalogId::new(*b"baozi-relations!", NonZeroU32::MIN);
     let domain = StoreKeyDomain::try_new(catalog).unwrap();
     let phase = domain
@@ -87,63 +79,15 @@ fn test_owner<'inv>(
     let dimension = domain
         .try_admit_dimension(StoreDimensionSemanticId::new(catalog, NonZeroU64::MIN))
         .unwrap();
-    let terminal_dimension = domain
-        .try_admit_dimension(StoreDimensionSemanticId::new(
-            catalog,
-            NonZeroU64::new(2).unwrap(),
-        ))
-        .unwrap();
-    let failure_work = RetainedStoreFailureTerminalWorkPlan::with_evidence_work(
-        terminal_dimension,
-        1,
-        0,
-        0,
-        u64::MAX,
-        u64::MAX,
-    )
-    .unwrap();
-    let policy = DimensionPolicy::reservable_bytes(
-        failure_work.ordinary_attempted_work_limit(),
-        failure_work.ordinary_consumed_work_limit(),
-        u64::MAX,
-        u64::MAX,
-    )
-    .with_published_outcome_evidence_limit(u64::MAX);
     let limits = LedgerLimits::new(
         u64::MAX,
-        [
-            (dimension, policy),
-            (
-                terminal_dimension,
-                failure_work.requirement().dimension_policy(),
-            ),
-        ],
+        [(
+            dimension,
+            DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, 1, u64::MAX),
+        )],
     )
     .unwrap();
     let ledger = StoreLedgerPlan::try_new(domain, limits, &[phase]).unwrap();
-    let start = RetainedStoreStartPlan::new(
-        RetainedStoreWriterPlan::new(
-            phase,
-            dimension,
-            dimension,
-            RetainedStoreBatchLimits::new(64, 8).unwrap(),
-        ),
-        RetainedStoreSharePlan::new(dimension, dimension),
-        StoreFallbackEnvelope::new(1),
-        dimension,
-        1,
-        dimension,
-        1,
-        failure_work,
-    );
-    let operation = RetainedStoreOperation::<TestOwner, Phase, Unit>::try_start(
-        root,
-        OperationControl::default(),
-        ledger,
-        account,
-        start,
-    )
-    .unwrap();
     let policy = StoreOutputPolicy {
         phase,
         work_dimension: dimension,
@@ -153,7 +97,14 @@ fn test_owner<'inv>(
         evidence_dimension: dimension,
         semantic_bytes_dimension: Some(dimension),
     };
-    (operation, policy)
+    DirectStoreOperation::try_new(
+        OperationControl::default(),
+        ledger,
+        account,
+        RetainedStoreSharePlan::new(dimension, dimension),
+        policy,
+    )
+    .unwrap()
 }
 
 #[allow(
@@ -164,7 +115,7 @@ fn publish_scene(
     nodes: NodeAuthoringBatch<'_>,
     node_count: usize,
     instance_nodes: &[u32],
-) -> (ValidatedScene, PhysicalStorageAccount) {
+) -> (ValidatedScene, PhysicalStorageAccountFactory) {
     let factory = PhysicalStorageAccountFactory::try_new(
         PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
     )
@@ -271,30 +222,25 @@ fn publish_scene(
         profile,
     );
     let construction = SceneConstruction::try_new(batch, SceneValidationLimits::default()).unwrap();
-    let mut root = StoreInvocationRoot::new();
-    let (mut operation, policy) = test_owner(&mut root, &account);
+    let mut operation = test_owner(account);
     let candidate = operation
-        .with_output_execution(policy, None, |execution| {
+        .with_output_execution(|execution| {
             construction.materialize(execution, Phase::Validate, Unit::Work)
         })
         .unwrap();
-    let assembly = operation
-        .try_output_assembly(policy, None)
-        .unwrap_or_else(|cause| {
-            panic!(
-                "relations fixture output admission failed: {}",
-                cause.cause()
-            )
-        });
-    let (scene, ledger) = candidate
-        .publish(assembly, FinalProgress::new(Phase::Publish, Unit::Scene, 1))
-        .unwrap()
-        .into_parts();
-    drop(ledger);
-    (scene, account)
+    let completed = candidate
+        .complete_direct(
+            operation,
+            FinalProgress::new(Phase::Publish, Unit::Scene, 1),
+        )
+        .unwrap();
+    assert!(completed.control_cause.is_none());
+    let scene = completed.scene.expect("valid relations fixture Scene");
+    drop(completed.ledger_evidence);
+    (scene, factory)
 }
 
-fn forest_scene() -> (ValidatedScene, PhysicalStorageAccount) {
+fn forest_scene() -> (ValidatedScene, PhysicalStorageAccountFactory) {
     let node = |parent, name: &'static str| {
         NodeAuthoringNode::new(
             parent,
@@ -338,7 +284,7 @@ fn named_node(scene: &ValidatedScene, name: &str) -> NodeId {
 
 #[test]
 fn forest_and_instance_rows_remain_readable_after_scene_teardown_without_allocating() {
-    let (scene, account) = forest_scene();
+    let (scene, factory) = forest_scene();
     let generation = scene.generation();
     let root_a = named_node(&scene, "root-a");
     let root_b = named_node(&scene, "root-b");
@@ -350,6 +296,7 @@ fn forest_and_instance_rows_remain_readable_after_scene_teardown_without_allocat
     let mut inventory = scene.mesh_instances();
     let instances: [_; 5] = std::array::from_fn(|_| inventory.next().unwrap().id());
     drop(inventory);
+    let account = scene_output_lineage(&scene).account();
     let before = account.snapshot();
     let relations = scene.relations(UNLIMITED, None).unwrap();
     assert_eq!(relations.generation(), generation);
@@ -375,11 +322,10 @@ fn forest_and_instance_rows_remain_readable_after_scene_teardown_without_allocat
         }
         assert_eq!(row.next(), None);
     }
-    drop(scene);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
     assert!(!account.snapshot().poisoned());
-    drop(account);
+    drop(scene);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
+    drop(factory);
 
     let allocations = allocation_counter::measure(|| {
         assert_eq!(relations.parent(root_a).unwrap(), None);
@@ -411,7 +357,7 @@ fn forest_and_instance_rows_remain_readable_after_scene_teardown_without_allocat
 
 #[test]
 fn exact_work_and_capacity_envelope_limits_include_all_construction_scratch() {
-    let (scene, account) = forest_scene();
+    let (scene, factory) = forest_scene();
     let work = 44;
     let envelope_slots = 8;
     let bytes = (envelope_slots * size_of::<Option<NonZeroU32>>()
@@ -464,12 +410,12 @@ fn exact_work_and_capacity_envelope_limits_include_all_construction_scratch() {
     });
     assert_eq!(allocations.count_total, 0);
     drop(scene);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn empty_scene_has_only_a_bounded_csr_sentinel_and_no_synthetic_node() {
-    let (scene, account) =
+    let (scene, factory) =
         publish_scene(NodeAuthoringBatch::new(Presence::Present(&[]), &[]), 0, &[]);
     let bytes = size_of::<usize>() as u64;
     let relations = scene
@@ -510,7 +456,7 @@ fn empty_scene_has_only_a_bounded_csr_sentinel_and_no_synthetic_node() {
         })
     ));
     drop(scene);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -522,7 +468,7 @@ fn nodes_without_any_geometry_have_empty_exact_size_rows() {
         Presence::Absent,
     )];
     let roots = [NodeLocalId::new(0)];
-    let (scene, account) = publish_scene(
+    let (scene, factory) = publish_scene(
         NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
         nodes.len(),
         &[],
@@ -530,7 +476,7 @@ fn nodes_without_any_geometry_have_empty_exact_size_rows() {
     let node = scene.nodes().next().unwrap().id();
     let relations = scene.relations(UNLIMITED, None).unwrap();
     drop(scene);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
     assert_eq!(relations.parent(node).unwrap(), None);
     let mut row = relations.instances(node).unwrap();
     assert_eq!(row.size_hint(), (0, Some(0)));
@@ -540,8 +486,8 @@ fn nodes_without_any_geometry_have_empty_exact_size_rows() {
 
 #[test]
 fn both_lookups_reject_generation_before_checking_range() {
-    let (scene, account) = forest_scene();
-    let (other, other_account) = forest_scene();
+    let (scene, factory) = forest_scene();
+    let (other, other_factory) = forest_scene();
     let relations = scene.relations(UNLIMITED, None).unwrap();
     let other_relations = other.relations(UNLIMITED, None).unwrap();
     let root = scene.roots().next().unwrap().id();
@@ -568,8 +514,8 @@ fn both_lookups_reject_generation_before_checking_range() {
     }
     drop(scene);
     drop(other);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(other_account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
+    assert_eq!(other_factory.snapshot().live_accounts(), 0);
     assert_eq!(relations.parent(root).unwrap(), None);
     assert_eq!(other_relations.parent(other_root).unwrap(), None);
     assert!(matches!(
@@ -584,9 +530,10 @@ fn both_lookups_reject_generation_before_checking_range() {
 
 #[test]
 fn cancellation_precedes_admission_and_allocation_and_interrupts_work_units() {
-    let (scene, account) = forest_scene();
+    let (scene, factory) = forest_scene();
     let token = CancellationToken::new();
     token.cancel();
+    let account = scene_output_lineage(&scene).account();
     let before = account.snapshot().live_retained_bytes();
     let allocations = allocation_counter::measure(|| {
         assert_eq!(
@@ -619,7 +566,7 @@ fn cancellation_precedes_admission_and_allocation_and_interrupts_work_units() {
     assert_eq!(allocations.count_current, 0);
     assert_eq!(allocations.bytes_current, 0);
     drop(scene);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]

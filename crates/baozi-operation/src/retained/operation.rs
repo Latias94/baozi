@@ -55,6 +55,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 mod borrowed_work;
+mod direct;
+pub(crate) use direct::{DirectOperation, DirectOperationFinished};
 pub(crate) mod finite_root;
 mod invocation;
 mod publication_open;

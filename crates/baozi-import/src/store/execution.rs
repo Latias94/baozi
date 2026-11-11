@@ -276,7 +276,7 @@ impl ImportStoreReservation {
     }
 }
 
-impl ImportStoreSessionOwner<'_> {
+impl ImportStoreSessionOwner {
     pub(crate) fn admit_service_work<const N: usize>(
         &mut self,
         charges: [(ImportDimension, u64); N],
@@ -343,7 +343,7 @@ impl ImportStoreSessionOwner<'_> {
         ) {
             self.storage[0].submission_rejected.set(true);
             return Err(ImportExecutionFailure::Runtime(
-                baozi_operation::StoreRuntimeError::FallbackOnly,
+                baozi_operation::StoreRuntimeError::SuccessOutcomeRejected,
             ));
         }
         let data = &mut self.storage[0];

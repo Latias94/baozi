@@ -31,7 +31,7 @@ pub use super::super::construction::node_scene::edit::transaction::{
     resolve_scene_space_conversion,
 };
 pub use super::super::construction::node_scene::{
-    SceneCandidate, SceneConstructionRejection, ScenePublicationError, ScenePublishedSuccess,
+    SceneCandidate, SceneConstructionRejection, SceneDirectCompletion,
 };
 pub use super::super::typed_storage::edit::VectorValues as SceneVectorValues;
 pub use super::construction::{SceneConstruction, SceneConstructionStartError};

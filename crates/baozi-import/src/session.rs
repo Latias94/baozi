@@ -18,8 +18,8 @@ use crate::loss::ImportLossEvidence;
 use crate::metered_storage::AccountedVec;
 use crate::outcome::{
     AccountedErrorContext, DetectionEvidence, ImportFailure, ImportFailureParts,
-    ImportFailureStoreOwner, ImportInitializationError, ImportPhase, ImportPhaseEvidence,
-    ImportReport, ImportReportParts, ImportResult, ImportRunError,
+    ImportInitializationError, ImportPhase, ImportPhaseEvidence, ImportReport, ImportReportParts,
+    ImportResult, ImportRunError,
 };
 use crate::registry::{ParseInvocationError, RegistryEntry};
 use crate::request::ImportPlan;
@@ -29,14 +29,11 @@ use crate::scope::{
 };
 use crate::source_scope::{LiveSourceScopeRecord, SourceScopeRecord};
 use crate::store::ImportParserOutcome;
-#[cfg(test)]
-use crate::store::ImportStoreBodyParts;
 use crate::store::{
-    ImportRootExecution, ImportStoreBootstrap, ImportStoreBootstrapError,
-    ImportStoreFailureCauseAuthority, ImportStoreFinish, ImportStoreFinishRequest,
-    ImportStoreInvocationRoot, ImportStoreReservation, ImportStoreSceneBoundary,
+    ImportRootExecution, ImportStoreFailureCauseAuthority, ImportStoreFinish, ImportStorePlan,
+    ImportStorePlanError, ImportStoreReservation, ImportStoreSceneBoundary,
     ImportStoreSessionOwner, ImportStoreTerminalEvidence, ImportStoreTerminalOutcome, finish_scene,
-    try_import_store_bootstrap,
+    try_import_store_plan,
 };
 use baozi_core::FormatId;
 use baozi_io::{
@@ -88,7 +85,7 @@ pub fn import_asset(
         ResolverBinding::registered(same_authority_resolver_v1()),
         None,
         control,
-        try_import_store_bootstrap(request.limits()),
+        try_import_store_plan(request.limits()),
     )
 }
 
@@ -111,7 +108,7 @@ pub fn import_asset_with_resolver(
         ResolverBinding::custom(resolver),
         None,
         control,
-        try_import_store_bootstrap(request.limits()),
+        try_import_store_plan(request.limits()),
     )
 }
 
@@ -130,7 +127,7 @@ pub fn import_bytes(
     bytes: &[u8],
     control: ImportOperationControl,
 ) -> ImportResult<ImportReport> {
-    let bootstrap = try_import_store_bootstrap(request.limits());
+    let plan = try_import_store_plan(request.limits());
     let primary_io = DirectBytesAuthority::new();
     run_import_session(
         request,
@@ -139,7 +136,7 @@ pub fn import_bytes(
         ResolverBinding::custom(&DenyDependencies),
         Some(bytes),
         control,
-        bootstrap,
+        plan,
     )
 }
 
@@ -147,10 +144,10 @@ pub fn import_bytes(
 // have no session evidence and do not need the complete operation-failure owner.
 fn prepare_import_entry(
     request: &ImportPlan,
-    bootstrap: Result<ImportStoreBootstrap, ImportStoreBootstrapError>,
-) -> Result<(PhysicalStorageAccount, ImportStoreBootstrap), ImportInitializationError> {
-    let bootstrap = bootstrap.map_err(|cause| match cause {
-        ImportStoreBootstrapError::StoreLedgerLimits(LedgerLimitsError::Evidence { cause }) => {
+    plan: Result<ImportStorePlan, ImportStorePlanError>,
+) -> Result<(PhysicalStorageAccount, ImportStorePlan), ImportInitializationError> {
+    let plan = plan.map_err(|cause| match cause {
+        ImportStorePlanError::StoreLedgerLimits(LedgerLimitsError::Evidence { cause }) => {
             ImportInitializationError::ledger_limits(LedgerLimitsError::Evidence { cause })
         }
         _ => ImportInitializationError::retained_store("retained-store-plan-rejected"),
@@ -158,7 +155,7 @@ fn prepare_import_entry(
     let account = request.try_create_storage_account().map_err(|_| {
         ImportInitializationError::retained_store("physical-storage-account-unavailable")
     })?;
-    Ok((account, bootstrap))
+    Ok((account, plan))
 }
 
 #[allow(
@@ -172,28 +169,15 @@ fn run_import_session(
     resolver: ResolverBinding<'_>,
     bytes: Option<&[u8]>,
     control: ImportOperationControl,
-    bootstrap: Result<ImportStoreBootstrap, ImportStoreBootstrapError>,
+    plan: Result<ImportStorePlan, ImportStorePlanError>,
 ) -> ImportResult<ImportReport> {
-    let (account, bootstrap) =
-        prepare_import_entry(request, bootstrap).map_err(ImportRunError::initialization)?;
-    let (ledger_plan, start_plan, bootstrap) = bootstrap.into_bound_parts();
-    let mut root = ImportStoreInvocationRoot::new();
-    let bound =
-        baozi_operation::__retained_store_integration::authority::RetainedStoreOperation::bind(
-            root.startup(),
-            control,
-            ledger_plan,
-            &account,
-            start_plan,
-        )
-        .map_err(|_| {
-            ImportRunError::retained_store_initialization("retained-store-start-rejected")
-        })?;
-    let store = ImportStoreSessionOwner::try_attach_in_body(bound, bootstrap).map_err(|_| {
-        ImportRunError::retained_store_initialization("retained-store-start-rejected")
+    let (account, plan) =
+        prepare_import_entry(request, plan).map_err(ImportRunError::initialization)?;
+    let store = ImportStoreSessionOwner::try_new(control, account, plan).map_err(|_| {
+        ImportRunError::retained_store_initialization("direct-operation-start-rejected")
     })?;
     let mut data = ImportSessionData::new(request, source);
-    let (finish, finish_request) = {
+    let finish = {
         #[cfg(feature = "tracing")]
         let _span = tracing::info_span!("baozi.import").entered();
         let mut session = ImportSession::new(request, primary_io, resolver, &mut data, store);
@@ -202,29 +186,23 @@ fn run_import_session(
             None => session.execute(SessionCreatedProof::new()),
         };
         let (store, outcome) = session.stage(execution);
-        store
-            .into_finish(outcome)
-            .map_err(|_| data.finalization_error())?
+        store.into_finish(outcome)
     };
-    data.finish(finish, finish_request)
+    data.finish(finish)
 }
 
-#[allow(
-    clippy::result_large_err,
-    reason = "import errors retain the linear terminal owner without post-terminal allocation"
-)]
 #[cfg(test)]
-fn try_start_store<'inv>(
-    parts: ImportStoreBodyParts<'inv>,
+#[allow(clippy::result_large_err)]
+fn try_start_store(
     request: &ImportPlan,
     control: ImportOperationControl,
-    bootstrap: Result<ImportStoreBootstrap, ImportStoreBootstrapError>,
-) -> Result<ImportStoreSessionOwner<'inv>, ImportRunError> {
-    let (account, bootstrap) =
-        prepare_import_entry(request, bootstrap).map_err(ImportRunError::initialization)?;
-    ImportStoreSessionOwner::try_start_in_body(parts, control, &account, bootstrap).map_err(
-        |_cause| ImportRunError::retained_store_initialization("retained-store-start-rejected"),
-    )
+    plan: Result<ImportStorePlan, ImportStorePlanError>,
+) -> Result<ImportStoreSessionOwner, ImportRunError> {
+    let (account, plan) =
+        prepare_import_entry(request, plan).map_err(ImportRunError::initialization)?;
+    ImportStoreSessionOwner::try_new(control, account, plan).map_err(|_cause| {
+        ImportRunError::retained_store_initialization("direct-operation-start-rejected")
+    })
 }
 
 struct DirectBytesAuthority {
@@ -274,12 +252,12 @@ impl PrimarySnapshot<'_> {
     }
 }
 
-struct ImportSession<'a, 'input, 'session, 'inv> {
+struct ImportSession<'a, 'input, 'session> {
     request: &'a ImportPlan,
     primary_io: &'a dyn AssetIo,
     resolver: ResolverBinding<'a>,
     data: &'session mut ImportSessionData<'input>,
-    store: ImportStoreSessionOwner<'inv>,
+    store: ImportStoreSessionOwner,
 }
 
 struct ImportSessionData<'input> {
@@ -348,13 +326,13 @@ impl ImportSessionData<'_> {
     }
 }
 
-impl<'a, 'input, 'session, 'inv> ImportSession<'a, 'input, 'session, 'inv> {
+impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
     fn new(
         request: &'a ImportPlan,
         primary_io: &'a dyn AssetIo,
         resolver: ResolverBinding<'a>,
         data: &'session mut ImportSessionData<'input>,
-        store: ImportStoreSessionOwner<'inv>,
+        store: ImportStoreSessionOwner,
     ) -> Self {
         Self {
             request,
@@ -368,7 +346,7 @@ impl<'a, 'input, 'session, 'inv> ImportSession<'a, 'input, 'session, 'inv> {
     fn stage(
         self,
         execution: Result<(), ImportCause>,
-    ) -> (ImportStoreSessionOwner<'inv>, ImportParserOutcome) {
+    ) -> (ImportStoreSessionOwner, ImportParserOutcome) {
         let outcome = self.data.stage_execution(execution);
         (self.store, outcome)
     }
@@ -1141,12 +1119,8 @@ impl ImportSessionData<'_> {
         clippy::result_large_err,
         reason = "terminal import failures retain complete bounded session evidence without heap indirection"
     )]
-    fn finish(
-        mut self,
-        finish: ImportStoreFinish<'_>,
-        request: ImportStoreFinishRequest,
-    ) -> ImportResult<ImportReport> {
-        let terminal = finish_scene(finish, request).map_err(|_| self.finalization_error())?;
+    fn finish(mut self, finish: ImportStoreFinish) -> ImportResult<ImportReport> {
+        let terminal = finish_scene(finish).map_err(|_| self.finalization_error())?;
         match self
             .staging
             .take()
@@ -1201,8 +1175,7 @@ impl ImportSessionData<'_> {
                     last_completed,
                 }))
             }
-            ImportStoreTerminalOutcome::MinimalFallback {
-                fallback,
+            ImportStoreTerminalOutcome::Failure {
                 evidence,
                 control_cause,
                 cause_authority,
@@ -1225,7 +1198,6 @@ impl ImportSessionData<'_> {
                     Some(format.id().clone()),
                     staging,
                     crate::ImportLedgerSnapshot::from_store(evidence),
-                    ImportFailureStoreOwner { _owner: fallback },
                     last_completed,
                 )))
             }
@@ -1253,8 +1225,7 @@ impl ImportSessionData<'_> {
                     "failed-import-produced-canonical-success",
                 ));
             }
-            ImportStoreTerminalOutcome::MinimalFallback {
-                fallback,
+            ImportStoreTerminalOutcome::Failure {
                 evidence,
                 control_cause,
                 cause_authority,
@@ -1267,7 +1238,6 @@ impl ImportSessionData<'_> {
                     selected_format,
                     staging,
                     crate::ImportLedgerSnapshot::from_store(evidence),
-                    ImportFailureStoreOwner { _owner: fallback },
                     last_completed,
                 )
             }
@@ -1403,7 +1373,6 @@ fn terminal_failure(
     selected_format: Option<FormatId>,
     report: TerminalReportEvidence,
     ledger: crate::ImportLedgerSnapshot,
-    store_owner: ImportFailureStoreOwner,
     last_completed: ImportPhaseEvidence,
 ) -> ImportFailure {
     let TerminalFailureCause {
@@ -1430,7 +1399,6 @@ fn terminal_failure(
         loss_evidence,
         source_scope_record,
         ledger,
-        store_owner,
         last_completed,
     })
 }
@@ -1686,7 +1654,7 @@ mod tests {
                         ResolverBinding::custom(&DenyDependencies),
                         None,
                         control,
-                        Err(ImportStoreBootstrapError::StoreLedgerLimits(
+                        Err(ImportStorePlanError::StoreLedgerLimits(
                             LedgerLimitsError::Evidence { cause: injected },
                         )),
                     )
@@ -1702,7 +1670,7 @@ mod tests {
                 ResolverBinding::custom(&DenyDependencies),
                 None,
                 control,
-                Err(ImportStoreBootstrapError::StoreLedgerLimits(
+                Err(ImportStorePlanError::StoreLedgerLimits(
                     LedgerLimitsError::Evidence { cause: injected },
                 )),
             )
@@ -1760,59 +1728,54 @@ mod tests {
             usize::try_from(LIVE_LIMIT + 1)
                 .expect("the test payload length fits usize")
         ];
-        let mut root = ImportStoreInvocationRoot::new();
-        let finish = root
-            .run_body(|parts, disposition| {
-                let store = try_start_store(
-                    parts,
+
+        let finish = {
+            let store = try_start_store(
+                &request,
+                ImportOperationControl::default(),
+                try_import_store_plan(request.limits()),
+            )
+            .expect("the retained import store must start");
+            let mut data = ImportSessionData::new(
+                &request,
+                AssetPath::new("asset.direct-reservation").expect("valid test path"),
+            );
+            let store = {
+                let mut session = ImportSession::new(
                     &request,
-                    ImportOperationControl::default(),
-                    try_import_store_bootstrap(request.limits()),
-                )
-                .expect("the retained import store must start");
-                let mut data = ImportSessionData::new(
-                    &request,
-                    AssetPath::new("asset.direct-reservation").expect("valid test path"),
+                    &io,
+                    ResolverBinding::custom(&DenyDependencies),
+                    &mut data,
+                    store,
                 );
-                let store = {
-                    let mut session = ImportSession::new(
-                        &request,
-                        &io,
-                        ResolverBinding::custom(&DenyDependencies),
-                        &mut data,
-                        store,
-                    );
-                    session
-                        .bind_primary_bytes(&payload, SessionCreatedProof::new())
-                        .expect("caller-owned input does not consume the live allocation budget");
-                    session
-                        .store
-                        .with_root_execution(|exec| {
-                            for dimension in [
-                                ImportDimension::PrimaryBytes,
-                                ImportDimension::TotalAssetBytes,
-                            ] {
-                                let evidence = exec.dimension_state(dimension).unwrap();
-                                assert_eq!(evidence.attempted(), payload.len() as u64);
-                                assert_eq!(evidence.consumed(), payload.len() as u64);
-                                assert_eq!(evidence.live_bytes(), 0);
-                            }
-                            Ok::<(), crate::store::ImportStoreHostError>(())
-                        })
-                        .unwrap();
-                    session.store
-                };
-                let snapshot = data.primary_snapshot.as_ref().expect("bound primary input");
-                assert!(matches!(snapshot, PrimarySnapshot::Borrowed(_)));
-                assert!(std::ptr::eq(snapshot.as_slice(), payload.as_slice()));
-                assert_eq!(data.last_completed.phase(), ImportPhase::PrimaryBound);
-                data.release_transient_live();
-                assert!(data.primary_snapshot.is_none());
-                store
-                    .request_finish(disposition, ImportParserOutcome::Rejected)
+                session
+                    .bind_primary_bytes(&payload, SessionCreatedProof::new())
+                    .expect("caller-owned input does not consume the live allocation budget");
+                session
+                    .store
+                    .with_root_execution(|exec| {
+                        for dimension in [
+                            ImportDimension::PrimaryBytes,
+                            ImportDimension::TotalAssetBytes,
+                        ] {
+                            let evidence = exec.dimension_state(dimension).unwrap();
+                            assert_eq!(evidence.attempted(), payload.len() as u64);
+                            assert_eq!(evidence.consumed(), payload.len() as u64);
+                            assert_eq!(evidence.live_bytes(), 0);
+                        }
+                        Ok::<(), crate::store::ImportStoreHostError>(())
+                    })
                     .unwrap();
-            })
-            .unwrap();
+                session.store
+            };
+            let snapshot = data.primary_snapshot.as_ref().expect("bound primary input");
+            assert!(matches!(snapshot, PrimarySnapshot::Borrowed(_)));
+            assert!(std::ptr::eq(snapshot.as_slice(), payload.as_slice()));
+            assert_eq!(data.last_completed.phase(), ImportPhase::PrimaryBound);
+            data.release_transient_live();
+            assert!(data.primary_snapshot.is_none());
+            store.into_finish(ImportParserOutcome::Rejected)
+        };
         drop(finish);
         payload[0] = 0xa5;
         assert_eq!(payload[0], 0xa5);

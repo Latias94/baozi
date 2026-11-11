@@ -1046,6 +1046,86 @@ impl<'inv, O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, L>
     }
 }
 
+impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> DirectStoreOperation<O, PP, U> {
+    /// Admits bounded session storage before the first control or extension callback.
+    pub fn reserve_initial_storage(
+        &mut self,
+        phase: StorePhaseKey,
+        dimension: StoreDimensionKey,
+        bytes: u64,
+        allocations: u64,
+    ) -> Result<RetainedStoreReservation<O>, StoreRuntimeError> {
+        let parts = self
+            .raw
+            .as_mut()
+            .expect("live direct operation")
+            .exclusive_parts()
+            .map_err(map_execution_error)?;
+        let mut context = bind_invocation_context(
+            parts,
+            self.domain.as_ref().expect("original direct domain"),
+            None,
+        )?;
+        context.retain_backing(phase, dimension, bytes, allocations)
+    }
+
+    /// Lends the existing numeric execution without constructing a publication baseline.
+    pub fn with_exclusive_execution<R, E: From<StoreInvocationError>>(
+        &mut self,
+        body: impl for<'op> FnOnce(&mut StoreInvocation<'op, O, PP, U>) -> Result<R, E>,
+    ) -> Result<R, E> {
+        let parts = self
+            .raw
+            .as_mut()
+            .expect("live direct operation")
+            .exclusive_parts()
+            .map_err(map_execution_error)?;
+        execute_store_parts(
+            parts,
+            self.domain.as_ref().expect("original direct domain"),
+            body,
+        )
+    }
+
+    pub fn with_root_execution<R, E: From<StoreInvocationError>>(
+        &mut self,
+        boundary: &StoreImporterBoundary,
+        body: impl for<'op> FnOnce(&mut StoreInvocation<'op, O, PP, U>) -> Result<R, E>,
+    ) -> Result<R, E> {
+        let parts = self
+            .raw
+            .as_mut()
+            .expect("live direct operation")
+            .exclusive_parts()
+            .map_err(map_execution_error)?;
+        let context = bind_invocation_context(
+            parts,
+            self.domain.as_ref().expect("original direct domain"),
+            Some(boundary),
+        )?;
+        execute_invocation_region(context, RegionPolicy::RootLoan, body)
+    }
+
+    pub fn with_service_execution<R, E: From<StoreInvocationError>>(
+        &mut self,
+        boundary: &StoreImporterBoundary,
+        body: impl for<'op> FnOnce(&mut StoreInvocation<'op, O, PP, U>) -> Result<R, E>,
+    ) -> Result<R, E> {
+        let parts = self
+            .raw
+            .as_mut()
+            .expect("live direct operation")
+            .service_parts()
+            .map_err(map_execution_error)?;
+        let context = bind_invocation_context(
+            parts,
+            self.domain.as_ref().expect("original direct domain"),
+            Some(boundary),
+        )?;
+        execute_invocation_region(context, RegionPolicy::Service, body)
+    }
+}
+
 impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit, L>
     BoundStoreOperation<'_, '_, O, PP, U, L>
 {

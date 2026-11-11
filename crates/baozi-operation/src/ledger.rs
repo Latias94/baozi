@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 mod attached;
 mod borrowed;
 mod commitment;
+mod direct;
 mod evidence;
 mod exclusive;
 pub(crate) mod finite;
@@ -1255,6 +1256,13 @@ impl<P, D> LedgerTestProbe<P, D> {
         self.state
             .upgrade()
             .map_or(0, |state| lock(&state).current_administrative_bytes)
+    }
+
+    pub(crate) fn terminal_backing_capacity(&self) -> usize {
+        self.state.upgrade().map_or(0, |state| {
+            let state = lock(&state);
+            state.dimension_snapshot_staging.capacity() + state.phase_snapshot_staging.capacity()
+        })
     }
 
     pub(crate) fn dimension_evidence(&self, dimension: D) -> Option<DimensionSnapshot>

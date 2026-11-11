@@ -2264,7 +2264,7 @@ fn dependency_normalization_is_admitted_before_path_growth_or_resolver_entry() {
     };
     let mut limits = ResourceLimits::default();
     assert!(raw_reference.len() < limits.max_path_length);
-    // The retained session's protected terminal owner is live before parser scratch is admitted.
+    // The session state and ledger snapshot backing are live before parser scratch is admitted.
     // Keep enough room to start the session while remaining below this fixture's 68 KiB
     // normalization envelope.
     limits.max_live_bytes = 64 * 1024;

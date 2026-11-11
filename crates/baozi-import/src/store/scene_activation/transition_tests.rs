@@ -1,14 +1,14 @@
-//! Failure pivots keep the original numerical root and actual typed Scene ownership.
+//! Rejected completion keeps the original operation and destroys actual typed Scene ownership.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use baozi_operation::{CancellationToken, ControlCause, ProgressDecision};
 
+use super::super::ImportStoreTerminalClass;
 use super::super::tests::{
     request_scene_body, run_scene_body, submit_invalid_parent, submit_two_node,
 };
-use super::super::{ImportStoreInvocationRoot, ImportStoreTerminalClass};
 use super::*;
 use crate::ledger::ImportOperationControl;
 use crate::limits::ResourceLimits;
@@ -16,9 +16,8 @@ use crate::limits::ResourceLimits;
 #[test]
 fn a_late_terminal_cancellation_preserves_the_already_selected_ledger_failure() {
     let cancellation = CancellationToken::new();
-    let mut invocation_root = ImportStoreInvocationRoot::new();
-    let (prepared, account) = run_scene_body(
-        &mut invocation_root,
+
+    let (prepared, factory) = run_scene_body(
         ResourceLimits::default(),
         ImportOperationControl::default().with_cancellation(cancellation.clone()),
         ImportParserOutcome::Rejected,
@@ -64,8 +63,7 @@ fn a_late_terminal_cancellation_preserves_the_already_selected_ledger_failure() 
     assert_eq!((records.attempted(), records.consumed()), (1, 0));
     assert_eq!(terminal.evidence().committed_scene_publications(), 0);
     drop(terminal);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert!(!account.snapshot().poisoned());
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -82,9 +80,8 @@ fn final_progress_rejection_drops_the_real_candidate_without_publication() {
             }
         },
     );
-    let mut root = ImportStoreInvocationRoot::new();
-    let (prepared, account) = run_scene_body(
-        &mut root,
+
+    let (prepared, factory) = run_scene_body(
         ResourceLimits::default(),
         control,
         ImportParserOutcome::Accepted,
@@ -98,17 +95,14 @@ fn final_progress_rejection_drops_the_real_candidate_without_publication() {
     assert_eq!(terminal.evidence().current_live_bytes(), 0);
     assert_eq!(terminal.evidence().active_reservations(), 0);
     drop(terminal);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    assert!(!account.snapshot().poisoned());
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn terminal_cancellation_supplements_the_original_semantic_rejection() {
     let cancellation = CancellationToken::new();
-    let mut root = ImportStoreInvocationRoot::new();
-    let (prepared, account) = run_scene_body(
-        &mut root,
+
+    let (prepared, factory) = run_scene_body(
         ResourceLimits::default(),
         ImportOperationControl::default().with_cancellation(cancellation.clone()),
         ImportParserOutcome::Rejected,
@@ -131,7 +125,7 @@ fn terminal_cancellation_supplements_the_original_semantic_rejection() {
     ));
     assert!(matches!(
         &terminal,
-        ImportStoreTerminalOutcome::MinimalFallback {
+        ImportStoreTerminalOutcome::Failure {
             cause_authority: ImportStoreFailureCauseAuthority::SceneValidation(
                 baozi_core::SceneValidationError::ParentOutOfRange {
                     node: 1,
@@ -146,12 +140,11 @@ fn terminal_cancellation_supplements_the_original_semantic_rejection() {
     assert_eq!(terminal.evidence().current_live_bytes(), 0);
     assert_eq!(terminal.evidence().active_reservations(), 0);
     drop(terminal);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert!(!account.snapshot().poisoned());
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
-fn foreign_candidates_are_rejected_before_final_control_on_the_original_roots() {
+fn foreign_candidates_finish_on_the_original_operations_without_publication() {
     let final_events = Arc::new(AtomicUsize::new(0));
     let control = || {
         let events = Arc::clone(&final_events);
@@ -167,36 +160,41 @@ fn foreign_candidates_are_rejected_before_final_control_on_the_original_roots() 
             },
         )
     };
-    let mut left_root = ImportStoreInvocationRoot::new();
-    let mut right_root = ImportStoreInvocationRoot::new();
+
     let (left, left_account) = request_scene_body(
-        &mut left_root,
         ResourceLimits::default(),
         control(),
         ImportParserOutcome::Accepted,
         |session, _| submit_two_node(session).unwrap(),
     );
     let (right, right_account) = request_scene_body(
-        &mut right_root,
         ResourceLimits::default(),
         control(),
         ImportParserOutcome::Accepted,
         |session, _| submit_two_node(session).unwrap(),
     );
-    let (left_operation, mut left_request) = left.unwrap();
-    let (right_operation, mut right_request) = right.unwrap();
-    std::mem::swap(&mut left_request.pending, &mut right_request.pending);
-    let left = finish_scene(left_operation, left_request).unwrap();
-    let right = finish_scene(right_operation, right_request).unwrap();
+    let mut left = left;
+    let mut right = right;
+    std::mem::swap(&mut left.pending, &mut right.pending);
+    let left = finish_scene(left).unwrap();
+    let right = finish_scene(right).unwrap();
     assert!(!left.is_success());
     assert!(!right.is_success());
+    assert_eq!(
+        left.evidence().cause().class(),
+        ImportStoreTerminalClass::ProductGraph
+    );
+    assert_eq!(
+        right.evidence().cause().class(),
+        ImportStoreTerminalClass::ProductGraph
+    );
     assert_eq!(left.evidence().committed_scene_publications(), 0);
     assert_eq!(right.evidence().committed_scene_publications(), 0);
-    assert_eq!(final_events.load(Ordering::Acquire), 0);
+    assert_eq!(left.evidence().current_live_bytes(), 0);
+    assert_eq!(right.evidence().current_live_bytes(), 0);
+    assert_eq!(final_events.load(Ordering::Acquire), 2);
     drop((left, right));
-    for account in [left_account, right_account] {
-        assert_eq!(account.snapshot().live_retained_bytes(), 0);
-        assert_eq!(account.snapshot().live_retained_allocations(), 0);
-        assert!(!account.snapshot().poisoned());
+    for factory in [left_account, right_account] {
+        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 }

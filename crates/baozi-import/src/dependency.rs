@@ -1712,18 +1712,14 @@ mod tests {
     use super::*;
     use crate::ledger::{ImportDimension, ImportLedgerPhase, ImportOperationControl};
     use crate::limits::ResourceLimits;
-    use crate::store::ImportParserOutcome;
-    use crate::store::{
-        ImportStoreBodyParts, ImportStoreInvocationRoot, ImportStoreSessionOwner,
-        try_import_store_bootstrap,
-    };
+    use crate::store::{ImportStoreSessionOwner, try_import_store_plan};
     use baozi_io::__semantic_identity::same_authority_resolver_v1;
     use baozi_io::{
         AssetOpenError, AssetOpenStage, AssetReadContractViolation, AssetReadError,
         ImmutableMemoryAssetIo, MemoryAssetIo,
     };
     use baozi_operation::{
-        CancellationSignal, ControlCause, CounterClass, DimensionPolicy, PhysicalStorageAccount,
+        CancellationSignal, ControlCause, CounterClass, DimensionPolicy,
         PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
         PhysicalStorageAccountLimits,
     };
@@ -1740,76 +1736,63 @@ mod tests {
         }
     }
 
-    struct StoreHarness<'inv> {
-        owner: ImportStoreSessionOwner<'inv>,
-        account: PhysicalStorageAccount,
+    struct StoreHarness {
+        owner: ImportStoreSessionOwner,
+        factory: PhysicalStorageAccountFactory,
     }
 
-    impl<'inv> StoreHarness<'inv> {
-        fn with_control(
-            parts: ImportStoreBodyParts<'inv>,
-            control: ImportOperationControl,
-        ) -> Self {
+    impl StoreHarness {
+        fn with_control(control: ImportOperationControl) -> Self {
             let limits = ResourceLimits::default();
-            let bootstrap =
-                try_import_store_bootstrap(&limits).expect("test import store bootstrap is valid");
+            let plan = try_import_store_plan(&limits).expect("test import store plan is valid");
             let factory = PhysicalStorageAccountFactory::try_new(
                 PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1)
                     .expect("test factory limits are valid"),
             )
             .expect("test account factory must allocate");
-            let account = factory
+            let physical_account = factory
                 .try_create_account(
                     PhysicalStorageAccountLimits::new(u64::MAX, u64::MAX)
-                        .expect("test account limits are valid"),
+                        .expect("test factory limits are valid"),
                 )
                 .expect("test physical account must allocate");
-            let owner =
-                ImportStoreSessionOwner::try_start_in_body(parts, control, &account, bootstrap)
-                    .expect("test import store owner must start");
-            drop(factory);
-            Self { owner, account }
+
+            let owner = ImportStoreSessionOwner::try_new(control, physical_account, plan)
+                .expect("test import store owner must start");
+            Self { owner, factory }
         }
     }
 
-    fn assert_store_released(account: PhysicalStorageAccount) {
-        let released = account.snapshot();
-        assert_eq!(released.live_retained_bytes(), 0);
-        assert_eq!(released.live_retained_allocations(), 0);
-        assert!(!released.poisoned());
+    fn assert_store_released(factory: PhysicalStorageAccountFactory) {
+        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 
     fn with_store_body(
         control: ImportOperationControl,
         body: impl for<'op> FnOnce(&mut ImportRootExecution<'_, 'op>),
     ) {
-        let mut root = ImportStoreInvocationRoot::new();
-        let mut startup = Some((control, body));
-        let mut account = None;
-        let finish = root
-            .run_body(|parts, disposition| {
-                let (control, body) = startup.take().unwrap();
-                let mut store = StoreHarness::with_control(parts, control);
-                store
-                    .owner
-                    .with_root_execution(|exec| {
-                        body(exec);
-                        Ok::<_, crate::store::ImportStoreHostError>(())
-                    })
-                    .unwrap();
-                let StoreHarness {
-                    owner,
-                    account: started_account,
-                } = store;
-                owner
-                    .request_finish(disposition, ImportParserOutcome::Rejected)
-                    .unwrap();
-                account = Some(started_account);
+        let mut store = StoreHarness::with_control(control);
+        let physical_baseline = store.owner.account().snapshot();
+        store
+            .owner
+            .with_root_execution(|exec| {
+                body(exec);
+                Ok::<_, crate::store::ImportStoreHostError>(())
             })
-            .expect("the inspected import body must record its actual disposition");
-        drop(finish);
-        drop(root);
-        assert_store_released(account.unwrap());
+            .unwrap();
+        let physical_after = store.owner.account().snapshot();
+        assert_eq!(
+            physical_after.live_retained_bytes(),
+            physical_baseline.live_retained_bytes()
+        );
+        assert_eq!(
+            physical_after.live_retained_allocations(),
+            physical_baseline.live_retained_allocations()
+        );
+        assert!(!physical_after.poisoned());
+        let StoreHarness { owner, factory } = store;
+        drop(owner);
+        assert_store_released(factory);
     }
 
     fn reserve_scratch(

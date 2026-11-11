@@ -808,10 +808,7 @@ mod tests {
         OptionCompileLimits,
     };
     use crate::store::ImportParserOutcome;
-    use crate::store::{
-        ImportStoreBodyParts, ImportStoreHostError, ImportStoreInvocationRoot,
-        ImportStoreSessionOwner, try_import_store_bootstrap,
-    };
+    use crate::store::{ImportStoreHostError, ImportStoreSessionOwner, try_import_store_plan};
     use baozi_io::AssetPath;
     use baozi_operation::{
         LedgerCause, PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
@@ -1058,30 +1055,23 @@ mod tests {
         calls: Arc<AtomicUsize>,
     }
 
-    fn detection_store_owner<'inv>(
-        parts: ImportStoreBodyParts<'inv>,
-    ) -> ImportStoreSessionOwner<'inv> {
+    fn detection_store_owner() -> ImportStoreSessionOwner {
         let limits = ResourceLimits::default();
-        let bootstrap = try_import_store_bootstrap(&limits)
-            .expect("the detection test retained-store bootstrap must be valid");
+        let plan = try_import_store_plan(&limits)
+            .expect("the detection test retained-store plan must be valid");
         let factory = PhysicalStorageAccountFactory::try_new(
             PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1)
                 .expect("the detection test factory limits must be valid"),
         )
         .expect("the detection test account factory must allocate");
-        let account = factory
+        let physical_account = factory
             .try_create_account(
                 PhysicalStorageAccountLimits::new(u64::MAX, u64::MAX)
                     .expect("the detection test account limits must be valid"),
             )
             .expect("the detection test account must allocate");
-        ImportStoreSessionOwner::try_start_in_body(
-            parts,
-            ImportOperationControl::default(),
-            &account,
-            bootstrap,
-        )
-        .expect("the detection test retained-store owner must start")
+        ImportStoreSessionOwner::try_new(ImportOperationControl::default(), physical_account, plan)
+            .expect("the detection test retained-store owner must start")
     }
 
     impl Format for PanickingDetector {
@@ -1130,30 +1120,23 @@ mod tests {
         probe: &Probe<'_>,
         hint: &ReadHint,
     ) -> Result<DetectionOutcome, LedgerCause<ImportDimension>> {
-        let mut invocation_root = ImportStoreInvocationRoot::new();
-        let mut result = None;
-        let finish = invocation_root
-            .run_body(|parts, disposition| {
-                let mut owner = detection_store_owner(parts);
-                let outcome = owner
-                    .with_root_execution(|exec| {
-                        let terminal = RefCell::new(None);
-                        let mut scope = DetectionScope::new(exec, &terminal)?;
-                        let outcome = entry
-                            .detect(probe, hint, &mut scope)
-                            .expect("uncontrolled registry detector must not abort");
-                        assert!(scope.into_terminal_abort().is_none());
-                        Ok::<_, ImportStoreHostError>(outcome)
-                    })
-                    .unwrap();
-                result = Some(outcome);
-                owner
-                    .request_finish(disposition, ImportParserOutcome::Rejected)
-                    .unwrap();
-            })
-            .unwrap();
+        let (finish, result) = {
+            let mut owner = detection_store_owner();
+            let outcome = owner
+                .with_root_execution(|exec| {
+                    let terminal = RefCell::new(None);
+                    let mut scope = DetectionScope::new(exec, &terminal)?;
+                    let outcome = entry
+                        .detect(probe, hint, &mut scope)
+                        .expect("uncontrolled registry detector must not abort");
+                    assert!(scope.into_terminal_abort().is_none());
+                    Ok::<_, ImportStoreHostError>(outcome)
+                })
+                .unwrap();
+            (owner.into_finish(ImportParserOutcome::Rejected), outcome)
+        };
         drop(finish);
-        Ok(result.unwrap())
+        Ok(result)
     }
 
     fn detect_entry_abort_code(
@@ -1161,34 +1144,27 @@ mod tests {
         probe: &Probe<'_>,
         hint: &ReadHint,
     ) -> Result<&'static str, LedgerCause<ImportDimension>> {
-        let mut invocation_root = ImportStoreInvocationRoot::new();
-        let mut result = None;
-        let finish = invocation_root
-            .run_body(|parts, disposition| {
-                let mut owner = detection_store_owner(parts);
-                let code = owner
-                    .with_root_execution(|exec| {
-                        let terminal = RefCell::new(None);
-                        let mut scope = DetectionScope::new(exec, &terminal)?;
-                        assert!(entry.detect(probe, hint, &mut scope).is_err());
-                        let abort = scope
-                            .into_terminal_abort()
-                            .expect("detector abort must latch a terminal cause");
-                        let code = match abort.cause() {
-                            ScopeAbortCause::DescriptorContract { code } => code,
-                            cause => panic!("expected descriptor contract abort, got {cause:?}"),
-                        };
-                        Ok::<_, ImportStoreHostError>(*code)
-                    })
-                    .unwrap();
-                result = Some(code);
-                owner
-                    .request_finish(disposition, ImportParserOutcome::Rejected)
-                    .unwrap();
-            })
-            .unwrap();
+        let (finish, result) = {
+            let mut owner = detection_store_owner();
+            let code = owner
+                .with_root_execution(|exec| {
+                    let terminal = RefCell::new(None);
+                    let mut scope = DetectionScope::new(exec, &terminal)?;
+                    assert!(entry.detect(probe, hint, &mut scope).is_err());
+                    let abort = scope
+                        .into_terminal_abort()
+                        .expect("detector abort must latch a terminal cause");
+                    let code = match abort.cause() {
+                        ScopeAbortCause::DescriptorContract { code } => code,
+                        cause => panic!("expected descriptor contract abort, got {cause:?}"),
+                    };
+                    Ok::<_, ImportStoreHostError>(*code)
+                })
+                .unwrap();
+            (owner.into_finish(ImportParserOutcome::Rejected), code)
+        };
         drop(finish);
-        Ok(result.unwrap())
+        Ok(result)
     }
 
     #[test]

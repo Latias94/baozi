@@ -9,7 +9,7 @@ use crate::dependency::DependencyOriginIssuer;
 use baozi_operation::__retained_store_integration::authority::StoreInvocationServices;
 
 fn with_execution<R>(
-    owner: &mut ImportStoreSessionOwner<'_>,
+    owner: &mut ImportStoreSessionOwner,
     action: impl for<'loan, 'op> FnOnce(&mut ImportRootExecution<'loan, 'op>) -> R,
 ) -> R {
     owner
@@ -69,9 +69,7 @@ impl<'session, T> SessionVec<'session, T> {
 
 #[test]
 fn staged_animation_descriptors_borrow_outer_payloads_before_complete_submission() {
-    let mut invocation_root = ImportStoreInvocationRoot::new();
     let (prepared, account) = run_scene_body(
-        &mut invocation_root,
         ResourceLimits::default(),
         ImportOperationControl::default(),
         ImportParserOutcome::Accepted,
@@ -212,8 +210,5 @@ fn staged_animation_descriptors_borrow_outer_payloads_before_complete_submission
     assert_eq!(channel.key_times(), &[0.0, 1.0]);
     assert_eq!(channel.values(), &[0.0, 0.0, 0.0, 1.0, 2.0, 3.0]);
     drop(terminal);
-    let released = account.snapshot();
-    assert_eq!(released.live_retained_bytes(), 0);
-    assert_eq!(released.live_retained_allocations(), 0);
-    assert!(!released.poisoned());
+    assert_eq!(account.snapshot().live_accounts(), 0);
 }

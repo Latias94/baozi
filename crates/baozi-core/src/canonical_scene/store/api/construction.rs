@@ -1,8 +1,9 @@
 //! Core-owned, authority-free canonical Scene construction.
 //!
 //! `SceneConstruction` is the only core value that may carry an authored Scene batch across the
-//! import seam before semantic preflight.  It owns the bounded input envelope, but it never owns an operation, store key, physical account, or outcome authority.
-//! The import session remains responsible for pairing it with its sole retained-store owner.
+//! import seam before semantic preflight. It owns the bounded input envelope, but it never owns
+//! an operation, store key, physical account, or outcome authority. The import session supplies
+//! its sole direct operation for construction and consumes that operation to complete the Scene.
 
 use std::fmt;
 
@@ -14,9 +15,8 @@ use crate::validation_control::SceneValidationLimits;
 /// One authority-free, single-use canonical Scene construction.
 ///
 /// The value is deliberately not `Clone`, `Copy`, or `Debug`: duplicating a construction would
-/// create a second fact source for the same authored batch.  Callers must
-/// consume it exactly once through the hidden import seam, where the session-owned outcome owner
-/// supplies the retained-store authority.
+/// create a second fact source for the same authored batch. Callers must consume it exactly once
+/// through the hidden import seam, where the session supplies numerical and physical authority.
 ///
 /// ```compile_fail,E0599
 /// fn duplicate(

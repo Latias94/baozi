@@ -159,6 +159,8 @@ use validation::{
 mod batch;
 mod deferred;
 pub use deferred::DeferredUnattachedStore;
+mod direct;
+pub use direct::{DirectStoreFinished, DirectStoreOperation};
 mod execution;
 mod finite;
 mod ordinary;

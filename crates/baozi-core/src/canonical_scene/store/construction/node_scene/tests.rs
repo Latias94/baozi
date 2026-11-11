@@ -45,6 +45,7 @@ use super::{
     PendingNodeSceneDraft, SceneParseOutcome,
 };
 
+mod direct_completion;
 mod gltf_capability;
 mod index_invariants;
 mod obj_capability;
@@ -686,39 +687,33 @@ fn a_foreign_output_origin_is_rejected_before_reserving_a_generation() {
         origin: foreign_origin,
         assembly: foreign_assembly,
     } = pending_candidate_from_local_authoring_vecs(&mut foreign_root, &account);
-    let candidate = super::SceneCandidate {
+    let owner = PendingNodeSceneDraft {
         candidate: local_candidate,
         origin: foreign_origin,
+        assembly: local_assembly,
     };
-    let error = match candidate.publish_with_generation_source(
-        local_assembly,
-        super::super::final_progress(),
-        || SceneGenerationId::reserve_from(&generations),
-    ) {
-        Ok(_) => panic!("an origin from another invocation must not publish these typed tables"),
-        Err(error) => error,
-    };
-    let super::ScenePublicationError::Rejected {
-        cause,
-        code,
-        fallback,
-    } = error
-    else {
-        panic!("foreign origin rejection must preserve the original numeric fallback")
-    };
-    assert_eq!(cause, baozi_operation::StoreRuntimeError::InvalidSourceSlot);
-    assert_eq!(code, NODE_SCENE_BUILD_INVARIANT_CODE);
+    let failure = rejected_scene(
+        owner
+            .prepare_with_generation_source(SceneParseOutcome::Accepted, || {
+                SceneGenerationId::reserve_from(&generations)
+            })
+            .expect("foreign origin rejection must preserve the original numeric fallback")
+            .handoff(),
+    );
+    assert_eq!(
+        terminal_failure_code(failure.ledger_evidence()),
+        NODE_SCENE_BUILD_INVARIANT_CODE,
+    );
     assert_eq!(generations.load(Ordering::Relaxed), 0);
-    let failure = fallback.handoff();
     assert_eq!(
         failure
-            .ledger_evidence
+            .ledger_evidence()
             .dimension_by_semantic(STORE_DIMENSION)
             .expect("rejected publication dimension")
             .committed_canonical_output(),
         0
     );
-    assert_eq!(failure.ledger_evidence.header().active_reservations(), 0);
+    assert_eq!(failure.ledger_evidence().header().active_reservations(), 0);
     assert!(!account.snapshot().poisoned());
     drop(failure);
     drop((foreign_candidate, foreign_assembly));

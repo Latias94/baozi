@@ -272,7 +272,7 @@ pub struct ParseContext<'session, 'inv: 'session> {
         Option<crate::MeteredVec<'session, resources::AuthoringResource<'session>>>,
     callback_active: Cell<bool>,
     terminal: &'session RefCell<Option<ScopeAbortCause>>,
-    store_owner: &'session mut ImportStoreSessionOwner<'inv>,
+    store_owner: &'inv mut ImportStoreSessionOwner,
     not_send_or_sync: PhantomData<Rc<()>>,
 }
 
@@ -294,7 +294,7 @@ pub(crate) struct ParseContextParts<'session, 'inv: 'session> {
     pub conformance_policy: ConformancePolicy,
     pub loss_policy: LossPolicy,
     pub limits: &'session ResourceLimits,
-    pub store_owner: &'session mut ImportStoreSessionOwner<'inv>,
+    pub store_owner: &'inv mut ImportStoreSessionOwner,
     pub diagnostics: &'session RefCell<DiagnosticSink>,
     pub resource_graph: &'session RefCell<ResourceGraph>,
     pub optional_dependency_evidence: &'session RefCell<AccountedVec<OptionalDependencyEvidence>>,
@@ -4168,81 +4168,70 @@ mod ownership_tests;
 mod tests {
     use super::*;
     use crate::ledger::ImportOperationControl;
-    use crate::store::ImportParserOutcome;
     use crate::store::{
-        ImportRootExecution, ImportStoreBodyParts, ImportStoreHostError, ImportStoreInvocationRoot,
-        ImportStoreSessionOwner, try_import_store_bootstrap,
+        ImportRootExecution, ImportStoreHostError, ImportStoreSessionOwner, try_import_store_plan,
     };
     use baozi_io::AssetPath;
     use baozi_io::{AssetLength, AuthorityDomain};
     use baozi_operation::{
-        DimensionPolicy, PhysicalStorageAccount, PhysicalStorageAccountFactory,
-        PhysicalStorageAccountFactoryLimits, PhysicalStorageAccountLimits,
+        DimensionPolicy, PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
+        PhysicalStorageAccountLimits,
     };
     use std::io::Cursor;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    struct TestStore<'inv> {
-        owner: ImportStoreSessionOwner<'inv>,
-        account: PhysicalStorageAccount,
+    struct TestStore {
+        owner: ImportStoreSessionOwner,
+        factory: PhysicalStorageAccountFactory,
     }
 
-    fn assert_store_released(account: PhysicalStorageAccount) {
-        let released = account.snapshot();
-        assert_eq!(released.live_retained_bytes(), 0);
-        assert_eq!(released.live_retained_allocations(), 0);
-        assert!(!released.poisoned());
+    fn assert_store_released(factory: PhysicalStorageAccountFactory) {
+        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 
-    fn test_store_with_control<'inv>(
-        parts: ImportStoreBodyParts<'inv>,
+    fn test_store_with_control(
         limits: &ResourceLimits,
         control: ImportOperationControl,
-    ) -> TestStore<'inv> {
-        let bootstrap =
-            try_import_store_bootstrap(limits).expect("test import store bootstrap must be valid");
+    ) -> TestStore {
+        let plan = try_import_store_plan(limits).expect("test import store plan must be valid");
         let factory = PhysicalStorageAccountFactory::try_new(
             PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1)
                 .expect("test factory limits are valid"),
         )
         .expect("test account factory must allocate");
-        let account = factory
+        let physical_account = factory
             .try_create_account(
                 PhysicalStorageAccountLimits::new(u64::MAX, u64::MAX)
-                    .expect("test account limits are valid"),
+                    .expect("test factory limits are valid"),
             )
             .expect("test physical account must allocate");
-        let owner = ImportStoreSessionOwner::try_start_in_body(parts, control, &account, bootstrap)
+
+        let owner = ImportStoreSessionOwner::try_new(control, physical_account, plan)
             .expect("test import store owner must start");
-        TestStore { owner, account }
+        TestStore { owner, factory }
     }
 
     fn with_store_body(
         limits: ResourceLimits,
         control: ImportOperationControl,
-        body: impl for<'inv> FnOnce(&mut TestStore<'inv>),
+        body: impl FnOnce(&mut TestStore),
     ) {
-        let mut root = ImportStoreInvocationRoot::new();
-        let mut startup = Some((control, body));
-        let mut account = None;
-        let finish = root
-            .run_body(|parts, disposition| {
-                let (control, body) = startup.take().unwrap();
-                let mut store = test_store_with_control(parts, &limits, control);
-                body(&mut store);
-                let TestStore {
-                    owner,
-                    account: started_account,
-                } = store;
-                owner
-                    .request_finish(disposition, ImportParserOutcome::Rejected)
-                    .unwrap();
-                account = Some(started_account);
-            })
-            .expect("the inspected import body must record its actual disposition");
-        drop(finish);
-        drop(root);
-        assert_store_released(account.unwrap());
+        let mut store = test_store_with_control(&limits, control);
+        let physical_baseline = store.owner.account().snapshot();
+        body(&mut store);
+        let physical_after = store.owner.account().snapshot();
+        assert_eq!(
+            physical_after.live_retained_bytes(),
+            physical_baseline.live_retained_bytes()
+        );
+        assert_eq!(
+            physical_after.live_retained_allocations(),
+            physical_baseline.live_retained_allocations()
+        );
+        assert!(!physical_after.poisoned());
+        let TestStore { owner, factory } = store;
+        drop(owner);
+        assert_store_released(factory);
     }
 
     fn with_store_root_body(
@@ -4479,7 +4468,7 @@ mod tests {
                 limits.max_dependency_acquisition_work = 0;
             }
             with_store_body(limits.clone(), ImportOperationControl::default(), |store| {
-                let baseline = store.account.snapshot().live_retained_bytes();
+                let baseline = store.owner.account().snapshot().live_retained_bytes();
                 {
                     let io = baozi_io::MemoryAssetIo::new();
                     let dependency_path = AssetPath::new("dependency.bin").unwrap();
@@ -4774,9 +4763,12 @@ mod tests {
                     assert!(loss_evidence.borrow().is_empty());
                     drop(context);
                     assert!(store.owner.completed_scene_boundary().unwrap().is_none());
-                    assert!(!store.account.snapshot().poisoned());
+                    assert!(!store.owner.account().snapshot().poisoned());
                 }
-                assert_eq!(store.account.snapshot().live_retained_bytes(), baseline);
+                assert_eq!(
+                    store.owner.account().snapshot().live_retained_bytes(),
+                    baseline
+                );
             });
         }
     }
@@ -5143,18 +5135,18 @@ mod tests {
 
     struct OwnedIterationDropProbe<'a> {
         id: u8,
-        account: &'a PhysicalStorageAccount,
+        observe_live_bytes: &'a dyn Fn() -> u64,
         expected_live_bytes: u64,
         observations: &'a RefCell<Vec<(u8, u64)>>,
     }
 
     impl Drop for OwnedIterationDropProbe<'_> {
         fn drop(&mut self) {
-            let live_bytes = self.account.snapshot().live_retained_bytes();
+            let live_bytes = (self.observe_live_bytes)();
             self.observations.borrow_mut().push((self.id, live_bytes));
             assert_eq!(
                 live_bytes, self.expected_live_bytes,
-                "owned iteration must retain physical capacity during every element drop"
+                "owned iteration must retain capacity attribution during every element drop"
             );
         }
     }
@@ -5184,7 +5176,6 @@ mod tests {
             ResourceLimits::default(),
             ImportOperationControl::default(),
             |store| {
-                let account = &store.account;
                 testing::with_context(&mut store.owner, |context| {
                     let observations = RefCell::new(Vec::new());
                     context
@@ -5194,7 +5185,6 @@ mod tests {
                                 .dimension_state(ImportDimension::CanonicalOutputBytes)
                                 .unwrap()
                                 .live_bytes();
-                            let physical_baseline = account.snapshot();
                             let mut values = exec.services()?.metered_vec(
                                 ImportStorageClass::SceneConstruction,
                                 "owned-iteration-error",
@@ -5210,8 +5200,7 @@ mod tests {
                                 .reserve_retained_storage_cause(values.class, capacity_bytes, 1)
                                 .unwrap();
                             drop(values.capacity.replace(retained));
-                            let expected_live_bytes =
-                                physical_baseline.live_retained_bytes() + capacity_bytes;
+                            let expected_live_bytes = baseline + capacity_bytes;
                             let storage = testing::storage_observation(
                                 exec,
                                 ImportDimension::CanonicalOutputBytes,
@@ -5220,16 +5209,17 @@ mod tests {
                                 testing::observation_live_bytes(exec, &storage),
                                 baseline + capacity_bytes
                             );
+                            let observe_live_bytes =
+                                || testing::observation_live_bytes(exec, &storage);
+                            let mut values = values;
                             for id in 0..3 {
-                                values.try_push(
-                                    &mut exec.services()?,
-                                    OwnedIterationDropProbe {
-                                        id,
-                                        account,
-                                        expected_live_bytes,
-                                        observations: &observations,
-                                    },
-                                )?;
+                                assert!(values.len() < values.capacity());
+                                values.values.push(OwnedIterationDropProbe {
+                                    id,
+                                    observe_live_bytes: &observe_live_bytes,
+                                    expected_live_bytes,
+                                    observations: &observations,
+                                });
                             }
                             let result = values.try_for_each_owned(|probe| {
                                 assert_eq!(probe.id, 0);
@@ -5241,15 +5231,6 @@ mod tests {
                                 expected_live_bytes,
                                 testing::observation_live_bytes(exec, &storage),
                                 baseline,
-                            );
-                            let released = account.snapshot();
-                            assert_eq!(
-                                released.live_retained_bytes(),
-                                physical_baseline.live_retained_bytes()
-                            );
-                            assert_eq!(
-                                released.live_retained_allocations(),
-                                physical_baseline.live_retained_allocations()
                             );
                             Ok(())
                         })
@@ -5265,7 +5246,6 @@ mod tests {
             ResourceLimits::default(),
             ImportOperationControl::default(),
             |store| {
-                let account = &store.account;
                 testing::with_context(&mut store.owner, |context| {
                     let observations = RefCell::new(Vec::new());
                     context
@@ -5275,7 +5255,6 @@ mod tests {
                                 .dimension_state(ImportDimension::CanonicalOutputBytes)
                                 .unwrap()
                                 .live_bytes();
-                            let physical_baseline = account.snapshot();
                             let mut values = exec.services()?.metered_vec(
                                 ImportStorageClass::SceneConstruction,
                                 "owned-iteration-panic",
@@ -5291,8 +5270,7 @@ mod tests {
                                 .reserve_retained_storage_cause(values.class, capacity_bytes, 1)
                                 .unwrap();
                             drop(values.capacity.replace(retained));
-                            let expected_live_bytes =
-                                physical_baseline.live_retained_bytes() + capacity_bytes;
+                            let expected_live_bytes = baseline + capacity_bytes;
                             let storage = testing::storage_observation(
                                 exec,
                                 ImportDimension::CanonicalOutputBytes,
@@ -5301,16 +5279,17 @@ mod tests {
                                 testing::observation_live_bytes(exec, &storage),
                                 baseline + capacity_bytes
                             );
+                            let observe_live_bytes =
+                                || testing::observation_live_bytes(exec, &storage);
+                            let mut values = values;
                             for id in 0..3 {
-                                values.try_push(
-                                    &mut exec.services()?,
-                                    OwnedIterationDropProbe {
-                                        id,
-                                        account,
-                                        expected_live_bytes,
-                                        observations: &observations,
-                                    },
-                                )?;
+                                assert!(values.len() < values.capacity());
+                                values.values.push(OwnedIterationDropProbe {
+                                    id,
+                                    observe_live_bytes: &observe_live_bytes,
+                                    expected_live_bytes,
+                                    observations: &observations,
+                                });
                             }
                             let result = catch_unwind(AssertUnwindSafe(|| {
                                 let _ = values.try_for_each_owned(|probe| -> Result<(), ()> {
@@ -5324,15 +5303,6 @@ mod tests {
                                 expected_live_bytes,
                                 testing::observation_live_bytes(exec, &storage),
                                 baseline,
-                            );
-                            let released = account.snapshot();
-                            assert_eq!(
-                                released.live_retained_bytes(),
-                                physical_baseline.live_retained_bytes()
-                            );
-                            assert_eq!(
-                                released.live_retained_allocations(),
-                                physical_baseline.live_retained_allocations()
                             );
                             Ok(())
                         })

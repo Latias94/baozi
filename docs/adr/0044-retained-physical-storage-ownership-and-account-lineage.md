@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-27
-updated: 2026-10-30
+updated: 2026-11-11
 authors:
   - Codex
 decision_type: architecture
@@ -126,7 +126,7 @@ Core owns shareable private typed tables and immutable pools through an operatio
 `SharedRetainedStorage<T>`. Its single shared header and complete backing capacities are admitted
 before allocation; derived generations share the existing final-owner allocation and charge.
 Import uses the inline `RetainedStorage<T>` mechanism for actual manifest, diagnostic,
-loss, source-scope, and failure data without adding a shared header for every path or row. Both
+loss, source-scope, failure data, and terminal ledger backing without adding a shared header for every path or row. Both
 forms use the same account and storage-first final release. This replaces the opaque-aggregate-only restriction: an owning
 header may expose borrowed typed data while keeping its physical lease private and inseparable.
 It does not grant Scene identity, validation authority, or an independent publication route.
@@ -153,8 +153,15 @@ containment path. Multiple callback values are destroyed through separate catch 
 An outer caller panic is preserved, while a new destructor panic is resumed only when no unwind
 is already active. Destructuring a consumed stage transfers its payload and storage together.
 Core generation admission treats an unexpected generation-source panic as an explicit boundary
-fault while the frozen permit is still owned. It contains that permit and preserves the panic;
-ordinary exhaustion remains a typed rejection, and unrelated host unwind remains healthy cleanup.
+fault. Direct import completion poisons its original account, destroys the candidate, and preserves
+the panic. The retained edit path contains its frozen permit. Ordinary exhaustion remains a typed
+rejection, and unrelated host unwind remains healthy cleanup.
+
+Ordinary import owns the account directly and needs no retained publication baseline. Its final
+account eligibility check and numerical Scene commit share the actual account lock; no extension
+callback runs inside or after that interval. Its immutable ledger snapshot moves the startup-admitted
+backing into an inline physical owner. That backing remains charged when the report outlives the
+Scene, and Scene allocations remain charged when the Scene outlives the report.
 
 Trusted integration adapters derive admission from the same existing `CapacityPlan` values consumed
 by allocation. Already-owned caller storage is admitted when ownership transfers into the library.

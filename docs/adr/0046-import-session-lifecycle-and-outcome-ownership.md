@@ -117,24 +117,22 @@ The session owns:
 No parser, format adapter, core construction, or facade layer may create a second import operation,
 outcome builder, or finalizer.
 
-Large construction state must be admitted before activation and borrowed through its phase work.
-Failure transitions cannot allocate replacement state. Any session storage surviving central
-validation must account for early fallback preparation as well as the normal finalizer; introducing
-a new long-lived scratch reservation cannot silently change which failure paths may freeze.
+Large construction state must be admitted before execution and borrowed through its phase work.
+Failure transitions cannot allocate replacement state. Every safely finalizable path consumes the
+original direct operation after parser scratch has been destroyed. No bind/attach, publication
+assembly, retry, or second numerical fallback owner participates in ordinary import completion.
 The import state slot and semantic vocabulary live in one startup-admitted `AccountedVec` cell.
 The state slot is an ordinary exclusively accessed value, without a whole-owner `RefCell` or a
 saved host that parser containers can reacquire. Execution regions borrow disjoint work, storage,
 and control views from the existing dormant owner. Short per-service cells and ADR 0047's numeric
 work borrows do not become an alternate owner. Phase transitions borrow the admitted cell instead
 of moving the full state through the outer import frames. Before terminal preparation, the session
-extracts its pending linear owner, destroys the empty cell allocation, and releases its charge.
-Early fallback paths obey the same lifetime boundary; no additional allocation occurs at the
-terminal pivot.
-Dropping an intact dormant session, including during unrelated host unwind, destroys its healthy
-operation baseline normally. An activation transition that extracts that owner from its stable slot
-marks the transient activation obligation explicitly. Abandoning that transfer or an active scoped
-driver remains an ownership fault and invokes containment; a panic flag alone does not establish that
-fault.
+extracts the original operation and pending candidate together, destroys the empty cell allocation,
+and releases its charge. Rejection obeys the same lifetime boundary; no additional allocation
+occurs at the terminal pivot. Dropping an intact session, including during unrelated host unwind,
+destroys its operation and the reserved terminal storage normally. Abandoning an active scoped
+driver remains an ownership fault and invokes containment; a panic flag alone does not establish
+that fault.
 
 ### Capability-Limited Stages
 
@@ -214,12 +212,13 @@ submission and caught errors cannot become successful publication.
 Scene construction borrows the same numerical operation used by parser services. Core receives
 bounded work, storage and control capabilities; it creates no second import ledger or finalizer.
 The session retains the actual candidate separately from parser acceptance. A failed or missing
-submission, duplicate submission, parser failure or panic drops that candidate before the original
-operation prepares its fallback. Acceptance calls the candidate's concrete publication step only
-after parser storage and execution loans have ended. That step checks the original operation identity,
-qualifies destinations, observes final control, reserves a generation, and commits the real typed
-output. Fresh import retains its actual report and ledger, without a count-only success or rich-failure
-record. Failure exposes zero public Scene.
+submission, duplicate submission, parser failure or panic drops that candidate before consuming the
+original operation. Acceptance calls the candidate's direct completion step only after parser
+storage and execution loans have ended. That step checks the original operation identity, observes
+final control, reserves a generation, and commits the real typed output under final account
+eligibility. Fresh import retains its actual report and moved ledger backing, without a retained
+fallback, separate numerical evidence publication, or count-only success record. Failure exposes
+zero public Scene.
 
 ### Terminal Cause and Outcome
 

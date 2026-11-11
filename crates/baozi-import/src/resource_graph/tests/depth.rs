@@ -23,17 +23,20 @@ fn already_deeper_target_needs_no_scratch_or_descendant_traversal() {
     with_store_body(
         limits.clone(),
         ImportOperationControl::default(),
-        |exec, account| {
+        |exec, _factory| {
             let (mut graph, _, target, _) = shared_depth_prefix(exec, 3);
             let target = graph.find_node(exec, &target).unwrap().unwrap();
             assert!(graph.nodes[target].outgoing_count > 0);
             let before = committed(&graph);
             let start = work(exec);
-            let before_allocation = account.snapshot();
+            let before_allocation = exec.dimension_state(ImportDimension::ScratchBytes).unwrap();
             let updates = graph.plan_existing_target(exec, target, 0, 1).unwrap();
             assert!(updates.is_empty());
             assert_eq!(work(exec) - start, 1);
-            assert_eq!(account.snapshot(), before_allocation);
+            assert_eq!(
+                exec.dimension_state(ImportDimension::ScratchBytes).unwrap(),
+                before_allocation
+            );
             assert_eq!(committed(&graph), before);
             assert!(matches!(
                 graph.plan_existing_target(exec, target, target, 2),

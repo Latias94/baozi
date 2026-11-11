@@ -249,10 +249,11 @@ use triomphe::{Arc, UniqueArc};
 #[cfg(test)]
 pub(crate) use operation::RetainedFailureWorkStartError;
 pub(crate) use operation::{
-    ExclusiveOperationParts, ExecutionError, ExecutionOrdinaryStorage,
-    ORDINARY_WORK_PERMIT_ABANDONED_CODE, RetainedProducerHost, RetainedProducerWorkStartError,
-    StoreExecutionState, check_execution_state, check_service_state, checked_action_debt,
-    poll_execution, record_terminal_cause_with_precedence,
+    DirectOperation, DirectOperationFinished, ExclusiveOperationParts, ExecutionError,
+    ExecutionOrdinaryStorage, ORDINARY_WORK_PERMIT_ABANDONED_CODE, RetainedProducerHost,
+    RetainedProducerWorkStartError, StoreExecutionState, check_execution_state,
+    check_service_state, checked_action_debt, poll_execution,
+    record_terminal_cause_with_precedence,
 };
 pub(crate) use operation::{
     RetainedControlCheckpoint, RetainedFailureWorkControl, RetainedOperation,

@@ -759,7 +759,7 @@ end_header
 }
 
 #[test]
-fn unrepresentable_record_envelope_is_rejected_before_session_start() -> TestResult<()> {
+fn declared_record_sum_overflow_is_rejected_before_payload_processing() -> TestResult<()> {
     let bytes = format!(
         "ply\nformat ascii 1.0\nelement metadata {}\nproperty uchar value\nelement metadata_extra 1\nproperty uchar value\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n",
         usize::MAX
@@ -768,16 +768,10 @@ fn unrepresentable_record_envelope_is_rejected_before_session_start() -> TestRes
     limits.max_records = usize::MAX;
 
     let result = import_bytes_result("record-overflow.ply", bytes.as_bytes(), limits)?;
-    let error = result.expect_err("an unrepresentable retained-store envelope must fail closed");
-
-    assert!(matches!(
-        error,
-        baozi_import::ImportRunError::Initialization {
-            source: baozi_import::ImportInitializationError::RetainedStore {
-                code: "retained-store-plan-rejected"
-            }
-        }
-    ));
+    let error = expected_error(result)?;
+    assert_resource_limit(&error, "max_records");
+    assert_eq!(error.ledger().committed_scene_publications(), 0);
+    assert_eq!(error.ledger().current_live_bytes(), 0);
     Ok(())
 }
 

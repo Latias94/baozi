@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-08-19
-updated: 2026-11-10
+updated: 2026-11-11
 authors:
   - Codex
 decision_type: architecture
@@ -98,7 +98,7 @@ flowchart TB
     Validate -->|valid| Candidate[Session-private validated candidate]
     Candidate --> Accept{Parser and session accepted?}
     Accept -->|yes| Origin[Match the original numerical operation]
-    Origin --> FinalControl[Qualify destinations and observe final control]
+    Origin --> FinalControl[Observe final control and close its owners]
     FinalControl --> Generation[Reserve one generation]
     Generation --> Commit[Check account eligibility and commit]
     Commit --> Publish[Publish ValidatedScene]
@@ -120,10 +120,13 @@ operation, whose identity is never reused. An unrelated operation cannot publish
 even with the same physical account and identical table counts.
 
 The import session retains the candidate until parser acceptance and complete body/storage cleanup.
-Only then may finalization qualify the real output destinations and observe original final control.
-Core reserves one generation after that succeeds. Operation still checks account eligibility and
-commits the terminal state. The final move binds the proof to that generation and performs no new
-allocation, control callback, or semantic validation.
+`SceneCandidate::complete_direct` consumes the original direct operation, observes final control,
+and closes its owners before Core reserves one generation. Operation checks account eligibility and
+commits one actual Scene while holding the account lock, retires numerical retained attribution,
+and moves the admitted snapshot backing. The final move binds the proof to that generation and
+performs no new allocation, control callback, or semantic validation. Failure returns zero Scenes
+and the original terminal numbers without constructing a retained fallback product. The former
+candidate/assembly `publish` API and its publication-result wrappers are removed.
 
 Construction must work on the caller's normal platform stack in debug and release builds. Necessary
 large preparation buffers use fallible, metered storage. Concrete sessions borrow those buffers
@@ -298,7 +301,7 @@ Runtime, resource, control or structural rejection can precede an ordinary inval
 has not been observed. Once a cause is observed, existing first-cause and cleanup ownership
 rules apply. Unpublished historical prevalidation ordering does not require another float pass.
 
-Import catalog `baozi-import-led` revision 3 retains each nonempty source-check chunk of at most
+Import catalog `baozi-import-led` revision 4 retains each nonempty source-check chunk of at most
 32 original primitive indices, projected F32 source scalars, or projection indices as one work
 action. Chunk boundaries restart for each source slice: a successful slice of length `n` contributes
 `n / 32 + (n % 32 != 0)` actions, with no action for an empty slice. Each Copy action searches

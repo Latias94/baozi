@@ -2,7 +2,7 @@
 
 use super::{
     CoordinatorControlState, FinalProgress, OperationPollCheckpoint, OperationProgressFields,
-    ProgressRows, PublicationCause,
+    ProgressDelivery, ProgressRows, PublicationCause,
 };
 use crate::OperationOwner;
 use crate::control::{ControlCause, ProgressPhase, ProgressUnit};
@@ -91,6 +91,19 @@ where
             &mut self.ledger,
             self.progress.reborrow(),
             final_progress,
+            ProgressDelivery::Final,
+        )
+    }
+
+    pub(crate) fn try_prepare_terminal_control(
+        &mut self,
+        final_progress: FinalProgress<PP, U>,
+    ) -> Result<(), PublicationCause<D>> {
+        self.control_state.try_prepare_typed_control(
+            &mut self.ledger,
+            self.progress.reborrow(),
+            final_progress,
+            ProgressDelivery::Terminal,
         )
     }
 

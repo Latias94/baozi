@@ -1,19 +1,12 @@
-//! Import acceptance of core-owned typed Scene candidates on the original numerical root.
-
-use baozi_core::__scene_integration::integration::{
-    SceneCandidate, SceneConstruction, ScenePublicationError,
-};
-use baozi_operation::__retained_store_integration::authority::{
-    PreparedStoreFallback, StoreOutputOpenFailure,
-};
-use baozi_operation::{ControlCause, FinalProgress, StoreRuntimeError};
+use baozi_core::__scene_integration::integration::{SceneCandidate, SceneConstruction};
+use baozi_operation::{ControlCause, FinalProgress};
 
 use crate::ledger::{ImportProgressPhase, ImportProgressUnit};
 
 use super::{
-    ImportStoreActivationError, ImportStoreFailureCauseAuthority, ImportStoreFinish,
-    ImportStoreHostError, ImportStoreMinimalFallback, ImportStoreSessionData,
-    ImportStoreSessionOwner, ImportStoreTerminalEvidence, ImportStoreTerminalOutcome,
+    ImportStoreActivationError, ImportStoreFailureCauseAuthority, ImportStoreHostError,
+    ImportStoreOperation, ImportStoreSessionData, ImportStoreSessionOwner,
+    ImportStoreTerminalEvidence, ImportStoreTerminalOutcome,
 };
 
 #[cfg(test)]
@@ -43,27 +36,12 @@ pub(super) enum ImportPendingScene {
     },
 }
 
-pub(crate) struct ImportStoreFinishRequest {
+/// The same operation and candidate move together after parser scratch has been destroyed.
+pub(crate) struct ImportStoreFinish {
+    operation: ImportStoreOperation,
     pending: ImportPendingScene,
     outcome: ImportParserOutcome,
     duplicate: bool,
-    vocabulary: super::ImportStoreVocabulary,
-}
-
-fn terminal_fallback(
-    store: PreparedStoreFallback,
-    control_cause: Option<ControlCause>,
-    cause_authority: ImportStoreFailureCauseAuthority,
-) -> ImportStoreTerminalOutcome {
-    let published = store.handoff();
-    ImportStoreTerminalOutcome::MinimalFallback {
-        fallback: ImportStoreMinimalFallback {
-            _fallback: published.fallback,
-        },
-        evidence: ImportStoreTerminalEvidence::from_admitted_ledger(published.ledger_evidence),
-        control_cause,
-        cause_authority,
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,15 +58,8 @@ const fn scene_final_progress() -> FinalProgress<ImportProgressPhase, ImportProg
     )
 }
 
-fn runtime_control(cause: &StoreRuntimeError) -> Option<ControlCause> {
-    match cause {
-        StoreRuntimeError::Control(cause) => Some(cause.clone()),
-        _ => None,
-    }
-}
-
 #[allow(clippy::result_large_err)]
-impl<'inv> ImportStoreSessionOwner<'inv> {
+impl ImportStoreSessionOwner {
     pub(crate) fn completed_scene_boundary(
         &self,
     ) -> Result<Option<ImportStoreSceneBoundary>, ImportStoreHostError> {
@@ -114,17 +85,13 @@ impl<'inv> ImportStoreSessionOwner<'inv> {
         }
         // An unwinding construction leaves this concrete state permanently ineligible for success.
         data.pending = ImportPendingScene::Materializing;
-        match data.operation.with_output_execution(
-            data.vocabulary.output_policy(),
-            None,
-            |execution| {
-                construction.materialize(
-                    execution,
-                    ImportProgressPhase::Validate,
-                    ImportProgressUnit::WorkUnits,
-                )
-            },
-        ) {
+        match data.operation.with_output_execution(|execution| {
+            construction.materialize(
+                execution,
+                ImportProgressPhase::Validate,
+                ImportProgressUnit::WorkUnits,
+            )
+        }) {
             Ok(candidate) => {
                 data.pending = ImportPendingScene::Candidate(candidate);
                 Ok(())
@@ -160,106 +127,51 @@ impl<'inv> ImportStoreSessionOwner<'inv> {
         }
     }
 
-    pub(crate) fn into_finish(
-        self,
-        outcome: ImportParserOutcome,
-    ) -> Result<(ImportStoreFinish<'inv>, ImportStoreFinishRequest), ImportStoreActivationError>
-    {
+    pub(crate) fn into_finish(self, outcome: ImportParserOutcome) -> ImportStoreFinish {
         let ImportStoreSessionData {
             operation,
             pending,
             submission_rejected,
-            vocabulary,
+            vocabulary: _,
             importer_boundary: _,
         } = self.into_body_state();
-        Ok((
+        ImportStoreFinish {
             operation,
-            ImportStoreFinishRequest {
-                pending,
-                outcome,
-                duplicate: submission_rejected.get(),
-                vocabulary,
-            },
-        ))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn request_finish(
-        self,
-        disposition: super::ImportStoreDisposition<'_, 'inv>,
-        outcome: ImportParserOutcome,
-    ) -> Result<ImportStoreFinishRequest, ImportStoreActivationError> {
-        let (operation, request) = self.into_finish(outcome)?;
-        *disposition.operation = Some(operation);
-        Ok(request)
+            pending,
+            outcome,
+            duplicate: submission_rejected.get(),
+        }
     }
 }
 
 #[allow(clippy::result_large_err)]
 pub(crate) fn finish_scene(
-    operation: ImportStoreFinish<'_>,
-    request: ImportStoreFinishRequest,
+    finish: ImportStoreFinish,
 ) -> Result<ImportStoreTerminalOutcome, ImportStoreActivationError> {
-    let ImportStoreFinishRequest {
+    let ImportStoreFinish {
+        operation,
         pending,
         outcome,
         duplicate,
-        vocabulary,
-    } = request;
-    if matches!(pending, ImportPendingScene::Candidate(_))
-        && outcome == ImportParserOutcome::Accepted
-        && !duplicate
-    {
-        let ImportPendingScene::Candidate(candidate) = pending else {
-            unreachable!()
-        };
-        let assembly = match operation.try_output_assembly(vocabulary.output_policy(), None) {
-            Ok(assembly) => assembly,
-            Err(error) => {
-                let control_cause = runtime_control(error.cause());
-                drop(candidate);
-                let store = error
-                    .reject(IMPORT_SCENE_PARSER_REJECTED_CODE)
-                    .map_err(|error| match error {
-                        StoreOutputOpenFailure::Prepare(cause) => {
-                            ImportStoreActivationError::Preparation(cause)
-                        }
-                        StoreOutputOpenFailure::Open(cause) => {
-                            ImportStoreActivationError::StoreUnavailable(
-                                super::project_store_runtime_error(&vocabulary, cause),
-                            )
-                        }
-                    })?;
-                return Ok(terminal_fallback(
-                    store,
-                    control_cause,
-                    ImportStoreFailureCauseAuthority::OperationTerminal,
-                ));
-            }
-        };
-        return match candidate.publish(assembly, scene_final_progress()) {
-            Ok(publication) => {
-                let (scene, ledger) = publication.into_parts();
-                Ok(ImportStoreTerminalOutcome::Success {
-                    scene,
-                    evidence: ImportStoreTerminalEvidence::from_admitted_ledger(ledger),
-                })
-            }
-            Err(ScenePublicationError::Rejected {
-                cause,
-                code: _,
-                fallback,
-            }) => Ok(terminal_fallback(
-                fallback,
-                runtime_control(&cause),
-                ImportStoreFailureCauseAuthority::OperationTerminal,
-            )),
-            Err(ScenePublicationError::Prepare(cause)) => {
-                Err(ImportStoreActivationError::Preparation(cause))
-            }
-        };
-    }
-    let (code, control_cause, cause_authority) = match pending {
+    } = finish;
+    let (requested, control_cause, cause_authority) = match pending {
+        ImportPendingScene::Candidate(candidate)
+            if outcome == ImportParserOutcome::Accepted && !duplicate =>
+        {
+            let finished = candidate
+                .complete_direct(operation, scene_final_progress())
+                .map_err(ImportStoreActivationError::Preparation)?;
+            let evidence =
+                ImportStoreTerminalEvidence::from_admitted_ledger(finished.ledger_evidence);
+            return Ok(match finished.scene {
+                Some(scene) => ImportStoreTerminalOutcome::Success { scene, evidence },
+                None => ImportStoreTerminalOutcome::Failure {
+                    evidence,
+                    control_cause: finished.control_cause,
+                    cause_authority: ImportStoreFailureCauseAuthority::OperationTerminal,
+                },
+            });
+        }
         ImportPendingScene::Rejected {
             code,
             control_cause,
@@ -267,7 +179,6 @@ pub(crate) fn finish_scene(
             ..
         } => (code, control_cause, cause_authority),
         ImportPendingScene::Candidate(candidate) => {
-            // Drop every actual output owner before observing terminal control or taking fallback.
             drop(candidate);
             (
                 if duplicate {
@@ -285,12 +196,14 @@ pub(crate) fn finish_scene(
             ImportStoreFailureCauseAuthority::OriginalImport,
         ),
     };
-    let (store, final_control) = operation
-        .prepare_minimal_fallback_with_progress(code, scene_final_progress())
+    let finished = operation
+        .finish_output::<(), ()>(None, Some(requested), scene_final_progress(), || {
+            unreachable!("failed imports never reserve a Scene generation")
+        })
         .map_err(ImportStoreActivationError::Preparation)?;
-    Ok(terminal_fallback(
-        store,
-        control_cause.or(final_control),
+    Ok(ImportStoreTerminalOutcome::Failure {
+        evidence: ImportStoreTerminalEvidence::from_admitted_ledger(finished.ledger_evidence),
+        control_cause: control_cause.or(finished.control_cause),
         cause_authority,
-    ))
+    })
 }

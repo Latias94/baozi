@@ -1,4 +1,9 @@
-//! Fixtures over the production typed construction and original numeric operation owner.
+//! Retained Store fixtures over the production materializer and central validator.
+//!
+//! These test-only owners preserve borrowed-account and retained-publication fault coverage.
+//! Ordinary import completes its candidate through the direct operation.
+
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use baozi_operation::__retained_store_integration::authority::{
     PreparedStoreFallback, StoreOutputAssembly, StoreOutputOpenFailure, StoreOutputOrigin,
@@ -13,14 +18,14 @@ use crate::identity::{ReservedSceneGeneration, SceneGenerationError, SceneGenera
 
 use super::super::super::production::SceneAuthoringBatch;
 use super::super::{
-    SceneConstructionError, SceneConstructionLimits, SceneConstructionPhase,
-    SceneConstructionStartError, SceneConstructionUnit, SceneFailureEvidenceWork,
-    SceneInvocationRoot, SceneOperationStart, SceneStoreOperation, final_progress,
-    try_plan_scene_operation,
+    GENERATION_EXHAUSTED_CODE, SceneConstructionError, SceneConstructionLimits,
+    SceneConstructionPhase, SceneConstructionStartError, SceneConstructionUnit,
+    SceneFailureEvidenceWork, SceneInvocationRoot, SceneOperationStart, SceneStoreOperation,
+    final_progress, try_plan_scene_operation,
 };
 use super::{
     NodeSceneBuildFaults, NodeSceneCandidate, NodeSceneConstruction,
-    NodeSceneConstructionRejection, SceneCandidate, SceneStorage,
+    NodeSceneConstructionRejection, SceneStorage,
 };
 
 /// Corrupts retained appearance rows or bytes after authoring admission.
@@ -548,28 +553,47 @@ impl PendingNodeSceneDraft<'_> {
                 PreparedNodeSceneFailure { store },
             ));
         }
-        let candidate = SceneCandidate { candidate, origin };
-        match candidate.publish_with_generation_source(
-            assembly,
-            final_progress(),
-            reserve_generation,
-        ) {
-            Ok(published) => {
-                let (scene, ledger_evidence) = published.into_node_scene_parts();
-                Ok(PreparedNodeSceneConstruction::Success(
-                    NodeSceneSuccessParts {
-                        scene,
-                        report: NodeSceneSuccessReport { ledger_evidence },
-                    },
-                ))
+        let permit = match assembly.issue_finalization(origin, None, final_progress()) {
+            Ok(permit) => permit,
+            Err(rejection) => {
+                drop(candidate);
+                let store = rejection.reject(super::NODE_SCENE_BUILD_INVARIANT_CODE)?;
+                return Ok(PreparedNodeSceneConstruction::Failure(
+                    PreparedNodeSceneFailure { store },
+                ));
             }
-            Err(super::ScenePublicationError::Rejected { fallback, .. }) => {
-                Ok(PreparedNodeSceneConstruction::Failure(
-                    PreparedNodeSceneFailure { store: fallback },
-                ))
+        };
+        let generation = match catch_unwind(AssertUnwindSafe(reserve_generation)) {
+            Ok(Ok(generation)) => generation,
+            Ok(Err(SceneGenerationError::Exhausted)) => {
+                drop(candidate);
+                let store = permit.reject(GENERATION_EXHAUSTED_CODE)?;
+                return Ok(PreparedNodeSceneConstruction::Failure(
+                    PreparedNodeSceneFailure { store },
+                ));
             }
-            Err(super::ScenePublicationError::Prepare(cause)) => Err(cause.into()),
-        }
+            Err(payload) => {
+                drop(candidate);
+                let _ = permit.contain();
+                resume_unwind(payload);
+            }
+        };
+        let publication = match permit.commit() {
+            Ok(publication) => publication,
+            Err(cause) => {
+                drop(candidate);
+                return Err(cause.into());
+            }
+        };
+        let scene = candidate.into_scene(generation.into_id(), publication.lineage);
+        Ok(PreparedNodeSceneConstruction::Success(
+            NodeSceneSuccessParts {
+                scene,
+                report: NodeSceneSuccessReport {
+                    ledger_evidence: publication.ledger_evidence,
+                },
+            },
+        ))
     }
 }
 

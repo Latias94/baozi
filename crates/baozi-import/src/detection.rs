@@ -232,10 +232,7 @@ mod tests {
     use crate::limits::ResourceLimits;
     use crate::metered_storage::AccountedVec;
     use crate::store::ImportParserOutcome;
-    use crate::store::{
-        ImportStoreBodyParts, ImportStoreInvocationRoot, ImportStoreSessionOwner,
-        try_import_store_bootstrap,
-    };
+    use crate::store::{ImportStoreSessionOwner, try_import_store_plan};
     use baozi_operation::{
         CancellationToken, ControlCause, PhysicalStorageAccountFactory,
         PhysicalStorageAccountFactoryLimits, PhysicalStorageAccountLimits,
@@ -243,84 +240,76 @@ mod tests {
     use std::cell::Cell;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    fn store<'inv>(
-        parts: ImportStoreBodyParts<'inv>,
-        control: ImportOperationControl,
-    ) -> ImportStoreSessionOwner<'inv> {
+    fn store(control: ImportOperationControl) -> ImportStoreSessionOwner {
         let limits = ResourceLimits::default();
         let factory = PhysicalStorageAccountFactory::try_new(
             PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
         )
         .unwrap();
-        let account = factory
+        let physical_account = factory
             .try_create_account(PhysicalStorageAccountLimits::new(u64::MAX, u64::MAX).unwrap())
             .unwrap();
-        let bootstrap = try_import_store_bootstrap(&limits).unwrap();
-        ImportStoreSessionOwner::try_start_in_body(parts, control, &account, bootstrap).unwrap()
+        let plan = try_import_store_plan(&limits).unwrap();
+        ImportStoreSessionOwner::try_new(control, physical_account, plan).unwrap()
     }
 
     #[test]
     fn detector_callback_fills_admitted_storage_and_error_preserves_only_completed_chunks() {
-        let mut invocation_root = ImportStoreInvocationRoot::new();
-        let finish = invocation_root
-            .run_body(|parts, disposition| {
-                let mut owner = store(parts, ImportOperationControl::default());
-                let terminal = RefCell::new(None);
-                owner
-                    .with_root_execution(|exec| -> Result<(), ImportStoreHostError> {
-                        let mut bytes = AccountedVec::new();
-                        bytes
-                            .try_reserve(8, "detector-callback-bytes", |capacity| {
-                                exec.reserve(
-                                    ImportLedgerPhase::Detection,
-                                    ImportDimension::ScratchBytes,
-                                    capacity,
-                                )
-                                .map_err(ImportStoreHostError::into_scope_abort_cause)
+        let finish = {
+            let mut owner = store(ImportOperationControl::default());
+            let terminal = RefCell::new(None);
+            owner
+                .with_root_execution(|exec| -> Result<(), ImportStoreHostError> {
+                    let mut bytes = AccountedVec::new();
+                    bytes
+                        .try_reserve(8, "detector-callback-bytes", |capacity| {
+                            exec.reserve(
+                                ImportLedgerPhase::Detection,
+                                ImportDimension::ScratchBytes,
+                                capacity,
+                            )
+                            .map_err(ImportStoreHostError::into_scope_abort_cause)
+                        })
+                        .unwrap();
+                    let mut scope = DetectionScope::new(exec, &terminal)?;
+                    let bytes = scope
+                        .with_work(3, || {
+                            bytes.try_extend_from_slice_reserved(b"detected").unwrap();
+                            Ok(bytes)
+                        })
+                        .unwrap();
+                    assert_eq!(&*bytes, b"detected");
+                    let state = scope.exec.dimension_state(ImportDimension::DetectionWork)?;
+                    assert_eq!(state.attempted(), 3);
+                    assert_eq!(state.consumed(), 3);
+                    scope.with_work(2, || Ok(())).unwrap();
+                    assert!(
+                        scope
+                            .with_work(5, || {
+                                *terminal.borrow_mut() = Some(ScopeAbortCause::ResourceLimit {
+                                    resource: "detector-action",
+                                    limit: 5,
+                                });
+                                Err::<(), _>(DetectionAbort::new())
                             })
-                            .unwrap();
-                        let mut scope = DetectionScope::new(exec, &terminal)?;
-                        let bytes = scope
-                            .with_work(3, || {
-                                bytes.try_extend_from_slice_reserved(b"detected").unwrap();
-                                Ok(bytes)
-                            })
-                            .unwrap();
-                        assert_eq!(&*bytes, b"detected");
-                        let state = scope.exec.dimension_state(ImportDimension::DetectionWork)?;
-                        assert_eq!(state.attempted(), 3);
-                        assert_eq!(state.consumed(), 3);
-                        scope.with_work(2, || Ok(())).unwrap();
-                        assert!(
-                            scope
-                                .with_work(5, || {
-                                    *terminal.borrow_mut() = Some(ScopeAbortCause::ResourceLimit {
-                                        resource: "detector-action",
-                                        limit: 5,
-                                    });
-                                    Err::<(), _>(DetectionAbort::new())
-                                })
-                                .is_err()
-                        );
-                        assert!(matches!(
-                            scope.into_terminal_abort().unwrap().cause(),
-                            ScopeAbortCause::ResourceLimit {
-                                resource: "detector-action",
-                                limit: 5
-                            }
-                        ));
-                        drop(bytes);
-                        let state = exec.dimension_state(ImportDimension::DetectionWork)?;
-                        assert_eq!(state.attempted(), 10);
-                        assert_eq!(state.consumed(), 5);
-                        Ok(())
-                    })
-                    .unwrap();
-                owner
-                    .request_finish(disposition, ImportParserOutcome::Rejected)
-                    .unwrap();
-            })
-            .unwrap();
+                            .is_err()
+                    );
+                    assert!(matches!(
+                        scope.into_terminal_abort().unwrap().cause(),
+                        ScopeAbortCause::ResourceLimit {
+                            resource: "detector-action",
+                            limit: 5
+                        }
+                    ));
+                    drop(bytes);
+                    let state = exec.dimension_state(ImportDimension::DetectionWork)?;
+                    assert_eq!(state.attempted(), 10);
+                    assert_eq!(state.consumed(), 5);
+                    Ok(())
+                })
+                .unwrap();
+            owner.into_finish(ImportParserOutcome::Rejected)
+        };
         drop(finish);
     }
 
@@ -335,40 +324,35 @@ mod tests {
                 "detector-work-quantum-exceeded",
             ),
         ] {
-            let mut invocation_root = ImportStoreInvocationRoot::new();
-            let finish = invocation_root
-                .run_body(|parts, disposition| {
-                    let mut owner = store(parts, ImportOperationControl::default());
-                    let terminal = RefCell::new(None);
-                    owner
-                        .with_root_execution(|exec| -> Result<(), ImportStoreHostError> {
-                            let mut scope = DetectionScope::new(exec, &terminal)?;
-                            let called = Cell::new(false);
-                            assert!(
-                                scope
-                                    .with_work(amount, || {
-                                        called.set(true);
-                                        Ok(())
-                                    })
-                                    .is_err()
-                            );
-                            assert!(!called.get());
-                            let abort = scope.into_terminal_abort().unwrap();
-                            assert!(
-                                matches!(abort.cause(), ScopeAbortCause::DescriptorContract { code }
+            let finish = {
+                let mut owner = store(ImportOperationControl::default());
+                let terminal = RefCell::new(None);
+                owner
+                    .with_root_execution(|exec| -> Result<(), ImportStoreHostError> {
+                        let mut scope = DetectionScope::new(exec, &terminal)?;
+                        let called = Cell::new(false);
+                        assert!(
+                            scope
+                                .with_work(amount, || {
+                                    called.set(true);
+                                    Ok(())
+                                })
+                                .is_err()
+                        );
+                        assert!(!called.get());
+                        let abort = scope.into_terminal_abort().unwrap();
+                        assert!(
+                            matches!(abort.cause(), ScopeAbortCause::DescriptorContract { code }
                                     if *code == expected)
-                            );
-                            let state = exec.dimension_state(ImportDimension::DetectionWork)?;
-                            assert_eq!(state.attempted(), 0);
-                            assert_eq!(state.consumed(), 0);
-                            Ok(())
-                        })
-                        .unwrap();
-                    owner
-                        .request_finish(disposition, ImportParserOutcome::Rejected)
-                        .unwrap();
-                })
-                .unwrap();
+                        );
+                        let state = exec.dimension_state(ImportDimension::DetectionWork)?;
+                        assert_eq!(state.attempted(), 0);
+                        assert_eq!(state.consumed(), 0);
+                        Ok(())
+                    })
+                    .unwrap();
+                owner.into_finish(ImportParserOutcome::Rejected)
+            };
             drop(finish);
         }
     }
@@ -376,72 +360,61 @@ mod tests {
     #[test]
     fn detector_final_poll_observes_cancellation_after_the_completed_action() {
         let token = CancellationToken::new();
-        let mut invocation_root = ImportStoreInvocationRoot::new();
-        let finish = invocation_root
-            .run_body(|parts, disposition| {
-                let mut owner = store(
-                    parts,
-                    ImportOperationControl::default().with_cancellation(token.clone()),
-                );
-                let terminal = RefCell::new(None);
-                owner
-                    .with_root_execution(|exec| -> Result<(), ImportStoreHostError> {
-                        let mut scope = DetectionScope::new(exec, &terminal)?;
-                        assert!(
-                            scope
-                                .with_work(2, || {
-                                    token.cancel();
-                                    Ok(())
-                                })
-                                .is_err()
-                        );
-                        let state = scope.exec.dimension_state(ImportDimension::DetectionWork)?;
-                        assert_eq!(state.attempted(), 2);
-                        assert_eq!(state.consumed(), 2);
-                        assert!(matches!(
-                            scope.into_terminal_abort().unwrap().cause(),
-                            ScopeAbortCause::Control(ControlCause::Cancelled { .. })
-                        ));
-                        Ok(())
-                    })
-                    .unwrap();
-                owner
-                    .request_finish(disposition, ImportParserOutcome::Rejected)
-                    .unwrap();
-            })
-            .unwrap();
+
+        let finish = {
+            let mut owner =
+                store(ImportOperationControl::default().with_cancellation(token.clone()));
+            let terminal = RefCell::new(None);
+            owner
+                .with_root_execution(|exec| -> Result<(), ImportStoreHostError> {
+                    let mut scope = DetectionScope::new(exec, &terminal)?;
+                    assert!(
+                        scope
+                            .with_work(2, || {
+                                token.cancel();
+                                Ok(())
+                            })
+                            .is_err()
+                    );
+                    let state = scope.exec.dimension_state(ImportDimension::DetectionWork)?;
+                    assert_eq!(state.attempted(), 2);
+                    assert_eq!(state.consumed(), 2);
+                    assert!(matches!(
+                        scope.into_terminal_abort().unwrap().cause(),
+                        ScopeAbortCause::Control(ControlCause::Cancelled { .. })
+                    ));
+                    Ok(())
+                })
+                .unwrap();
+            owner.into_finish(ImportParserOutcome::Rejected)
+        };
         drop(finish);
     }
 
     #[test]
     fn detector_panic_releases_the_callback_and_actual_work_owner() {
-        let mut invocation_root = ImportStoreInvocationRoot::new();
-        let finish = invocation_root
-            .run_body(|parts, disposition| {
-                let mut owner = store(parts, ImportOperationControl::default());
-                let terminal = RefCell::new(None);
-                owner
-                    .with_root_execution(|exec| -> Result<(), ImportStoreHostError> {
-                        let mut scope = DetectionScope::new(exec, &terminal)?;
-                        assert!(
-                            catch_unwind(AssertUnwindSafe(|| {
-                                scope.with_work::<()>(2, || panic!("detector action panic"))
-                            }))
-                            .is_err()
-                        );
-                        assert!(scope.poll().is_err());
-                        let state = scope.exec.dimension_state(ImportDimension::DetectionWork)?;
-                        assert_eq!(state.attempted(), 2);
-                        assert_eq!(state.consumed(), 0);
-                        assert!(scope.into_terminal_abort().is_some());
-                        Ok(())
-                    })
-                    .unwrap();
-                owner
-                    .request_finish(disposition, ImportParserOutcome::Rejected)
-                    .unwrap();
-            })
-            .unwrap();
+        let finish = {
+            let mut owner = store(ImportOperationControl::default());
+            let terminal = RefCell::new(None);
+            owner
+                .with_root_execution(|exec| -> Result<(), ImportStoreHostError> {
+                    let mut scope = DetectionScope::new(exec, &terminal)?;
+                    assert!(
+                        catch_unwind(AssertUnwindSafe(|| {
+                            scope.with_work::<()>(2, || panic!("detector action panic"))
+                        }))
+                        .is_err()
+                    );
+                    assert!(scope.poll().is_err());
+                    let state = scope.exec.dimension_state(ImportDimension::DetectionWork)?;
+                    assert_eq!(state.attempted(), 2);
+                    assert_eq!(state.consumed(), 0);
+                    assert!(scope.into_terminal_abort().is_some());
+                    Ok(())
+                })
+                .unwrap();
+            owner.into_finish(ImportParserOutcome::Rejected)
+        };
         drop(finish);
     }
 }

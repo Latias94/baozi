@@ -55,7 +55,9 @@ Use this checklist before adding or promoting a `baozi-format-*` crate.
   completion path: absent deformation tables and document source coverage come from the host;
   metadata, animation and finer provenance are supplied only when present. Return
   `ParseResult<()>`. The session retains the candidate and owns central validation, final control
-  reconciliation and publication of `ValidatedScene`. A submission followed by error or panic is
+  reconciliation and publication of `ValidatedScene` by consuming its original direct operation.
+  Formats construct no Store publication assembly, fallback, or terminal numerical product.
+  A submission followed by error or panic is
   still a failed import; catching a terminal capability failure cannot restore success.
 - Do not expose backend parser types in public Baozi APIs.
 - Do not silently normalize coordinates, UVs, winding, materials, normals, or tangents.
