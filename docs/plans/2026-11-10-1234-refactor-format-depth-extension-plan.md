@@ -136,6 +136,7 @@ Publication, package uploads and a release decision remain outside this plan.
 - KTD24. **Separate repeated glTF decoding from retained geometry writes.** The [attribution](../reviews/2026-11-11-shared-geometry-attribution.md) confirms 96 attribute and 32 index collections in GLB32 memory import, taking 28.688 and 7.269 µs. Its actual retained attribute/index writes take 2.793/0.875 µs. Do not replace Core's complete-pool partition contract for this narrow cost, or infer a cache speedup from these inclusive spans. A format cache would still need use-specific validation, target index domains, logical owner admission and metered lookup. No production geometry change is retained.
 - KTD25. **Price final lineage staging and the remaining read-only work.** The [attribution](../reviews/2026-11-11-lineage-staging-attribution.md) finds 25.750 µs of glTF Profile staging in GLB32 and 10.353 µs of selected-source expansion within it. Core preflight, writes and central validation establish separate facts. The ordered preparation ID pass is 0.479 µs in GLB32; the GLB1 copied tuple loop is 0.334 µs. Keep the current lineage owner and explicit-ID contracts; no new cache, selection API or runtime path is justified by those spans.
 - KTD26. **Borrow the declared GLB BIN prefix.** The primary snapshot already owns immutable BIN bytes. Normalization borrows the checked declared prefix, retaining source resource zero, selected scope and actual accessor/image bounds. The temporary full BIN allocation, copy and its DecodeWork disappear. The [qualification](../reviews/2026-11-11-borrowed-glb-bin.md) records repeatable 12 MiB import/pipeline improvements and about 12 MiB less whole-child peak RSS. A same-path baseline controls the linked-code effect found in the first comparison. The unchanged complete timing target remains open.
+- KTD27. **Price implicit default deformation before changing its representation.** The [attribution](../reviews/2026-11-11-default-deformation-attribution.md) confirms three authoring and three scratch backings for STL1 and OBJ1. The entire observed default authoring, preflight, retained write and central validation envelope is 9–13 µs across the sampled small and shared-GLB inputs. A virtual input would still require the retained writer and central validator; eliminating those rows too affects all geometry consumers and editors. No production default representation is introduced on this evidence.
 
 ### High-Level Technical Design
 
@@ -737,6 +738,14 @@ No repeated ordinary regression appears with both binaries built at the same abs
 The full 110-lane acceptance on `e5660d1` is 42/44 timing breaches, 42 repeated, with all
 semantics, memory and package checks passing. Do not replace any regular lane with the
 supplemental case.
+
+**Completed feasibility pass: default deformation.** The [KTD27 capture](../reviews/2026-11-11-default-deformation-attribution.md)
+separates actual default authoring and Core scratch from retained writes and validation.
+The combined observed envelope is 9.042 µs for STL1, 9.918 µs for OBJ1 and 12.709 µs for
+GLB32. Keep the current production representation for this checkpoint. Continue with a
+source-matched accounting of immutable request policy construction versus per-invocation
+domain, physical and numerical admission in tiny imports. A reusable request must preserve
+the real operation and cannot qualify by moving unchanged work outside the import clock.
 
 **Files:** New `tools/consumers/scene/fixtures/external-format/{Cargo.toml,src/lib.rs}` and original fixture bytes; `tools/consumers/scene/{Cargo.toml,Cargo.lock,src/custom_scene.rs,tests/contracts.rs}`; `scripts/check_packages.py`; `docs/contributing/{format-onboarding,package-consumer-checks}.md`, format/model/ADR documentation affected by U2–U8, `README.md`, `docs/roadmap.md`; new dated final comparison receipt and lane export under `docs/reviews/`.
 
