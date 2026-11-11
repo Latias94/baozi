@@ -30,7 +30,6 @@ use super::super::input::metadata::{
     MetadataAuthoringBatch, MetadataAuthoringEntry, MetadataAuthoringOwner,
 };
 use super::ValidatedNodeBatch;
-use super::animation::ValidatedAnimationBatch;
 use super::appearance::ValidatedAppearanceBatch;
 use super::deformation::ValidatedDeformationBatch;
 use super::geometry::PreparedGeometryBatch;
@@ -469,13 +468,13 @@ pub(in crate::canonical_scene::store) struct ProfileOwnerCatalog<'nodes> {
 }
 
 impl<'nodes> ProfileOwnerCatalog<'nodes> {
-    pub(in crate::canonical_scene::store) fn from_validated<SR, NR, AR, GR, DR, XR>(
+    pub(in crate::canonical_scene::store) fn from_validated<SR, NR, AR, GR, DR>(
         spatial: &ValidatedSpatialBatch<'_, SR>,
         nodes: &'nodes ValidatedNodeBatch<'_, NR>,
         appearance: &ValidatedAppearanceBatch<'_, AR>,
         geometry: &PreparedGeometryBatch<'_, GR>,
         deformation: &ValidatedDeformationBatch<'_, DR>,
-        animation: &ValidatedAnimationBatch<'_, XR>,
+        animation_rows: [u32; 2],
     ) -> Result<Self, ProfileOwnerCatalogError> {
         let canonical_index_by_local = nodes.canonical_index_by_local();
         let canonical_count = u64::try_from(canonical_index_by_local.len())
@@ -505,8 +504,8 @@ impl<'nodes> ProfileOwnerCatalog<'nodes> {
             skins: deformation.skin_count(),
             morph_definitions: deformation.morph_definition_count(),
             morph_deltas: deformation.morph_delta_count(),
-            animation_clips: animation.clip_count(),
-            animation_channels: animation.channel_count(),
+            animation_clips: animation_rows[0],
+            animation_channels: animation_rows[1],
         };
         Ok(Self {
             canonical_index_by_local,

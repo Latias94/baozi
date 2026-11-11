@@ -1,11 +1,12 @@
 use thiserror::Error;
 
 use crate::SceneValidationLimits;
+use crate::canonical_scene::store::typed_storage::animation::build::AnimationConstruction;
 
 use super::input::{Presence, SceneAuthoringBatch};
 use super::{
-    PreparedGeometryBatch, ValidatedAnimationBatch, ValidatedAppearanceBatch,
-    ValidatedDeformationBatch, ValidatedNodeBatch, ValidatedProfileBatch, ValidatedSpatialBatch,
+    PreparedGeometryBatch, ValidatedAppearanceBatch, ValidatedDeformationBatch, ValidatedNodeBatch,
+    ValidatedProfileBatch, ValidatedSpatialBatch,
 };
 
 /// Checks top-level count domains and input-envelope limits.
@@ -272,21 +273,21 @@ pub(in crate::canonical_scene::store) fn animation_limits_after_deformation<R>(
     remaining_limits_after(deformation_metrics(deformation), remaining_limits)
 }
 
-pub(in crate::canonical_scene::store) fn profile_limits_after_animation<R>(
-    animation: &ValidatedAnimationBatch<'_, R>,
+pub(in crate::canonical_scene::store) fn profile_limits_after_animation(
+    animation: &AnimationConstruction<'_>,
     remaining_limits: SceneValidationLimits,
 ) -> Result<SceneValidationLimits, SceneAuthoringAggregateError> {
     remaining_limits_after(animation_metrics(animation), remaining_limits)
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(in crate::canonical_scene::store) fn validate_scene_aggregate<SR, NR, AR, GR, DR, ANR, PR>(
+pub(in crate::canonical_scene::store) fn validate_scene_aggregate<SR, NR, AR, GR, DR, PR>(
     spatial: &ValidatedSpatialBatch<'_, SR>,
     nodes: &ValidatedNodeBatch<'_, NR>,
     appearance: &ValidatedAppearanceBatch<'_, AR>,
     geometry: &PreparedGeometryBatch<'_, GR>,
     deformation: &ValidatedDeformationBatch<'_, DR>,
-    animation: &ValidatedAnimationBatch<'_, ANR>,
+    animation: &AnimationConstruction<'_>,
     profile: &ValidatedProfileBatch<'_, PR>,
     limits: SceneValidationLimits,
 ) -> Result<(), SceneAuthoringAggregateError> {
@@ -398,13 +399,13 @@ const fn deformation_metrics<R>(
     }
 }
 
-const fn animation_metrics<R>(animation: &ValidatedAnimationBatch<'_, R>) -> SceneDomainMetrics {
+fn animation_metrics(animation: &AnimationConstruction<'_>) -> SceneDomainMetrics {
     SceneDomainMetrics {
         entities: animation.entity_count(),
         edges: animation.edge_count(),
         references: animation.reference_count(),
         semantic_cells: animation.semantic_cell_count(),
-        work: animation.validation_work(),
+        work: animation.construction_work(),
         canonical_bytes: animation.canonical_bytes(),
         scratch_bytes: animation.scratch_bytes(),
     }

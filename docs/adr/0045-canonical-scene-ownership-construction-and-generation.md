@@ -113,8 +113,9 @@ flowchart TB
 ```
 
 Preflight is authority-free with respect to publication. Materialization builds the actual private
-tables; mandatory central validation checks those same owners against their sealed shape, domain
-semantics, source roots, coverage, and cross-domain references. The concrete candidate keeps its
+tables. Animation checks local input and numeric facts at those writes; its final validation closes
+actual targets, widths and uniqueness. Other domains retain their current sealed-shape and semantic
+checks until their complete checked-construction migration. The concrete candidate keeps its
 tables and validation result inseparable. It carries an opaque origin from the original numerical
 operation, whose identity is never reused. An unrelated operation cannot publish that candidate,
 even with the same physical account and identical table counts.
@@ -199,8 +200,14 @@ Scene boundary. No deformation directory, scalar codec, or record rewrite is ret
 Animation uses one retained owner for clip/channel rows, f64 key times, f32 values and cubic
 derivatives, and UTF-8 names. A closed target identifies a logical node or mesh instance; no
 separate scalar tag, target-context reference, or cached key/width field duplicates those facts.
-Validated target shape and actual ranges determine key count and width. Clip source order,
-channel source order, and complete owner/pool coverage remain explicit central checks. Domain
+Actual ranges determine key count and shape-derived width; final relations compare that shape with
+the real destination target. Source-bound measurement reads descriptor lengths once and supplies
+the same input to a consuming writer. The writer checks input channel coverage, source order,
+names, duration/rates, finite and strictly increasing times, finite samples, cubic tangent shape,
+and unit rotation samples while creating the real rows and pools. It maps authored node IDs through
+the current node compilation; an invalid producer ID cannot become a default or synthetic target.
+There is no validated animation batch, channel plan, target-width directory, independently pairable
+storage plan, or second scalar/name/layout scan. Domain
 time/interpolation/extrapolation types are shared by authoring, storage, and borrowed read APIs.
 Finite negative pre-roll remains a canonical source value; format-specific time restrictions stay
 at the format boundary.
@@ -314,7 +321,7 @@ its actual length as a conservative scalar/comparison cost. Both geometry prepar
 operation's global executor poll before admitting a chunk that would exceed 256 outstanding
 control-cost credits, and retain the due post-action poll at exactly 256. This preserves the
 256-credit cancellation bound while changing source work admission and evidence. The selected-edit
-`typed-scene-preparation-actions/v8` contract describes the concrete construction, validation and publication actions.
+`typed-scene-preparation-actions/v9` contract describes the concrete construction, validation and publication actions.
 
 A node-transform edit replaces its node table and shares the unchanged geometry, spatial,
 deformation, and animation owners and both appearance children.
@@ -327,8 +334,12 @@ per-logical-mesh palette maxima and bounded uniqueness marks. Animation target-w
 the same deformation and geometry owners rather than constructing cross-domain descriptors.
 Semantic cursors borrow validation authority when needed; typed geometry and deformation cursors
 derive lengths directly from their proof-qualified tables without copying the cross-domain proof.
-Animation validation allocates only per-target duplicate marks when channels exist; clip/channel
-descriptors and scalar projections are unnecessary. Its semantic cursors also borrow actual rows
+Animation relation validation allocates only per-target duplicate marks when channels exist. Its
+work and mark capacity come from the actual destination tables for both imports and edits, without
+inheriting a source animation schedule. A failed relation retains original clip-local channel and
+producer target coordinates from the still-borrowed input on the error path. These failures occur
+after all tables exist and retain `DraftBuilt`; a local write failure does not. The real Validate
+event precedes relation scratch admission and execution. Its semantic cursors borrow actual rows
 and pools without retaining the cross-domain proof. Appearance validation uses only bounded role
 authority and range cursors, checks complete owner and pool coverage, and allocates no scratch.
 Encoded image contents are opaque at authoring/central validation: one bounded range check per image

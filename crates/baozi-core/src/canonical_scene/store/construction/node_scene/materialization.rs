@@ -10,19 +10,18 @@ use baozi_operation::{
 
 use crate::SceneValidationLimits;
 use crate::canonical_scene::store::production::{
-    AnimationTargetCatalog, CanonicalAuthoringControl, PreparedGeometryBatch, ProfileOwnerCatalog,
-    SceneAuthoringBatch, ScopedAuthoringControl, ValidatedAnimationBatch, ValidatedAppearanceBatch,
-    ValidatedDeformationBatch, ValidatedNodeBatch, ValidatedProfileBatch, ValidatedSpatialBatch,
+    CanonicalAuthoringControl, PreparedGeometryBatch, ProfileOwnerCatalog, SceneAuthoringBatch,
+    ScopedAuthoringControl, ValidatedAppearanceBatch, ValidatedDeformationBatch,
+    ValidatedNodeBatch, ValidatedProfileBatch, ValidatedSpatialBatch,
     animation_limits_after_deformation, appearance_limits_after_nodes,
     deformation_limits_after_geometry, geometry_limits_after_appearance, node_limits_after_spatial,
     prepare_geometry_batch_with_control, profile_limits_after_animation,
-    validate_animation_batch_with_control, validate_appearance_batch_with_control,
-    validate_deformation_batch_with_control, validate_node_batch_with_control,
-    validate_profile_batch_with_control, validate_scene_aggregate, validate_scene_input_envelope,
-    validate_spatial_batch_with_control,
+    validate_appearance_batch_with_control, validate_deformation_batch_with_control,
+    validate_node_batch_with_control, validate_profile_batch_with_control,
+    validate_scene_aggregate, validate_scene_input_envelope, validate_spatial_batch_with_control,
 };
-use crate::canonical_scene::store::typed_storage::animation::{
-    build::AnimationStoragePlan, validation::AnimationMeteredCounts,
+use crate::canonical_scene::store::typed_storage::animation::build::{
+    AnimationConstruction, AnimationStorageBuildError,
 };
 use crate::canonical_scene::store::typed_storage::appearance::{
     build::AppearanceStoragePlan, validation::AppearanceMeteredCounts,
@@ -35,7 +34,9 @@ use crate::canonical_scene::store::typed_storage::{
     SceneTables,
     build::{GeometryStoragePlan, NodeStoragePlan},
 };
-use crate::canonical_scene::store::validation::validate_scene_tables_metered;
+use crate::canonical_scene::store::validation::{
+    NodeSceneValidationFailure, validate_scene_tables_metered,
+};
 
 use super::super::SceneConstructionStartError;
 #[cfg(test)]
@@ -168,6 +169,8 @@ where
             self.0,
             NodeSceneConstructionRejection::CentralValidation
                 | NodeSceneConstructionRejection::CentralValidationInterrupted(_)
+                | NodeSceneConstructionRejection::AnimationRelations(_)
+                | NodeSceneConstructionRejection::SceneRelations(_)
         )
     }
 
@@ -341,12 +344,6 @@ impl<'input> NodeSceneConstruction<'input> {
             .ok_or(StorePlanError::SizeOverflow)
             .map_err(NodeSceneConstructionRejection::Planning)?,
             batches.deformation.maximum_uniqueness_capacity(),
-            AnimationMeteredCounts::try_new(
-                plans.animation.row_counts(),
-                plans.animation.payload_counts(),
-            )
-            .ok_or(StorePlanError::SizeOverflow)
-            .map_err(NodeSceneConstructionRejection::Planning)?,
             plans.profile.metered_counts(),
             plans.profile.maximum_provenance_depth(),
         )
@@ -360,24 +357,35 @@ impl<'input> NodeSceneConstruction<'input> {
         .map_err(NodeSceneConstructionRejection::Planning)?;
         let tables = materialize_tables(
             execution,
-            &batches,
+            batches,
             &plans,
             #[cfg(test)]
             faults,
         )?;
-        // Producer scratch is gone before the exact table validation and terminal handoff.
-        drop(batches);
+        // Only the immutable input borrow remains for failed relation coordinates.
+        let validation_work = central_validation
+            .work_for(&tables)
+            .map_err(StoreRuntimeError::Plan)
+            .map_err(SceneConstructionRejection::central_interrupted)?;
         execution
-            .report_progress(
-                validation_phase,
-                validation_unit,
-                0,
-                Some(central_validation.work().get()),
-            )
+            .report_progress(validation_phase, validation_unit, 0, Some(validation_work))
             .map_err(StoreRuntimeError::from)
             .map_err(SceneConstructionRejection::central_interrupted)?;
+        let validation_scratch_bytes = scratch_plan
+            .envelope_bytes_for(&tables)
+            .map_err(StoreRuntimeError::Plan)
+            .map_err(SceneConstructionRejection::central_interrupted)?;
+        if validation_scratch_bytes > self.limits.max_scratch_bytes() {
+            return Err(NodeSceneConstructionRejection::SceneRelations(
+                crate::canonical_scene::store::production::SceneAuthoringAggregateError::LimitExceeded {
+                    limit: crate::canonical_scene::store::production::SceneAuthoringAggregateLimit::ScratchBytes,
+                    actual: validation_scratch_bytes,
+                    maximum: self.limits.max_scratch_bytes(),
+                }
+            ).into());
+        }
         let mut scratch =
-            ScopedNodeSceneValidationScratchOwner::try_allocate(execution, scratch_plan)
+            ScopedNodeSceneValidationScratchOwner::try_allocate(execution, scratch_plan, &tables)
                 .map_err(SceneConstructionRejection::central_interrupted)?;
         if !scratch
             .initialize(execution, scratch_plan)
@@ -398,8 +406,17 @@ impl<'input> NodeSceneConstruction<'input> {
             central_validation,
             &mut scratch.metered_view(),
         )
-        .map_err(StoreRuntimeError::from)
-        .map_err(SceneConstructionRejection::central_interrupted)?
+        .map_err(|failure| match failure {
+            NodeSceneValidationFailure::Control(cause) => {
+                SceneConstructionRejection::central_interrupted(cause.into())
+            }
+            NodeSceneValidationFailure::Animation(cause) => match cause
+                .into_authoring(self.input.animations())
+            {
+                Some(detail) => NodeSceneConstructionRejection::AnimationRelations(detail).into(),
+                None => SceneConstructionRejection::construction_invariant(),
+            },
+        })?
         .ok_or_else(SceneConstructionRejection::construction_invariant)?;
         drop(scratch);
         Ok(NodeSceneCandidate::from_validated(tables, proof))
@@ -452,14 +469,8 @@ where
     .map_err(NodeSceneConstructionRejection::DeformationAuthoring)?;
     let animation_limits = animation_limits_after_deformation(&deformation, deformation_limits)
         .map_err(NodeSceneConstructionRejection::Aggregate)?;
-    let targets = AnimationTargetCatalog::new(&nodes, &deformation);
-    let animations = validate_animation_batch_with_control(
-        input.animations(),
-        &targets,
-        animation_limits,
-        control,
-    )
-    .map_err(NodeSceneConstructionRejection::AnimationAuthoring)?;
+    let animations = AnimationConstruction::measure(input.animations(), animation_limits, control)
+        .map_err(NodeSceneConstructionRejection::AnimationAuthoring)?;
     let profile_limits = profile_limits_after_animation(&animations, animation_limits)
         .map_err(NodeSceneConstructionRejection::Aggregate)?;
     let owners = ProfileOwnerCatalog::from_validated(
@@ -468,7 +479,7 @@ where
         &appearance,
         &geometry,
         &deformation,
-        &animations,
+        animations.row_counts().map(|count| count as u32),
     )
     .map_err(NodeSceneConstructionRejection::ProfileOwnerCatalog)?;
     let profile =
@@ -510,7 +521,7 @@ where
 
 struct SceneStorageBatches<'input, R> {
     profile: ValidatedProfileBatch<'input, R>,
-    animations: ValidatedAnimationBatch<'input, R>,
+    animations: AnimationConstruction<'input>,
     deformation: ValidatedDeformationBatch<'input, R>,
     geometry: PreparedGeometryBatch<'input, R>,
     appearance: ValidatedAppearanceBatch<'input, R>,
@@ -524,7 +535,7 @@ struct NodeSceneMaterializationPlans {
     appearance: AppearanceStoragePlan,
     geometry: GeometryStoragePlan,
     deformation: DeformationStoragePlan,
-    animation: AnimationStoragePlan,
+    animation_counts: [u32; 2],
     profile: ProfileMaterializationPlans,
     node_count: u32,
     source_root_count: u32,
@@ -572,8 +583,8 @@ impl NodeSceneMaterializationPlans {
             primitive_deformation_count: self.deformation.row_counts()[3] as u32,
             morph_target_count: self.deformation.row_counts()[4] as u32,
             morph_delta_count: self.deformation.row_counts()[5] as u32,
-            animation_clip_count: self.animation.row_counts()[0] as u32,
-            animation_channel_count: self.animation.row_counts()[1] as u32,
+            animation_clip_count: self.animation_counts[0],
+            animation_channel_count: self.animation_counts[1],
             profile_segment_count: profile.segment_count,
             profile_resource_count: profile.resource_count,
             profile_source_count: profile.source_count,
@@ -602,7 +613,10 @@ impl NodeSceneMaterializationPlans {
         let appearance = AppearanceStoragePlan::new(appearance_batch)?;
         let geometry = GeometryStoragePlan::new(geometry_batch)?;
         let deformation = DeformationStoragePlan::new(deformation_batch)?;
-        let animation = AnimationStoragePlan::new(animation_batch)?;
+        let animation_counts = [
+            animation_batch.clip_count(),
+            animation_batch.channel_count(),
+        ];
         let profile = ProfileMaterializationPlans::new(profile_batch)?;
 
         Ok(Self {
@@ -611,7 +625,7 @@ impl NodeSceneMaterializationPlans {
             appearance,
             geometry,
             deformation,
-            animation,
+            animation_counts,
             profile,
             node_count,
             source_root_count,
@@ -621,7 +635,7 @@ impl NodeSceneMaterializationPlans {
 
 fn materialize_tables<R, O, PP, U, P, D>(
     execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
-    batches: &SceneStorageBatches<'_, R>,
+    batches: SceneStorageBatches<'_, R>,
     plans: &NodeSceneMaterializationPlans,
     #[cfg(test)] mut faults: NodeSceneBuildFaults,
 ) -> Result<SceneTables, SceneConstructionRejection<P, D>>
@@ -797,36 +811,47 @@ where
             .map_err(StoreOutputStorageBuildError::into_runtime)
     );
     let animation_capacities = materialize!(
-        plans
-            .animation
+        batches
+            .animations
             .capacities()
             .map_err(StoreRuntimeError::Plan)
     );
-    let animation_work = materialize!(plans.animation.work().map_err(StoreRuntimeError::Plan));
-    let animation = materialize!(
-        execution
-            .try_retain_storage(
-                animation_capacities,
-                animation_work,
-                plans.animation.name_bytes() as u64,
-                |control| {
-                    #[allow(
-                        unused_mut,
-                        reason = "tests corrupt actual values before central validation"
-                    )]
-                    let (mut storage, backing_bytes, backing_allocations) = plans
-                        .animation
-                        .build(&batches.animations, control)
-                        .map_err(super::geometry::map_build)?;
-                    #[cfg(test)]
-                    if let Some(fault) = faults.animation {
-                        fault.corrupt(&mut storage);
+    let animation_work = materialize!(batches.animations.work().map_err(StoreRuntimeError::Plan));
+    let name_bytes = batches.animations.name_bytes() as u64;
+    let animation = match execution.try_retain_storage(
+        animation_capacities,
+        animation_work,
+        name_bytes,
+        |control| {
+            batches
+                .animations
+                .build(
+                    batches.nodes.canonical_index_by_local(),
+                    geometry.as_ref(),
+                    deformation.as_ref(),
+                    control,
+                )
+                .map_err(|error| match error {
+                    AnimationStorageBuildError::Storage(cause) => {
+                        StoreOutputStorageBuildError::Runtime(super::geometry::map_build(cause))
                     }
-                    Ok((storage, backing_bytes, backing_allocations))
-                },
+                    AnimationStorageBuildError::Semantic(cause) => {
+                        StoreOutputStorageBuildError::Rejected(cause)
+                    }
+                })
+        },
+    ) {
+        Ok(storage) => storage,
+        Err(StoreOutputStorageBuildError::Runtime(cause)) => return Err(cause.into()),
+        Err(StoreOutputStorageBuildError::Rejected(cause)) => {
+            return Err(NodeSceneConstructionRejection::AnimationAuthoring(
+                crate::canonical_scene::store::production::AnimationAuthoringFailure::Semantic(
+                    cause,
+                ),
             )
-            .map_err(StoreOutputStorageBuildError::into_runtime)
-    );
+            .into());
+        }
+    };
     let profile = materialize!(retain_profile(
         execution,
         &plans.profile,

@@ -1,6 +1,7 @@
 //! Source-bound spatial conversion of retained animation curves.
 //!
-//! The source is centrally validated. Shape and work use only seven lengths; numeric
+//! The source is an accepted Scene owner. Capacity, work, and initialized bytes use
+//! the construction writer's seven-length helpers over that exact source; numeric
 //! preflight visits each channel and each F32 scalar under control. A scalar action
 //! may recompute one bounded TRS tuple, never a whole curve or morph-weight tuple.
 //! The host admits both tables and all five pools before `materialize`.
@@ -20,7 +21,7 @@ use crate::math::Quat;
 use crate::space_conversion::{NumericConversionError, SpaceConversion};
 
 use super::super::TableRange;
-use super::super::animation::build::AnimationStoragePlan;
+use super::super::animation::build::{animation_capacities, animation_work};
 use super::super::animation::{
     AnimationStorage, StoredAnimationChannel, StoredAnimationClip, StoredAnimationTarget,
 };
@@ -66,8 +67,9 @@ impl<'a> AnimationSpacePlan<'a> {
         conversion: SpaceConversion,
         control: &mut C,
     ) -> Result<Self, AnimationSpacePlanError<C::Error>> {
-        let shape = storage_shape(source).map_err(AnimationSpacePlanError::Plan)?;
-        let work = shape.work().map_err(AnimationSpacePlanError::Plan)?;
+        let shape = lengths(source);
+        animation_capacities(shape).map_err(AnimationSpacePlanError::Plan)?;
+        let work = animation_work(shape).map_err(AnimationSpacePlanError::Plan)?;
         let mut cursors = [0; 4];
         let mut changes_storage = false;
         for (index, &channel) in source.channels.iter().enumerate() {
@@ -79,7 +81,7 @@ impl<'a> AnimationSpacePlan<'a> {
                 for scalar in 0..values.len() {
                     let changed = control
                         .run_unit(|| {
-                            convert_scalar(conversion, channel.target, values, scalar)
+                            convert_scalar(conversion, channel.target, part, values, scalar)
                                 .map(|expected| expected.to_bits() != values[scalar].to_bits())
                         })
                         .map_err(AnimationSpacePlanError::Control)?
@@ -108,7 +110,7 @@ impl<'a> AnimationSpacePlan<'a> {
     pub(in crate::canonical_scene::store) fn capacities(
         self,
     ) -> Result<[CapacityPlan; 7], StorePlanError> {
-        storage_shape(self.source)?.capacities()
+        animation_capacities(lengths(self.source))
     }
 
     /// One action per initialized row/scalar and one string action per name byte.
@@ -165,11 +167,11 @@ impl<'a> AnimationSpacePlan<'a> {
                     Ok(streams)
                 })
                 .map_err(TypedStorageBuildError::Control)??;
-            for (source, target, capacity) in [
-                (streams.values, &mut actual.values, values),
-                (streams.input, &mut actual.in_tangents, input),
-                (streams.output, &mut actual.out_tangents, output),
-            ] {
+            for ((part, source), (target, capacity)) in streams.parts().into_iter().zip([
+                (&mut actual.values, values),
+                (&mut actual.in_tangents, input),
+                (&mut actual.out_tangents, output),
+            ]) {
                 for scalar in 0..source.len() {
                     if target.len() >= capacity.desired_capacity()
                         || target.len() == target.capacity()
@@ -178,9 +180,14 @@ impl<'a> AnimationSpacePlan<'a> {
                     }
                     control
                         .run_unit(|| -> BuildResult<(), C::Error> {
-                            let value =
-                                convert_scalar(self.conversion, channel.target, source, scalar)
-                                    .map_err(|_| TypedStorageBuildError::Invariant)?;
+                            let value = convert_scalar(
+                                self.conversion,
+                                channel.target,
+                                part,
+                                source,
+                                scalar,
+                            )
+                            .map_err(|_| TypedStorageBuildError::Invariant)?;
                             target.push(value);
                             Ok(())
                         })
@@ -248,14 +255,14 @@ impl<'a> AnimationSpacePlan<'a> {
             else {
                 return Ok(false);
             };
-            for (source_values, actual_values) in [
-                (source_streams.values, actual_streams.values),
-                (source_streams.input, actual_streams.input),
-                (source_streams.output, actual_streams.output),
-            ] {
+            for ((part, source_values), (_, actual_values)) in source_streams
+                .parts()
+                .into_iter()
+                .zip(actual_streams.parts())
+            {
                 for (scalar, &value) in actual_values.iter().enumerate() {
                     if control.run_unit(|| {
-                        convert_scalar(self.conversion, source.target, source_values, scalar)
+                        convert_scalar(self.conversion, source.target, part, source_values, scalar)
                             .is_ok_and(|expected| expected.to_bits() == value.to_bits())
                     })? != Some(true)
                     {
@@ -301,10 +308,10 @@ pub(in crate::canonical_scene::store) fn channel_changes<C: TypedStorageBuildCon
     };
     let mut valid = true;
     let mut changed = false;
-    for (_, values) in streams.parts() {
+    for (part, values) in streams.parts() {
         for scalar in 0..values.len() {
             let scalar_changed = control.run_unit(|| {
-                convert_scalar(conversion, target, values, scalar)
+                convert_scalar(conversion, target, part, values, scalar)
                     .ok()
                     .map(|expected| expected.to_bits() != values[scalar].to_bits())
             })?;
@@ -315,7 +322,7 @@ pub(in crate::canonical_scene::store) fn channel_changes<C: TypedStorageBuildCon
     Ok(valid && changed)
 }
 
-fn lengths(source: &AnimationStorage) -> [usize; 7] {
+fn lengths(source: &AnimationStorage) -> [u64; 7] {
     [
         source.clips.len(),
         source.channels.len(),
@@ -325,11 +332,7 @@ fn lengths(source: &AnimationStorage) -> [usize; 7] {
         source.out_tangents.len(),
         source.names.len(),
     ]
-}
-
-fn storage_shape(source: &AnimationStorage) -> Result<AnimationStoragePlan, StorePlanError> {
-    let [clips, channels, times, values, input, output, names] = lengths(source).map(|n| n as u64);
-    AnimationStoragePlan::for_shape([clips, channels], [times, values, input, output, names])
+    .map(|length| length as u64)
 }
 
 struct ChannelStreams<'a> {
@@ -349,7 +352,7 @@ impl<'a> ChannelStreams<'a> {
     }
 }
 
-/// O(1) range/presence checks on a centrally valid channel; no sample/time scan.
+/// O(1) range/presence checks on an accepted channel; no sample/time scan.
 fn channel_streams<'a>(
     source: &'a AnimationStorage,
     channel: StoredAnimationChannel,
@@ -404,6 +407,7 @@ fn complete(source: &AnimationStorage, cursors: [usize; 4]) -> bool {
 fn convert_scalar(
     conversion: SpaceConversion,
     target: StoredAnimationTarget,
+    part: SceneAnimationSamplePart,
     values: &[f32],
     scalar: usize,
 ) -> Result<f32, NumericConversionError> {
@@ -429,6 +433,11 @@ fn convert_scalar(
                 values[start + 2],
                 values[start + 3],
             ))?;
+            if part == SceneAnimationSamplePart::Values && scalar % 4 == 3 && !converted.is_unit() {
+                return Err(NumericConversionError::InvalidAuthoredTransform {
+                    source: crate::entity::AuthoredTransformError::RotationNotUnit,
+                });
+            }
             Ok([converted.x, converted.y, converted.z, converted.w][scalar % 4])
         }
         StoredAnimationTarget::MeshInstanceMorphWeights(_) => {

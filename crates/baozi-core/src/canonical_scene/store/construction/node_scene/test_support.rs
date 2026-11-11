@@ -117,66 +117,6 @@ impl AppearanceBuildFault {
     }
 }
 
-/// Corrupts retained animation values after authoring admission has succeeded.
-#[derive(Debug, Clone, Copy)]
-pub(super) enum AnimationBuildFault {
-    ClipCount,
-    ChannelPartition,
-    SyntheticNodeTarget,
-    DuplicateTarget,
-    UnorderedTimes,
-    NonUnitRotation,
-    MorphWidth,
-    MissingCubicTangent,
-    NonFiniteTangent,
-    NegativeDuration,
-}
-
-impl AnimationBuildFault {
-    pub(super) const ALL: [Self; 10] = [
-        Self::ClipCount,
-        Self::ChannelPartition,
-        Self::SyntheticNodeTarget,
-        Self::DuplicateTarget,
-        Self::UnorderedTimes,
-        Self::NonUnitRotation,
-        Self::MorphWidth,
-        Self::MissingCubicTangent,
-        Self::NonFiniteTangent,
-        Self::NegativeDuration,
-    ];
-
-    pub(super) fn corrupt(
-        self,
-        storage: &mut crate::canonical_scene::store::typed_storage::animation::AnimationStorage,
-    ) {
-        use crate::canonical_scene::store::typed_storage::animation::StoredAnimationTarget;
-        use crate::canonical_scene::store::typed_storage::{StoredNodeIndex, TableRange};
-
-        match self {
-            Self::ClipCount => storage.clips.clear(),
-            Self::ChannelPartition => storage.clips[0].channels = TableRange::new(0, 2),
-            Self::SyntheticNodeTarget => {
-                storage.channels[0].target =
-                    StoredAnimationTarget::NodeTranslation(StoredNodeIndex(0));
-            }
-            Self::DuplicateTarget => storage.channels[1].target = storage.channels[0].target,
-            Self::UnorderedTimes => storage.times[1] = storage.times[0],
-            Self::NonUnitRotation => {
-                let start = storage.channels[1].values.start();
-                storage.values[start + 3] = 0.0;
-            }
-            Self::MorphWidth => {
-                let range = storage.channels[2].values;
-                storage.channels[2].values = TableRange::new(range.start(), range.len() - 1);
-            }
-            Self::MissingCubicTangent => storage.channels[2].in_tangents = None,
-            Self::NonFiniteTangent => storage.in_tangents[0] = f32::NAN,
-            Self::NegativeDuration => storage.clips[0].duration = -1.0,
-        }
-    }
-}
-
 /// Corrupts real deformation rows and payloads before the central validator observes them.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum DeformationBuildFault {
@@ -741,9 +681,9 @@ pub(in crate::canonical_scene::store) fn revalidate_scene_for_test(
     let scratch_plan = plan.scratch_plan();
     let deformation = scratch_plan.deformation_requirements();
     let animation = AnimationValidationScratchRequirements::try_new(
-        scratch_plan.animation_counts(),
-        counts.node_count as usize,
-        counts.mesh_instance_count as usize,
+        scene.tables.animation.as_ref().channels.len(),
+        scene.tables.nodes.as_ref().nodes.len(),
+        scene.tables.geometry.as_ref().mesh_instances.len(),
     )
     .expect("fixture animation scratch requirements");
     let mut cameras = vec![0; counts.camera_count as usize];

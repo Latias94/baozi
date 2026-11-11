@@ -27,11 +27,11 @@ use baozi_import::authoring::{
 use baozi_import::{
     CapabilityStatus, CauseOwner, CompiledOptions, DetectionOutcome, DetectionResult,
     DetectionScope, Format, FormatCapability, FormatDescriptor, FormatEncoding, ImportCause,
-    ImportConfigOverlay, ImportFailure, ImportOperationControl, ImportRequest, ImportRequestLayer,
-    ImportTerminalCause, ImportTerminalFailureClass, NoFormatOptions, OptionCompileError,
-    OptionCompileLimits, ParseContext, ParseResult, ReadConfidence, ReadHint, RegistryBuildLimits,
-    RegistryBuildScope, RegistryBuilder, ResourceLimitsOverlay, SceneValidationDomain,
-    SceneValidationError, SceneValidationLimit,
+    ImportConfigOverlay, ImportDimension, ImportFailure, ImportOperationControl, ImportPhase,
+    ImportRequest, ImportRequestLayer, ImportTerminalCause, ImportTerminalFailureClass,
+    NoFormatOptions, OptionCompileError, OptionCompileLimits, ParseContext, ParseResult,
+    ReadConfidence, ReadHint, RegistryBuildLimits, RegistryBuildScope, RegistryBuilder,
+    ResourceLimitsOverlay, SceneValidationDomain, SceneValidationError, SceneValidationLimit,
 };
 use baozi_io::AssetPath;
 use baozi_operation::{CancellationToken, ControlCause};
@@ -51,6 +51,8 @@ enum Input {
     InvalidInverseBindCount,
     InvalidAnimationTarget,
     InvalidAnimationValues,
+    MatrixAnimationTarget,
+    DuplicateAnimationTarget,
     InvalidAnimationName,
     InvalidAnimationTime,
     InvalidCameraReference,
@@ -113,7 +115,11 @@ fn submit_triangle(scope: &mut ParseContext<'_, '_>, input: Input) -> ParseResul
     let roots = [NodeLocalId::new(0)];
     let nodes = [NodeAuthoringNode::new(
         Presence::Absent,
-        AuthoredTransform::identity_trs(),
+        if matches!(input, Input::MatrixAnimationTarget) {
+            AuthoredTransform::try_matrix(Mat4::IDENTITY).unwrap()
+        } else {
+            AuthoredTransform::identity_trs()
+        },
         if matches!(input, Input::InvalidCameraReference) {
             Presence::Present(CameraLocalId::new(2))
         } else {
@@ -316,7 +322,14 @@ fn submit_triangle(scope: &mut ParseContext<'_, '_>, input: Input) -> ParseResul
             5,
             1.0,
             AnimationTimeDomain::Seconds,
-            AuthoringRange::new(0, 1),
+            AuthoringRange::new(
+                0,
+                if matches!(input, Input::DuplicateAnimationTarget) {
+                    2
+                } else {
+                    1
+                },
+            ),
         )
         .with_name(if matches!(input, Input::InvalidAnimationName) {
             "bad\nclip"
@@ -334,11 +347,15 @@ fn submit_triangle(scope: &mut ParseContext<'_, '_>, input: Input) -> ParseResul
         input,
         Input::InvalidAnimationTarget
             | Input::InvalidAnimationValues
+            | Input::MatrixAnimationTarget
+            | Input::DuplicateAnimationTarget
             | Input::InvalidAnimationName
             | Input::InvalidAnimationTime
     ) {
         if matches!(input, Input::InvalidAnimationTime) {
             AnimationAuthoringBatch::new(&clips, &channels)
+        } else if matches!(input, Input::DuplicateAnimationTarget) {
+            AnimationAuthoringBatch::new(&clips[..1], &channels[..2])
         } else {
             AnimationAuthoringBatch::new(&clips[..1], &channels[..1])
         }
@@ -739,4 +756,71 @@ fn terminal_cancellation_preserves_the_primary_semantic_rule() {
         Some(ControlCause::Cancelled { .. })
     ));
     assert_eq!(failure.ledger().current_live_bytes(), 0);
+}
+
+#[test]
+fn animation_relation_rejections_keep_original_coordinates_and_built_draft() {
+    for (input, detail) in [
+        (
+            Input::InvalidAnimationValues,
+            SceneValidationError::ValueShape {
+                clip: 0,
+                channel: 0,
+                expected: 6,
+                actual: 3,
+            },
+        ),
+        (
+            Input::MatrixAnimationTarget,
+            SceneValidationError::MatrixAuthoredNodeTarget {
+                clip: 0,
+                channel: 0,
+                node: 0,
+            },
+        ),
+        (
+            Input::DuplicateAnimationTarget,
+            SceneValidationError::DuplicateTarget {
+                clip: 0,
+                target: AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(0)),
+                first_channel: 0,
+                duplicate_channel: 1,
+            },
+        ),
+    ] {
+        let failure = failure(input);
+        assert_eq!(failure.scene_validation_error(), Some(&detail), "{input:?}");
+        assert_eq!(
+            failure.last_completed().phase(),
+            ImportPhase::DraftBuilt,
+            "{input:?}"
+        );
+        assert_eq!(failure.ledger().committed_scene_publications(), 0);
+        let scratch = failure
+            .ledger()
+            .dimension(ImportDimension::ScratchBytes)
+            .unwrap();
+        assert!(scratch.peak_live_bytes() > 0);
+        assert_eq!(scratch.current_live_bytes(), 0);
+        assert_requested_failure(&failure);
+    }
+}
+
+#[test]
+fn animation_local_write_rejection_cannot_claim_a_built_draft() {
+    for input in [
+        Input::InvalidAnimationName,
+        Input::InvalidAnimationTime,
+        Input::InvalidAnimationTarget,
+    ] {
+        let failure = failure(input);
+        assert_eq!(
+            failure.last_completed().phase(),
+            ImportPhase::SelectionCompleted,
+            "{input:?}"
+        );
+        assert!(failure.scene_validation_error().is_some());
+        assert_eq!(failure.ledger().committed_scene_publications(), 0);
+        assert_requested_failure(&failure);
+    }
 }

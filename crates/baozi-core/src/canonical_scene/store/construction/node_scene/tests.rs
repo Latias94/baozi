@@ -364,7 +364,12 @@ fn single_trs_work_baseline(account: &baozi_operation::PhysicalStorageAccount) -
         .expect("healthy single-TRS work evidence");
     assert_eq!(work.attempted(), work.consumed());
     let total = work.consumed();
-    let validation = parts.scene.proof.central_validation_plan().work().get();
+    let validation = parts
+        .scene
+        .proof
+        .central_validation_plan()
+        .work_for(&parts.scene.tables)
+        .unwrap();
     assert!(total > validation);
     drop(parts);
     drop(root);

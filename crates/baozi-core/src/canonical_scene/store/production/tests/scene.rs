@@ -7,10 +7,8 @@ use crate::appearance::{
 use crate::canonical_scene::store::construction::node_scene::{
     NodeSceneConstructionRejection, validate_node_scene_batches_for_test,
 };
+use crate::canonical_scene::store::typed_storage::animation::build::AnimationConstruction;
 
-use super::super::plan::animation::{
-    AnimationTargetCatalog, validate_animation_batch_with_control,
-};
 use super::super::plan::appearance::validate_appearance_batch_with_control;
 use super::super::plan::deformation::validate_deformation_batch_with_control;
 use super::super::plan::geometry::prepare_geometry_batch_with_control;
@@ -399,7 +397,26 @@ fn scene_aggregate_accepts_exact_limits_and_rejects_each_one_short() {
     let appearance_input = AppearanceAuthoringBatch::empty();
     let geometry_input = GeometryAuthoringBatch::empty();
     let deformation_input = DeformationAuthoringBatch::empty();
-    let animation_input = AnimationAuthoringBatch::empty();
+    let times = [0.0_f64, 1.0];
+    let values = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let channels = [AnimationChannelAuthoring::new(
+        0,
+        AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(0)),
+        AnimationInterpolation::Linear,
+        AnimationExtrapolation::SourceDefault,
+        AnimationExtrapolation::SourceDefault,
+        &times,
+        &values,
+        Presence::Absent,
+        Presence::Absent,
+    )];
+    let clips = [AnimationClipAuthoring::new(
+        0,
+        1.0,
+        AnimationTimeDomain::Seconds,
+        AuthoringRange::new(0, 1),
+    )];
+    let animation_input = AnimationAuthoringBatch::new(&clips, &channels);
     let profile = profile_fixture(
         spatial_input,
         node_input,
@@ -437,21 +454,18 @@ fn scene_aggregate_accepts_exact_limits_and_rejects_each_one_short() {
         &mut control,
     )
     .expect("empty deformation domain validates independently");
-    let animation_targets = AnimationTargetCatalog::new(&node_batch, &deformation_batch);
-    let animation_batch = validate_animation_batch_with_control(
-        animation_input,
-        &animation_targets,
-        defaults,
-        &mut control,
-    )
-    .expect("empty animation domain validates independently");
+    let animation_batch = AnimationConstruction::measure(animation_input, defaults, &mut control)
+        .expect("animation construction metrics are representable");
     let profile_owners = ProfileOwnerCatalog::from_validated(
         &spatial_batch,
         &node_batch,
         &appearance_batch,
         &geometry_batch,
         &deformation_batch,
-        &animation_batch,
+        [
+            animation_batch.clip_count(),
+            animation_batch.channel_count(),
+        ],
     )
     .expect("profile owner catalog is representable");
     let profile_batch = validate_profile_batch_with_control(
@@ -504,7 +518,7 @@ fn scene_aggregate_accepts_exact_limits_and_rejects_each_one_short() {
         appearance_batch.validation_work(),
         geometry_batch.validation_work(),
         deformation_batch.validation_work(),
-        animation_batch.validation_work(),
+        animation_batch.construction_work(),
         profile_batch.validation_work(),
     ]);
     let canonical_bytes = checked_total([
@@ -581,33 +595,40 @@ fn scene_aggregate_accepts_exact_limits_and_rejects_each_one_short() {
         .is_ok()
     );
 
-    for (limit, one_short) in [
+    for (limit, actual, one_short) in [
         (
             SceneAuthoringAggregateLimit::Entities,
+            entities,
             exact.with_max_entities(entities - 1),
         ),
         (
             SceneAuthoringAggregateLimit::Edges,
+            edges,
             exact.with_max_edges(edges - 1),
         ),
         (
             SceneAuthoringAggregateLimit::References,
+            references,
             exact.with_max_references(references - 1),
         ),
         (
             SceneAuthoringAggregateLimit::SemanticCells,
+            semantic_cells,
             exact.with_max_payload_cells(semantic_cells - 1),
         ),
         (
             SceneAuthoringAggregateLimit::Work,
+            work,
             exact.with_max_work(work - 1),
         ),
         (
             SceneAuthoringAggregateLimit::CanonicalBytes,
+            canonical_bytes,
             exact.with_max_canonical_bytes(canonical_bytes - 1),
         ),
         (
             SceneAuthoringAggregateLimit::ScratchBytes,
+            scratch_bytes,
             exact.with_max_scratch_bytes(scratch_bytes - 1),
         ),
     ] {
@@ -623,18 +644,19 @@ fn scene_aggregate_accepts_exact_limits_and_rejects_each_one_short() {
                 one_short,
             ),
             Err(SceneAuthoringAggregateError::LimitExceeded {
-                limit: actual,
-                ..
-            }) if actual == limit
+                limit: actual_limit,
+                actual: actual_count,
+                maximum,
+            }) if actual_limit == limit && actual_count == actual && maximum == actual - 1
         ));
     }
 
     drop(profile_batch);
-    drop(animation_batch);
     drop(deformation_batch);
     drop(geometry_batch);
     drop(appearance_batch);
     drop(node_batch);
     drop(spatial_batch);
     assert_eq!(control.live.get(), 0);
+    assert_eq!(control.current_bytes.get(), 0);
 }

@@ -477,19 +477,6 @@ impl<'a> SceneEditTransaction<'a> {
             self.limits.max_provenance_depth(),
         )?;
         let central = pending.counts.central_validation_plan;
-        self.require_validation_scratch(central.scratch_plan().envelope_bytes())?;
-        let validation_work = central
-            .work()
-            .get()
-            .checked_add(plan.correspondence_work())
-            .and_then(|work| work.checked_add(schema::ROOT_FIELDS as u64))
-            .ok_or(SceneEditCompileError::SizeOverflow)?;
-        self.require_limit(
-            "central validation work",
-            SceneEditLimitUnit::WorkActions,
-            validation_work,
-            self.limits.max_work(),
-        )?;
         let facts = plan
             .facts(
                 input.as_node_scene(),
@@ -503,8 +490,29 @@ impl<'a> SceneEditTransaction<'a> {
         {
             return Err(SceneEditRejection::construction_invariant());
         }
-        let mut scratch =
-            ScopedNodeSceneValidationScratchOwner::try_allocate(semantic, central.scratch_plan())?;
+        self.require_validation_scratch(
+            central
+                .scratch_plan()
+                .envelope_bytes_for(&tables)
+                .map_err(StoreRuntimeError::Plan)?,
+        )?;
+        let validation_work = central
+            .work_for(&tables)
+            .map_err(StoreRuntimeError::Plan)?
+            .checked_add(plan.correspondence_work())
+            .and_then(|work| work.checked_add(schema::ROOT_FIELDS as u64))
+            .ok_or(SceneEditCompileError::SizeOverflow)?;
+        self.require_limit(
+            "central validation work",
+            SceneEditLimitUnit::WorkActions,
+            validation_work,
+            self.limits.max_work(),
+        )?;
+        let mut scratch = ScopedNodeSceneValidationScratchOwner::try_allocate(
+            semantic,
+            central.scratch_plan(),
+            &tables,
+        )?;
         if !scratch.initialize(semantic, central.scratch_plan())? {
             return Err(SceneEditRejection::construction_invariant());
         }
@@ -515,7 +523,17 @@ impl<'a> SceneEditTransaction<'a> {
             &tables,
             central,
             &mut scratch.metered_view(),
-        )?
+        )
+        .map_err(|failure| match failure {
+            crate::canonical_scene::store::validation::NodeSceneValidationFailure::Control(
+                cause,
+            ) => SceneEditRejection::Runtime(cause.into()),
+            // Edit requests cannot change animation targets or target widths. A failed relation
+            // here is an invalid reconstruction of the accepted source, not a new authoring input.
+            crate::canonical_scene::store::validation::NodeSceneValidationFailure::Animation(_) => {
+                SceneEditRejection::construction_invariant()
+            }
+        })?
         .ok_or_else(SceneEditRejection::construction_invariant)?;
         drop(scratch);
         Ok(BuiltSceneEdit {
@@ -839,12 +857,14 @@ mod tests {
             .proof
             .central_validation_plan()
             .scratch_plan()
-            .envelope_bytes();
+            .envelope_bytes_for(&input.tables)
+            .unwrap();
         let required = pending
             .counts
             .central_validation_plan
             .scratch_plan()
-            .envelope_bytes();
+            .envelope_bytes_for(&input.tables)
+            .unwrap();
         assert!(
             pending.counts.evidence.profile_provenance_count
                 > input.proof.counts().profile_provenance_count

@@ -390,7 +390,6 @@ struct ValidatedMorphDeltaPlan {
 
 #[derive(Debug, Clone, Copy)]
 struct ValidatedMeshInstanceDeformationPlan {
-    logical_mesh: u32,
     skin: Option<SkinLocalId>,
 }
 
@@ -418,10 +417,6 @@ impl<'input> ValidatedLogicalMorph<'_, 'input> {
 
     pub(in crate::canonical_scene::store) const fn definitions(&self) -> AuthoringRange {
         self.plan.definitions
-    }
-
-    pub(in crate::canonical_scene::store) const fn target_count(&self) -> u32 {
-        self.plan.target_count
     }
 }
 
@@ -537,10 +532,6 @@ impl<'input> ValidatedMeshInstanceDeformation<'_, 'input> {
         self.input
     }
 
-    pub(in crate::canonical_scene::store) const fn logical_mesh(&self) -> u32 {
-        self.plan.logical_mesh
-    }
-
     pub(in crate::canonical_scene::store) const fn skin(&self) -> Option<SkinLocalId> {
         self.plan.skin
     }
@@ -599,12 +590,6 @@ impl<'input, R> ValidatedDeformationBatch<'input, R> {
         compiled: DeformationValidationStorage<R>,
     ) -> Self {
         Self { compiled, input }
-    }
-
-    pub(in crate::canonical_scene::store) const fn input(
-        &self,
-    ) -> DeformationAuthoringBatch<'input> {
-        self.input
     }
 
     pub(in crate::canonical_scene::store) const fn skin_count(&self) -> u32 {
@@ -2506,7 +2491,7 @@ where
     C: CanonicalAuthoringControl,
 {
     for (instance_index, authored) in input.mesh_instances().iter().copied().enumerate() {
-        let (logical_mesh, skin) = context.run_unit(SceneValidationWork::Entity, || {
+        let skin = context.run_unit(SceneValidationWork::Entity, || {
             let geometry_instance = *geometry
                 .input()
                 .mesh_instances()
@@ -2577,7 +2562,7 @@ where
                     actual: weights.len(),
                 });
             }
-            Ok::<_, DeformationAuthoringSemanticError>((logical_mesh, skin))
+            Ok::<_, DeformationAuthoringSemanticError>(skin)
         })??;
 
         if skin.is_some() {
@@ -2619,7 +2604,7 @@ where
         }
         storage
             .mesh_instance_plans
-            .push(ValidatedMeshInstanceDeformationPlan { logical_mesh, skin });
+            .push(ValidatedMeshInstanceDeformationPlan { skin });
     }
     Ok(())
 }

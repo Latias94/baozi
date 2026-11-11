@@ -63,6 +63,11 @@ Use this checklist before adding or promoting a `baozi-format-*` crate.
   Formats construct no Store publication assembly, fallback, or terminal numerical product.
   A submission followed by error or panic is
   still a failed import; catching a terminal capability failure cannot restore success.
+- Animation submission uses the same checked writer for built-in and independent formats. It
+  retains f64 times, f32 samples, exact names and declared time/interpolation/extrapolation values.
+  Core checks local values while writing, then actual target, width and uniqueness relations after
+  tables exist. Formats still qualify source facts that projection would discard, such as invalid
+  references or duration-only keys from omitted channels; destination checks cannot recover them.
 - Do not expose backend parser types in public Baozi APIs.
 - Do not silently normalize coordinates, UVs, winding, materials, normals, or tangents.
 - Keep facade examples public-API-only. Examples must import from `baozi`, not from private format

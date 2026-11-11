@@ -431,6 +431,7 @@ fn retain_controlled_edit(
             let mut scratch = ScopedNodeSceneValidationScratchOwner::try_allocate(
                 execution,
                 central.scratch_plan(),
+                &tables,
             )?;
             if !scratch.initialize(execution, central.scratch_plan())? {
                 return Err(StoreRuntimeError::ConstructionInvariantUnverified);
@@ -442,7 +443,10 @@ fn retain_controlled_edit(
                 &tables,
                 central,
                 &mut scratch.metered_view(),
-            )?
+            ).map_err(|failure| match failure {
+                crate::canonical_scene::store::validation::NodeSceneValidationFailure::Control(cause) => cause.into(),
+                crate::canonical_scene::store::validation::NodeSceneValidationFailure::Animation(_) => StoreRuntimeError::ConstructionInvariantUnverified,
+            })?
             .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
             Ok((
                 NodeSceneCandidate::from_validated(tables, proof),

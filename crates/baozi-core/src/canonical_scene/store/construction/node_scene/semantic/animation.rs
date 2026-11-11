@@ -1,7 +1,7 @@
 //! Direct semantic views over the proof-qualified typed animation owner.
 //!
 //! Random reads select one typed row and borrow only its checked ranges. Central validation owns numeric
-//! sample and cross-domain correspondence checks; exhaustive reads additionally check ordered
+//! sample checks belong to actual writes and cross-domain correspondence to final relations; exhaustive reads check ordered
 //! table coverage and exact use of every scalar/name pool. No record codec or row reset remains.
 
 use crate::animation::{AnimationExtrapolation, AnimationInterpolation, AnimationTimeDomain};
@@ -50,19 +50,19 @@ impl<'scene> NodeSceneAnimationTables<'scene> {
         storage: &'scene AnimationStorage,
         proof: &NodeSceneValidationProof,
     ) -> NodeSceneSemanticResult<Self> {
-        if storage.clips.len() != proof.animation_clip_count()
-            || storage.channels.len() != proof.animation_channel_count()
-            || storage.in_tangents.len() != storage.out_tangents.len()
-        {
-            return Err(invariant(
-                "typed animation tables disagree with central validation proof",
-            ));
-        }
         Ok(Self {
             storage,
             source_node_count: proof.source_node_count(),
             mesh_instance_count: proof.mesh_instance_count(),
         })
+    }
+
+    pub(super) fn clip_count(&self) -> usize {
+        self.storage.clips.len()
+    }
+
+    pub(super) fn channel_count(&self) -> usize {
+        self.storage.channels.len()
     }
 
     pub(super) fn into_cursor(self) -> NodeSceneAnimationCursor<'scene> {

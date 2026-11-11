@@ -14,23 +14,21 @@ use crate::provenance::{
 use crate::scene_space::SceneSpace;
 use crate::{FormatId, SceneValidationLimits, SceneValidationWork};
 
-use super::super::plan::animation::validate_animation_batch_with_control;
 use super::super::plan::appearance::validate_appearance_batch_with_control;
 use super::super::plan::deformation::validate_deformation_batch_with_control;
 use super::super::plan::geometry::prepare_geometry_batch_with_control;
 use super::super::plan::spatial::validate_spatial_batch_with_control;
 use super::super::{
-    AnimationAuthoringBatch, AnimationTargetCatalog, AppearanceAuthoringBatch,
-    CanonicalProfileOwner, DeformationAuthoringBatch, GeometryAuthoringBatch,
-    LineageAuthoringBatch, MetadataAuthoringBatch, MetadataAuthoringEntry, NodeAuthoringBatch,
-    NodeAuthoringNode, NodeLocalId, ObservedResourceAuthoring, OwnerProvenanceAuthoring,
-    PreparedGeometryBatch, Presence, ProfileAuthoringBatch, ProfileAuthoringFailure,
-    ProfileAuthoringLimit, ProfileAuthoringSemanticError, ProfileOwner, ProfileOwnerCatalog,
-    ProvenanceLocalId, ProvenanceNodeAuthoring, ProvenanceOperationAuthoring,
+    AppearanceAuthoringBatch, CanonicalProfileOwner, DeformationAuthoringBatch,
+    GeometryAuthoringBatch, LineageAuthoringBatch, MetadataAuthoringBatch, MetadataAuthoringEntry,
+    NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, ObservedResourceAuthoring,
+    OwnerProvenanceAuthoring, PreparedGeometryBatch, Presence, ProfileAuthoringBatch,
+    ProfileAuthoringFailure, ProfileAuthoringLimit, ProfileAuthoringSemanticError, ProfileOwner,
+    ProfileOwnerCatalog, ProvenanceLocalId, ProvenanceNodeAuthoring, ProvenanceOperationAuthoring,
     ResourceIdentityLocalId, ResourceIdentityStability, SessionOpaqueReason,
     SourceIdentityAuthoring, SourceIdentityLocalId, SpatialAuthoringBatch,
-    StableResourceIdentityFixture, ValidatedAnimationBatch, ValidatedAppearanceBatch,
-    ValidatedDeformationBatch, ValidatedNodeBatch, ValidatedProfileBatch, ValidatedSpatialBatch,
+    StableResourceIdentityFixture, ValidatedAppearanceBatch, ValidatedDeformationBatch,
+    ValidatedNodeBatch, ValidatedProfileBatch, ValidatedSpatialBatch,
     classify_stable_resource_identity_fixture,
 };
 use super::{TestControl, TestControlError, TestReservation, trs, validate};
@@ -97,7 +95,6 @@ struct ValidatedDomains<'input> {
     appearance: ValidatedAppearanceBatch<'input, TestReservation>,
     geometry: PreparedGeometryBatch<'input, TestReservation>,
     deformation: ValidatedDeformationBatch<'input, TestReservation>,
-    animation: ValidatedAnimationBatch<'input, TestReservation>,
 }
 
 impl ValidatedDomains<'_> {
@@ -108,9 +105,9 @@ impl ValidatedDomains<'_> {
             &self.appearance,
             &self.geometry,
             &self.deformation,
-            &self.animation,
+            [0, 0],
         )
-        .expect("the six validated fixture domains must form one owner catalog")
+        .expect("the validated fixture domains must form one owner catalog")
     }
 }
 
@@ -169,21 +166,12 @@ fn validated_domains<'input>(
         control,
     )
     .expect("the fixture deformation domain must validate");
-    let targets = AnimationTargetCatalog::new(&nodes, &deformation);
-    let animation = validate_animation_batch_with_control(
-        AnimationAuthoringBatch::empty(),
-        &targets,
-        limits,
-        control,
-    )
-    .expect("the fixture animation domain must validate");
     ValidatedDomains {
         spatial,
         nodes,
         appearance,
         geometry,
         deformation,
-        animation,
     }
 }
 

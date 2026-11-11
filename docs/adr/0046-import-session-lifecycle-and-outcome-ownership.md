@@ -204,7 +204,10 @@ Complex scenes stage owned payloads and descriptor tables in outer locals, then 
 for the final batch. No self-referential prepared object or second canonical model is required.
 
 Submission synchronously materializes and centrally validates the candidate, retaining its linear
-owner privately in the session. There is no public `SceneDraft` delivery. Parser success is an
+owner privately in the session. Animation local facts are checked in its actual writer; after all
+tables exist, Validate closes actual animation target/width/uniqueness relations. A relation rejection
+keeps its original typed producer detail and the completed `DraftBuilt` boundary; a partial write
+cannot claim that boundary. There is no public `SceneDraft` delivery. Parser success is an
 independent `ParseResult<()>`, checked after parser-local borrows and owners end. Success requires
 exactly one validated submission and no latched scope/construction failure, swallowed format
 failure, parser error or panic, or registration poison, including a racing poison. A second

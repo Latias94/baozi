@@ -8,6 +8,11 @@ mod scene;
 #[cfg(test)]
 mod tests;
 
+pub(super) use super::typed_storage::animation::error::AnimationAuthoringFailure;
+pub(super) use super::typed_storage::animation::error::{
+    AnimationAuthoringLimit, AnimationAuthoringSemanticError, AnimationRateKind,
+    AnimationSamplePart,
+};
 #[cfg(test)]
 pub(super) use crate::animation::{
     AnimationExtrapolation, AnimationInterpolation, AnimationTimeDomain,
@@ -22,7 +27,6 @@ pub(super) use input::ResourceSnapshotAuthoring;
 #[cfg(test)]
 pub(super) use input::ResourceSnapshotAuthoringTable;
 pub(super) use input::animation::AnimationTargetAuthoring;
-#[cfg(test)]
 pub(super) use input::animation::{
     AnimationAuthoringBatch, AnimationChannelAuthoring, AnimationClipAuthoring,
 };
@@ -69,14 +73,6 @@ pub(super) use input::spatial::{CameraLocalId, LightLocalId, SpatialAuthoringBat
 #[cfg(test)]
 pub(super) use input::{NodeAuthoringNode, NodeLocalId, NodeParent};
 pub(super) use input::{Presence, SceneAuthoringBatch};
-pub(super) use plan::animation::{
-    AnimationAuthoringFailure, AnimationTargetCatalog, ValidatedAnimationBatch,
-    validate_animation_batch_with_control,
-};
-pub(super) use plan::animation::{
-    AnimationAuthoringLimit, AnimationAuthoringSemanticError, AnimationRateKind,
-    AnimationSamplePart,
-};
 pub(super) use plan::appearance::{
     AppearanceAuthoringFailure, ValidatedAppearanceBatch, validate_appearance_batch_with_control,
 };

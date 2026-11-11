@@ -311,11 +311,11 @@ impl<'scene> NodeSceneSemanticView<'scene> {
     }
 
     pub(in crate::canonical_scene::store) fn animation_clip_count(&self) -> usize {
-        self.proof.animation_clip_count()
+        self.animation.clip_count()
     }
 
     pub(in crate::canonical_scene::store) fn animation_channel_count(&self) -> usize {
-        self.proof.animation_channel_count()
+        self.animation.channel_count()
     }
 
     pub(in crate::canonical_scene::store) fn into_cursor(

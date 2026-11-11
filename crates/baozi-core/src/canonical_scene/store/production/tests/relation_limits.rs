@@ -2,10 +2,6 @@ use std::convert::Infallible;
 
 use crate::attribute::{AttributeDomain, AttributeSemantic};
 use crate::canonical_scene::store::production::control::CanonicalAuthoringControl;
-use crate::canonical_scene::store::production::plan::animation::{
-    AnimationAuthoringFailure, AnimationAuthoringLimit, AnimationAuthoringSemanticError,
-    AnimationTargetCatalog, validate_animation_batch_with_control,
-};
 use crate::canonical_scene::store::production::plan::appearance::{
     AppearanceAuthoringFailure, AppearanceAuthoringLimit, AppearanceAuthoringSemanticError,
     validate_appearance_batch_with_control,
@@ -39,6 +35,10 @@ use crate::canonical_scene::store::production::{
     LightLocalId, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, Presence, SamplerAuthoring,
     SamplerLocalId, SkinAuthoring, SpatialAuthoringBatch, TextureAuthoring,
 };
+use crate::canonical_scene::store::production::{
+    AnimationAuthoringFailure, AnimationAuthoringLimit, AnimationAuthoringSemanticError,
+};
+use crate::canonical_scene::store::typed_storage::animation::build::AnimationConstruction;
 use crate::deform::SkinMatrixSpaces;
 use crate::entity::{
     AuthoredTransform, CameraProjection, LightDefinition, LightEmission, LightKind,
@@ -288,47 +288,17 @@ fn geometry_relation_limit_failures_preserve_the_exact_completed_prefix() {
 }
 
 fn expect_animation_semantic(
-    result: Result<
-        super::super::plan::animation::ValidatedAnimationBatch<'_, ()>,
-        AnimationAuthoringFailure<Infallible>,
-    >,
+    result: Result<AnimationConstruction<'_>, AnimationAuthoringFailure<Infallible>>,
 ) -> AnimationAuthoringSemanticError {
     match result {
         Err(AnimationAuthoringFailure::Semantic(error)) => error,
         Err(AnimationAuthoringFailure::Control(error)) => match error {},
-        Ok(batch) => panic!("expected animation semantic failure, got {batch:?}"),
+        Ok(_) => panic!("expected animation semantic failure"),
     }
 }
 
 #[test]
-fn animation_relation_limit_failures_preserve_the_exact_completed_prefix() {
-    let roots = [NodeLocalId::new(0)];
-    let nodes = [trs(Presence::Absent)];
-    let mut setup_control = TestControl::default();
-    let validated_nodes = validate(
-        Presence::Present(&roots),
-        &nodes,
-        SceneValidationLimits::default(),
-        &mut setup_control,
-    )
-    .expect("the animation target node must validate");
-    let validated_geometry = prepare_geometry_batch_with_control(
-        GeometryAuthoringBatch::empty(),
-        nodes.len(),
-        0,
-        SceneValidationLimits::default(),
-        &mut setup_control,
-    )
-    .expect("empty geometry must validate for the animation target fixture");
-    let validated_deformation = validate_deformation_batch_with_control(
-        DeformationAuthoringBatch::empty(),
-        &validated_nodes,
-        &validated_geometry,
-        SceneValidationLimits::default(),
-        &mut setup_control,
-    )
-    .expect("empty deformation must validate for the animation target fixture");
-    let targets = AnimationTargetCatalog::new(&validated_nodes, &validated_deformation);
+fn animation_measurement_accepts_exact_limits_and_rejects_each_one_short() {
     let times = [0.0_f64, 1.0];
     let values = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0];
     let channels = [AnimationChannelAuthoring::new(
@@ -350,41 +320,69 @@ fn animation_relation_limit_failures_preserve_the_exact_completed_prefix() {
     )];
     let input = AnimationAuthoringBatch::new(&clips, &channels);
 
-    let mut edge_control = RelationWorkControl::default();
-    let edge_error = expect_animation_semantic(validate_animation_batch_with_control(
-        input,
-        &targets,
-        SceneValidationLimits::default().with_max_edges(1),
-        &mut edge_control,
-    ));
-    assert!(matches!(
-        edge_error,
-        AnimationAuthoringSemanticError::LimitExceeded {
-            limit: AnimationAuthoringLimit::Edges,
-            actual: 2,
-            maximum: 1,
-        }
-    ));
-    assert_eq!(edge_control.graph_edges, 2);
-    assert_eq!(edge_control.references, 1);
+    let mut control = RelationWorkControl::default();
+    let measured =
+        AnimationConstruction::measure(input, SceneValidationLimits::default(), &mut control)
+            .expect("animation construction metrics are representable");
+    assert_eq!(measured.entity_count(), 2);
+    assert_eq!(measured.edge_count(), 2);
+    assert_eq!(measured.reference_count(), 2);
+    assert_eq!(measured.semantic_cell_count(), 8);
+    let work = measured.construction_work();
+    let canonical_bytes = measured.canonical_bytes();
+    let exact = SceneValidationLimits::default()
+        .with_max_entities(2)
+        .with_max_edges(2)
+        .with_max_references(2)
+        .with_max_payload_cells(8)
+        .with_max_work(work)
+        .with_max_canonical_bytes(canonical_bytes)
+        .with_max_scratch_bytes(0);
+    AnimationConstruction::measure(input, exact, &mut control)
+        .expect("exact animation construction limits must accept the input");
 
-    let mut reference_control = RelationWorkControl::default();
-    let reference_error = expect_animation_semantic(validate_animation_batch_with_control(
-        input,
-        &targets,
-        SceneValidationLimits::default().with_max_references(1),
-        &mut reference_control,
-    ));
-    assert!(matches!(
-        reference_error,
-        AnimationAuthoringSemanticError::LimitExceeded {
-            limit: AnimationAuthoringLimit::References,
-            actual: 2,
-            maximum: 1,
-        }
-    ));
-    assert_eq!(reference_control.graph_edges, 2);
-    assert_eq!(reference_control.references, 2);
+    for (limit, actual, one_short) in [
+        (
+            AnimationAuthoringLimit::Entities,
+            2,
+            exact.with_max_entities(1),
+        ),
+        (AnimationAuthoringLimit::Edges, 2, exact.with_max_edges(1)),
+        (
+            AnimationAuthoringLimit::References,
+            2,
+            exact.with_max_references(1),
+        ),
+        (
+            AnimationAuthoringLimit::SemanticCells,
+            8,
+            exact.with_max_payload_cells(7),
+        ),
+        (
+            AnimationAuthoringLimit::Work,
+            work,
+            exact.with_max_work(work - 1),
+        ),
+        (
+            AnimationAuthoringLimit::CanonicalBytes,
+            canonical_bytes,
+            exact.with_max_canonical_bytes(canonical_bytes - 1),
+        ),
+    ] {
+        let error = expect_animation_semantic(AnimationConstruction::measure(
+            input,
+            one_short,
+            &mut control,
+        ));
+        assert!(matches!(
+            error,
+            AnimationAuthoringSemanticError::LimitExceeded {
+                limit: actual_limit,
+                actual: actual_count,
+                maximum,
+            } if actual_limit == limit && actual_count == actual && maximum == actual - 1
+        ));
+    }
 }
 
 fn expect_deformation_semantic(
@@ -615,21 +613,13 @@ fn profile_relation_limit_failures_preserve_the_exact_completed_prefix() {
         &mut setup_control,
     )
     .expect("empty deformation must validate for the profile owner catalog");
-    let targets = AnimationTargetCatalog::new(&validated_nodes, &validated_deformation);
-    let validated_animation = validate_animation_batch_with_control(
-        animation_input,
-        &targets,
-        SceneValidationLimits::default(),
-        &mut setup_control,
-    )
-    .expect("empty animation must validate for the profile owner catalog");
     let owners = ProfileOwnerCatalog::from_validated(
         &validated_spatial,
         &validated_nodes,
         &validated_appearance,
         &validated_geometry,
         &validated_deformation,
-        &validated_animation,
+        [0, 0],
     )
     .expect("the validated fixture domains must form one profile owner catalog");
 

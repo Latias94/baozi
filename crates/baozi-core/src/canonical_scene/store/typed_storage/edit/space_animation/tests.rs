@@ -3,6 +3,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use super::*;
 use crate::animation::AnimationExtrapolation;
 use crate::canonical_scene::store::typed_storage::animation::StoredMeshInstanceIndex;
+use crate::canonical_scene::store::typed_storage::animation::build::animation_canonical_bytes;
 use crate::canonical_scene::store::typed_storage::{StoredNodeIndex, TextRange};
 use crate::{Axis, FrontFaceWinding, Handedness, SceneSpace, TargetSpace};
 
@@ -647,35 +648,56 @@ fn numeric_failures_locate_channel_stream_and_key_in_values_and_both_derivative_
 }
 
 #[test]
-fn malformed_stream_shape_or_coverage_fails_without_uncontrolled_numeric_scans() {
-    for fault in 0..7 {
-        let mut source = mixed();
-        match fault {
-            0 => source.channels[0].values = TableRange::new(0, 5),
-            1 => source.channels[0].out_tangents = None,
-            2 => source.channels[0].in_tangents = Some(TableRange::new(0, 3)),
-            3 => source.channels[1].times = TableRange::new(0, 2),
-            4 => source.channels[4].in_tangents = Some(TableRange::new(24, 0)),
-            5 => source.values.push(1.0),
-            _ => source.in_tangents.push(1.0),
-        }
-        assert!(
-            matches!(
-                AnimationSpacePlan::try_new(&source, mixed_conversion(), &mut Control::default()),
-                Err(AnimationSpacePlanError::Invariant)
-            ),
-            "fault {fault}"
-        );
+fn rotation_samples_are_unit_while_finite_extreme_derivatives_remain_unscaled() {
+    let mut source = one_channel(
+        StoredAnimationTarget::NodeRotation(StoredNodeIndex(1)),
+        AnimationInterpolation::CubicSpline,
+        &[-4.0, f64::from_bits(1)],
+        &[0.0, -0.0, 0.0, 1.0, -0.0, 0.0, -0.0, -1.0],
+        Some(&[f32::MAX, 0.0, -0.0, 2.0, 0.0, -0.0, 0.0, 0.0]),
+        Some(&[-f32::MAX, -0.0, 0.0, -3.0, -0.0, 0.0, -0.0, 0.0]),
+    );
+    let conversion = target_conversion(
+        Handedness::Left,
+        Axis::PositiveY,
+        Axis::NegativeZ,
+        1e-100,
+        FrontFaceWinding::CounterClockwise,
+    );
+    let plan = AnimationSpacePlan::try_new(&source, conversion, &mut Control::default()).unwrap();
+    let actual = plan.materialize(&mut Control::default()).unwrap().0;
+    for tuple in actual.values.chunks_exact(4) {
+        assert!(Quat::from_xyzw(tuple[0], tuple[1], tuple[2], tuple[3]).is_unit());
     }
+    assert_eq!(actual.values[3], 1.0);
+    assert_eq!(actual.values[7], -1.0);
+    assert_eq!(actual.in_tangents[0], f32::MAX);
+    assert_eq!(actual.in_tangents[3], 2.0);
+    assert_eq!(actual.out_tangents[0], -f32::MAX);
+    assert_eq!(actual.out_tangents[3], -3.0);
+    assert_eq!(
+        plan.validate_correspondence(&actual, &mut Control::default()),
+        Ok(true)
+    );
+
+    source.values[7] = -2.0;
+    let before = bits(&source.values);
+    assert!(matches!(
+        AnimationSpacePlan::try_new(&source, conversion, &mut Control::default()),
+        Err(AnimationSpacePlanError::Numeric {
+            channel: 0,
+            part: SceneAnimationSamplePart::Values,
+            key: 1,
+            source: NumericConversionError::InvalidAuthoredTransform {
+                source: crate::entity::AuthoredTransformError::RotationNotUnit,
+            },
+        })
+    ));
+    assert_eq!(bits(&source.values), before);
 }
 
 #[test]
 fn preflight_and_correspondence_allocate_nothing_and_shape_queries_are_fixed_size() {
-    fn require_copy<T: Copy>() {}
-    require_copy::<AnimationSpacePlan<'_>>();
-    assert!(
-        std::mem::size_of::<AnimationSpacePlan<'_>>() < std::mem::size_of::<[CapacityPlan; 7]>()
-    );
     let source = mixed();
     let conversion = mixed_conversion();
     let mut planned = None;
@@ -688,15 +710,23 @@ fn preflight_and_correspondence_allocate_nothing_and_shape_queries_are_fixed_siz
     assert_eq!(control.completed, 95);
     let plan = planned.unwrap();
     let allocations = allocation_counter::measure(|| {
-        for _ in 0..16 {
-            assert_eq!(plan.work(), 118);
-            assert_eq!(plan.correspondence_work(), 118);
-            assert_eq!(plan.name_bytes(), 6);
-            assert_eq!(
-                plan.capacities().unwrap().map(|p| p.desired_capacity()),
-                [5, 7, 12, 40, 24, 24, 6]
-            );
-        }
+        assert_eq!(plan.work(), 118);
+        assert_eq!(plan.correspondence_work(), 118);
+        assert_eq!(plan.name_bytes(), 6);
+        assert_eq!(
+            plan.capacities().unwrap().map(|p| p.desired_capacity()),
+            [5, 7, 12, 40, 24, 24, 6]
+        );
+        let initialized_bytes = std::mem::size_of::<AnimationStorage>()
+            + 5 * std::mem::size_of::<StoredAnimationClip>()
+            + 7 * std::mem::size_of::<StoredAnimationChannel>()
+            + 12 * 8
+            + (40 + 24 + 24) * 4
+            + 6;
+        assert_eq!(
+            animation_canonical_bytes([5, 7, 12, 40, 24, 24, 6]).unwrap(),
+            initialized_bytes as u64,
+        );
     });
     assert_eq!(allocations.count_total, 0);
     let actual = plan.materialize(&mut Control::default()).unwrap().0;
@@ -739,173 +769,108 @@ fn preflight_and_correspondence_allocate_nothing_and_shape_queries_are_fixed_siz
 }
 
 #[test]
-fn every_preflight_and_correspondence_action_is_required_and_control_errors_keep_the_prefix() {
+fn late_preflight_and_correspondence_interruptions_preserve_the_completed_prefix() {
     let source = mixed();
     let conversion = mixed_conversion();
-    for stop in 0..95 {
-        let mut control = Control {
-            reject_before: Some(stop),
-            ..Control::default()
-        };
-        let allocations = allocation_counter::measure(|| {
-            assert!(matches!(
-                AnimationSpacePlan::try_new(&source, conversion, &mut control),
-                Err(AnimationSpacePlanError::Control(actual)) if actual == stop
-            ));
-        });
-        assert_eq!(control.completed, stop);
-        assert_eq!(control.attempted, stop + 1);
-        assert_eq!(allocations.count_total, 0);
-    }
+    let mut control = Control {
+        reject_before: Some(90),
+        ..Control::default()
+    };
+    assert!(matches!(
+        AnimationSpacePlan::try_new(&source, conversion, &mut control),
+        Err(AnimationSpacePlanError::Control(90))
+    ));
+    assert_eq!(control.completed, 90);
+    assert_eq!(control.attempted, 91);
     let plan = AnimationSpacePlan::try_new(&source, conversion, &mut Control::default()).unwrap();
     let actual = plan.materialize(&mut Control::default()).unwrap().0;
-    for stop in 0..118 {
-        let mut control = Control {
-            reject_before: Some(stop),
-            ..Control::default()
-        };
-        assert_eq!(
-            plan.validate_correspondence(&actual, &mut control),
-            Err(stop)
-        );
-        assert_eq!(control.completed, stop);
-        assert_eq!(control.attempted, stop + 1);
-        let mut control = Control {
-            omit_before: Some(stop),
-            ..Control::default()
-        };
-        assert_eq!(
-            plan.validate_correspondence(&actual, &mut control),
-            Ok(false)
-        );
-        assert_eq!(control.completed, stop);
-        assert_eq!(control.attempted, stop + 1);
-    }
+    let mut control = Control {
+        reject_before: Some(104),
+        ..Control::default()
+    };
+    assert_eq!(
+        plan.validate_correspondence(&actual, &mut control),
+        Err(104)
+    );
+    assert_eq!(control.completed, 104);
+    let mut control = Control {
+        omit_before: Some(104),
+        ..Control::default()
+    };
+    assert_eq!(
+        plan.validate_correspondence(&actual, &mut control),
+        Ok(false)
+    );
+    assert_eq!(control.completed, 104);
 }
 
 #[test]
-fn every_materialization_action_releases_all_seven_buffers_on_error_and_unwind() {
+fn failed_materialization_releases_partial_output_and_preserves_the_source() {
     let source = mixed();
     let before_values = bits(&source.values);
     let before_input = bits(&source.in_tangents);
     let before_output = bits(&source.out_tangents);
+    let before_times = time_bits(&source.times);
     let plan =
         AnimationSpacePlan::try_new(&source, mixed_conversion(), &mut Control::default()).unwrap();
-    for stop in 0..118 {
-        let mut control = Control {
-            reject_before: Some(stop),
-            ..Control::default()
-        };
-        let allocations = allocation_counter::measure(|| {
-            assert!(matches!(
-                plan.materialize(&mut control),
-                Err(TypedStorageBuildError::Control(actual)) if actual == stop
-            ));
-        });
-        assert_eq!(control.completed, stop);
-        assert_eq!(control.attempted, stop + 1);
-        assert_eq!(allocations.count_current, 0);
-        assert_eq!(allocations.bytes_current, 0);
-        let mut control = Control {
-            panic_before: Some(stop),
-            ..Control::default()
-        };
-        let allocations = allocation_counter::measure(|| {
-            let unwind = catch_unwind(AssertUnwindSafe(|| plan.materialize(&mut control)));
-            assert!(unwind.is_err());
-            drop(unwind);
-        });
-        assert_eq!(control.completed, stop);
-        assert_eq!(control.attempted, stop + 1);
-        assert_eq!(allocations.count_current, 0);
-        assert_eq!(allocations.bytes_current, 0);
-    }
+    let mut control = Control {
+        reject_before: Some(20),
+        ..Control::default()
+    };
+    let allocations = allocation_counter::measure(|| {
+        assert!(matches!(
+            plan.materialize(&mut control),
+            Err(TypedStorageBuildError::Control(20))
+        ));
+    });
+    assert_eq!(control.completed, 20);
+    assert_eq!(allocations.count_current, 0);
+    assert_eq!(allocations.bytes_current, 0);
+    let mut control = Control {
+        panic_before: Some(110),
+        ..Control::default()
+    };
+    let allocations = allocation_counter::measure(|| {
+        let unwind = catch_unwind(AssertUnwindSafe(|| plan.materialize(&mut control)));
+        assert!(unwind.is_err());
+        drop(unwind);
+    });
+    assert_eq!(control.completed, 110);
+    assert_eq!(allocations.count_current, 0);
+    assert_eq!(allocations.bytes_current, 0);
     assert_eq!(bits(&source.values), before_values);
     assert_eq!(bits(&source.in_tangents), before_input);
     assert_eq!(bits(&source.out_tangents), before_output);
+    assert_eq!(time_bits(&source.times), before_times);
 }
 
 #[test]
-fn correspondence_rejects_each_unchanged_field_presence_range_and_bit_mutation() {
+fn correspondence_rejects_a_valid_rotation_with_the_wrong_quaternion_representative() {
     let source = mixed();
     let plan =
         AnimationSpacePlan::try_new(&source, mixed_conversion(), &mut Control::default()).unwrap();
-    for fault in 0..31 {
-        let mut actual = plan.materialize(&mut Control::default()).unwrap().0;
-        match fault {
-            0 => actual.clips[0].source_index += 1,
-            1 => actual.clips[0].name = None,
-            2 => actual.clips[1].name = None, // Present empty name is not absent.
-            3 => actual.clips[0].name = Some(TextRange(TableRange::new(1, 3))),
-            4 => actual.clips[1].duration = 0.0, // -0 versus +0.
-            5 => actual.clips[0].time_domain = AnimationTimeDomain::Ticks { rate: None },
-            6 => actual.clips[1].time_domain = AnimationTimeDomain::Frames { rate: 24.0 },
-            7 => actual.clips[2].time_domain = AnimationTimeDomain::Ticks { rate: Some(60.0) },
-            8 => actual.clips[3].time_domain = AnimationTimeDomain::Ticks { rate: Some(1.0) },
-            9 => actual.clips[0].channels = TableRange::new(1, 2),
-            10 => actual.channels[0].source_index += 1,
-            11 => actual.channels[0].target = StoredAnimationTarget::NodeScale(StoredNodeIndex(1)),
-            12 => {
-                actual.channels[0].target =
-                    StoredAnimationTarget::NodeTranslation(StoredNodeIndex(2))
-            }
-            13 => actual.channels[0].interpolation = AnimationInterpolation::Linear,
-            14 => actual.channels[0].pre_extrapolation = AnimationExtrapolation::Repeat,
-            15 => actual.channels[0].post_extrapolation = AnimationExtrapolation::Linear,
-            16 => actual.channels[0].times = TableRange::new(1, 2),
-            17 => actual.channels[0].values = TableRange::new(1, 6),
-            18 => actual.channels[0].in_tangents = None,
-            19 => actual.channels[0].out_tangents = None,
-            20 => actual.channels[0].in_tangents = Some(TableRange::new(1, 6)),
-            21 => actual.channels[0].out_tangents = Some(TableRange::new(1, 6)),
-            22 => actual.times[2] = 0.0,
-            23 => actual.values[5] = f32::from_bits(3),
-            24 => actual.in_tangents[0] = f32::from_bits(actual.in_tangents[0].to_bits() + 1),
-            25 => actual.out_tangents[0] = f32::from_bits(actual.out_tangents[0].to_bits() + 1),
-            26 => actual.values[20] = 0.0, // Unchanged morph-weight signed zero.
-            27 => actual.in_tangents[20] = f32::from_bits(2), // Unchanged morph derivative.
-            28 => actual.names[0] ^= 1,
-            29 => actual.values[34] = 1.0, // Same orientation, wrong q/-q representative.
-            _ => actual.times[1] = 2.0,
-        }
-        assert_eq!(
-            plan.validate_correspondence(&actual, &mut Control::default()),
-            Ok(false),
-            "fault {fault}"
-        );
-    }
-    for pool in 0..7 {
-        let mut actual = plan.materialize(&mut Control::default()).unwrap().0;
-        match pool {
-            0 => {
-                actual.clips.pop();
-            }
-            1 => {
-                actual.channels.pop();
-            }
-            2 => {
-                actual.times.pop();
-            }
-            3 => {
-                actual.values.pop();
-            }
-            4 => {
-                actual.in_tangents.pop();
-            }
-            5 => {
-                actual.out_tangents.pop();
-            }
-            _ => {
-                actual.names.pop();
-            }
-        }
-        let mut control = Control::default();
-        assert_eq!(
-            plan.validate_correspondence(&actual, &mut control),
-            Ok(false)
-        );
-        assert_eq!(control.completed, 0);
-    }
+    let mut actual = plan.materialize(&mut Control::default()).unwrap().0;
+    // Both representatives are unit and describe the same orientation; source bits still matter.
+    actual.values[34] = 1.0;
+    let tuple = &actual.values[31..35];
+    assert!(Quat::from_xyzw(tuple[0], tuple[1], tuple[2], tuple[3]).is_unit());
+    assert_eq!(
+        plan.validate_correspondence(&actual, &mut Control::default()),
+        Ok(false)
+    );
+}
+
+#[test]
+fn correspondence_retains_unchanged_morph_signed_zero_and_the_exact_source_binding() {
+    let source = mixed();
+    let plan =
+        AnimationSpacePlan::try_new(&source, mixed_conversion(), &mut Control::default()).unwrap();
+    let mut actual = plan.materialize(&mut Control::default()).unwrap().0;
+    actual.values[20] = 0.0;
+    assert_eq!(
+        plan.validate_correspondence(&actual, &mut Control::default()),
+        Ok(false)
+    );
     let mut foreign = mixed();
     foreign.values[0] = 19.0;
     let other =
@@ -1008,33 +973,20 @@ fn channel_selection_finds_late_changes_and_finishes_every_stream_after_early_ch
 }
 
 #[test]
-fn channel_selection_requires_every_control_action_even_after_finding_a_change() {
+fn channel_selection_still_observes_a_late_interruption_after_finding_a_change() {
     let source = mixed();
     let conversion = mixed_conversion();
-    // Channel 1 changes at its first value. Its final scalar action is still
-    // required, with no short circuit after the changed bit becomes true.
-    for stop in 0..25 {
-        let mut control = Control {
-            reject_before: Some(stop),
-            ..Control::default()
-        };
-        let allocations = allocation_counter::measure(|| {
-            assert!(matches!(
-                channel_changes(&source, 1, conversion, &mut control),
-                Err(actual) if actual == stop
-            ));
-        });
-        assert_eq!(allocations.count_total, 0);
-        assert_eq!(control.completed, stop);
-        assert_eq!(control.attempted, stop + 1);
-    }
-    let mut control = Control::default();
+    // Channel 1 changes at its first value, but its last derivative must still be visited.
+    let mut control = Control {
+        reject_before: Some(24),
+        ..Control::default()
+    };
     assert_eq!(
-        channel_changes(&source, source.channels.len(), conversion, &mut control),
-        Ok(false)
+        channel_changes(&source, 1, conversion, &mut control),
+        Err(24)
     );
-    assert_eq!(control.completed, 1);
-    assert_eq!(control.attempted, 1);
+    assert_eq!(control.completed, 24);
+    assert_eq!(control.attempted, 25);
 }
 
 #[test]

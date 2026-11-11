@@ -41,16 +41,17 @@ where
         Rejection::DeformationAuthoring(DeformationAuthoringFailure::Semantic(cause)) => {
             deformation_validation_error(cause)
         }
-        Rejection::AnimationAuthoring(AnimationAuthoringFailure::Semantic(cause)) => {
-            animation_validation_error(cause)
-        }
+        Rejection::AnimationAuthoring(AnimationAuthoringFailure::Semantic(cause))
+        | Rejection::AnimationRelations(cause) => animation_validation_error(cause),
         Rejection::SpatialAuthoring(SpatialAuthoringFailure::Semantic(cause)) => {
             spatial_validation_error(cause)
         }
         Rejection::ProfileAuthoring(ProfileAuthoringFailure::Semantic(cause)) => {
             profile_validation_error(cause)
         }
-        Rejection::Aggregate(cause) => aggregate_validation_error(cause),
+        Rejection::Aggregate(cause) | Rejection::SceneRelations(cause) => {
+            aggregate_validation_error(cause)
+        }
         _ => None,
     }
 }
@@ -1296,14 +1297,11 @@ pub(super) fn animation_validation_error(
                 AnimationAuthoringLimit::SemanticCells => SceneValidationLimit::SemanticCells,
                 AnimationAuthoringLimit::CanonicalBytes => SceneValidationLimit::CanonicalBytes,
                 AnimationAuthoringLimit::Work => SceneValidationLimit::Work,
-                AnimationAuthoringLimit::ScratchBytes => SceneValidationLimit::ScratchBytes,
             },
             actual: *actual,
             maximum: *maximum,
         },
-        Source::AccountingOverflow { .. }
-        | Source::ScratchCapacity { .. }
-        | Source::ScratchAllocation { .. } => return None,
+        Source::AccountingOverflow { .. } => return None,
     })
 }
 

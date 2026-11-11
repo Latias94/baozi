@@ -3,6 +3,7 @@
     reason = "validation propagates the original operation cause without a failure-path allocation"
 )]
 
+use crate::canonical_scene::store::typed_storage::animation::validation::AnimationRelationError;
 use crate::identity::SceneGenerationId;
 
 mod profile;
@@ -156,14 +157,6 @@ impl NodeSceneValidationProof {
         count_as_usize(self.counts.morph_delta_count)
     }
 
-    pub(in crate::canonical_scene::store) fn animation_clip_count(&self) -> usize {
-        count_as_usize(self.counts.animation_clip_count)
-    }
-
-    pub(in crate::canonical_scene::store) fn animation_channel_count(&self) -> usize {
-        count_as_usize(self.counts.animation_channel_count)
-    }
-
     #[cfg(test)]
     pub(in crate::canonical_scene::store) fn install_layout_fault_for_test(
         &mut self,
@@ -225,6 +218,18 @@ where
     }))
 }
 
+#[derive(Debug)]
+pub(in crate::canonical_scene::store) enum NodeSceneValidationFailure<E> {
+    Control(E),
+    Animation(AnimationRelationError),
+}
+
+impl<E> From<E> for NodeSceneValidationFailure<E> {
+    fn from(cause: E) -> Self {
+        Self::Control(cause)
+    }
+}
+
 /// Validates the actual retained tables against one sealed construction or edit plan.
 /// The source-root count comes from that plan; a successful proof remains unbound.
 pub(in crate::canonical_scene::store) fn validate_scene_tables_metered<C>(
@@ -234,7 +239,7 @@ pub(in crate::canonical_scene::store) fn validate_scene_tables_metered<C>(
     tables: &SceneTables,
     validation_plan: NodeSceneCentralValidationPlan,
     scratch: &mut NodeSceneMeteredValidationScratch<'_>,
-) -> Result<Option<NodeSceneValidationProof>, C::Error>
+) -> Result<Option<NodeSceneValidationProof>, NodeSceneValidationFailure<C::Error>>
 where
     C: TypedStorageValidationControl,
 {
@@ -296,15 +301,18 @@ where
         return Ok(None);
     }
 
-    let animation_counts = scratch_plan.animation_counts();
-    if !tables.animation.as_ref().validate(
-        control,
-        animation_counts,
-        tables.nodes.as_ref(),
-        geometry,
-        tables.deformation.as_ref(),
-        &mut scratch.animation,
-    )? {
+    if !tables
+        .animation
+        .as_ref()
+        .validate_relations(
+            control,
+            tables.nodes.as_ref(),
+            geometry,
+            tables.deformation.as_ref(),
+            &mut scratch.animation,
+        )?
+        .map_err(NodeSceneValidationFailure::Animation)?
+    {
         return Ok(None);
     }
 
@@ -364,14 +372,6 @@ where
         (
             deformation_counts.mesh_instance_count,
             expected_counts.mesh_instance_count,
-        ),
-        (
-            animation_counts.clip_count,
-            expected_counts.animation_clip_count,
-        ),
-        (
-            animation_counts.channel_count,
-            expected_counts.animation_channel_count,
         ),
         (
             profile_counts.segment_count,

@@ -2,16 +2,17 @@ use std::convert::Infallible;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::canonical_scene::store::production::{
-    AnimationAuthoringBatch, AnimationChannelAuthoring, AnimationClipAuthoring,
-    AnimationTargetCatalog, AuthoringRange, CanonicalAuthoringControl, DeformationAuthoringBatch,
-    GeometryAuthoringBatch, GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring,
-    GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, LogicalMeshLocalId,
-    LogicalMorphAuthoring, MeshInstanceDeformationAuthoring, MorphTargetDefinitionAuthoring,
-    MorphTargetIdentity, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, NodeParent,
-    PrimitiveDeformationAuthoring, PrimitiveMorphTargetAuthoring,
-    prepare_geometry_batch_with_control, validate_animation_batch_with_control,
+    AnimationAuthoringBatch, AnimationChannelAuthoring, AnimationClipAuthoring, AuthoringRange,
+    CanonicalAuthoringControl, DeformationAuthoringBatch, GeometryAuthoringBatch,
+    GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring,
+    GeometryTopologyAuthoring, LogicalMeshLocalId, LogicalMorphAuthoring,
+    MeshInstanceDeformationAuthoring, MorphTargetDefinitionAuthoring, MorphTargetIdentity,
+    NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, NodeParent, PrimitiveDeformationAuthoring,
+    PrimitiveMorphTargetAuthoring, prepare_geometry_batch_with_control,
     validate_deformation_batch_with_control, validate_node_batch_with_control,
 };
+use crate::canonical_scene::store::typed_storage::build::GeometryStoragePlan;
+use crate::canonical_scene::store::typed_storage::deformation::build::DeformationStoragePlan;
 use crate::entity::AuthoredTransform;
 use crate::{SceneValidationLimits, SceneValidationWork};
 
@@ -102,10 +103,12 @@ fn node(parent: Presence<NodeParent>) -> NodeAuthoringNode<'static> {
     )
 }
 
-fn with_fixture<T>(action: impl FnOnce(&ValidatedAnimationBatch<'_, u64>) -> T) -> T {
+fn with_fixture<T>(
+    action: impl FnOnce(AnimationAuthoringBatch<'_>, &[u32], &GeometryStorage, &DeformationStorage) -> T,
+) -> T {
     let limits = SceneValidationLimits::default();
     let mut authoring = AuthoringControl;
-    // Node targets already carry this canonical mapping in ValidatedAnimationBatch.
+    // The writer resolves targets through this nontrivial authored-to-canonical mapping.
     let roots = [NodeLocalId::new(2), NodeLocalId::new(1)];
     let source_nodes = [
         node(Presence::Present(NodeParent::new(NodeLocalId::new(2), 0))),
@@ -166,7 +169,16 @@ fn with_fixture<T>(action: impl FnOnce(&ValidatedAnimationBatch<'_, u64>) -> T) 
         &mut authoring,
     )
     .unwrap();
-    let catalog = AnimationTargetCatalog::new(&nodes, &deformation);
+    let geometry_storage = GeometryStoragePlan::new(&geometry)
+        .unwrap()
+        .build(&geometry, &nodes, &mut Control::default())
+        .unwrap()
+        .0;
+    let deformation_storage = DeformationStoragePlan::new(&deformation)
+        .unwrap()
+        .build(&deformation, &nodes, &mut Control::default())
+        .unwrap()
+        .0;
 
     let ordinary_times = [-2.5, f64::from_bits(1.0_f64.to_bits() + 1)];
     let rotation_times = [-0.0, 0.125];
@@ -292,31 +304,50 @@ fn with_fixture<T>(action: impl FnOnce(&ValidatedAnimationBatch<'_, u64>) -> T) 
             AuthoringRange::new(6, 0),
         ),
     ];
-    let batch = validate_animation_batch_with_control(
+    action(
         AnimationAuthoringBatch::new(&clips, &channels),
-        &catalog,
-        limits,
-        &mut authoring,
+        nodes.canonical_index_by_local(),
+        &geometry_storage,
+        &deformation_storage,
     )
-    .unwrap();
-    action(&batch)
+}
+
+fn measure(input: AnimationAuthoringBatch<'_>) -> AnimationConstruction<'_> {
+    AnimationConstruction::measure(
+        input,
+        SceneValidationLimits::default(),
+        &mut AuthoringControl,
+    )
+    .unwrap()
 }
 
 #[test]
 fn build_owns_bits_names_domains_canonical_targets_and_key_major_payloads() {
-    let (mut storage, plan, control) = with_fixture(|batch| {
-        let plan = AnimationStoragePlan::new(batch).unwrap();
-        assert_eq!(plan.row_counts(), [5, 6]);
-        assert_eq!(plan.payload_counts(), [11, 36, 14, 14, 8]);
-        assert_eq!(plan.work().unwrap(), 94);
-        let mut control = Control::default();
-        let storage = plan.build(batch, &mut control).unwrap().0;
-        (storage, plan, control)
-    });
-    // All source buffers, validated plans, node/geometry/deformation catalogs, and
-    // dynamic name strings have left scope. These reads borrow only the new owner.
+    let (mut storage, canonical_bytes, control) =
+        with_fixture(|input, mapping, geometry, deformation| {
+            let construction = measure(input);
+            assert_eq!(construction.row_counts(), [5, 6]);
+            assert_eq!(
+                construction
+                    .capacities()
+                    .unwrap()
+                    .map(|plan| plan.desired_capacity()),
+                [5, 6, 11, 36, 14, 14, 8]
+            );
+            assert_eq!(construction.work().unwrap(), 94);
+            assert_eq!(construction.construction_work(), 105);
+            let canonical_bytes = construction.canonical_bytes();
+            let mut control = Control::default();
+            let storage = construction
+                .build(mapping, geometry, deformation, &mut control)
+                .unwrap()
+                .0;
+            (storage, canonical_bytes, control)
+        });
+    // All authored buffers, cross-domain fixture owners, and dynamic names left scope.
+    // These reads borrow only the new owner.
     assert_eq!(control.completed, 94);
-    assert_eq!(control.string_completed, plan.name_bytes());
+    assert_eq!(control.string_completed, 8);
     assert_eq!(storage.names, "步行α".as_bytes());
     assert_eq!(
         storage.clips[0].name.unwrap().get(&storage.names),
@@ -572,50 +603,55 @@ fn build_owns_bits_names_domains_canonical_targets_and_key_major_payloads() {
         + 11 * std::mem::size_of::<f64>()
         + (36 + 14 + 14) * std::mem::size_of::<f32>()
         + 8) as u64;
-    assert_eq!(plan.canonical_bytes().unwrap(), expected);
+    assert_eq!(canonical_bytes, expected);
     storage.clips.reserve(20);
     storage.values.reserve(100);
     assert_eq!(
-        AnimationStoragePlan::canonical_bytes_for_shape(
-            [storage.clips.len() as u64, storage.channels.len() as u64],
-            [
-                storage.times.len() as u64,
-                storage.values.len() as u64,
-                storage.in_tangents.len() as u64,
-                storage.out_tangents.len() as u64,
-                storage.names.len() as u64
-            ],
-        )
+        animation_canonical_bytes([
+            storage.clips.len() as u64,
+            storage.channels.len() as u64,
+            storage.times.len() as u64,
+            storage.values.len() as u64,
+            storage.in_tangents.len() as u64,
+            storage.out_tangents.len() as u64,
+            storage.names.len() as u64
+        ],)
         .unwrap(),
         expected
     );
 }
 
 #[test]
-fn each_materialization_action_releases_partial_buffers_on_error_and_unwind() {
-    with_fixture(|batch| {
-        let plan = AnimationStoragePlan::new(batch).unwrap();
-        for before in 0..usize::try_from(plan.work().unwrap()).unwrap() {
+fn interrupted_writes_release_partial_buffers_on_error_and_unwind() {
+    with_fixture(|input, mapping, geometry, deformation| {
+        let work = measure(input).work().unwrap() as usize;
+        // Entry, name copy, time/value writes, a later channel, and the last row.
+        for before in [0, 1, 9, 50, work - 1] {
+            let construction = measure(input);
             let mut control = Control {
                 reject_before: Some(before),
                 ..Control::default()
             };
             let allocations = allocation_counter::measure(|| {
-                assert!(matches!(
-                    plan.build(batch, &mut control),
-                    Err(TypedStorageBuildError::Control(Interrupted(completed))) if completed == before,
-                ));
+                assert!(
+                    matches!(construction.build(mapping, geometry, deformation, &mut control),
+                        Err(AnimationStorageBuildError::Storage(TypedStorageBuildError::Control(Interrupted(completed)))) if completed == before
+                    )
+                );
             });
             assert_eq!(control.completed, before);
             assert_eq!(allocations.count_current, 0);
             assert_eq!(allocations.bytes_current, 0);
 
+            let construction = measure(input);
             let mut control = Control {
                 panic_before: Some(before),
                 ..Control::default()
             };
             let allocations = allocation_counter::measure(|| {
-                let unwind = catch_unwind(AssertUnwindSafe(|| plan.build(batch, &mut control)));
+                let unwind = catch_unwind(AssertUnwindSafe(|| {
+                    construction.build(mapping, geometry, deformation, &mut control)
+                }));
                 assert!(unwind.is_err());
                 drop(unwind);
             });
@@ -623,61 +659,43 @@ fn each_materialization_action_releases_partial_buffers_on_error_and_unwind() {
             assert_eq!(allocations.count_current, 0);
             assert_eq!(allocations.bytes_current, 0);
         }
+        let allocations = allocation_counter::measure(|| {
+            let (storage, bytes, allocations) = measure(input)
+                .build(mapping, geometry, deformation, &mut Control::default())
+                .unwrap();
+            assert_eq!(allocations, 7);
+            assert!(bytes >= 8 + 11 * 8 + (36 + 14 + 14) * 4);
+            drop(storage);
+        });
+        assert_eq!(allocations.count_current, 0);
+        assert_eq!(allocations.bytes_current, 0);
     });
 }
 
 #[test]
-fn empty_owner_has_seven_empty_capacities_and_zero_materialization_actions() {
-    let limits = SceneValidationLimits::default();
-    let mut authoring = AuthoringControl;
-    let nodes = validate_node_batch_with_control(
-        NodeAuthoringBatch::new(Presence::Present(&[]), &[]),
-        limits,
-        &mut authoring,
-    )
-    .unwrap();
-    let geometry = prepare_geometry_batch_with_control(
-        GeometryAuthoringBatch::empty(),
-        0,
-        0,
-        limits,
-        &mut authoring,
-    )
-    .unwrap();
-    let deformation = validate_deformation_batch_with_control(
-        DeformationAuthoringBatch::empty(),
-        &nodes,
-        &geometry,
-        limits,
-        &mut authoring,
-    )
-    .unwrap();
-    let catalog = AnimationTargetCatalog::new(&nodes, &deformation);
-    let batch = validate_animation_batch_with_control(
-        AnimationAuthoringBatch::empty(),
-        &catalog,
-        limits,
-        &mut authoring,
-    )
-    .unwrap();
-    let plan = AnimationStoragePlan::new(&batch).unwrap();
+fn empty_owner_has_seven_empty_capacities_and_zero_write_actions() {
+    let (geometry, deformation) = empty_targets();
+    let construction = measure(AnimationAuthoringBatch::empty());
     assert_eq!(
-        plan.capacities()
+        construction
+            .capacities()
             .unwrap()
             .map(|capacity| capacity.desired_capacity()),
         [0; 7]
     );
-    assert_eq!(plan.row_counts(), [0; 2]);
-    assert_eq!(plan.payload_counts(), [0; 5]);
-    assert_eq!(plan.name_bytes(), 0);
-    assert_eq!(plan.work().unwrap(), 0);
+    assert_eq!(construction.row_counts(), [0; 2]);
+    assert_eq!(construction.name_bytes(), 0);
+    assert_eq!(construction.work().unwrap(), 0);
     assert_eq!(
-        plan.canonical_bytes().unwrap(),
+        construction.canonical_bytes(),
         std::mem::size_of::<AnimationStorage>() as u64
     );
     let mut control = Control::default();
     let allocations = allocation_counter::measure(|| {
-        let storage = plan.build(&batch, &mut control).unwrap().0;
+        let (storage, bytes, allocations) = construction
+            .build(&[], &geometry, &deformation, &mut control)
+            .unwrap();
+        assert_eq!((bytes, allocations), (0, 0));
         assert!(storage.clips.is_empty() && storage.channels.is_empty());
         assert!(storage.times.is_empty() && storage.values.is_empty());
         assert!(
@@ -691,30 +709,25 @@ fn empty_owner_has_seven_empty_capacities_and_zero_materialization_actions() {
 }
 
 #[test]
-fn checked_shape_is_lean_and_mismatched_plan_fails_before_allocation() {
-    assert!(std::mem::size_of::<AnimationStoragePlan>() < std::mem::size_of::<[CapacityPlan; 7]>());
+fn actual_length_helpers_reject_domain_capacity_and_byte_overflow() {
     assert!(matches!(
-        AnimationStoragePlan::for_shape([u64::from(u32::MAX) + 1, 0], [0; 5]),
+        animation_capacities([u64::from(u32::MAX) + 1, 0, 0, 0, 0, 0, 0]),
         Err(StorePlanError::SizeOverflow)
     ));
-    assert!(AnimationStoragePlan::for_shape([0; 2], [u64::MAX; 5]).is_err());
     assert!(matches!(
-        AnimationStoragePlan::canonical_bytes_for_shape([u64::MAX; 2], [u64::MAX; 5]),
+        animation_capacities([0, u64::from(u32::MAX) + 1, 0, 0, 0, 0, 0]),
         Err(StorePlanError::SizeOverflow)
     ));
-    with_fixture(|batch| {
-        let correct = AnimationStoragePlan::new(batch).unwrap();
-        let incorrect = AnimationStoragePlan::for_shape([5, 5], correct.payload_counts()).unwrap();
-        let mut control = Control::default();
-        let allocations = allocation_counter::measure(|| {
-            assert!(matches!(
-                incorrect.build(batch, &mut control),
-                Err(TypedStorageBuildError::Invariant)
-            ));
-        });
-        assert_eq!(control.completed, 0);
-        assert_eq!(allocations.count_total, 0);
-    });
+    assert!(animation_capacities([0, 0, u64::MAX, 0, 0, 0, 0]).is_err());
+    assert!(animation_capacities([0, 0, 0, 0, 0, 0, u64::MAX]).is_err());
+    assert!(matches!(
+        animation_work([u64::MAX; 7]),
+        Err(StorePlanError::SizeOverflow)
+    ));
+    assert!(matches!(
+        animation_canonical_bytes([u64::MAX; 7]),
+        Err(StorePlanError::SizeOverflow)
+    ));
 }
 
 #[test]
@@ -745,4 +758,813 @@ fn derived_width_rejects_empty_misaligned_or_wrong_trs_shape_without_panicking()
     assert_eq!(row.value_width(), None);
     row.values = TableRange::new(0, 6);
     assert_eq!(row.value_width(), Some(3));
+}
+
+fn empty_targets() -> (GeometryStorage, DeformationStorage) {
+    use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
+    let geometry = GeometryStorage {
+        integer_attribute_scalar_count: 0,
+        logical_meshes: Vec::new(),
+        primitives: Vec::new(),
+        attributes: Vec::new(),
+        mesh_instances: Vec::new(),
+        names: Vec::new(),
+        f32_values: FiniteScalarPool::fixture(&[]),
+        f64_values: FiniteScalarPool::fixture(&[]),
+        u32_values: Vec::new().into(),
+        i32_values: Vec::new(),
+    };
+    let deformation = DeformationStorage {
+        skins: Vec::new(),
+        logical_morphs: Vec::new(),
+        morph_definitions: Vec::new(),
+        primitives: Vec::new(),
+        morph_targets: Vec::new(),
+        morph_deltas: Vec::new(),
+        mesh_instances: Vec::new(),
+        joints: Vec::new(),
+        inverse_bind_matrices: Vec::new(),
+        names: Vec::new(),
+        influence_vertex_offsets: Vec::new(),
+        influence_joints: Vec::new(),
+        influence_weights: Vec::new(),
+        influence_source_orders: Vec::new(),
+        morph_weights: Vec::new(),
+        morph_values: Vec::new(),
+        morph_sparse_indices: Vec::new(),
+    };
+    (geometry, deformation)
+}
+
+fn channel<'a>(
+    source_index: u32,
+    target: AnimationTargetAuthoring,
+    times: &'a [f64],
+    values: &'a [f32],
+) -> AnimationChannelAuthoring<'a> {
+    AnimationChannelAuthoring::new(
+        source_index,
+        target,
+        AnimationInterpolation::Linear,
+        AnimationExtrapolation::SourceDefault,
+        AnimationExtrapolation::SourceDefault,
+        times,
+        values,
+        Presence::Absent,
+        Presence::Absent,
+    )
+}
+
+fn clip(source_index: u32, offset: u32, count: u32) -> AnimationClipAuthoring<'static> {
+    AnimationClipAuthoring::new(
+        source_index,
+        1.0,
+        AnimationTimeDomain::Seconds,
+        AuthoringRange::new(offset, count),
+    )
+}
+
+fn build_input(
+    input: AnimationAuthoringBatch<'_>,
+    control: &mut Control,
+) -> Result<(AnimationStorage, u64, u64), AnimationStorageBuildError<Interrupted>> {
+    let (geometry, deformation) = empty_targets();
+    measure(input).build(&[1], &geometry, &deformation, control)
+}
+
+fn semantic_error(input: AnimationAuthoringBatch<'_>) -> AnimationAuthoringSemanticError {
+    match build_input(input, &mut Control::default()) {
+        Err(AnimationStorageBuildError::Semantic(error)) => error,
+        Err(error) => panic!("unexpected storage failure: {error:?}"),
+        Ok(_) => panic!("expected an authored animation error"),
+    }
+}
+
+#[test]
+fn writer_preserves_absent_empty_unicode_and_maximum_length_names() {
+    let maximum = "x".repeat(MAX_ENTITY_NAME_BYTES);
+    for name in [None, Some(""), Some("步行 α"), Some(maximum.as_str())] {
+        let mut authored = clip(17, 0, 0);
+        if let Some(name) = name {
+            authored = authored.with_name(name);
+        }
+        let clips = [authored];
+        let mut control = Control::default();
+        let (storage, _, _) =
+            build_input(AnimationAuthoringBatch::new(&clips, &[]), &mut control).unwrap();
+        assert_eq!(storage.clips[0].source_index, 17);
+        assert_eq!(
+            storage.clips[0]
+                .name
+                .map(|name| name.get(&storage.names).unwrap()),
+            name
+        );
+        assert_eq!(storage.names, name.unwrap_or("").as_bytes());
+        assert_eq!(control.string_completed, name.map_or(0, str::len));
+    }
+}
+
+#[test]
+fn writer_rejects_names_with_original_utf8_offsets_and_releases_the_prefix() {
+    let oversized = "x".repeat(MAX_ENTITY_NAME_BYTES + 1);
+    for (name, expected) in [
+        ("步\n", EntityNameError::ControlCharacter { offset: 3 }),
+        (
+            "步\u{0085}",
+            EntityNameError::ControlCharacter { offset: 3 },
+        ),
+        (
+            oversized.as_str(),
+            EntityNameError::TooLong {
+                actual: MAX_ENTITY_NAME_BYTES + 1,
+                maximum: MAX_ENTITY_NAME_BYTES,
+            },
+        ),
+    ] {
+        let clips = [clip(11, 0, 0).with_name(name)];
+        let allocations = allocation_counter::measure(|| {
+            match semantic_error(AnimationAuthoringBatch::new(&clips, &[])) {
+                AnimationAuthoringSemanticError::InvalidClipName { clip: 0, source } => {
+                    assert_eq!(source, expected)
+                }
+                error => panic!("expected the exact clip name failure, got {error:?}"),
+            }
+        });
+        assert_eq!(allocations.count_current, 0);
+        assert_eq!(allocations.bytes_current, 0);
+    }
+}
+
+#[test]
+fn writer_rejects_invalid_duration_and_declared_rates() {
+    for duration in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0] {
+        let clips = [AnimationClipAuthoring::new(
+            7,
+            duration,
+            AnimationTimeDomain::Seconds,
+            AuthoringRange::new(0, 0),
+        )];
+        assert!(matches!(
+            semantic_error(AnimationAuthoringBatch::new(&clips, &[])),
+            AnimationAuthoringSemanticError::InvalidDuration { clip: 0 }
+        ));
+    }
+    for rate in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.0, 0.0, -1.0] {
+        for (domain, expected_kind) in [
+            (
+                AnimationTimeDomain::Frames { rate },
+                AnimationRateKind::Frames,
+            ),
+            (
+                AnimationTimeDomain::Ticks { rate: Some(rate) },
+                AnimationRateKind::Ticks,
+            ),
+        ] {
+            let clips = [AnimationClipAuthoring::new(
+                7,
+                -0.0,
+                domain,
+                AuthoringRange::new(0, 0),
+            )];
+            assert!(
+                matches!(semantic_error(AnimationAuthoringBatch::new(&clips, &[])), AnimationAuthoringSemanticError::InvalidRate { clip: 0, kind } if kind == expected_kind)
+            );
+        }
+    }
+}
+
+#[test]
+fn writer_enforces_clip_and_global_channel_source_order() {
+    for actual in [3, 2] {
+        let clips = [clip(3, 0, 0), clip(actual, 0, 0)];
+        assert!(
+            matches!(semantic_error(AnimationAuthoringBatch::new(&clips, &[])),
+            AnimationAuthoringSemanticError::ClipSourceIndexOrder { clip: 1, previous: 3, actual: rejected } if rejected == actual)
+        );
+    }
+    for actual in [5, 4] {
+        let channels = [
+            channel(
+                5,
+                AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(0)),
+                &[0.0],
+                &[0.0; 3],
+            ),
+            channel(
+                actual,
+                AnimationTargetAuthoring::NodeScale(NodeLocalId::new(0)),
+                &[0.0],
+                &[1.0; 3],
+            ),
+        ];
+        let one_clip = [clip(3, 0, 2)];
+        let two_clips = [clip(3, 0, 1), clip(9, 1, 1)];
+        for (clips, expected_channel) in [(&one_clip[..], 1), (&two_clips[..], 0)] {
+            assert!(
+                matches!(semantic_error(AnimationAuthoringBatch::new(clips, &channels)),
+                AnimationAuthoringSemanticError::ChannelSourceIndexOrder { channel, previous: 5, actual: rejected } if channel == expected_channel && rejected == actual)
+            );
+        }
+    }
+}
+
+#[test]
+fn writer_rejects_input_range_gaps_overlap_overflow_and_unowned_channels() {
+    let channels = [
+        channel(
+            4,
+            AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(0)),
+            &[0.0],
+            &[0.0; 3],
+        ),
+        channel(
+            8,
+            AnimationTargetAuthoring::NodeScale(NodeLocalId::new(0)),
+            &[0.0],
+            &[1.0; 3],
+        ),
+    ];
+    let clips = [clip(2, 1, 1)];
+    assert!(matches!(
+        semantic_error(AnimationAuthoringBatch::new(&clips, &channels)),
+        AnimationAuthoringSemanticError::ClipChannelRangeOrder {
+            clip: 0,
+            expected: 0,
+            actual: 1
+        }
+    ));
+    for actual in [0, 2] {
+        let clips = [clip(2, 0, 1), clip(9, actual, 0)];
+        assert!(
+            matches!(semantic_error(AnimationAuthoringBatch::new(&clips, &channels)), AnimationAuthoringSemanticError::ClipChannelRangeOrder { clip: 1, expected: 1, actual: rejected } if rejected == actual)
+        );
+    }
+    for clips in [
+        [clip(2, 0, 3), clip(9, 0, 0)],
+        [clip(2, 0, 1), clip(9, 1, u32::MAX)],
+    ] {
+        assert!(matches!(
+            semantic_error(AnimationAuthoringBatch::new(&clips, &channels)),
+            AnimationAuthoringSemanticError::ClipChannelRangeOutOfBounds {
+                channel_count: 2,
+                ..
+            }
+        ));
+    }
+    let clips = [clip(2, 0, 1)];
+    assert!(matches!(
+        semantic_error(AnimationAuthoringBatch::new(&clips, &channels)),
+        AnimationAuthoringSemanticError::UnownedChannels { unowned: 1 }
+    ));
+    assert!(matches!(
+        semantic_error(AnimationAuthoringBatch::new(&[], &channels)),
+        AnimationAuthoringSemanticError::UnownedChannels { unowned: 2 }
+    ));
+}
+
+#[test]
+fn writer_requires_keys_and_preserves_precise_finite_times_outside_clip_duration() {
+    let times = [
+        -5.0,
+        -0.0,
+        f64::from_bits(1),
+        f64::from_bits(1.0_f64.to_bits() + 1),
+        f64::MAX,
+    ];
+    let channels = [channel(
+        41,
+        AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(0)),
+        &times,
+        &[0.0; 15],
+    )];
+    let clips = [AnimationClipAuthoring::new(
+        13,
+        -0.0,
+        AnimationTimeDomain::Ticks { rate: None },
+        AuthoringRange::new(0, 1),
+    )];
+    let (storage, _, _) = build_input(
+        AnimationAuthoringBatch::new(&clips, &channels),
+        &mut Control::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        storage
+            .times
+            .iter()
+            .map(|time| time.to_bits())
+            .collect::<Vec<_>>(),
+        times.map(f64::to_bits)
+    );
+    assert_eq!(storage.clips[0].duration.to_bits(), (-0.0_f64).to_bits());
+    let channels = [channel(
+        41,
+        AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(0)),
+        &[],
+        &[],
+    )];
+    assert!(matches!(
+        semantic_error(AnimationAuthoringBatch::new(&clips, &channels)),
+        AnimationAuthoringSemanticError::EmptyChannel {
+            clip: 0,
+            channel: 0
+        }
+    ));
+}
+
+#[test]
+fn writer_reports_nonfinite_and_unordered_time_coordinates() {
+    let clips = [clip(11, 0, 1)];
+    for time in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let times = [0.0, time];
+        let channels = [channel(
+            99,
+            AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(0)),
+            &times,
+            &[0.0; 6],
+        )];
+        assert!(matches!(
+            semantic_error(AnimationAuthoringBatch::new(&clips, &channels)),
+            AnimationAuthoringSemanticError::NonFiniteTime {
+                clip: 0,
+                channel: 0,
+                key: 1
+            }
+        ));
+    }
+    for times in [[1.0, 1.0], [2.0, 1.0], [-0.0, 0.0]] {
+        let channels = [channel(
+            99,
+            AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(0)),
+            &times,
+            &[0.0; 6],
+        )];
+        assert!(matches!(
+            semantic_error(AnimationAuthoringBatch::new(&clips, &channels)),
+            AnimationAuthoringSemanticError::TimesNotStrictlyIncreasing {
+                clip: 0,
+                channel: 0,
+                previous_key: 0,
+                key: 1
+            }
+        ));
+    }
+}
+
+#[test]
+fn writer_preserves_tangent_presence_and_reports_local_shape_errors() {
+    let clips = [clip(7, 0, 1)];
+    for interpolation in [AnimationInterpolation::Step, AnimationInterpolation::Linear] {
+        for (input, output, expected_part) in [
+            (
+                Presence::Present(&[][..]),
+                Presence::Absent,
+                AnimationSamplePart::InTangents,
+            ),
+            (
+                Presence::Absent,
+                Presence::Present(&[][..]),
+                AnimationSamplePart::OutTangents,
+            ),
+        ] {
+            let channels = [AnimationChannelAuthoring::new(
+                9,
+                AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(0)),
+                interpolation,
+                AnimationExtrapolation::Repeat,
+                AnimationExtrapolation::Linear,
+                &[0.0],
+                &[0.0; 3],
+                input,
+                output,
+            )];
+            assert!(
+                matches!(semantic_error(AnimationAuthoringBatch::new(&clips, &channels)), AnimationAuthoringSemanticError::UnexpectedTangents { clip: 0, channel: 0, part } if part == expected_part)
+            );
+        }
+    }
+    for (input, output, expected_part, missing, actual) in [
+        (
+            Presence::Absent,
+            Presence::Present(&[0.0; 3][..]),
+            AnimationSamplePart::InTangents,
+            true,
+            0,
+        ),
+        (
+            Presence::Present(&[0.0; 3][..]),
+            Presence::Absent,
+            AnimationSamplePart::OutTangents,
+            true,
+            0,
+        ),
+        (
+            Presence::Present(&[][..]),
+            Presence::Present(&[0.0; 3][..]),
+            AnimationSamplePart::InTangents,
+            false,
+            0,
+        ),
+        (
+            Presence::Present(&[0.0; 3][..]),
+            Presence::Present(&[0.0; 2][..]),
+            AnimationSamplePart::OutTangents,
+            false,
+            2,
+        ),
+    ] {
+        let channels = [AnimationChannelAuthoring::new(
+            9,
+            AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(0)),
+            AnimationInterpolation::CubicSpline,
+            AnimationExtrapolation::Repeat,
+            AnimationExtrapolation::Linear,
+            &[0.0],
+            &[0.0; 3],
+            input,
+            output,
+        )];
+        match semantic_error(AnimationAuthoringBatch::new(&clips, &channels)) {
+            AnimationAuthoringSemanticError::MissingTangents {
+                clip: 0,
+                channel: 0,
+                part,
+            } if missing => assert_eq!(part, expected_part),
+            AnimationAuthoringSemanticError::TangentShape {
+                clip: 0,
+                channel: 0,
+                part,
+                expected: 3,
+                actual: count,
+            } if !missing => {
+                assert_eq!(part, expected_part);
+                assert_eq!(count, actual);
+            }
+            error => panic!("unexpected tangent failure: {error:?}"),
+        }
+    }
+}
+
+#[test]
+fn writer_reports_missing_or_invalid_node_mapping_in_original_coordinates() {
+    let channels = [
+        channel(
+            4,
+            AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(0)),
+            &[0.0],
+            &[0.0; 3],
+        ),
+        channel(
+            12,
+            AnimationTargetAuthoring::NodeScale(NodeLocalId::new(0)),
+            &[0.0],
+            &[1.0; 3],
+        ),
+        channel(
+            97,
+            AnimationTargetAuthoring::NodeRotation(NodeLocalId::new(77)),
+            &[0.0],
+            &[0.0, 0.0, 0.0, 1.0],
+        ),
+    ];
+    let clips = [clip(5, 0, 1), clip(11, 1, 2)];
+    assert!(matches!(
+        semantic_error(AnimationAuthoringBatch::new(&clips, &channels)),
+        AnimationAuthoringSemanticError::NodeTargetOutOfRange {
+            clip: 1,
+            channel: 1,
+            node: 77,
+            node_count: 1
+        }
+    ));
+    let (geometry, deformation) = empty_targets();
+    for mapping in [&[][..], &[0][..], &[2][..]] {
+        let clips = [clip(5, 0, 1)];
+        let result = measure(AnimationAuthoringBatch::new(&clips, &channels[..1])).build(
+            mapping,
+            &geometry,
+            &deformation,
+            &mut Control::default(),
+        );
+        assert!(
+            matches!(result, Err(AnimationStorageBuildError::Semantic(AnimationAuthoringSemanticError::NodeTargetOutOfRange { clip: 0, channel: 0, node: 0, node_count })) if node_count == mapping.len())
+        );
+    }
+}
+
+#[test]
+fn writer_reports_each_sample_part_with_dense_clip_and_local_channel_coordinates() {
+    let clips = [clip(5, 0, 1), clip(11, 1, 2)];
+    for expected_part in [
+        AnimationSamplePart::Values,
+        AnimationSamplePart::InTangents,
+        AnimationSamplePart::OutTangents,
+    ] {
+        let mut values = [0.0; 6];
+        let mut input = [f32::MAX; 6];
+        let mut output = [0.0; 6];
+        match expected_part {
+            AnimationSamplePart::Values => values[4] = f32::NAN,
+            AnimationSamplePart::InTangents => input[4] = f32::INFINITY,
+            AnimationSamplePart::OutTangents => output[4] = f32::NEG_INFINITY,
+        }
+        let channels = [
+            channel(
+                4,
+                AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(0)),
+                &[0.0],
+                &[0.0; 3],
+            ),
+            channel(
+                12,
+                AnimationTargetAuthoring::NodeScale(NodeLocalId::new(0)),
+                &[0.0],
+                &[1.0; 3],
+            ),
+            AnimationChannelAuthoring::new(
+                97,
+                AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(0)),
+                AnimationInterpolation::CubicSpline,
+                AnimationExtrapolation::Repeat,
+                AnimationExtrapolation::Linear,
+                &[0.0, 1.0],
+                &values,
+                Presence::Present(&input),
+                Presence::Present(&output),
+            ),
+        ];
+        let allocations = allocation_counter::measure(|| {
+            assert!(
+                matches!(semantic_error(AnimationAuthoringBatch::new(&clips, &channels)), AnimationAuthoringSemanticError::NonFiniteSample { clip: 1, channel: 1, part, sample: 1, component: 1 } if part == expected_part)
+            );
+        });
+        assert_eq!(allocations.count_current, 0);
+        assert_eq!(allocations.bytes_current, 0);
+    }
+}
+
+#[test]
+fn rotation_values_require_unit_quaternions_while_derivatives_only_require_finiteness() {
+    let values = [0.0, -0.0, 0.0, 1.0, -0.0, 0.0, -0.0, -1.0];
+    let clips = [clip(11, 0, 1)];
+    let channels = [AnimationChannelAuthoring::new(
+        21,
+        AnimationTargetAuthoring::NodeRotation(NodeLocalId::new(0)),
+        AnimationInterpolation::CubicSpline,
+        AnimationExtrapolation::SourceDefault,
+        AnimationExtrapolation::Repeat,
+        &[0.0, 1.0],
+        &values,
+        Presence::Present(&[f32::MAX; 8]),
+        Presence::Present(&[0.0; 8]),
+    )];
+    let (storage, _, _) = build_input(
+        AnimationAuthoringBatch::new(&clips, &channels),
+        &mut Control::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        storage
+            .values
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>(),
+        values.map(f32::to_bits)
+    );
+    assert_eq!(storage.in_tangents, [f32::MAX; 8]);
+    assert_eq!(storage.out_tangents, [0.0; 8]);
+    let invalid = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 2.0];
+    let channels = [channel(
+        21,
+        AnimationTargetAuthoring::NodeRotation(NodeLocalId::new(0)),
+        &[0.0, 1.0],
+        &invalid,
+    )];
+    assert!(matches!(
+        semantic_error(AnimationAuthoringBatch::new(&clips, &channels)),
+        AnimationAuthoringSemanticError::NonUnitQuaternion {
+            clip: 0,
+            channel: 0,
+            sample: 1
+        }
+    ));
+}
+
+#[test]
+fn nonfinite_morph_coordinates_use_actual_definitions_and_invalid_shape_stays_typed() {
+    with_fixture(|_, mapping, geometry, deformation| {
+        let clips = [clip(11, 0, 1)];
+        let values = [0.0, 0.0, 0.0, 0.0, f32::NAN, 0.0];
+        let channels = [channel(
+            29,
+            AnimationTargetAuthoring::MeshInstanceMorphWeights(1),
+            &[0.0, 1.0],
+            &values,
+        )];
+        let result = measure(AnimationAuthoringBatch::new(&clips, &channels)).build(
+            mapping,
+            geometry,
+            deformation,
+            &mut Control::default(),
+        );
+        assert!(matches!(
+            result,
+            Err(AnimationStorageBuildError::Semantic(
+                AnimationAuthoringSemanticError::NonFiniteSample {
+                    clip: 0,
+                    channel: 0,
+                    part: AnimationSamplePart::Values,
+                    sample: 1,
+                    component: 1
+                }
+            ))
+        ));
+        let values = [0.0, 0.0, 0.0, f32::NAN];
+        let channels = [channel(
+            29,
+            AnimationTargetAuthoring::MeshInstanceMorphWeights(1),
+            &[0.0, 1.0],
+            &values,
+        )];
+        let result = measure(AnimationAuthoringBatch::new(&clips, &channels)).build(
+            mapping,
+            geometry,
+            deformation,
+            &mut Control::default(),
+        );
+        assert!(matches!(
+            result,
+            Err(AnimationStorageBuildError::Semantic(
+                AnimationAuthoringSemanticError::ValueShape {
+                    clip: 0,
+                    channel: 0,
+                    expected: 6,
+                    actual: 4
+                }
+            ))
+        ));
+    });
+    let clips = [clip(11, 0, 1)];
+    let channels = [channel(
+        29,
+        AnimationTargetAuthoring::MeshInstanceMorphWeights(0),
+        &[0.0],
+        &[f32::NAN],
+    )];
+    assert!(matches!(
+        semantic_error(AnimationAuthoringBatch::new(&clips, &channels)),
+        AnimationAuthoringSemanticError::MeshInstanceTargetOutOfRange {
+            clip: 0,
+            channel: 0,
+            mesh_instance: 0,
+            mesh_instance_count: 0
+        }
+    ));
+    let (mut geometry, mut deformation) = empty_targets();
+    use crate::canonical_scene::store::typed_storage::deformation::{
+        StoredLogicalMorph, StoredMeshInstanceDeformation, StoredMorphDefinition,
+    };
+    use crate::canonical_scene::store::typed_storage::{
+        StoredLogicalMesh, StoredLogicalMeshIndex, StoredMeshInstance,
+    };
+    geometry.logical_meshes.push(StoredLogicalMesh {
+        primitives: TableRange::new(0, 0),
+        name: None,
+    });
+    geometry.mesh_instances.push(StoredMeshInstance {
+        owner_node: StoredNodeIndex(1),
+        logical_mesh: StoredLogicalMeshIndex(0),
+    });
+    deformation.logical_morphs.push(StoredLogicalMorph {
+        definitions: TableRange::new(0, 0),
+        default_weights: TableRange::new(0, 0),
+    });
+    deformation
+        .mesh_instances
+        .push(StoredMeshInstanceDeformation {
+            skin: None,
+            morph_weights: None,
+        });
+    let result = measure(AnimationAuthoringBatch::new(&clips, &channels)).build(
+        &[1],
+        &geometry,
+        &deformation,
+        &mut Control::default(),
+    );
+    assert!(matches!(
+        result,
+        Err(AnimationStorageBuildError::Semantic(
+            AnimationAuthoringSemanticError::MorphTargetWidthZero {
+                clip: 0,
+                channel: 0,
+                mesh_instance: 0
+            }
+        ))
+    ));
+
+    // Derivative coordinates follow the actual two-definition mesh, not a TRS width.
+    deformation.morph_definitions = (0..2)
+        .map(|target_ordinal| StoredMorphDefinition {
+            logical_mesh: StoredLogicalMeshIndex(0),
+            target_ordinal,
+            stable_identity: MorphTargetIdentity::new(target_ordinal),
+            name: None,
+        })
+        .collect();
+    deformation.logical_morphs[0].definitions = TableRange::new(0, 2);
+    deformation.logical_morphs[0].default_weights = TableRange::new(0, 2);
+    deformation.morph_weights = vec![0.0; 2];
+    let channels = [AnimationChannelAuthoring::new(
+        29,
+        AnimationTargetAuthoring::MeshInstanceMorphWeights(0),
+        AnimationInterpolation::CubicSpline,
+        AnimationExtrapolation::Repeat,
+        AnimationExtrapolation::Linear,
+        &[0.0, 1.0],
+        &[0.0; 4],
+        Presence::Present(&[0.0; 4]),
+        Presence::Present(&[0.0, 0.0, 0.0, f32::INFINITY]),
+    )];
+    let result = measure(AnimationAuthoringBatch::new(&clips, &channels)).build(
+        &[1],
+        &geometry,
+        &deformation,
+        &mut Control::default(),
+    );
+    assert!(matches!(
+        result,
+        Err(AnimationStorageBuildError::Semantic(
+            AnimationAuthoringSemanticError::NonFiniteSample {
+                clip: 0,
+                channel: 0,
+                part: AnimationSamplePart::OutTangents,
+                sample: 1,
+                component: 1
+            }
+        ))
+    ));
+}
+
+#[test]
+fn scalar_denial_precedes_observation_and_semantic_failure_completes_its_action() {
+    let source = [1.0, f32::NAN, 3.0];
+    let input = channel(
+        19,
+        AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(0)),
+        &[0.0],
+        &source,
+    );
+    let (geometry, deformation) = empty_targets();
+    let plan = capacity::<f32>(3).unwrap();
+    let mut output = allocate::<f32, Interrupted>(plan).unwrap();
+    let mut control = Control {
+        reject_before: Some(1),
+        ..Control::default()
+    };
+    assert!(matches!(
+        write_samples(
+            &mut output,
+            plan,
+            7,
+            2,
+            input,
+            AnimationSamplePart::Values,
+            &source,
+            &geometry,
+            &deformation,
+            &mut control
+        ),
+        Err(AnimationStorageBuildError::Storage(
+            TypedStorageBuildError::Control(Interrupted(1))
+        ))
+    ));
+    assert_eq!(output, [1.0]);
+    assert_eq!(control.completed, 1);
+    let mut output = allocate::<f32, Interrupted>(plan).unwrap();
+    let mut control = Control::default();
+    assert!(matches!(
+        write_samples(
+            &mut output,
+            plan,
+            7,
+            2,
+            input,
+            AnimationSamplePart::Values,
+            &source,
+            &geometry,
+            &deformation,
+            &mut control
+        ),
+        Err(AnimationStorageBuildError::Semantic(
+            AnimationAuthoringSemanticError::NonFiniteSample {
+                clip: 7,
+                channel: 2,
+                part: AnimationSamplePart::Values,
+                sample: 0,
+                component: 1
+            }
+        ))
+    ));
+    assert_eq!(output, [1.0]);
+    assert_eq!(control.completed, 2);
 }

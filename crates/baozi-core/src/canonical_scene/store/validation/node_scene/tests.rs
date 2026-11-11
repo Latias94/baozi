@@ -74,10 +74,6 @@ fn actual_domain_validation_and_sealed_counts_must_agree_before_minting_a_proof(
             ..counts
         },
         SceneEvidenceCounts {
-            animation_channel_count: counts.animation_channel_count + 1,
-            ..counts
-        },
-        SceneEvidenceCounts {
             profile_parent_count: counts.profile_parent_count + 1,
             ..counts
         },

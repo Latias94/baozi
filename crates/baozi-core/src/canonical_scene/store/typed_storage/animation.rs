@@ -2,12 +2,15 @@
 //!
 //! Rows contain logical, generation-independent indices and ranges only. The owner can
 //! be shared by later Scene generations without rewriting a concrete-store reference.
+//! Construction checks local input and numeric validity while writing. Final relations
+//! resolve targets and value shapes against the actual owners with one marks scratch.
 
 use crate::animation::{AnimationExtrapolation, AnimationInterpolation, AnimationTimeDomain};
 
 use super::{StoredNodeIndex, TableRange, TextRange};
 
 pub(in crate::canonical_scene::store) mod build;
+pub(in crate::canonical_scene::store) mod error;
 pub(in crate::canonical_scene::store) mod validation;
 
 /// Zero-based logical row in GeometryStorage::mesh_instances. Unlike StoredNodeIndex,
@@ -36,9 +39,9 @@ pub(in crate::canonical_scene::store) struct StoredAnimationClip {
 
 /// Scalars are key-major, with cubic derivatives in separate pools in the declared
 /// time domain. No width, key-count, or scalar-kind tag duplicates the actual ranges.
-/// TRS width follows the target; morph width follows values.len()/times.len(). Central
-/// validation must additionally compare morph width with the targeted instance's
-/// actual logical-mesh morph definitions and verify cubic tangent presence and shape.
+/// The reader derives morph width from values.len()/times.len(). Final relations check
+/// value shape against TRS width or the targeted instance's actual logical morph
+/// definitions. Writers check cubic tangent presence and shape while writing pools.
 #[derive(Debug, Clone, Copy)]
 pub(in crate::canonical_scene::store) struct StoredAnimationChannel {
     pub(in crate::canonical_scene::store) source_index: u32,

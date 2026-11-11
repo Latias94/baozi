@@ -59,7 +59,6 @@ struct NodeSceneBuildFaults {
     appearance: Option<test_support::AppearanceBuildFault>,
     spatial: Option<test_support::SpatialBuildFault>,
     deformation: Option<test_support::DeformationBuildFault>,
-    animation: Option<test_support::AnimationBuildFault>,
     profile: profile::ProfileBuildFault,
     panic_central_validator: bool,
 }
@@ -72,7 +71,6 @@ impl NodeSceneBuildFaults {
             appearance: None,
             spatial: None,
             deformation: None,
-            animation: None,
             profile: profile::ProfileBuildFault::none(),
             panic_central_validator: false,
         }
@@ -113,13 +111,6 @@ impl NodeSceneBuildFaults {
         }
     }
 
-    const fn altered_animation(fault: test_support::AnimationBuildFault) -> Self {
-        Self {
-            animation: Some(fault),
-            ..Self::none()
-        }
-    }
-
     const fn minimal_fallback() -> Self {
         Self {
             panic_central_validator: true,
@@ -155,6 +146,10 @@ where
     Planning(#[source] StorePlanError),
     #[error("canonical Scene materialization rejected the sealed construction plan")]
     Materialization(#[source] E),
+    #[error("Scene relation workspace exceeds the configured limit")]
+    SceneRelations(#[source] SceneAuthoringAggregateError),
+    #[error("animation relations rejected the actual Scene tables")]
+    AnimationRelations(#[source] super::super::production::AnimationAuthoringSemanticError),
     #[error("central validation rejected the actual Scene tables")]
     CentralValidation,
     #[error("central validation of the materialized Scene was interrupted")]
@@ -172,10 +167,14 @@ where
             Self::AppearanceAuthoring(_) => NODE_SCENE_APPEARANCE_AUTHORING_REJECTION_CODE,
             Self::GeometryAuthoring(_) => NODE_SCENE_GEOMETRY_AUTHORING_REJECTION_CODE,
             Self::DeformationAuthoring(_) => NODE_SCENE_DEFORMATION_AUTHORING_REJECTION_CODE,
-            Self::AnimationAuthoring(_) => NODE_SCENE_ANIMATION_AUTHORING_REJECTION_CODE,
+            Self::AnimationAuthoring(_) | Self::AnimationRelations(_) => {
+                NODE_SCENE_ANIMATION_AUTHORING_REJECTION_CODE
+            }
             Self::ProfileOwnerCatalog(_) => NODE_SCENE_PROFILE_OWNER_CATALOG_REJECTION_CODE,
             Self::ProfileAuthoring(_) => NODE_SCENE_PROFILE_AUTHORING_REJECTION_CODE,
-            Self::Aggregate(_) => NODE_SCENE_AGGREGATE_AUTHORING_REJECTION_CODE,
+            Self::Aggregate(_) | Self::SceneRelations(_) => {
+                NODE_SCENE_AGGREGATE_AUTHORING_REJECTION_CODE
+            }
             Self::Planning(_) => NODE_SCENE_PLANNING_REJECTION_CODE,
             Self::Materialization(_) => NODE_SCENE_STORAGE_REJECTION_CODE,
             Self::CentralValidation => NODE_SCENE_BUILD_INVARIANT_CODE,

@@ -1,7 +1,7 @@
 mod node_scene;
 
 pub(in crate::canonical_scene::store) use super::typed_storage::animation::validation::{
-    AnimationMeteredCounts, AnimationValidationScratch, AnimationValidationScratchRequirements,
+    AnimationValidationScratch, AnimationValidationScratchRequirements,
 };
 pub(in crate::canonical_scene::store) use super::typed_storage::appearance::validation::AppearanceMeteredCounts;
 pub(in crate::canonical_scene::store) use super::typed_storage::deformation::validation::{
@@ -9,6 +9,6 @@ pub(in crate::canonical_scene::store) use super::typed_storage::deformation::val
     DeformationValidationScratchRequirements,
 };
 pub(in crate::canonical_scene::store) use node_scene::{
-    NodeSceneValidationProof, NodeSceneValidationScratch, ProfileMeteredCounts,
-    ProfileMeteredScratch, validate_scene_tables_metered,
+    NodeSceneValidationFailure, NodeSceneValidationProof, NodeSceneValidationScratch,
+    ProfileMeteredCounts, ProfileMeteredScratch, validate_scene_tables_metered,
 };
