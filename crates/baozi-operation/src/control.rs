@@ -308,10 +308,40 @@ impl Default for ProgressDeliveryLimits {
     }
 }
 
+// Only extension owners need implicit-drop containment; an absent owner does not enter it.
+pub(crate) struct OwnedExtension<T> {
+    value: Option<T>,
+}
+
+impl<T> OwnedExtension<T> {
+    fn new(value: T) -> Self {
+        Self { value: Some(value) }
+    }
+
+    pub(crate) fn as_ref(&self) -> Option<&T> {
+        self.value.as_ref()
+    }
+
+    fn dispose(mut self) -> Result<(), ()> {
+        match self.value.take() {
+            Some(value) => try_discard_extension(value),
+            None => Ok(()),
+        }
+    }
+}
+
+impl<T> Drop for OwnedExtension<T> {
+    fn drop(&mut self) {
+        if let Some(value) = self.value.take() {
+            discard_extension(value);
+        }
+    }
+}
+
 /// Live operation capabilities, separate from frozen semantic configuration.
 pub struct OperationControl<P, U> {
-    pub(crate) cancellation: Option<Arc<dyn CancellationSignal>>,
-    pub(crate) observer: Option<Box<dyn ProgressObserver<P, U>>>,
+    pub(crate) cancellation: Option<OwnedExtension<Arc<dyn CancellationSignal>>>,
+    pub(crate) observer: Option<OwnedExtension<Box<dyn ProgressObserver<P, U>>>>,
     pub(crate) deadline: Option<Instant>,
     pub(crate) progress_limits: ProgressDeliveryLimits,
     disposal_failure: Option<ControlCause>,
@@ -373,8 +403,10 @@ impl<P, U> OperationControl<P, U> {
 
     /// Replaces the no-op cancellation signal.
     pub fn with_cancellation(mut self, cancellation: impl CancellationSignal) -> Self {
-        if let Some(previous) = self.cancellation.replace(Arc::new(cancellation))
-            && try_discard_extension(previous).is_err()
+        if let Some(previous) = self
+            .cancellation
+            .replace(OwnedExtension::new(Arc::new(cancellation)))
+            && previous.dispose().is_err()
         {
             self.disposal_failure
                 .get_or_insert(ControlCause::CancellationSignalPanicked);
@@ -387,8 +419,10 @@ impl<P, U> OperationControl<P, U> {
         mut self,
         observer: impl ProgressObserver<P, U> + 'static,
     ) -> Self {
-        if let Some(previous) = self.observer.replace(Box::new(observer))
-            && try_discard_extension(previous).is_err()
+        if let Some(previous) = self
+            .observer
+            .replace(OwnedExtension::new(Box::new(observer)))
+            && previous.dispose().is_err()
         {
             self.disposal_failure
                 .get_or_insert(ControlCause::ObserverPanicked);
@@ -410,7 +444,7 @@ impl<P, U> OperationControl<P, U> {
 
     pub(crate) fn discard_cancellation(&mut self) {
         if let Some(cancellation) = self.cancellation.take()
-            && try_discard_extension(cancellation).is_err()
+            && cancellation.dispose().is_err()
         {
             self.disposal_failure
                 .get_or_insert(ControlCause::CancellationSignalPanicked);
@@ -427,13 +461,13 @@ impl<P, U> OperationControl<P, U> {
         let cancellation = self.cancellation.take();
         let observer = self.observer.take();
         if let Some(cancellation) = cancellation
-            && try_discard_extension(cancellation).is_err()
+            && cancellation.dispose().is_err()
         {
             self.disposal_failure
                 .get_or_insert(ControlCause::CancellationSignalPanicked);
         }
         if let Some(observer) = observer
-            && try_discard_extension(observer).is_err()
+            && observer.dispose().is_err()
         {
             self.disposal_failure
                 .get_or_insert(ControlCause::ObserverPanicked);
@@ -455,12 +489,16 @@ pub(crate) fn deliver_progress<P: 'static, U: 'static>(
     control: &mut OperationControl<P, U>,
     event: ProgressEvent<P, U>,
 ) -> Result<ProgressDecision, ControlCause> {
-    let Some(mut observer) = control.observer.take() else {
+    let Some(mut observer) = control
+        .observer
+        .take()
+        .and_then(|mut observer| observer.value.take())
+    else {
         return Ok(ProgressDecision::Continue);
     };
     match catch_unwind(AssertUnwindSafe(|| observer.observe(event))) {
         Ok(decision) => {
-            control.observer = Some(observer);
+            control.observer = Some(OwnedExtension::new(observer));
             Ok(decision)
         }
         Err(payload) => {
@@ -480,12 +518,6 @@ impl<P, U> Default for OperationControl<P, U> {
             progress_limits: ProgressDeliveryLimits::default(),
             disposal_failure: None,
         }
-    }
-}
-
-impl<P, U> Drop for OperationControl<P, U> {
-    fn drop(&mut self) {
-        let _ = self.dispose_extensions();
     }
 }
 

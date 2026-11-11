@@ -1014,7 +1014,11 @@ pub(crate) fn poll_operation_control<PP, U>(
     if let Some(cause) = control.disposal_failure().cloned() {
         return fail_operation_control(terminal, cause);
     }
-    let cancellation = control.cancellation.as_ref().map(Arc::clone);
+    let cancellation = control
+        .cancellation
+        .as_ref()
+        .and_then(|cancellation| cancellation.as_ref())
+        .map(Arc::clone);
     let cancelled = catch_unwind(move || cancellation.is_some_and(|signal| signal.is_cancelled()));
     let cancelled = match cancelled {
         Ok(cancelled) => cancelled,

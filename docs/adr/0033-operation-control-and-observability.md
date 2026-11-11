@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-10
-updated: 2026-11-03
+updated: 2026-11-11
 authors:
   - Codex
 decision_type: architecture
@@ -178,6 +178,15 @@ single-use: it delivers final progress, performs the mandatory poll, and dispose
 extension objects outside accounting guards. Disposal attempts both owners even when one destructor
 panics. A contained destructor failure is returned to the operation's existing cause selector before
 success, publication, or immutable evidence can be accepted.
+
+Each optional cancellation or observer extension owns its implicit-drop containment. The outer
+`OperationControl` uses ordinary field destruction; an absent extension does not invoke a
+generic outer disposal routine. Explicit replacement and terminal disposal take the same real
+owners and retain their original first failure in the control. Both owners are detached before
+explicit disposal starts, and both destructors are attempted independently. Implicit destruction
+uses the same panic-payload policy without manufacturing terminal evidence. Signal polling clones
+the original Arc, and progress delivery moves the original observer Box through its existing
+callback catch boundary; these owners are not copied or reallocated by the private wrapper.
 
 An accepted control gate may precede a later generation decision. Work remains ordinary-sealed at
 that point; a rejection can still activate the prequalified finite failure grant. Closing work is a
