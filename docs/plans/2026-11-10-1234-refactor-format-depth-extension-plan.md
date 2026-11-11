@@ -138,7 +138,8 @@ Publication, package uploads and a release decision remain outside this plan.
 - KTD26. **Borrow the declared GLB BIN prefix.** The primary snapshot already owns immutable BIN bytes. Normalization borrows the checked declared prefix, retaining source resource zero, selected scope and actual accessor/image bounds. The temporary full BIN allocation, copy and its DecodeWork disappear. The [qualification](../reviews/2026-11-11-borrowed-glb-bin.md) records repeatable 12 MiB import/pipeline improvements and about 12 MiB less whole-child peak RSS. A same-path baseline controls the linked-code effect found in the first comparison. The unchanged complete timing target remains open.
 - KTD27. **Price implicit default deformation before changing its representation.** The [attribution](../reviews/2026-11-11-default-deformation-attribution.md) confirms three authoring and three scratch backings for STL1 and OBJ1. The entire observed default authoring, preflight, retained write and central validation envelope is 9–13 µs across the sampled small and shared-GLB inputs. A virtual input would still require the retained writer and central validator; eliminating those rows too affects all geometry consumers and editors. No production default representation is introduced on this evidence.
 - KTD28. **Separate immutable policy values from live startup.** The [attribution](../reviews/2026-11-11-bootstrap-policy-attribution.md) finds about 11 µs of bootstrap, including about 2 µs of policy values and 7 µs of ledger catalog/backing construction. Preserve unique per-invocation authority and numeric state. Do not introduce a reusable authority or repeat the prior catalog/fixed-backing variants for this stage.
-- KTD29. **Test borrowing direct input for its synchronous import.** `read_bytes` receives an immutable caller slice, yet currently copies it into an accounted primary vector before parsing. Represent private input as a borrowed caller slice or an actual acquired file buffer, retaining both through parsing and source hashing and dropping that session view before final reporting. Keep logical PrimaryBytes/TotalAssetBytes caps, complete input manifest, source identity and owned output; only actual acquired storage pays physical live capacity. Preserve file IO and dependency ownership. Verify pointer identity and lifetime, the changed physical-budget boundary, all final cancellation/error contracts, and same-path ordinary A/B including the existing large GLB supplemental inputs. No benchmark work or clock moves.
+- KTD29. **Borrow direct input for its synchronous import.** `ae389ea` replaces the direct-byte primary allocation with a shared caller slice, retained through parsing and complete source hashing. File IO still owns its acquired buffer. Logical PrimaryBytes/TotalAssetBytes caps, fresh authority, the complete input manifest and owned output remain. The [qualification](../reviews/2026-11-11-borrowed-direct-input.md) records repeatable large-memory-input gains, source-matched final measurements and the explicit repeated-OBJ allocator-residency tradeoff. No benchmark work or clock moves.
+- KTD30. **Price complete-link optimization without changing the workload.** First build the accepted source with full LTO at the same absolute source path as its ThinLTO reference, retaining opt-level 3, one codegen unit, System, unwind behavior and all runtime contracts. Compare actual linked code and first-call ordinary endpoints, including large OBJ/GLB controls; smaller text alone is not a win. This is a build-profile experiment, not evidence that source validation disappeared. Change the root and both maintained consumer release profiles together only after a repeatable targeted gain with no unexplained affected regression; otherwise preserve ThinLTO. No dependency, prewarm, allocator substitution or clock change is included.
 
 ### High-Level Technical Design
 
@@ -748,6 +749,22 @@ GLB32. Keep the current production representation for this checkpoint. Continue 
 source-matched accounting of immutable request policy construction versus per-invocation
 domain, physical and numerical admission in tiny imports. A reusable request must preserve
 the real operation and cannot qualify by moving unchanged work outside the import clock.
+
+**Completed cutover: synchronous direct input.** KTD29 is retained at `ae389ea`. Its
+[final-source qualification](../reviews/2026-11-11-borrowed-direct-input.md) includes 3,679
+workspace tests, 78 doctests, strict lint/format, public consumers, actual package archives,
+two full 110-lane rounds and same-method Darwin RSS. The supplemental 12 MiB memory import
+improves by 0.689/0.765 ms, with about 12 MiB less whole-child peak RSS. A repeated-OBJ RSS
+increase is traced to unoccupied resident malloc-zone space; requested peak falls and live
+output is identical. It remains an explicit cost. The complete timing gate still fails in
+43/41 lanes, 41 repeated; U9 remains open.
+
+**Closed source/error-edge questions.** The [bounded review](../reviews/2026-11-11-import-preflight-and-error-edges.md)
+finds no next production experiment in sparse geometry preflight or the inspected import
+error constructors. Current built-ins never submit the sparse payload loop. The inspected
+small failure blocks already bypass success and do not require extra error-only code pages.
+Do not turn these observations into another proof layer or global cold annotation sweep.
+Continue with KTD30's isolated complete-link comparison before choosing another runtime rewrite.
 
 **Files:** New `tools/consumers/scene/fixtures/external-format/{Cargo.toml,src/lib.rs}` and original fixture bytes; `tools/consumers/scene/{Cargo.toml,Cargo.lock,src/custom_scene.rs,tests/contracts.rs}`; `scripts/check_packages.py`; `docs/contributing/{format-onboarding,package-consumer-checks}.md`, format/model/ADR documentation affected by U2–U8, `README.md`, `docs/roadmap.md`; new dated final comparison receipt and lane export under `docs/reviews/`.
 
