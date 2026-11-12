@@ -1446,3 +1446,19 @@ the existing canonical-byte pass to count inline data once. Migrate all three
 writer families and actual fixtures, then price normal endpoints against
 794eeab. Reject without repeated gains; do not add spill routes, another factory,
 ledger, proof or storage registry. The overall 1.2-times goal remains open.
+
+### Reject dense-only inline finite fields after actual implementation (2026-11-13)
+
+The eighteen-path candidate completes all three writer families, private common
+finite cursor, real backing plans, exact canonical bytes and fixture migration.
+715 Core tests and 797 Import/postprocess tests pass, along with strict Core
+lint/format and a zero-finding bounded physical review. The first eight-path
+ordinary comparison has zero repeated gains or regressions: Shared1024 import
+changes 3751.083 / 3820.584 to 3748.667 / 3769.000 us, within both IQRs. The
+[sixteen price rows and rejection](../reviews/2026-11-13-dense-inline.md)
+retain implementation and diagnostic limits. All eighteen owned paths are
+hash-checked and restored, including ADR changes; no inline cursor/storage route
+remains. No larger campaign is justified. Continue the newly located caller-local
+initial decoded-key admission batch using the existing ordered API, preserving
+the individual failing increments and all real work/control duties. This is
+unimplemented and has no performance result. Runtime 794eeab and goal stay open.
