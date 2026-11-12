@@ -925,3 +925,12 @@ Retain the local change without changing text/control/storage semantics. The
 rounds: 69/68 exceed 1.2x, 67 repeated; five separate Darwin RSS cases pass 3x. Current CPU
 sampling for shared GLB and tiny STL plus a bounded necessity audit of parser per-element terminal/
 session checks will decide the next intervention. A full record-cursor rewrite is still unmeasured.
+
+
+The pure scalar/admitted-vector preflight deletion is measured and rejected. Import 476, strict lint
+and formatting pass; two ordinary 55-path rounds pass all outputs/precision but establish zero repeated
+gains and one GLB32 extraction regression: 11.813/11.272 becomes 13.625/13.646 us. Reverse only the
+six exact owned source/test/ADR paths after matching candidate hashes; accepted `6ad747d` is restored.
+The [rejection report and 110 rows](../reviews/2026-11-12-parser-element-mutation.md) record actual
+medians. No new full campaign runs on the rejected binary. The semantic necessity audit remains
+an opportunity, not an adopted API. Follow the measured GLB charge/poll entry cost next.
