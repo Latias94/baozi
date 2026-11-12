@@ -1362,3 +1362,16 @@ to this rejected source. Continue the located consume call boundary, then the
 audited raw-only descendant index representation. The latter has no production
 consumer for 8,192 of Object4096's 8,270 rows, but no executed candidate or gain
 yet. The overall 1.2-times latency goal remains open.
+
+### Reject forced JSON consume inlining (2026-11-13)
+
+The one-attribute normal build removes the standalone consume symbol and all
+six calls from scan_string. Its named span grows 1388 to 1628 bytes. The first
+three-case Object-scaling comparison has zero repeated gains or regressions:
+Object4096 changes 803.833 / 797.667 to 779.125 / 793.083 us, within both IQRs;
+smaller cases have nominal increases. [The six rows and linked evidence](../reviews/2026-11-13-json-consume-inline.md)
+retain the result. The only owned source file is hash-checked and restored;
+no forced attribute remains, and no larger campaign is justified for it.
+Next apply and measure the separate consumer-free opaque descendant index cut
+when its isolated draft is ready, preserving the existing grammar and real
+control/limit duties. The accepted runtime remains 217c5a1; the goal stays open.
