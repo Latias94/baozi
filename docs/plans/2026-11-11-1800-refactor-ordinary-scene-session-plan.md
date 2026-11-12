@@ -994,3 +994,13 @@ gain is not attributed to this algorithm. All eight owned paths are hash-verifie
 preserve the failed candidate; no graph/count/fill implementation is adopted. Continue actual
 dependency-sharing and parser-work-necessity analysis, and separately qualify the bounded
 unescaped schema-key comparison. The1.2x timing goal remains open.
+
+The separate guarded schema-key byte comparison passes558glTFtests and strictlint/fmt but its
+two ordinary55rounds show zero repeated endpoint gains or regressions. GLB32import
+539.062/527.479 becomes548.083/547.125us against165.728/162.417us Assimp. Restore its two
+owned paths after candidate-hash checks; the [decision and110rows](../reviews/2026-11-12-schema-key-bytes.md)
+retain the counterexample and exact measurements. Next implement truthful Source dependencies
+through the existing provenance parent pool, eliminating repeated closure references at both
+producer and retained-owner boundaries. Direct attachment semantics change explicitly;
+Source identities/metadata and actual Operation meaning stay intact. Core/glTF drafts are isolated
+and have no compile/test/performance qualification yet. No repeated batching ABI experiment is reopened.
