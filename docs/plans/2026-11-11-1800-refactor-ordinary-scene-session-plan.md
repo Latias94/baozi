@@ -1261,3 +1261,29 @@ when shared contracts change or a concrete failure justifies them; complete them
 again for the final accepted state. Rebuilding every consumer and archive after
 each isolated byte-loop change is not an attribution step. Keep the ordinary
 paired comparisons, frozen source identities and actual correctness boundaries.
+
+### Current glTF CPU and rejected ASCII-run treatment (2026-11-13)
+
+Eight current-source public-import CPU roots complete successfully with exact
+exclusive leaf accounting. Visible string ancestry is 16.09% / 17.38% in
+Object4096 and 6.85% / 7.23% in Unique256. The
+[current attribution](../reviews/2026-11-13-post-lexical-gltf-cpu.md) separates
+scanner, typed decoder, geometry, format source-profile and Core profile work;
+it is hot diagnostic evidence, not cold latency or removable-time accounting.
+Assimp also uses DOM then typed objects, with scalar interpretation retained
+in the DOM; there is no established redundant whole parsing phase.
+
+The bounded ASCII-run candidate passes 563 glTF tests and strict lint/fmt,
+with zero concrete bounded source-review findings. Both fixed55, dependency8
+and object3 ordinary rounds have zero repeated gains or regressions. Object4096
+changes 851.271 to 806.604 us and 865.062 to 798.979 us, within paired IQRs;
+Unique256's 128.542 / 144.583 us nominal decreases are also within dispersion.
+The [rejection and 132 rows](../reviews/2026-11-13-json-ascii-runs.md) retain
+the exact result. Both owned source/test paths are hash-checked and restored.
+No new complete110/RSS claim belongs to this rejected implementation.
+
+Accepted runtime remains `8e2dbde`. Next audit the product necessity and real
+consumers of mandatory complete owner provenance, preserving actual resource
+identity, authorization, precision, raw payload and semantic error duties.
+Do not merely re-label existing source-sort/cache/executor experiments, or
+derive removal authority from a CPU percentage. The 1.2x goal remains open.
