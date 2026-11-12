@@ -1206,3 +1206,15 @@ The [252row decision](../reviews/2026-11-13-line-boundary-masks.md) retainsbothv
 All2ownedpaths arehashchecked/restoredtob7aa582; no maskstate ornewscanner remains.
 Next independentlycheckonefilepayload-independentfactorycode sharing,then bounded
 contiguousfinite-writer actions; nofull110/RSSonrejectedsource,goalopen.
+
+### Payload-independent factory helpers rejected (2026-11-13)
+
+Theonefiletwohelperextraction passes256Operationtests/strictlint/fmt. Actual
+linkedsharingexists:eightcallersperhelperaddress,twomonomorphspermethod;named
+factory/helper/wrapper/closure spansgrow159244→173028bytes. Both55fixed and8
+dependencyroundsfind0stablegains/losses;STL1import102.271→88.188us and
+105.167→104.166us. The [126row record](../reviews/2026-11-13-retained-factory-envelope.md)
+retainsstaticlimitsandordinarydata. Theoneownedfileishashchecked/restored;
+nohelpers/inlineattributesremain. Donotrevivethelargeexecutororinlinesweeps.
+Next qualify128scalarcontiguousfinitewriteactionswithactualreducedworkadmission;
+sourceprojectionfullprecheck/bounds/controlremain. Acceptedb7aa582andgoalopen.
