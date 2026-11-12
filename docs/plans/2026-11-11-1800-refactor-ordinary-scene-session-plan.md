@@ -823,3 +823,13 @@ and checked-record work together at the existing4096-byte frontiers, retaining e
 long atomic checked conversions and final control. No new frame/role/policy or unmetered scan is
 needed. This narrower source-backed candidate remains unimplemented and requires its own ordinary
 same-path comparison against the just-qualified borrowed-text executable.
+
+
+The checked-line byte-frontier batching variant is measured and rejected. Affected850 tests and
+strict lint/fmt pass; two ordinary55 rounds pass all semantics/precision but establish zero repeated
+separated gains and two repeated extraction losses. Grid32extract changes51.833/51.813→55.376/
+55.396us; grid128extract changes840.854/849.104→909.292/911.938us. Import improvements do not
+separate in both rounds. The exact two-file owned patch is reversed after candidate hash checks;
+the accepted runtime remains006793b. The [rejection record and110rows](../reviews/2026-11-12-borrowed-line-work-batches.md)
+preserve all absolute values. Proceed with the separately scoped canonical payload-release cut;
+do not retain the rejected work schedule or relabel its performance as accepted.
