@@ -1,5 +1,5 @@
 use baozi_operation::__retained_store_integration::authority::{
-    DirectStoreOperation, RetainedStorage, RetainedStoreSharePlan, StoreExecutionPolicy,
+    DirectStoreOperation, RetainedStorage, StoreExecutionPolicy,
 };
 use baozi_operation::{
     CancellationOrigin, CancellationSignal, CancellationToken, CapacityPlan, ControlCause,
@@ -84,7 +84,6 @@ fn direct_owner(
         )
         .unwrap(),
         account,
-        RetainedStoreSharePlan::new(Dimension::Records as usize, Dimension::Records as usize),
         StoreExecutionPolicy {
             work_dimension: Dimension::Records as usize,
             scratch_dimension: Dimension::AssetBytes as usize,

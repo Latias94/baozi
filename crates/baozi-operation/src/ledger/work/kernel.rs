@@ -4,7 +4,7 @@
 
 use super::{
     CounterClass, LedgerCause, LinearWorkCompletion, WorkDimensionState, WorkEntry, WorkHeader,
-    WorkLane, WorkPolicy,
+    WorkPolicy,
 };
 
 pub(crate) struct WorkView<'a, D> {
@@ -56,6 +56,7 @@ impl<D> WorkView<'_, D> {
         }
     }
 
+    #[cfg(test)]
     pub(in crate::ledger) fn reborrow(&mut self) -> WorkView<'_, D> {
         WorkView {
             rows: self.rows,
@@ -159,27 +160,17 @@ impl<D: Copy> WorkView<'_, D> {
         &mut self,
         positions: [usize; N],
         amounts: [u64; N],
-        lane: WorkLane,
     ) -> Result<WorkFrame<N>, LedgerCause<D>> {
         self.validate_positions(positions)?;
-        if lane == WorkLane::Producer && self.header.producer_open {
+        if self.header.producer_open {
             return Err(LedgerCause::InactiveLinearWorkPermit);
         }
         let totals = aggregate(self.rows, positions, amounts, CounterClass::Attempted)?;
-        let open_envelopes = self
-            .header
-            .open_envelopes
-            .checked_add(1)
-            .ok_or(LedgerCause::FinalSnapshotShapeMismatch)?;
         self.admit_observed_totals(positions, totals)?;
-        self.header.open_envelopes = open_envelopes;
-        if lane == WorkLane::Producer {
-            self.header.producer_open = true;
-        }
+        self.header.producer_open = true;
         Ok(WorkFrame {
             positions,
             remaining: amounts,
-            lane,
             active: true,
             faulted: false,
         })
@@ -297,7 +288,6 @@ pub(super) fn check_active_mode<D>(header: &WorkHeader) -> Result<(), LedgerCaus
 pub(crate) struct WorkFrame<const N: usize> {
     positions: [usize; N],
     pub(crate) remaining: [u64; N],
-    lane: WorkLane,
     pub(crate) active: bool,
     pub(crate) faulted: bool,
 }
@@ -344,7 +334,7 @@ impl<const N: usize> WorkFrame<N> {
             self.faulted = true;
             return LinearWorkCompletion::NotCompleted(cause);
         }
-        if !lane_is_open(state, self.lane) {
+        if !state.header.producer_open {
             state.header.integrity_fault = true;
             self.faulted = true;
             return LinearWorkCompletion::NotCompleted(LedgerCause::InactiveLinearWorkPermit);
@@ -442,7 +432,7 @@ impl<const N: usize> WorkFrame<N> {
             state.header.integrity_fault = true;
         }
         // Check the complete pending suffix before releasing any row or channel.
-        if !lane_is_open(state, self.lane)
+        if !state.header.producer_open
             || totals.iter().enumerate().any(|(index, amount)| {
                 state.rows[self.positions[index]].state.pending_consumed < *amount
             })
@@ -456,10 +446,7 @@ impl<const N: usize> WorkFrame<N> {
                 state.rows[self.positions[index]].state.pending_consumed -= amount;
             }
         }
-        state.header.open_envelopes -= 1;
-        if self.lane == WorkLane::Producer {
-            state.header.producer_open = false;
-        }
+        state.header.producer_open = false;
         self.active = false;
         Ok(())
     }
@@ -471,11 +458,11 @@ impl WorkFrame<1> {
         &'loan mut self,
         state: &'loan mut WorkView<'_, D>,
     ) -> Result<ReservedProducerRow<'loan, D>, LedgerCause<D>> {
-        if !self.active || self.faulted || self.lane != WorkLane::Producer {
+        if !self.active || self.faulted {
             return Err(LedgerCause::InactiveLinearWorkPermit);
         }
         state.validate_positions(self.positions)?;
-        if !lane_is_open(state, self.lane) {
+        if !state.header.producer_open {
             state.header.integrity_fault = true;
             self.faulted = true;
             return Err(LedgerCause::InactiveLinearWorkPermit);
@@ -507,12 +494,11 @@ impl WorkFrame<1> {
         &mut self,
         state: &mut WorkView<'_, D>,
     ) -> Result<(), LedgerCause<D>> {
-        if !self.active || self.faulted || self.lane != WorkLane::Producer || self.remaining != [0]
-        {
+        if !self.active || self.faulted || self.remaining != [0] {
             return Err(LedgerCause::InactiveLinearWorkPermit);
         }
         state.validate_positions(self.positions)?;
-        if !lane_is_open(state, self.lane) {
+        if !state.header.producer_open {
             state.header.integrity_fault = true;
             self.faulted = true;
             return Err(LedgerCause::InactiveLinearWorkPermit);
@@ -521,14 +507,6 @@ impl WorkFrame<1> {
         self.remaining = [1];
         Ok(())
     }
-}
-
-fn lane_is_open<D>(state: &WorkView<'_, D>, lane: WorkLane) -> bool {
-    state.header.open_envelopes != 0
-        && match lane {
-            WorkLane::Producer => state.header.producer_open,
-            WorkLane::Internal => true,
-        }
 }
 
 // Diagnostic closures only copy the addressed row's label; they never call user code.
@@ -666,13 +644,8 @@ pub(in crate::ledger) fn check_quiescent<D>(
     if header.integrity_fault {
         return Err(LedgerCause::FinalSnapshotShapeMismatch);
     }
-    if header.open_envelopes != 0
-        || header.producer_open
-        || rows.iter().any(|row| row.state.pending_consumed != 0)
-    {
-        return Err(LedgerCause::OutstandingLinearWorkPermits {
-            count: header.open_envelopes.max(1),
-        });
+    if header.producer_open || rows.iter().any(|row| row.state.pending_consumed != 0) {
+        return Err(LedgerCause::OutstandingLinearWorkPermits { count: 1 });
     }
     Ok(())
 }

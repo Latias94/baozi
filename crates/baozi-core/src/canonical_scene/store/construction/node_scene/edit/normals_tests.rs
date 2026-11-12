@@ -412,9 +412,7 @@ fn retain_controlled_edit(
     use crate::canonical_scene::store::construction::final_progress;
     use crate::canonical_scene::store::construction::node_scene::SceneCandidate;
     use crate::canonical_scene::store::construction::node_scene::edit::transaction::SceneEditRejection;
-    use baozi_operation::__retained_store_integration::authority::{
-        RetainedStoreSharePlan, StoreExecutionPolicy,
-    };
+    use baozi_operation::__retained_store_integration::authority::StoreExecutionPolicy;
     use baozi_operation::{DimensionPolicy, LedgerLimits};
 
     let dimension: usize = 0;
@@ -438,14 +436,9 @@ fn retain_controlled_edit(
         retained_dimension: dimension,
         semantic_bytes_dimension: None,
     };
-    let mut operation = SceneDirectOperation::try_new_derived(
-        control,
-        ledger,
-        pending.input.lineage(),
-        RetainedStoreSharePlan::new(dimension, dimension),
-        policy,
-    )
-    .expect("source-bound direct edit startup");
+    let mut operation =
+        SceneDirectOperation::try_new_derived(control, ledger, pending.input.lineage(), policy)
+            .expect("source-bound direct edit startup");
     let built = operation.with_output_execution_from(pending.input.lineage(), |execution| {
         before_retention();
         let work_started = execution.consumed_work()?;
@@ -536,7 +529,9 @@ fn assert_cancelled_edit(result: &RetainedEdit) {
             .as_ref()
             .dimension(0)
             .is_some_and(|dimension| {
-                dimension.attempted() > 0 && dimension.attempted() >= dimension.consumed()
+                // Entry cancellation can precede the first semantic action; owner cloning
+                // contributes no synthetic work to that genuine zero-length prefix.
+                dimension.attempted() >= dimension.consumed()
             })
     );
 }

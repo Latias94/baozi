@@ -2,8 +2,7 @@
 
 use super::{
     AccountPoisonReason, CanonicalLineageAuthority, FinalizationContainmentError,
-    PhysicalStorageAccount, PreparationFailureClass, PreparationFailureCode,
-    RetainedHandleSharePlan, RetainedWriterError,
+    PhysicalStorageAccount, PreparationFailureClass, PreparationFailureCode, RetainedWriterError,
 };
 use crate::coordinator::{OperationCoordinator, OperationPollCheckpoint};
 #[cfg(test)]
@@ -63,7 +62,6 @@ pub(crate) struct ExclusiveOperationParts<'op, O, PP, U, D> {
     pub(crate) ordinary: ExecutionOrdinaryStorage<'op, O, PP, U, D>,
     pub(crate) progress: crate::coordinator::OperationProgressFields<'op, PP, U>,
     pub(crate) account: &'op PhysicalStorageAccount,
-    pub(crate) share_work: RetainedHandleSharePlan,
 }
 
 /// One checked weighted-debt calculation for the exclusive runner and migration adapters.
@@ -108,9 +106,8 @@ where
     fn borrow_exclusive_parts<'loan>(
         &'loan mut self,
         account: &'loan PhysicalStorageAccount,
-        share_work: RetainedHandleSharePlan,
     ) -> Result<ExclusiveOperationParts<'loan, O, PP, U, D>, ExecutionError<D>> {
-        self.view().into_exclusive_parts(account, share_work)
+        self.view().into_exclusive_parts(account)
     }
 
     fn view(&mut self) -> OperationInvocationView<'_, O, PP, U, D> {

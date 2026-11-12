@@ -1,7 +1,7 @@
 //! Core fixtures use the same direct operation and owned terminal snapshot as import.
 
 use baozi_operation::__retained_store_integration::authority::{
-    RetainedStorage, RetainedStoreSharePlan, StoreExecutionPolicy,
+    RetainedStorage, StoreExecutionPolicy,
 };
 use baozi_operation::{
     DimensionPolicy, LedgerLimits, LedgerSnapshot, OperationControl, PhysicalStorageAccount,
@@ -80,13 +80,7 @@ impl<'input> NodeSceneTestTransaction<'input> {
     ) -> Result<Self, SceneConstructionStartError> {
         let construction = NodeSceneConstruction::try_new(input, validation_limits)?;
         let (ledger, policy) = execution_plan(limits)?;
-        let operation = SceneDirectOperation::try_new(
-            control,
-            ledger,
-            account,
-            RetainedStoreSharePlan::new(policy.work_dimension, policy.work_dimension),
-            policy,
-        )?;
+        let operation = SceneDirectOperation::try_new(control, ledger, account, policy)?;
         Ok(Self {
             operation,
             construction,
@@ -347,7 +341,6 @@ pub(in crate::canonical_scene::store) fn publish_space_edit_for_test(
         OperationControl::default(),
         ledger,
         input.as_node_scene().lineage(),
-        RetainedStoreSharePlan::new(policy.work_dimension, policy.work_dimension),
         policy,
     )
     .expect("direct space edit startup");

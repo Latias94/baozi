@@ -1,5 +1,5 @@
 use baozi_operation::__retained_store_integration::authority::{
-    DirectStoreOperation, RetainedStoreSharePlan, StoreExecutionPolicy,
+    DirectStoreOperation, StoreExecutionPolicy,
 };
 use baozi_operation::{
     DimensionPolicy, FinalProgress, LedgerLimits, OperationControl, OperationOwner,
@@ -89,14 +89,7 @@ fn test_owner(
         retained_dimension: dimension,
         semantic_bytes_dimension: Some(dimension),
     };
-    DirectStoreOperation::try_new(
-        OperationControl::default(),
-        limits,
-        account,
-        RetainedStoreSharePlan::new(dimension, dimension),
-        policy,
-    )
-    .unwrap()
+    DirectStoreOperation::try_new(OperationControl::default(), limits, account, policy).unwrap()
 }
 
 #[allow(

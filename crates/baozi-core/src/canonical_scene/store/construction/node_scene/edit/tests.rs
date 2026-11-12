@@ -160,7 +160,7 @@ use crate::canonical_scene::store::construction::{
     final_progress,
 };
 use baozi_operation::__retained_store_integration::authority::{
-    DirectStoreOperation, RetainedStorage, RetainedStoreSharePlan, StoreExecutionPolicy,
+    DirectStoreOperation, RetainedStorage, StoreExecutionPolicy,
 };
 use baozi_operation::{
     DimensionPolicy, LedgerLimits, LedgerSnapshot, OperationControl, StoreTerminalCause,
@@ -182,7 +182,6 @@ pub(super) fn direct_scene_edit_operation(
         TestDimension::SceneOutput,
         TestDimension::Work,
         TestDimension::OutcomeEvidence,
-        TestDimension::SharedHandles,
     ];
     let limits = LedgerLimits::new(
         8 << 20,
@@ -200,14 +199,9 @@ pub(super) fn direct_scene_edit_operation(
         retained_dimension: dimensions[1] as usize,
         semantic_bytes_dimension: None,
     };
-    let operation = EditOperation::try_new_derived(
-        control,
-        limits,
-        input.as_node_scene().lineage(),
-        RetainedStoreSharePlan::new(dimensions[4] as usize, dimensions[4] as usize),
-        policy,
-    )
-    .unwrap();
+    let operation =
+        EditOperation::try_new_derived(control, limits, input.as_node_scene().lineage(), policy)
+            .unwrap();
     (operation, policy, dimensions[3] as usize)
 }
 

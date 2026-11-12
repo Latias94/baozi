@@ -106,9 +106,8 @@ where
     pub(crate) fn into_exclusive_parts(
         self,
         account: &'loan PhysicalStorageAccount,
-        share_work: RetainedHandleSharePlan,
     ) -> Result<ExclusiveOperationParts<'loan, O, PP, U, D>, ExecutionError<D>> {
-        self.into_execution_parts(account, share_work, false)
+        self.into_execution_parts(account, false)
     }
 
     pub(crate) fn admit_service_work<const N: usize>(
@@ -173,15 +172,13 @@ where
     pub(crate) fn into_service_parts(
         self,
         account: &'loan PhysicalStorageAccount,
-        share_work: RetainedHandleSharePlan,
     ) -> Result<ExclusiveOperationParts<'loan, O, PP, U, D>, ExecutionError<D>> {
-        self.into_execution_parts(account, share_work, true)
+        self.into_execution_parts(account, true)
     }
 
     fn into_execution_parts(
         self,
         account: &'loan PhysicalStorageAccount,
-        share_work: RetainedHandleSharePlan,
         service: bool,
     ) -> Result<ExclusiveOperationParts<'loan, O, PP, U, D>, ExecutionError<D>> {
         let (poll, progress, ledger) = self.coordinator.into_exclusive_progress_and_ledger();
@@ -208,7 +205,6 @@ where
                 execution_state: &self.lifecycle.execution_state,
             },
             account,
-            share_work,
         })
     }
 }

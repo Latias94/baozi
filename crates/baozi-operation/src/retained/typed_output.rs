@@ -1,5 +1,6 @@
 //! Exact source identity and account-bound sharing of actual typed storage.
 
+use super::allocation::RetainedAllocation;
 use super::*;
 
 /// Inline account and exact publication identity carried by the domain's immutable output.
@@ -41,19 +42,13 @@ impl StoreOutputLineage {
         })
     }
 
-    #[allow(
-        clippy::result_large_err,
-        reason = "the sharing callback preserves the actual retained owner on failed completion"
-    )]
-    pub(crate) fn share_storage_with<T, D, W>(
+    pub(crate) fn share_storage_with<T, D>(
         &self,
         account: &PhysicalStorageAccount,
         source: &SharedRetainedStorage<T>,
-        admit: impl FnOnce() -> Result<W, RetainedWriterError<D>>,
     ) -> Result<SharedRetainedStorage<T>, RetainedWriterError<D>>
     where
         T: Send + Sync + 'static,
-        W: AdmittedShareWork<D>,
     {
         let preflight = account
             .try_begin_account_preflight()
@@ -64,14 +59,11 @@ impl StoreOutputLineage {
         let action = preflight
             .admit_action()
             .map_err(map_account_action_admission_error)?;
-        let admitted = admit()?;
-        action
-            .run(|_| admitted.try_share_storage(source))
-            .map_err(|failure| {
-                let (allocation, cause) = failure.into_parts();
-                drop(allocation);
-                RetainedWriterError::Ledger(cause)
+        Ok(action.run(|_| {
+            SharedRetainedStorage::from_allocation(RetainedAllocation {
+                inner: source.allocation().inner.share(),
             })
+        }))
     }
 
     pub(super) fn from_committed(account: PhysicalStorageAccount, set_id: RetainedSetId) -> Self {

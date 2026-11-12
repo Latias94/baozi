@@ -450,7 +450,7 @@ fn resource_closure_work_budget_fails_before_scope_or_dependency_io() -> TestRes
     // Calibrate the rejected hash admission after actual snapshot-storage setup. Check the
     // complete primary-byte action, so a failure in an earlier open/read is not a valid baseline.
     let mut calibration_options = sidecar_options();
-    calibration_options.limits.max_work_units = open_work + 2 + primary_bytes;
+    calibration_options.limits.max_work_units = open_work + primary_bytes - 1;
     let (calibration, diagnostics) = execute(calibration_options)?;
     assert!(diagnostics.is_empty());
     let calibration = expected_error(calibration)?;
@@ -458,7 +458,7 @@ fn resource_closure_work_budget_fails_before_scope_or_dependency_io() -> TestRes
         .ledger()
         .dimension(ImportDimension::WorkUnits)
         .unwrap();
-    assert!(work.attempted() >= open_work + 2);
+    assert!(work.attempted() >= open_work);
     assert_eq!(work.attempted() - work.consumed(), primary_bytes);
     let prefix = work.attempted();
     let mut options = sidecar_options();

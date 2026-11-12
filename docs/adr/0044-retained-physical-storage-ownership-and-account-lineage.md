@@ -183,11 +183,18 @@ Thread unwind by itself does not establish uncertain ownership; actual destructo
 existing containment path while preserving every possibly live charge.
 
 Import and postprocess use the same consuming `DirectStoreOperation`. Import owns its admitted
-account; a derived edit acquires a handle through the existing metered share kernel and binds the
+account; a derived edit acquires a handle through the original account health/action gate and binds the
 exact source identity. Candidate construction and typed evidence copying use that operation's
 original execution, ledger and control. Starting an edit creates no output lineage. An unchanged
 canonical invocation consumes `finish_without_output`, with the same work, cleanup, control and
 account checks, and creates neither generation nor lineage.
+
+Retained sharing directly clones the existing immutable owner after account/action membership
+checks. It does not create a two-role numerical sharing plan or a fallible completion protocol
+after the clone. Physical bytes, allocation counts, admitted owner lifetimes, poison linearization
+and pending-admission rollback remain on the actual account and lease. Domain work/count limits
+and bounded control still govern the surrounding loops; removing sharing micro-actions changes
+the public work vocabulary and exact limit boundary.
 
 Both changed completion paths dispose final control owners before generation reservation and final
 account eligibility. Eligibility and numerical commit share the actual account lock, with no

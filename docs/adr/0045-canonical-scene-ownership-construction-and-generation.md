@@ -406,10 +406,10 @@ attempt while retaining original primitive/corner or attribute/scalar/element co
 polling follow the same operation's bounded action frontier; deleted preparation scans do not keep
 their historical counts. Fresh and Space geometry, appearance and animation final relation work is
 derived from actual output rows per invocation instead of inherited scalar/layout schedules. Selected
-charges its actual writes, sharing and new profile relation closure; removed relation loops, sizing
+charges its actual writes and new profile relation closure; removed relation loops, sizing
 and scratch initialization contribute no attempted or consumed actions. The selected-edit
-`typed-scene-preparation-actions/v16` contract describes the concrete
-construction, relation, sharing and typed evidence actions.
+`typed-scene-preparation-actions/v17` contract describes the concrete
+construction, relation and typed evidence actions; retained handle cloning has no separate work units.
 
 A node-transform edit replaces its node table and shares the unchanged geometry, spatial,
 deformation, and animation owners and both appearance children.

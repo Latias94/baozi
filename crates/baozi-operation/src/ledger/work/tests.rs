@@ -69,8 +69,7 @@ fn direct_admission_checks_all_positions_before_mutating_work() {
         Err(LedgerCause::UnknownPosition { position: 2 })
     );
     assert!(matches!(
-        work.view()
-            .admit_observed([0, 2], [1, 1], WorkLane::Producer),
+        work.view().admit_observed([0, 2], [1, 1]),
         Err(LedgerCause::UnknownPosition { position: 2 })
     ));
     assert_eq!(counters::<2>(&work), [(0, 0, 0); 2]);
@@ -104,9 +103,7 @@ fn moving_state_preserves_exact_rows_and_outstanding_ownership() {
     {
         let positions = [0];
         let mut view = work.view();
-        let mut frame = view
-            .admit_observed(positions, [5], WorkLane::Producer)
-            .unwrap();
+        let mut frame = view.admit_observed(positions, [5]).unwrap();
         assert!(matches!(
             frame.complete_batch_with_outcome(&mut view, [2]),
             LinearWorkCompletion::Completed
@@ -124,7 +121,6 @@ fn moving_state_preserves_exact_rows_and_outstanding_ownership() {
             pending_consumed: 3,
         }
     );
-    assert_eq!(state.header.open_envelopes, 1);
     assert!(state.header.producer_open);
 }
 
@@ -205,8 +201,7 @@ fn direct_completion_accounts_for_other_frames_pending_capacity() {
     let mut frame = {
         let positions = [0];
         let mut view = work.view();
-        view.admit_observed(positions, [4], WorkLane::Producer)
-            .unwrap()
+        view.admit_observed(positions, [4]).unwrap()
     };
     let positions = [0];
     work.view().charge_attempted(positions, [2]).unwrap();
@@ -324,8 +319,7 @@ fn consumed_observation_retains_physical_prefix_on_pending_projection_failure() 
     let mut frame = {
         let positions = [0];
         let mut view = work.view();
-        view.admit_observed(positions, [4], WorkLane::Producer)
-            .unwrap()
+        view.admit_observed(positions, [4]).unwrap()
     };
     let positions = [0];
     assert_eq!(
@@ -391,9 +385,7 @@ fn repeated_duplicate_admission_uses_cumulative_rows_and_current_limits() {
     let mut work = owner([(1, 11, 11), (2, 20, 20)]);
     for _ in 0..3 {
         let mut view = work.view();
-        let mut frame = view
-            .admit_observed([1, 0, 0], [2, 2, 1], WorkLane::Internal)
-            .unwrap();
+        let mut frame = view.admit_observed([1, 0, 0], [2, 2, 1]).unwrap();
         frame
             .complete_batch_with_outcome(&mut view, [2, 2, 1])
             .into_result()
@@ -402,8 +394,7 @@ fn repeated_duplicate_admission_uses_cumulative_rows_and_current_limits() {
     }
     assert_eq!(counters(&work), [(9, 9, 0), (6, 6, 0)]);
     assert!(matches!(
-        work.view()
-            .admit_observed([1, 0, 0], [2, 2, 1], WorkLane::Internal),
+        work.view().admit_observed([1, 0, 0], [2, 2, 1]),
         Err(LedgerCause::LimitExceeded {
             class: CounterClass::Attempted,
             dimension: 1,
@@ -416,37 +407,12 @@ fn repeated_duplicate_admission_uses_cumulative_rows_and_current_limits() {
 }
 
 #[test]
-fn admission_uses_current_pending_and_current_policy() {
-    let mut work = owner([(1, 20, 20)]);
-    let mut frame = work
-        .view()
-        .admit_observed([0], [4], WorkLane::Internal)
-        .unwrap();
-    work.rows[0].policy.consumed_limit = 7;
-    assert!(matches!(
-        work.view()
-            .admit_observed([0, 0], [2, 2], WorkLane::Internal),
-        Err(LedgerCause::LimitExceeded {
-            class: CounterClass::Consumed,
-            dimension: 1,
-            value: 8,
-            limit: 7,
-        })
-    ));
-    assert_eq!(counters(&work), [(8, 0, 4)]);
-    assert_eq!(work.header.open_envelopes, 1);
-    frame.resolve(&mut work.view(), false).unwrap();
-    assert_eq!(counters(&work), [(8, 0, 0)]);
-    work.as_read().check_quiescent().unwrap();
-}
-
-#[test]
 fn admission_keeps_every_representable_attempt_and_prefers_attempted_failure() {
     let mut work = owner([(1, 20, 0), (2, 3, 3)]);
     let positions = [0, 1, 1];
     let mut view = work.view();
     assert!(matches!(
-        view.admit_observed(positions, [2, 3, 2], WorkLane::Producer),
+        view.admit_observed(positions, [2, 3, 2]),
         Err(LedgerCause::LimitExceeded {
             class: CounterClass::Attempted,
             dimension: 2,
@@ -455,7 +421,6 @@ fn admission_keeps_every_representable_attempt_and_prefers_attempted_failure() {
         })
     ));
     assert_eq!(row_counters(view.rows), [(2, 0, 0), (5, 0, 0)]);
-    assert_eq!(view.header.open_envelopes, 0);
     assert!(!view.header.producer_open);
     kernel::check_quiescent(view.rows, view.header).unwrap();
 }
@@ -466,7 +431,7 @@ fn consumed_admission_failure_keeps_attempts_without_claiming_a_lane() {
     let positions = [0, 0];
     let mut view = work.view();
     assert!(matches!(
-        view.admit_observed(positions, [2, 1], WorkLane::Producer),
+        view.admit_observed(positions, [2, 1]),
         Err(LedgerCause::LimitExceeded {
             class: CounterClass::Consumed,
             dimension: 1,
@@ -475,7 +440,6 @@ fn consumed_admission_failure_keeps_attempts_without_claiming_a_lane() {
         })
     ));
     assert_eq!(row_counters(view.rows), [(3, 0, 0)]);
-    assert_eq!(view.header.open_envelopes, 0);
     assert!(!view.header.producer_open);
     kernel::check_quiescent(view.rows, view.header).unwrap();
 }
@@ -488,14 +452,14 @@ fn admission_attempted_and_duplicate_overflow_are_atomic() {
     let mut view = work.view();
     view.rows[1].state.attempted = u64::MAX;
     assert!(matches!(
-        view.admit_observed(distinct, [3, 1], WorkLane::Internal),
+        view.admit_observed(distinct, [3, 1]),
         Err(LedgerCause::ArithmeticOverflow {
             class: CounterClass::Attempted,
             dimension: 2
         })
     ));
     assert!(matches!(
-        view.admit_observed(duplicate, [u64::MAX, 1], WorkLane::Internal),
+        view.admit_observed(duplicate, [u64::MAX, 1]),
         Err(LedgerCause::ArithmeticOverflow {
             class: CounterClass::Attempted,
             dimension: 1
@@ -512,14 +476,13 @@ fn admission_pending_overflow_does_not_commit_an_earlier_projection() {
     let mut view = work.view();
     view.rows[1].state.pending_consumed = u64::MAX;
     assert!(matches!(
-        view.admit_observed(positions, [3, 1], WorkLane::Internal),
+        view.admit_observed(positions, [3, 1]),
         Err(LedgerCause::ArithmeticOverflow {
             class: CounterClass::Consumed,
             dimension: 2
         })
     ));
     assert_eq!(row_counters(view.rows), [(0, 0, 0), (0, 0, u64::MAX)]);
-    assert_eq!(view.header.open_envelopes, 0);
 }
 
 #[test]
@@ -527,9 +490,7 @@ fn duplicate_batch_completion_and_resolution_preserve_exact_prefixes() {
     let mut work = owner([(1, 20, 20), (2, 20, 20)]);
     let positions = [1, 0, 1];
     let mut view = work.view();
-    let mut frame = view
-        .admit_observed(positions, [3, 4, 2], WorkLane::Producer)
-        .unwrap();
+    let mut frame = view.admit_observed(positions, [3, 4, 2]).unwrap();
     assert_eq!(row_counters(view.rows), [(4, 0, 4), (5, 0, 5)]);
     assert!(matches!(
         frame.complete_batch_with_outcome(&mut view, [1, 2, 1]),
@@ -548,9 +509,7 @@ fn completion_overrun_and_inactive_frame_do_not_advance_any_prefix() {
     let mut work = owner([(1, 20, 20)]);
     let positions = [0, 0];
     let mut view = work.view();
-    let mut frame = view
-        .admit_observed(positions, [2, 3], WorkLane::Producer)
-        .unwrap();
+    let mut frame = view.admit_observed(positions, [2, 3]).unwrap();
     assert!(matches!(
         frame.complete_batch_with_outcome(&mut view, [1, 4]),
         LinearWorkCompletion::NotCompleted(LedgerCause::InactiveLinearWorkPermit)
@@ -578,66 +537,11 @@ fn completion_overrun_and_inactive_frame_do_not_advance_any_prefix() {
 }
 
 #[test]
-fn internal_frames_compete_with_producer_and_retain_applied_limit_failures() {
-    let mut work = owner([(1, 20, 20)]);
-    let positions = [0];
-    let mut view = work.view();
-    let mut producer = view
-        .admit_observed(positions, [4], WorkLane::Producer)
-        .unwrap();
-    let mut internal = view
-        .admit_observed(positions, [2], WorkLane::Internal)
-        .unwrap();
-    assert!(matches!(
-        view.admit_observed(positions, [1], WorkLane::Producer),
-        Err(LedgerCause::InactiveLinearWorkPermit)
-    ));
-    assert_eq!(view.header.open_envelopes, 2);
-    view.charge_attempted(positions, [2]).unwrap();
-    view.complete_direct(positions, [2]).unwrap();
-    view.rows[0].policy.consumed_limit = 5;
-    assert!(matches!(
-        producer.complete_batch_with_outcome(&mut view, [2]),
-        LinearWorkCompletion::CompletedWithLedgerFailure(LedgerCause::LimitExceeded {
-            class: CounterClass::Consumed,
-            dimension: 1,
-            value: 8,
-            limit: 5,
-        })
-    ));
-    assert_eq!(producer.remaining, [2]);
-    assert!(producer.faulted);
-    assert_eq!(row_counters(view.rows), [(8, 4, 4)]);
-    assert!(matches!(
-        producer.complete_batch_with_outcome(&mut view, [1]),
-        LinearWorkCompletion::NotCompleted(LedgerCause::InactiveLinearWorkPermit)
-    ));
-    assert_eq!(producer.remaining, [2]);
-    assert_eq!(row_counters(view.rows), [(8, 4, 4)]);
-    producer.resolve(&mut view, false).unwrap();
-    assert!(matches!(
-        internal.complete_batch_with_outcome(&mut view, [1]),
-        LinearWorkCompletion::CompletedWithLedgerFailure(LedgerCause::LimitExceeded {
-            class: CounterClass::Consumed,
-            dimension: 1,
-            value: 6,
-            limit: 5,
-        })
-    ));
-    assert_eq!(internal.remaining, [1]);
-    internal.resolve(&mut view, false).unwrap();
-    assert_eq!(row_counters(view.rows), [(8, 5, 0)]);
-    kernel::check_quiescent(view.rows, view.header).unwrap();
-}
-
-#[test]
 fn grouped_applied_failure_advances_every_duplicate_and_dimension_together() {
     let mut work = owner([(90, 20, 20), (10, 20, 20)]);
     let positions = [1, 0, 1];
     let mut view = work.view();
-    let mut frame = view
-        .admit_observed(positions, [3, 4, 2], WorkLane::Internal)
-        .unwrap();
+    let mut frame = view.admit_observed(positions, [3, 4, 2]).unwrap();
     view.rows[0].policy.consumed_limit = 3;
     view.rows[1].policy.consumed_limit = 4;
     assert!(matches!(
@@ -662,9 +566,7 @@ fn corrupt_unrepresentable_group_completion_changes_no_counter_or_remaining() {
     let mut work = owner([(1, u64::MAX, u64::MAX), (2, u64::MAX, u64::MAX)]);
     let positions = [0, 1];
     let mut view = work.view();
-    let mut frame = view
-        .admit_observed(positions, [2, 1], WorkLane::Internal)
-        .unwrap();
+    let mut frame = view.admit_observed(positions, [2, 1]).unwrap();
     view.rows[1].state.consumed = u64::MAX;
     view.rows[1].state.attempted = u64::MAX;
     assert!(matches!(
@@ -697,9 +599,7 @@ fn fully_completed_unresolved_frame_keeps_ownership_after_metadata_leaves_scope(
     {
         let positions = [0];
         let mut view = work.view();
-        let mut frame = view
-            .admit_observed(positions, [0], WorkLane::Producer)
-            .unwrap();
+        let mut frame = view.admit_observed(positions, [0]).unwrap();
         for _ in 0..3 {
             frame.replenish_one(&mut view).unwrap();
             assert!(matches!(
@@ -724,35 +624,33 @@ fn fully_completed_unresolved_frame_keeps_ownership_after_metadata_leaves_scope(
 }
 
 #[test]
-fn zero_and_empty_envelopes_still_own_persistent_channels() {
+fn zero_and_empty_envelopes_each_own_the_single_producer_slot() {
     let mut work = owner([(1, 0, 0)]);
-    {
-        let positions = [0];
-        let empty_positions = [];
-        let mut view = work.view();
-        let mut zero = view
-            .admit_observed(positions, [0], WorkLane::Producer)
-            .unwrap();
-        let mut empty = view
-            .admit_observed(empty_positions, [], WorkLane::Internal)
-            .unwrap();
-        assert_eq!(zero.remaining, [0]);
-        assert_eq!(empty.remaining, []);
-        assert_eq!(
-            kernel::check_quiescent(view.rows, view.header),
-            Err(LedgerCause::OutstandingLinearWorkPermits { count: 2 })
-        );
-        empty.resolve(&mut view, false).unwrap();
-        zero.resolve(&mut view, false).unwrap();
-        kernel::check_quiescent(view.rows, view.header).unwrap();
-        let unresolved = view
-            .admit_observed(positions, [0], WorkLane::Producer)
-            .unwrap();
-        assert!(unresolved.active);
-    }
-    assert_eq!(counters(&work), [(0, 0, 0)]);
+    let mut view = work.view();
+    let mut zero = view.admit_observed([0], [0]).unwrap();
+    assert_eq!(zero.remaining, [0]);
+    assert!(matches!(
+        view.admit_observed([], []),
+        Err(LedgerCause::InactiveLinearWorkPermit)
+    ));
     assert_eq!(
-        work.as_read().check_quiescent(),
+        kernel::check_quiescent(view.rows, view.header),
+        Err(LedgerCause::OutstandingLinearWorkPermits { count: 1 })
+    );
+    zero.resolve(&mut view, false).unwrap();
+    let mut empty = view.admit_observed([], []).unwrap();
+    assert_eq!(empty.remaining, []);
+    assert_eq!(
+        kernel::check_quiescent(view.rows, view.header),
+        Err(LedgerCause::OutstandingLinearWorkPermits { count: 1 })
+    );
+    empty.resolve(&mut view, false).unwrap();
+    kernel::check_quiescent(view.rows, view.header).unwrap();
+    let unresolved = view.admit_observed([0], [0]).unwrap();
+    assert!(unresolved.active);
+    assert_eq!(row_counters(view.rows), [(0, 0, 0)]);
+    assert_eq!(
+        kernel::check_quiescent(view.rows, view.header),
         Err(LedgerCause::OutstandingLinearWorkPermits { count: 1 })
     );
 }
@@ -763,9 +661,7 @@ fn replenishment_keeps_one_envelope_and_records_each_immediate_prefix() {
     {
         let positions = [1];
         let mut view = work.view();
-        let mut frame = view
-            .admit_observed(positions, [0], WorkLane::Producer)
-            .unwrap();
+        let mut frame = view.admit_observed(positions, [0]).unwrap();
         for completed in [1, 2, 3] {
             frame.replenish_one(&mut view).unwrap();
             assert_eq!(frame.remaining, [1]);
@@ -789,11 +685,10 @@ fn replenishment_keeps_one_envelope_and_records_each_immediate_prefix() {
                 (completed, completed, 0)
             );
             assert_eq!(view.rows[0].state, WorkDimensionState::default());
-            assert_eq!(view.header.open_envelopes, 1);
             assert!(view.header.producer_open);
         }
         assert!(matches!(
-            view.admit_observed(positions, [0], WorkLane::Producer),
+            view.admit_observed(positions, [0]),
             Err(LedgerCause::InactiveLinearWorkPermit)
         ));
         frame.resolve(&mut view, false).unwrap();
@@ -818,16 +713,14 @@ fn rejected_refill_and_fresh_admission_keep_the_same_attempted_prefix() {
         let mut fresh = owner([(90, attempted, consumed)]);
         let fresh_positions = [0];
         let mut fresh_view = fresh.view();
-        let mut first = fresh_view
-            .admit_observed(fresh_positions, [1], WorkLane::Producer)
-            .unwrap();
+        let mut first = fresh_view.admit_observed(fresh_positions, [1]).unwrap();
         assert!(matches!(
             first.complete_batch_with_outcome(&mut fresh_view, [1]),
             LinearWorkCompletion::Completed
         ));
         first.resolve(&mut fresh_view, false).unwrap();
         assert!(matches!(
-            fresh_view.admit_observed(fresh_positions, [1], WorkLane::Producer),
+            fresh_view.admit_observed(fresh_positions, [1]),
             Err(cause) if cause == expected
         ));
         assert_eq!(row_counters(fresh_view.rows), [(2, 1, 0)]);
@@ -837,7 +730,7 @@ fn rejected_refill_and_fresh_admission_keep_the_same_attempted_prefix() {
         let sequence_positions = [0];
         let mut sequence_view = sequence.view();
         let mut frame = sequence_view
-            .admit_observed(sequence_positions, [1], WorkLane::Producer)
+            .admit_observed(sequence_positions, [1])
             .unwrap();
         assert!(matches!(
             frame.complete_batch_with_outcome(&mut sequence_view, [1]),
@@ -860,9 +753,7 @@ fn refill_overflow_keeps_the_last_representable_prefix_without_pending_credit() 
     let mut work = owner([(90, u64::MAX, u64::MAX)]);
     let positions = [0];
     let mut view = work.view();
-    let mut frame = view
-        .admit_observed(positions, [0], WorkLane::Producer)
-        .unwrap();
+    let mut frame = view.admit_observed(positions, [0]).unwrap();
     view.rows[0].state = WorkDimensionState {
         attempted: u64::MAX,
         consumed: u64::MAX,
@@ -882,49 +773,12 @@ fn refill_overflow_keeps_the_last_representable_prefix_without_pending_credit() 
 }
 
 #[test]
-fn refill_counts_internal_pending_and_current_policy_without_refunding_attempts() {
-    let mut work = owner([(90, 20, 20)]);
-    let positions = [0];
-    let mut view = work.view();
-    let mut producer = view
-        .admit_observed(positions, [1], WorkLane::Producer)
-        .unwrap();
-    assert!(matches!(
-        producer.complete_batch_with_outcome(&mut view, [1]),
-        LinearWorkCompletion::Completed
-    ));
-    let mut internal = view
-        .admit_observed(positions, [2], WorkLane::Internal)
-        .unwrap();
-    view.rows[0].policy.consumed_limit = 3;
-    assert_eq!(
-        producer.replenish_one(&mut view),
-        Err(LedgerCause::LimitExceeded {
-            class: CounterClass::Consumed,
-            dimension: 90,
-            value: 4,
-            limit: 3,
-        })
-    );
-    assert_eq!(producer.remaining, [0]);
-    assert_eq!(row_counters(view.rows), [(4, 1, 2)]);
-    producer.resolve(&mut view, false).unwrap();
-    assert_eq!(row_counters(view.rows), [(4, 1, 2)]);
-    assert_eq!(view.header.open_envelopes, 1);
-    internal.resolve(&mut view, false).unwrap();
-    assert_eq!(row_counters(view.rows), [(4, 1, 0)]);
-    kernel::check_quiescent(view.rows, view.header).unwrap();
-}
-
-#[test]
 fn position_validation_rechecks_revoked_mode_without_work() {
     for mode in [WorkMode::OrdinarySealed, WorkMode::Closed] {
         let mut work = owner([(10, 20, 20), (90, 20, 20)]);
         let positions = [1];
         let mut view = work.view();
-        let mut frame = view
-            .admit_observed(positions, [0], WorkLane::Producer)
-            .unwrap();
+        let mut frame = view.admit_observed(positions, [0]).unwrap();
         view.header.mode = mode;
         let expected = if mode == WorkMode::Closed {
             LedgerCause::PublicationAlreadyCompleted
@@ -940,24 +794,11 @@ fn position_validation_rechecks_revoked_mode_without_work() {
 }
 
 #[test]
-fn internal_and_faulted_frames_cannot_replenish() {
-    let mut work = owner([(90, 20, 20)]);
-    let internal_positions = [0];
-    let mut view = work.view();
-    let mut internal = view
-        .admit_observed(internal_positions, [0], WorkLane::Internal)
-        .unwrap();
-    assert_eq!(
-        internal.replenish_one(&mut view),
-        Err(LedgerCause::InactiveLinearWorkPermit)
-    );
-    internal.resolve(&mut view, false).unwrap();
+fn faulted_frames_cannot_replenish() {
     let mut work = owner([(90, 20, 20)]);
     let positions = [0];
     let mut view = work.view();
-    let mut frame = view
-        .admit_observed(positions, [1], WorkLane::Producer)
-        .unwrap();
+    let mut frame = view.admit_observed(positions, [1]).unwrap();
     view.rows[0].policy.consumed_limit = 0;
     assert!(matches!(
         frame.complete_batch_with_outcome(&mut view, [1]),
@@ -979,9 +820,7 @@ fn abandoned_resolution_releases_only_pending_and_faults_even_after_full_complet
     let mut work = owner([(1, 10, 10)]);
     let positions = [0, 0];
     let mut view = work.view();
-    let mut frame = view
-        .admit_observed(positions, [2, 3], WorkLane::Producer)
-        .unwrap();
+    let mut frame = view.admit_observed(positions, [2, 3]).unwrap();
     assert!(matches!(
         frame.complete_batch_with_outcome(&mut view, [1, 2]),
         LinearWorkCompletion::Completed
@@ -989,7 +828,6 @@ fn abandoned_resolution_releases_only_pending_and_faults_even_after_full_complet
     frame.resolve(&mut view, true).unwrap();
     assert!(!frame.active);
     assert_eq!(row_counters(view.rows), [(5, 3, 0)]);
-    assert_eq!(view.header.open_envelopes, 0);
     assert!(!view.header.producer_open);
     assert_eq!(
         kernel::check_quiescent(view.rows, view.header),
@@ -999,16 +837,13 @@ fn abandoned_resolution_releases_only_pending_and_faults_even_after_full_complet
     let mut work = owner([(1, 10, 10)]);
     let positions = [0];
     let mut view = work.view();
-    let mut frame = view
-        .admit_observed(positions, [2], WorkLane::Internal)
-        .unwrap();
+    let mut frame = view.admit_observed(positions, [2]).unwrap();
     assert!(matches!(
         frame.complete_batch_with_outcome(&mut view, [2]),
         LinearWorkCompletion::Completed
     ));
     frame.resolve(&mut view, true).unwrap();
     assert_eq!(row_counters(view.rows), [(2, 2, 0)]);
-    assert_eq!(view.header.open_envelopes, 0);
     assert_eq!(
         kernel::check_quiescent(view.rows, view.header),
         Err(LedgerCause::FinalSnapshotShapeMismatch)
@@ -1021,8 +856,7 @@ fn work_integrity_allows_pending_work_without_quiescence() {
     let mut frame = {
         let positions = [0];
         let mut view = work.view();
-        view.admit_observed(positions, [3], WorkLane::Producer)
-            .unwrap()
+        view.admit_observed(positions, [3]).unwrap()
     };
     work.check_integrity().unwrap();
     assert_eq!(
@@ -1040,10 +874,7 @@ fn work_integrity_allows_pending_work_without_quiescence() {
 fn work_integrity_retains_header_fault_after_pending_cleanup() {
     let mut work = owner([(1, 10, 10)]);
     let positions = [0];
-    let mut frame = work
-        .view()
-        .admit_observed(positions, [3], WorkLane::Producer)
-        .unwrap();
+    let mut frame = work.view().admit_observed(positions, [3]).unwrap();
     work.header.integrity_fault = true;
     assert_eq!(
         work.check_integrity(),
@@ -1052,7 +883,6 @@ fn work_integrity_retains_header_fault_after_pending_cleanup() {
     frame.resolve(&mut work.view(), false).unwrap();
     assert!(!frame.active);
     assert_eq!(counters(&work), [(3, 0, 0)]);
-    assert_eq!(work.header.open_envelopes, 0);
     assert!(!work.header.producer_open);
     assert_eq!(
         work.check_integrity(),
@@ -1088,23 +918,14 @@ fn numeric_view_mutates_only_its_borrowed_rows_and_header() {
 }
 
 #[test]
-fn invalid_positions_and_open_count_overflow_do_not_change_numeric_rows() {
+fn invalid_positions_on_empty_work_do_not_change_numeric_rows() {
     let mut empty = WorkState::<u8>::new(Vec::new());
     assert_eq!(
         empty.view().validate_positions([0]),
         Err(LedgerCause::UnknownPosition { position: 0 })
     );
+    assert!(empty.rows.is_empty());
     empty.as_read().check_quiescent().unwrap();
-    let mut work = owner([(1, 10, 10)]);
-    let mut view = work.view();
-    view.header.open_envelopes = u64::MAX;
-    assert!(matches!(
-        view.admit_observed([0], [2], WorkLane::Internal),
-        Err(LedgerCause::FinalSnapshotShapeMismatch)
-    ));
-    assert_eq!(row_counters(view.rows), [(0, 0, 0)]);
-    assert_eq!(view.header.open_envelopes, u64::MAX);
-    assert!(!view.header.producer_open);
 }
 
 #[test]
@@ -1373,7 +1194,7 @@ fn numeric_interfaces_accept_labels_without_debug_equality_or_ordering() {
     assert!(work.view().complete_observed([0], [1]).is_ok());
     {
         let mut view = work.view();
-        let Ok(mut frame) = view.admit_observed([0], [1], WorkLane::Producer) else {
+        let Ok(mut frame) = view.admit_observed([0], [1]) else {
             panic!("valid opaque work envelope was rejected");
         };
         {

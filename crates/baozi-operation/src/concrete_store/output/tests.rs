@@ -240,7 +240,6 @@ fn foreign_candidate_is_rejected_on_the_same_account_with_identical_labels() {
         OperationControl::default(),
         direct_limits(32),
         &lineage,
-        RetainedStoreSharePlan::new(keys.share_dimension, keys.share_dimension),
         execution_policy(keys),
     )
     .unwrap();
@@ -306,7 +305,6 @@ fn shared_typed_owner_survives_the_source_result_lineage_and_snapshot() {
             OperationControl::default(),
             direct_limits(32),
             &lineage,
-            RetainedStoreSharePlan::new(keys.share_dimension, keys.share_dimension),
             execution_policy(keys),
         )
         .unwrap();
@@ -559,7 +557,6 @@ fn retained_names_charge_semantic_bytes_once_and_unconfigured_dimension_skips() 
             OperationControl::default(),
             direct_limits(32),
             test_account(&factory),
-            RetainedStoreSharePlan::new(keys.share_dimension, keys.share_dimension),
             policy,
         )
         .unwrap();
@@ -608,7 +605,6 @@ fn retained_names_budget_rejects_before_physical_admission_and_prepare() {
         OperationControl::default(),
         direct_limits(3),
         test_account(&factory),
-        RetainedStoreSharePlan::new(keys.share_dimension, keys.share_dimension),
         policy,
     )
     .unwrap();

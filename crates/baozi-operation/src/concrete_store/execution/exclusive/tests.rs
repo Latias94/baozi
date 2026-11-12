@@ -19,8 +19,6 @@ impl CancellationSignal for HostPolls {
 #[derive(Clone, Copy)]
 struct HostStorageKeys {
     dimension: usize,
-    share_dimension: usize,
-
     missing_dimension: usize,
 }
 
@@ -46,8 +44,6 @@ fn with_cancellable_operation(
         &polls,
         HostStorageKeys {
             dimension: keys.dimension,
-            share_dimension: keys.share_dimension,
-
             missing_dimension: keys.unregistered_dimension,
         },
     );
@@ -97,10 +93,7 @@ fn host_completion_failure_cleans_the_suffix_and_preserves_completed_work() {
         let storage = &mut parts.ordinary.storage;
         let failure = parts.ordinary.failure;
         let execution_state = parts.ordinary.execution_state;
-        let frame = exclusive
-            .work
-            .admit_observed([key], [4], WorkLane::Producer)
-            .unwrap();
+        let frame = exclusive.work.admit_observed([key], [4]).unwrap();
         // The joint policy installs the tighter limit before reporting the pending-work violation.
         assert!(
             exclusive
@@ -111,7 +104,6 @@ fn host_completion_failure_cleans_the_suffix_and_preserves_completed_work() {
             work: &mut exclusive.work,
 
             frame,
-            admitted: [4],
             failure,
             execution_state,
             boundary: None,
@@ -145,15 +137,11 @@ fn unapplied_completion_failure_has_no_invented_consumption_and_no_later_abandon
         let exclusive = &mut parts.work;
         let failure = parts.ordinary.failure;
         let execution_state = parts.ordinary.execution_state;
-        let frame = exclusive
-            .work
-            .admit_observed([key], [1], WorkLane::Producer)
-            .unwrap();
+        let frame = exclusive.work.admit_observed([key], [1]).unwrap();
         let mut host = ActionHost {
             work: &mut exclusive.work,
 
             frame,
-            admitted: [1],
             failure,
             execution_state,
             boundary: None,
@@ -183,31 +171,23 @@ fn real_import_boundary_defers_only_unclassified_unwind_and_caught_return_is_sti
         let execution_state = parts.ordinary.execution_state;
         let boundary = StoreImporterBoundary::default();
         assert!(boundary.begin());
-        let first = exclusive
-            .work
-            .admit_observed([key], [1], WorkLane::Producer)
-            .unwrap();
+        let first = exclusive.work.admit_observed([key], [1]).unwrap();
         let mut host = ActionHost {
             work: &mut exclusive.work,
 
             frame: first,
-            admitted: [1],
             failure,
             execution_state,
             boundary: Some(&boundary),
         };
         host.complete([1]).unwrap();
         host.finish().unwrap();
-        let frame = exclusive
-            .work
-            .admit_observed([key], [1], WorkLane::Producer)
-            .unwrap();
+        let frame = exclusive.work.admit_observed([key], [1]).unwrap();
         let unwind = catch_unwind(AssertUnwindSafe(|| {
             let _host = ActionHost {
                 work: &mut exclusive.work,
 
                 frame,
-                admitted: [1],
                 failure,
                 execution_state,
                 boundary: Some(&boundary),
@@ -250,15 +230,11 @@ fn cleanup_fault_precedes_later_import_disposition_and_preserves_the_actual_pref
         failure.set(Some(PreparationFailureCode::ledger()));
         let boundary = StoreImporterBoundary::default();
         assert!(boundary.begin());
-        let frame = exclusive
-            .work
-            .admit_observed([key], [2], WorkLane::Producer)
-            .unwrap();
+        let frame = exclusive.work.admit_observed([key], [2]).unwrap();
         let mut host = ActionHost {
             work: &mut exclusive.work,
 
             frame,
-            admitted: [2],
             failure,
             execution_state,
             boundary: Some(&boundary),
@@ -585,7 +561,6 @@ fn invalid_service_storage_position_fails_before_side_effects() {
                 let observation = context.storage_observation(keys.dimension)?;
                 let before_live = observation.live_bytes(context);
                 let before_work = context.work_counters(key)?;
-                let before_share_work = context.work_counters(keys.share_dimension)?;
                 let before_account = context.parts.account.snapshot();
                 let before_debt = context.parts.ordinary.debt.get();
                 let before_polls = polls.load(Ordering::SeqCst);
@@ -593,10 +568,6 @@ fn invalid_service_storage_position_fails_before_side_effects() {
                 assert_eq!(result.as_ref().err(), Some(&expected));
                 assert_eq!(observation.live_bytes(context), before_live);
                 assert_eq!(context.work_counters(key)?, before_work);
-                assert_eq!(
-                    context.work_counters(keys.share_dimension)?,
-                    before_share_work
-                );
                 assert_eq!(context.parts.account.snapshot(), before_account);
                 assert_eq!(context.parts.ordinary.debt.get(), before_debt);
                 assert_eq!(polls.load(Ordering::SeqCst), before_polls);
@@ -859,7 +830,7 @@ fn progress_borrows_storage_without_resolving_the_actual_pending_work_frame() {
                     .parts
                     .work
                     .work
-                    .admit_observed([key], [2], WorkLane::Producer)
+                    .admit_observed([key], [2])
                     .map_err(StoreRuntimeError::Ledger)?;
                 frame
                     .complete_batch_with_outcome(&mut context.parts.work.work, [1])

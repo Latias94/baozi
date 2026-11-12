@@ -108,9 +108,8 @@ fn requests<'a>(count: usize) -> Vec<SceneGeometryReplacement<'a>> {
         .collect()
 }
 
-// Work is measured only around retention, after derived-operation startup. Each new retained
-// owner shares its account handle; each unchanged field shares its storage handle. Both cost
-// one reference clone plus one typed-handle action, independent of backing allocation count.
+// Retention work counts directory and payload writes. Sharing account or storage handles
+// adds no numerical work, including during derived-operation startup.
 fn retain(
     plan: GeometrySelectionPlan<'_>,
     lineage: &StoreOutputLineage,
@@ -123,6 +122,7 @@ fn retain(
     let (output, work) = operation
         .with_output_execution_from(lineage, |execution| {
             let before = execution.consumed_work()?;
+            assert_eq!(before, 0, "derived startup must not charge work");
             let output = plan.retain(execution)?;
             Ok::<_, StoreRuntimeError<fixtures::Dimension>>((
                 output,
@@ -187,7 +187,7 @@ fn planning_admits_only_directory_and_changed_fields_without_future_scalar_write
     let (retained, _lineage, work) = retain(plan, &source.lineage);
     let output = retained.as_ref();
     // New directory and Normal owners; shared Position and topology storage handles.
-    assert_eq!(work, plan.work() + 2 * (2 + 2));
+    assert_eq!(work, plan.work());
     assert!(planning.completed < plan.work());
     assert!(std::ptr::eq(
         output.attributes[0].payload.as_ref(),
@@ -236,7 +236,7 @@ fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
         let (retained, _lineage, work) = retain(plan, &source.lineage);
         let output = retained.as_ref();
         // One new directory owner, count Normal owners, and count shared Position handles.
-        assert_eq!(work, plan.work() + 2 * (1 + 2 * count as u64));
+        assert_eq!(work, plan.work());
         check_relations(output);
         if let Some(work) = previous {
             assert!(plan.work() <= work * 4);
@@ -290,7 +290,7 @@ fn lowering_checks_exact_strip_parity_and_fan_origin_rotation() {
         let (retained, _lineage, work) = retain(plan, &source.lineage);
         let output = retained.as_ref();
         // New directory and index-topology owners; one shared Position handle.
-        assert_eq!(work, plan.work() + 2 * (2 + 1));
+        assert_eq!(work, plan.work());
         assert!(source.primitives.topologies().contains(topology));
         assert!(
             output
@@ -680,10 +680,7 @@ fn unchanged_topology_shares_exact_presence_and_outlives_the_source_directory() 
         let (retained, lineage, work) = retain(plan, &source.lineage);
         let output = retained.as_ref();
         // One new directory owner; Position and any present topology share storage handles.
-        assert_eq!(
-            work,
-            plan.work() + 2 * (2 + u64::from(source.primitives[0].topology_payload().is_some()))
-        );
+        assert_eq!(work, plan.work());
         assert_eq!(output.primitives[0].indices(), indices);
         assert_eq!(output.primitives[0].polygon_face_sizes(), sizes);
         match (
@@ -762,7 +759,7 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
         let (retained, _lineage, work) = retain(plan, &source.lineage);
         let output = retained.as_ref();
         // New directory and Tangent owners; Position, three Normals, and UV share five handles.
-        assert_eq!(work, plan.work() + 2 * (2 + 5));
+        assert_eq!(work, plan.work());
         check_relations(output);
         let Payload::DenseF64(values) = output.attributes[4].payload.as_ref() else {
             panic!()
@@ -843,7 +840,7 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
     let (retained, lineage, work) = retain(plan, &source.lineage);
     let output = retained.as_ref();
     // New directory, topology, and three projected payload owners; two Vertex fields share handles.
-    assert_eq!(work, plan.work() + 2 * (5 + 2));
+    assert_eq!(work, plan.work());
     for index in 0..2 {
         assert!(std::ptr::eq(
             output.attributes[index].payload.as_ref(),

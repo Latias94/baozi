@@ -4,8 +4,7 @@ use std::convert::Infallible;
 use std::ops::Deref;
 
 use baozi_operation::__retained_store_integration::authority::{
-    DirectStoreOperation, RetainedStoreSharePlan, SharedRetainedStorage, StoreExecutionPolicy,
-    StoreOutputLineage,
+    DirectStoreOperation, SharedRetainedStorage, StoreExecutionPolicy, StoreOutputLineage,
 };
 use baozi_operation::{
     CapacityPlan, DimensionPolicy, FinalProgress, LedgerLimits, OperationControl,
@@ -74,14 +73,7 @@ pub(in crate::canonical_scene::store) fn fixture_operation() -> FixtureOperation
     let account = factory
         .try_create_account(PhysicalStorageAccountLimits::new(u64::MAX, u64::MAX).unwrap())
         .unwrap();
-    DirectStoreOperation::try_new(
-        OperationControl::default(),
-        limits(),
-        account,
-        RetainedStoreSharePlan::new(Dimension::Work as usize, Dimension::Work as usize),
-        policy(),
-    )
-    .unwrap()
+    DirectStoreOperation::try_new(OperationControl::default(), limits(), account, policy()).unwrap()
 }
 
 pub(in crate::canonical_scene::store) fn derived(source: &StoreOutputLineage) -> FixtureOperation {
@@ -92,14 +84,7 @@ pub(in crate::canonical_scene::store) fn derived_with_control(
     source: &StoreOutputLineage,
     control: OperationControl<SceneConstructionPhase, SceneConstructionUnit>,
 ) -> FixtureOperation {
-    DirectStoreOperation::try_new_derived(
-        control,
-        limits(),
-        source,
-        RetainedStoreSharePlan::new(Dimension::Work as usize, Dimension::Work as usize),
-        policy(),
-    )
-    .unwrap()
+    DirectStoreOperation::try_new_derived(control, limits(), source, policy()).unwrap()
 }
 
 pub(in crate::canonical_scene::store) fn finish_output<T>(

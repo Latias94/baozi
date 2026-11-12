@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use baozi_operation::__retained_store_integration::authority::{
-    DirectStoreOperation, RetainedStoreSharePlan, StoreExecutionPolicy,
+    DirectStoreOperation, StoreExecutionPolicy,
 };
 use baozi_operation::{
     CancellationOrigin, ControlCause, DimensionPolicy, LedgerLimits, LedgerSnapshot,
@@ -71,14 +71,7 @@ fn operation(
     };
     let factory = test_factory();
     let account = test_account(&factory, 256);
-    let operation = DirectStoreOperation::try_new(
-        control,
-        limits,
-        account,
-        RetainedStoreSharePlan::new(Dimension::Work as usize, Dimension::Work as usize),
-        policy,
-    )
-    .unwrap();
+    let operation = DirectStoreOperation::try_new(control, limits, account, policy).unwrap();
     (factory, operation)
 }
 
@@ -312,7 +305,6 @@ fn direct_generation_callback_panic_keeps_original_payload_and_burns_generation(
         OperationControl::default(),
         limits,
         scene.as_node_scene().lineage(),
-        RetainedStoreSharePlan::new(Dimension::Work as usize, Dimension::Work as usize),
         policy,
     )
     .unwrap();

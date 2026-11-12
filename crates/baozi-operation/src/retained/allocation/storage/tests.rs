@@ -3,8 +3,8 @@ use crate::CapacityPlan;
 use crate::ledger::{DimensionPolicy, Ledger, LedgerLimits, LedgerTestProbe};
 use crate::retained::allocation::test_retained_final_owner_allocator_entries;
 use crate::retained::{
-    AccountPoisonEvidence, AdmittedRetainedShareWork, PhysicalStorageAccountFactory,
-    PhysicalStorageAccountFactoryLimits, PhysicalStorageAccountLimits,
+    AccountPoisonEvidence, PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
+    PhysicalStorageAccountLimits,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -46,10 +46,7 @@ fn shared_typed_table_keeps_one_charge_and_one_backing_after_source_first_drop()
     let mut reservation = ledger.reserve(0, bytes).unwrap();
     let probe = ledger.test_shared_probe();
     let mut admission = account
-        .try_admit_retained(
-            AdmissionCharge::new(bytes, 2),
-            AdmittedRetainedShareWork { private: () },
-        )
+        .try_admit_retained(AdmissionCharge::new(bytes, 2))
         .unwrap();
     let lease = RetainedStorageLease::from_admission(&mut admission);
     let mut source = lease
@@ -58,8 +55,15 @@ fn shared_typed_table_keeps_one_charge_and_one_backing_after_source_first_drop()
         .with_attribution(reservation.take_storage_owner());
     drop(reservation);
     source.prepare_retained_output().unwrap();
-    let derived =
-        SharedRetainedStorage::from_allocation(source.allocation().share_after_test_admission());
+    let lineage = crate::retained::StoreOutputLineage::from_committed(
+        account.share_after_test_admission().unwrap(),
+        crate::retained::try_next_retained_set_id().unwrap(),
+    );
+    let shares = source.allocation().share_call_count();
+    let derived = lineage
+        .share_storage_with::<_, Dimension>(&account, &source)
+        .unwrap();
+    assert_eq!(source.allocation().share_call_count(), shares + 1);
     assert!(std::ptr::eq(source.as_ref(), derived.as_ref()));
     assert_eq!(account.snapshot().live_retained_bytes(), bytes);
     assert_eq!(account.snapshot().live_retained_allocations(), 2);
@@ -74,6 +78,7 @@ fn shared_typed_table_keeps_one_charge_and_one_backing_after_source_first_drop()
     assert_eq!(snapshot.dimension(0).unwrap().current_live_bytes(), 0);
     drop(ledger);
     assert!(!probe.is_available());
+    drop(lineage);
     drop(source);
     assert_eq!(derived.as_ref(), &vec![7; 127]);
     assert_eq!(account.snapshot().live_retained_bytes(), bytes);
@@ -96,10 +101,7 @@ fn empty_typed_table_charges_only_its_actual_shared_header() {
     let bytes = SharedRetainedStorage::<Vec<u8>>::header_bytes().unwrap();
     let mut reservation = ledger.reserve(0, bytes).unwrap();
     let mut admission = account
-        .try_admit_retained(
-            AdmissionCharge::new(bytes, 1),
-            AdmittedRetainedShareWork { private: () },
-        )
+        .try_admit_retained(AdmissionCharge::new(bytes, 1))
         .unwrap();
     let mut storage = RetainedStorageLease::from_admission(&mut admission)
         .try_bind_shared(Vec::<u8>::new())
@@ -148,10 +150,7 @@ fn shared_header_allocation_failure_drops_payload_before_refund_or_retains_poiso
             panic_on_drop,
         };
         let mut admission = account
-            .try_admit_retained(
-                AdmissionCharge::new(bytes, 1),
-                AdmittedRetainedShareWork { private: () },
-            )
+            .try_admit_retained(AdmissionCharge::new(bytes, 1))
             .unwrap();
         let lease = RetainedStorageLease::from_admission(&mut admission);
         crate::retained::fail_next_final_owner_allocation();
@@ -228,9 +227,7 @@ fn ordinary_drop_destroys_storage_before_releasing_its_charge() {
     let observed = AtomicU64::new(0);
     let drops = AtomicU64::new(0);
     let charge = plan;
-    let mut admission = account
-        .try_admit_retained(charge, AdmittedRetainedShareWork { private: () })
-        .unwrap();
+    let mut admission = account.try_admit_retained(charge).unwrap();
     let storage = RetainedStorageLease::from_admission(&mut admission).bind(ObserveDrop {
         bytes: try_bytes(capacity),
         account: &account,
@@ -261,9 +258,7 @@ fn healthy_storage_uses_the_same_release_path_during_host_unwind() {
     let drops = AtomicU64::new(0);
     let charge = plan;
     let result = catch_unwind(AssertUnwindSafe(|| {
-        let mut admission = account
-            .try_admit_retained(charge, AdmittedRetainedShareWork { private: () })
-            .unwrap();
+        let mut admission = account.try_admit_retained(charge).unwrap();
         let _storage = RetainedStorageLease::from_admission(&mut admission).bind(ObserveDrop {
             bytes: try_bytes(capacity),
             account: &account,
@@ -290,9 +285,7 @@ fn explicit_cleanup_reports_storage_failure_and_keeps_its_charge() {
     let observed = AtomicU64::new(0);
     let drops = AtomicU64::new(0);
     let charge = plan;
-    let mut admission = account
-        .try_admit_retained(charge, AdmittedRetainedShareWork { private: () })
-        .unwrap();
+    let mut admission = account.try_admit_retained(charge).unwrap();
     let storage = RetainedStorageLease::from_admission(&mut admission).bind(ObserveDrop {
         bytes: try_bytes(capacity),
         account: &account,
@@ -327,9 +320,7 @@ fn move_and_cleanup_do_not_allocate_a_shared_final_owner() {
     let charge = plan;
     let mut reservation = ledger.reserve(0, charge.bytes).unwrap();
     let probe = ledger.test_shared_probe();
-    let mut admission = account
-        .try_admit_retained(charge, AdmittedRetainedShareWork { private: () })
-        .unwrap();
+    let mut admission = account.try_admit_retained(charge).unwrap();
     let allocator_entries = test_retained_final_owner_allocator_entries();
     let storage = RetainedStorageLease::from_admission(&mut admission)
         .bind(try_bytes(capacity))
@@ -382,9 +373,7 @@ fn attributed_inline_drop_preserves_payload_order_rollback_and_poison_containmen
         let observed_physical = AtomicU64::new(0);
         let observed_attribution = AtomicU64::new(0);
         let drops = AtomicU64::new(0);
-        let mut admission = account
-            .try_admit_retained(charge, AdmittedRetainedShareWork { private: () })
-            .unwrap();
+        let mut admission = account.try_admit_retained(charge).unwrap();
         let mut storage = RetainedStorageLease::from_admission(&mut admission)
             .bind(AttributedDrop {
                 _value: ObserveDrop {

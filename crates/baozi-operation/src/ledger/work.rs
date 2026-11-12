@@ -51,15 +51,8 @@ pub(super) enum WorkMode {
     Closed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WorkLane {
-    Producer,
-    Internal,
-}
-
 pub(super) struct WorkHeader {
     pub(super) mode: WorkMode,
-    pub(super) open_envelopes: u64,
     pub(super) producer_open: bool,
     pub(super) integrity_fault: bool,
 }
@@ -68,7 +61,6 @@ impl WorkHeader {
     pub(super) const fn new() -> Self {
         Self {
             mode: WorkMode::Ordinary,
-            open_envelopes: 0,
             producer_open: false,
             integrity_fault: false,
         }
@@ -104,32 +96,6 @@ impl<D> WorkState<D> {
             rows: &self.rows,
             header: &self.header,
         }
-    }
-}
-
-pub(crate) struct InternalWork<'op, D> {
-    pub(super) state: WorkView<'op, D>,
-}
-
-impl<'op, D> InternalWork<'op, D> {
-    pub(super) fn new(state: WorkView<'op, D>) -> Self {
-        Self { state }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn loan(&mut self) -> InternalWork<'_, D> {
-        InternalWork::new(self.state.reborrow())
-    }
-
-    pub(super) fn read_state(&self) -> WorkReadView<'_, D> {
-        self.state.as_read()
-    }
-
-    pub(crate) fn reborrow(&mut self) -> Result<super::ExclusiveWork<'_, D>, LedgerCause<D>> {
-        self.read_state().check_integrity()?;
-        Ok(super::ExclusiveWork {
-            work: self.state.reborrow(),
-        })
     }
 }
 

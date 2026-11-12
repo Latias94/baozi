@@ -1,3 +1,4 @@
+use super::super::map_account_action_admission_error;
 use super::*;
 
 pub(crate) struct DirectOperation<O, PP, U, D>
@@ -9,7 +10,6 @@ where
 {
     common: OperationInvocation<O, PP, U, D>,
     account: PhysicalStorageAccount,
-    share_work: RetainedHandleSharePlan,
 }
 
 pub(crate) struct DirectOperationFinished<T, G> {
@@ -29,9 +29,7 @@ where
     pub(crate) fn try_new(
         control: OperationControl<PP, U>,
         limits: LedgerLimits<D>,
-
         account: PhysicalStorageAccount,
-        share_work: RetainedHandleSharePlan,
     ) -> Result<Self, LedgerCause<D>> {
         Ok(Self {
             common: OperationInvocation {
@@ -39,16 +37,13 @@ where
                 lifecycle: InvocationLifecycle::new(CanonicalLineageAuthority::fresh()),
             },
             account,
-            share_work,
         })
     }
 
     pub(crate) fn try_new_derived(
         control: OperationControl<PP, U>,
         limits: LedgerLimits<D>,
-
         source: &super::super::StoreOutputLineage,
-        share_work: RetainedHandleSharePlan,
     ) -> Result<Self, RetainedWriterError<D>> {
         let mut common = OperationInvocation {
             coordinator: OperationCoordinator::try_new(control, limits)
@@ -58,23 +53,14 @@ where
         common
             .lifecycle
             .bind_output_source(source.account(), source)?;
-        let account = {
-            let (mut work, _) = common
-                .coordinator
-                .retained_ledger_mut()
-                .view()
-                .into_internal();
-            super::super::operation_start::try_share_account(
-                &mut work,
-                source.account(),
-                share_work,
-            )?
-        };
-        Ok(Self {
-            common,
-            account,
-            share_work,
-        })
+        let action = source
+            .account()
+            .try_admit_account_action()
+            .map_err(map_account_action_admission_error)?;
+        let account = action.run(|account| PhysicalStorageAccount {
+            inner: account.inner.share(),
+        });
+        Ok(Self { common, account })
     }
 
     pub(crate) fn account(&self) -> &PhysicalStorageAccount {
@@ -165,8 +151,7 @@ where
         &mut self,
     ) -> Result<ExclusiveOperationParts<'_, O, PP, U, D>, ExecutionError<D>> {
         self.common.preflight_exclusive()?;
-        self.common
-            .borrow_exclusive_parts(&self.account, self.share_work)
+        self.common.borrow_exclusive_parts(&self.account)
     }
 
     pub(crate) fn service_parts(
@@ -177,9 +162,7 @@ where
             &self.common.lifecycle.execution_state,
             || self.common.coordinator.recorded_control_cause(),
         )?;
-        self.common
-            .view()
-            .into_service_parts(&self.account, self.share_work)
+        self.common.view().into_service_parts(&self.account)
     }
 
     pub(crate) fn admit_service_work<const N: usize>(
@@ -358,8 +341,8 @@ where
 mod tests {
     use super::*;
     use crate::concrete_store::{
-        DirectStoreOperation, RetainedStoreSharePlan, StoreExecutionPolicy,
-        StorePreparationFailureClass, StorePrepareError, StoreRuntimeError, StoreTerminalCause,
+        DirectStoreOperation, StoreExecutionPolicy, StorePreparationFailureClass,
+        StorePrepareError, StoreRuntimeError, StoreTerminalCause,
     };
     use crate::{PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits};
 
@@ -399,7 +382,6 @@ mod tests {
             OperationControl::default(),
             limits(),
             account,
-            RetainedHandleSharePlan::new(0, 0),
         )
         .unwrap()
         .finish(Some(()), None, progress(), Some(|| Ok(7)))
@@ -408,21 +390,17 @@ mod tests {
         drop(source.snapshot);
         let requests = super::super::super::test_retained_set_id_requests();
         let shares = lineage.account().share_call_count();
-        let denied = DirectOperation::<Owner, Progress, Progress, _>::try_new_derived(
+        let derived = DirectOperation::<Owner, Progress, Progress, _>::try_new_derived(
             OperationControl::default(),
             LedgerLimits::new(4096, [(1_u8, DimensionPolicy::counter(1, 1))].into_iter()).unwrap(),
             &lineage,
-            RetainedHandleSharePlan::new(0, 0),
-        );
-        assert!(matches!(
-            denied,
-            Err(RetainedWriterError::Ledger(LedgerCause::LimitExceeded {
-                value: 2,
-                limit: 1,
-                ..
-            }))
-        ));
-        assert_eq!(lineage.account().share_call_count(), shares);
+        )
+        .unwrap();
+        assert!(derived.account().is_same_account(lineage.account()));
+        assert_eq!(lineage.account().share_call_count(), shares + 1);
+        let work = derived.dimension(0).unwrap();
+        assert_eq!((work.attempted(), work.consumed()), (0, 0));
+        drop(derived);
         assert_eq!(
             super::super::super::test_retained_set_id_requests(),
             requests
@@ -441,7 +419,6 @@ mod tests {
                     )
                     .unwrap(),
                     &lineage,
-                    RetainedStoreSharePlan::new(0, 0),
                     StoreExecutionPolicy {
                         work_dimension: 0,
                         scratch_dimension: 1,
@@ -460,9 +437,7 @@ mod tests {
                     actions.work_counters(0)
                 })
                 .unwrap();
-            assert!(initial.0 >= 2);
-            assert_eq!(initial.0, initial.1);
-            assert_eq!(initial.2, 0);
+            assert_eq!(initial, (0, 0, 0));
             let finished = derived.finish_without_output(None, progress()).unwrap();
             assert!(finished.output.is_none());
             assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
@@ -501,7 +476,6 @@ mod tests {
                 )
                 .unwrap(),
                 account,
-                RetainedStoreSharePlan::new(1, 1),
                 StoreExecutionPolicy {
                     work_dimension: 1,
                     scratch_dimension: 0,
@@ -588,7 +562,6 @@ mod tests {
             )
             .unwrap(),
             account,
-            RetainedStoreSharePlan::new(1, 1),
             StoreExecutionPolicy {
                 work_dimension: 1,
                 scratch_dimension: 0,
@@ -631,7 +604,6 @@ mod tests {
                 OperationControl::default(),
                 limits,
                 account,
-                RetainedHandleSharePlan::new(0, 0),
             )
             .unwrap();
             let ledger = owner.common.coordinator.retained_ledger_mut();

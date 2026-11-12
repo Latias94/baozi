@@ -13,19 +13,16 @@ impl crate::CancellationSignal for Polls {
 
 #[test]
 fn startup_rejects_invalid_positions_without_running_control_callbacks() {
-    for role in 0..6 {
+    for role in 0..4 {
         let factory = test_factory();
         let keys = test_keys();
         let invalid = keys.unregistered_dimension;
         let mut policy = execution_policy(keys);
-        let mut share = RetainedStoreSharePlan::new(keys.share_dimension, keys.share_dimension);
         match role {
             0 => policy.work_dimension = invalid,
             1 => policy.scratch_dimension = invalid,
             2 => policy.retained_dimension = invalid,
             3 => policy.semantic_bytes_dimension = Some(invalid),
-            4 => share = RetainedStoreSharePlan::new(invalid, keys.share_dimension),
-            5 => share = RetainedStoreSharePlan::new(keys.share_dimension, invalid),
             _ => unreachable!(),
         }
         let polls = Arc::new(AtomicUsize::new(0));
@@ -37,13 +34,8 @@ fn startup_rejects_invalid_positions_without_running_control_callbacks() {
                 observed.fetch_add(1, Ordering::SeqCst);
                 crate::ProgressDecision::Continue
             });
-        let result = TestOperation::try_new(
-            control,
-            direct_limits(8),
-            test_account(&factory),
-            share,
-            policy,
-        );
+        let result =
+            TestOperation::try_new(control, direct_limits(8), test_account(&factory), policy);
         assert_eq!(
             result.err(),
             Some(StoreRuntimeError::Ledger(LedgerCause::UnknownPosition {
@@ -66,11 +58,11 @@ fn initial_storage_rejects_invalid_positions_before_work_or_physical_admission()
         8,
     );
     let before_account = operation.account().snapshot();
-    let before_share = operation
+    let before_work = operation
         .raw
         .as_ref()
         .unwrap()
-        .dimension(keys.share_dimension);
+        .dimension(keys.work_dimension);
     let result = operation.reserve_initial_storage(keys.unregistered_dimension, 8, 1);
     assert_eq!(
         result.as_ref().err(),
@@ -84,8 +76,8 @@ fn initial_storage_rejects_invalid_positions_before_work_or_physical_admission()
             .raw
             .as_ref()
             .unwrap()
-            .dimension(keys.share_dimension),
-        before_share
+            .dimension(keys.work_dimension),
+        before_work
     );
     assert_eq!(polls.load(Ordering::SeqCst), 0);
     drop(result);

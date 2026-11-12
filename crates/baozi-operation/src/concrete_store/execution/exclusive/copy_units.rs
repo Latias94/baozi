@@ -68,10 +68,7 @@ impl<
             ),
             None => runtime_ledger(
                 self.parts.ordinary.failure,
-                self.parts
-                    .work
-                    .work
-                    .admit_observed([position], [1], WorkLane::Producer),
+                self.parts.work.work.admit_observed([position], [1]),
             )
             .map(|frame| *pending = Some(frame)),
         };

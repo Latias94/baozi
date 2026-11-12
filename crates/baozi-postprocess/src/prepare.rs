@@ -950,7 +950,7 @@ mod work_budget_tests {
         let generation = scene.generation();
         let options = TrianglePreparationOptions {
             budgets: PostProcessBudgets {
-                max_work_actions: 10,
+                max_work_actions: 6,
                 ..Default::default()
             },
             ..Default::default()
@@ -980,14 +980,14 @@ mod work_budget_tests {
         };
         assert_eq!(*value, limit + 1);
         // Lookup and effect discovery completed two actions before this canonical budget.
-        assert_eq!(*limit, 8);
+        assert_eq!(*limit, 4);
         let resources = failure
             .resources()
             .expect("startup admitted the actual terminal snapshot");
         assert_eq!(*dimension, PostProcessDimension::Work);
         assert!(std::error::Error::source(failure.cause()).is_some());
-        assert_eq!(resources.attempted_work_actions(), 11);
-        assert_eq!(resources.consumed_work_actions(), 10);
+        assert_eq!(resources.attempted_work_actions(), 7);
+        assert_eq!(resources.consumed_work_actions(), 6);
         assert_eq!(resources.current_live_bytes(), 0);
         assert_eq!(resources.active_reservations(), 0);
     }

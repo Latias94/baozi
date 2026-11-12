@@ -66,8 +66,8 @@ fn check_direct_output_state<D: Copy>(
 mod tests {
     use super::*;
     use crate::retained::{
-        AdmittedShareWork, PhysicalStorageAccount, PhysicalStorageAccountFactory,
-        PhysicalStorageAccountLimits, RetainedStorage, reserve_exclusive_backing,
+        PhysicalStorageAccount, PhysicalStorageAccountFactory, PhysicalStorageAccountLimits,
+        RetainedStorage, reserve_exclusive_backing,
     };
 
     struct Owner;
@@ -92,23 +92,6 @@ mod tests {
         .unwrap()
     }
 
-    // Physical-lifetime fixtures do not exercise the separately tested share-work adapter.
-    struct FixtureShare;
-
-    impl AdmittedShareWork<usize> for FixtureShare {
-        fn complete_reference_clone(&mut self) -> Result<(), LedgerCause<usize>> {
-            Ok(())
-        }
-
-        fn complete_typed_handle(self) -> Result<(), LedgerCause<usize>> {
-            Ok(())
-        }
-
-        fn finish_partial(self) -> Result<(), LedgerCause<usize>> {
-            Ok(())
-        }
-    }
-
     #[allow(
         clippy::result_large_err,
         reason = "the fixture uses the existing allocation-free retained writer error"
@@ -119,10 +102,7 @@ mod tests {
     ) -> (RetainedStorage<Vec<u8>>, LiveReservation<Owner, usize>) {
         let mut view = ledger.view();
         let (mut attribution, lease) =
-            reserve_exclusive_backing(&mut view.storage_view(), account, BYTES, 7, 1, || {
-                Ok(FixtureShare)
-            })
-            .unwrap();
+            reserve_exclusive_backing(&mut view.storage_view(), account, BYTES, 7, 1).unwrap();
         let storage = lease.bind(vec![42; 7]);
         attribution.retain_for_output().unwrap();
         (storage, attribution)
@@ -148,7 +128,6 @@ mod tests {
                 state.retained_output_reservations,
                 state.publication,
                 ledger.work.header.mode,
-                ledger.work.header.open_envelopes,
                 ledger.work.header.producer_open,
                 ledger.work.header.integrity_fault,
             )
@@ -171,7 +150,6 @@ mod tests {
                 state.retained_output_reservations,
                 state.publication,
                 ledger.work.header.mode,
-                ledger.work.header.open_envelopes,
                 ledger.work.header.producer_open,
                 ledger.work.header.integrity_fault,
             ),
@@ -265,11 +243,7 @@ mod tests {
             let mut ledger = ledger();
             let account = account();
             let retained = retained_output(&mut ledger, &account);
-            let mut frame = ledger
-                .work
-                .view()
-                .admit_observed([WORK], [1], WorkLane::Producer)
-                .unwrap();
+            let mut frame = ledger.work.view().admit_observed([WORK], [1]).unwrap();
             if complete {
                 frame
                     .complete_batch_with_outcome(&mut ledger.work.view(), [1])

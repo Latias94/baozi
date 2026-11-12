@@ -176,11 +176,13 @@ fn retained_admission_accepts_exact_limits_and_rejects_excess() {
     assert_eq!(retained.allocation().charged_bytes(), outer + 11);
     assert_eq!(retained.allocation().charged_allocations(), 2);
     assert_eq!(account.snapshot().live_retained_bytes(), outer + 11);
+    let shares = account.share_call_count();
     assert!(matches!(
         retain(&account, empty_plan(), 9_u64),
         Err(RetainedAllocationError::ByteLimitExceeded { .. })
             | Err(RetainedAllocationError::AllocationLimitExceeded { .. })
     ));
+    assert_eq!(account.share_call_count(), shares);
 
     drop(retained);
     assert_eq!(account.snapshot().live_retained_bytes(), 0);
@@ -238,18 +240,21 @@ fn shared_handles_observe_one_latched_first_event_and_exact_event_count() {
 }
 
 #[test]
-fn an_admitted_typed_lease_can_bind_after_poison_but_a_later_admission_is_rejected() {
+fn an_admitted_account_action_can_retain_after_poison_but_a_later_admission_is_rejected() {
     let factory = account_factory(1);
     let account = account(&factory, 4096, 8);
     let bytes = SharedRetainedStorage::<u64>::header_bytes().unwrap();
-    let mut admission = account
-        .try_admit_retained(
-            AdmissionCharge::new(bytes, 1),
-            AdmittedRetainedShareWork { private: () },
-        )
-        .unwrap();
+    let action = account.try_admit_account_action().unwrap();
+    let shares = account.share_call_count();
     let quarantine = account.record_poison(AccountPoisonReason::OwnershipGraphUnverified);
+    let mut admission = account
+        .try_admit_retained_after_action(action, AdmissionCharge::new(bytes, 1))
+        .unwrap();
+    assert_eq!(account.share_call_count(), shares + 1);
     let poisoned = account.snapshot();
+    assert_eq!(poisoned.live_retained_bytes(), bytes);
+    assert_eq!(poisoned.live_retained_allocations(), 1);
+    assert_eq!(poisoned.poison_event_count(), 1);
     assert_eq!(
         Some(quarantine.first_poison_evidence()),
         poisoned.first_poison_evidence()
@@ -267,6 +272,37 @@ fn an_admitted_typed_lease_can_bind_after_poison_but_a_later_admission_is_reject
     drop(storage);
     assert_eq!(account.snapshot().live_retained_bytes(), 0);
     assert_eq!(account.snapshot().live_retained_allocations(), 0);
+}
+
+#[test]
+fn a_foreign_account_action_is_rejected_before_charging_or_cloning() {
+    let factory = account_factory(2);
+    let first = account(&factory, 4096, 8);
+    let second = account(&factory, 4096, 8);
+    let action = first.try_admit_account_action().unwrap();
+    let first_before = first.snapshot();
+    let first_shares = first.share_call_count();
+    let second_shares = second.share_call_count();
+
+    let result = second.try_admit_retained_after_action(action, AdmissionCharge::new(7, 1));
+    assert!(matches!(
+        result,
+        Err(RetainedAllocationError::AccountPoisoned(_))
+    ));
+    drop(result);
+    assert_eq!(first.snapshot(), first_before);
+    assert_eq!(first.share_call_count(), first_shares);
+    assert_eq!(second.share_call_count(), second_shares);
+    let rejected = second.snapshot();
+    assert_eq!(rejected.live_retained_bytes(), 0);
+    assert_eq!(rejected.live_retained_allocations(), 0);
+    assert_eq!(rejected.poison_event_count(), 1);
+    assert_eq!(
+        rejected
+            .first_poison_evidence()
+            .map(AccountPoisonEvidence::reason),
+        Some(AccountPoisonReason::OwnershipGraphUnverified)
+    );
 }
 
 #[test]
@@ -304,7 +340,7 @@ fn pending_single_rollback_underflow_records_one_in_domain_counter_fault() {
     let account = account(&factory, 4_096, 8);
     let charge = AdmissionCharge::new(1, 1);
     let admission = account
-        .try_admit_retained(charge, AdmittedRetainedShareWork { private: () })
+        .try_admit_retained(charge)
         .unwrap_or_else(|_| panic!("single pending charge must admit"));
     {
         let mut state = lock_recovering_poison(&account.inner.value().linear);

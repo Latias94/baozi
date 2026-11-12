@@ -116,13 +116,8 @@ pub(super) fn validate_rows<D>(
     if header.integrity_fault {
         return Err(LedgerCause::FinalSnapshotShapeMismatch);
     }
-    if header.open_envelopes != 0
-        || header.producer_open
-        || rows.iter().any(|row| row.state.pending_consumed != 0)
-    {
-        return Err(LedgerCause::OutstandingLinearWorkPermits {
-            count: header.open_envelopes.max(1),
-        });
+    if header.producer_open || rows.iter().any(|row| row.state.pending_consumed != 0) {
+        return Err(LedgerCause::OutstandingLinearWorkPermits { count: 1 });
     }
     if rows.len() != dimensions || dimensions != staging {
         return Err(LedgerCause::FinalSnapshotShapeMismatch);

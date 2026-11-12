@@ -90,9 +90,6 @@ pub enum StoreRuntimeError<D> {
     Ledger(LedgerCause<D>),
     /// The physical account is permanently quarantined; the error retains its first evidence.
     AccountPoisoned(AccountPoisoned),
-    /// The account was quarantined after this action's physical admission. The retained charge
-    /// remains coupled fail-closed and must not be reported as an ordinary poison-first rejection.
-    AccountPoisonedWithRetainedCharge(AccountPoisoned),
     AccountingOverflow,
     PhysicalByteLimit {
         requested: u64,
@@ -139,10 +136,6 @@ impl<D: fmt::Debug> fmt::Display for StoreRuntimeError<D> {
                 write!(formatter, "retained store ledger rejected action: {cause}")
             }
             Self::AccountPoisoned(cause) => cause.fmt(formatter),
-            Self::AccountPoisonedWithRetainedCharge(cause) => write!(
-                formatter,
-                "{cause}; retained physical charge remains fail-closed"
-            ),
             Self::AccountingOverflow => formatter.write_str("retained store accounting overflowed"),
             Self::PhysicalByteLimit { requested, limit } => write!(
                 formatter,
@@ -199,9 +192,7 @@ impl<D: fmt::Debug + 'static> std::error::Error for StoreRuntimeError<D> {
             Self::Plan(cause) => Some(cause),
             Self::Control(cause) => Some(cause),
             Self::Ledger(cause) => Some(cause),
-            Self::AccountPoisoned(cause) | Self::AccountPoisonedWithRetainedCharge(cause) => {
-                Some(cause)
-            }
+            Self::AccountPoisoned(cause) => Some(cause),
             _ => None,
         }
     }
@@ -214,9 +205,6 @@ pub(super) fn map_allocation_error<D>(error: &RetainedAllocationError) -> StoreR
         }
         RetainedAllocationError::AccountPoisoned(cause) => {
             StoreRuntimeError::AccountPoisoned(*cause)
-        }
-        RetainedAllocationError::AccountPoisonedWithRetainedCharge(cause) => {
-            StoreRuntimeError::AccountPoisonedWithRetainedCharge(*cause)
         }
         RetainedAllocationError::AccountingOverflow => StoreRuntimeError::AccountingOverflow,
         RetainedAllocationError::ByteLimitExceeded { requested, limit } => {

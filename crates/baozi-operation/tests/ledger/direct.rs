@@ -8,7 +8,7 @@ fn no_output_completion_preserves_the_literal_work_prefix_without_commitments() 
             actions.work_counters(Dimension::Records as usize)
         })
         .unwrap();
-    assert!(initial.0 >= 2);
+    assert_eq!(initial, (0, 0, 0));
     operation
         .with_action_execution::<_, StoreRuntimeError<Dimension>>(|actions| {
             for _ in 0..2 {
@@ -31,10 +31,7 @@ fn no_output_completion_preserves_the_literal_work_prefix_without_commitments() 
         .as_ref()
         .dimension(Dimension::Records as usize)
         .unwrap();
-    assert_eq!(
-        (work.attempted(), work.consumed()),
-        (initial.0 + 2, initial.1 + 2)
-    );
+    assert_eq!((work.attempted(), work.consumed()), (2, 2));
     assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
     assert_eq!(finished.snapshot.as_ref().active_reservations(), 0);
 }

@@ -34,13 +34,11 @@ where
         limits: LedgerLimits<D>,
 
         account: PhysicalStorageAccount,
-        share: RetainedStoreSharePlan,
         policy: StoreExecutionPolicy,
     ) -> Result<Self, StoreRuntimeError<D>> {
-        Self::validate_start(&limits, share, policy)?;
-        let raw =
-            crate::retained::DirectOperation::try_new(control, limits, account, share.into_raw())
-                .map_err(StoreRuntimeError::Ledger)?;
+        Self::validate_start(&limits, policy)?;
+        let raw = crate::retained::DirectOperation::try_new(control, limits, account)
+            .map_err(StoreRuntimeError::Ledger)?;
         Self::from_raw(raw, policy)
     }
 
@@ -50,24 +48,17 @@ where
         limits: LedgerLimits<D>,
 
         source: &crate::retained::StoreOutputLineage,
-        share: RetainedStoreSharePlan,
         policy: StoreExecutionPolicy,
     ) -> Result<Self, StoreRuntimeError<D>> {
-        Self::validate_start(&limits, share, policy)?;
-        let raw = crate::retained::DirectOperation::try_new_derived(
-            control,
-            limits,
-            source,
-            share.into_raw(),
-        )
-        .map_err(|cause| map_writer_error(&cause))?;
+        Self::validate_start(&limits, policy)?;
+        let raw = crate::retained::DirectOperation::try_new_derived(control, limits, source)
+            .map_err(|cause| map_writer_error(&cause))?;
         Self::from_raw(raw, policy)
     }
 
     fn validate_start(
         limits: &LedgerLimits<D>,
 
-        share: RetainedStoreSharePlan,
         policy: StoreExecutionPolicy,
     ) -> Result<(), StoreRuntimeError<D>> {
         for dimension in [
@@ -78,7 +69,6 @@ where
         ]
         .into_iter()
         .flatten()
-        .chain(share.into_raw().charges().map(|(dimension, _)| dimension))
         {
             limits
                 .validate_position(dimension)

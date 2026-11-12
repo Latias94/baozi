@@ -3,7 +3,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use baozi_operation::__retained_store_integration::authority::{
-    DirectStoreOperation, RetainedStoreSharePlan, SharedRetainedStorage, StoreExecutionPolicy,
+    DirectStoreOperation, SharedRetainedStorage, StoreExecutionPolicy,
 };
 use baozi_operation::{
     DimensionPolicy, FinalProgress, LedgerLimits, OperationControl, PhysicalStorageAccount,
@@ -1191,7 +1191,6 @@ fn with_direct_execution<R>(
         OperationControl::default(),
         limits,
         physical_account(factory, maximum),
-        RetainedStoreSharePlan::new(dimension, dimension),
         policy,
     )
     .unwrap();

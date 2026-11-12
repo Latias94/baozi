@@ -97,7 +97,7 @@ impl PostProcessResourceEvidence {
         self.counters[2]
     }
 
-    /// Returns attempted real actions, including denied admission and delegated Core/share work.
+    /// Returns attempted real actions, including denied admission and delegated Core work.
     pub fn attempted_work_actions(&self) -> u64 {
         self.counters[3]
     }

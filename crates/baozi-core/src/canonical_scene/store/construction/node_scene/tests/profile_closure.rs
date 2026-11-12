@@ -1349,7 +1349,7 @@ mod actual_profile {
         OperationKind, OptionsDigest, ResourceIdentity, SourceDisplayName, SourceObjectLocator,
     };
     use baozi_operation::__retained_store_integration::authority::{
-        DirectStoreOperation, RetainedStoreSharePlan, StoreExecutionPolicy,
+        DirectStoreOperation, StoreExecutionPolicy,
     };
     use baozi_operation::{
         CancellationSignal, DimensionPolicy, LedgerLimits, OperationControl,
@@ -1398,7 +1398,6 @@ mod actual_profile {
             control,
             limits,
             account,
-            RetainedStoreSharePlan::new(Dimension::Work as usize, Dimension::Work as usize),
             StoreExecutionPolicy {
                 work_dimension: Dimension::Work as usize,
                 scratch_dimension: Dimension::Scratch as usize,

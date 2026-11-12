@@ -291,7 +291,7 @@ the public publication count is the actual
 completed Scene's zero/one fact. Canonical output bytes retain their real storage attribution.
 
 Edits use that same direct completion implementation. Derived startup obtains a single account
-handle through the original admitted sharing kernel and binds the exact source publication, without
+handle through the original account health/action gate and binds the exact source publication, without
 issuing a destination publication ID. Sequential action and source-bound output loans borrow the
 same coordinator and counters. No output is a successful request in its own right; it still checks
 quiescent work, handled failures, final control, control-owner disposal and changing-account health.
@@ -347,8 +347,8 @@ row's diagnostic label. Import uses `ImportDimension`; edits use
 `PostProcessDimension::{Work,ScratchBytes,SceneOutput,OutcomeEvidence}`. Distinct decoded-text,
 line-index and other existing Import budgets remain distinct.
 
-Hidden numerical APIs take `usize` positions, including storage roles, share plans, reservations,
-policy tightening and observations. `StoreExecutionPolicy` and retained share plans are nongeneric.
+Hidden numerical APIs take `usize` positions, including storage roles, reservations,
+policy tightening and observations. `StoreExecutionPolicy` is nongeneric.
 Work calls take position arrays directly. They validate all positions and the active state before
 polling control or performing effects; an invalid position
 returns `LedgerCause::UnknownPosition { position }`, without inventing a typed dimension.
@@ -385,9 +385,11 @@ keeping physical allocation ownership separate. Chosen.
 
 ### Ordinary Handle Work
 
-Ordinary retained-handle cloning and construction consume the operation's general work budget.
-Their envelope is independent of the number of Scene publications: resource acquisition,
-resource-record ownership, report ownership and inherited domain data also share retained handles. A
+Ordinary retained-handle cloning has no independent numerical work protocol. Actual domain loops,
+nonrefundable work/count admissions and control checkpoints bound traversal, acquisition and
+construction. Account membership/health, physical admission and final-owner lifetime govern each
+actual share. There is no reference-clone/typed-handle plan, completion frame or post-clone numeric
+failure. A
 changed import or edit commits one actual Scene output. A read-only operation commits zero Scene
 outputs. Domain evidence member observations count actual retained buffers, never bytes. Logical
 initialized bytes, live allocation envelopes and process RSS remain distinct measurements.
@@ -398,9 +400,12 @@ eligibility remain mandatory. Removing generic evidence records removes only the
 and validation work; actual sharing and typed evidence copying remain. Import uses fixed enum
 diagnostic rows in closed ordinal order and no Store accounting catalog or terminal-only
 dimensions. Edits use their own closed ordinal rows too.
-The preparation action contract is `typed-scene-preparation-actions/v16`. Its field-owned geometry
+The preparation action contract is `typed-scene-preparation-actions/v17`. Its field-owned geometry
 removes unchanged payload-copy actions and charges actual directory writes, new field/topology
-construction and existing child-share actions. Parent directory admission precedes child
+construction. Cloning an account or storage handle no longer introduces two numerical micro-actions.
+Work totals and exact exhaustion boundaries describe this smaller vocabulary without replacement
+charges. Only one host-owned producer frame may be open; the old simultaneous Internal lane and
+its open-envelope counter are removed. Parent directory admission precedes child
 preparation; it excludes separately charged child backings. Exact work/byte boundaries describe
 this real representation, without synthetic charges for removed pools or copies. The earlier
 label-translation deletion did not itself change the action vocabulary.

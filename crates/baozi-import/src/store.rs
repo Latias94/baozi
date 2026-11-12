@@ -10,7 +10,7 @@ use std::fmt;
 use baozi_core::{SceneValidationLimits, ValidatedScene as CanonicalValidatedScene};
 use baozi_operation::__retained_store_integration::authority::{
     DirectStoreOperation, RetainedStoreDimensionState, RetainedStoreReservation,
-    RetainedStoreSharePlan, StoreExecutionPolicy, StoreImporterBoundary,
+    StoreExecutionPolicy, StoreImporterBoundary,
 };
 use baozi_operation::{
     ControlCause, DimensionPolicy, LedgerCause, LedgerLimits, LedgerLimitsError,
@@ -123,7 +123,6 @@ impl Drop for ImportStoreReservation {
 
 pub(crate) struct ImportStorePlan {
     limits: LedgerLimits<ImportDimension>,
-    share_plan: RetainedStoreSharePlan,
 }
 
 /// The original operation and core-owned Scene candidate for one import session.
@@ -182,16 +181,15 @@ impl ImportStoreSessionOwner {
         account: PhysicalStorageAccount,
         plan: ImportStorePlan,
     ) -> Result<Self, ImportStoreSessionStartError> {
-        let ImportStorePlan { limits, share_plan } = plan;
+        let ImportStorePlan { limits } = plan;
         let policy = StoreExecutionPolicy {
             work_dimension: ImportDimension::WorkUnits as usize,
             scratch_dimension: ImportDimension::ScratchBytes as usize,
             retained_dimension: ImportDimension::CanonicalOutputBytes as usize,
             semantic_bytes_dimension: Some(ImportDimension::CanonicalStringBytes as usize),
         };
-        let mut operation =
-            ImportStoreOperation::try_new(control, limits, account, share_plan, policy)
-                .map_err(ImportStoreSessionStartError::Start)?;
+        let mut operation = ImportStoreOperation::try_new(control, limits, account, policy)
+            .map_err(ImportStoreSessionStartError::Start)?;
         let mut storage = AccountedVec::new();
         storage
             .try_reserve_capacity(1, "import-session-state", |bytes| {
@@ -447,13 +445,8 @@ pub(crate) fn try_import_store_plan(
             .map(|dimension| (dimension, dimension.policy(limits))),
     )
     .map_err(ImportStorePlanError::LedgerLimits)?;
-    let share_plan = RetainedStoreSharePlan::new(
-        ImportDimension::WorkUnits as usize,
-        ImportDimension::WorkUnits as usize,
-    );
     Ok(ImportStorePlan {
         limits: ledger_limits,
-        share_plan,
     })
 }
 

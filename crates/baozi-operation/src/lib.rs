@@ -25,9 +25,9 @@ pub mod __retained_store_integration {
     pub mod authority {
         pub use crate::concrete_store::{
             DirectStoreFinished, DirectStoreOperation, RetainedStoreDimensionState,
-            RetainedStoreReservation, RetainedStoreSharePlan, StoreActionExecution,
-            StoreExecutionPolicy, StoreExtensionResult, StoreFailureStorage, StoreImporterBoundary,
-            StoreInvocation, StoreInvocationError, StoreInvocationServices, StoreOrdinaryStorage,
+            RetainedStoreReservation, StoreActionExecution, StoreExecutionPolicy,
+            StoreExtensionResult, StoreFailureStorage, StoreImporterBoundary, StoreInvocation,
+            StoreInvocationError, StoreInvocationServices, StoreOrdinaryStorage,
             StoreOutputExecution, StoreOutputOrigin, StoreOutputStorageBuildControl,
             StoreOutputStorageBuildError, StoreStorageObservation,
         };

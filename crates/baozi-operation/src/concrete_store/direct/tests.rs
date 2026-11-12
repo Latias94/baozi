@@ -38,7 +38,6 @@ fn try_operation(
         control,
         limits(retained_byte_limit),
         test_account(factory),
-        RetainedStoreSharePlan::new(work, work),
         policy(),
     )?;
     Ok((operation, bytes, work))
@@ -76,14 +75,7 @@ fn derived_operation(
     source: &crate::retained::StoreOutputLineage,
     control: OperationControl<TestProgress, TestUnit>,
 ) -> TestOperation {
-    TestOperation::try_new_derived(
-        control,
-        limits(4096),
-        source,
-        RetainedStoreSharePlan::new(TestDimension::Work as usize, TestDimension::Work as usize),
-        policy(),
-    )
-    .unwrap()
+    TestOperation::try_new_derived(control, limits(4096), source, policy()).unwrap()
 }
 
 fn progress() -> crate::FinalProgress<TestProgress, TestUnit> {
@@ -338,8 +330,7 @@ fn retained_copy_actions_count_batches_and_poll_at_the_weighted_source_frontier(
     let after_work = operation.dimension_state(work).unwrap();
     let attempted = after_work.attempted() - initial_work.attempted();
     let consumed = after_work.consumed() - initial_work.consumed();
-    // Physical handle sharing also consumes work; only the denied ninth batch is unfinished.
-    assert_eq!(attempted - consumed, 1);
+    assert_eq!((attempted, consumed), (9, 8));
     let after = operation.account().snapshot();
     assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
     assert_eq!(
@@ -551,8 +542,8 @@ fn derived_output_shares_the_original_storage_and_keeps_its_real_account_alive()
         .unwrap();
     assert!(std::ptr::eq(storage.as_ref(), shared.as_ref()));
     let shared_work = derived.dimension_state(work).unwrap();
-    assert_eq!(shared_work.attempted(), initial.attempted() + 2);
-    assert_eq!(shared_work.consumed(), initial.consumed() + 2);
+    assert_eq!((initial.attempted(), initial.consumed()), (0, 0));
+    assert_eq!((shared_work.attempted(), shared_work.consumed()), (0, 0));
     let finished = derived
         .finish_output(Some((origin, shared)), None, progress(), || Ok(12))
         .unwrap();
@@ -691,6 +682,8 @@ fn no_output_preserves_a_swallowed_ledger_cause_over_requested_and_final_control
         operation(OperationControl::default().with_cancellation(cancellation.clone()));
     let result =
         operation.with_action_execution::<_, StoreRuntimeError<TestDimension>>(|actions| {
+            actions.begin_action(1)?;
+            actions.complete_action()?;
             assert!(matches!(
                 actions.tighten_dimension_policy(work, DimensionPolicy::counter(0, 0)),
                 Err(StoreRuntimeError::Ledger(_))

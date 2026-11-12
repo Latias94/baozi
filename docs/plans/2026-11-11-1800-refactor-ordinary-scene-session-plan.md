@@ -727,3 +727,60 @@ against Assimp 2533.167/2555.229 us (1.167x/1.163x). Grid128 import changes from
 five same-method RSS cases all pass their separate3x limit. The
 [current qualification](../reviews/2026-11-12-obj-document-scan-batch.md) includes actual medians,
 before/after deltas and all330 affected/complete round/lane rows. The goal remains open.
+
+### Delete the retained-sharing work protocol
+
+The latest source necessity audit supersedes the earlier narrow keep decision for two sharing
+roles. Both actual products assign reference cloning and typed-handle construction to the same
+general work row. No independent clone limit, typed-handle limit or live-reference bound consumes
+them. The successful Arc clone and inline handle construction have no recoverable extension or
+allocator step between them; their post-clone failures belong to the numerical completion protocol.
+Actual account/source checks, physical capacity, admitted lease and last-owner release are separate.
+
+Delete `RetainedStoreSharePlan`, the raw sharing plan, `AdmittedShareWork`, both completion roles,
+their borrowed frames and owner-bearing partial-completion failures. Derived startup and physical
+reservation acquire the original owner through the existing health/action gate directly. Storage
+sharing retains its explicit checkpoint and exact source/account/allocation checks, then clones
+that actual private allocation. Keep physical counter/action ordering, poison eligibility and
+pending-admission rollback; remove only rollback/error branches whose sole cause was the deleted
+numerical completion callback. Do not replace the protocol with a one-role plan or another counter.
+
+Once that final production Internal-work consumer leaves, remove `InternalWork`, the Internal lane,
+the independently counted open envelopes and their forwarding wrappers. The original numerical
+owner retains one producer-open fact and its actual host-owned frame, positions, pending suffix,
+duplicate aggregation, strict limits and completion/unwind behavior. Retire tests that instantiate
+parallel Internal frames; preserve real cumulative counters, foreign ownership, pending cleanup,
+final Validate/control, finite/source coordinates, generation and physical lifetime coverage.
+The preparation action contract becomes v17; successful work totals lose two units per former
+share event. Exact exhaustion and first-failure boundaries may change with that actual vocabulary.
+This is an authorized breaking accounting change, with no performance claim before measurement.
+
+The independent text ownership audit also identifies a subsequent concrete direction: one native
+borrowed/acquired conformed-text representation can avoid a decoded copy for unchanged valid UTF-8.
+The existing source and session lifetimes must remain distinct for dependency snapshots. Preserve
+complete selected-source conformance, logical decoded/line limits, replacement/recovery/source
+coordinates and actual acquired-storage budgets. Safe whole-slice UTF-8 conversion still traverses
+the source without internal polls; bounded checked line views are another possible interface.
+Choose that real control/API boundary before implementing. Historical zero-allocation-before-error
+assertions or fixed two-pass counts do not themselves justify keeping redundant storage, and no
+unsafe-policy exception, new parser backend or unmetered source rescan is implied by this direction.
+
+
+The retained-sharing deletion is now complete and fully qualified. All twelve maintained gates
+pass:2,923 workspace tests/6skip,30 doctests, strict workspace/consumer Clippy, assets142/1skip,
+scene9, fuzz16/allbins, formatting and actual offline archives. The two affected55 rounds have
+zero repeated separated gains and zero losses; this is an execution/ownership simplification,
+not an established speedup. Two complete110 rounds have70/69 paths over1.2x and68 repeated.
+OBJ16384 import is2843.709/2897.438us against Assimp2560.938/2553.312us; grid128 import remains
+14243.938/14772.146us against7530.146/7802.020us. All five separate whole-child RSS ratios pass3x.
+The [report and330 exported rows](../reviews/2026-11-12-direct-retained-sharing.md) preserve the
+actual medians/IQRs, work-contract break and retained physical/control/source obligations.
+
+Next choose one native source-borrowed/acquired byte representation and delete full line starts.
+A forward fallible line cursor charges boundary scanning in4096-byte blocks and checked UTF8
+conversion for the actual returned line. Safe Rust's final line conversion has before/after
+polls and the existing configured line-length bound (default1MiB); it must not claim an internal
+4096-byte conversion checkpoint. Replacement metadata owns original raw line/column, independent
+of cursor progress. Only actual replacements require acquired decoded storage. Selected-source
+conformance and logical decoded/line limits remain; fixed preflight/allocation/two-pass schedules
+are deliberately retired. No unsafe exception or whole-source poll-free str conversion is added.

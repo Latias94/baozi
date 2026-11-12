@@ -57,7 +57,6 @@ pub(super) enum TestDimension {
     ScratchBytes,
     RetainedBytes,
     Work,
-    ShareWork,
     Unregistered,
 }
 
@@ -69,7 +68,6 @@ pub(super) struct TestKeys {
     pub(super) dimension: usize,
     pub(super) retained_dimension: usize,
     pub(super) work_dimension: usize,
-    pub(super) share_dimension: usize,
     pub(super) unregistered_dimension: usize,
 }
 
@@ -78,7 +76,6 @@ pub(super) const fn test_keys() -> TestKeys {
         dimension: TestDimension::ScratchBytes as usize,
         retained_dimension: TestDimension::RetainedBytes as usize,
         work_dimension: TestDimension::Work as usize,
-        share_dimension: TestDimension::ShareWork as usize,
         unregistered_dimension: TestDimension::Unregistered as usize,
     }
 }
@@ -98,10 +95,6 @@ pub(super) fn direct_limits(work_limit: u64) -> LedgerLimits<TestDimension> {
             (
                 TestDimension::Work,
                 DimensionPolicy::counter(work_limit, work_limit),
-            ),
-            (
-                TestDimension::ShareWork,
-                DimensionPolicy::counter(u64::MAX, u64::MAX),
             ),
         ]
         .into_iter(),
@@ -128,7 +121,6 @@ pub(super) fn direct_operation(
         control,
         direct_limits(work_limit),
         account,
-        RetainedStoreSharePlan::new(keys.share_dimension, keys.share_dimension),
         execution_policy(keys),
     )
     .unwrap();

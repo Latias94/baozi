@@ -1,5 +1,5 @@
 use baozi_operation::__retained_store_integration::authority::{
-    DirectStoreOperation, RetainedStoreReservation, RetainedStoreSharePlan, StoreExecutionPolicy,
+    DirectStoreOperation, RetainedStoreReservation, StoreExecutionPolicy,
 };
 use baozi_operation::{
     CancellationOrigin, CancellationSignal, ControlCause, DimensionPolicy, FinalProgress,
@@ -73,7 +73,6 @@ fn direct_operation(control: OperationControl<Phase, Unit>) -> Direct {
         )
         .unwrap(),
         account,
-        RetainedStoreSharePlan::new(Dimension::Work as usize, Dimension::Work as usize),
         StoreExecutionPolicy {
             work_dimension: Dimension::Work as usize,
             scratch_dimension: Dimension::Bytes as usize,
@@ -316,6 +315,7 @@ fn final_cancellation_preserves_the_ordinary_completed_prefix_without_output() {
             actions.work_counters(Dimension::Work as usize)
         })
         .unwrap();
+    assert_eq!(initial, (0, 0, 0));
     operation
         .with_action_execution::<_, StoreRuntimeError<Dimension>>(|actions| {
             for _ in 0..2 {
@@ -344,10 +344,7 @@ fn final_cancellation_preserves_the_ordinary_completed_prefix_without_output() {
         .as_ref()
         .dimension(Dimension::Work as usize)
         .unwrap();
-    assert_eq!(
-        (work.attempted(), work.consumed()),
-        (initial.0 + 2, initial.1 + 2)
-    );
+    assert_eq!((work.attempted(), work.consumed()), (2, 2));
     assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
     assert_eq!(events.load(Ordering::SeqCst), 1);
 }

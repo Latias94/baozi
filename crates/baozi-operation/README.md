@@ -11,7 +11,7 @@ canonical construction and consuming completion remain internal integration surf
 
 Import and postprocess use one `DirectStoreOperation` per canonical invocation, with its original
 coordinator, ledger, control and physical account. Derived edits acquire the exact source account
-through admitted share work. Source-bound typed construction stages private owners; consuming
+through the original account health/action gate. Source-bound typed construction stages private owners; consuming
 completion settles work and cleanup, closes final control, reserves a generation only for changed
 output, and checks account eligibility during numerical commit. No-output completion performs the
 same terminal checks without creating a generation or lineage. There is no bind/attach assembly,
@@ -19,9 +19,13 @@ fallback publication, encoded record directory or detached proof product.
 
 Each owning layer supplies its ordered, dense dimension policies to the original operation.
 Hidden numerical calls use `usize` positions; actual rows retain their domain labels for truthful
-runtime errors. Execution policies and sharing roles contain positions, and active work frames own
+runtime errors. Execution policies contain positions, and the single active producer frame owns
 their pending positions and completion debt. Ledger identity, source-bound output origins and
 physical-account ownership prevent resources or candidates from being exchanged between invocations.
+
+Cloning an immutable retained owner creates no two-role numerical sharing plan or post-clone
+completion transaction. Actual domain work/count admissions and bounded control govern loops;
+original account/source checks, real capacity/lease admission and last-owner release govern storage.
 
 The admitted terminal snapshot moves with its physical owner. Postprocess projects its scalar facts
 and releases that backing immediately; retained tables and edit buffers stay charged until their

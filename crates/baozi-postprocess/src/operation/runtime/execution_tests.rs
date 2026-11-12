@@ -70,7 +70,7 @@ fn with_operation_and_cancel_at<T>(
                 active.dimension_state(PostProcessDimension::Work as usize)
             })
             .unwrap();
-        assert_eq!(initial.attempted(), initial.consumed());
+        assert_eq!((initial.attempted(), initial.consumed()), (0, 0));
         let completed = initial.consumed();
         body(operation, completed)
     });
@@ -369,7 +369,7 @@ fn idle_success_and_known_errors_keep_completed_work_after_owner_exit() {
             assert_eq!(resources.published_outcome_evidence_members(), 0);
             assert_eq!(
                 resources.work_action_contract(),
-                "typed-scene-preparation-actions/v16"
+                "typed-scene-preparation-actions/v17"
             );
             let after = account.snapshot();
             assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
@@ -588,7 +588,7 @@ fn runtime_refill_denial_keeps_the_literal_write_prefix_and_original_ledger_caus
 }
 
 #[test]
-fn scratch_share_between_leaves_keeps_one_authority_and_releases_physical_storage() {
+fn scratch_allocation_between_leaves_keeps_one_authority_and_releases_physical_storage() {
     let polls = Arc::new(AtomicUsize::new(0));
     let (operation, initial) = with_operation(&polls, |operation, initial| {
         let before = operation.account().snapshot();
@@ -606,7 +606,7 @@ fn scratch_share_between_leaves_keeps_one_authority_and_releases_physical_storag
                         active
                             .work_counters(PostProcessDimension::Work as usize)
                             .unwrap(),
-                        (initial + 4, initial + 4, 0)
+                        (initial + 2, initial + 2, 0)
                     );
                     drop(scratch);
                     run_unit(active, || physical[1] = 2)?;
@@ -640,12 +640,12 @@ fn scratch_share_between_leaves_keeps_one_authority_and_releases_physical_storag
         .unwrap();
     assert_eq!(
         (work.attempted(), work.consumed()),
-        (initial + 5, initial + 5)
+        (initial + 3, initial + 3)
     );
 }
 
 #[test]
-fn scratch_share_rejection_closes_idle_sequence_without_completing_future_work() {
+fn work_rejection_after_scratch_allocation_releases_storage_without_completing_future_work() {
     let polls = Arc::new(AtomicUsize::new(0));
     let (operation, initial) = with_operation(&polls, |operation, initial| {
         let before = operation.account().snapshot();
@@ -655,11 +655,13 @@ fn scratch_share_rejection_closes_idle_sequence_without_completing_future_work()
             run_unit(active, || physical = 1)?;
             active.tighten_dimension_policy(
                 PostProcessDimension::Work as usize,
-                DimensionPolicy::counter(MAX_WORK, initial + 2),
+                DimensionPolicy::counter(MAX_WORK, initial + 1),
             )?;
-            let scratch = ScratchVec::<u8>::new(active, 3);
+            let scratch = ScratchVec::<u8>::new(active, 3)?;
+            let result = run_unit(active, || physical = 2);
             polls_at_exit = polls.load(Ordering::Relaxed);
-            scratch.map(drop)
+            drop(scratch);
+            result
         });
         assert!(matches!(
             result,
@@ -668,7 +670,7 @@ fn scratch_share_rejection_closes_idle_sequence_without_completing_future_work()
                 dimension,
                 value,
                 limit,
-            })) if dimension == PostProcessDimension::Work && value == initial + 3 && limit == initial + 2
+            })) if dimension == PostProcessDimension::Work && value == initial + 2 && limit == initial + 1
         ));
         assert_eq!(physical, 1);
         assert_eq!(polls.load(Ordering::Relaxed), polls_at_exit);
@@ -684,7 +686,7 @@ fn scratch_share_rejection_closes_idle_sequence_without_completing_future_work()
     assert_failed_prefix(
         operation,
         StorePreparationFailureClass::Ledger,
-        initial + 3,
+        initial + 2,
         initial + 1,
     );
 }
@@ -899,14 +901,30 @@ fn mapping_scratch_observes_entry_reservation_and_exit_control_before_returning_
 fn invocation_classification_leaves_the_original_error_owned_after_host_and_source_exit() {
     let error = {
         let scene = test_fixtures::canonical_triangle_scene();
-        let plan = plan_selected_runtime(crate::PostProcessBudgets {
-            max_work_actions: 0,
-            ..crate::PostProcessBudgets::default()
-        })
-        .unwrap();
+        let plan = RuntimePlan {
+            limits: LedgerLimits::new(
+                0,
+                [
+                    PostProcessDimension::Work,
+                    PostProcessDimension::ScratchBytes,
+                    PostProcessDimension::SceneOutput,
+                    PostProcessDimension::OutcomeEvidence,
+                ]
+                .into_iter()
+                .map(|dimension| {
+                    let policy = if dimension == PostProcessDimension::Work {
+                        DimensionPolicy::counter(MAX_WORK, MAX_WORK)
+                    } else {
+                        DimensionPolicy::reservable_bytes(0, 0, MAX_BYTES)
+                    };
+                    (dimension, policy)
+                }),
+            )
+            .unwrap(),
+        };
         match plan.start(&scene, PostProcessControl::default().into_runtime()) {
             Err(error) => error,
-            Ok(_) => panic!("the source-account share cannot exceed its original work budget"),
+            Ok(_) => panic!("the terminal snapshot must obey its real live storage budget"),
         }
     };
     let mut destination = None;
@@ -917,11 +935,17 @@ fn invocation_classification_leaves_the_original_error_owned_after_host_and_sour
     let error = destination
         .take()
         .expect("dropping the classification cannot retire the entry-owned error");
-    assert!(
-        matches!(error.cause(), crate::PostProcessInvocationCause::Runtime(
-        StoreRuntimeError::Ledger(LedgerCause::LimitExceeded { dimension, limit: 0, .. })
-    ) if *dimension == PostProcessDimension::Work)
-    );
+    assert!(matches!(
+        error.cause(),
+        crate::PostProcessInvocationCause::Runtime(StoreRuntimeError::Ledger(
+            LedgerCause::LimitExceeded {
+                dimension: PostProcessDimension::ScratchBytes,
+                class: CounterClass::Live,
+                value,
+                limit: 0,
+            }
+        )) if *value > 0
+    ));
     assert!(error.control_cause().is_none());
     let original = std::error::Error::source(&error).unwrap();
     let runtime = std::error::Error::source(original)
@@ -931,9 +955,10 @@ fn invocation_classification_leaves_the_original_error_owned_after_host_and_sour
     assert!(matches!(
         runtime,
         StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
-            dimension: PostProcessDimension::Work,
+            dimension: PostProcessDimension::ScratchBytes,
+            class: CounterClass::Live,
+            value,
             limit: 0,
-            ..
-        })
+        }) if *value > 0
     ));
 }

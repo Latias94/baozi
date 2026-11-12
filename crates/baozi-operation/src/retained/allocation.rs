@@ -366,8 +366,6 @@ pub(crate) enum RetainedAllocationError {
         limit: usize,
     },
     AccountPoisoned(AccountPoisoned),
-    /// The account was poisoned after this retain admission; its physical charge remains coupled.
-    AccountPoisonedWithRetainedCharge(AccountPoisoned),
     AccountingOverflow,
     ByteLimitExceeded {
         requested: u64,
@@ -389,9 +387,7 @@ impl RetainedAllocationError {
     pub const fn charge_retained(&self) -> bool {
         matches!(
             self,
-            Self::ConstructionInvariantUnverified
-                | Self::ChargeReleaseUnverified
-                | Self::AccountPoisonedWithRetainedCharge(_)
+            Self::ConstructionInvariantUnverified | Self::ChargeReleaseUnverified
         )
     }
 }
@@ -404,12 +400,6 @@ impl fmt::Display for RetainedAllocationError {
                 "retained inline payload uses {bytes} bytes, exceeding limit {limit}"
             ),
             Self::AccountPoisoned(cause) => cause.fmt(formatter),
-            Self::AccountPoisonedWithRetainedCharge(cause) => {
-                write!(
-                    formatter,
-                    "{cause}; retained physical charge remains fail-closed"
-                )
-            }
             Self::AccountingOverflow => {
                 formatter.write_str("retained allocation accounting overflowed")
             }
@@ -434,9 +424,7 @@ impl fmt::Display for RetainedAllocationError {
 impl std::error::Error for RetainedAllocationError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::AccountPoisoned(cause) | Self::AccountPoisonedWithRetainedCharge(cause) => {
-                Some(cause)
-            }
+            Self::AccountPoisoned(cause) => Some(cause),
             _ => None,
         }
     }

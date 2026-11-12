@@ -288,26 +288,8 @@ impl<
         let lineage = self.source.ok_or(StoreRuntimeError::InvalidSourceSlot)?;
         let context = &mut self.actions.context;
         let account = context.parts.account;
-        let charges = context.parts.share_work.charges();
-        let positions = charges.map(|(position, _)| position);
-        let amounts = charges.map(|(_, amount)| amount);
-        let parts = &mut context.parts;
         let result = lineage
-            .share_storage_with(account, source, || {
-                let frame = parts
-                    .work
-                    .work
-                    .admit_observed(positions, amounts, WorkLane::Internal)
-                    .map_err(RetainedWriterError::Ledger)?;
-                Ok(ActionHost {
-                    work: &mut parts.work.work,
-                    frame,
-                    admitted: amounts,
-                    failure: parts.ordinary.failure,
-                    execution_state: parts.ordinary.execution_state,
-                    boundary: context.boundary,
-                })
-            })
+            .share_storage_with(account, source)
             .map_err(|cause| map_writer_error(&cause));
         self.preserve(result).map_err(StoreRuntimeError::from)
     }
@@ -405,7 +387,7 @@ impl<
                     .parts
                     .work
                     .work
-                    .admit_observed([self.actions.work_position], [work], WorkLane::Producer)
+                    .admit_observed([self.actions.work_position], [work])
                     .map_err(StoreRuntimeError::Ledger);
                 frame = Some(self.preserve(admitted)?);
             }

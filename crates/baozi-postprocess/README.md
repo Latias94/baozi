@@ -52,7 +52,7 @@ On error, the original target IDs remain valid for the preserved Scene. Selected
 target rows, Corner origins and Face offsets independently of both Scene lifetimes. Resource
 evidence copies scalar facts from the original admitted ledger snapshot, then releases its physical
 backing. `published_outcome_evidence_members()` counts only nonempty real buffers; inline Space facts
-count zero. The current work contract is `typed-scene-preparation-actions/v16`.
+count zero. The current work contract is `typed-scene-preparation-actions/v17`.
 
 All multi-target topology, Normal and Tangent preparation uses the same source-bound private
 `graph::construct_scene_edit` constructor. It owns the `GeometrySelectionPlan` writes, shares
@@ -80,7 +80,8 @@ remain part of the same completion contract.
 
 Accounting uses four fixed rows on the original operation, in
 `PostProcessDimension::{Work, ScratchBytes, SceneOutput, OutcomeEvidence}` order. Work records attempted
-and consumed actions, including both source-share work roles. ScratchBytes owns staging, mapping,
+and consumed semantic actions, including delegated Core work. Sharing retained storage or account
+handles adds no work actions. ScratchBytes owns staging, mapping,
 execution scratch and the terminal snapshot; SceneOutput owns retained Scene storage; OutcomeEvidence
 owns retained outcome buffers. Internal calls use row positions, and typed diagnostics retain the
 public dimension labels.

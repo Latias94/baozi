@@ -207,7 +207,7 @@ impl<'a> GeometrySelectionPlan<'a> {
         self.capacities
     }
     /// Actual new directory, payload-planning and changed-field write actions.
-    /// Retained-owner sharing has its own operation charges and is not a scalar-copy action.
+    /// Sharing retained owners adds no numerical work.
     pub(in crate::canonical_scene::store) const fn work(self) -> u64 {
         self.work
     }

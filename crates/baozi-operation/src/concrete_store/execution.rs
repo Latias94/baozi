@@ -77,7 +77,7 @@ impl<
     pub fn checkpoint(&mut self) -> Result<(), StoreRuntimeError<D>> {
         self.raw.checkpoint().map_err(map_execution_error)
     }
-    /// Ordinary live capacity; no retained physical lease or Internal share work.
+    /// Ordinary live capacity, without a retained physical lease.
     pub fn reserve(
         &mut self,
 

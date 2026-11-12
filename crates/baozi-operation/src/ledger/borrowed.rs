@@ -25,10 +25,6 @@ impl<'loan, O, D> LedgerView<'loan, O, D> {
         self.storage.reborrow()
     }
 
-    pub(crate) fn into_internal(self) -> (InternalWork<'loan, D>, ExclusiveStorage<'loan, O, D>) {
-        (InternalWork::new(self.work), self.storage)
-    }
-
     pub(crate) fn into_exclusive(
         self,
     ) -> Result<super::exclusive::WorkAndStorage<'loan, O, D>, LedgerCause<D>> {

@@ -116,7 +116,7 @@ fn assert_stopped_before_parser(failure: &ImportFailure, parse_calls: &AtomicUsi
     let work = failure
         .ledger()
         .dimension(ImportDimension::WorkUnits)
-        .expect("real retained backing work remains in the terminal ledger");
+        .expect("the general work row remains in the terminal ledger");
     assert_eq!(work.attempted(), work.consumed());
 }
 

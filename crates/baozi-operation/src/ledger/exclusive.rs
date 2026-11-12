@@ -67,11 +67,6 @@ impl<O: OperationOwner, D: Copy + fmt::Debug> Ledger<O, D> {
             ),
         )
     }
-
-    #[cfg(test)]
-    pub(crate) fn split_internal(&mut self) -> (InternalWork<'_, D>, ExclusiveStorage<'_, O, D>) {
-        self.view().into_internal()
-    }
 }
 
 impl<D: Copy + fmt::Debug> ExclusiveWork<'_, D> {

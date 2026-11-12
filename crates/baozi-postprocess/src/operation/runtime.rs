@@ -5,8 +5,7 @@ use baozi_core::ValidatedScene;
 #[cfg(test)]
 use baozi_operation::__retained_store_integration::authority::DirectStoreFinished;
 use baozi_operation::__retained_store_integration::authority::{
-    DirectStoreOperation, RetainedStoreReservation, RetainedStoreSharePlan, StoreActionExecution,
-    StoreExecutionPolicy,
+    DirectStoreOperation, RetainedStoreReservation, StoreActionExecution, StoreExecutionPolicy,
 };
 use baozi_operation::{
     CapacityPlan, DimensionPolicy, FinalProgress, LedgerLimits, StoreRuntimeError,
@@ -20,7 +19,7 @@ use super::{
 pub(crate) const MAX_WORK: u64 = 100_000_000;
 pub(crate) const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 pub(crate) const REJECTION_CODE: u32 = 0x5050_0001;
-pub(crate) const WORK_ACTION_CONTRACT: &str = "typed-scene-preparation-actions/v16";
+pub(crate) const WORK_ACTION_CONTRACT: &str = "typed-scene-preparation-actions/v17";
 
 pub(crate) type DirectEditOperation = DirectStoreOperation<
     PostProcessOwner,
@@ -49,10 +48,6 @@ impl RuntimePlan {
             control,
             limits,
             scene_output_lineage(source),
-            RetainedStoreSharePlan::new(
-                PostProcessDimension::Work as usize,
-                PostProcessDimension::Work as usize,
-            ),
             StoreExecutionPolicy {
                 work_dimension: PostProcessDimension::Work as usize,
                 scratch_dimension: PostProcessDimension::ScratchBytes as usize,

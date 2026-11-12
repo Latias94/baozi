@@ -1,10 +1,10 @@
 //! Exclusive numeric execution and host-owned service/action regions over one invocation.
 
 use super::*;
-use crate::ledger::{WorkFrame, WorkLane, WorkView};
+use crate::ledger::{WorkFrame, WorkView};
 use crate::retained::{
-    AdmittedShareWork, ExclusiveOperationParts, PreparationFailureCode, StoreExecutionState,
-    checked_action_debt, record_terminal_cause_with_precedence,
+    ExclusiveOperationParts, PreparationFailureCode, StoreExecutionState, checked_action_debt,
+    record_terminal_cause_with_precedence,
 };
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -144,7 +144,6 @@ fn runtime_ledger<T, D>(
 pub(in crate::concrete_store) struct ActionHost<'a, 'op, const N: usize, D: Copy + fmt::Debug> {
     work: &'a mut WorkView<'op, D>,
     frame: WorkFrame<N>,
-    admitted: [u64; N],
     failure: &'a Cell<Option<PreparationFailureCode>>,
     execution_state: &'a Cell<StoreExecutionState>,
     boundary: Option<&'a StoreImporterBoundary>,
@@ -174,14 +173,6 @@ impl<const N: usize, D: Copy + fmt::Debug> ActionHost<'_, '_, N, D> {
         }
         result
     }
-
-    pub(in crate::concrete_store) fn finish_partial(self) -> Result<(), LedgerCause<D>> {
-        if self.frame.active {
-            self.finish()
-        } else {
-            Ok(())
-        }
-    }
 }
 
 impl<const N: usize, D: Copy + fmt::Debug> Drop for ActionHost<'_, '_, N, D> {
@@ -192,19 +183,6 @@ impl<const N: usize, D: Copy + fmt::Debug> Drop for ActionHost<'_, '_, N, D> {
                 record(self.failure, PreparationFailureCode::ledger());
             }
         }
-    }
-}
-
-impl<D: Copy + fmt::Debug> AdmittedShareWork<D> for ActionHost<'_, '_, 2, D> {
-    fn complete_reference_clone(&mut self) -> Result<(), LedgerCause<D>> {
-        self.complete([self.admitted[0], 0])
-    }
-    fn complete_typed_handle(mut self) -> Result<(), LedgerCause<D>> {
-        self.complete([0, self.admitted[1]])?;
-        self.finish()
-    }
-    fn finish_partial(self) -> Result<(), LedgerCause<D>> {
-        ActionHost::finish_partial(self)
     }
 }
 
@@ -441,15 +419,11 @@ impl<
     ) -> Result<ActionHost<'_, 'op, N, D>, StoreRuntimeError<D>> {
         let frame = runtime_ledger(
             self.parts.ordinary.failure,
-            self.parts
-                .work
-                .work
-                .admit_observed(positions, amounts, WorkLane::Producer),
+            self.parts.work.work.admit_observed(positions, amounts),
         )?;
         Ok(ActionHost {
             work: &mut self.parts.work.work,
             frame,
-            admitted: amounts,
             failure: self.parts.ordinary.failure,
             execution_state: self.parts.ordinary.execution_state,
             boundary: self.boundary,
@@ -498,7 +472,7 @@ impl<
         )
     }
 
-    /// Actual Vec allocation, logical capacity reservation and physical Internal clone/handle work.
+    /// Actual Vec allocation with logical capacity reservation and a physical lease.
     /// The returned owner remains live scratch; this method never classifies it as output.
     pub fn allocate_bytes(
         &mut self,
@@ -573,32 +547,13 @@ impl<
         bytes: u64,
         allocations: u64,
     ) -> Result<RetainedStoreReservation<O, D>, StoreRuntimeError<D>> {
-        let share_charges = self.parts.share_work.charges();
-        let positions = share_charges.map(|(position, _)| position);
-        let charges = share_charges.map(|(_, amount)| amount);
-        let work = &mut self.parts.work.work;
         let failure = self.parts.ordinary.failure;
-        let execution_state = self.parts.ordinary.execution_state;
-        let boundary = self.boundary;
         let result = crate::retained::reserve_exclusive_backing(
             &mut self.parts.ordinary.storage,
             self.parts.account,
             dimension,
             bytes,
             allocations,
-            || {
-                let frame = work
-                    .admit_observed(positions, charges, WorkLane::Internal)
-                    .map_err(RetainedWriterError::Ledger)?;
-                Ok(ActionHost {
-                    work,
-                    frame,
-                    admitted: charges,
-                    failure,
-                    execution_state,
-                    boundary,
-                })
-            },
         );
         let (raw, physical) = result.map_err(|cause| {
             let code = match &cause {

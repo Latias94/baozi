@@ -20,7 +20,7 @@ mod work;
 pub(crate) use storage::LedgerIdentity;
 use storage::{DynamicStorage, StorageGuard, StorageOwner, StorageView, StorageViewMut};
 
-pub(crate) use work::{InternalWork, ReservedProducerRow, WorkFrame, WorkLane, WorkView};
+pub(crate) use work::{ReservedProducerRow, WorkFrame, WorkView};
 use work::{WorkDimensionState, WorkEntry, WorkMode, WorkPolicy, WorkState};
 
 pub(crate) use reservation::LiveReservation;

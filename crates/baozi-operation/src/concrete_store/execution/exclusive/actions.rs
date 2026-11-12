@@ -60,11 +60,11 @@ impl<
             None => {
                 self.pending = Some(runtime_ledger(
                     failure,
-                    self.context.parts.work.work.admit_observed(
-                        [self.work_position],
-                        [1],
-                        WorkLane::Producer,
-                    ),
+                    self.context
+                        .parts
+                        .work
+                        .work
+                        .admit_observed([self.work_position], [1]),
                 )?);
             }
         }
@@ -139,7 +139,7 @@ impl<
         )
     }
 
-    /// Reserves actual retained scratch and its real Internal share work on this same owner.
+    /// Reserves actual retained scratch on this same logical and physical owner.
     pub fn reserve_retained(
         &mut self,
 

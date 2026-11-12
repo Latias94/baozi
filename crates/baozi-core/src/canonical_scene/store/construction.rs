@@ -65,7 +65,6 @@ pub(in crate::canonical_scene::store) enum TestDimension {
     SceneOutput,
     Work,
     OutcomeEvidence,
-    SharedHandles,
 }
 
 #[cfg(test)]

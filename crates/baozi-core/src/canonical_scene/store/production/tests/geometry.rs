@@ -929,13 +929,8 @@ fn work_limits_cover_actual_measure_writes_names_and_complete_projection() {
             ))
         })
         .unwrap();
-    // Core's construction limit covers measurement and semantic writes. The actual operation
-    // also consumes both sharing roles for the root, two fields, and the present topology.
-    let retained_owners = 1 + attributes.len() + primitives.len();
-    assert_eq!(
-        measured.completed + written,
-        work + 2 * retained_owners as u64
-    );
+    // Core's construction limit covers measurement and actual retained writes.
+    assert_eq!(measured.completed + written, work);
     let (storage, lineage) = finish_output(operation, storage);
     drop((storage, lineage));
     for (limit, expected) in [

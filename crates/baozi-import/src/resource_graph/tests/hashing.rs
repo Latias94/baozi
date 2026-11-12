@@ -154,16 +154,16 @@ fn primary_snapshot_hash_is_metered_once_before_observation_finalization() {
                 SnapshotDigest::of(&bytes)
             );
             let before_sealing = exec.dimension_state(ImportDimension::WorkUnits).unwrap();
-            // Full-content SHA plus the actual identity reservation's account and handle shares.
+            // Only full-content SHA contributes general work; retained handles add no units.
             assert_eq!(
                 before_sealing.attempted() - before.attempted(),
-                bytes.len() as u64 + 2
+                bytes.len() as u64
             );
             assert_eq!(
                 before_sealing.consumed() - before.consumed(),
-                bytes.len() as u64 + 2
+                bytes.len() as u64
             );
-            // Observation ownership may share handles, but cannot admit even the first hash chunk again.
+            // Observation finalization cannot admit even the first hash chunk again.
             let sealing_budget = HASH_CHUNK_BYTES as u64 - 1;
             exec.tighten_dimension_policy(
                 ImportDimension::WorkUnits,
@@ -267,7 +267,7 @@ fn repeated_available_references_reuse_the_snapshot_digest() {
                 before_reuse.consumed() - before_hash.consumed(),
                 bytes.len() as u64
             );
-            // Measure the complete SHA separately from the retained spelling's account/share work.
+            // Measure the complete SHA before registering and reusing the retained spelling.
             // Both initial graph registration and all reuse must fit below one payload hash chunk.
             let reuse_budget = HASH_CHUNK_BYTES as u64 - 1;
             exec.tighten_dimension_policy(
@@ -558,7 +558,6 @@ fn cached_snapshot_reuse_preserves_content_and_cycle_guards() {
             graph.prepare_target(exec, &mut pending, &identity).unwrap();
             let (cache_index, snapshot) = cache_snapshot(&mut graph, exec, &identity, &bytes);
             let before = exec.dimension_state(ImportDimension::WorkUnits).unwrap();
-            // Retaining this request's normalized reference needs account/share work.
             // The payload exceeds one chunk, so this budget rejects any repeated SHA chunk.
             let reuse_budget = HASH_CHUNK_BYTES as u64 - 1;
             exec.tighten_dimension_policy(

@@ -27,30 +27,6 @@ pub use terminal::{StorePreparationFailure, StorePreparationFailureClass, StoreT
 use validation::map_writer_error;
 pub use validation::{StoreRuntimeError, StoreWorkError};
 
-/// Actual work roles for sharing a retained account or typed allocation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RetainedStoreSharePlan {
-    clone_dimension: usize,
-    retained_handle_dimension: usize,
-}
-
-impl RetainedStoreSharePlan {
-    /// Selects the original ledger dimensions charged by actual handle sharing.
-    pub const fn new(clone_dimension: usize, retained_handle_dimension: usize) -> Self {
-        Self {
-            clone_dimension,
-            retained_handle_dimension,
-        }
-    }
-
-    const fn into_raw(self) -> crate::retained::RetainedHandleSharePlan {
-        crate::retained::RetainedHandleSharePlan::new(
-            self.clone_dimension,
-            self.retained_handle_dimension,
-        )
-    }
-}
-
 /// A concrete store plan is invalid before accounting or allocator entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]

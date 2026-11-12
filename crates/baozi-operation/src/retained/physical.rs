@@ -476,8 +476,8 @@ pub(super) struct PendingRetainedAdmission<'account> {
     state: PendingRetainedAdmissionState,
     /// The one account handle reserved for commit, rollback, or containment.
     ///
-    /// This owner is created at admission time, after its share work has been admitted.  No
-    /// failure path is allowed to acquire another account clone.
+    /// This owner is created after the physical charge is admitted. No failure path is allowed
+    /// to acquire another account clone.
     lease_owner: Option<PhysicalStorageAccount>,
 }
 
@@ -495,33 +495,6 @@ pub(super) enum PendingRetainedRollback {
     ChargeReleaseUnverified,
     /// The admission linearized before an external poison event; its charge is not refundable.
     ChargeRetainedAfterPoison(AccountPoisoned),
-}
-
-/// Test-only proof for physical-account fixtures that bypass operation-ledger work.
-///
-/// Production writers borrow the invocation's share frame, which admits Attempted separately and records
-/// Consumed only after the physical clone and handle construction complete.
-#[cfg(test)]
-pub(super) struct AdmittedRetainedShareWork {
-    pub(super) private: (),
-}
-
-pub(super) enum RetainedShareAdmissionError<D> {
-    Ledger(LedgerCause<D>),
-    Physical(RetainedAllocationError),
-}
-
-#[cfg(test)]
-impl AdmittedRetainedShareWork {
-    pub(super) fn consume_account(
-        self,
-        account: &PhysicalStorageAccount,
-    ) -> PhysicalStorageAccount {
-        let Self { private: () } = self;
-        PhysicalStorageAccount {
-            inner: account.inner.share(),
-        }
-    }
 }
 
 impl PendingRetainedAdmission<'_> {
@@ -545,6 +518,7 @@ impl PendingRetainedAdmission<'_> {
         AdmissionLease::new(owner, self.charge)
     }
 
+    #[cfg(test)]
     pub(super) fn rollback_with_fault(
         mut self,
         outer_reason: Option<AccountPoisonReason>,
@@ -584,32 +558,13 @@ impl PendingRetainedAdmission<'_> {
 impl Drop for PendingRetainedAdmission<'_> {
     fn drop(&mut self) {
         if self.is_pending() {
-            let owner = match self.lease_owner.take() {
-                Some(owner) => owner,
-                None => {
-                    let _ = self
-                        .account
-                        .record_poison(AccountPoisonReason::OwnershipGraphUnverified);
-                    return;
-                }
-            };
-            let rollback = self
-                .account
-                .rollback_pending_retained_charge(self.charge, None);
-            if matches!(
-                rollback,
-                PendingRetainedRollback::ChargeReleaseUnverified
-                    | PendingRetainedRollback::ChargeRetainedAfterPoison(_)
-            ) {
-                self.state = PendingRetainedAdmissionState::Contained {
-                    _lease: RetainedLeaseGuard {
-                        lease: Some(AdmissionLease::new(owner, self.charge)),
-                    },
-                };
-            } else {
-                self.state = PendingRetainedAdmissionState::RolledBack;
-                drop(owner);
+            if self.lease_owner.is_none() {
+                let _ = self
+                    .account
+                    .record_poison(AccountPoisonReason::OwnershipGraphUnverified);
+                return;
             }
+            let _ = self.rollback_in_place(None);
         }
     }
 }
@@ -664,12 +619,35 @@ impl PhysicalStorageAccount {
     pub(super) fn try_admit_retained(
         &self,
         charge: AdmissionCharge,
-        admitted_share_work: AdmittedRetainedShareWork,
     ) -> Result<PendingRetainedAdmission<'_>, RetainedAllocationError> {
-        let mut state = lock_recovering_poison(&self.inner.value().linear);
-        if let Some(error) = state.poisoned_error() {
-            return Err(RetainedAllocationError::AccountPoisoned(error));
+        let action = self
+            .try_admit_account_action()
+            .map_err(|cause| match cause {
+                AccountActionAdmissionError::AccountPoisoned(cause) => {
+                    RetainedAllocationError::AccountPoisoned(cause)
+                }
+                AccountActionAdmissionError::AccountingOverflow => {
+                    RetainedAllocationError::AccountingOverflow
+                }
+            })?;
+        self.try_admit_retained_after_action(action, charge)
+    }
+
+    /// Completes a retained admission whose account poison/action gate already linearized.
+    ///
+    /// The second account lock only commits the physical counter; it deliberately does not
+    /// re-check the poison latch.  The single-use action capability is the proof that this retain
+    /// began before any later poison transition.
+    pub(super) fn try_admit_retained_after_action(
+        &self,
+        action: PendingAccountActionAdmission<'_>,
+        charge: AdmissionCharge,
+    ) -> Result<PendingRetainedAdmission<'_>, RetainedAllocationError> {
+        if !action.account().is_same_account(self) {
+            let poisoned = self.record_poison(AccountPoisonReason::OwnershipGraphUnverified);
+            return Err(RetainedAllocationError::AccountPoisoned(poisoned));
         }
+        let mut state = lock_recovering_poison(&self.inner.value().linear);
         let admitted_retained_owners = state
             .admitted_retained_owners
             .checked_add(1)
@@ -679,89 +657,8 @@ impl PhysicalStorageAccount {
             .map_err(map_retained_admission_error)?;
         state.admitted_retained_owners = admitted_retained_owners;
         drop(state);
-        let lease_owner = admitted_share_work.consume_account(self);
-        Ok(PendingRetainedAdmission {
-            account: self,
-            charge,
-            state: PendingRetainedAdmissionState::Pending,
-            lease_owner: Some(lease_owner),
-        })
-    }
-
-    /// Completes a retained admission whose account poison/action gate already linearized.
-    ///
-    /// The second account lock only commits the physical counter; it deliberately does not
-    /// re-check the poison latch.  The single-use action capability is the proof that this retain
-    /// began before any later poison transition.
-    pub(super) fn try_admit_retained_after_action<D, W>(
-        &self,
-        action: PendingAccountActionAdmission<'_>,
-        charge: AdmissionCharge,
-        admitted_share_work: W,
-    ) -> Result<PendingRetainedAdmission<'_>, RetainedShareAdmissionError<D>>
-    where
-        W: AdmittedShareWork<D>,
-    {
-        if !action.account().is_same_account(self) {
-            let poisoned = self.record_poison(AccountPoisonReason::OwnershipGraphUnverified);
-            admitted_share_work
-                .finish_partial()
-                .map_err(RetainedShareAdmissionError::Ledger)?;
-            return Err(RetainedShareAdmissionError::Physical(
-                RetainedAllocationError::AccountPoisoned(poisoned),
-            ));
-        }
-        let mut state = lock_recovering_poison(&self.inner.value().linear);
-        let Some(admitted_retained_owners) = state.admitted_retained_owners.checked_add(1) else {
-            drop(state);
-            admitted_share_work
-                .finish_partial()
-                .map_err(RetainedShareAdmissionError::Ledger)?;
-            return Err(RetainedShareAdmissionError::Physical(
-                RetainedAllocationError::AccountingOverflow,
-            ));
-        };
-        let limits = self.limits().counter_limits();
-        if let Err(cause) = try_admit_locked(&mut state.counters, limits, charge) {
-            drop(state);
-            admitted_share_work
-                .finish_partial()
-                .map_err(RetainedShareAdmissionError::Ledger)?;
-            return Err(RetainedShareAdmissionError::Physical(
-                map_retained_admission_error(cause),
-            ));
-        }
-        state.admitted_retained_owners = admitted_retained_owners;
-        drop(state);
-        let lease_owner = match admitted_share_work.try_share_account(self) {
-            Ok(owner) => owner,
-            Err(failure) => {
-                let (owner, cause) = failure.into_parts();
-                let pending = PendingRetainedAdmission {
-                    account: self,
-                    charge,
-                    state: PendingRetainedAdmissionState::Pending,
-                    lease_owner: Some(owner),
-                };
-                return Err(match pending.rollback_with_fault(None) {
-                    PendingRetainedRollback::Clean => RetainedShareAdmissionError::Ledger(cause),
-                    PendingRetainedRollback::FaultRecorded(poisoned) => {
-                        RetainedShareAdmissionError::Physical(
-                            RetainedAllocationError::AccountPoisoned(poisoned),
-                        )
-                    }
-                    PendingRetainedRollback::ChargeReleaseUnverified => {
-                        RetainedShareAdmissionError::Physical(
-                            RetainedAllocationError::ChargeReleaseUnverified,
-                        )
-                    }
-                    PendingRetainedRollback::ChargeRetainedAfterPoison(poisoned) => {
-                        RetainedShareAdmissionError::Physical(
-                            RetainedAllocationError::AccountPoisonedWithRetainedCharge(poisoned),
-                        )
-                    }
-                });
-            }
+        let lease_owner = Self {
+            inner: self.inner.share(),
         };
         action.complete();
         Ok(PendingRetainedAdmission {
