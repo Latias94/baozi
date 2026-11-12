@@ -984,3 +984,13 @@ count comparison establishes a repeated 4,096-object import gain: 1592.104/1586.
 without claiming a fixed GLB32 win. The [report and 336 rows](../reviews/2026-11-12-object-key-stack.md)
 include new complete 110-path rounds (68/69 above 1.2x, 68 repeated) and five same-method RSS passes.
 Keep this unit frozen while the separate source-ordered final-parent draft is prepared and tested.
+
+The source-ordered final-parent candidate is now tested and rejected. It removes both intermediate
+owner/source representations and passes 546 glTF cases plus strict lint/fmt, but two ordinary55
+rounds find no repeated affected GLB import/pipeline gain. GLB32 import changes from
+495.479/530.667 to509.771/530.333us against169.938/157.416us Assimp; one unrelated OBJ prepare
+gain is not attributed to this algorithm. All eight owned paths are hash-verified and restored to
+`f3fb9ac`. The [decision and110-row export](../reviews/2026-11-12-source-ordered-association.md)
+preserve the failed candidate; no graph/count/fill implementation is adopted. Continue actual
+dependency-sharing and parser-work-necessity analysis, and separately qualify the bounded
+unescaped schema-key comparison. The1.2x timing goal remains open.
