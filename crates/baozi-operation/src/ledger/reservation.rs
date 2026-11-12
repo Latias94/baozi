@@ -179,10 +179,6 @@ where
         self.core.bytes
     }
 
-    pub(crate) fn retain_fail_closed_in_place(&mut self) {
-        self.core.active = false;
-    }
-
     /// Transfers positioned attribution onto the original shared ledger without allocating.
     pub(crate) fn take_storage_owner(&mut self) -> RetainedStorageAttribution
     where

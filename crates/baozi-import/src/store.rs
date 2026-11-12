@@ -14,7 +14,7 @@ use baozi_operation::__retained_store_integration::authority::{
 };
 use baozi_operation::{
     ControlCause, DimensionPolicy, LedgerCause, LedgerLimits, LedgerLimitsError,
-    PhysicalStorageAccount, StorePrepareError, StoreRuntimeError,
+    PhysicalStorageAccount, StoreRuntimeError,
 };
 
 use crate::error::ScopeAbortCause;
@@ -322,7 +322,6 @@ pub(crate) enum ImportStoreActivationError {
     AuthoringRejected,
     SceneValidation(baozi_core::SceneValidationError),
     MaterializationFailed,
-    Preparation(StorePrepareError),
 }
 
 impl fmt::Display for ImportStoreActivationError {
@@ -338,7 +337,6 @@ impl fmt::Display for ImportStoreActivationError {
             Self::MaterializationFailed => {
                 formatter.write_str("canonical Scene materialization prepared a terminal failure")
             }
-            Self::Preparation(cause) => cause.fmt(formatter),
         }
     }
 }
@@ -351,7 +349,6 @@ impl std::error::Error for ImportStoreActivationError {
             Self::Ledger(cause) => Some(cause),
             Self::SceneValidation(cause) => Some(cause),
             Self::AuthoringRejected | Self::MaterializationFailed => None,
-            Self::Preparation(cause) => Some(cause),
         }
     }
 }
@@ -496,7 +493,7 @@ mod tests {
     use baozi_core::SceneValidationLimits;
     use baozi_operation::{
         CancellationOrigin, CancellationSignal, PhysicalStorageAccountFactory,
-        PhysicalStorageAccountFactoryLimits, PhysicalStorageAccountLimits,
+        PhysicalStorageAccountFactoryLimits, PhysicalStorageAccountLimits, StoreCompletionError,
     };
 
     use crate::ledger::{
@@ -567,7 +564,7 @@ mod tests {
         outcome: ImportParserOutcome,
         body: impl FnOnce(&mut ImportStoreSessionOwner, &PhysicalStorageAccountFactory),
     ) -> (
-        Result<ImportStoreTerminalOutcome, ImportStoreActivationError>,
+        Result<ImportStoreTerminalOutcome, StoreCompletionError<ImportDimension>>,
         PhysicalStorageAccountFactory,
     ) {
         let (finish, factory) = request_scene_body(limits, control, outcome, body);
@@ -1461,7 +1458,6 @@ mod tests {
                 let pending = owner.account().snapshot();
                 assert!(pending.live_retained_bytes() >= 8);
                 assert!(pending.live_retained_allocations() > 0);
-                assert!(!pending.poisoned());
 
                 drop(parser_scratch);
             },

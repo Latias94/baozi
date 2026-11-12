@@ -6,7 +6,7 @@ use baozi_operation::{
     DimensionSnapshot, FinalProgress, LedgerCause, LedgerEvidenceError, LedgerEvidencePurpose,
     LedgerLimits, LedgerLimitsError, LedgerSnapshot, OperationControl, OperationOwner,
     ProgressDecision, ProgressDeliveryLimits, ProgressEvent, ProgressPhase, ProgressStorageError,
-    ProgressUnit, ProgressViolation, PublicationCause,
+    ProgressUnit, ProgressViolation, PublicationCause, StoreCompletionError,
 };
 
 struct Owner;
@@ -72,6 +72,7 @@ fn operation_types_expose_the_intended_thread_safety_contract() {
     assert_send_sync::<LedgerEvidencePurpose>();
     assert_send_sync::<LedgerLimitsError<Dimension>>();
     assert_send_sync::<PublicationCause<Dimension>>();
+    assert_send_sync::<StoreCompletionError<Dimension>>();
     assert_send_sync::<ControlCause>();
     assert_send_sync::<CancellationOrigin>();
     assert_send_sync::<CounterClass>();

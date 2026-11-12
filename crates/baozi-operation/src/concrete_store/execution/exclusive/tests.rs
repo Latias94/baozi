@@ -53,7 +53,6 @@ fn with_cancellable_operation(
         after.live_retained_allocations(),
         baseline.live_retained_allocations()
     );
-    assert!(!after.poisoned());
     drop(operation);
     assert_eq!(factory.snapshot().live_accounts(), 0);
 }

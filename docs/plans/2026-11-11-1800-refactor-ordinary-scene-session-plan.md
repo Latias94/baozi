@@ -853,3 +853,22 @@ claimed. The [report and330 exported rows](../reviews/2026-11-12-canonical-paylo
 preserve all exactvalues/IQRs. The next ordinary-account cut removes applicationfault/event/action
 protocols with nativeMutex/invariant semantics, realcheckedcaps/rollback/lastowner and typedlocal
 completion errors; no replacementfaultlatch or quarantineevidence product is planned.
+
+The ordinary physical-account cut is now fully checked and measured. It removes application
+quarantine, action/preflight capabilities, event domains and account locks over numerical completion.
+One native counter mutex retains actual shared limits and single-use rollback; local completion
+preserves its original typed Ledger cause. All twelve maintained gates pass: 2,922 workspace tests
+with six skips, 30 doctests, strict lint/format, public consumers, fuzz and actual archive acceptance.
+The two affected 55-path comparisons establish zero repeated separated gains and zero regressions.
+Retain the simpler contract without claiming an elapsed-time improvement. The
+[report and 330 exported rows](../reviews/2026-11-12-ordinary-physical-account.md) include absolute
+medians, before/after deltas and IQRs. Final 110-path rounds have 70/65 paths above 1.2x, 65 repeated;
+all five separate RSS ratios pass 3x. OBJ16384 import is 2898.188/2842.146 us against
+2599.792/2548.854 us (1.115x/1.115x); grid128 import is 14249.084/14369.376 us against
+7644.958/7709.875 us (1.864x/1.864x). GLB32 import remains 3.411x/3.371x. The goal remains open.
+
+Source reads identify the temporary detection-candidate vector as a duplicate of the frozen
+registry view, and repeated document-default provenance as a separate native storage opportunity.
+Neither is a measured speedup. First locate current startup, parser/authoring and concrete domain
+writer costs on the qualified ordinary-account source. Do not reopen rejected short-line batching,
+geometry-copy chunks, full LTO or the already priced empty-domain header representation.

@@ -86,6 +86,60 @@ fn initial_storage_rejects_invalid_positions_before_work_or_physical_admission()
 }
 
 #[test]
+fn unused_physical_reservations_roll_back_on_drop_and_unwind() {
+    for unwind in [false, true] {
+        let factory = test_factory();
+        let (mut operation, keys) =
+            direct_operation(OperationControl::default(), test_account(&factory), 8);
+        let before = operation.account().snapshot();
+        let reservation = operation
+            .reserve_initial_storage(keys.retained_dimension, 8, 1)
+            .unwrap();
+        let admitted = operation.account().snapshot();
+        assert_eq!(
+            admitted.live_retained_bytes(),
+            before.live_retained_bytes() + 8
+        );
+        assert_eq!(
+            admitted.live_retained_allocations(),
+            before.live_retained_allocations() + 1
+        );
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _unused = reservation;
+            if unwind {
+                panic!("the host unwinds before constructing its local payload");
+            }
+        }));
+        assert_eq!(result.is_err(), unwind);
+        let after = operation.account().snapshot();
+        assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
+        assert_eq!(
+            after.live_retained_allocations(),
+            before.live_retained_allocations()
+        );
+        assert_eq!(
+            operation
+                .raw
+                .as_ref()
+                .unwrap()
+                .dimension(keys.retained_dimension)
+                .unwrap()
+                .current_live_bytes(),
+            0
+        );
+        let finished = operation
+            .finish_without_output(None, test_final_progress())
+            .unwrap();
+        assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
+        assert!(finished.output.is_none());
+        assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
+        assert_eq!(finished.snapshot.as_ref().active_reservations(), 0);
+        drop(finished);
+        assert_eq!(factory.snapshot().live_accounts(), 0);
+    }
+}
+
+#[test]
 fn service_admission_validates_positions_before_polling_or_attempted_work() {
     let factory = test_factory();
     let polls = Arc::new(AtomicUsize::new(0));

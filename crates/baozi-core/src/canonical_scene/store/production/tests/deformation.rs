@@ -1198,7 +1198,6 @@ fn with_direct_execution<R>(
     let result = action(&mut operation);
     // Every test releases the actual deformation owners before closing the operation.
     let released = operation.account().snapshot();
-    assert!(!released.poisoned());
     assert_eq!(
         released.live_retained_bytes(),
         baseline.live_retained_bytes()

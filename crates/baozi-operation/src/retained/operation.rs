@@ -1,9 +1,10 @@
 //! One invocation owns execution, final control, and its retained snapshot.
 
 use super::{
-    AccountPoisonReason, CanonicalLineageAuthority, FinalizationContainmentError,
-    PhysicalStorageAccount, PreparationFailureClass, PreparationFailureCode, RetainedWriterError,
+    CanonicalLineageAuthority, PhysicalStorageAccount, PreparationFailureClass,
+    PreparationFailureCode, RetainedWriterError,
 };
+use crate::concrete_store::StoreCompletionError;
 use crate::coordinator::{OperationCoordinator, OperationPollCheckpoint};
 #[cfg(test)]
 use crate::ledger::{DimensionPolicy, DimensionSnapshot};
@@ -14,6 +15,7 @@ use crate::{
 };
 use std::cell::Cell;
 use std::fmt;
+#[cfg(test)]
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 mod direct;

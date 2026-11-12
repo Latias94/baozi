@@ -3,7 +3,7 @@ use crate::CapacityPlan;
 use crate::ledger::{DimensionPolicy, Ledger, LedgerLimits, LedgerTestProbe};
 use crate::retained::allocation::test_retained_final_owner_allocator_entries;
 use crate::retained::{
-    AccountPoisonEvidence, PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
+    PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
     PhysicalStorageAccountLimits,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -34,64 +34,71 @@ fn ledger() -> Ledger<Owner, Dimension> {
 }
 
 #[test]
-fn shared_typed_table_keeps_one_charge_and_one_backing_after_source_first_drop() {
+fn shared_typed_table_keeps_one_charge_and_one_backing_in_both_drop_orders() {
     fn require_unwind_traits<T: std::panic::UnwindSafe + std::panic::RefUnwindSafe>() {}
     require_unwind_traits::<RetainedStorage<Vec<u8>>>();
     require_unwind_traits::<SharedRetainedStorage<Vec<u8>>>();
-    let account = account(16_384, 8);
-    let mut ledger = ledger();
-    let (capacity, _) = byte_plan(127);
-    let bytes = SharedRetainedStorage::<Vec<u8>>::header_bytes().unwrap()
-        + capacity.envelope_delta_bytes().unwrap();
-    let mut reservation = ledger.reserve(0, bytes).unwrap();
-    let probe = ledger.test_shared_probe();
-    let mut admission = account
-        .try_admit_retained(AdmissionCharge::new(bytes, 2))
-        .unwrap();
-    let lease = RetainedStorageLease::from_admission(&mut admission);
-    let mut source = lease
-        .try_bind_shared(try_bytes(capacity))
-        .unwrap()
-        .with_attribution(reservation.take_storage_owner());
-    drop(reservation);
-    source.prepare_retained_output().unwrap();
-    let lineage = crate::retained::StoreOutputLineage::from_committed(
-        account.share_after_test_admission().unwrap(),
-        crate::retained::try_next_retained_set_id().unwrap(),
-    );
-    let shares = source.allocation().share_call_count();
-    let derived = lineage
-        .share_storage_with::<_, Dimension>(&account, &source)
-        .unwrap();
-    assert_eq!(source.allocation().share_call_count(), shares + 1);
-    assert!(std::ptr::eq(source.as_ref(), derived.as_ref()));
-    assert_eq!(account.snapshot().live_retained_bytes(), bytes);
-    assert_eq!(account.snapshot().live_retained_allocations(), 2);
-    assert_eq!(probe.current_live_bytes(), bytes);
-    assert_eq!(probe.active_reservations(), 1);
-    ledger.finish_direct_output().unwrap();
-    let (snapshot, cause) = ledger.take_terminal_snapshot(0);
-    assert_eq!(cause, None);
-    assert_eq!(snapshot.current_live_bytes(), 0);
-    assert_eq!(snapshot.active_reservations(), 0);
-    assert_eq!(snapshot.peak_live_bytes(), bytes);
-    assert_eq!(snapshot.dimension(0).unwrap().current_live_bytes(), 0);
-    drop(ledger);
-    assert!(!probe.is_available());
-    drop(lineage);
-    drop(source);
-    assert_eq!(derived.as_ref(), &vec![7; 127]);
-    assert_eq!(account.snapshot().live_retained_bytes(), bytes);
-    let unwind = std::thread::spawn(move || {
-        let _derived = derived;
-        panic!("ordinary host unwind after typed sharing");
-    })
-    .join();
-    assert!(unwind.is_err());
-    drop(unwind);
-    assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    assert!(!account.snapshot().poisoned());
+    for source_first in [false, true] {
+        let account = account(16_384, 8);
+        let mut ledger = ledger();
+        let (capacity, _) = byte_plan(127);
+        let bytes = SharedRetainedStorage::<Vec<u8>>::header_bytes().unwrap()
+            + capacity.envelope_delta_bytes().unwrap();
+        let mut reservation = ledger.reserve(0, bytes).unwrap();
+        let probe = ledger.test_shared_probe();
+        let admission = account
+            .try_admit_retained(AdmissionCharge::new(bytes, 2))
+            .unwrap();
+        let lease = RetainedStorageLease::from_admission(admission);
+        let mut source = lease
+            .try_bind_shared(try_bytes(capacity))
+            .unwrap()
+            .with_attribution(reservation.take_storage_owner());
+        drop(reservation);
+        source.prepare_retained_output().unwrap();
+        let lineage = crate::retained::StoreOutputLineage::from_committed(
+            account.share(),
+            crate::retained::try_next_retained_set_id().unwrap(),
+        );
+        let shares = source.allocation().share_call_count();
+        let derived = lineage
+            .share_storage_with::<_, Dimension>(&account, &source)
+            .unwrap();
+        assert_eq!(source.allocation().share_call_count(), shares + 1);
+        assert!(std::ptr::eq(source.as_ref(), derived.as_ref()));
+        assert_eq!(account.snapshot().live_retained_bytes(), bytes);
+        assert_eq!(account.snapshot().live_retained_allocations(), 2);
+        assert_eq!(probe.current_live_bytes(), bytes);
+        assert_eq!(probe.active_reservations(), 1);
+        ledger.finish_direct_output().unwrap();
+        let (snapshot, cause) = ledger.take_terminal_snapshot(0);
+        assert_eq!(cause, None);
+        assert_eq!(snapshot.current_live_bytes(), 0);
+        assert_eq!(snapshot.active_reservations(), 0);
+        assert_eq!(snapshot.peak_live_bytes(), bytes);
+        assert_eq!(snapshot.dimension(0).unwrap().current_live_bytes(), 0);
+        drop(ledger);
+        assert!(!probe.is_available());
+        drop(lineage);
+        let remaining = if source_first {
+            drop(source);
+            derived
+        } else {
+            drop(derived);
+            source
+        };
+        assert_eq!(remaining.as_ref(), &vec![7; 127]);
+        assert_eq!(account.snapshot().live_retained_bytes(), bytes);
+        let unwind = std::thread::spawn(move || {
+            let _remaining = remaining;
+            panic!("ordinary host unwind after typed sharing");
+        })
+        .join();
+        assert!(unwind.is_err());
+        drop(unwind);
+        assert_eq!(account.snapshot().live_retained_bytes(), 0);
+        assert_eq!(account.snapshot().live_retained_allocations(), 0);
+    }
 }
 
 #[test]
@@ -100,10 +107,10 @@ fn empty_typed_table_charges_only_its_actual_shared_header() {
     let mut ledger = ledger();
     let bytes = SharedRetainedStorage::<Vec<u8>>::header_bytes().unwrap();
     let mut reservation = ledger.reserve(0, bytes).unwrap();
-    let mut admission = account
+    let admission = account
         .try_admit_retained(AdmissionCharge::new(bytes, 1))
         .unwrap();
-    let mut storage = RetainedStorageLease::from_admission(&mut admission)
+    let mut storage = RetainedStorageLease::from_admission(admission)
         .try_bind_shared(Vec::<u8>::new())
         .unwrap()
         .with_attribution(reservation.take_storage_owner());
@@ -114,7 +121,6 @@ fn empty_typed_table_charges_only_its_actual_shared_header() {
     assert_eq!(account.snapshot().live_retained_allocations(), 1);
     drop(storage);
     assert_eq!(account.snapshot().live_retained_bytes(), 0);
-    assert!(!account.snapshot().poisoned());
     ledger.finish_direct_output().unwrap();
     let (snapshot, cause) = ledger.take_terminal_snapshot(0);
     assert_eq!(cause, None);
@@ -124,7 +130,7 @@ fn empty_typed_table_charges_only_its_actual_shared_header() {
 }
 
 #[test]
-fn shared_header_allocation_failure_drops_payload_before_refund_or_reports_counter_failure() {
+fn shared_header_allocation_failure_drops_payload_before_refund_or_counter_panic() {
     struct Payload {
         account: PhysicalStorageAccount,
         observed_bytes: Arc<AtomicU64>,
@@ -143,37 +149,38 @@ fn shared_header_allocation_failure_drops_payload_before_refund_or_reports_count
         let bytes = SharedRetainedStorage::<Payload>::header_bytes().unwrap();
         let observed_bytes = Arc::new(AtomicU64::new(0));
         let payload = Payload {
-            account: account.share_after_test_admission().unwrap(),
+            account: account.share(),
             observed_bytes: Arc::clone(&observed_bytes),
         };
-        let mut admission = account
+        let admission = account
             .try_admit_retained(AdmissionCharge::new(bytes, 1))
             .unwrap();
-        let lease = RetainedStorageLease::from_admission(&mut admission);
+        let lease = RetainedStorageLease::from_admission(admission);
         if counter_release_failure {
-            account
-                .release_retained_charge(AdmissionCharge::new(0, 1))
-                .unwrap();
+            account.release_retained_charge(AdmissionCharge::new(0, 1));
         }
         crate::retained::fail_next_final_owner_allocation();
-        let result = lease.try_bind_shared(payload);
-        let expected = if counter_release_failure {
-            RetainedAllocationError::ChargeReleaseUnverified
+        let result = catch_unwind(AssertUnwindSafe(|| lease.try_bind_shared(payload)));
+        if counter_release_failure {
+            assert!(result.is_err());
+            let counters = account
+                .inner
+                .value()
+                .counters
+                .lock()
+                .unwrap_err()
+                .into_inner();
+            assert_eq!(counters.live_bytes, bytes);
+            assert_eq!(counters.live_allocations, 0);
         } else {
-            RetainedAllocationError::AllocationFailed
-        };
-        assert!(matches!(result, Err(cause) if cause == expected));
+            assert!(matches!(
+                result.unwrap(),
+                Err(RetainedAllocationError::AllocationFailed)
+            ));
+            assert_eq!(account.snapshot().live_retained_bytes(), 0);
+            assert_eq!(account.snapshot().live_retained_allocations(), 0);
+        }
         assert_eq!(observed_bytes.load(Ordering::Relaxed), bytes);
-        assert_eq!(account.snapshot().poisoned(), counter_release_failure);
-        assert_eq!(
-            account.snapshot().live_retained_bytes(),
-            if counter_release_failure { bytes } else { 0 }
-        );
-        assert_eq!(
-            account.snapshot().poison_event_count(),
-            u128::from(counter_release_failure)
-        );
-        assert_eq!(account.snapshot().live_retained_allocations(), 0);
     }
 }
 
@@ -228,8 +235,8 @@ fn ordinary_drop_destroys_storage_before_releasing_its_charge() {
     let observed = AtomicU64::new(0);
     let drops = AtomicU64::new(0);
     let charge = plan;
-    let mut admission = account.try_admit_retained(charge).unwrap();
-    let storage = RetainedStorageLease::from_admission(&mut admission).bind(ObserveDrop {
+    let admission = account.try_admit_retained(charge).unwrap();
+    let storage = RetainedStorageLease::from_admission(admission).bind(ObserveDrop {
         bytes: try_bytes(capacity),
         account: &account,
         observed_bytes: &observed,
@@ -247,7 +254,6 @@ fn ordinary_drop_destroys_storage_before_releasing_its_charge() {
     let released = account.snapshot();
     assert_eq!(released.live_retained_bytes(), 0);
     assert_eq!(released.live_retained_allocations(), 0);
-    assert!(!released.poisoned());
 }
 
 #[test]
@@ -258,8 +264,8 @@ fn healthy_storage_uses_the_same_release_path_during_host_unwind() {
     let drops = AtomicU64::new(0);
     let charge = plan;
     let result = catch_unwind(AssertUnwindSafe(|| {
-        let mut admission = account.try_admit_retained(charge).unwrap();
-        let _storage = RetainedStorageLease::from_admission(&mut admission).bind(ObserveDrop {
+        let admission = account.try_admit_retained(charge).unwrap();
+        let _storage = RetainedStorageLease::from_admission(admission).bind(ObserveDrop {
             bytes: try_bytes(capacity),
             account: &account,
             observed_bytes: &observed,
@@ -274,45 +280,38 @@ fn healthy_storage_uses_the_same_release_path_during_host_unwind() {
     assert_eq!(observed.load(Ordering::Relaxed), charge.bytes);
     assert_eq!(account.snapshot().live_retained_bytes(), 0);
     assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    assert!(!account.snapshot().poisoned());
 }
 
 #[test]
-fn explicit_cleanup_reports_counter_failure_after_storage_drop() {
+fn explicit_cleanup_panics_on_counter_underflow_after_storage_drop_without_retry() {
     let account = account(4_096, 8);
     let (capacity, plan) = byte_plan(63);
     let observed = AtomicU64::new(0);
     let drops = AtomicU64::new(0);
     let charge = plan;
-    let mut admission = account.try_admit_retained(charge).unwrap();
-    let storage = RetainedStorageLease::from_admission(&mut admission).bind(ObserveDrop {
+    let admission = account.try_admit_retained(charge).unwrap();
+    let storage = RetainedStorageLease::from_admission(admission).bind(ObserveDrop {
         bytes: try_bytes(capacity),
         account: &account,
         observed_bytes: &observed,
         drop_count: &drops,
     });
     // Force an allocation-counter underflow without refunding the live backing bytes.
-    account
-        .release_retained_charge(AdmissionCharge::new(0, charge.allocations))
-        .unwrap();
+    account.release_retained_charge(AdmissionCharge::new(0, charge.allocations));
 
-    assert!(matches!(
-        storage.release_before_attribution(),
-        FinalOwnerReleaseOutcome::ChargeReleaseUnverified
-    ));
+    let result = catch_unwind(AssertUnwindSafe(|| storage.release_before_attribution()));
+    assert!(result.is_err());
     assert_eq!(drops.load(Ordering::Relaxed), 1);
     assert_eq!(observed.load(Ordering::Relaxed), charge.bytes);
-    let retained = account.snapshot();
-    assert_eq!(retained.live_retained_bytes(), charge.bytes);
-    assert_eq!(retained.live_retained_allocations(), 0);
-    assert_eq!(retained.poison_event_count(), 1);
-    assert!(retained.poisoned());
-    assert_eq!(
-        retained
-            .first_poison_evidence()
-            .map(AccountPoisonEvidence::reason),
-        Some(AccountPoisonReason::CounterInvariantViolated)
-    );
+    let counters = account
+        .inner
+        .value()
+        .counters
+        .lock()
+        .unwrap_err()
+        .into_inner();
+    assert_eq!(counters.live_bytes, charge.bytes);
+    assert_eq!(counters.live_allocations, 0);
 }
 
 #[test]
@@ -323,9 +322,9 @@ fn move_and_cleanup_do_not_allocate_a_shared_final_owner() {
     let charge = plan;
     let mut reservation = ledger.reserve(0, charge.bytes).unwrap();
     let probe = ledger.test_shared_probe();
-    let mut admission = account.try_admit_retained(charge).unwrap();
+    let admission = account.try_admit_retained(charge).unwrap();
     let allocator_entries = test_retained_final_owner_allocator_entries();
-    let storage = RetainedStorageLease::from_admission(&mut admission)
+    let storage = RetainedStorageLease::from_admission(admission)
         .bind(try_bytes(capacity))
         .with_attribution(reservation.take_storage_owner());
     drop(reservation);
@@ -339,10 +338,7 @@ fn move_and_cleanup_do_not_allocate_a_shared_final_owner() {
         test_retained_final_owner_allocator_entries(),
         allocator_entries
     );
-    assert!(matches!(
-        moved.release_before_attribution(),
-        FinalOwnerReleaseOutcome::Clean
-    ));
+    moved.release_before_attribution();
     assert_eq!(
         test_retained_final_owner_allocator_entries(),
         allocator_entries
@@ -352,7 +348,7 @@ fn move_and_cleanup_do_not_allocate_a_shared_final_owner() {
 }
 
 #[test]
-fn attributed_inline_drop_preserves_payload_order_and_retains_attribution_on_counter_failure() {
+fn attributed_inline_drop_releases_payload_before_physical_and_logical_charges() {
     struct AttributedDrop<'a> {
         _value: ObserveDrop<'a>,
         ledger: &'a LedgerTestProbe<Dimension>,
@@ -366,55 +362,38 @@ fn attributed_inline_drop_preserves_payload_order_and_retains_attribution_on_cou
         }
     }
 
-    for counter_release_failure in [false, true] {
-        let account = account(4_096, 8);
-        let mut ledger = ledger();
-        let (capacity, plan) = byte_plan(63);
-        let charge = plan;
-        let mut reservation = ledger.reserve(0, charge.bytes).unwrap();
-        let probe = ledger.test_shared_probe();
-        let observed_physical = AtomicU64::new(0);
-        let observed_attribution = AtomicU64::new(0);
-        let drops = AtomicU64::new(0);
-        let mut admission = account.try_admit_retained(charge).unwrap();
-        let mut storage = RetainedStorageLease::from_admission(&mut admission)
-            .bind(AttributedDrop {
-                _value: ObserveDrop {
-                    bytes: try_bytes(capacity),
-                    account: &account,
-                    observed_bytes: &observed_physical,
-                    drop_count: &drops,
-                },
-                ledger: &probe,
-                observed: &observed_attribution,
-            })
-            .with_attribution(reservation.take_storage_owner());
-        drop(reservation);
-        storage.prepare_retained_output().unwrap();
-        if counter_release_failure {
-            account
-                .release_retained_charge(AdmissionCharge::new(0, charge.allocations))
-                .unwrap();
-        }
+    let account = account(4_096, 8);
+    let mut ledger = ledger();
+    let (capacity, plan) = byte_plan(63);
+    let charge = plan;
+    let mut reservation = ledger.reserve(0, charge.bytes).unwrap();
+    let probe = ledger.test_shared_probe();
+    let observed_physical = AtomicU64::new(0);
+    let observed_attribution = AtomicU64::new(0);
+    let drops = AtomicU64::new(0);
+    let admission = account.try_admit_retained(charge).unwrap();
+    let mut storage = RetainedStorageLease::from_admission(admission)
+        .bind(AttributedDrop {
+            _value: ObserveDrop {
+                bytes: try_bytes(capacity),
+                account: &account,
+                observed_bytes: &observed_physical,
+                drop_count: &drops,
+            },
+            ledger: &probe,
+            observed: &observed_attribution,
+        })
+        .with_attribution(reservation.take_storage_owner());
+    drop(reservation);
+    storage.prepare_retained_output().unwrap();
+    drop(storage);
 
-        drop(storage);
-
-        assert_eq!(drops.load(Ordering::Relaxed), 1);
-        assert_eq!(observed_physical.load(Ordering::Relaxed), charge.bytes);
-        assert_eq!(observed_attribution.load(Ordering::Relaxed), charge.bytes);
-        let probe = ledger.test_shared_probe();
-        let expected_bytes = if counter_release_failure {
-            charge.bytes
-        } else {
-            0
-        };
-        assert_eq!(probe.current_live_bytes(), expected_bytes);
-        assert_eq!(
-            probe.active_reservations(),
-            u64::from(counter_release_failure)
-        );
-        assert_eq!(account.snapshot().live_retained_bytes(), expected_bytes);
-        assert_eq!(account.snapshot().live_retained_allocations(), 0);
-        assert_eq!(account.snapshot().poisoned(), counter_release_failure);
-    }
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+    assert_eq!(observed_physical.load(Ordering::Relaxed), charge.bytes);
+    assert_eq!(observed_attribution.load(Ordering::Relaxed), charge.bytes);
+    let probe = ledger.test_shared_probe();
+    assert_eq!(probe.current_live_bytes(), 0);
+    assert_eq!(probe.active_reservations(), 0);
+    assert_eq!(account.snapshot().live_retained_bytes(), 0);
+    assert_eq!(account.snapshot().live_retained_allocations(), 0);
 }

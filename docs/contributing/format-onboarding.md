@@ -73,7 +73,7 @@ Use this checklist before adding or promoting a `baozi-format-*` crate.
 - Preserve checks against original source coordinates and widths before projection discards data.
   Core's closed writers qualify local values and actual destination relations; parsers construct no
   retained validation proof or encoded record directory. The original operation owns bounded work,
-  cancellation, cleanup and final account eligibility. Temporary authoring storage ends before its
+  cancellation and cleanup; the physical account owns actual shared limits and allocation lifetimes. Temporary authoring storage ends before its
   consuming completion; live retained backing stays physically charged until storage-first release.
 - Animation submission uses the same checked writer for built-in and independent formats. It
   retains f64 times, f32 samples, exact names and declared time/interpolation/extrapolation values.

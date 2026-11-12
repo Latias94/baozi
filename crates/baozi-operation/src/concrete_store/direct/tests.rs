@@ -405,7 +405,18 @@ fn consuming_failure_releases_terminal_storage_after_escaped_scratch() {
     }
 
     for unwind in [false, true] {
-        let (factory, mut operation, bytes, _) = operation(OperationControl::default());
+        let (factory, mut source, bytes, _) = operation(OperationControl::default());
+        let origin = source
+            .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
+                Ok(execution.origin())
+            })
+            .unwrap();
+        let source = source
+            .finish_output(Some((origin, ())), None, progress(), || Ok(1))
+            .unwrap();
+        let (_, _, lineage) = source.output.unwrap();
+        drop(source.snapshot);
+        let mut operation = derived_operation(&lineage, OperationControl::default());
         let origin = operation
             .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
                 Ok(execution.origin())
@@ -416,23 +427,56 @@ fn consuming_failure_releases_terminal_storage_after_escaped_scratch() {
                 execution.allocate_bytes(bytes, 4)
             })
             .unwrap();
+        let scratch_bytes = u64::try_from(scratch.as_ref().capacity()).unwrap();
+        assert!(scratch_bytes >= 4);
+        let generations = AtomicUsize::new(0);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             operation.finish_output(
-                unwind.then(|| (origin, PanicOnDrop)),
-                Some(17),
+                Some((origin, unwind.then(|| PanicOnDrop))),
+                unwind.then_some(17),
                 progress(),
-                || Ok(()),
+                || {
+                    generations.fetch_add(1, Ordering::Relaxed);
+                    Ok(())
+                },
             )
         }));
+        assert_eq!(generations.load(Ordering::Relaxed), 0);
         if unwind {
             assert!(result.is_err());
         } else {
-            assert!(matches!(
-                result,
-                Ok(Err(StorePrepareError::FinalizationContainment(_)))
-            ));
+            match &result {
+                Ok(Err(cause)) => assert_eq!(
+                    cause,
+                    &StoreCompletionError::Ledger(LedgerCause::LiveReservationsRemain {
+                        bytes: scratch_bytes,
+                    })
+                ),
+                _ => panic!("live scratch must reject completion with its original ledger cause"),
+            }
         }
         drop(result);
+        assert_eq!(
+            u64::try_from(scratch.as_ref().capacity()).unwrap(),
+            scratch_bytes
+        );
+        let after = lineage.account().snapshot();
+        assert_eq!(after.live_retained_bytes(), scratch_bytes);
+        assert_eq!(after.live_retained_allocations(), 1);
+        let sibling = derived_operation(&lineage, OperationControl::default());
+        assert!(sibling.account().is_same_account(lineage.account()));
+        let finished = sibling.finish_without_output(None, progress()).unwrap();
+        assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
+        assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
+        assert_eq!(finished.snapshot.as_ref().active_reservations(), 0);
+        drop(finished);
+        assert_eq!(
+            lineage.account().snapshot().live_retained_bytes(),
+            scratch_bytes
+        );
+        assert_eq!(lineage.account().snapshot().live_retained_allocations(), 1);
+        drop(lineage);
+        assert_eq!(factory.snapshot().live_accounts(), 1);
         drop(scratch);
         assert_eq!(factory.snapshot().live_accounts(), 0);
     }

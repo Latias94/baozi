@@ -105,7 +105,7 @@ impl TangentCause {
 
 /// A typed direct-operation error and actual terminal resource observations, when available.
 ///
-/// Startup and fatal containment have no fabricated ordinary terminal resource snapshot.
+/// Resource observations are present only after terminal operation completion.
 /// Invocation failures are returned by the outer run boundary with their original owner.
 pub struct TangentFailure {
     cause: TangentCause,
@@ -127,12 +127,12 @@ impl TangentFailure {
         }
     }
 
-    /// Returns the primary rejection or exact containment cause.
+    /// Returns the primary typed rejection.
     pub const fn cause(&self) -> &TangentCause {
         &self.cause
     }
 
-    /// Returns real terminal resource evidence; absent for startup failure and fatal containment.
+    /// Returns resource evidence produced by terminal operation completion.
     pub const fn resources(&self) -> Option<&PostProcessResourceEvidence> {
         self.resources.as_ref()
     }

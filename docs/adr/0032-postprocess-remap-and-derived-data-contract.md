@@ -53,7 +53,7 @@ swap. An unchanged result or any returned error preserves the original root, gen
 
 Canonical execution uses one `DirectStoreOperation` and its original invocation, coordinator,
 ledger, execution policy, control and physical account. `try_new_derived` acquires the source account
-through the original account health/action gate and records the exact source publication identity. Account equality
+by cloning its existing owner and records the exact source publication identity. Account equality
 alone cannot substitute another source. `build_direct_scene_edit` takes short source-bound output
 and action loans of that same operation. Its private `SceneEditCandidate` owns the actual validated
 tables, operation origin and complete concrete evidence; it borrows no source or preparation scratch
@@ -76,22 +76,22 @@ admitted owner. `SceneEditCandidate::complete_direct` consumes the original oper
    deadlines and control failures expose no replacement.
 3. Reserve one never-reused `ReservedSceneGeneration` only for a still-accepted changed candidate.
    Exhaustion returns the typed generation rejection. A later rejection may burn that private token,
-   but exposes no output generation. A generation-source panic poisons the original account, destroys
-   the candidate and resumes unwind.
-4. Check final account eligibility after callbacks and control-owner disposal, holding the real
-   account preflight interval over numerical commit. Retire operation attribution while keeping live
-   physical backing charged. Destroy the common ledger before returned physical owners can drop
-   their weak attribution edges, and move the originally admitted snapshot backing.
+   but exposes no output generation. An unexpected generation-source panic destroys the private
+   candidate and resumes ordinary unwind without changing sibling physical ownership.
+4. Complete the original numerical ledger and preserve any exact local Ledger cause. Retire
+   operation attribution while independently live physical backing stays charged. Destroy the
+   common ledger before returned owners can drop weak attribution edges, and move the original
+   admitted snapshot backing. No account mutex is held over numerical completion.
 5. Bind the accepted generation and lineage to the actual Scene and evidence by ownership moves.
    Construct the public report, then swap the caller's root.
 
-Before share/admission effects, the original account's poison state can reject derived start.
-Admission before poison keeps its real charge; later admission rejects and late poison prevents
-completion. Uncertain physical cleanup remains typed containment with conservative charges under
-ADR 0044. No route resets or replaces the account to regain success.
+Physical storage follows ADR0044: one shared account, checked real caps and allocation-bound
+leases with ordinary rollback/release. A local construction, identity or ledger failure rejects
+this invocation without quarantining sibling Scenes. Standard private mutex/invariant semantics
+handle an internal counter contradiction; no application fault/evidence product replaces it.
 
 An edit that has entered canonical execution and discovers no change consumes that same operation
-with `finish_without_output`. It still settles work, final control, cleanup and account eligibility,
+with `finish_without_output`. It still settles work, final control and cleanup,
 but reserves neither generation nor output lineage. The earlier read-only selection route keeps its
 own bounded discovery facts and consumes `OperationControl::finish_read_only`; it creates no canonical
 ledger or candidate. These are actual unchanged exits, not retries after changed-edit failure.
@@ -103,24 +103,21 @@ snapshot is available. Its `cause()` preserves the original source chain:
 
 | Cause | Original evidence |
 | --- | --- |
-| `Vocabulary(StoreKeyDomainCreateError)` | Key-domain creation failed; `domain()` is `None` |
-| `Limits(LedgerLimitsError<StoreDimensionKey>)` | The typed limits error and its original created domain |
-| `Runtime(StoreRuntimeError)` | The actual startup/runtime error and original domain |
-| `Finalization(StorePrepareError)` | Physical finalization containment and original domain |
+| `Limits(LedgerLimitsError<PostProcessDimension>)` | Original typed resource policy rejection |
+| `Runtime(StoreRuntimeError<PostProcessDimension>)` | Original startup/runtime cause |
+| `Finalization(StoreCompletionError<PostProcessDimension>)` | Publication-ID exhaustion or exact local Ledger cause |
 
-`domain()` returns `Option<&StoreKeyDomain>` and preserves runtime-key resolution after the Scene and
-runtime drop. `control_cause()` retains detailed startup or unstarted-control cleanup rejection when
-available. `preparation_resources()` retains a real earlier discovery prefix. Startup and fatal
-containment do not fabricate ordinary terminal counters. Domain operation failures retain their
-specific source/precision/limit cause and any successfully captured resource evidence.
+`control_cause()` retains detailed startup or unstarted-control cleanup rejection when available.
+`preparation_resources()` retains a real earlier discovery prefix. Failure to obtain a qualified
+terminal snapshot exposes the original invocation error without fabricating counters. Body errors
+retain their specific source/precision/limit cause and successfully captured resource evidence.
 
 `PostProcessResourceEvidence` copies scalar observations from the original admitted
-`RetainedStorage<LedgerSnapshot<...>>`, retains the original key domain, and immediately drops that
-snapshot owner. Administrative byte values describe terminal capture before backing release; they
-are not current physical-account readings. Work counters retain non-refundable attempts and actual
+`RetainedStorage<LedgerSnapshot>` and promptly drops its backing. Administrative bytes describe
+terminal capture before release; they are not current physical-account readings. Work counters retain non-refundable attempts and actual
 normally completed prefixes. A normally returned semantic error completes its admitted action;
-an unwind does not fabricate completion. Read-only discovery has no key domain and foreign runtime
-keys resolve to `None`.
+an unwind does not fabricate completion. Read-only discovery exposes its actual bounded counters
+without constructing a canonical operation.
 
 `committed_scene_outputs()` is one only for accepted changed output and zero otherwise.
 `published_outcome_evidence_members()` counts actual nonempty target, corner-origin and face-offset
@@ -530,7 +527,7 @@ consumable by tools. Chosen.
   cannot keep an already released snapshot backing alive.
 - Generation reservation happens once for a still-accepted changed candidate. Later rejection can
   consume an invisible token gap, but cannot expose or reuse it.
-- Account poison and uncertain cleanup retain their actual physical obligations through failure.
+- Independently live allocations retain their actual physical leases through local failure.
 - Unsupported source domains and dependencies reject rather than silently dropping data.
 
 ## Risks and Mitigations
@@ -539,9 +536,9 @@ consumable by tools. Chosen.
 | --- | --- |
 | Replacement/evidence exceeds storage limits | Admit actual capacities before allocation, reconcile observed capacities and destroy scratch before completion |
 | Remap endpoints drift from output | Derive rows/ranges from the same source-bound construction and bind the accepted final generation |
-| Late control or poison exposes a Scene | Keep the candidate private through final control-owner disposal and locked account eligibility |
+| Late control or local completion failure exposes a Scene | Keep the candidate private through final control-owner disposal and numerical completion |
 | Resource evidence implies storage ownership | Copy original snapshot scalars, release its backing and label observations at terminal capture |
-| Typed error details are lost | Retain original cause/source chain, optional domain, detailed control and real preparation prefix |
+| Typed error details are lost | Retain original typed cause/source chain, detailed control and real preparation prefix |
 
 ## Success Metrics
 
@@ -562,16 +559,16 @@ These are integration obligations, not results claimed by this document update.
   qualify at the writer; Space retains its exact source/result correspondence.
 - Bounded work and cancellation cover preparation, evidence copying and actual relation validation.
   Requested rejection cannot overwrite a first trusted runtime cause.
-- Final control rejection, generation exhaustion, foreign candidate or late account poison exposes
+- Final control rejection, generation exhaustion, foreign candidate or local completion failure exposes
   no replacement Scene or private remap. The public entry constructs an owning report before swap.
-- An unchanged canonical invocation still settles work, cleanup, control and account eligibility
+- An unchanged canonical invocation still settles work, cleanup and control
   without a generation or lineage. The earlier lean route consumes read-only control directly.
 - Mixed selections rebind every selected output target; repeated Corner images, empty Face ranges
   and endpoint rejection retain their actual semantics.
-- Typed limits/runtime/finalization source chains and original key-domain resolution remain usable
-  after source/runtime drop. Startup and containment have no fabricated terminal resource snapshot.
-- Scene and report/evidence owners release physical storage correctly in either drop order; uncertain
-  cleanup retains charge and poison instead of reporting a clean release.
+- Typed limits/runtime/completion source chains remain usable after source/runtime drop. Invocation
+  errors without qualified evidence expose no fabricated terminal resource snapshot.
+- Scene and report/evidence owners release actual storage before checked charge release in either
+  drop order. Partial local construction ends before unused root admission rolls back.
 
 ## Amendment History
 

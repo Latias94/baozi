@@ -307,7 +307,6 @@ fn forest_and_instance_rows_remain_readable_after_scene_teardown_without_allocat
         }
         assert_eq!(row.next(), None);
     }
-    assert!(!account.snapshot().poisoned());
     drop(scene);
     assert_eq!(factory.snapshot().live_accounts(), 0);
     drop(factory);

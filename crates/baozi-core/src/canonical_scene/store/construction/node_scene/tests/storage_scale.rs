@@ -516,7 +516,6 @@ fn deep_and_wide_node_pipeline_work_scales_linearly() {
             drop(parts.report);
             // Read the complete edited hierarchy after releasing the source generation first.
             inspect(&destination);
-            assert!(!destination.as_node_scene().account().snapshot().poisoned());
             drop(destination);
             drop(edited.report);
             assert_account_released(&factory);

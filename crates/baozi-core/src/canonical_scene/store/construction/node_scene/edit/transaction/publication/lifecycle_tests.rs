@@ -324,7 +324,6 @@ fn direct_space_relations_reject_corrupted_parent_segment_nonce_and_local() {
             after.live_retained_allocations(),
             baseline.live_retained_allocations()
         );
-        assert!(!after.poisoned());
     }
     drop(sibling);
     drop(input);

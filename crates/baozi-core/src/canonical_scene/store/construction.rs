@@ -104,8 +104,8 @@ pub(crate) enum SceneConstructionError {
     Start(#[from] SceneConstructionStartError),
     #[error("canonical Scene direct construction failed")]
     Store(#[from] baozi_operation::StoreRuntimeError<TestDimension>),
-    #[error("canonical Scene terminal completion failed closed")]
-    Prepare(#[from] baozi_operation::StorePrepareError),
+    #[error("canonical Scene terminal completion failed")]
+    Completion(#[from] baozi_operation::StoreCompletionError<TestDimension>),
 }
 
 #[cfg(test)]

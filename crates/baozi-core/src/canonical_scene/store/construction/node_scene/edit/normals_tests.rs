@@ -832,14 +832,6 @@ fn smooth_replacement_retains_distinct_parent_sets_and_compacts_removed_tangent_
     );
 
     let validation_facts = ProfileValidationFacts::from(plan);
-    assert!(
-        !input
-            .as_node_scene()
-            .lineage()
-            .account()
-            .snapshot()
-            .poisoned()
-    );
     drop(input);
     drop(source_report);
     assert_valid_profile(output.output(), validation_facts);
@@ -943,14 +935,6 @@ fn adding_smooth_normals_reindexes_following_owners_without_copying_metadata_pay
     );
 
     let validation_facts = ProfileValidationFacts::from(plan);
-    assert!(
-        !input
-            .as_node_scene()
-            .lineage()
-            .account()
-            .snapshot()
-            .poisoned()
-    );
     drop(input);
     drop(source_report);
     assert_valid_profile(output.output(), validation_facts);
@@ -1050,14 +1034,6 @@ fn flat_replacement_excludes_smoothing_group_and_unrelated_attribute_provenance(
     );
 
     let validation_facts = ProfileValidationFacts::from(plan);
-    assert!(
-        !input
-            .as_node_scene()
-            .lineage()
-            .account()
-            .snapshot()
-            .poisoned()
-    );
     drop(input);
     drop(source_report);
     assert_valid_profile(output.output(), validation_facts);
@@ -1165,14 +1141,6 @@ fn winding_conversion_keeps_owner_indices_and_unions_each_owners_scene_parents()
             .unwrap()
     );
     drop(output);
-    assert!(
-        !input
-            .as_node_scene()
-            .lineage()
-            .account()
-            .snapshot()
-            .poisoned()
-    );
     drop(input);
     drop(source_report);
     assert_eq!(factory.snapshot().live_accounts(), 0);
@@ -1237,14 +1205,6 @@ fn declaration_only_conversion_shares_node_geometry_and_metadata_owners() {
         SceneSpace::UNKNOWN
     );
     drop(output);
-    assert!(
-        !input
-            .as_node_scene()
-            .lineage()
-            .account()
-            .snapshot()
-            .poisoned()
-    );
     drop(input);
     drop(source_report);
     assert_eq!(factory.snapshot().live_accounts(), 0);
@@ -1359,14 +1319,6 @@ fn space_conversion_rebinds_changed_deformation_and_curve_owners_with_exact_sele
         input.as_node_scene().tables.appearance.payloads.as_ref()
     ));
     let validation_facts = ProfileValidationFacts::from(plan);
-    assert!(
-        !input
-            .as_node_scene()
-            .lineage()
-            .account()
-            .snapshot()
-            .poisoned()
-    );
     drop(input);
     drop(source_report);
     assert_valid_profile(output.output(), validation_facts);
@@ -1443,14 +1395,6 @@ fn winding_and_declaration_edits_share_populated_deformation_and_animation_witho
         assert!(space.validate_correspondence(tables, &mut control).unwrap());
         assert_eq!(control.0, space.correspondence_work());
         drop(output);
-        assert!(
-            !input
-                .as_node_scene()
-                .lineage()
-                .account()
-                .snapshot()
-                .poisoned()
-        );
         drop(input);
         drop(source_report);
         assert_eq!(factory.snapshot().live_accounts(), 0);
@@ -1607,7 +1551,6 @@ fn interrupted_space_graph_releases_rebuilt_owners_and_preserves_the_source_acco
             assert_cancelled_edit(&result);
             drop(result);
         }
-        assert!(!source.scene.lineage().account().snapshot().poisoned());
         assert_eq!(source.scene.generation(), source_generation);
         assert_eq!(source.scene.tables.spatial.as_ref().space, source_space);
         assert_eq!(
@@ -1773,14 +1716,6 @@ fn spatial_conversion_rebinds_camera_and_light_provenance_without_changing_node_
     assert!(space.validate_correspondence(tables, &mut control).unwrap());
     assert_eq!(control.0, space.correspondence_work());
     let validation_facts = ProfileValidationFacts::from(plan);
-    assert!(
-        !input
-            .as_node_scene()
-            .lineage()
-            .account()
-            .snapshot()
-            .poisoned()
-    );
     drop(input);
     drop(source_report);
     assert_valid_profile(output.output(), validation_facts);

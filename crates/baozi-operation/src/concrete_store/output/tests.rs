@@ -216,6 +216,95 @@ fn generation_rejection_releases_the_real_candidate_and_retains_its_work() {
 }
 
 #[test]
+fn generation_panic_unwinds_the_candidate_and_keeps_its_source_account_usable() {
+    let factory = test_factory();
+    let drops = Arc::new(AtomicUsize::new(0));
+    let (mut source, keys) =
+        direct_operation(OperationControl::default(), test_account(&factory), 32);
+    let (storage, origin) = source
+        .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
+            Ok((build(execution, &drops)?, execution.origin()))
+        })
+        .unwrap();
+    let source = source
+        .finish_output(Some((origin, storage)), None, test_final_progress(), || {
+            Ok(7)
+        })
+        .unwrap();
+    let (storage, _, lineage) = source.output.unwrap();
+    drop(source.snapshot);
+    let baseline = lineage.account().snapshot();
+    let mut target = TestOperation::try_new_derived(
+        OperationControl::default(),
+        direct_limits(32),
+        &lineage,
+        execution_policy(keys),
+    )
+    .unwrap();
+    let (candidate, origin) = target
+        .with_output_execution_from::<_, StoreRuntimeError<TestDimension>>(&lineage, |execution| {
+            Ok((build(execution, &drops)?, execution.origin()))
+        })
+        .unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        target.finish_output(
+            Some((origin, candidate)),
+            None,
+            test_final_progress(),
+            || -> Result<u64, u32> { std::panic::panic_any(97_u32) },
+        )
+    }));
+    let panic = result
+        .err()
+        .expect("the original generation panic must unwind");
+    assert_eq!(panic.downcast_ref::<u32>(), Some(&97));
+    drop(panic);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+    assert_eq!(storage.as_ref().values, [11, 17, 23]);
+    let after = lineage.account().snapshot();
+    assert_eq!(after.live_retained_bytes(), baseline.live_retained_bytes());
+    assert_eq!(
+        after.live_retained_allocations(),
+        baseline.live_retained_allocations()
+    );
+    let mut sibling = TestOperation::try_new_derived(
+        OperationControl::default(),
+        direct_limits(32),
+        &lineage,
+        execution_policy(keys),
+    )
+    .unwrap();
+    assert!(sibling.account().is_same_account(lineage.account()));
+    let before_share = sibling.account().snapshot();
+    let (shared, origin) = sibling
+        .with_output_execution_from::<_, StoreRuntimeError<TestDimension>>(&lineage, |execution| {
+            Ok((execution.try_share_storage(&storage)?, execution.origin()))
+        })
+        .unwrap();
+    assert_eq!(sibling.account().snapshot(), before_share);
+    assert!(std::ptr::eq(storage.as_ref(), shared.as_ref()));
+    let finished = sibling
+        .finish_output(Some((origin, shared)), None, test_final_progress(), || {
+            Ok(8)
+        })
+        .unwrap();
+    assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
+    assert_eq!(finished.control_cause, None);
+    assert!(finished.output.is_some());
+    let work = finished
+        .snapshot
+        .as_ref()
+        .dimension(keys.work_dimension)
+        .unwrap();
+    assert_eq!((work.attempted(), work.consumed()), (0, 0));
+    drop(finished);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+    drop((storage, lineage));
+    assert_eq!(drops.load(Ordering::SeqCst), 2);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
+}
+
+#[test]
 fn foreign_candidate_is_rejected_on_the_same_account_with_identical_labels() {
     let factory = test_factory();
     let drops = Arc::new(AtomicUsize::new(0));
@@ -540,7 +629,6 @@ fn invalid_actual_backing_facts_release_the_original_payload_and_admission() {
             after.live_retained_allocations(),
             before.live_retained_allocations()
         );
-        assert!(!after.poisoned());
         drop(operation);
         assert_eq!(factory.snapshot().live_accounts(), 0);
     }

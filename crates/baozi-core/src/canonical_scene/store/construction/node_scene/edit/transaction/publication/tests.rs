@@ -112,7 +112,6 @@ fn foreign_direct_completion_discards_the_candidate_before_generation_reservatio
         after.live_retained_allocations(),
         baseline.live_retained_allocations()
     );
-    assert!(!after.poisoned());
     drop(input);
     drop(original.report);
     assert_eq!(factory.snapshot().live_accounts(), 0);
@@ -219,7 +218,6 @@ fn cancellation_after_build_keeps_source_and_prevents_generation_reservation() {
         after.live_retained_allocations(),
         baseline.live_retained_allocations()
     );
-    assert!(!after.poisoned());
     drop(input);
     drop(original.report);
     assert_eq!(factory.snapshot().live_accounts(), 0);
@@ -254,7 +252,14 @@ fn generation_exhaustion_returns_the_typed_code_and_releases_the_unpublished_can
         after.live_retained_allocations(),
         baseline.live_retained_allocations()
     );
-    assert!(!after.poisoned());
+    let sibling = publish_space_edit(&input, TargetSpace::STANDARD, Some(TargetSpace::STANDARD));
+    assert!(
+        input
+            .as_node_scene()
+            .account()
+            .is_same_account(sibling.scene.as_node_scene().account())
+    );
+    drop(sibling);
     drop(input);
     drop(original.report);
     assert_eq!(factory.snapshot().live_accounts(), 0);
@@ -270,6 +275,7 @@ fn generation_callback_panic_preserves_source_and_burns_only_its_actual_reservat
     .unwrap();
     let input = ValidatedScene::from_node_scene(original.scene);
     let generation = input.generation();
+    let baseline = input.as_node_scene().account().snapshot();
     let (mut operation, _, evidence_dimension) =
         direct_scene_edit_operation(&input, OperationControl::default());
     let candidate = build(&input, &mut operation, evidence_dimension);
@@ -288,18 +294,39 @@ fn generation_callback_panic_preserves_source_and_burns_only_its_actual_reservat
     assert_eq!(generations.load(Ordering::Relaxed), 2);
     assert_eq!(input.generation(), generation);
     assert_eq!(input.as_node_scene().read_nodes().nodes.len(), 2);
+    let after = input.as_node_scene().account().snapshot();
+    assert_eq!(after.live_retained_bytes(), baseline.live_retained_bytes());
+    assert_eq!(
+        after.live_retained_allocations(),
+        baseline.live_retained_allocations()
+    );
+    let (mut sibling, _, evidence_dimension) =
+        direct_scene_edit_operation(&input, OperationControl::default());
+    let completed = build(&input, &mut sibling, evidence_dimension)
+        .complete_direct_with_generation_source(sibling, final_progress(), || {
+            SceneGenerationId::reserve_from(&generations)
+        })
+        .unwrap();
+    assert_eq!(completed.terminal_cause, StoreTerminalCause::Success);
+    assert!(completed.control_cause.is_none());
+    let (scene, _) = completed.output.as_ref().unwrap();
+    assert!(scene.generation() > generation);
     assert!(
         input
             .as_node_scene()
-            .lineage()
             .account()
-            .snapshot()
-            .poisoned()
+            .is_same_account(scene.as_node_scene().account())
     );
+    assert_eq!(generations.load(Ordering::Relaxed), 3);
+    assert_eq!(input.generation(), generation);
+    drop(completed);
+    drop(input);
+    drop(original.report);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
-fn generation_capture_drop_panic_burns_once_and_containment_adds_no_control_polls() {
+fn generation_capture_drop_panic_burns_once_and_unwind_adds_no_control_polls() {
     struct PollCounter(Arc<AtomicUsize>);
     impl CancellationSignal for PollCounter {
         fn is_cancelled(&self) -> bool {
@@ -326,6 +353,8 @@ fn generation_capture_drop_panic_burns_once_and_containment_adds_no_control_poll
     })
     .unwrap();
     let input = ValidatedScene::from_node_scene(original.scene);
+    let generation = input.generation();
+    let baseline = input.as_node_scene().account().snapshot();
     let polls = Arc::new(AtomicUsize::new(0));
     let (mut operation, _, evidence_dimension) = direct_scene_edit_operation(
         &input,
@@ -355,15 +384,37 @@ fn generation_capture_drop_panic_burns_once_and_containment_adds_no_control_poll
     assert_eq!(generations.load(Ordering::Relaxed), 2);
     assert!(polls_at_drop.get() > 0);
     assert_eq!(polls.load(Ordering::Relaxed), polls_at_drop.get());
+    let after = input.as_node_scene().account().snapshot();
+    assert_eq!(after.live_retained_bytes(), baseline.live_retained_bytes());
+    assert_eq!(
+        after.live_retained_allocations(),
+        baseline.live_retained_allocations()
+    );
+    assert_eq!(input.generation(), generation);
+    assert_eq!(input.as_node_scene().read_nodes().nodes.len(), 2);
+    let (mut sibling, _, evidence_dimension) =
+        direct_scene_edit_operation(&input, OperationControl::default());
+    let completed = build(&input, &mut sibling, evidence_dimension)
+        .complete_direct_with_generation_source(sibling, final_progress(), || {
+            SceneGenerationId::reserve_from(&generations)
+        })
+        .unwrap();
+    assert_eq!(completed.terminal_cause, StoreTerminalCause::Success);
+    assert!(completed.control_cause.is_none());
+    let (scene, _) = completed.output.as_ref().unwrap();
+    assert!(scene.generation() > generation);
     assert!(
         input
             .as_node_scene()
-            .lineage()
             .account()
-            .snapshot()
-            .poisoned()
+            .is_same_account(scene.as_node_scene().account())
     );
-    assert_eq!(input.as_node_scene().read_nodes().nodes.len(), 2);
+    assert_eq!(generations.load(Ordering::Relaxed), 3);
+    assert_eq!(polls.load(Ordering::Relaxed), polls_at_drop.get());
+    drop(completed);
+    drop(input);
+    drop(original.report);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -405,7 +456,6 @@ fn dropping_a_candidate_or_accepted_completion_releases_only_the_derived_branch(
             after.live_retained_allocations(),
             baseline.live_retained_allocations()
         );
-        assert!(!after.poisoned());
         assert_eq!(input.as_node_scene().read_nodes().nodes.len(), 2);
         drop(input);
         drop(original.report);

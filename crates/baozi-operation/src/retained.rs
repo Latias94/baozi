@@ -9,18 +9,16 @@ mod operation_start;
 mod physical;
 mod typed_output;
 
+use account::{
+    AdmissionCharge, AdmissionError, CounterState, release, try_admit, try_admit_locked,
+};
 pub use account::{
-    AccountPoisonEvidence, AccountPoisonReason, AccountPoisoned, FinalizationContainmentError,
     PhysicalStorageAccountFactoryLimits, PhysicalStorageAccountFactorySnapshot,
     PhysicalStorageAccountLimits, PhysicalStorageAccountSnapshot, PhysicalStorageLimitError,
 };
-use account::{
-    AdmissionCharge, AdmissionError, CounterState, lock_recovering_poison, release, release_locked,
-    try_admit, try_admit_locked,
-};
 use allocation::{
-    AdmissionLease, AdmissionOwner, FinalOwnerReleaseOutcome, RetainedLeaseGuard, RetainedSetId,
-    map_retained_admission_error, try_next_retained_set_id,
+    AdmissionLease, AdmissionOwner, RetainedSetId, map_retained_admission_error,
+    try_next_retained_set_id,
 };
 pub(crate) use allocation::{RetainedAllocationError, RetainedStorageLease};
 pub use allocation::{RetainedStorage, SharedRetainedStorage};
@@ -36,7 +34,6 @@ pub(crate) use operation::{
     record_terminal_cause_with_precedence,
 };
 pub(crate) use operation_start::RetainedWriterError;
-use operation_start::map_account_action_admission_error;
 pub use physical::{
     PhysicalStorageAccount, PhysicalStorageAccountCreateError, PhysicalStorageAccountFactory,
     PhysicalStorageAccountFactoryCreateError,
@@ -44,17 +41,17 @@ pub use physical::{
 pub use typed_output::StoreOutputLineage;
 
 use crate::OperationOwner;
-use crate::control::discard_untrusted_panic_payload;
 use std::fmt;
 use std::num::NonZeroU64;
+#[cfg(test)]
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 use triomphe::{Arc, UniqueArc};
 
 #[cfg(test)]
 use allocation::{MAX_RETAINED_INLINE_BYTES, test_retained_set_id_requests};
 #[cfg(test)]
-use physical::{AccountActionAdmissionError, AccountControlInner, PendingRetainedRollback};
+use physical::AccountControlInner;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CanonicalLineageAuthority {
@@ -69,18 +66,14 @@ impl CanonicalLineageAuthority {
 }
 
 /// Destroys host-owned backing before releasing its physical charge.
-/// Returns false only when the physical counter release remains unverified.
-pub(crate) fn release_owned_storage<T>(lease: RetainedStorageLease, value: T) -> bool {
-    matches!(
-        lease.bind(value).release_before_attribution(),
-        FinalOwnerReleaseOutcome::Clean
-    )
+pub(crate) fn release_owned_storage<T>(lease: RetainedStorageLease, value: T) {
+    lease.bind(value).release_before_attribution();
 }
 
 /// The logical reservation and its corresponding admitted physical lease.
 type RetainedStorageAdmission<O, D> = (crate::ledger::LiveReservation<O, D>, RetainedStorageLease);
 
-/// Reserves logical storage and its corresponding physical backing under the account action gate.
+/// Reserves logical storage and its corresponding physical backing.
 pub(crate) fn reserve_exclusive_backing<O, D>(
     storage: &mut crate::ledger::ExclusiveStorage<'_, O, D>,
     account: &PhysicalStorageAccount,
@@ -92,22 +85,13 @@ where
     O: OperationOwner,
     D: Copy + fmt::Debug,
 {
-    let preflight = account
-        .try_begin_account_preflight()
-        .map_err(RetainedWriterError::AccountPoisoned)?;
     let reservation = storage
         .reserve(dimension, bytes)
         .map_err(RetainedWriterError::Ledger)?;
-    let action = preflight
-        .admit_action()
-        .map_err(map_account_action_admission_error)?;
-    let mut admission = account
-        .try_admit_retained_after_action(action, AdmissionCharge::new(bytes, allocations))
+    let admission = account
+        .try_admit_retained(AdmissionCharge::new(bytes, allocations))
         .map_err(RetainedWriterError::Physical)?;
-    Ok((
-        reservation,
-        RetainedStorageLease::from_admission(&mut admission),
-    ))
+    Ok((reservation, RetainedStorageLease::from_admission(admission)))
 }
 
 #[cfg(test)]

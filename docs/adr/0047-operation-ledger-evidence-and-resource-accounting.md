@@ -276,8 +276,8 @@ Ordinary import pre-admits the retained lifetime of its terminal snapshot backin
 caller's hard total. Completion moves the original dense dimension vector into the result; it
 allocates no second snapshot, atomic evidence array, or fallback product. The same operation and physical account own
 execution and completion. After parser scratch and rejected candidates end, final control and
-control-owner disposal precede generation. Final account eligibility and the numerical Scene commit
-occur under the account lock. Retained output attribution retires independently of physical leases;
+control-owner disposal precede generation. Numerical Scene completion preserves its local cause
+without holding the physical-account mutex. Retained output attribution retires independently of physical leases;
 the numerical ledger is destroyed before any returned physical owner may release its weak
 attribution. A safely finalized rejection keeps its actual error storage and commits zero Scenes.
 
@@ -291,10 +291,10 @@ the public publication count is the actual
 completed Scene's zero/one fact. Canonical output bytes retain their real storage attribution.
 
 Edits use that same direct completion implementation. Derived startup obtains a single account
-handle through the original account health/action gate and binds the exact source publication, without
+handle by cloning its existing owner and binds the exact source publication, without
 issuing a destination publication ID. Sequential action and source-bound output loans borrow the
 same coordinator and counters. No output is a successful request in its own right; it still checks
-quiescent work, handled failures, final control, control-owner disposal and changing-account health.
+quiescent work, handled failures, final control and control-owner disposal.
 It reserves neither a generation nor a publication ID. Missing required import output still fails.
 
 The closed edit candidate owns actual tables and complete evidence before terminal completion.
@@ -326,15 +326,14 @@ replaced by the first trusted Control, Ledger or ProductGraph cause; later trust
 replace that first cause. Original typed body detail and detailed final control stay available at
 the owning domain boundary. A handled normal error can request rejection; swallowing a known error,
 leaving work unresolved or unwinding cannot yield successful no-output completion. Startup and
-fatal physical containment expose their original causes and do not fabricate a normal snapshot.
+local completion failures expose original causes and do not fabricate a normal snapshot.
 
-Physical quarantine diagnostics follow
-[ADR 0044](0044-retained-physical-storage-ownership-and-account-lineage.md#account-creation-shared-state-and-observation):
-`AccountPoisoned::first_poison_evidence(self) -> AccountPoisonEvidence` preserves mandatory actual
-first evidence with its original reason and `u128` ordinal. The error has no snapshot getter or
-frozen rejection-time statistics; a later explicit account snapshot cannot recover that observation.
-Retained-charge disposition, the independent finalization reason and original typed source chains
-remain intact.
+Physical snapshots contain only actual current/peak/cumulative byte/allocation counters under
+[ADR0044](0044-retained-physical-storage-ownership-and-account-lineage.md). Application quarantine,
+containment event counts/ordinals/domain, action permits and physical fault-evidence products are
+removed. Private callback-free mutex/counter invariants use standard Rust failure semantics.
+`StoreCompletionError<D>` directly preserves publication-ID exhaustion or the original typed local
+Ledger cause. Counter budgets and actual storage ownership remain independent of that local cause.
 
 ### Closed Ordinal Dimension Rows
 
@@ -387,7 +386,7 @@ keeping physical allocation ownership separate. Chosen.
 
 Ordinary retained-handle cloning has no independent numerical work protocol. Actual domain loops,
 nonrefundable work/count admissions and control checkpoints bound traversal, acquisition and
-construction. Account membership/health, physical admission and final-owner lifetime govern each
+construction. Account membership, physical admission and final-owner lifetime govern each
 actual share. There is no reference-clone/typed-handle plan, completion frame or post-clone numeric
 failure. A
 changed import or edit commits one actual Scene output. A read-only operation commits zero Scene
@@ -395,8 +394,7 @@ outputs. Domain evidence member observations count actual retained buffers, neve
 initialized bytes, live allocation envelopes and process RSS remain distinct measurements.
 
 Import and edits consume the same direct mechanism and original numerical invocation/account.
-The candidate's actual operation identity, work/storage quiescence, final control and account
-eligibility remain mandatory. Removing generic evidence records removes only their construction
+The candidate's actual operation identity, work/storage quiescence and final control remain mandatory. Removing generic evidence records removes only their construction
 and validation work; actual sharing and typed evidence copying remain. Import uses fixed enum
 diagnostic rows in closed ordinal order and no Store accounting catalog or terminal-only
 dimensions. Edits use their own closed ordinal rows too.
@@ -437,10 +435,10 @@ their real sizing, scratch initialization and charged actions; no consumed work 
 them. Geometry/Normal/Tangent checks, morph/base dependencies, source precision, metadata and
 provenance remain with their writers and target checks. Planning, construction and remaining closure
 retain the cumulative Core work ceiling. The original Operation ledger still admits every remaining
-action, including sharing, evidence copying and completion. Space retains correspondence and full
+action, including evidence copying and completion. Handle sharing adds no numerical action. Space retains correspondence and full
 relation closure; fresh construction retains full closure. No global validation switch, caller skip flag, inherited
-proof or transported count plan replaces these obligations. Bounded control, late account health,
-generation admission and physical leases retain their existing boundaries.
+proof or transported count plan replaces these obligations. Bounded control, generation admission,
+actual shared capacity limits and physical leases retain their existing boundaries.
 
 The v14 edit contract additionally removes encoded evidence root words, generic record validation,
 finite publication startup and protected terminal-record construction. Actual account/allocation
@@ -464,9 +462,8 @@ Negative:
 - every operation owner must supply complete dimension rows in its closed ordinal order;
 - origin-attributed numerical phase bytes and their diagnostic distinctions are unavailable;
 - actions must report completion at real semantic boundaries; and
-- unresolved construction, physical counter inconsistency or ownership mismatch remains distinct
-  from ordinary destruction of concrete host-owned payloads; arbitrary payload-destructor quarantine
-  is outside the hidden integration contract.
+- closed builders keep partial storage local through cleanup/rollback; arbitrary owning payload or
+  escaped-builder quarantine is outside hidden integration.
 
 ## Risks and Mitigations
 
@@ -497,7 +494,7 @@ Negative:
 | Parser scope completion | forgotten zero/full scopes and incomplete callbacks cannot yield success | parser work and finalization contract tests |
 | Container lifetime | same-session growth remains admitted; foreign-session growth has no allocation side effects; payload drops before reservation | metered-storage identity, growth, and drop tests |
 | Physical/logical separation | shared payload is physically charged once without changing operation evidence | multi-generation lineage tests |
-| Terminal availability | every safely finalizable operation moves its admitted snapshot; startup/fatal containment remains distinct | exact-limit, cancellation and containment tests |
+| Terminal availability | every finalizable operation moves its admitted snapshot; local completion failures retain their exact cause | exact-limit, cancellation and local completion tests |
 
 ## Acceptance Criteria
 

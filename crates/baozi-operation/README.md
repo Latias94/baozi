@@ -11,9 +11,9 @@ canonical construction and consuming completion remain internal integration surf
 
 Import and postprocess use one `DirectStoreOperation` per canonical invocation, with its original
 coordinator, ledger, control and physical account. Derived edits acquire the exact source account
-through the original account health/action gate. Source-bound typed construction stages private owners; consuming
-completion settles work and cleanup, closes final control, reserves a generation only for changed
-output, and checks account eligibility during numerical commit. No-output completion performs the
+by cloning its original owner and binding exact source lineage. Source-bound construction stages
+private tables; consuming completion settles work/cleanup, closes final control, reserves a generation
+only for changed output, and completes the original numerical ledger. No-output completion performs the
 same terminal checks without creating a generation or lineage. There is no bind/attach assembly,
 fallback publication, encoded record directory or detached proof product.
 
@@ -30,21 +30,22 @@ original account/source checks, real capacity/lease admission and last-owner rel
 Retained integration supports concrete Baozi storage fields. Inline and shared payloads use ordinary
 Rust destruction before checked physical and logical release; arbitrary owning plugin payloads have
 no destructor quarantine contract. Control, reader and evidence-producer extensions keep their own
-disposal boundaries. Actual account/counter and unresolved-construction failures remain separate.
+disposal boundaries. Closed builders keep partial storage local through cleanup and unused-admission
+rollback. Arbitrary escaped builder allocations have no containment contract.
 
 The admitted terminal snapshot moves with its physical owner. Postprocess projects its scalar facts
 and releases that backing immediately; retained tables and edit buffers stay charged until their
-last real owner releases storage. Physical release destroys storage before refunding its charge,
-and uncertain cleanup retains charge and account poison. These source contracts do not establish
-integrated build acceptance or a performance result.
+last real owner releases storage. Physical release destroys backing and its final header before
+refunding the charge, then ends operation attribution. Source contracts do not establish integrated
+build acceptance or a performance result.
 
-Account quarantine exposes mandatory actual first evidence through
-`AccountPoisoned::first_poison_evidence(self) -> AccountPoisonEvidence`, preserving its original
-reason and `u128` ordinal. The error has no snapshot getter or rejection-time statistics; Display
-reports first evidence without a cumulative count. Full explicit account snapshots remain a
-separate observation and cannot recover the removed rejection-time facts. Retained-charge
-disposition, the independent finalization reason and original source chains remain intact under
-[the physical ownership contract](https://github.com/Latias94/baozi/blob/main/docs/adr/0044-retained-physical-storage-ownership-and-account-lineage.md).
+The physical account has one shared counter mutex and actual byte/allocation limits. Snapshots
+contain only current, peak and cumulative admitted resource counters. Expected capacity/checked-add
+failures remain typed. Private callback-free counter contradictions use standard Rust mutex/invariant
+semantics. There are no account action permits, health latches, containment event domains or account
+locks over numerical completion. `StoreCompletionError<D>` carries publication-ID exhaustion or the
+original local Ledger cause with its source chain; sibling physical owners retain their real leases.
+See [physical ownership](https://github.com/Latias94/baozi/blob/main/docs/adr/0044-retained-physical-storage-ownership-and-account-lineage.md).
 
 `LedgerSnapshot` contains scalar observations and one dense dimension backing moved from the
 original admitted terminal staging. Import exposes its typed dimension observations; Postprocess

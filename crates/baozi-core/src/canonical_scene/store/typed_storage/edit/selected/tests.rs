@@ -479,7 +479,6 @@ fn retention_cancellation_releases_private_fields_at_every_real_control_poll() {
             after.live_retained_allocations(),
             baseline.live_retained_allocations()
         );
-        assert!(!after.poisoned());
         polls
     };
     let successful_polls = attempt(None);

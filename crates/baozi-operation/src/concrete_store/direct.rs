@@ -169,7 +169,7 @@ where
         requested: Option<u32>,
         progress: FinalProgress<PP, U>,
         reserve_generation: impl FnOnce() -> Result<G, u32>,
-    ) -> Result<DirectStoreFinished<T, G>, StorePrepareError> {
+    ) -> Result<DirectStoreFinished<T, G>, StoreCompletionError<D>> {
         self.finish(candidate, requested, progress, Some(reserve_generation))
     }
 
@@ -178,7 +178,7 @@ where
         self,
         requested: Option<u32>,
         progress: FinalProgress<PP, U>,
-    ) -> Result<DirectStoreFinished<Infallible, Infallible>, StorePrepareError> {
+    ) -> Result<DirectStoreFinished<Infallible, Infallible>, StoreCompletionError<D>> {
         self.finish(
             None,
             requested,
@@ -193,7 +193,7 @@ where
         requested: Option<u32>,
         progress: FinalProgress<PP, U>,
         reserve_generation: Option<impl FnOnce() -> Result<G, u32>>,
-    ) -> Result<DirectStoreFinished<T, G>, StorePrepareError> {
+    ) -> Result<DirectStoreFinished<T, G>, StoreCompletionError<D>> {
         let candidate = match candidate {
             Some((origin, value))
                 if origin.identity
@@ -217,12 +217,12 @@ where
                 .expect("startup admitted terminal storage"),
             |reservation| reservation.release_storage(()),
         );
-        let finished = self
-            .raw
-            .take()
-            .expect("live direct operation")
-            .finish(candidate, requested, progress, reserve_generation)
-            .map_err(StorePrepareError::FinalizationContainment)?;
+        let finished = self.raw.take().expect("live direct operation").finish(
+            candidate,
+            requested,
+            progress,
+            reserve_generation,
+        )?;
         let crate::retained::DirectOperationFinished {
             output,
             snapshot,

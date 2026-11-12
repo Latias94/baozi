@@ -1,6 +1,6 @@
 use baozi_operation::{
     CancellationToken, ControlCause, LedgerLimitsError, OperationControl, OperationOwner,
-    ProgressPhase, ProgressUnit, StorePrepareError, StoreRuntimeError,
+    ProgressPhase, ProgressUnit, StoreCompletionError, StoreRuntimeError,
 };
 use std::fmt;
 use std::time::Instant;
@@ -24,7 +24,7 @@ pub enum PostProcessDimension {
     OutcomeEvidence,
 }
 
-/// The original startup or physical finalization failure of a direct Scene edit.
+/// The original startup or completion failure of a direct Scene edit.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum PostProcessInvocationCause {
@@ -32,8 +32,8 @@ pub enum PostProcessInvocationCause {
     Limits(#[source] LedgerLimitsError<PostProcessDimension>),
     #[error("Scene edit startup failed: {0}")]
     Runtime(#[source] StoreRuntimeError<PostProcessDimension>),
-    #[error("Scene edit finalization was contained: {0}")]
-    Finalization(#[source] StorePrepareError),
+    #[error("Scene edit completion failed: {0}")]
+    Finalization(#[source] StoreCompletionError<PostProcessDimension>),
 }
 
 /// Owns the original cause when no qualified terminal snapshot is available.
@@ -61,7 +61,7 @@ impl PostProcessInvocationFailure {
         }
     }
 
-    pub(crate) fn finalization(cause: StorePrepareError) -> Self {
+    pub(crate) fn finalization(cause: StoreCompletionError<PostProcessDimension>) -> Self {
         Self {
             cause: PostProcessInvocationCause::Finalization(cause),
             cleanup_control: None,

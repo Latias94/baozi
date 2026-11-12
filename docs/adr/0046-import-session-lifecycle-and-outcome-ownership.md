@@ -221,16 +221,18 @@ The session retains the actual candidate separately from parser acceptance. A fa
 submission, duplicate submission, parser failure or panic drops that candidate before consuming the
 original operation. Acceptance calls the candidate's direct completion step only after parser
 storage and execution loans have ended. That step checks the original operation identity, observes
-final control, reserves a generation, and commits the real typed output under final account
-eligibility. Fresh import retains its actual report and moved ledger backing, without a retained
+final control, reserves a generation, and completes the real typed output through the original
+ledger. Physical sharing/caps and ordinary rollback follow ADR0044, without an account eligibility
+permit or mutex held over numerical completion. Fresh import retains its actual report and moved ledger backing, without a retained
 fallback, separate numerical evidence publication, or count-only success record. Failure exposes
 zero public Scene.
 
 ### Terminal Cause and Outcome
 
 After bootstrap, every survivable path returns exactly one `ImportReport` or `ImportFailure`.
-Containment failures that cannot produce trustworthy terminal evidence return a distinct
-`ImportRunError` containment outcome and never fabricate a normal failure report.
+Local completion failures that cannot produce qualified terminal evidence return the distinct
+`ImportRunError` invocation outcome with their original typed cause. They never fabricate a normal
+failure report or quarantine independently owned sibling storage.
 
 Requested semantic rejection is provisional. The first trusted Control, Ledger or ProductGraph
 cause may supersede it; later trusted causes cannot replace that cause. Faults may strengthen
@@ -349,7 +351,7 @@ Negative:
 | Metric | Target | Measurement |
 | --- | --- | --- |
 | Import operation owners | exactly one per admitted session | session and ledger ownership tests |
-| Terminal results | exactly one normal report/failure, or one containment error | cancellation, panic, and finalization matrix |
+| Terminal results | exactly one normal report/failure, or an original typed local completion error | cancellation, panic, and completion matrix |
 | Submission misuse | zero publication for missing/duplicate submission, caught failure, post-submission error/panic, or poison | malicious format and session tests |
 | Candidate pairing | zero publication for a candidate paired with another numerical operation | core/import handoff tests |
 | Region lifetime | work/control cannot escape; owned session-bound storage can leave a region before submission | compile-fail and custom-format compile-pass coverage |

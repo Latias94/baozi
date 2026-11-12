@@ -12,7 +12,7 @@ use baozi_operation::__retained_store_integration::authority::{
 };
 use baozi_operation::{
     ControlCause, FinalProgress, LedgerSnapshot, OperationOwner, ProgressPhase, ProgressUnit,
-    StorePrepareError, StoreTerminalCause,
+    StoreCompletionError, StoreTerminalCause,
 };
 
 use crate::canonical_scene::store::api::scene::ValidatedScene;
@@ -36,7 +36,7 @@ impl SceneCandidate {
         self,
         operation: DirectStoreOperation<O, PP, U, D>,
         progress: FinalProgress<PP, U>,
-    ) -> Result<SceneDirectCompletion, StorePrepareError>
+    ) -> Result<SceneDirectCompletion, StoreCompletionError<D>>
     where
         O: OperationOwner,
         PP: ProgressPhase,
@@ -51,7 +51,7 @@ impl SceneCandidate {
         operation: DirectStoreOperation<O, PP, U, D>,
         progress: FinalProgress<PP, U>,
         reserve: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
-    ) -> Result<SceneDirectCompletion, StorePrepareError>
+    ) -> Result<SceneDirectCompletion, StoreCompletionError<D>>
     where
         O: OperationOwner,
         PP: ProgressPhase,

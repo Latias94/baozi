@@ -1,7 +1,9 @@
 use baozi_core::__scene_integration::integration::{SceneCandidate, SceneConstruction};
-use baozi_operation::{ControlCause, FinalProgress};
+use baozi_operation::{ControlCause, FinalProgress, StoreCompletionError};
 
-use crate::ledger::{ImportLedgerSnapshot, ImportProgressPhase, ImportProgressUnit};
+use crate::ledger::{
+    ImportDimension, ImportLedgerSnapshot, ImportProgressPhase, ImportProgressUnit,
+};
 
 use super::{
     ImportStoreActivationError, ImportStoreFailureCauseAuthority, ImportStoreHostError,
@@ -153,7 +155,7 @@ impl ImportStoreSessionOwner {
 #[allow(clippy::result_large_err)]
 pub(crate) fn finish_scene(
     finish: ImportStoreFinish,
-) -> Result<ImportStoreTerminalOutcome, ImportStoreActivationError> {
+) -> Result<ImportStoreTerminalOutcome, StoreCompletionError<ImportDimension>> {
     let ImportStoreFinish {
         operation,
         pending,
@@ -164,9 +166,7 @@ pub(crate) fn finish_scene(
         ImportPendingScene::Candidate(candidate)
             if outcome == ImportParserOutcome::Accepted && !duplicate =>
         {
-            let finished = candidate
-                .complete_direct(operation, scene_final_progress())
-                .map_err(ImportStoreActivationError::Preparation)?;
+            let finished = candidate.complete_direct(operation, scene_final_progress())?;
             let publications = u64::from(finished.scene.is_some());
             let evidence = ImportLedgerSnapshot::from_admitted_snapshot(
                 finished.snapshot,
@@ -206,11 +206,10 @@ pub(crate) fn finish_scene(
             ImportStoreFailureCauseAuthority::OriginalImport,
         ),
     };
-    let finished = operation
-        .finish_output::<(), ()>(None, Some(requested), scene_final_progress(), || {
+    let finished =
+        operation.finish_output::<(), ()>(None, Some(requested), scene_final_progress(), || {
             unreachable!("failed imports never reserve a Scene generation")
-        })
-        .map_err(ImportStoreActivationError::Preparation)?;
+        })?;
     Ok(ImportStoreTerminalOutcome::Failure {
         evidence: ImportLedgerSnapshot::from_admitted_snapshot(
             finished.snapshot,

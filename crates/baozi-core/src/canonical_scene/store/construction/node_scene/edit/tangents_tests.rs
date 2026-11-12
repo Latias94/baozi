@@ -327,14 +327,6 @@ fn retained_tangent_ancestry_uses_only_the_selected_domains_and_maps_all_owners(
             input.as_node_scene().tables.profile.metadata.as_ref(),
             output.output().profile.metadata.as_ref()
         ));
-        assert!(
-            !input
-                .as_node_scene()
-                .lineage()
-                .account()
-                .snapshot()
-                .poisoned()
-        );
         drop(input);
         drop(source.report);
         for parent in expected {

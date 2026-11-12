@@ -458,11 +458,8 @@ impl<
             }
             Err(payload) => {
                 let cause = self.reject(StoreRuntimeError::BuilderPanicked);
-                reservation.raw.retain_fail_closed_in_place();
-                if let Some(physical) = &reservation.physical {
-                    physical.record_unresolved();
-                }
-                std::mem::forget(reservation);
+                // The closed builder's partial values were destroyed while unwinding the body.
+                reservation.release_storage(());
                 crate::control::discard_untrusted_panic_payload(payload);
                 return Err(StoreRuntimeError::from(cause).into());
             }
@@ -502,9 +499,6 @@ impl<
         let storage = match physical.try_bind_shared(value) {
             Ok(storage) => storage,
             Err(cause) => {
-                if cause.charge_retained() {
-                    reservation.raw.retain_fail_closed_in_place();
-                }
                 return Err(map_writer_error(&RetainedWriterError::Physical(cause)).into());
             }
         };

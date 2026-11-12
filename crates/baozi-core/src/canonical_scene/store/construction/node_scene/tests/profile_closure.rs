@@ -134,7 +134,7 @@ pub(in crate::canonical_scene::store) struct ProfileClosurePreflightStorageObser
 enum ProfileClosureAuthoringPreflightDisposition {
     Rejected {
         rejection: NodeSceneConstructionRejection<StoreRuntimeError<TestDimension>>,
-        // Keep the physical failure owner last so it remains the final containment boundary.
+        // Keep the admitted snapshot last so its storage outlives the rejection.
         completed: SceneDirectCompletion,
     },
 }

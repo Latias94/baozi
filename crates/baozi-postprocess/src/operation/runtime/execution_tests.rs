@@ -63,7 +63,7 @@ fn with_operation_and_cancel_at<T>(
         cancel_at: Arc::clone(cancel_at),
     });
     let account = scene_output_lineage(&scene).account();
-    let result = with_test_operation(&scene, control, move |operation| {
+    with_test_operation(&scene, control, move |operation| {
         assert!(operation.account().is_same_account(account));
         let initial = operation
             .with_exclusive_execution::<_, StoreInvocationError<PostProcessDimension>>(|active| {
@@ -73,9 +73,7 @@ fn with_operation_and_cancel_at<T>(
         assert_eq!((initial.attempted(), initial.consumed()), (0, 0));
         let completed = initial.consumed();
         body(operation, completed)
-    });
-    assert!(!account.snapshot().poisoned());
-    result
+    })
 }
 
 fn assert_failed_prefix(
@@ -355,7 +353,6 @@ fn idle_success_and_known_errors_keep_completed_work_after_owner_exit() {
             let at_finish = account.snapshot();
             assert!(at_finish.live_retained_bytes() > before.live_retained_bytes());
             assert!(at_finish.live_retained_allocations() > before.live_retained_allocations());
-            assert!(!at_finish.poisoned());
             let expected = (
                 facts.current_administrative_bytes(),
                 facts.peak_administrative_bytes(),
@@ -377,7 +374,6 @@ fn idle_success_and_known_errors_keep_completed_work_after_owner_exit() {
                 after.live_retained_allocations(),
                 before.live_retained_allocations()
             );
-            assert!(!after.poisoned());
             assert_eq!(scene.generation(), generation);
             resources
         };
@@ -621,7 +617,6 @@ fn scratch_allocation_between_leaves_keeps_one_authority_and_releases_physical_s
             after.live_retained_allocations(),
             before.live_retained_allocations()
         );
-        assert!(!after.poisoned());
         initial
     });
     assert!(operation.output.is_none());
@@ -680,7 +675,6 @@ fn work_rejection_after_scratch_allocation_releases_storage_without_completing_f
             after.live_retained_allocations(),
             before.live_retained_allocations()
         );
-        assert!(!after.poisoned());
         initial
     });
     assert_failed_prefix(
@@ -874,7 +868,6 @@ fn mapping_scratch_observes_entry_reservation_and_exit_control_before_returning_
             after.live_retained_allocations(),
             before.live_retained_allocations()
         );
-        assert!(!after.poisoned());
         let finished = operation
             .finish_without_output(None, final_progress())
             .unwrap();
@@ -961,4 +954,40 @@ fn invocation_classification_leaves_the_original_error_owned_after_host_and_sour
             limit: 0,
         }) if *value > 0
     ));
+}
+
+#[test]
+fn completion_classification_preserves_the_original_typed_ledger_cause() {
+    let cause = LedgerCause::LimitExceeded {
+        dimension: PostProcessDimension::SceneOutput,
+        class: CounterClass::Live,
+        value: 17,
+        limit: 16,
+    };
+    let failure = PostProcessInvocationFailure::finalization(
+        baozi_operation::StoreCompletionError::Ledger(cause.clone()),
+    );
+    let mut destination = None;
+    {
+        let status = crate::scene_edit::EditFailure::invocation(failure, &mut destination);
+        assert!(matches!(status, crate::scene_edit::EditFailure::Invocation));
+    }
+    let failure = destination
+        .take()
+        .expect("the entry owns its original completion error after classification is dropped");
+    let crate::PostProcessInvocationCause::Finalization(source) = failure.cause() else {
+        panic!("the invocation must retain its original completion failure");
+    };
+    let completion = std::error::Error::source(failure.cause())
+        .unwrap()
+        .downcast_ref::<baozi_operation::StoreCompletionError<PostProcessDimension>>()
+        .expect("the invocation keeps the product's typed completion cause");
+    assert!(std::ptr::eq(source, completion));
+    let ledger = std::error::Error::source(completion)
+        .unwrap()
+        .downcast_ref::<LedgerCause<PostProcessDimension>>()
+        .expect("completion keeps the original detailed Ledger cause");
+    assert_eq!(ledger, &cause);
+    assert!(failure.control_cause().is_none());
+    assert!(failure.preparation_resources().is_none());
 }

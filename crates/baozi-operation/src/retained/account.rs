@@ -1,5 +1,5 @@
 use std::fmt;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct AdmissionCharge {
@@ -36,19 +36,12 @@ pub(super) enum AdmissionError {
     AllocationLimitExceeded { requested: u64, limit: u64 },
 }
 
-pub(super) fn lock_recovering_poison<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    match mutex.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
-}
-
 pub(super) fn try_admit(
     counters: &Mutex<CounterState>,
     limits: CounterLimits,
     charge: AdmissionCharge,
 ) -> Result<(), AdmissionError> {
-    let mut counters = lock_recovering_poison(counters);
+    let mut counters = counters.lock().expect("physical counters mutex poisoned");
     try_admit_locked(&mut counters, limits, charge)
 }
 
@@ -97,20 +90,21 @@ pub(super) fn try_admit_locked(
 }
 
 pub(super) fn release(counters: &Mutex<CounterState>, charge: AdmissionCharge) {
-    let mut counters = lock_recovering_poison(counters);
-    let _released = release_locked(&mut counters, charge);
+    let mut counters = counters.lock().expect("physical counters mutex poisoned");
+    release_locked(&mut counters, charge);
 }
 
-pub(super) fn release_locked(counters: &mut CounterState, charge: AdmissionCharge) -> bool {
-    let Some(live_bytes) = counters.live_bytes.checked_sub(charge.bytes) else {
-        return false;
-    };
-    let Some(live_allocations) = counters.live_allocations.checked_sub(charge.allocations) else {
-        return false;
-    };
+pub(super) fn release_locked(counters: &mut CounterState, charge: AdmissionCharge) {
+    let live_bytes = counters
+        .live_bytes
+        .checked_sub(charge.bytes)
+        .expect("physical live byte counter underflow");
+    let live_allocations = counters
+        .live_allocations
+        .checked_sub(charge.allocations)
+        .expect("physical live allocation counter underflow");
     counters.live_bytes = live_bytes;
     counters.live_allocations = live_allocations;
-    true
 }
 
 /// Invalid explicit limits for a physical storage account or account factory.
@@ -268,44 +262,6 @@ impl PhysicalStorageAccountFactorySnapshot {
 ///
 /// Byte values are admitted charged envelopes covering declared shared and nested backing blocks,
 /// not allocator RSS, size classes, fragmentation, or page-retention measurements.
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum AccountPoisonReason {
-    /// A coupled storage/attribution ownership graph had to be abandoned intact.
-    OwnershipGraphUnverified = 3,
-    /// A verified storage release found inconsistent physical accounting counters.
-    CounterInvariantViolated = 5,
-}
-
-/// Fixed, inert evidence retained for the first physical-account poison event.
-///
-/// This value owns no allocation or executable backend object and has no fallible destructor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct AccountPoisonEvidence {
-    reason: AccountPoisonReason,
-    event_ordinal: u128,
-}
-
-impl AccountPoisonEvidence {
-    pub(super) const fn new(reason: AccountPoisonReason, event_ordinal: u128) -> Self {
-        Self {
-            reason,
-            event_ordinal,
-        }
-    }
-
-    /// Returns the fixed containment reason retained for the first event.
-    pub const fn reason(self) -> AccountPoisonReason {
-        self.reason
-    }
-
-    /// Returns the one-based ordinal of the retained event.
-    pub const fn event_ordinal(self) -> u128 {
-        self.event_ordinal
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PhysicalStorageAccountSnapshot {
     live_retained_bytes: u64,
@@ -314,22 +270,10 @@ pub struct PhysicalStorageAccountSnapshot {
     peak_retained_allocations: u64,
     total_admitted_retained_bytes: u64,
     total_admitted_retained_allocations: u64,
-    poisoned: bool,
-    poison_event_count: u128,
-    poison_event_count_exact: bool,
-    poison_event_domain_valid: bool,
-    first_poison_evidence: Option<AccountPoisonEvidence>,
 }
 
 impl PhysicalStorageAccountSnapshot {
-    pub(super) const fn from_parts(
-        counters: CounterState,
-        poisoned: bool,
-        poison_event_count: u128,
-        poison_event_count_exact: bool,
-        poison_event_domain_valid: bool,
-        first_poison_evidence: Option<AccountPoisonEvidence>,
-    ) -> Self {
+    pub(super) const fn from_counters(counters: CounterState) -> Self {
         Self {
             live_retained_bytes: counters.live_bytes,
             live_retained_allocations: counters.live_allocations,
@@ -337,11 +281,6 @@ impl PhysicalStorageAccountSnapshot {
             peak_retained_allocations: counters.peak_allocations,
             total_admitted_retained_bytes: counters.total_admitted_bytes,
             total_admitted_retained_allocations: counters.total_admitted_allocations,
-            poisoned,
-            poison_event_count,
-            poison_event_count_exact,
-            poison_event_domain_valid,
-            first_poison_evidence,
         }
     }
 
@@ -367,110 +306,5 @@ impl PhysicalStorageAccountSnapshot {
 
     pub const fn total_admitted_retained_allocations(self) -> u64 {
         self.total_admitted_retained_allocations
-    }
-
-    /// Returns whether this account is permanently quarantined.
-    pub const fn poisoned(self) -> bool {
-        self.poisoned
-    }
-
-    /// Returns the representable number of recorded unverified containment events.
-    ///
-    /// The value is exact while [`Self::poison_event_count_exact`] is `true`. A false exactness
-    /// flag is an internal-invariant failure, not a saturating success state.
-    pub const fn poison_event_count(self) -> u128 {
-        self.poison_event_count
-    }
-
-    /// Returns whether the event count remains exactly representable.
-    pub const fn poison_event_count_exact(self) -> bool {
-        self.poison_event_count_exact
-    }
-
-    /// Returns whether every recorded event fits the account's pre-admitted containment domain.
-    ///
-    /// This flag is monotonic: after an unexpected event exceeds the admitted owner/operation
-    /// domain, the account remains invalid even though later events continue to be counted.
-    pub const fn poison_event_domain_valid(self) -> bool {
-        self.poison_event_domain_valid
-    }
-
-    /// Returns the fixed evidence retained for the first poison event.
-    pub const fn first_poison_evidence(self) -> Option<AccountPoisonEvidence> {
-        self.first_poison_evidence
-    }
-}
-
-/// Typed rejection returned when a physical account has been quarantined.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AccountPoisoned {
-    first_evidence: AccountPoisonEvidence,
-}
-
-impl AccountPoisoned {
-    pub(super) const fn new(first_evidence: AccountPoisonEvidence) -> Self {
-        Self { first_evidence }
-    }
-
-    /// Returns the original first quarantine evidence captured by the checked transition.
-    pub const fn first_poison_evidence(self) -> AccountPoisonEvidence {
-        self.first_evidence
-    }
-}
-
-impl fmt::Display for AccountPoisoned {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "physical storage account is poisoned; first containment event {}: {:?}",
-            self.first_evidence.event_ordinal(),
-            self.first_evidence.reason(),
-        )
-    }
-}
-
-impl std::error::Error for AccountPoisoned {}
-
-/// Fatal finalization containment after the account became quarantined.
-///
-/// This error certifies that no accepted direct output was produced. All uncertain retained
-/// ownership remains contained fail-closed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FinalizationContainmentError {
-    account: AccountPoisoned,
-    reason: AccountPoisonReason,
-}
-
-impl FinalizationContainmentError {
-    pub(super) const fn new(account: AccountPoisoned, reason: AccountPoisonReason) -> Self {
-        Self { account, reason }
-    }
-
-    pub(super) fn from_quarantine(account: AccountPoisoned) -> Self {
-        let reason = account.first_poison_evidence().reason();
-        Self::new(account, reason)
-    }
-
-    /// Returns the fixed account quarantine evidence observed at final eligibility.
-    pub const fn account_poisoned(self) -> AccountPoisoned {
-        self.account
-    }
-
-    /// Returns the event class that forced this finalization to fail closed.
-    pub const fn reason(self) -> AccountPoisonReason {
-        self.reason
-    }
-}
-
-impl fmt::Display for FinalizationContainmentError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .write_str("retained publication finalization was contained after account quarantine")
-    }
-}
-
-impl std::error::Error for FinalizationContainmentError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.account)
     }
 }

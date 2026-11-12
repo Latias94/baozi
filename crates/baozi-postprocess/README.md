@@ -71,8 +71,8 @@ from actual origins while sharing Vertex fields. Replaced numeric fields are not
 an ancestor geometry root. Import and Space use the same field storage and ordinary typed slices.
 
 Canonical execution uses one source-bound `DirectStoreOperation` for construction, evidence copying
-and completion. Scratch is released before final control, generation admission and account
-eligibility. A discovered unchanged result consumes the same operation without output; the earlier
+and completion. Scratch is released before final control and generation admission.
+A discovered unchanged result consumes the same operation without output; the earlier
 lean selection route consumes read-only control without a canonical invocation. There is no
 bind/attach assembly, fallback, encoded evidence root or detached publication proof. Bounded
 cancellation, source precision, first trusted runtime cause and storage-first physical release
@@ -86,11 +86,20 @@ execution scratch and the terminal snapshot; SceneOutput owns retained Scene sto
 owns retained outcome buffers. Internal calls use row positions, and typed diagnostics retain the
 public dimension labels.
 
+The shared physical account tracks live, peak and cumulative admitted byte and allocation counts.
+Expected overflow and capacity rejections remain typed; unused reservations roll back once after
+their storage is destroyed. Private counter invariant failures use native Rust panic and mutex
+semantics. Publication identity exhaustion, generation failure and local Ledger completion failures
+reject the current output while leaving independent Scenes on the account usable under its shared
+limits. Unexpected generation panics unwind normally and destroy the private candidate.
+
 `PostProcessRunError::Invocation` owns the original `PostProcessInvocationCause`: limits
 (`LedgerLimitsError<PostProcessDimension>`), runtime (`StoreRuntimeError<PostProcessDimension>`)
-or finalization (`StorePrepareError`). Typed source chains, available detailed `control_cause()`
-and any real `preparation_resources()` prefix survive source/runtime drop. Startup and fatal
-containment do not fabricate a terminal resource snapshot. No performance improvement is claimed here.
+or completion (`StoreCompletionError<PostProcessDimension>`). Completion retains either
+`PublicationIdExhausted` or the original `Ledger(LedgerCause<PostProcessDimension>)`.
+Typed source chains, available detailed `control_cause()` and any real `preparation_resources()`
+prefix survive source/runtime drop. Startup and completion errors have no terminal resource snapshot.
+No performance improvement is claimed here.
 
 Tangent generation explicitly selects the Normal domain and Texcoord set/domain, preserving
 authored Tangents by default. The allocation-free Triangle UV Derivative v1 kernel generates

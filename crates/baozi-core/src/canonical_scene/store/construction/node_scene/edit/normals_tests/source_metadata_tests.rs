@@ -209,14 +209,6 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json_after_source_
             .any(|entry| entry.owner
                 == CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Attribute(2)))
     );
-    assert!(
-        !input
-            .as_node_scene()
-            .lineage()
-            .account()
-            .snapshot()
-            .poisoned()
-    );
     drop(input);
     drop(source_report);
     assert_source_payload(&output.output().profile, 1);
@@ -262,14 +254,6 @@ fn triangulation_shares_source_json_and_keeps_direct_lookup_past_empty_tail_segm
         input.as_node_scene().tables.profile.metadata.as_ref(),
         output.output().profile.metadata.as_ref()
     ));
-    assert!(
-        !input
-            .as_node_scene()
-            .lineage()
-            .account()
-            .snapshot()
-            .poisoned()
-    );
     drop(input);
     drop(source_report);
     assert_source_payload(&output.output().profile, 2);
@@ -318,14 +302,6 @@ fn space_conversion_shares_exact_source_json_and_keeps_source_rows_independent_o
         input.as_node_scene().tables.profile.metadata.as_ref(),
         output.output().profile.metadata.as_ref()
     ));
-    assert!(
-        !input
-            .as_node_scene()
-            .lineage()
-            .account()
-            .snapshot()
-            .poisoned()
-    );
     drop(input);
     drop(source_report);
     assert_source_payload(&output.output().profile, 2);

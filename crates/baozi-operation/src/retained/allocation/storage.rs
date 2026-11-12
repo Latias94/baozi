@@ -5,12 +5,11 @@
 //! shared header is unnecessary for each owned path or vector.
 
 use super::{
-    AdmissionCharge, FinalOwnerReleaseOutcome, MAX_RETAINED_INLINE_BYTES, PhysicalStorageAccount,
-    RetainedAllocation, RetainedAllocationError, RetainedFinalOwnerInner, RetainedLeaseGuard,
-    RetainedPayload, UnarmedRetainedFinalOwner, map_retained_final_owner_error,
+    AdmissionCharge, MAX_RETAINED_INLINE_BYTES, PhysicalStorageAccount, RetainedAllocation,
+    RetainedAllocationError, RetainedFinalOwnerInner, RetainedLeaseGuard, RetainedPayload,
+    UnarmedRetainedFinalOwner, map_retained_final_owner_error,
 };
 use crate::ledger::{RetainedStorageAttribution, RetainedStorageAttributionError};
-use crate::retained::account::AccountPoisonReason;
 use crate::retained::physical::PendingRetainedAdmission;
 use std::mem::size_of;
 
@@ -100,16 +99,8 @@ impl<T> AsRef<T> for SharedRetainedStorage<T> {
 
 impl<T> Drop for SharedRetainedStorage<T> {
     fn drop(&mut self) {
-        let outcome = self
-            .allocation
-            .take()
-            .map(RetainedAllocation::release_storage);
-        if matches!(
-            outcome,
-            Some(FinalOwnerReleaseOutcome::ChargeReleaseUnverified)
-        ) && let Some(attribution) = self.attribution.take()
-        {
-            std::mem::forget(attribution);
+        if let Some(allocation) = self.allocation.take() {
+            allocation.release_storage();
         }
     }
 }
@@ -131,12 +122,8 @@ impl RetainedStorageLease {
         let unarmed = match UnarmedRetainedFinalOwner::<RetainedPayload<T>>::try_allocate() {
             Ok(unarmed) => unarmed,
             Err(cause) => {
-                return Err(match self.bind(value).release_before_attribution() {
-                    FinalOwnerReleaseOutcome::Clean => map_retained_final_owner_error(cause),
-                    FinalOwnerReleaseOutcome::ChargeReleaseUnverified => {
-                        RetainedAllocationError::ChargeReleaseUnverified
-                    }
-                });
+                self.bind(value).release_before_attribution();
+                return Err(map_retained_final_owner_error(cause));
             }
         };
         let lease = self
@@ -156,13 +143,7 @@ impl RetainedStorageLease {
             attribution: None,
         })
     }
-    pub(crate) fn record_unresolved(&self) {
-        if let Some(lease) = &self.guard.lease {
-            let _ = lease
-                .owner
-                .record_poison(AccountPoisonReason::OwnershipGraphUnverified);
-        }
-    }
+
     pub(crate) fn admitted_bytes(&self) -> u64 {
         self.charge.bytes
     }
@@ -195,21 +176,21 @@ impl RetainedStorageLease {
             .guard
             .lease
             .as_mut()
-            .ok_or(RetainedAllocationError::ConstructionInvariantUnverified)?;
+            .expect("a retained admission owns its physical lease");
+        lease.armed = false;
         lease
             .owner
-            .release_retained_charge(AdmissionCharge::new(released_bytes, released_allocations))
-            .map_err(|_| RetainedAllocationError::ChargeReleaseUnverified)?;
+            .release_retained_charge(AdmissionCharge::new(released_bytes, released_allocations));
         self.charge = AdmissionCharge::new(bytes, allocations);
         lease.charge = self.charge;
+        lease.armed = true;
         Ok(())
     }
-    pub(in crate::retained) fn from_admission(
-        admission: &mut PendingRetainedAdmission<'_>,
-    ) -> Self {
+
+    pub(in crate::retained) fn from_admission(admission: PendingRetainedAdmission<'_>) -> Self {
         let charge = admission.charge;
         let mut guard = RetainedLeaseGuard::unarmed();
-        guard.arm(admission.commit_lease());
+        guard.arm(admission.into_lease());
         Self { guard, charge }
     }
 
@@ -257,14 +238,8 @@ impl<T> RetainedStorage<T> {
     }
 
     /// Destroys backing storage before the enclosing operation releases its attribution.
-    pub(in crate::retained) fn release_before_attribution(mut self) -> FinalOwnerReleaseOutcome {
-        let outcome = self.inner.release_retained();
-        if matches!(outcome, FinalOwnerReleaseOutcome::ChargeReleaseUnverified)
-            && let Some(attribution) = self.attribution.take()
-        {
-            std::mem::forget(attribution);
-        }
-        outcome
+    pub(in crate::retained) fn release_before_attribution(mut self) {
+        self.inner.release_retained();
     }
 }
 
@@ -276,12 +251,7 @@ impl<T> AsRef<T> for RetainedStorage<T> {
 
 impl<T> Drop for RetainedStorage<T> {
     fn drop(&mut self) {
-        let outcome = self.inner.release_retained();
-        if matches!(outcome, FinalOwnerReleaseOutcome::ChargeReleaseUnverified)
-            && let Some(attribution) = self.attribution.take()
-        {
-            std::mem::forget(attribution);
-        }
+        self.inner.release_retained();
     }
 }
 

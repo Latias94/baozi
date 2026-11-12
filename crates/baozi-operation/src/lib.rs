@@ -15,14 +15,15 @@ pub use capacity::{
     ReplacementCapacityPlan,
 };
 pub use concrete_store::{
-    StorePlanError, StorePreparationFailure, StorePreparationFailureClass, StorePrepareError,
+    StoreCompletionError, StorePlanError, StorePreparationFailure, StorePreparationFailureClass,
     StoreRuntimeError, StoreTerminalCause, StoreWorkError,
 };
 
 /// Internal authority over the original numeric invocation and typed output owners.
 ///
 /// These cross-crate adapters retain Baozi's concrete storage fields. They are not an owning
-/// plugin API and provide no quarantine contract for arbitrary payload destructors. Real control,
+/// plugin API and provide no quarantine contract for arbitrary payload destructors or escaped
+/// unbound builder allocations. Closed builders keep partial ownership local. Real control,
 /// IO and evidence-producer extensions are disposed at their own explicit boundaries.
 #[doc(hidden)]
 pub mod __retained_store_integration {
@@ -53,7 +54,6 @@ pub use ledger::{
 };
 pub use owner::OperationOwner;
 pub use retained::{
-    AccountPoisonEvidence, AccountPoisonReason, AccountPoisoned, FinalizationContainmentError,
     PhysicalStorageAccount, PhysicalStorageAccountCreateError, PhysicalStorageAccountFactory,
     PhysicalStorageAccountFactoryCreateError, PhysicalStorageAccountFactoryLimits,
     PhysicalStorageAccountFactorySnapshot, PhysicalStorageAccountLimits,

@@ -22,10 +22,7 @@ fn with_operation<T>(
     control: PostProcessControl,
     body: impl FnOnce(&mut runtime::DirectEditOperation) -> T,
 ) -> (DirectStoreFinished<Infallible, Infallible>, T) {
-    runtime::with_test_operation(scene, control, move |operation| {
-        assert!(!operation.account().snapshot().poisoned());
-        body(operation)
-    })
+    runtime::with_test_operation(scene, control, body)
 }
 
 fn with_initial_work<R, E: From<StoreRuntimeError<PostProcessDimension>>>(
@@ -43,12 +40,11 @@ fn with_initial_work<R, E: From<StoreRuntimeError<PostProcessDimension>>>(
     })
 }
 
-fn live_storage(operation: &mut runtime::DirectEditOperation) -> (u64, u64, bool) {
+fn live_storage(operation: &mut runtime::DirectEditOperation) -> (u64, u64) {
     let physical = operation.account().snapshot();
     (
         physical.live_retained_bytes(),
         physical.live_retained_allocations(),
-        physical.poisoned(),
     )
 }
 

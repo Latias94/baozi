@@ -1,7 +1,7 @@
 //! Allocation-bound physical leases; payloads are destroyed before their charge is refunded.
 
 use super::PhysicalStorageAccount;
-use super::account::{AccountPoisoned, AdmissionCharge, AdmissionError};
+use super::account::{AdmissionCharge, AdmissionError};
 use super::final_owner::{
     FinalOwnerAllocation, FinalOwnerAllocationError, FinalOwnerInnerDrop,
     unreachable_final_owner_state,
@@ -50,19 +50,9 @@ impl<O: AdmissionOwner> AdmissionLease<O> {
 
 impl<O: AdmissionOwner> Drop for AdmissionLease<O> {
     fn drop(&mut self) {
-        if self.armed {
+        if std::mem::replace(&mut self.armed, false) {
             self.owner.release_admission(self.charge);
         }
-    }
-}
-
-impl AdmissionLease<PhysicalStorageAccount> {
-    fn release_retained_admission(&mut self) -> Result<(), AccountPoisoned> {
-        let release = self.owner.release_retained_charge(self.charge);
-        if release.is_ok() {
-            self.armed = false;
-        }
-        release
     }
 }
 
@@ -86,35 +76,9 @@ impl RetainedLeaseGuard {
         }
     }
 
-    fn release_after_storage_drop(&mut self) -> FinalOwnerReleaseOutcome {
-        let Some(mut lease) = self.lease.take() else {
-            return FinalOwnerReleaseOutcome::Clean;
-        };
-        match lease.release_retained_admission() {
-            Ok(()) => {
-                drop(lease);
-                FinalOwnerReleaseOutcome::Clean
-            }
-            Err(_) => {
-                self.lease = Some(lease);
-                FinalOwnerReleaseOutcome::ChargeReleaseUnverified
-            }
-        }
+    fn release_after_storage_drop(&mut self) {
+        drop(self.lease.take());
     }
-}
-
-impl Drop for RetainedLeaseGuard {
-    fn drop(&mut self) {
-        if let Some(lease) = self.lease.take() {
-            std::mem::forget(lease);
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum FinalOwnerReleaseOutcome {
-    Clean,
-    ChargeReleaseUnverified,
 }
 
 pub(super) type RetainedLease = AdmissionLease<PhysicalStorageAccount>;
@@ -147,18 +111,18 @@ impl<T> RetainedFinalOwnerInner<T> {
         self.lease.get()
     }
 
-    fn release_retained(&mut self) -> FinalOwnerReleaseOutcome {
+    fn release_retained(&mut self) {
         let Some(value) = self.value.take() else {
-            return FinalOwnerReleaseOutcome::Clean;
+            return;
         };
         drop(value);
-        self.lease.release_after_storage_drop()
+        self.lease.release_after_storage_drop();
     }
 }
 
 impl<T> FinalOwnerInnerDrop for RetainedFinalOwnerInner<T> {
     fn release_for_drop(&mut self) {
-        let _ = self.release_retained();
+        self.release_retained();
     }
 
     #[cfg(test)]
@@ -181,13 +145,12 @@ impl<T> FinalOwnerAllocation<RetainedFinalOwnerInner<T>> {
         self.inner().lease()
     }
 
-    fn release(self) -> FinalOwnerReleaseOutcome {
+    fn release(self) {
         let Some(mut inner) = self.into_unique_inner() else {
-            return FinalOwnerReleaseOutcome::Clean;
+            return;
         };
-        let outcome = inner.release_retained();
+        inner.release_retained();
         drop(inner);
-        outcome
     }
 }
 
@@ -230,7 +193,7 @@ pub(crate) fn test_retained_final_owner_allocator_entries() -> usize {
 
 impl AdmissionOwner for PhysicalStorageAccount {
     fn release_admission(&self, charge: AdmissionCharge) {
-        let _ = self.release_retained_charge(charge);
+        self.release_retained_charge(charge);
     }
 }
 
@@ -275,7 +238,7 @@ pub(super) struct RetainedAllocation<T> {
 }
 
 impl<T> RetainedAllocation<T> {
-    pub(super) fn release_storage(self) -> FinalOwnerReleaseOutcome {
+    pub(super) fn release_storage(self) {
         self.inner.release()
     }
 
@@ -292,7 +255,7 @@ impl<T> RetainedAllocation<T> {
     }
 
     #[cfg(test)]
-    pub(super) fn share_after_test_admission(&self) -> Self {
+    pub(super) fn share(&self) -> Self {
         Self {
             inner: self.inner.share(),
         }
@@ -328,7 +291,6 @@ pub(crate) enum RetainedAllocationError {
         bytes: usize,
         limit: usize,
     },
-    AccountPoisoned(AccountPoisoned),
     AccountingOverflow,
     ByteLimitExceeded {
         requested: u64,
@@ -341,17 +303,6 @@ pub(crate) enum RetainedAllocationError {
     /// A trusted retained payload constructor violated its prequalified shape contract.
     ConstructionInvariantUnverified,
     AllocationFailed,
-    ChargeReleaseUnverified,
-}
-
-impl RetainedAllocationError {
-    /// Whether an unresolved construction or counter-release failure retained the physical charge.
-    pub const fn charge_retained(&self) -> bool {
-        matches!(
-            self,
-            Self::ConstructionInvariantUnverified | Self::ChargeReleaseUnverified
-        )
-    }
 }
 
 impl fmt::Display for RetainedAllocationError {
@@ -361,7 +312,6 @@ impl fmt::Display for RetainedAllocationError {
                 formatter,
                 "retained inline payload uses {bytes} bytes, exceeding limit {limit}"
             ),
-            Self::AccountPoisoned(cause) => cause.fmt(formatter),
             Self::AccountingOverflow => {
                 formatter.write_str("retained allocation accounting overflowed")
             }
@@ -373,24 +323,15 @@ impl fmt::Display for RetainedAllocationError {
                 formatter,
                 "retained allocation count {requested} exceeds physical account limit {limit}"
             ),
-            Self::ConstructionInvariantUnverified => formatter.write_str(
-                "retained payload construction violated a qualified invariant; physical charge remains retained",
-            ),
+            Self::ConstructionInvariantUnverified => {
+                formatter.write_str("retained payload construction violated a qualified invariant")
+            }
             Self::AllocationFailed => formatter.write_str("retained shared allocation failed"),
-            Self::ChargeReleaseUnverified => formatter
-                .write_str("retained physical charge release failed and remains fail-closed"),
         }
     }
 }
 
-impl std::error::Error for RetainedAllocationError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::AccountPoisoned(cause) => Some(cause),
-            _ => None,
-        }
-    }
-}
+impl std::error::Error for RetainedAllocationError {}
 
 pub(super) fn map_retained_admission_error(error: AdmissionError) -> RetainedAllocationError {
     match error {

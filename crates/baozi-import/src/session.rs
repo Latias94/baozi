@@ -1029,25 +1029,16 @@ impl ImportSessionData<'_> {
         Ok(ImportSessionStaging::Success { format, resources })
     }
 
-    fn finalization_error(&self) -> ImportRunError {
-        ImportRunError::finalization(match self.staging.as_ref() {
-            Some(ImportSessionStaging::Success { .. }) => "canonical-scene-finalization-contained",
-            Some(ImportSessionStaging::Failure { .. }) | None => {
-                "canonical-failure-finalization-contained"
-            }
-        })
-    }
-
     #[allow(
         clippy::result_large_err,
         reason = "terminal import failures retain complete bounded session evidence without heap indirection"
     )]
     fn finish(mut self, finish: ImportStoreFinish) -> ImportResult<ImportReport> {
-        let terminal = finish_scene(finish).map_err(|_| self.finalization_error())?;
+        let terminal = finish_scene(finish).map_err(ImportRunError::finalization)?;
         match self
             .staging
             .take()
-            .ok_or_else(|| self.finalization_error())?
+            .expect("the import body staged its outcome before terminal completion")
         {
             ImportSessionStaging::Success { format, resources } => {
                 self.finish_success(terminal, format, resources)
@@ -1143,9 +1134,7 @@ impl ImportSessionData<'_> {
         let last_completed = self.last_completed;
         let failure = match terminal {
             ImportStoreTerminalOutcome::Success { .. } => {
-                return Err(ImportRunError::finalization(
-                    "failed-import-produced-canonical-success",
-                ));
+                unreachable!("a failed import cannot publish a canonical Scene");
             }
             ImportStoreTerminalOutcome::Failure {
                 evidence,

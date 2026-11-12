@@ -1,8 +1,12 @@
 use super::*;
 use crate::concrete_store::tests::{
     TestDimension, TestOwner, TestProgress, TestUnit, direct_operation, test_account, test_factory,
+    test_final_progress,
 };
-use crate::{CancellationSignal, CancellationToken, OperationControl, PhysicalStorageAccount};
+use crate::{
+    CancellationSignal, CancellationToken, CapacityPlan, OperationControl, PhysicalStorageAccount,
+    StorePreparationFailureClass, StoreTerminalCause,
+};
 use std::convert::Infallible;
 use std::sync::{
     Arc,
@@ -24,6 +28,7 @@ fn run_factory_case(
 ) {
     let factory = test_factory();
     let (mut operation, keys) = direct_operation(control, test_account(&factory), work_limit);
+    let before = operation.account().snapshot();
     let mut counters = (0, 0, 0);
     let result = operation.with_output_execution(|execution| {
         let account = execution.actions.context.parts.account;
@@ -44,7 +49,12 @@ fn run_factory_case(
             .expect("the factory must resolve its original producer envelope");
         result
     });
-    assert!(!operation.account().snapshot().poisoned());
+    let after = operation.account().snapshot();
+    assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
+    assert_eq!(
+        after.live_retained_allocations(),
+        before.live_retained_allocations()
+    );
     drop(operation);
     assert_eq!(factory.snapshot().live_accounts(), 0);
     (result, counters)
@@ -300,6 +310,22 @@ fn factory_cancellation_uses_the_invocations_shared_256_cost_credit() {
 
 #[test]
 fn factory_panics_release_pending_without_completing_the_panicking_action() {
+    struct PartialPayload<'a> {
+        values: Vec<u8>,
+        account: &'a PhysicalStorageAccount,
+        dropped_at: &'a Cell<Option<(usize, u64, u64)>>,
+    }
+    impl Drop for PartialPayload<'_> {
+        fn drop(&mut self) {
+            let snapshot = self.account.snapshot();
+            self.dropped_at.set(Some((
+                self.values.len(),
+                snapshot.live_retained_bytes(),
+                snapshot.live_retained_allocations(),
+            )));
+        }
+    }
+
     for (in_preparation, prior_cancellation) in [(false, false), (true, false), (false, true)] {
         let factory = test_factory();
         let token = CancellationToken::new();
@@ -309,32 +335,47 @@ fn factory_panics_release_pending_without_completing_the_panicking_action() {
             u64::MAX,
         );
         let baseline = operation.account().snapshot();
+        let capacity = CapacityPlan::for_type::<u8>(0, 0, 3).unwrap();
+        let admitted_bytes = crate::retained::SharedRetainedStorage::<()>::header_bytes().unwrap()
+            + capacity.envelope_delta_bytes().unwrap();
+        let dropped_at = Cell::new(None);
+        let mut original_control = None;
         let mut completed = 0;
         let mut counters = (0, 0, 0);
         let result =
             operation.with_output_execution::<(), StoreRuntimeError<TestDimension>>(|execution| {
-                let built = execution.try_retain_storage_prepared::<(), (), Infallible, 0>(
-                    [],
+                let account = execution.actions.context.parts.account;
+                let built = execution.try_retain_storage_prepared::<_, (), Infallible, 1>(
+                    [capacity],
                     5,
                     0,
                     |execution| {
                         if prior_cancellation {
                             execution.run_copy(256, || token.cancel())?;
                         }
+                        let mut partial = PartialPayload {
+                            values: Vec::with_capacity(capacity.envelope_capacity()),
+                            account,
+                            dropped_at: &dropped_at,
+                        };
                         if in_preparation {
-                            execution.run_unit(|| ())?;
+                            execution.run_unit(|| partial.values.push(11))?;
                             execution.run_unit::<()>(|| panic!("prepare action panic"))?;
                         }
-                        Ok(())
+                        Ok(partial)
                     },
-                    |(), control| {
+                    |mut partial, control| {
                         if prior_cancellation {
                             let cause = control.run_unit(|| completed += 1).unwrap_err();
                             assert!(cause.control_cause().is_some());
+                            original_control = Some(StoreRuntimeError::from(cause));
                             panic!("factory panic after its original control rejection");
                         }
                         for _ in 0..2 {
-                            control.run_unit(|| completed += 1)?;
+                            control.run_unit(|| {
+                                partial.values.push(17);
+                                completed += 1;
+                            })?;
                         }
                         control.run_unit::<()>(|| panic!("factory action panic"))?;
                         unreachable!()
@@ -360,6 +401,7 @@ fn factory_panics_release_pending_without_completing_the_panicking_action() {
             });
         if prior_cancellation {
             assert!(matches!(result, Err(StoreRuntimeError::Control(_))));
+            assert_eq!(result.as_ref().err(), original_control.as_ref());
             assert_eq!(completed, 0);
             assert_eq!(counters, (6, 1, 0));
         } else if in_preparation {
@@ -371,10 +413,57 @@ fn factory_panics_release_pending_without_completing_the_panicking_action() {
             assert_eq!(completed, 2);
             assert_eq!(counters, (5, 2, 0));
         }
-        let contained = operation.account().snapshot();
-        assert!(contained.poisoned());
-        assert!(contained.live_retained_allocations() > baseline.live_retained_allocations());
-        drop(operation);
-        assert_eq!(factory.snapshot().live_accounts(), 1);
+        let partial_items = if prior_cancellation {
+            0
+        } else if in_preparation {
+            1
+        } else {
+            2
+        };
+        assert_eq!(
+            dropped_at.get(),
+            Some((
+                partial_items,
+                baseline.live_retained_bytes() + admitted_bytes,
+                baseline.live_retained_allocations() + 2,
+            ))
+        );
+        let after = operation.account().snapshot();
+        assert_eq!(after.live_retained_bytes(), baseline.live_retained_bytes());
+        assert_eq!(
+            after.live_retained_allocations(),
+            baseline.live_retained_allocations()
+        );
+        let finished = operation
+            .finish_without_output(None, test_final_progress())
+            .unwrap();
+        assert!(finished.output.is_none());
+        let expected_class = if prior_cancellation {
+            StorePreparationFailureClass::Control
+        } else {
+            StorePreparationFailureClass::ProductGraph
+        };
+        assert!(
+            matches!(finished.terminal_cause, StoreTerminalCause::Failure(cause)
+            if cause.class() == expected_class)
+        );
+        if let Some(StoreRuntimeError::Control(cause)) = &original_control {
+            assert_eq!(finished.control_cause.as_ref(), Some(cause));
+        } else {
+            assert_eq!(finished.control_cause, None);
+        }
+        let work = finished
+            .snapshot
+            .as_ref()
+            .dimension(keys.work_dimension)
+            .unwrap();
+        assert_eq!(
+            (work.attempted(), work.consumed()),
+            (counters.0, counters.1)
+        );
+        assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
+        assert_eq!(finished.snapshot.as_ref().active_reservations(), 0);
+        drop(finished);
+        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 }

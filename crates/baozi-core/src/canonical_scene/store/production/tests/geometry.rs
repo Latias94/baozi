@@ -1409,6 +1409,5 @@ fn build_and_measure_denial_preserve_original_runtime_causes_and_release_storage
             after.live_retained_allocations(),
             before.live_retained_allocations(),
         );
-        assert!(!after.poisoned());
     }
 }

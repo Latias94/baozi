@@ -8,7 +8,7 @@ use crate::control::{ControlCause, OperationControl, ProgressPhase, ProgressUnit
 use crate::coordinator::FinalProgress;
 use crate::ledger::{DimensionPolicy, LedgerCause, LiveReservation};
 use crate::owner::OperationOwner;
-use crate::retained::{FinalizationContainmentError, PhysicalStorageAccount, RetainedWriterError};
+use crate::retained::{PhysicalStorageAccount, RetainedWriterError};
 
 mod direct;
 mod execution;
@@ -67,6 +67,7 @@ impl From<CapacityPlanError> for StorePlanError {
 ///
 /// The raw ledger token remains private. Producers can only return this capability to the
 /// invocation that created it for owner validation, resizing, or RAII release.
+/// Closed host adapters keep unbound allocations local until binding; unused admissions roll back.
 #[must_use = "dropping a retained-store reservation releases its live-byte accounting"]
 pub struct RetainedStoreReservation<O, D>
 where
@@ -115,9 +116,7 @@ impl<O: OperationOwner, D: Copy> RetainedStoreReservation<O, D> {
     /// Arbitrary payload destructor containment is not part of this integration contract.
     pub fn release_storage<T>(mut self, value: T) {
         if let Some(physical) = self.physical.take() {
-            if !crate::retained::release_owned_storage(physical, value) {
-                std::mem::forget(self);
-            }
+            crate::retained::release_owned_storage(physical, value);
         } else {
             drop(value);
         }
@@ -146,14 +145,9 @@ impl<O: OperationOwner, D: Copy> RetainedStoreReservation<O, D> {
 
 impl<O: OperationOwner, D: Copy> Drop for RetainedStoreReservation<O, D> {
     fn drop(&mut self) {
-        // A bare pre-allocation capability is not proof that an allocated payload was destroyed.
-        // Adapters resolve it with `release_storage`, including a verified empty rollback.
-        if let Some(physical) = &self.physical {
-            // RetainedStorageLease conservatively retains an unresolved physical admission.
-            // Keep operation attribution as well rather than reporting an optimistic refund.
-            self.raw.retain_fail_closed_in_place();
-            physical.record_unresolved();
-        }
+        // The closed adapter's partial payload has ended before this unused admission.
+        // Physical rollback precedes the raw operation reservation's field destruction.
+        drop(self.physical.take());
     }
 }
 
@@ -184,26 +178,30 @@ impl RetainedStoreDimensionState {
     }
 }
 
-/// Failure while atomically preparing a retained store publication.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The original local cause when an operation cannot complete its output or terminal snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum StorePrepareError {
-    /// Final eligibility failed closed; no prepared publication or fallback owner was produced.
-    FinalizationContainment(FinalizationContainmentError),
+pub enum StoreCompletionError<D> {
+    PublicationIdExhausted,
+    Ledger(LedgerCause<D>),
 }
 
-impl fmt::Display for StorePrepareError {
+impl<D: fmt::Debug> fmt::Display for StoreCompletionError<D> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::FinalizationContainment(cause) => cause.fmt(formatter),
+            Self::PublicationIdExhausted => {
+                formatter.write_str("retained publication identity space is exhausted")
+            }
+            Self::Ledger(cause) => cause.fmt(formatter),
         }
     }
 }
 
-impl std::error::Error for StorePrepareError {
+impl<D: fmt::Debug + 'static> std::error::Error for StoreCompletionError<D> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::FinalizationContainment(cause) => Some(cause),
+            Self::PublicationIdExhausted => None,
+            Self::Ledger(cause) => Some(cause),
         }
     }
 }

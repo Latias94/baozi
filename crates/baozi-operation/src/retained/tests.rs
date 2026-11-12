@@ -52,12 +52,12 @@ fn retain<T: Send + Sync + 'static>(
         .allocations
         .checked_add(1)
         .ok_or(RetainedAllocationError::AccountingOverflow)?;
-    let mut admission = account.try_admit_retained(AdmissionCharge::new(bytes, allocations))?;
-    RetainedStorageLease::from_admission(&mut admission).try_bind_shared(value)
+    let admission = account.try_admit_retained(AdmissionCharge::new(bytes, allocations))?;
+    RetainedStorageLease::from_admission(admission).try_bind_shared(value)
 }
 
 fn share<T>(source: &SharedRetainedStorage<T>) -> SharedRetainedStorage<T> {
-    SharedRetainedStorage::from_allocation(source.allocation().share_after_test_admission())
+    SharedRetainedStorage::from_allocation(source.allocation().share())
 }
 
 use super::allocation::{RetainedFinalOwnerInner, RetainedPayload};

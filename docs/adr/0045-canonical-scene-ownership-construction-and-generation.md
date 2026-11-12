@@ -100,7 +100,7 @@ flowchart TB
     Accept -->|yes| Origin[Match the original numerical operation]
     Origin --> FinalControl[Observe final control and close its owners]
     FinalControl --> Generation[Reserve one generation]
-    Generation --> Commit[Check account eligibility and commit]
+    Generation --> Commit[Complete original numerical operation]
     Commit --> Publish[Publish ValidatedScene]
     Preflight -->|reject or contain| Failure[No published Scene]
     Materialize -->|reject or contain| Failure
@@ -129,8 +129,8 @@ remain independent of accounting parameters. A rejection after actual table cons
 
 The import session retains the candidate until parser acceptance and complete body/storage cleanup.
 `SceneCandidate::complete_direct` consumes the original direct operation, observes final control,
-and closes its owners before Core reserves one generation. Operation checks account eligibility and
-commits one actual Scene while holding the account lock, retires numerical retained attribution,
+and closes its owners before Core reserves one generation. Operation completes its original ledger
+without an account mutex, commits one actual Scene, retires numerical retained attribution,
 and moves the admitted snapshot backing. The final move binds that generation to the actual Scene owner and performs no new allocation,
 control callback or semantic validation. Failure returns zero Scenes
 and the original terminal numbers without constructing a retained fallback product. The former
@@ -201,11 +201,11 @@ source/result correspondence and full relation closure; fresh construction retai
 No global validation switch, caller skip flag, inherited proof or transported count plan selects
 these obligations.
 
-Final control and control-owner disposal precede generation reservation and locked account
-eligibility/commit. Changed success binds one accepted generation and lineage by moving the actual
+Final control and control-owner disposal precede generation reservation and local numerical
+completion. Changed success binds one accepted generation and lineage by moving the actual
 owners. Postprocess forms its complete owning report before swapping the caller's Scene once.
 Returned errors preserve the original root and generation. Canonical execution that discovers no
-change uses `finish_without_output`, still checking work, cleanup, control and account health while
+change uses `finish_without_output`, still checking work, cleanup and control while
 issuing no generation or lineage. The earlier lean selection path consumes read-only control without
 starting a canonical operation.
 
@@ -457,8 +457,9 @@ ledger. Requested semantic rejection remains provisional under the first trusted
 Completion retires retained attribution, destroys the common ledger before returned physical owners
 can drop weak attribution edges, and moves the originally admitted snapshot backing. Postprocess
 copies scalar resource facts and releases that snapshot owner immediately; table and evidence backing
-remain charged until their last real owners release storage. Startup or finalization containment
-retains its original typed cause and domain when created, without fabricating a terminal snapshot.
+remain charged until their last real owners release storage. Startup or completion failure retains its original typed cause without fabricating a terminal
+snapshot. `StoreCompletionError<D>` carries publication-ID exhaustion or the exact local Ledger
+cause; it does not quarantine sibling physical owners.
 
 The draft revision-1 semantic snapshot continues to use the core-owned encoder consumed through
 `ValidatedScene`, retaining assignment presence, current material groups and emission strength,

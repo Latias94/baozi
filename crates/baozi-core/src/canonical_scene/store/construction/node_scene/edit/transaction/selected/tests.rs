@@ -425,7 +425,6 @@ fn evidence_writer_charges_actual_typed_rows_and_preserves_cancelled_copy_prefix
             after.live_retained_allocations(),
             baseline.live_retained_allocations()
         );
-        assert!(!after.poisoned());
         assert_eq!(
             input.primitive(targets[0]).unwrap().topology(),
             TopologyKind::TriangleStrip
@@ -554,14 +553,6 @@ fn common_normal_change_refuses_preserved_tangent_and_its_morph_before_publicati
                 .snapshot()
                 .live_retained_allocations(),
             physical.live_retained_allocations()
-        );
-        assert!(
-            !scene
-                .as_node_scene()
-                .lineage()
-                .account()
-                .snapshot()
-                .poisoned()
         );
         drop(scene);
         drop(source.report);
@@ -1003,7 +994,6 @@ fn selected_construction_and_new_profile_share_the_exact_core_work_ceiling() {
             after.live_retained_allocations(),
             baseline.live_retained_allocations()
         );
-        assert!(!after.poisoned());
         assert_eq!(input.generation(), generation);
         result
     };
@@ -1098,7 +1088,50 @@ fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
         after.live_retained_allocations(),
         baseline.live_retained_allocations()
     );
-    assert!(!after.poisoned());
+    let (mut sibling, policy, evidence_dimension) =
+        direct_scene_edit_operation(&input, OperationControl::default());
+    let mut mappings = sibling
+        .with_action_execution(|execution| {
+            SceneGeometryPlanStorage::try_new(execution, policy.scratch_dimension, edits.len())
+        })
+        .unwrap();
+    let candidate = build_direct_scene_edit(
+        SceneEditTransaction::geometry(
+            &input,
+            &edits,
+            mappings.scratch(),
+            OptionsDigest::sha256([93; 32]),
+            SceneValidationLimits::default(),
+        ),
+        &mut sibling,
+        evidence_dimension,
+    )
+    .unwrap();
+    drop(mappings);
+    let completed = candidate
+        .complete_direct(sibling, final_progress())
+        .unwrap();
+    assert_eq!(completed.terminal_cause, StoreTerminalCause::Success);
+    assert!(completed.control_cause.is_none());
+    let (scene, _) = completed.output.as_ref().unwrap();
+    assert!(
+        input
+            .as_node_scene()
+            .account()
+            .is_same_account(scene.as_node_scene().account())
+    );
+    drop(completed);
+    let after = input.as_node_scene().account().snapshot();
+    assert_eq!(after.live_retained_bytes(), baseline.live_retained_bytes());
+    assert_eq!(
+        after.live_retained_allocations(),
+        baseline.live_retained_allocations()
+    );
+    assert_eq!(input.generation(), generation);
+    assert_eq!(
+        input.primitive(target).unwrap().topology(),
+        TopologyKind::TriangleStrip
+    );
     drop(input);
     drop(original.report);
     assert_eq!(factory.snapshot().live_accounts(), 0);
@@ -1191,7 +1224,6 @@ fn final_cancellation_drops_retained_remaps_before_the_terminal_snapshot() {
         after.live_retained_allocations(),
         baseline.live_retained_allocations()
     );
-    assert!(!after.poisoned());
     drop(input);
     drop(original.report);
     assert_eq!(factory.snapshot().live_accounts(), 0);

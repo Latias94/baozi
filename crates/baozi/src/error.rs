@@ -1,8 +1,9 @@
 use baozi_import::{
-    ImportFailure, ImportInitializationError, ImportRunError, RegistryBuildError,
+    ImportDimension, ImportFailure, ImportInitializationError, ImportRunError, RegistryBuildError,
     RegistryRegistrationError, RequestError,
 };
 use baozi_io::{ImmutableMemoryAssetBuildError, MemoryAssetInsertError, PathError};
+use baozi_operation::StoreCompletionError;
 use thiserror::Error;
 
 /// A facade-owned failure that preserves the typed lower-layer cause.
@@ -37,8 +38,11 @@ pub enum Error {
     #[error(transparent)]
     Import(#[from] ImportFailure),
 
-    #[error("import terminal finalization failed: {code}")]
-    ImportFinalization { code: &'static str },
+    #[error("import terminal completion failed: {source}")]
+    ImportFinalization {
+        #[source]
+        source: StoreCompletionError<ImportDimension>,
+    },
 
     #[error(transparent)]
     ImportRun(ImportRunError),
@@ -49,7 +53,7 @@ impl From<ImportRunError> for Error {
         match error {
             ImportRunError::Initialization { source } => Self::ImportInitialization(source),
             ImportRunError::Operation { failure } => Self::Import(failure),
-            ImportRunError::Finalization { code } => Self::ImportFinalization { code },
+            ImportRunError::Finalization { source } => Self::ImportFinalization { source },
             other => Self::ImportRun(other),
         }
     }
@@ -63,15 +67,21 @@ mod tests {
 
     #[test]
     fn terminal_finalization_survives_the_facade_conversion() {
+        let cause = baozi_operation::LedgerCause::LiveReservationsRemain { bytes: 17 };
         let error = Error::from(ImportRunError::Finalization {
-            code: "test.finalization",
+            source: StoreCompletionError::Ledger(cause.clone()),
         });
 
         assert!(matches!(
-            error,
+            &error,
             Error::ImportFinalization {
-                code: "test.finalization"
-            }
+                source: StoreCompletionError::Ledger(actual)
+            } if actual == &cause
         ));
+        let completion = std::error::Error::source(&error)
+            .unwrap()
+            .downcast_ref::<StoreCompletionError<ImportDimension>>()
+            .unwrap();
+        assert_eq!(completion, &StoreCompletionError::Ledger(cause));
     }
 }

@@ -44,9 +44,7 @@ type SceneOperation = DirectStoreOperation<
     Dimension,
 >;
 
-fn operation(
-    control: OperationControl<SceneConstructionPhase, SceneConstructionUnit>,
-) -> (PhysicalStorageAccountFactory, SceneOperation) {
+fn execution_plan() -> (LedgerLimits<Dimension>, StoreExecutionPolicy) {
     let limits = LedgerLimits::new(
         u64::MAX,
         [
@@ -69,10 +67,28 @@ fn operation(
         retained_dimension: Dimension::RetainedBytes as usize,
         semantic_bytes_dimension: None,
     };
+    (limits, policy)
+}
+
+fn operation(
+    control: OperationControl<SceneConstructionPhase, SceneConstructionUnit>,
+) -> (PhysicalStorageAccountFactory, SceneOperation) {
+    let (limits, policy) = execution_plan();
     let factory = test_factory();
     let account = test_account(&factory, 256);
     let operation = DirectStoreOperation::try_new(control, limits, account, policy).unwrap();
     (factory, operation)
+}
+
+fn derived_operation(scene: &crate::ValidatedScene) -> SceneOperation {
+    let (limits, policy) = execution_plan();
+    SceneOperation::try_new_derived(
+        OperationControl::default(),
+        limits,
+        scene.as_node_scene().lineage(),
+        policy,
+    )
+    .unwrap()
 }
 
 fn materialize(
@@ -224,7 +240,6 @@ fn direct_completion_keeps_actual_tables_sources_generation_and_snapshot_owners(
         assert!(stored.semantic_view().is_ok());
         assert_ne!(previous_generation, Some(scene.generation()));
         previous_generation = Some(scene.generation());
-        assert!(!stored.lineage().account().snapshot().poisoned());
         assert_eq!(scene.source_identity_count(), 1);
         let source = scene.source_identities().next().unwrap();
         assert_eq!(source.format(), "org.baozi.fixture");
@@ -270,7 +285,7 @@ fn direct_generation_callback_panic_keeps_original_payload_and_burns_generation(
     struct GenerationFault(u32);
 
     let generations = AtomicU64::new(0);
-    let (_factory, mut source_operation) = operation(OperationControl::default());
+    let (factory, mut source_operation) = operation(OperationControl::default());
     let source = materialize(&mut source_operation)
         .unwrap()
         .complete_direct_with_generation_source(source_operation, final_progress(), || {
@@ -279,35 +294,9 @@ fn direct_generation_callback_panic_keeps_original_payload_and_burns_generation(
         .unwrap();
     let scene = source.scene.unwrap();
     drop(source.snapshot);
-    let limits = LedgerLimits::new(
-        u64::MAX,
-        [
-            Dimension::Work,
-            Dimension::ScratchBytes,
-            Dimension::RetainedBytes,
-        ]
-        .map(|dimension| {
-            (
-                dimension,
-                DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX),
-            )
-        })
-        .into_iter(),
-    )
-    .unwrap();
-    let policy = StoreExecutionPolicy {
-        work_dimension: Dimension::Work as usize,
-        scratch_dimension: Dimension::ScratchBytes as usize,
-        retained_dimension: Dimension::RetainedBytes as usize,
-        semantic_bytes_dimension: None,
-    };
-    let mut derived = SceneOperation::try_new_derived(
-        OperationControl::default(),
-        limits,
-        scene.as_node_scene().lineage(),
-        policy,
-    )
-    .unwrap();
+    let source_generation = scene.generation();
+    let baseline = scene.as_node_scene().account().snapshot();
+    let mut derived = derived_operation(&scene);
     let candidate = materialize(&mut derived).unwrap();
     let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         candidate.complete_direct_with_generation_source(derived, final_progress(), || {
@@ -327,13 +316,58 @@ fn direct_generation_callback_panic_keeps_original_payload_and_burns_generation(
     let next = SceneGenerationId::reserve_from(&generations).unwrap();
     assert!(next.id() > scene.generation());
     assert_eq!(generations.load(Ordering::Relaxed), 3);
-    assert!(scene.as_node_scene().account().snapshot().poisoned());
+    assert_eq!(scene.generation(), source_generation);
     assert_eq!(scene.nodes().len(), 1);
+    let after = scene.as_node_scene().account().snapshot();
+    assert_eq!(after.live_retained_bytes(), baseline.live_retained_bytes());
+    assert_eq!(
+        after.live_retained_allocations(),
+        baseline.live_retained_allocations()
+    );
+    let mut sibling = derived_operation(&scene);
+    let completed = materialize(&mut sibling)
+        .unwrap()
+        .complete_direct_with_generation_source(sibling, final_progress(), || {
+            SceneGenerationId::reserve_from(&generations)
+        })
+        .unwrap();
+    assert_eq!(completed.terminal_cause, StoreTerminalCause::Success);
+    assert!(completed.control_cause.is_none());
+    let output = completed.scene.as_ref().unwrap();
+    assert!(output.generation() > next.id());
+    assert!(
+        scene
+            .as_node_scene()
+            .account()
+            .is_same_account(output.as_node_scene().account())
+    );
+    assert_eq!(generations.load(Ordering::Relaxed), 4);
+    drop(completed);
+    let after = scene.as_node_scene().account().snapshot();
+    assert_eq!(after.live_retained_bytes(), baseline.live_retained_bytes());
+    assert_eq!(
+        after.live_retained_allocations(),
+        baseline.live_retained_allocations()
+    );
+    drop(scene);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn direct_generation_exhaustion_returns_terminal_numbers_without_a_fallback() {
-    let (factory, mut operation) = operation(OperationControl::default());
+    let source_generations = AtomicU64::new(0);
+    let (factory, mut source_operation) = operation(OperationControl::default());
+    let source = materialize(&mut source_operation)
+        .unwrap()
+        .complete_direct_with_generation_source(source_operation, final_progress(), || {
+            SceneGenerationId::reserve_from(&source_generations)
+        })
+        .unwrap();
+    let scene = source.scene.unwrap();
+    drop(source.snapshot);
+    let source_generation = scene.generation();
+    let baseline = scene.as_node_scene().account().snapshot();
+    let mut operation = derived_operation(&scene);
     let candidate = materialize(&mut operation).unwrap();
     let generations = AtomicU64::new(u64::MAX);
     let completed = candidate
@@ -359,6 +393,35 @@ fn direct_generation_exhaustion_returns_terminal_numbers_without_a_fallback() {
     assert_eq!(generations.load(Ordering::Relaxed), u64::MAX);
     assert_eq!(factory.snapshot().live_accounts(), 1);
     drop(completed);
+    assert_eq!(scene.generation(), source_generation);
+    assert_eq!(scene.nodes().len(), 1);
+    let after = scene.as_node_scene().account().snapshot();
+    assert_eq!(after.live_retained_bytes(), baseline.live_retained_bytes());
+    assert_eq!(
+        after.live_retained_allocations(),
+        baseline.live_retained_allocations()
+    );
+    let mut sibling = derived_operation(&scene);
+    let completed = materialize(&mut sibling)
+        .unwrap()
+        .complete_direct_with_generation_source(sibling, final_progress(), || {
+            SceneGenerationId::reserve_from(&source_generations)
+        })
+        .unwrap();
+    assert_eq!(completed.terminal_cause, StoreTerminalCause::Success);
+    assert!(completed.control_cause.is_none());
+    let output = completed.scene.as_ref().unwrap();
+    assert!(output.generation() > source_generation);
+    assert!(
+        scene
+            .as_node_scene()
+            .account()
+            .is_same_account(output.as_node_scene().account())
+    );
+    assert_eq!(source_generations.load(Ordering::Relaxed), 2);
+    assert_eq!(generations.load(Ordering::Relaxed), u64::MAX);
+    drop(completed);
+    drop(scene);
     assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
@@ -405,7 +468,6 @@ fn direct_foreign_operation_rejects_the_candidate_before_generation() {
     assert!(completed.scene.is_none());
     assert!(completed.control_cause.is_none());
     assert_failed_snapshot(completed.snapshot.as_ref(), completed.terminal_cause);
-    assert!(!local.account().snapshot().poisoned());
     let local = local
         .finish_output::<(), ()>(None, Some(7), final_progress(), || {
             panic!("a rejected invocation has no generation to reserve")
@@ -793,7 +855,6 @@ fn direct_core_work_limit_includes_construction_sizing_initialization_and_relati
                     operation.account().snapshot().live_retained_allocations(),
                     physical_before.live_retained_allocations()
                 );
-                assert!(!operation.account().snapshot().poisoned());
                 let completed = operation
                     .finish_output::<(), SceneGenerationId>(
                         None,
@@ -930,7 +991,6 @@ fn direct_validate_entry_precedes_actual_deformation_sizing_and_preserves_cancel
                 operation.account().snapshot().live_retained_allocations(),
                 physical_before.live_retained_allocations()
             );
-            assert!(!operation.account().snapshot().poisoned());
             let completed = operation
                 .finish_output::<(), SceneGenerationId>(
                     None,
@@ -1037,7 +1097,6 @@ fn direct_known_work_lower_bound_rejects_before_any_deformation_sizing_action() 
             operation.account().snapshot().live_retained_allocations(),
             physical_before.live_retained_allocations()
         );
-        assert!(!operation.account().snapshot().poisoned());
         let completed = operation
             .finish_output::<(), SceneGenerationId>(
                 None,

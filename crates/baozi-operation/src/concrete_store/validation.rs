@@ -3,7 +3,7 @@
 use super::StorePlanError;
 use crate::control::ControlCause;
 use crate::ledger::LedgerCause;
-use crate::retained::{AccountPoisoned, RetainedAllocationError, RetainedWriterError};
+use crate::retained::{RetainedAllocationError, RetainedWriterError};
 use std::fmt;
 
 /// Failure issued by one borrowed operation-work capability.
@@ -88,8 +88,6 @@ pub enum StoreRuntimeError<D> {
     BatchAllocationFailed,
     Control(ControlCause),
     Ledger(LedgerCause<D>),
-    /// The physical account is permanently quarantined; the error retains its first evidence.
-    AccountPoisoned(AccountPoisoned),
     AccountingOverflow,
     PhysicalByteLimit {
         requested: u64,
@@ -107,12 +105,8 @@ pub enum StoreRuntimeError<D> {
     ForeignAccount,
     MembershipExhausted,
     InvalidStoragePlan,
-    /// The retained ownership graph could not be proven before attribution. The affected account
-    /// is quarantined and any structurally coupled storage remains fail-closed.
+    /// The retained source or attribution does not match its original operation.
     OwnershipUnverified,
-    /// A retained physical charge could not be proven released. This does not assert that payload
-    /// or nested storage destruction failed.
-    ChargeReleaseUnverified,
     /// A controlled callback rejected the success path while preserving evidence publication.
     SuccessOutcomeRejected,
     /// Another producer observed-work owner is still unresolved.
@@ -131,11 +125,12 @@ impl<D: fmt::Debug> fmt::Display for StoreRuntimeError<D> {
             Self::BatchAllocationFailed => {
                 formatter.write_str("retained store batch allocation failed")
             }
-            Self::Control(cause) => write!(formatter, "retained store control rejected work: {cause}"),
+            Self::Control(cause) => {
+                write!(formatter, "retained store control rejected work: {cause}")
+            }
             Self::Ledger(cause) => {
                 write!(formatter, "retained store ledger rejected action: {cause}")
             }
-            Self::AccountPoisoned(cause) => cause.fmt(formatter),
             Self::AccountingOverflow => formatter.write_str("retained store accounting overflowed"),
             Self::PhysicalByteLimit { requested, limit } => write!(
                 formatter,
@@ -145,12 +140,10 @@ impl<D: fmt::Debug> fmt::Display for StoreRuntimeError<D> {
                 formatter,
                 "retained store requested {requested} allocations above limit {limit}"
             ),
-            Self::BuilderPanicked => formatter.write_str(
-                "retained store builder panicked; its physical charge remains fail-closed",
-            ),
-            Self::ConstructionInvariantUnverified => formatter.write_str(
-                "retained store construction violated a qualified invariant; its physical charge remains fail-closed",
-            ),
+            Self::BuilderPanicked => formatter.write_str("retained store builder panicked"),
+            Self::ConstructionInvariantUnverified => {
+                formatter.write_str("retained store construction violated a qualified invariant")
+            }
             Self::AllocationFailed => {
                 formatter.write_str("retained store allocation failed before payload construction")
             }
@@ -165,18 +158,14 @@ impl<D: fmt::Debug> fmt::Display for StoreRuntimeError<D> {
             Self::OwnershipUnverified => {
                 formatter.write_str("retained ownership could not be verified")
             }
-            Self::ChargeReleaseUnverified => {
-                formatter.write_str("retained physical charge release could not be verified")
-            }
             Self::SuccessOutcomeRejected => {
                 formatter.write_str("retained store success outcome was already rejected")
             }
             Self::ObservedWorkOutstanding => {
                 formatter.write_str("retained store producer has unresolved observed work")
             }
-            Self::ObservedWorkExceedsAdmitted => formatter.write_str(
-                "retained store producer completed work beyond its admitted envelope",
-            ),
+            Self::ObservedWorkExceedsAdmitted => formatter
+                .write_str("retained store producer completed work beyond its admitted envelope"),
             Self::ObservedWorkIncomplete => formatter
                 .write_str("retained store observed work did not complete its admitted envelope"),
             Self::ExecutionStopped => {
@@ -192,7 +181,6 @@ impl<D: fmt::Debug + 'static> std::error::Error for StoreRuntimeError<D> {
             Self::Plan(cause) => Some(cause),
             Self::Control(cause) => Some(cause),
             Self::Ledger(cause) => Some(cause),
-            Self::AccountPoisoned(cause) => Some(cause),
             _ => None,
         }
     }
@@ -202,9 +190,6 @@ pub(super) fn map_allocation_error<D>(error: &RetainedAllocationError) -> StoreR
     match error {
         RetainedAllocationError::InlinePayloadTooLarge { .. } => {
             StoreRuntimeError::InvalidStoragePlan
-        }
-        RetainedAllocationError::AccountPoisoned(cause) => {
-            StoreRuntimeError::AccountPoisoned(*cause)
         }
         RetainedAllocationError::AccountingOverflow => StoreRuntimeError::AccountingOverflow,
         RetainedAllocationError::ByteLimitExceeded { requested, limit } => {
@@ -223,16 +208,12 @@ pub(super) fn map_allocation_error<D>(error: &RetainedAllocationError) -> StoreR
             StoreRuntimeError::ConstructionInvariantUnverified
         }
         RetainedAllocationError::AllocationFailed => StoreRuntimeError::AllocationFailed,
-        RetainedAllocationError::ChargeReleaseUnverified => {
-            StoreRuntimeError::ChargeReleaseUnverified
-        }
     }
 }
 
 pub(super) fn map_writer_error<D: Clone>(error: &RetainedWriterError<D>) -> StoreRuntimeError<D> {
     match error {
         RetainedWriterError::Ledger(cause) => StoreRuntimeError::Ledger(cause.clone()),
-        RetainedWriterError::AccountPoisoned(cause) => StoreRuntimeError::AccountPoisoned(*cause),
         RetainedWriterError::Physical(cause) => map_allocation_error(cause),
         RetainedWriterError::ForeignAccount => StoreRuntimeError::ForeignAccount,
         RetainedWriterError::OwnershipUnverified => StoreRuntimeError::OwnershipUnverified,

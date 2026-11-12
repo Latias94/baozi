@@ -681,7 +681,6 @@ mod tests {
             physical_after.live_retained_allocations(),
             physical_baseline.live_retained_allocations()
         );
-        assert!(!physical_after.poisoned());
         let StoreHarness { owner, factory } = store;
         drop(owner);
         assert_store_released(factory);

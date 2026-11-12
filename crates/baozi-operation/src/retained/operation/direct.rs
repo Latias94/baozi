@@ -1,4 +1,3 @@
-use super::super::map_account_action_admission_error;
 use super::*;
 
 pub(crate) struct DirectOperation<O, PP, U, D>
@@ -53,13 +52,7 @@ where
         common
             .lifecycle
             .bind_output_source(source.account(), source)?;
-        let action = source
-            .account()
-            .try_admit_account_action()
-            .map_err(map_account_action_admission_error)?;
-        let account = action.run(|account| PhysicalStorageAccount {
-            inner: account.inner.share(),
-        });
+        let account = source.account().share();
         Ok(Self { common, account })
     }
 
@@ -179,7 +172,7 @@ where
         requested: Option<u32>,
         progress: FinalProgress<PP, U>,
         reserve_generation: Option<impl FnOnce() -> Result<G, u32>>,
-    ) -> Result<DirectOperationFinished<T, G>, FinalizationContainmentError> {
+    ) -> Result<DirectOperationFinished<T, G>, StoreCompletionError<D>> {
         let mut guarded = scopeguard::guard(self, |mut owner| owner.discard_snapshot_backing());
         let owner = &mut *guarded;
         if let Some(code) = requested {
@@ -236,40 +229,22 @@ where
         }
         let generation =
             if let (true, Some(reserve_generation)) = (candidate.is_some(), reserve_generation) {
-                match catch_unwind(AssertUnwindSafe(reserve_generation)) {
-                    Ok(Ok(generation)) => Some(generation),
-                    Ok(Err(code)) => {
+                match reserve_generation() {
+                    Ok(generation) => Some(generation),
+                    Err(code) => {
                         owner.record_requested_failure(code);
                         drop(candidate.take());
                         None
-                    }
-                    Err(payload) => {
-                        let _ = owner
-                            .account
-                            .record_poison(AccountPoisonReason::OwnershipGraphUnverified);
-                        drop(candidate.take());
-                        std::panic::resume_unwind(payload);
                     }
                 }
             } else {
                 None
             };
-        // No extension callback follows this eligibility interval. Numerical commit happens
-        // while the real account lock excludes a concurrent poison transition.
-        let health = owner
-            .account
-            .try_begin_account_preflight()
-            .map_err(FinalizationContainmentError::from_quarantine)?;
         let set_id = if candidate.is_some() {
-            match super::super::try_next_retained_set_id() {
-                Some(set_id) => Some(set_id),
-                None => {
-                    return Err(FinalizationContainmentError::new(
-                        health.poison_ownership_graph(),
-                        AccountPoisonReason::OwnershipGraphUnverified,
-                    ));
-                }
-            }
+            Some(
+                super::super::try_next_retained_set_id()
+                    .ok_or(StoreCompletionError::PublicationIdExhausted)?,
+            )
         } else {
             None
         };
@@ -278,17 +253,12 @@ where
             .coordinator
             .retained_ledger_mut()
             .finish_direct_output();
-        drop(health);
-        if committed.is_err() {
+        if let Err(cause) = committed {
             record_terminal_cause_with_precedence(
                 &owner.common.lifecycle.sticky_terminal_cause,
                 PreparationFailureCode::ledger(),
             );
             drop(candidate.take());
-            let health = owner
-                .account
-                .try_begin_account_preflight()
-                .map_err(FinalizationContainmentError::from_quarantine)?;
             if owner
                 .common
                 .coordinator
@@ -296,22 +266,13 @@ where
                 .finish_direct_output()
                 .is_err()
             {
-                return Err(FinalizationContainmentError::new(
-                    health.poison_ownership_graph(),
-                    AccountPoisonReason::OwnershipGraphUnverified,
-                ));
+                return Err(StoreCompletionError::Ledger(cause));
             }
-            drop(health);
         }
         let (snapshot, residue) = owner.common.coordinator.take_terminal_snapshot();
-        if residue.is_some() {
+        if let Some(cause) = residue {
             drop(candidate.take());
-            return Err(FinalizationContainmentError::new(
-                owner
-                    .account
-                    .record_poison(AccountPoisonReason::OwnershipGraphUnverified),
-                AccountPoisonReason::OwnershipGraphUnverified,
-            ));
+            return Err(StoreCompletionError::Ledger(cause));
         }
         let cause = owner.common.lifecycle.sticky_terminal_cause.get();
         let Self {
@@ -342,7 +303,7 @@ mod tests {
     use super::*;
     use crate::concrete_store::{
         DirectStoreOperation, StoreExecutionPolicy, StorePreparationFailureClass,
-        StorePrepareError, StoreRuntimeError, StoreTerminalCause,
+        StoreRuntimeError, StoreTerminalCause,
     };
     use crate::{PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits};
 
@@ -515,71 +476,6 @@ mod tests {
     }
 
     #[test]
-    fn no_output_checks_account_eligibility_after_control_owner_cleanup() {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        };
-
-        struct PoisonOnDrop {
-            account: PhysicalStorageAccount,
-            drops: Arc<AtomicUsize>,
-        }
-        impl crate::CancellationSignal for PoisonOnDrop {
-            fn is_cancelled(&self) -> bool {
-                false
-            }
-        }
-        impl Drop for PoisonOnDrop {
-            fn drop(&mut self) {
-                self.drops.fetch_add(1, Ordering::Relaxed);
-                self.account
-                    .record_poison(AccountPoisonReason::OwnershipGraphUnverified);
-            }
-        }
-
-        let factory = PhysicalStorageAccountFactory::try_new(
-            PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
-        )
-        .unwrap();
-        let account = factory
-            .try_create_account(crate::PhysicalStorageAccountLimits::new(u64::MAX, 128).unwrap())
-            .unwrap();
-        let drops = Arc::new(AtomicUsize::new(0));
-        let control = OperationControl::default().with_cancellation(PoisonOnDrop {
-            account: account.share_after_test_admission().unwrap(),
-            drops: Arc::clone(&drops),
-        });
-        let operation = DirectStoreOperation::<Owner, Progress, Progress, u8>::try_new(
-            control,
-            LedgerLimits::new(
-                4096,
-                [
-                    (1, DimensionPolicy::reservable_bytes(128, 128, 4096)),
-                    (2, DimensionPolicy::counter(128, 128)),
-                ]
-                .into_iter(),
-            )
-            .unwrap(),
-            account,
-            StoreExecutionPolicy {
-                work_dimension: 1,
-                scratch_dimension: 0,
-                retained_dimension: 0,
-                semantic_bytes_dimension: None,
-            },
-        )
-        .unwrap();
-        let result =
-            operation.finish_without_output(None, FinalProgress::new(Progress, Progress, 1));
-        assert_eq!(drops.load(Ordering::Relaxed), 1);
-        assert!(matches!(
-            result,
-            Err(StorePrepareError::FinalizationContainment(_))
-        ));
-    }
-
-    #[test]
     fn consuming_failure_discards_terminal_backing_while_scratch_keeps_ledger_alive() {
         struct PanicOnDrop;
         impl Drop for PanicOnDrop {
@@ -621,7 +517,12 @@ mod tests {
             if unwind {
                 assert!(result.is_err());
             } else {
-                assert!(result.unwrap().is_err());
+                assert!(matches!(
+                    result.unwrap(),
+                    Err(StoreCompletionError::Ledger(
+                        LedgerCause::LiveReservationsRemain { bytes: 7 }
+                    ))
+                ));
             }
             assert!(probe.is_available());
             assert_eq!(probe.terminal_backing_capacity(), 0);

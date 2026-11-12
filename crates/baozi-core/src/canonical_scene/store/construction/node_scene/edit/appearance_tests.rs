@@ -314,7 +314,6 @@ fn changed_lengths_retain_only_rows_and_rebind_exact_owners_to_own_and_scene_par
     let mut control = Control::default();
     assert!(space.validate_correspondence(tables, &mut control).unwrap());
     assert_eq!(control.0, space.correspondence_work());
-    assert!(!source.scene.lineage().account().snapshot().poisoned());
     drop(source);
     assert_eq!(
         output.output().appearance.payloads.as_ref().image_bytes,
@@ -396,7 +395,6 @@ fn unchanged_lengths_share_both_owners_and_equal_bytes_cannot_substitute_payload
             .unwrap()
     );
     assert_eq!(relations.0, 8);
-    assert!(!source.scene.lineage().account().snapshot().poisoned());
     drop(source);
     drop(sibling);
     drop(output);
@@ -442,7 +440,6 @@ fn selected_edit_shares_both_appearance_owners_and_closes_relations_after_source
         source.scene.tables.appearance.payloads.as_ref(),
         output.output().appearance.payloads.as_ref()
     ));
-    assert!(!source.scene.lineage().account().snapshot().poisoned());
     drop(source);
     let appearance = &output.output().appearance;
     assert_eq!(
@@ -536,7 +533,6 @@ fn interrupted_appearance_retention_releases_new_rows_and_preserves_both_source_
             drop(result);
         }
 
-        assert!(!source.scene.lineage().account().snapshot().poisoned());
         assert_eq!(source.scene.generation(), source_generation);
         assert_eq!(source.scene.tables.spatial.as_ref().space, source_space);
         assert_eq!(
@@ -570,7 +566,6 @@ fn interrupted_appearance_retention_releases_new_rows_and_preserves_both_source_
     for at in 0..polls {
         run(at);
     }
-    assert!(!source.scene.lineage().account().snapshot().poisoned());
     drop(source);
     assert_eq!(factory.snapshot().live_accounts(), 0);
 }

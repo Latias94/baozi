@@ -502,9 +502,6 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
                     crate::store::ImportStoreActivationError::MaterializationFailed => {
                         "canonical-scene-materialization-failed"
                     }
-                    crate::store::ImportStoreActivationError::Preparation(_) => {
-                        "canonical-scene-activation-contained"
-                    }
                 };
                 latch_abort(terminal, ScopeAbortCause::DescriptorContract { code })
             })
@@ -4074,7 +4071,6 @@ mod tests {
             physical_after.live_retained_allocations(),
             physical_baseline.live_retained_allocations()
         );
-        assert!(!physical_after.poisoned());
         let TestStore { owner, factory } = store;
         drop(owner);
         assert_store_released(factory);
@@ -4596,7 +4592,6 @@ mod tests {
                     assert!(loss_evidence.borrow().is_empty());
                     drop(context);
                     assert!(store.owner.completed_scene_boundary().unwrap().is_none());
-                    assert!(!store.owner.account().snapshot().poisoned());
                 }
                 assert_eq!(
                     store.owner.account().snapshot().live_retained_bytes(),

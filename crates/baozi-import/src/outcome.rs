@@ -11,7 +11,7 @@ use crate::resource_graph::ImportResources;
 use crate::source_scope::SourceScopeRecord;
 use baozi_core::{FormatId, SceneGenerationId, ValidatedScene};
 use baozi_io::AssetPath;
-use baozi_operation::LedgerLimitsError;
+use baozi_operation::{LedgerLimitsError, StoreCompletionError};
 use std::fmt;
 use std::sync::Arc;
 
@@ -75,7 +75,8 @@ impl std::error::Error for ImportInitializationError {
 ///
 /// Initialization failures occur before an import session or operation ledger
 /// exists and therefore cannot carry session evidence. Once initialization
-/// succeeds, every failure is retained as a complete [`ImportFailure`].
+/// succeeds, ordinary failures retain complete [`ImportFailure`] evidence. A completion failure
+/// carries its original typed cause when no terminal evidence could be produced.
 #[derive(Debug)]
 #[non_exhaustive]
 #[allow(
@@ -89,8 +90,10 @@ pub enum ImportRunError {
     /// The initialized import operation failed and retained its terminal evidence.
     Operation { failure: ImportFailure },
 
-    /// Fail-closed terminal preparation could not produce auditable import evidence.
-    Finalization { code: &'static str },
+    /// Terminal completion failed before import evidence could be produced.
+    Finalization {
+        source: StoreCompletionError<ImportDimension>,
+    },
 }
 
 impl ImportRunError {
@@ -108,11 +111,11 @@ impl ImportRunError {
         Self::Operation { failure }
     }
 
-    pub(crate) const fn finalization(code: &'static str) -> Self {
-        Self::Finalization { code }
+    pub(crate) const fn finalization(source: StoreCompletionError<ImportDimension>) -> Self {
+        Self::Finalization { source }
     }
 
-    /// Returns the complete operation failure when initialization succeeded.
+    /// Returns the complete operation failure when terminal evidence is available.
     pub const fn operation_failure(&self) -> Option<&ImportFailure> {
         match self {
             Self::Initialization { .. } | Self::Finalization { .. } => None,
@@ -121,7 +124,7 @@ impl ImportRunError {
     }
 
     /// Extracts the complete operation failure without discarding an
-    /// initialization error on mismatch.
+    /// initialization or completion error on mismatch.
     #[allow(
         clippy::result_large_err,
         reason = "the error retains its linear terminal owner without post-terminal allocation"
@@ -144,8 +147,8 @@ impl fmt::Display for ImportRunError {
                 )
             }
             Self::Operation { failure } => write!(formatter, "import operation failed: {failure}"),
-            Self::Finalization { code } => {
-                write!(formatter, "import terminal finalization failed: {code}")
+            Self::Finalization { source } => {
+                write!(formatter, "import terminal completion failed: {source}")
             }
         }
     }
@@ -156,7 +159,7 @@ impl std::error::Error for ImportRunError {
         match self {
             Self::Initialization { source } => Some(source),
             Self::Operation { failure } => Some(failure),
-            Self::Finalization { .. } => None,
+            Self::Finalization { source } => Some(source),
         }
     }
 }
@@ -623,6 +626,46 @@ impl std::error::Error for ImportFailure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completion_failure_preserves_its_typed_ledger_cause_on_mismatch() {
+        let cause = baozi_operation::LedgerCause::LimitExceeded {
+            dimension: ImportDimension::CanonicalOutputBytes,
+            class: baozi_operation::CounterClass::Live,
+            value: 17,
+            limit: 16,
+        };
+        let run_error = ImportRunError::finalization(StoreCompletionError::Ledger(cause.clone()));
+        assert!(run_error.operation_failure().is_none());
+        let run_error = run_error
+            .into_operation_failure()
+            .expect_err("completion failure has no terminal import evidence");
+        let ImportRunError::Finalization { source } = &run_error else {
+            panic!("a completion failure must retain its original cause");
+        };
+        let completion = std::error::Error::source(&run_error)
+            .unwrap()
+            .downcast_ref::<StoreCompletionError<ImportDimension>>()
+            .expect("the run error keeps the product's typed completion cause");
+        assert!(std::ptr::eq(source, completion));
+        let ledger = std::error::Error::source(completion)
+            .unwrap()
+            .downcast_ref::<baozi_operation::LedgerCause<ImportDimension>>()
+            .expect("completion keeps the original detailed Ledger cause");
+        assert_eq!(ledger, &cause);
+    }
+
+    #[test]
+    fn publication_identity_exhaustion_retains_its_completion_cause() {
+        let run_error = ImportRunError::finalization(StoreCompletionError::PublicationIdExhausted);
+        let completion = std::error::Error::source(&run_error)
+            .unwrap()
+            .downcast_ref::<StoreCompletionError<ImportDimension>>()
+            .expect("identity exhaustion remains a typed completion failure");
+        assert_eq!(completion, &StoreCompletionError::PublicationIdExhausted);
+        assert!(std::error::Error::source(completion).is_none());
+        assert!(run_error.operation_failure().is_none());
+    }
 
     #[test]
     fn retained_store_initialization_preserves_its_typed_error_on_mismatch() {

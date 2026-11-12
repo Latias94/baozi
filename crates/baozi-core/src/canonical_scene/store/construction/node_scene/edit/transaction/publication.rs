@@ -26,7 +26,7 @@ use baozi_operation::__retained_store_integration::authority::{
 };
 use baozi_operation::{
     ControlCause, FinalProgress, LedgerSnapshot, OperationOwner, ProgressPhase, ProgressUnit,
-    StorePrepareError, StoreTerminalCause,
+    StoreCompletionError, StoreTerminalCause,
 };
 use thiserror::Error;
 
@@ -36,7 +36,7 @@ impl SceneEditCandidate {
         self,
         operation: DirectStoreOperation<O, PP, U, D>,
         progress: FinalProgress<PP, U>,
-    ) -> Result<SceneEditDirectCompletion, StorePrepareError>
+    ) -> Result<SceneEditDirectCompletion, StoreCompletionError<D>>
     where
         O: OperationOwner,
         PP: ProgressPhase,
@@ -51,7 +51,7 @@ impl SceneEditCandidate {
         operation: DirectStoreOperation<O, PP, U, D>,
         progress: FinalProgress<PP, U>,
         reserve: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
-    ) -> Result<SceneEditDirectCompletion, StorePrepareError>
+    ) -> Result<SceneEditDirectCompletion, StoreCompletionError<D>>
     where
         O: OperationOwner,
         PP: ProgressPhase,

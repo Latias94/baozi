@@ -376,7 +376,6 @@ fn retained_topology_distinguishes_absent_streams_from_present_empty_streams() {
         let released = lineage.account().snapshot();
         assert_eq!(released.live_retained_bytes(), 0);
         assert_eq!(released.live_retained_allocations(), 0);
-        assert!(!released.poisoned());
     }
 }
 
@@ -432,5 +431,4 @@ fn discarded_nonfinite_source_rejection_releases_the_root_and_previous_field() {
         after.live_retained_allocations(),
         before.live_retained_allocations()
     );
-    assert!(!after.poisoned());
 }

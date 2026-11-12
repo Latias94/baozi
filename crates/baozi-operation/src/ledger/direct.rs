@@ -11,7 +11,7 @@ where
         check_direct_output_state(&self.state.read(), &self.work)
     }
 
-    /// Completes the numerical owner after final control, generation and account eligibility.
+    /// Completes the numerical owner after final control and generation reservation.
     ///
     /// Retires only attribution already classified by real retained owners.
     /// The consuming session records its actual output separately and destroys this ledger before
@@ -194,7 +194,6 @@ mod tests {
         drop(output);
         assert_eq!(account.snapshot().live_retained_bytes(), 0);
         assert_eq!(account.snapshot().live_retained_allocations(), 0);
-        assert!(!account.snapshot().poisoned());
     }
 
     #[test]
@@ -216,7 +215,6 @@ mod tests {
         drop(report);
         assert_eq!(account.snapshot().live_retained_bytes(), 0);
         assert_eq!(account.snapshot().live_retained_allocations(), 0);
-        assert!(!account.snapshot().poisoned());
     }
 
     #[test]

@@ -1522,7 +1522,6 @@ mod tests {
             physical_after.live_retained_allocations(),
             physical_baseline.live_retained_allocations()
         );
-        assert!(!physical_after.poisoned());
         drop(owner);
         assert_store_released(factory);
     }
