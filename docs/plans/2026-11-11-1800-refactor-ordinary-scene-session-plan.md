@@ -1194,3 +1194,15 @@ wholepipeline33.916/34.895us28faults;OBJ1import787/751.854us1036faults. The
 The bounded initialization comparison findsno newcheapdutydeletion:registrations,
 compiledoptionsandaccountfactory arealreadyplanowned. Continueactualfirst-touch
 function/userwork attribution; donotmoveclock,warmuporrevive3rejectedcuts.
+
+### Line-boundary masks rejected after one bounded repair (2026-11-13)
+
+The16-byte retained-mask cursor passes852relatedtests/strictaffectedlint/fmt,
+but both55fixed and both8dependency rounds find0stablegains/losses. Matchingasm
+reveals a general64-byte loop despite boundedinput; one actual`&[u8;16]`repair
+removes that loop andpassesTextcontract/lint/fmt. Its independent55/8rounds again
+find0stablechanges:Grid128import11845.854→11891.208us and11895.396→11800.396us.
+The [252row decision](../reviews/2026-11-13-line-boundary-masks.md) retainsbothvariants.
+All2ownedpaths arehashchecked/restoredtob7aa582; no maskstate ornewscanner remains.
+Next independentlycheckonefilepayload-independentfactorycode sharing,then bounded
+contiguousfinite-writer actions; nofull110/RSSonrejectedsource,goalopen.
