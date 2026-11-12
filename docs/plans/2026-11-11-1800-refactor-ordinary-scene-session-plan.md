@@ -1166,3 +1166,17 @@ restoration to accepted`b7aa582`; no empty wrappers, revised byte definitions or
 checkpoint schedule remain. No full110/RSS rerun on rejected source. Next directly
 measure CPU/fault deltas around publicread_bytes on accepted uninstrumented source,
 excluding snapshot/destruction/output. The first-use cause and1.2xgoal remain open.
+
+### Public-call CPU/fault attribution (2026-11-13)
+
+Accepted uninstrumented-source counter capture passes72freshchildren,4968imports
+and72first/final fullSceneDigest/geometry/precisionpairs. STL1 first call is
+115.729/106.479us wall,79/72us userCPU,37/34.5us systemCPU and67/67minor faults;
+repeated calls are11.760/12.386us with0faults andnearly0systemCPU. The
+[168row report](../reviews/2026-11-13-import-cpu-faults.md) excludes snapshots,
+destructors and output from counters, reports empty calibration without
+subtraction, and marks every observation diagnostic-only. Cold userCPU also
+increases substantially, so faults are not the entire explanation. Next use one
+identical binary's no-import text/stack pretouch contrasts to classify the cost;
+no hidden warmup or ordinaryclockchange is proposed. Goal and accepted runtime
+remain unchanged.
