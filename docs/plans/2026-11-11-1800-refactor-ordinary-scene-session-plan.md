@@ -1347,3 +1347,18 @@ separate RSS cases pass. This cut is retained, but the overall latency goal
 remains open. Current-source sorting ancestry is about 3.5–3.9% on Shared1024;
 the next representation experiment addresses per-primitive temporary attribute
 descriptors, followed by the separately located JSON consume call boundary.
+
+### Reject temporary glTF attribute descriptor pooling (2026-11-13)
+
+The five-file private candidate passes 529 glTF tests, strict affected lint,
+145 assets tests, 16 fuzz tests and formatting. Both 55-path fixed-memory and
+eight-path dependency rounds have zero repeated gains or regressions. Shared1024
+import changes 3755.562 / 3771.146 to 3566.813 / 3695.229 us, within the paired
+IQR rule; GLB32 changes 375.416 / 372.396 to 310.062 / 376.438 us. The
+[rejection and 126 paired rows](../reviews/2026-11-13-gltf-flat-descriptors.md)
+retain the result. All five owned paths are hash-checked and restored to
+217c5a1; no global descriptor collection remains. No final 110/RSS run belongs
+to this rejected source. Continue the located consume call boundary, then the
+audited raw-only descendant index representation. The latter has no production
+consumer for 8,192 of Object4096's 8,270 rows, but no executed candidate or gain
+yet. The overall 1.2-times latency goal remains open.
