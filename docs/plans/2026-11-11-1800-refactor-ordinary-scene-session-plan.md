@@ -1112,3 +1112,18 @@ hash-checked and restored to `b7aa582`; no profile flag/scanner is retained. The
 [decision and 126 rows](../reviews/2026-11-13-text-profile-newline.md) retain the result. Current
 post-window CPU attribution supports separating hot parsing from fresh-child fixed cost; prepare
 bounded current-source coarse spans for the latter before another implementation change.
+
+### Small first-import attribution: actual construction domains (2026-11-13)
+
+The [first-use report and 520 summary rows](../reviews/2026-11-13-small-first-import-spans.md)
+separate fresh imports from repeated public calls and whole-process footprint.
+Two twelve-span rounds and two twenty-span rounds each complete 184 original
+output/precision checks; the public cold/warm diagnostic completes 72 children,
+18,792 imports and 72 matching first/final full Scene digests. These are diagnostic,
+not ordinary latency. STL1 remaining relations take about 1.9/2.0 us, while actual
+profile construction takes 8.75/8.90 us and singleton node compilation 4.25/4.29 us.
+The next isolated candidate removes Import's copied/sorted/completed owner table
+by providing borrowed defaults to the final Core writer. A separate singleton
+candidate removes general forest scratch/traversal for the exact trivial shape.
+Neither has passed compilation or ordinary timing yet. Accepted runtime remains
+`b7aa582`, with full110 58/57 above1.2x and five separate RSS passes; goal open.
