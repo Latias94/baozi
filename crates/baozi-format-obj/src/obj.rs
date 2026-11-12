@@ -158,8 +158,6 @@ pub(crate) fn parse<'session>(
         batch: [Token {
             text: "",
             column: 0,
-            start: 0,
-            end: 0,
         }; 64],
     };
     for line in text.lines() {
@@ -187,8 +185,16 @@ struct ObjParser<'session> {
 struct Token<'input> {
     text: &'input str,
     column: u32,
-    start: usize,
-    end: usize,
+}
+
+impl Token<'_> {
+    fn start(self) -> usize {
+        self.column as usize - 1
+    }
+
+    fn end(self) -> usize {
+        self.start() + self.text.len()
+    }
 }
 
 struct TokenBuffer<'session, 'input> {
@@ -486,12 +492,7 @@ fn tokenize<'session, 'input>(
         |context, start, end| {
             let text = &line[start..end];
             let column = token_column(context, start)?;
-            batch[length] = Token {
-                text,
-                column,
-                start,
-                end,
-            };
+            batch[length] = Token { text, column };
             length += 1;
             if length == batch.len() {
                 append_token_batch(context, values, batch)?;
@@ -684,13 +685,13 @@ fn trailing_text_after_first_token<'line>(
 ) -> Option<&'line str> {
     let first_value = tokens.get(1)?;
     let last_value = tokens.last()?;
-    line.get(first_value.start..last_value.end)
+    line.get(first_value.start()..last_value.end())
 }
 
 fn trailing_token_range(tokens: &[Token<'_>]) -> Option<std::ops::Range<usize>> {
     let first_value = tokens.get(1)?;
     let last_value = tokens.last()?;
-    Some(first_value.start..last_value.end)
+    Some(first_value.start()..last_value.end())
 }
 
 fn is_unsupported_statement(keyword: &str) -> bool {
