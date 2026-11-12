@@ -1036,3 +1036,11 @@ include two complete110rounds:60paths above1.2x each,58repeated; five same-metho
 Currentgrid128pipeline is12907.334/12950.271us versus8279.938/8416.750us; GLB32import
 482.042/490.896us versus156.312/153.854us. Import/changedprepare costs remain; independently
 qualify sameSHAASCIIspans next. Finaltiminggoal remains open.
+
+The sameSHA≤64borrowedASCIIspan candidate passes565glTFtests and strictlint/fmt but is rejected:
+two55fixed and two8scaling comparisons show0repeatgains/0loss. Shared1024import5750.292/5754.208
+becomes5750.979/5758.375us; Unique256nominalchanges do not separate twice. The
+[decision and126rows](../reviews/2026-11-12-json-key-hash-buffering.md) retain realhashstate/control/
+rawlimit tests and source. Both owned paths are candidate-hash verified and restored to635b94a.
+Next audit reuse of scanner member classification in typed decoding and actual closedCorewriter
+containment necessity; no repeatedSHAingress or oldstorage/execution experiment is reopened.
