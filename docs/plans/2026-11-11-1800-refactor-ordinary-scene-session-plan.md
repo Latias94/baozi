@@ -1424,3 +1424,25 @@ field and distinct source/output index spaces. Do not reopen a fused parser
 without new evidence. Next check actual Rust layout for dense-only inline
 storage within existing sparse-arm capacity, before selecting any capacity or
 implementation. Accepted runtime remains 794eeab; the 1.2-times goal stays open.
+
+### Measure actual dense-pool populations and retained layout (2026-11-13)
+
+The [five actual diagnostic imports](../reviews/2026-11-13-dense-pool-layout-counts.md)
+pass the existing analytic geometry/precision checks. The baseline and concrete
+Dense-only wrapper both measure 80-byte payloads at alignment eight and the
+original retained-header calculation returns 136 bytes for each on this target.
+The 14-F32/7-F64 capacities derive from the old three-Vec sparse-arm budget,
+including nested tag and logical length. Shared1024 has 3072 eligible baseline
+Vec allocations with 98304 actual capacity bytes; GLB32 has 96 with 3072 bytes,
+STL1 two with 48 bytes. Grid128's three large fields and the nine-scalar F64
+precision field remain heap-backed. No elapsed benefit is established.
+
+Proceed with one bounded Dense-only wrapper implementation. Sparse pools stay
+Vec-backed; one module-local checked write cursor serves both backings. Keep
+independent field owners, full source qualification, original finite/selector
+coordinates and work/control boundaries. Separate destination logical length
+from actual heap plans; inline backing reports zero bytes/allocations. Update
+the existing canonical-byte pass to count inline data once. Migrate all three
+writer families and actual fixtures, then price normal endpoints against
+794eeab. Reject without repeated gains; do not add spill routes, another factory,
+ledger, proof or storage registry. The overall 1.2-times goal remains open.
