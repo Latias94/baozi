@@ -964,3 +964,12 @@ substantially, so do not infer additive cold cost. The [partition report and 168
 retain both methods. Callback work outside completion still takes 236.441/242.731 us normally and
 195.979/193.067 us with both services omitted. Next price 18 coarse glTF-native phases to locate
 that residual before another intervention. Main runtime remains `6ad747d`.
+
+
+Eighteen glTF-native coarse boundaries now complete 18 warmed children/4,680 original full
+pipelines with identical per-child observations/precision. Current GLB32 admission takes
+65.130/62.758 us, typed decode 21.710/21.992 us, source association 71.378/71.979 us and geometry
+normalization 32.701/33.598 us. The [stage report and 300 rows](../reviews/2026-11-12-gltf-current-stages.md)
+are diagnostic only; nested spans are not additive savings. The next algorithmic source cut must
+target repeated owner/accessor closure construction rather than another generic counter-sharing
+variant. Keep exact identities/ranges, owner coverage, extras and actual budget/cancellation.
