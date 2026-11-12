@@ -882,3 +882,15 @@ profile-default representation rewrite for this several-millisecond gap. First t
 existing document-owned 64-token batch can directly serve short records, spilling only actual longer
 records into the existing token vector. Keep token/decode admissions, grammar, original coordinates,
 recovery and bounded long-record behavior; ordinary paired qualification decides retention.
+
+The direct token-batch variant is measured and rejected. OBJ 197, strict lint and formatting pass;
+both ordinary 55-path rounds pass all original outputs/precision but establish no repeated gain
+or regression beyond both IQRs. Grid128 import changes 14213.771/14300.271 us to
+14013.542/13953.604 us; extraction changes 831.104/839.792 us to 839.480/850.917 us. The added
+active-view/spill state is not justified by an established latency benefit. The exact two-file
+owned patch, including its experiment-only test, is reversed after hash checks. The
+[rejection and 110 rows](../reviews/2026-11-12-direct-obj-token-batch.md) retain actual medians/IQRs.
+Accepted runtime remains `bd392e9`; no complete 110/RSS campaign runs on this rejected variant.
+Before another parser change, locate the cost of per-record nonempty admissions and empty poll
+services using a diagnostic-only same-binary intervention with original output/precision checks.
+Disabling those services is an attribution control, not an allowed production implementation.
