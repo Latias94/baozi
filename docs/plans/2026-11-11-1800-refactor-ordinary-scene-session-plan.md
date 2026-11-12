@@ -1140,3 +1140,16 @@ before exact restoration to accepted`b7aa582`; no defaults API remains. No new
 full110/RSS campaign on the rejected unit. Next measure the separate singleton
 compiler, then empty-domain owners; continue attribution rather than retaining
 an unearned public metadata/validation interface. The1.2xgoal remains open.
+
+### Exact singleton compiler candidate rejected (2026-11-13)
+
+The private exact-shape compiler deletes five scratch buffers and ten actions,
+while preserving the retained writer and real limits/control. After migrating
+five allocating-scratch fixtures to real forests,747Core/4existing skips and37
+Import boundary tests,strictCoreClippy/fmt pass. Both55fixed and both8dependency
+rounds find0stablegains/0stablelosses; STL1 changes111.104→113.625us and
+101.063→99.980us. [Decision and126rows](../reviews/2026-11-13-singleton-node.md)
+preserve all values. All5owned paths are hash-checked and exactly restored;
+accepted runtime remains`b7aa582`. No new full110/RSS on the rejected candidate.
+Continue direct public-import CPU/fault counters, excluding snapshots/output,
+and the independent empty-domain header deletion; the1.2xgoal remains open.
