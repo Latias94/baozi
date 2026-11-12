@@ -12,6 +12,7 @@ use crate::canonical_scene::store::construction::node_scene::{
 };
 use crate::canonical_scene::store::construction::{TestDimension, final_progress};
 use crate::canonical_scene::store::production::*;
+use crate::canonical_scene::store::typed_storage::geometry::fixtures::f64_bits;
 use crate::deform::MorphDeltaSemantic;
 use crate::geometry::TopologyKind;
 use crate::identity::SceneGenerationId;
@@ -508,7 +509,7 @@ fn common_normal_change_refuses_preserved_tangent_and_its_morph_before_publicati
             .id();
         let generation = scene.generation();
         let geometry = scene.as_node_scene().read_geometry();
-        let bits: Vec<_> = geometry.f64_values.iter().map(|v| v.to_bits()).collect();
+        let bits = f64_bits(geometry);
         let morph_bits: Vec<_> = scene
             .as_node_scene()
             .read_deformation()
@@ -521,16 +522,7 @@ fn common_normal_change_refuses_preserved_tangent_and_its_morph_before_publicati
         edits[0].normals = Some(VectorValues::F64(&[[1.0, 0.0, 0.0]; 3]));
         assert!(run(&scene, &edits, false, Some(morph)).is_none());
         assert_eq!(scene.generation(), generation);
-        assert_eq!(
-            scene
-                .as_node_scene()
-                .read_geometry()
-                .f64_values
-                .iter()
-                .map(|v| v.to_bits())
-                .collect::<Vec<_>>(),
-            bits
-        );
+        assert_eq!(f64_bits(scene.as_node_scene().read_geometry()), bits);
         assert_eq!(
             scene
                 .as_node_scene()

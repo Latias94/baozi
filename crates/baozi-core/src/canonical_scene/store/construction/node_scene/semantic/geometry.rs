@@ -3,7 +3,7 @@ use std::num::NonZeroU32;
 use crate::attribute::AttributeDomain;
 use crate::canonical_scene::store::typed_storage::{
     GeometryStorage, StoredAttributePayload, StoredAttributeSemantic, StoredTangentBasis,
-    StoredTangentEncoding, TableRange,
+    StoredTangentEncoding,
 };
 use crate::geometry::TopologyKind;
 
@@ -78,20 +78,17 @@ impl<'scene> NodeSceneGeometryTables<'scene> {
             .primitives
             .get(row)
             .ok_or_else(|| invariant("primitive row is absent"))?;
+        let shape = primitive.view();
         let polygon_boundaries = primitive
-            .polygon_boundaries
-            .map(|range| leaf(range, &self.storage.u32_values))
-            .transpose()?;
-        let indices = primitive
-            .indices
-            .map(|range| leaf(range, &self.storage.u32_values))
-            .transpose()?;
+            .polygon_face_sizes()
+            .map(NodeSceneGeometryLeafCursor::new);
+        let indices = primitive.indices().map(NodeSceneGeometryLeafCursor::new);
         Ok(NodeSceneGeometryPrimitive {
             source_index: row,
-            topology: primitive.topology,
-            vertex_count: primitive.vertex_count,
-            corner_count: primitive.corner_count,
-            face_count: primitive.face_count,
+            topology: shape.topology,
+            vertex_count: shape.vertex_count,
+            corner_count: shape.corner_count,
+            face_count: shape.face_count,
             polygon_boundaries_present: polygon_boundaries.is_some(),
             polygon_boundary_count: polygon_boundaries
                 .as_ref()
@@ -100,9 +97,9 @@ impl<'scene> NodeSceneGeometryTables<'scene> {
             indices_present: indices.is_some(),
             index_count: indices.as_ref().map_or(0, |values| values.declared_count()),
             indices,
-            material: primitive.material.map(|index| index as usize),
-            attribute_offset: primitive.attributes.start(),
-            attribute_count: primitive.attributes.len(),
+            material: shape.material.map(|index| index as usize),
+            attribute_offset: shape.attributes.start(),
+            attribute_count: shape.attributes.len(),
         })
     }
 
@@ -168,42 +165,43 @@ impl<'scene> NodeSceneGeometryTables<'scene> {
             .transpose()?;
         use NodeSceneGeometryAttributePayload as P;
         use NodeSceneGeometryScalarKind as S;
-        let (payload, scalar_kind, sparse, explicit_count, scalar_count) = match attribute.payload {
-            StoredAttributePayload::DenseF32(range) => (
+        let stored_payload = attribute.payload.as_ref();
+        let (payload, scalar_kind, sparse, explicit_count, scalar_count) = match stored_payload {
+            StoredAttributePayload::DenseF32(values) => (
                 P::DenseF32 {
-                    values: leaf(range, &self.storage.f32_values)?,
+                    values: NodeSceneGeometryLeafCursor::new(values),
                 },
                 S::F32,
                 false,
                 attribute.element_count as usize,
-                range.len(),
+                values.len(),
             ),
-            StoredAttributePayload::DenseF64(range) => (
+            StoredAttributePayload::DenseF64(values) => (
                 P::DenseF64 {
-                    values: leaf(range, &self.storage.f64_values)?,
+                    values: NodeSceneGeometryLeafCursor::new(values),
                 },
                 S::F64,
                 false,
                 attribute.element_count as usize,
-                range.len(),
+                values.len(),
             ),
-            StoredAttributePayload::DenseU32(range) => (
+            StoredAttributePayload::DenseU32(values) => (
                 P::DenseU32 {
-                    values: leaf(range, &self.storage.u32_values)?,
+                    values: NodeSceneGeometryLeafCursor::new(values),
                 },
                 S::U32,
                 false,
                 attribute.element_count as usize,
-                range.len(),
+                values.len(),
             ),
-            StoredAttributePayload::DenseI32(range) => (
+            StoredAttributePayload::DenseI32(values) => (
                 P::DenseI32 {
-                    values: leaf(range, &self.storage.i32_values)?,
+                    values: NodeSceneGeometryLeafCursor::new(values),
                 },
                 S::I32,
                 false,
                 attribute.element_count as usize,
-                range.len(),
+                values.len(),
             ),
             StoredAttributePayload::SparseF32 {
                 indices,
@@ -211,9 +209,9 @@ impl<'scene> NodeSceneGeometryTables<'scene> {
                 default,
             } => (
                 P::SparseF32 {
-                    indices: leaf(indices, &self.storage.u32_values)?,
-                    values: leaf(values, &self.storage.f32_values)?,
-                    default: leaf(default, &self.storage.f32_values)?,
+                    indices: NodeSceneGeometryLeafCursor::new(indices),
+                    values: NodeSceneGeometryLeafCursor::new(values),
+                    default: NodeSceneGeometryLeafCursor::new(default),
                 },
                 S::F32,
                 true,
@@ -229,9 +227,9 @@ impl<'scene> NodeSceneGeometryTables<'scene> {
                 default,
             } => (
                 P::SparseF64 {
-                    indices: leaf(indices, &self.storage.u32_values)?,
-                    values: leaf(values, &self.storage.f64_values)?,
-                    default: leaf(default, &self.storage.f64_values)?,
+                    indices: NodeSceneGeometryLeafCursor::new(indices),
+                    values: NodeSceneGeometryLeafCursor::new(values),
+                    default: NodeSceneGeometryLeafCursor::new(default),
                 },
                 S::F64,
                 true,
@@ -247,9 +245,9 @@ impl<'scene> NodeSceneGeometryTables<'scene> {
                 default,
             } => (
                 P::SparseU32 {
-                    indices: leaf(indices, &self.storage.u32_values)?,
-                    values: leaf(values, &self.storage.u32_values)?,
-                    default: leaf(default, &self.storage.u32_values)?,
+                    indices: NodeSceneGeometryLeafCursor::new(indices),
+                    values: NodeSceneGeometryLeafCursor::new(values),
+                    default: NodeSceneGeometryLeafCursor::new(default),
                 },
                 S::U32,
                 true,
@@ -265,9 +263,9 @@ impl<'scene> NodeSceneGeometryTables<'scene> {
                 default,
             } => (
                 P::SparseI32 {
-                    indices: leaf(indices, &self.storage.u32_values)?,
-                    values: leaf(values, &self.storage.i32_values)?,
-                    default: leaf(default, &self.storage.i32_values)?,
+                    indices: NodeSceneGeometryLeafCursor::new(indices),
+                    values: NodeSceneGeometryLeafCursor::new(values),
+                    default: NodeSceneGeometryLeafCursor::new(default),
                 },
                 S::I32,
                 true,
@@ -317,16 +315,6 @@ impl<'scene> NodeSceneGeometryTables<'scene> {
             logical_mesh: instance.logical_mesh.0 as usize,
         })
     }
-}
-
-fn leaf<'a, T: Copy>(
-    range: TableRange<T>,
-    values: &'a [T],
-) -> NodeSceneSemanticResult<NodeSceneGeometryLeafCursor<'a, T>> {
-    range
-        .get(values)
-        .map(NodeSceneGeometryLeafCursor::new)
-        .ok_or_else(|| invariant("typed geometry payload range is unavailable"))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

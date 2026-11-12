@@ -1,4 +1,4 @@
-//! Private typed Scene tables. Rows contain logical indices and pool ranges only.
+//! Private typed Scene tables with independently replaceable geometry fields.
 //!
 //! The containing Scene owns these tables through operation's retained-storage owner. In
 //! particular, no row contains a publication-local concrete-store slot: an unchanged geometry
@@ -206,32 +206,33 @@ impl StoredAttributeSemantic {
     }
 }
 
-/// Scalar kind and dense/sparse shape cannot disagree with a separately stored tag.
-#[derive(Debug, Clone, Copy)]
+/// A complete field owns its original-precision values and sparse presence together.
+/// Its immutable retained owner is independent of the current geometry directory.
+#[derive(Debug)]
 pub(super) enum StoredAttributePayload {
-    DenseF32(TableRange<f32>),
-    DenseF64(TableRange<f64>),
-    DenseU32(TableRange<u32>),
-    DenseI32(TableRange<i32>),
+    DenseF32(finite::FiniteScalarPool<f32>),
+    DenseF64(finite::FiniteScalarPool<f64>),
+    DenseU32(Vec<u32>),
+    DenseI32(Vec<i32>),
     SparseF32 {
-        indices: TableRange<u32>,
-        values: TableRange<f32>,
-        default: TableRange<f32>,
+        indices: Vec<u32>,
+        values: finite::FiniteScalarPool<f32>,
+        default: finite::FiniteScalarPool<f32>,
     },
     SparseF64 {
-        indices: TableRange<u32>,
-        values: TableRange<f64>,
-        default: TableRange<f64>,
+        indices: Vec<u32>,
+        values: finite::FiniteScalarPool<f64>,
+        default: finite::FiniteScalarPool<f64>,
     },
     SparseU32 {
-        indices: TableRange<u32>,
-        values: TableRange<u32>,
-        default: TableRange<u32>,
+        indices: Vec<u32>,
+        values: Vec<u32>,
+        default: Vec<u32>,
     },
     SparseI32 {
-        indices: TableRange<u32>,
-        values: TableRange<i32>,
-        default: TableRange<i32>,
+        indices: Vec<u32>,
+        values: Vec<i32>,
+        default: Vec<i32>,
     },
 }
 
@@ -272,14 +273,26 @@ pub(super) enum StoredTangentEncoding {
     },
 }
 
-#[derive(Debug, Clone, Copy)]
 pub(super) struct StoredAttribute {
     pub(super) semantic: StoredAttributeSemantic,
     pub(super) tangent_conventions: Option<StoredTangentConventions>,
     pub(super) domain: AttributeDomain,
     pub(super) lanes: u8,
     pub(super) element_count: u32,
-    pub(super) payload: StoredAttributePayload,
+    pub(super) payload: RetainedStorage<StoredAttributePayload>,
+}
+
+impl std::fmt::Debug for StoredAttribute {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredAttribute")
+            .field("semantic", &self.semantic)
+            .field("tangent_conventions", &self.tangent_conventions)
+            .field("domain", &self.domain)
+            .field("lanes", &self.lanes)
+            .field("element_count", &self.element_count)
+            .field("payload", self.payload.as_ref())
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -288,8 +301,6 @@ pub(super) struct StoredPrimitiveView {
     pub(super) vertex_count: u32,
     pub(super) corner_count: u32,
     pub(super) face_count: u32,
-    pub(super) polygon_boundaries: Option<TableRange<u32>>,
-    pub(super) indices: Option<TableRange<u32>>,
     pub(super) material: crate::MaterialAssignment<u32>,
     pub(super) attributes: TableRange<StoredAttribute>,
 }
@@ -308,15 +319,12 @@ pub(super) struct StoredMeshInstance {
     pub(super) logical_mesh: StoredLogicalMeshIndex,
 }
 
-/// One immutable geometry owner; every scalar lane remains contiguous and directly borrowable.
+/// Compact current geometry rows retain each field and topology payload directly.
+/// No current row retains an ancestor geometry directory or another field's numeric allocation.
 pub(super) struct GeometryStorage {
     pub(super) logical_meshes: Vec<StoredLogicalMesh>,
     pub(super) primitives: geometry::PrimitiveTable,
     pub(super) attributes: Vec<StoredAttribute>,
     pub(super) mesh_instances: Vec<StoredMeshInstance>,
     pub(super) names: Vec<u8>,
-    pub(super) f32_values: finite::FiniteScalarPool<f32>,
-    pub(super) f64_values: finite::FiniteScalarPool<f64>,
-    pub(super) u32_values: indices::GeometryU32Pool,
-    pub(super) i32_values: Vec<i32>,
 }

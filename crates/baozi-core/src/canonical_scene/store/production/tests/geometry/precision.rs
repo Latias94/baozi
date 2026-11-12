@@ -242,7 +242,7 @@ fn precision_contract_sparse_f64_checks_indices_tuple_shapes_and_domain_cardinal
 }
 
 #[test]
-fn native_scalar_pools_retain_all_four_widths_and_exact_sparse_defaults() {
+fn native_fields_retain_all_four_widths_and_exact_sparse_defaults() {
     let f32_values = [-0.0_f32, f32::from_bits(1), 16_777_216.0];
     let f64_values = [-0.0_f64, f64::from_bits(1), 1.0e200];
     let u32_values = [0, 16_777_217, u32::MAX];
@@ -309,95 +309,83 @@ fn native_scalar_pools_retain_all_four_widths_and_exact_sparse_defaults() {
         AuthoringRange::new(0, 9),
     )];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
-    let storage = build_geometry(
+    let retained = build_geometry(
         GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
         &[],
     );
-    let StoredAttributePayload::DenseF32(range) = storage.attributes[1].payload else {
+    let storage = retained.as_ref();
+    let StoredAttributePayload::DenseF32(values) = storage.attributes[1].payload.as_ref() else {
         panic!("F32 dense")
     };
     assert_eq!(
-        range
-            .get(&storage.f32_values)
-            .unwrap()
+        values
             .iter()
             .map(|value| value.to_bits())
             .collect::<Vec<_>>(),
         f32_values.map(f32::to_bits)
     );
-    let StoredAttributePayload::DenseF64(range) = storage.attributes[2].payload else {
+    let StoredAttributePayload::DenseF64(values) = storage.attributes[2].payload.as_ref() else {
         panic!("F64 dense")
     };
     assert_eq!(
-        range
-            .get(&storage.f64_values)
-            .unwrap()
+        values
             .iter()
             .map(|value| value.to_bits())
             .collect::<Vec<_>>(),
         f64_values.map(f64::to_bits)
     );
-    let StoredAttributePayload::DenseU32(range) = storage.attributes[3].payload else {
+    let StoredAttributePayload::DenseU32(values) = storage.attributes[3].payload.as_ref() else {
         panic!("U32 dense")
     };
-    assert_eq!(range.get(&storage.u32_values).unwrap(), &u32_values);
-    let StoredAttributePayload::DenseI32(range) = storage.attributes[4].payload else {
+    assert_eq!(values, &u32_values);
+    let StoredAttributePayload::DenseI32(values) = storage.attributes[4].payload.as_ref() else {
         panic!("I32 dense")
     };
-    assert_eq!(range.get(&storage.i32_values).unwrap(), &i32_values);
+    assert_eq!(values, &i32_values);
     let StoredAttributePayload::SparseF32 {
         indices,
         values,
         default,
-    } = storage.attributes[5].payload
+    } = storage.attributes[5].payload.as_ref()
     else {
         panic!("F32 sparse")
     };
-    assert_eq!(indices.get(&storage.u32_values).unwrap(), &[2]);
-    assert_eq!(values.get(&storage.f32_values).unwrap()[0].to_bits(), 1);
-    assert_eq!(
-        default.get(&storage.f32_values).unwrap()[0].to_bits(),
-        (-0.0_f32).to_bits()
-    );
+    assert_eq!(indices, &[2]);
+    assert_eq!(values[0].to_bits(), 1);
+    assert_eq!(default[0].to_bits(), (-0.0_f32).to_bits());
     let StoredAttributePayload::SparseF64 {
         indices,
         values,
         default,
-    } = storage.attributes[6].payload
+    } = storage.attributes[6].payload.as_ref()
     else {
         panic!("F64 sparse")
     };
-    assert_eq!(indices.get(&storage.u32_values).unwrap(), &[1]);
-    assert_eq!(
-        values.get(&storage.f64_values).unwrap()[0].to_bits(),
-        1.0e200_f64.to_bits()
-    );
-    assert_eq!(
-        default.get(&storage.f64_values).unwrap()[0].to_bits(),
-        (-0.0_f64).to_bits()
-    );
+    assert_eq!(indices, &[1]);
+    assert_eq!(values[0].to_bits(), 1.0e200_f64.to_bits());
+    assert_eq!(default[0].to_bits(), (-0.0_f64).to_bits());
     let StoredAttributePayload::SparseU32 {
         indices,
         values,
         default,
-    } = storage.attributes[7].payload
+    } = storage.attributes[7].payload.as_ref()
     else {
         panic!("U32 sparse")
     };
-    assert_eq!(indices.get(&storage.u32_values).unwrap(), &[2]);
-    assert_eq!(values.get(&storage.u32_values).unwrap(), &[u32::MAX]);
-    assert_eq!(default.get(&storage.u32_values).unwrap(), &[16_777_217]);
+    assert_eq!(indices, &[2]);
+    assert_eq!(values, &[u32::MAX]);
+    assert_eq!(default, &[16_777_217]);
     let StoredAttributePayload::SparseI32 {
         indices,
         values,
         default,
-    } = storage.attributes[8].payload
+    } = storage.attributes[8].payload.as_ref()
     else {
         panic!("I32 sparse")
     };
-    assert_eq!(indices.get(&storage.u32_values).unwrap(), &[0]);
-    assert_eq!(values.get(&storage.i32_values).unwrap(), &[i32::MIN]);
-    assert_eq!(default.get(&storage.i32_values).unwrap(), &[i32::MAX]);
+    assert_eq!(indices, &[0]);
+    assert_eq!(values, &[i32::MIN]);
+    assert_eq!(default, &[i32::MAX]);
     assert_eq!(storage.attributes[8].element_count, 3);
     assert_eq!(storage.names, b"ply:aply:bply:cply:dply:eply:fply:gply:h");
 }
@@ -426,24 +414,44 @@ fn sparse_f64_storage_depends_on_explicit_values_and_one_default_not_logical_cou
         let construction = measure(input);
         assert_eq!(
             construction.canonical_bytes(),
-            expected_geometry_bytes([1, 1, 1, 0], [0, 3, 0, 0], 0)
+            expected_geometry_bytes([1, 1, 1, 0], [0, 3, 0, 0], 0, 0)
         );
         assert_eq!(construction.semantic_cell_count(), 3);
-        let mut control = BuildControl::default();
-        let storage = construction.build(&[], &mut control).unwrap().0;
-        assert_eq!(storage.f64_values.len(), 3);
-        assert!(storage.u32_values.is_empty());
+        let mut operation = fixture_operation();
+        let (retained, completed) = operation
+            .with_output_execution(|execution| {
+                let before = execution.consumed_work()?;
+                let storage = construction.retain(execution, &[])?;
+                Ok::<_, StoreOutputStorageBuildError<GeometryAuthoringSemanticError, Dimension>>((
+                    storage,
+                    execution.consumed_work()? - before,
+                ))
+            })
+            .unwrap();
+        let (retained, lineage) = finish_output(operation, retained);
+        let storage = retained.as_ref();
+        let StoredAttributePayload::SparseF64 {
+            indices,
+            values,
+            default: stored_default,
+        } = storage.attributes[0].payload.as_ref()
+        else {
+            panic!("empty sparse field")
+        };
+        assert!(indices.is_empty());
+        assert!(values.is_empty());
+        assert_eq!(stored_default.len(), 3);
         assert_eq!(storage.primitives[0].vertex_count, count);
         assert_eq!(storage.attributes[0].element_count, count);
         assert_eq!(
-            storage
-                .f64_values
+            stored_default
                 .iter()
                 .map(|value| value.to_bits())
                 .collect::<Vec<_>>(),
             default.map(f64::to_bits)
         );
-        assert!(control.completed < 32);
+        assert!(completed < 32);
+        drop((retained, lineage));
         for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let invalid_default = [default[0], default[1], invalid];
             let attributes = [GeometryAttributeAuthoring::sparse_f64(

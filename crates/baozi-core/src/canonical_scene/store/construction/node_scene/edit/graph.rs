@@ -115,14 +115,7 @@ where
     let (nodes, geometry) = match &pending.program {
         NodeSceneEditProgram::SelectedGeometry(plan) => {
             let nodes = execution.try_share_storage(&pending.input.tables.nodes)?;
-            let geometry = execution
-                .try_retain_storage(
-                    plan.capacities(),
-                    plan.work(),
-                    plan.name_bytes() as u64,
-                    |control| plan.materialize(control).map_err(map_storage_build),
-                )
-                .map_err(StoreOutputStorageBuildError::into_runtime)?;
+            let geometry = plan.retain(execution)?;
             (nodes, geometry)
         }
         NodeSceneEditProgram::ConvertSpace(plan) => {
@@ -144,14 +137,7 @@ where
             let geometry = if conversion.is_identity() {
                 execution.try_share_storage(&pending.input.tables.geometry)?
             } else {
-                execution
-                    .try_retain_storage(
-                        geometry.capacities(),
-                        geometry.work(),
-                        geometry.name_bytes() as u64,
-                        |control| geometry.materialize(control).map_err(map_storage_build),
-                    )
-                    .map_err(StoreOutputStorageBuildError::into_runtime)?
+                geometry.retain(execution)?
             };
             (nodes, geometry)
         }

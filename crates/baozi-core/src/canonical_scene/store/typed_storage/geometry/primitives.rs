@@ -24,8 +24,9 @@ impl PrimitiveTable {
     }
 
     pub(in crate::canonical_scene::store) fn push(&mut self, primitive: StoredPrimitive) {
+        let topology = primitive.topology;
         self.rows.push(primitive);
-        self.topologies.insert(primitive.topology);
+        self.topologies.insert(topology);
     }
 
     pub(in crate::canonical_scene::store) const fn topologies(&self) -> PrimitiveTopologies {

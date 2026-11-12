@@ -1,10 +1,14 @@
+use super::writer::{append_selector, write_generated_f32, write_generated_f64};
 use super::*;
-use crate::canonical_scene::store::typed_storage::StoredAttributeSemantic;
 use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
+use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
+    self, GeometryFixture, GeometryFixtures,
+};
 use crate::canonical_scene::store::typed_storage::geometry::relations::geometry_relation_work;
 use crate::canonical_scene::store::typed_storage::tests::{relation_appearance, relation_nodes};
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use crate::identity::{LogicalMeshId, SceneGenerationId};
+use baozi_operation::__retained_store_integration::authority::StoreOutputLineage;
 
 #[derive(Default)]
 struct Control {
@@ -31,7 +35,12 @@ impl TypedStorageValidationControl for Control {
         TypedStorageBuildControl::run_unit(self, action).map(Some)
     }
 }
-fn source(count: usize, topology: TopologyKind) -> GeometryStorage {
+
+fn source_data(
+    fixtures: &mut GeometryFixtures,
+    count: usize,
+    topology: TopologyKind,
+) -> GeometryStorage {
     let mut geometry = GeometryStorage {
         logical_meshes: vec![StoredLogicalMesh {
             primitives: TableRange::new(0, count),
@@ -41,76 +50,121 @@ fn source(count: usize, topology: TopologyKind) -> GeometryStorage {
         attributes: Vec::new(),
         mesh_instances: Vec::new(),
         names: Vec::new(),
-        f32_values: FiniteScalarPool::fixture(&[]),
-        f64_values: FiniteScalarPool::fixture(&[]),
-        u32_values: Vec::new().into(),
-        i32_values: Vec::new(),
     };
     let corners = if topology == TopologyKind::TriangleList {
         3
     } else {
         4
     };
-    let mut f64_values = Vec::new();
     for _ in 0..count {
-        let start = f64_values.len();
-        f64_values.extend_from_slice(
-            &[0.0, -0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0][..corners * 3],
-        );
         geometry.attributes.push(StoredAttribute {
-            semantic: StoredAttributeSemantic::Position,
+            semantic: Semantic::Position,
             tangent_conventions: None,
             domain: AttributeDomain::Vertex,
             lanes: 3,
             element_count: corners as u32,
-            payload: Payload::DenseF64(TableRange::new(start, corners * 3)),
+            payload: fixtures.field(Payload::DenseF64(FiniteScalarPool::fixture(
+                &[0.0, -0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0][..corners * 3],
+            ))),
         });
-        geometry.primitives.push(
-            crate::canonical_scene::store::typed_storage::StoredPrimitiveView {
+        geometry.primitives.push(fixtures.primitive(
+            StoredPrimitiveView {
                 topology,
                 vertex_count: corners as u32,
                 corner_count: corners as u32,
-                face_count: if topology == TopologyKind::TriangleList {
+                face_count: if matches!(
+                    topology,
+                    TopologyKind::TriangleList | TopologyKind::Polygons
+                ) {
                     1
                 } else {
                     2
                 },
-                polygon_boundaries: None,
-                indices: None,
                 material: crate::MaterialAssignment::Unspecified,
                 attributes: TableRange::new(geometry.attributes.len() - 1, 1),
-            }
-            .into(),
-        );
+            },
+            None,
+            (topology == TopologyKind::Polygons).then_some(&[4][..]),
+        ));
     }
-    geometry.f64_values = FiniteScalarPool::fixture(&f64_values);
     geometry
 }
+
+fn source(count: usize, topology: TopologyKind) -> GeometryFixture {
+    let mut fixtures = GeometryFixtures::new();
+    let data = source_data(&mut fixtures, count, topology);
+    fixtures.finish(data)
+}
+
 fn requests<'a>(count: usize) -> Vec<SceneGeometryReplacement<'a>> {
     let generation = SceneGenerationId::allocate().unwrap();
     (0..count)
-        .map(|i| {
+        .map(|index| {
             SceneGeometryReplacement::new(PrimitiveId::new(
                 LogicalMeshId::new(generation, 0),
-                i as u32,
+                index as u32,
             ))
         })
         .collect()
 }
 
+// Work is measured only around retention, after derived-operation startup. Each new retained
+// owner shares its account handle; each unchanged field shares its storage handle. Both cost
+// one reference clone plus one typed-handle action, independent of backing allocation count.
+fn retain(
+    plan: GeometrySelectionPlan<'_>,
+    lineage: &StoreOutputLineage,
+) -> (
+    SharedRetainedStorage<GeometryStorage>,
+    StoreOutputLineage,
+    u64,
+) {
+    let mut operation = fixtures::derived(lineage);
+    let (output, work) = operation
+        .with_output_execution_from(lineage, |execution| {
+            let before = execution.consumed_work()?;
+            let output = plan.retain(execution)?;
+            Ok::<_, StoreRuntimeError<fixtures::Dimension>>((
+                output,
+                execution.consumed_work()? - before,
+            ))
+        })
+        .unwrap();
+    let (output, lineage) = fixtures::finish_output(operation, output);
+    (output, lineage, work)
+}
+
+fn check_relations(output: &GeometryStorage) {
+    let mut validation = Control::default();
+    assert_eq!(
+        output.validate_relations(&mut validation, &relation_nodes(1), &relation_appearance(0),),
+        Ok(Ok(true))
+    );
+    assert_eq!(
+        validation.completed,
+        geometry_relation_work(output).unwrap()
+    );
+}
+
 #[test]
-fn planning_admits_span_sizes_without_consuming_future_scalar_writes() {
+fn planning_admits_only_directory_and_changed_fields_without_future_scalar_writes() {
     const CORNERS: usize = 3 * 1024;
-    let mut source = source(1, TopologyKind::TriangleList);
-    source.u32_values = [0, 1, 2].repeat(CORNERS / 3).into();
-    source.primitives[0].indices = Some(TableRange::new(0, CORNERS));
-    source.primitives[0].corner_count = CORNERS as u32;
-    source.primitives[0].face_count = (CORNERS / 3) as u32;
+    let mut fixtures = GeometryFixtures::new();
+    let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleList);
+    data.primitives[0] = fixtures.primitive(
+        StoredPrimitiveView {
+            corner_count: CORNERS as u32,
+            face_count: (CORNERS / 3) as u32,
+            ..data.primitives[0].view()
+        },
+        Some(&[0, 1, 2].repeat(CORNERS / 3)),
+        None,
+    );
+    let source = fixtures.finish(data);
     let normals = vec![[0.0_f64, -0.0, 1.0]; CORNERS];
     let mut edits = requests(1);
     edits[0].normals = Some(VectorValues::F64(&normals));
     let mut mappings = Vec::with_capacity(1);
-    // Planning admits descriptors and lengths; generated vectors qualify at actual writes.
     let mut planning = Control {
         completed: 0,
         stop: Some(32),
@@ -123,28 +177,38 @@ fn planning_admits_span_sizes_without_consuming_future_scalar_writes() {
     )
     .expect("planning must not spend the later scalar-write allowance");
     assert_eq!(
-        plan.capacities().map(|p| p.desired_capacity()),
-        [1, 1, 2, 0, 0, 0, 9 + CORNERS * 3, CORNERS, 0]
+        plan.capacities().map(|plan| plan.desired_capacity()),
+        [1, 1, 2, 0, 0]
     );
-    let mut build = Control::default();
-    let output = plan.materialize(&mut build).unwrap().0;
-    // Inherited indices use at most 32 values; generated fields use at most eight vectors.
     assert_eq!(
-        build.completed,
-        (CORNERS.div_ceil(32) + CORNERS.div_ceil(GENERATED_VECTORS_PER_ACTION)) as u64 + 13
+        plan.work(),
+        CORNERS.div_ceil(GENERATED_VECTORS_PER_ACTION) as u64 + 4
     );
-    assert_eq!(build.completed, plan.work());
-    assert!(planning.completed < build.completed);
-    assert_eq!(output.u32_values.as_slice(), source.u32_values.as_slice());
+    let (retained, _lineage, work) = retain(plan, &source.lineage);
+    let output = retained.as_ref();
+    // New directory and Normal owners; shared Position and topology storage handles.
+    assert_eq!(work, plan.work() + 2 * (2 + 2));
+    assert!(planning.completed < plan.work());
+    assert!(std::ptr::eq(
+        output.attributes[0].payload.as_ref(),
+        source.attributes[0].payload.as_ref()
+    ));
+    assert!(std::ptr::eq(
+        output.primitives[0].topology_payload().unwrap().as_ref(),
+        source.primitives[0].topology_payload().unwrap().as_ref(),
+    ));
+    let Payload::DenseF64(values) = output.attributes[1].payload.as_ref() else {
+        panic!()
+    };
     assert_eq!(
-        output.f64_values[9..]
+        values
             .iter()
-            .map(|v| v.to_bits())
+            .map(|value| value.to_bits())
             .collect::<Vec<_>>(),
         normals
             .as_flattened()
             .iter()
-            .map(|v| v.to_bits())
+            .map(|value| value.to_bits())
             .collect::<Vec<_>>()
     );
 }
@@ -161,51 +225,44 @@ fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
         let mut mappings = Vec::with_capacity(edits.len());
         let scratch = SceneGeometryPlanScratch::for_test(&mut mappings);
         let mut plan = None;
-        let allocation = allocation_counter::measure(|| {
+        let allocations = allocation_counter::measure(|| {
             plan = Some(
                 GeometrySelectionPlan::try_new(&source, &edits, scratch, &mut Control::default())
                     .unwrap(),
             );
         });
-        assert_eq!(allocation.count_total, 0);
+        assert_eq!(allocations.count_total, 0);
         let plan = plan.unwrap();
-        let mut build = Control::default();
-        let output = plan.materialize(&mut build).unwrap().0;
-        assert_eq!(build.completed, plan.work());
-        let mut validation = Control::default();
-        assert_eq!(
-            output.validate_relations(&mut validation, &relation_nodes(1), &relation_appearance(0)),
-            Ok(Ok(true))
-        );
-        assert_eq!(
-            validation.completed,
-            geometry_relation_work(&output).unwrap()
-        );
+        let (retained, _lineage, work) = retain(plan, &source.lineage);
+        let output = retained.as_ref();
+        // One new directory owner, count Normal owners, and count shared Position handles.
+        assert_eq!(work, plan.work() + 2 * (1 + 2 * count as u64));
+        check_relations(output);
         if let Some(work) = previous {
             assert!(plan.work() <= work * 4);
             assert!(plan.work() >= work * 4 - 16);
         }
         previous = Some(plan.work());
-        for i in 0..count {
-            let Payload::DenseF64(range) = output.attributes[2 * i].payload else {
+        for index in 0..count {
+            assert!(std::ptr::eq(
+                output.attributes[2 * index].payload.as_ref(),
+                source.attributes[index].payload.as_ref()
+            ));
+            let Payload::DenseF64(position) = output.attributes[2 * index].payload.as_ref() else {
                 panic!()
             };
             assert_eq!(
-                range
-                    .get(&output.f64_values)
-                    .unwrap()
+                position
                     .iter()
-                    .map(|v| v.to_bits())
+                    .map(|value| value.to_bits())
                     .collect::<Vec<_>>(),
                 [0.0_f64, -0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0].map(f64::to_bits)
             );
-            let Payload::DenseF64(range) = output.attributes[2 * i + 1].payload else {
-                panic!("generated normals retain F64 width")
+            let Payload::DenseF64(normals) = output.attributes[2 * index + 1].payload.as_ref()
+            else {
+                panic!()
             };
-            assert_eq!(
-                range.get(&output.f64_values),
-                Some(&[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0][..])
-            );
+            assert_eq!(&normals[..], &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
         }
     }
 }
@@ -222,7 +279,7 @@ fn lowering_checks_exact_strip_parity_and_fan_origin_rotation() {
             triangles: &expected,
             face_offsets: &[0, 1, 2],
         });
-        let mut mappings = Vec::with_capacity(edits.len());
+        let mut mappings = Vec::with_capacity(1);
         let plan = GeometrySelectionPlan::try_new(
             &source,
             &edits,
@@ -230,7 +287,10 @@ fn lowering_checks_exact_strip_parity_and_fan_origin_rotation() {
             &mut Control::default(),
         )
         .unwrap();
-        let output = plan.materialize(&mut Control::default()).unwrap().0;
+        let (retained, _lineage, work) = retain(plan, &source.lineage);
+        let output = retained.as_ref();
+        // New directory and index-topology owners; one shared Position handle.
+        assert_eq!(work, plan.work() + 2 * (2 + 1));
         assert!(source.primitives.topologies().contains(topology));
         assert!(
             output
@@ -240,33 +300,27 @@ fn lowering_checks_exact_strip_parity_and_fan_origin_rotation() {
         );
         assert!(!output.primitives.topologies().contains(topology));
         assert_eq!(
-            output.primitives[0]
-                .indices
-                .unwrap()
-                .get(&output.u32_values),
+            output.primitives[0].indices(),
             Some(expected.as_flattened())
         );
-        assert_eq!(
-            output.validate_relations(
-                &mut Control::default(),
-                &relation_nodes(1),
-                &relation_appearance(0)
-            ),
-            Ok(Ok(true))
-        );
+        assert!(std::ptr::eq(
+            source.attributes[0].payload.as_ref(),
+            output.attributes[0].payload.as_ref()
+        ));
+        check_relations(output);
         let rotated = expected.map(|[a, b, c]| [b, c, a]);
         let mut invalid = requests(1);
         invalid[0].origins = Some(SceneTriangleOrigins {
             triangles: &rotated,
             face_offsets: &[0, 1, 2],
         });
-        let mut invalid_mappings = Vec::with_capacity(invalid.len());
+        let mut invalid_mappings = Vec::with_capacity(1);
         assert!(
             GeometrySelectionPlan::try_new(
                 &source,
                 &invalid,
                 SceneGeometryPlanScratch::for_test(&mut invalid_mappings),
-                &mut Control::default()
+                &mut Control::default(),
             )
             .is_err()
         );
@@ -274,11 +328,17 @@ fn lowering_checks_exact_strip_parity_and_fan_origin_rotation() {
 }
 
 #[test]
-fn indexed_lowering_uses_source_vertex_indices_and_rejects_an_invalid_writer_value() {
-    for bad in [None, Some(4), Some(u32::MAX)] {
-        let mut source = source(1, TopologyKind::TriangleStrip);
-        source.u32_values = vec![3, 0, 2, bad.unwrap_or(1)].into();
-        source.primitives[0].indices = Some(TableRange::new(0, 4));
+fn indexed_lowering_uses_source_indices_and_rejects_out_of_domain_writes() {
+    for corrupted_vertex_count in [None, Some(3), Some(0)] {
+        let mut fixtures = GeometryFixtures::new();
+        let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleStrip);
+        data.primitives[0] =
+            fixtures.primitive(data.primitives[0].view(), Some(&[3, 0, 2, 1]), None);
+        if let Some(count) = corrupted_vertex_count {
+            // Only the shape row is corrupted; the real source topology owner remains sealed.
+            data.primitives[0].vertex_count = count;
+        }
+        let source = fixtures.finish(data);
         let mut edits = requests(1);
         edits[0].origins = Some(SceneTriangleOrigins {
             triangles: &[[0, 1, 2], [1, 3, 2]],
@@ -292,42 +352,94 @@ fn indexed_lowering_uses_source_vertex_indices_and_rejects_an_invalid_writer_val
             &mut Control::default(),
         )
         .unwrap();
-        let output = plan.materialize(&mut Control::default());
-        if bad.is_some() {
-            // The fixture bypasses construction; remapped indices still check their vertex domain.
-            assert!(matches!(output, Err(TypedStorageBuildError::Invariant)));
+        let baseline = source.lineage.account().snapshot();
+        let mut operation = fixtures::derived(&source.lineage);
+        let output = operation
+            .with_output_execution_from(&source.lineage, |execution| plan.retain(execution));
+        if corrupted_vertex_count.is_some() {
+            assert!(matches!(
+                output,
+                Err(StoreRuntimeError::ConstructionInvariantUnverified)
+            ));
         } else {
-            let output = output.unwrap().0;
+            let output = output.unwrap();
             assert_eq!(
-                output.primitives[0]
-                    .indices
-                    .unwrap()
-                    .get(&output.u32_values),
+                output.as_ref().primitives[0].indices(),
                 Some(&[3, 0, 2, 0, 1, 2][..])
             );
-
-            assert_eq!(
-                output.validate_relations(
-                    &mut Control::default(),
-                    &relation_nodes(1),
-                    &relation_appearance(0)
-                ),
-                Ok(Ok(true))
-            );
+            check_relations(output.as_ref());
         }
-        assert_eq!(source.u32_values.as_slice(), &[3, 0, 2, bad.unwrap_or(1)]);
+        drop(operation);
+        assert_eq!(source.primitives[0].indices(), Some(&[3, 0, 2, 1][..]));
+        let after = source.lineage.account().snapshot();
+        assert_eq!(after.live_retained_bytes(), baseline.live_retained_bytes());
+        assert_eq!(
+            after.live_retained_allocations(),
+            baseline.live_retained_allocations()
+        );
     }
 }
 
 #[test]
-fn every_materialization_action_is_cancellable_and_source_remains_unchanged() {
+fn every_planning_action_is_cancellable_and_source_remains_unchanged() {
     let source = source(3, TopologyKind::TriangleList);
-    let original: Vec<_> = source.f64_values.iter().map(|v| v.to_bits()).collect();
     let mut edits = requests(3);
     for edit in &mut edits {
         edit.normals = Some(VectorValues::F64(&[[0.0, 0.0, 1.0]; 3]));
     }
-    let mut mappings = Vec::with_capacity(edits.len());
+    let mut mappings = Vec::with_capacity(3);
+    let mut control = Control::default();
+    GeometrySelectionPlan::try_new(
+        &source,
+        &edits,
+        SceneGeometryPlanScratch::for_test(&mut mappings),
+        &mut control,
+    )
+    .unwrap();
+    for stop in 0..control.completed {
+        let mut mappings = Vec::with_capacity(3);
+        let result = GeometrySelectionPlan::try_new(
+            &source,
+            &edits,
+            SceneGeometryPlanScratch::for_test(&mut mappings),
+            &mut Control {
+                completed: 0,
+                stop: Some(stop),
+            },
+        );
+        assert!(matches!(result, Err(TypedStorageBuildError::Control(actual)) if actual == stop));
+    }
+    assert_eq!(source.attributes.len(), 3);
+    for attribute in &source.attributes {
+        let Payload::DenseF64(position) = attribute.payload.as_ref() else {
+            panic!()
+        };
+        assert_eq!(position[1].to_bits(), (-0.0_f64).to_bits());
+    }
+}
+
+#[test]
+fn retention_cancellation_releases_private_fields_at_every_real_control_poll() {
+    use baozi_operation::{CancellationOrigin, CancellationSignal, ControlCause, OperationControl};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct CancelAtPoll {
+        seen: Arc<AtomicU64>,
+        stop: Arc<AtomicU64>,
+    }
+    impl CancellationSignal for CancelAtPoll {
+        fn is_cancelled(&self) -> bool {
+            self.seen.fetch_add(1, Ordering::SeqCst) >= self.stop.load(Ordering::SeqCst)
+        }
+    }
+
+    let source = source(3, TopologyKind::TriangleList);
+    let mut edits = requests(3);
+    for edit in &mut edits {
+        edit.normals = Some(VectorValues::F64(&[[0.0, 0.0, 1.0]; 3]));
+    }
+    let mut mappings = Vec::with_capacity(3);
     let plan = GeometrySelectionPlan::try_new(
         &source,
         &edits,
@@ -335,29 +447,68 @@ fn every_materialization_action_is_cancellable_and_source_remains_unchanged() {
         &mut Control::default(),
     )
     .unwrap();
-    for stop in 0..plan.work() {
-        assert!(
-            matches!(plan.materialize(&mut Control { completed: 0, stop: Some(stop) }), Err(TypedStorageBuildError::Control(actual)) if actual == stop)
+    let baseline = source.lineage.account().snapshot();
+    let attempt = |stop_at: Option<u64>| {
+        let seen = Arc::new(AtomicU64::new(0));
+        let stop = Arc::new(AtomicU64::new(u64::MAX));
+        let control = OperationControl::default().with_cancellation(CancelAtPoll {
+            seen: Arc::clone(&seen),
+            stop: Arc::clone(&stop),
+        });
+        let mut operation = fixtures::derived_with_control(&source.lineage, control);
+        seen.store(0, Ordering::SeqCst);
+        stop.store(stop_at.unwrap_or(u64::MAX), Ordering::SeqCst);
+        let result = operation
+            .with_output_execution_from(&source.lineage, |execution| plan.retain(execution));
+        if stop_at.is_some() {
+            assert!(matches!(
+                &result,
+                Err(StoreRuntimeError::Control(ControlCause::Cancelled {
+                    origin: CancellationOrigin::Signal,
+                }))
+            ));
+        } else {
+            assert!(result.is_ok());
+        }
+        let polls = seen.load(Ordering::SeqCst);
+        drop(result);
+        drop(operation);
+        let after = source.lineage.account().snapshot();
+        assert_eq!(after.live_retained_bytes(), baseline.live_retained_bytes());
+        assert_eq!(
+            after.live_retained_allocations(),
+            baseline.live_retained_allocations()
         );
+        assert!(!after.poisoned());
+        polls
+    };
+    let successful_polls = attempt(None);
+    assert!(successful_polls > 0);
+    for stop in 0..successful_polls {
+        attempt(Some(stop));
     }
-    assert_eq!(
-        source
-            .f64_values
-            .iter()
-            .map(|v| v.to_bits())
-            .collect::<Vec<_>>(),
-        original
-    );
-    assert_eq!(source.attributes.len(), 3);
+    for attribute in &source.attributes {
+        let Payload::DenseF64(position) = attribute.payload.as_ref() else {
+            panic!()
+        };
+        assert_eq!(position[1].to_bits(), (-0.0_f64).to_bits());
+    }
 }
 
 #[test]
 fn generated_field_batches_check_invalid_rows_across_the_short_tail() {
-    let mut source = source(1, TopologyKind::TriangleList);
-    source.u32_values = [0, 1, 2].repeat(3).into();
-    source.primitives[0].indices = Some(TableRange::new(0, 9));
-    source.primitives[0].corner_count = 9;
-    source.primitives[0].face_count = 3;
+    let mut fixtures = GeometryFixtures::new();
+    let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleList);
+    data.primitives[0] = fixtures.primitive(
+        StoredPrimitiveView {
+            corner_count: 9,
+            face_count: 3,
+            ..data.primitives[0].view()
+        },
+        Some(&[0, 1, 2].repeat(3)),
+        None,
+    );
+    let source = fixtures.finish(data);
     for invalid in [None, Some(0), Some(7), Some(8)] {
         for tangent in [false, true] {
             let mut normals = [[0.0_f64, -0.0, 1.0]; 9];
@@ -380,31 +531,44 @@ fn generated_field_batches_check_invalid_rows_across_the_short_tail() {
                 &mut Control::default(),
             )
             .unwrap();
-            let mut build = Control::default();
-            let result = plan.materialize(&mut build);
+            let baseline = source.lineage.account().snapshot();
+            let mut operation = fixtures::derived(&source.lineage);
+            let result = operation
+                .with_output_execution_from(&source.lineage, |execution| plan.retain(execution));
             if invalid.is_some() {
-                assert!(matches!(result, Err(TypedStorageBuildError::Invariant)));
+                assert!(matches!(
+                    result,
+                    Err(StoreRuntimeError::ConstructionInvariantUnverified)
+                ));
             } else {
-                let output = result.unwrap().0;
-                assert_eq!(build.completed, plan.work());
-                assert_eq!(output.u32_values.as_slice(), &[0, 1, 2, 0, 1, 2, 0, 1, 2]);
-                let Payload::DenseF64(range) = output.attributes[2].payload else {
-                    panic!("the generated tangent keeps its F64 width")
+                let output = result.unwrap();
+                assert_eq!(
+                    output.as_ref().primitives[0].indices(),
+                    Some(&[0, 1, 2, 0, 1, 2, 0, 1, 2][..])
+                );
+                let Payload::DenseF64(values) = output.as_ref().attributes[2].payload.as_ref()
+                else {
+                    panic!()
                 };
                 assert_eq!(
-                    range
-                        .get(&output.f64_values)
-                        .unwrap()
+                    values
                         .iter()
-                        .map(|v| v.to_bits())
+                        .map(|value| value.to_bits())
                         .collect::<Vec<_>>(),
                     tangents
                         .as_flattened()
                         .iter()
-                        .map(|v| v.to_bits())
-                        .collect::<Vec<_>>(),
+                        .map(|value| value.to_bits())
+                        .collect::<Vec<_>>()
                 );
             }
+            drop(operation);
+            let after = source.lineage.account().snapshot();
+            assert_eq!(after.live_retained_bytes(), baseline.live_retained_bytes());
+            assert_eq!(
+                after.live_retained_allocations(),
+                baseline.live_retained_allocations()
+            );
         }
     }
 }
@@ -417,32 +581,25 @@ fn generated_vector_writes_keep_only_complete_valid_batches_and_preserve_control
                 let mut values = [[0.0_f64, -0.0, 1.0]; 9];
                 values[invalid][2] = 0.5;
                 let f32_values = values.map(|value| value.map(|value| value as f32));
-                let mut capacities = [CapacityPlan::for_type::<u8>(0, 0, 0).unwrap(); 9];
-                capacities[5] = CapacityPlan::for_type::<f32>(0, 0, 27).unwrap();
-                capacities[6] = CapacityPlan::for_type::<f64>(0, 0, 27).unwrap();
-                let mut output = source(0, TopologyKind::TriangleList);
-                output.f32_values = FiniteScalarPool::allocate::<u64>(capacities[5]).unwrap();
-                output.f64_values = FiniteScalarPool::allocate::<u64>(capacities[6]).unwrap();
+                let f32_plan = CapacityPlan::for_type::<f32>(0, 0, 27).unwrap();
+                let f64_plan = CapacityPlan::for_type::<f64>(0, 0, 27).unwrap();
+                let mut f32_output = FiniteScalarPool::allocate::<u64>(f32_plan).unwrap();
+                let mut f64_output = FiniteScalarPool::allocate::<u64>(f64_plan).unwrap();
                 let mut control = Control { completed: 0, stop };
-                let result = {
-                    let mut writer =
-                        Writer::new(Mode::Build(&mut output, &capacities), &mut control);
-                    let mut result = Ok(());
-                    for (batch, f32_batch) in values
-                        .chunks(GENERATED_VECTORS_PER_ACTION)
-                        .zip(f32_values.chunks(GENERATED_VECTORS_PER_ACTION))
-                    {
-                        result = if f64_width {
-                            writer.f64_tuple(batch)
-                        } else {
-                            writer.f32_tuple(f32_batch)
-                        };
-                        if result.is_err() {
-                            break;
-                        }
+                let mut result = Ok(());
+                for (batch, f32_batch) in values
+                    .chunks(GENERATED_VECTORS_PER_ACTION)
+                    .zip(f32_values.chunks(GENERATED_VECTORS_PER_ACTION))
+                {
+                    result = if f64_width {
+                        write_generated_f64(&mut f64_output, f64_plan, batch, &mut control)
+                    } else {
+                        write_generated_f32(&mut f32_output, f32_plan, f32_batch, &mut control)
+                    };
+                    if result.is_err() {
+                        break;
                     }
-                    result
-                };
+                }
                 if let Some(stop) = stop {
                     assert!(
                         matches!(result, Err(TypedStorageBuildError::Control(at)) if at == stop)
@@ -457,40 +614,28 @@ fn generated_vector_writes_keep_only_complete_valid_batches_and_preserve_control
                 }
                 let retained =
                     invalid / GENERATED_VECTORS_PER_ACTION * GENERATED_VECTORS_PER_ACTION * 3;
-                assert_eq!(
-                    output.f64_values.len(),
-                    if f64_width { retained } else { 0 }
-                );
-                assert_eq!(
-                    output.f32_values.len(),
-                    if f64_width { 0 } else { retained }
-                );
-                assert!(output.attributes.is_empty());
+                assert_eq!(f64_output.len(), if f64_width { retained } else { 0 });
+                assert_eq!(f32_output.len(), if f64_width { 0 } else { retained });
             }
         }
     }
 }
 
 #[test]
-fn selected_sparse_writes_reject_invalid_selectors_before_they_reach_the_pool() {
+fn selected_sparse_writes_reject_invalid_selectors_before_they_reach_the_field() {
     for (values, expected) in [
         (&[0, 0][..], &[0][..]),
         (&[2, 1][..], &[2][..]),
         (&[1, 3][..], &[1][..]),
     ] {
         for stop in [None, Some(1)] {
-            let mut capacities = [CapacityPlan::for_type::<u8>(0, 0, 0).unwrap(); 9];
-            capacities[7] = CapacityPlan::for_type::<u32>(0, 0, values.len()).unwrap();
-            let mut output = source(0, TopologyKind::TriangleList);
-            output.u32_values = GeometryU32Pool::allocate::<u64>(capacities[7]).unwrap();
+            let plan = CapacityPlan::for_type::<u32>(0, 0, values.len()).unwrap();
+            let mut output = super::super::allocate::<u32, u64>(plan).unwrap();
             let mut control = Control { completed: 0, stop };
-            let result = {
-                let mut writer = Writer::new(Mode::Build(&mut output, &capacities), &mut control);
-                let mut previous = None;
-                values
-                    .iter()
-                    .try_for_each(|&value| writer.sparse_index(value, 3, &mut previous))
-            };
+            let mut previous = None;
+            let result = values.iter().try_for_each(|&value| {
+                append_selector(&mut output, plan, value, 3, &mut previous, &mut control)
+            });
             if stop.is_some() {
                 assert!(matches!(result, Err(TypedStorageBuildError::Control(1))));
                 assert_eq!(control.completed, 1);
@@ -498,52 +643,70 @@ fn selected_sparse_writes_reject_invalid_selectors_before_they_reach_the_pool() 
                 assert!(matches!(result, Err(TypedStorageBuildError::Invariant)));
                 assert_eq!(control.completed, 2);
             }
-            assert_eq!(output.u32_values.as_slice(), expected);
+            assert_eq!(output.as_slice(), expected);
         }
     }
 }
 
 #[test]
-fn selected_polygon_boundary_writes_never_return_a_range_for_a_rejected_prefix() {
-    for (values, corners, faces, expected) in [
-        (&[3, 2, 4][..], 9, 3, &[3][..]),
-        (&[u32::MAX, 3][..], u32::MAX, 2, &[u32::MAX][..]),
-        (&[3, 3][..], 5, 2, &[3, 3][..]),
-        (&[3, 3][..], 6, 3, &[3, 3][..]),
+fn unchanged_topology_shares_exact_presence_and_outlives_the_source_directory() {
+    for (topology, indices, sizes) in [
+        (TopologyKind::TriangleList, None, None),
+        (TopologyKind::TriangleList, Some(&[][..]), None),
+        (
+            TopologyKind::Polygons,
+            Some(&[0, 1, 2, 3][..]),
+            Some(&[4][..]),
+        ),
     ] {
-        let mut geometry = source(1, TopologyKind::Polygons);
-        geometry.u32_values = values.to_vec().into();
-        geometry.primitives[0].corner_count = corners;
-        geometry.primitives[0].face_count = faces;
-        geometry.primitives[0].polygon_boundaries = Some(TableRange::new(0, values.len()));
-        for stop in [None, Some(1)] {
-            let mut capacities = [CapacityPlan::for_type::<u8>(0, 0, 0).unwrap(); 9];
-            capacities[7] = CapacityPlan::for_type::<u32>(0, 0, values.len()).unwrap();
-            let mut output = source(0, TopologyKind::TriangleList);
-            output.u32_values = GeometryU32Pool::allocate::<u64>(capacities[7]).unwrap();
-            let mut control = Control { completed: 0, stop };
-            let result = {
-                let mut writer = Writer::new(Mode::Build(&mut output, &capacities), &mut control);
-                writer.boundaries(&geometry, &geometry.primitives[0])
-            };
-            if stop.is_some() {
-                assert!(matches!(result, Err(TypedStorageBuildError::Control(1))));
-                assert_eq!(output.u32_values.as_slice(), &values[..1]);
-                assert_eq!(control.completed, 1);
-            } else {
-                assert!(matches!(result, Err(TypedStorageBuildError::Invariant)));
-                assert_eq!(output.u32_values.as_slice(), expected);
-                assert_eq!(control.completed, 2);
-            }
-            assert_eq!(geometry.u32_values.as_slice(), values);
+        let mut fixtures = GeometryFixtures::new();
+        let mut data = source_data(&mut fixtures, 1, topology);
+        let mut row = data.primitives[0].view();
+        if indices.is_some_and(<[u32]>::is_empty) {
+            row.corner_count = 0;
+            row.face_count = 0;
         }
+        data.primitives[0] = fixtures.primitive(row, indices, sizes);
+        let source = fixtures.finish(data);
+        let edits = requests(1);
+        let mut mappings = Vec::with_capacity(1);
+        let plan = GeometrySelectionPlan::try_new(
+            &source,
+            &edits,
+            SceneGeometryPlanScratch::for_test(&mut mappings),
+            &mut Control::default(),
+        )
+        .unwrap();
+        let (retained, lineage, work) = retain(plan, &source.lineage);
+        let output = retained.as_ref();
+        // One new directory owner; Position and any present topology share storage handles.
+        assert_eq!(
+            work,
+            plan.work() + 2 * (2 + u64::from(source.primitives[0].topology_payload().is_some()))
+        );
+        assert_eq!(output.primitives[0].indices(), indices);
+        assert_eq!(output.primitives[0].polygon_face_sizes(), sizes);
+        match (
+            source.primitives[0].topology_payload(),
+            output.primitives[0].topology_payload(),
+        ) {
+            (Some(source), Some(output)) => assert!(std::ptr::eq(source.as_ref(), output.as_ref())),
+            (None, None) => {}
+            _ => panic!("topology presence changed"),
+        }
+        drop(source);
+        assert_eq!(output.primitives[0].indices(), indices);
+        assert_eq!(output.primitives[0].polygon_face_sizes(), sizes);
+        drop(retained);
+        assert_eq!(lineage.account().snapshot().live_retained_bytes(), 0);
+        assert_eq!(lineage.account().snapshot().live_retained_allocations(), 0);
     }
 }
 
 #[test]
 fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
-    let mut source = source(1, TopologyKind::TriangleList);
-    let mut f64_values = source.f64_values.to_vec();
+    let mut fixtures = GeometryFixtures::new();
+    let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleList);
     for domain in [
         AttributeDomain::Vertex,
         AttributeDomain::Corner,
@@ -554,29 +717,29 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
         } else {
             3
         };
-        let start = f64_values.len();
-        f64_values.extend_from_slice(&[0.0, 0.0, 1.0].repeat(count));
-        source.attributes.push(StoredAttribute {
+        data.attributes.push(StoredAttribute {
             semantic: Semantic::Normal,
             tangent_conventions: None,
             domain,
             lanes: 3,
             element_count: count as u32,
-            payload: Payload::DenseF64(TableRange::new(start, count * 3)),
+            payload: fixtures.field(Payload::DenseF64(FiniteScalarPool::fixture(
+                &[0.0, 0.0, 1.0].repeat(count),
+            ))),
         });
     }
-    let start = f64_values.len();
-    f64_values.extend_from_slice(&[0.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
-    source.f64_values = FiniteScalarPool::fixture(&f64_values);
-    source.attributes.push(StoredAttribute {
+    data.attributes.push(StoredAttribute {
         semantic: Semantic::Texcoord(0),
         tangent_conventions: None,
         domain: AttributeDomain::Vertex,
         lanes: 2,
         element_count: 3,
-        payload: Payload::DenseF64(TableRange::new(start, 6)),
+        payload: fixtures.field(Payload::DenseF64(FiniteScalarPool::fixture(&[
+            0.0, 0.0, 1.0, 0.0, 0.0, 1.0,
+        ]))),
     });
-    source.primitives[0].attributes = TableRange::new(0, 5);
+    data.primitives[0].attributes = TableRange::new(0, 5);
+    let source = fixtures.finish(data);
     for (domain, normal) in [
         (AttributeDomain::Vertex, 1),
         (AttributeDomain::Corner, 2),
@@ -585,7 +748,7 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
         let mut edits = requests(1);
         edits[0].normal_domain = domain;
         edits[0].tangents = Some(VectorValues::F64(&[[1.0, 0.0, 0.0, 1.0]; 3]));
-        let mut mappings = Vec::with_capacity(edits.len());
+        let mut mappings = Vec::with_capacity(1);
         let plan = GeometrySelectionPlan::try_new(
             &source,
             &edits,
@@ -595,22 +758,229 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
         .unwrap();
         assert_eq!(plan.mapping(0).normal, Some(normal));
         assert_eq!(plan.output_attribute(normal), Some(normal));
-        let output = plan.materialize(&mut Control::default()).unwrap().0;
-        assert_eq!(
-            output.validate_relations(
-                &mut Control::default(),
-                &relation_nodes(1),
-                &relation_appearance(0)
-            ),
-            Ok(Ok(true))
-        );
         assert_eq!(plan.mapping(0).output_tangent, Some(4));
-        let Payload::DenseF64(range) = output.attributes[4].payload else {
-            panic!("generated tangents retain F64 width")
+        let (retained, _lineage, work) = retain(plan, &source.lineage);
+        let output = retained.as_ref();
+        // New directory and Tangent owners; Position, three Normals, and UV share five handles.
+        assert_eq!(work, plan.work() + 2 * (2 + 5));
+        check_relations(output);
+        let Payload::DenseF64(values) = output.attributes[4].payload.as_ref() else {
+            panic!()
         };
         assert_eq!(
-            range.get(&output.f64_values),
-            Some(&[1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0][..])
+            &values[..],
+            &[1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0]
         );
+        for index in 0..4 {
+            assert!(std::ptr::eq(
+                output.attributes[index].payload.as_ref(),
+                source.attributes[index].payload.as_ref()
+            ));
+        }
+        assert!(std::ptr::eq(
+            output.attributes[5].payload.as_ref(),
+            source.attributes[4].payload.as_ref()
+        ));
     }
+}
+
+#[test]
+fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_bits() {
+    let mut fixtures = GeometryFixtures::new();
+    let mut data = source_data(&mut fixtures, 1, TopologyKind::Polygons);
+    let default = [-0.0_f64, f64::from_bits(1)];
+    for (domain, count, semantic) in [
+        (AttributeDomain::Vertex, 4, Semantic::Texcoord(0)),
+        (AttributeDomain::Corner, 4, Semantic::Texcoord(1)),
+    ] {
+        data.attributes.push(StoredAttribute {
+            semantic,
+            tangent_conventions: None,
+            domain,
+            lanes: 2,
+            element_count: count,
+            payload: fixtures.field(Payload::SparseF64 {
+                indices: vec![0, 3],
+                values: FiniteScalarPool::fixture(&[-0.0, f64::from_bits(1), 1.0e200, 0.0]),
+                default: FiniteScalarPool::fixture(&default),
+            }),
+        });
+    }
+    let corner_name = TextRange(TableRange::new(0, 6));
+    let face_name = TextRange(TableRange::new(6, 4));
+    data.names = b"cornerface".to_vec();
+    data.attributes.push(StoredAttribute {
+        semantic: Semantic::Custom(corner_name),
+        tangent_conventions: None,
+        domain: AttributeDomain::Corner,
+        lanes: 1,
+        element_count: 4,
+        payload: fixtures.field(Payload::DenseU32(vec![7, 8, 9, 10])),
+    });
+    data.attributes.push(StoredAttribute {
+        semantic: Semantic::Custom(face_name),
+        tangent_conventions: None,
+        domain: AttributeDomain::Face,
+        lanes: 1,
+        element_count: 1,
+        payload: fixtures.field(Payload::DenseI32(vec![-9])),
+    });
+    data.primitives[0].attributes = TableRange::new(0, 5);
+    let source = fixtures.finish(data);
+    let mut edits = requests(1);
+    edits[0].origins = Some(SceneTriangleOrigins {
+        triangles: &[[0, 1, 2], [0, 2, 3]],
+        face_offsets: &[0, 2],
+    });
+    let mut mappings = Vec::with_capacity(1);
+    let plan = GeometrySelectionPlan::try_new(
+        &source,
+        &edits,
+        SceneGeometryPlanScratch::for_test(&mut mappings),
+        &mut Control::default(),
+    )
+    .unwrap();
+    let (retained, lineage, work) = retain(plan, &source.lineage);
+    let output = retained.as_ref();
+    // New directory, topology, and three projected payload owners; two Vertex fields share handles.
+    assert_eq!(work, plan.work() + 2 * (5 + 2));
+    for index in 0..2 {
+        assert!(std::ptr::eq(
+            output.attributes[index].payload.as_ref(),
+            source.attributes[index].payload.as_ref()
+        ));
+    }
+    for index in 2..5 {
+        assert!(!std::ptr::eq(
+            output.attributes[index].payload.as_ref(),
+            source.attributes[index].payload.as_ref()
+        ));
+        assert_eq!(plan.source_attribute(index as u32), Some(index as u32));
+    }
+    let Payload::SparseF64 {
+        indices,
+        values,
+        default: output_default,
+    } = output.attributes[2].payload.as_ref()
+    else {
+        panic!()
+    };
+    assert_eq!(indices, &[0, 3, 5]);
+    assert_eq!(
+        values
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>(),
+        [
+            -0.0_f64,
+            f64::from_bits(1),
+            -0.0,
+            f64::from_bits(1),
+            1.0e200,
+            0.0
+        ]
+        .map(f64::to_bits)
+    );
+    assert_eq!(
+        output_default
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>(),
+        default.map(f64::to_bits)
+    );
+    let Payload::DenseU32(corner) = output.attributes[3].payload.as_ref() else {
+        panic!()
+    };
+    assert_eq!(corner, &[7, 8, 9, 7, 9, 10]);
+    let Payload::DenseI32(face) = output.attributes[4].payload.as_ref() else {
+        panic!()
+    };
+    assert_eq!(face, &[-9, -9]);
+    check_relations(output);
+    drop(source);
+    assert_eq!(output.attributes[2].element_count, 6);
+    assert_eq!(values[0].to_bits(), (-0.0_f64).to_bits());
+    drop(retained);
+    assert_eq!(lineage.account().snapshot().live_retained_bytes(), 0);
+}
+
+#[test]
+fn repeated_normal_replacement_releases_only_the_obsolete_numeric_field() {
+    let mut fixtures = GeometryFixtures::new();
+    let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleList);
+    data.attributes.push(StoredAttribute {
+        semantic: Semantic::Normal,
+        tangent_conventions: None,
+        domain: AttributeDomain::Corner,
+        lanes: 3,
+        element_count: 3,
+        payload: fixtures.field(Payload::DenseF64(FiniteScalarPool::fixture(
+            &[0.0, 0.0, 1.0].repeat(3),
+        ))),
+    });
+    data.primitives[0].attributes = TableRange::new(0, 2);
+    let source = fixtures.finish(data);
+    let mut edits = requests(1);
+    edits[0].normals = Some(VectorValues::F64(&[[0.0, 1.0, 0.0]; 3]));
+    let mut mappings = Vec::with_capacity(1);
+    let plan = GeometrySelectionPlan::try_new(
+        &source,
+        &edits,
+        SceneGeometryPlanScratch::for_test(&mut mappings),
+        &mut Control::default(),
+    )
+    .unwrap();
+    assert_eq!(plan.source_attribute(1), Some(1));
+    let (first, first_lineage, _) = retain(plan, &source.lineage);
+    assert!(!std::ptr::eq(
+        first.as_ref().attributes[1].payload.as_ref(),
+        source.attributes[1].payload.as_ref()
+    ));
+    assert!(std::ptr::eq(
+        first.as_ref().attributes[0].payload.as_ref(),
+        source.attributes[0].payload.as_ref()
+    ));
+    let before = first_lineage.account().snapshot();
+    drop(source);
+    let after = first_lineage.account().snapshot();
+    assert_eq!(
+        before.live_retained_allocations() - after.live_retained_allocations(),
+        2
+    );
+
+    edits[0].normals = Some(VectorValues::F64(&[[1.0, 0.0, 0.0]; 3]));
+    let mut mappings = Vec::with_capacity(1);
+    let plan = GeometrySelectionPlan::try_new(
+        first.as_ref(),
+        &edits,
+        SceneGeometryPlanScratch::for_test(&mut mappings),
+        &mut Control::default(),
+    )
+    .unwrap();
+    let (second, second_lineage, _) = retain(plan, &first_lineage);
+    let before = second_lineage.account().snapshot();
+    drop(first);
+    let after = second_lineage.account().snapshot();
+    // The first replacement's root and its Normal die; shared Position remains independently live.
+    assert_eq!(
+        before.live_retained_allocations() - after.live_retained_allocations(),
+        6
+    );
+    let Payload::DenseF64(position) = second.as_ref().attributes[0].payload.as_ref() else {
+        panic!()
+    };
+    assert_eq!(position[1].to_bits(), (-0.0_f64).to_bits());
+    let Payload::DenseF64(normals) = second.as_ref().attributes[1].payload.as_ref() else {
+        panic!()
+    };
+    assert_eq!(&normals[..], &[1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    drop(second);
+    assert_eq!(second_lineage.account().snapshot().live_retained_bytes(), 0);
+    assert_eq!(
+        second_lineage
+            .account()
+            .snapshot()
+            .live_retained_allocations(),
+        0
+    );
 }

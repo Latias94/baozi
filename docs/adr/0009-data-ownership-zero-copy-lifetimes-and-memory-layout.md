@@ -250,6 +250,16 @@ place. This ADR supplies the lower-level ownership and representation boundary c
 exact remap, rollback, and derived-data rules remain authoritative there. The reference is not a
 reverse normative dependency from storage policy to postprocess policy.
 
+Geometry uses the independently replaceable field boundary demonstrated by Assimp's separate
+Position, Normal, UV and index arrays. One compact directory directly owns immutable handles to
+each complete attribute payload and each present primitive topology payload. Adding a Normal
+does not copy unchanged Position, UV or indices. Sparse selectors, explicit values and defaults
+stay together as one field. A changed directory does not retain its old geometry root; replacing
+a field permits that field's allocation to be released after its last actual user drops.
+Import, Selected and Space use this same representation. Readers resolve each field once and
+retain ordinary contiguous typed slices. No ownership registry, scalar provider or history walk
+is required. This storage choice does not adopt Assimp's destructive postprocess failure policy.
+
 Possible future APIs:
 
 - specialized borrowed read-only inspection views

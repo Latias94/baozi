@@ -2,9 +2,6 @@ use super::*;
 use crate::canonical_scene::store::construction::node_scene::semantic::profile::NodeSceneProfileTables;
 use crate::canonical_scene::store::construction::node_scene::tests::profile_fixture;
 use crate::canonical_scene::store::typed_storage::edit::space::SceneSpacePlan;
-use crate::canonical_scene::store::typed_storage::edit::{
-    GeometryTriangulationPlan, TriangulationOrigins,
-};
 use crate::space_conversion::{SpaceConversion, TargetSpace};
 
 const JSON: &[u8] = br#" { "array": [1e+02, null, {"escaped":"\u0061"}] } "#;
@@ -173,16 +170,6 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json_after_source_
         input.as_node_scene().read_geometry().names.as_slice(),
         b"test:metadata-basistest:metadata-sign"
     );
-    let geometry = GeometryNormalsPlan::try_new(
-        input.as_node_scene().read_geometry(),
-        0,
-        VectorValues::F32(&GENERATED_NORMALS),
-        NormalWritePolicy::Replace,
-        TangentPolicy::Remove,
-        &mut Control::default(),
-    )
-    .unwrap();
-    assert_eq!(geometry.attribute_mapping().source_tangent(), Some(2));
     let options = OptionsDigest::sha256([61; 32]);
     let mut replacement = SceneGeometryReplacement::new(
         input
@@ -247,17 +234,6 @@ fn triangulation_shares_source_json_and_keeps_direct_lookup_past_empty_tail_segm
     } = source_scene(account, true);
     let input = ValidatedScene::from_node_scene(scene);
     let triangles = [[0, 1, 2], [0, 2, 3]];
-    let geometry = GeometryTriangulationPlan::try_new(
-        input.as_node_scene().read_geometry(),
-        0,
-        TriangulationOrigins {
-            triangles: &triangles,
-            face_offsets: &[0, 2],
-        },
-        &mut Control::default(),
-    )
-    .unwrap();
-    assert_eq!(geometry.output_corner_count(), 6);
     let options = OptionsDigest::sha256([62; 32]);
     let mut replacement = SceneGeometryReplacement::new(
         input
@@ -277,6 +253,10 @@ fn triangulation_shares_source_json_and_keeps_direct_lookup_past_empty_tail_segm
     let mut mappings = Vec::with_capacity(1);
     let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings, options);
     let output = publish_selected_edit(&input, &edits, options);
+    assert_eq!(
+        output.output().geometry.as_ref().primitives[0].corner_count,
+        6
+    );
     assert_valid_profile(output.output(), plan);
     assert!(std::ptr::eq(
         input.as_node_scene().tables.profile.metadata.as_ref(),

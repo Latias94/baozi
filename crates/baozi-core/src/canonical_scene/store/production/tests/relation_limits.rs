@@ -1,3 +1,6 @@
+use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
+    finish_output, fixture_operation,
+};
 use std::convert::Infallible;
 
 use crate::attribute::{AttributeDomain, AttributeSemantic};
@@ -229,10 +232,11 @@ fn geometry_measurement_accepts_exact_relation_limits_and_rejects_each_one_short
         .expect("exact geometry relation limits must accept the input");
     assert_eq!(measured.edge_count(), 2);
     assert_eq!(measured.reference_count(), 2);
-    let _geometry = measured
-        .build(&[], RelationControl)
-        .expect("geometry admitted at exact relation limits must build")
-        .0;
+    let mut operation = fixture_operation();
+    let geometry = operation
+        .with_output_execution(|execution| measured.retain(execution, &[]))
+        .expect("geometry admitted at exact relation limits must build");
+    let (_geometry, _) = finish_output(operation, geometry);
 
     for (limit, one_short) in [
         (GeometryAuthoringLimit::Edges, exact.with_max_edges(1)),
@@ -377,15 +381,20 @@ fn deformation_relation_limits_reject_each_one_short() {
         &mut setup_control,
     )
     .expect("the two skin-joint nodes must compile");
-    let geometry = GeometryConstruction::measure(
+    let construction = GeometryConstruction::measure(
         GeometryAuthoringBatch::empty(),
         SceneValidationLimits::default(),
         &mut setup_control,
     )
-    .expect("empty geometry measurement must succeed for the skin fixture")
-    .build(compiled_nodes.canonical_index_by_local(), RelationControl)
-    .expect("empty geometry storage must build for the skin fixture")
-    .0;
+    .expect("empty geometry measurement must succeed for the skin fixture");
+    let mut operation = fixture_operation();
+    let geometry = operation
+        .with_output_execution(|execution| {
+            construction.retain(execution, compiled_nodes.canonical_index_by_local())
+        })
+        .expect("empty geometry storage must build for the skin fixture");
+    let (geometry_owner, _) = finish_output(operation, geometry);
+    let geometry = geometry_owner.as_ref();
     let joints = [NodeLocalId::new(0), NodeLocalId::new(1)];
     let inverse_bind_matrices = [Mat4::IDENTITY, Mat4::IDENTITY];
     let skins = [SkinAuthoring::new(
@@ -400,7 +409,7 @@ fn deformation_relation_limits_reject_each_one_short() {
     let mut edge_control = RelationControl;
     let edge_error = expect_deformation_semantic(DeformationConstruction::measure(
         input,
-        &geometry,
+        geometry,
         compiled_nodes.canonical_index_by_local(),
         SceneValidationLimits::default().with_max_edges(1),
         &mut edge_control,
@@ -416,7 +425,7 @@ fn deformation_relation_limits_reject_each_one_short() {
     let mut reference_control = RelationControl;
     let reference_error = expect_deformation_semantic(DeformationConstruction::measure(
         input,
-        &geometry,
+        geometry,
         compiled_nodes.canonical_index_by_local(),
         SceneValidationLimits::default().with_max_references(1),
         &mut reference_control,

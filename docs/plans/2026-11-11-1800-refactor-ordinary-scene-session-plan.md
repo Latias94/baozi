@@ -646,3 +646,50 @@ existing vertices/faces and replaces only its normal array. Baozi should remove 
 coupling that forces unchanged-field copies. Decide move/exclusive replacement versus immutable
 field sharing from actual current consumers, physical leases and original-Scene error behavior.
 A generic sharing framework or universal copy-on-write mechanism is not a prerequisite.
+
+### Assimp-shaped geometry field storage — implementation in progress
+
+Base is `856eecc`. The user confirms that necessary coupling may be replaced outright. Adopt
+Assimp 6.0.6's separate field replacement boundary (`GenVertexNormalsProcess.cpp` and `mesh.h`),
+using the existing immutable retained owners and final root swap. Keep one representation across
+fresh construction, Selected and Space: a five-buffer current directory directly retains complete
+attribute and primitive-topology children. Sparse selectors, values and defaults stay one field.
+Share actual unchanged children, construct affected/generated/projected children, and retain no
+ancestor geometry root. Public contiguous typed slices and original precision remain.
+
+The common types, fresh writer, Selected writer, Space writer and semantic readers are now
+implemented. The first Core library check exposed a missing bounded-execution method and a moved
+non-Copy primitive access; the parent uses the existing Copy-action interface and captures the
+topology before moving the row. The second check passes, with three newly test-only helpers being
+removed from production compilation. Full test/consumer/lint/archive and ordinary timing remain
+pending. Existing test-only Normal/Tangent/Triangulation facades are being retired rather than
+ported as compatibility implementations. Meaningful field/precision/projection/failure coverage
+migrates to the actual selection and retention path. The truthful work contract advances to v16.
+
+Required boundary evidence includes same-source payload address reuse, independent replaced-field
+release with surviving branches, both Scene drop orders, F32/F64 and sparse/default presence,
+original source-projection errors, topology/Corner remaps, Space correspondence after an edit,
+real budget/cancellation prefixes and original-Scene recovery. Measure against the committed
+implicit-default-deformation executable before claiming any speedup. Additional field headers,
+allocations and share actions are real costs, particularly for small imports.
+
+The field-owned implementation is now fully checked. Workspace nextest runs 2,932/2,932 with six
+skips; 30 doctests, strict workspace and consumer Clippy, assets/scene/fuzz consumers, all fuzz
+binary checks, formatting and the offline package rehearsal pass. The candidate's two affected
+55-lane rounds have 35/55 and 37/55 paths above 1.2x, with no repeated separated gain or loss.
+The final two 110-lane rounds have 71/110 paths above 1.2x in each round and 70 repeated paths;
+the separate five-case whole-child RSS ratios are 0.625x, 0.753x, 1.828x, 0.930x and 1.552x.
+Compared with the previous complete source (72/68 paths above 1.2x), this is not a goal-complete
+latency result. The full report and absolute medians are in
+`docs/reviews/2026-11-12-field-owned-geometry.md` and its 110-row CSV.
+
+The next narrow, Assimp-shaped experiment is bounded contiguous value copying in the fresh geometry
+writer. Assimp fills independent arrays in contiguous slices; Baozi currently invokes one control
+action per scalar for dense and sparse values/defaults. Use the existing bounded action API with a
+maximum 32-scalar chunk and the existing finite pool's atomic tuple check. Keep sparse selectors
+and projection selectors' exact per-element coordinates and error order. Change the measured work
+envelope to the actual chunk count, retain cancellation at chunk boundaries, and qualify the
+affected 55 lanes before any full run. This is a measured writer cut, not a new validation mode or
+an async/thread-pool design. If it does not improve absolute medians, keep the correctness-only
+change only if its interface simplification is justified; otherwise revert that unit without
+touching the field ownership result.

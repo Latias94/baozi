@@ -3,6 +3,7 @@ use std::convert::Infallible;
 use super::appearance::{AppearanceRows, StoredMaterial};
 use super::build::TypedStorageBuildControl;
 use super::finite::FiniteScalarPool;
+use super::geometry::fixtures::GeometryFixtures;
 use super::geometry::relations::{GeometryRelationError, geometry_relation_work};
 use super::node::build::NodeStorageShape;
 use super::node::construction::NodeConstruction;
@@ -39,24 +40,24 @@ impl TypedStorageValidationControl for Control {
 }
 
 fn geometry() -> GeometryStorage {
-    GeometryStorage {
+    let mut fixtures = GeometryFixtures::new();
+    let storage = GeometryStorage {
         logical_meshes: vec![StoredLogicalMesh {
             primitives: TableRange::new(0, 1),
             name: None,
         }],
-        primitives: vec![
-            crate::canonical_scene::store::typed_storage::StoredPrimitiveView {
+        primitives: vec![fixtures.primitive(
+            StoredPrimitiveView {
                 topology: TopologyKind::TriangleList,
                 vertex_count: 3,
                 corner_count: 3,
                 face_count: 1,
-                polygon_boundaries: None,
-                indices: Some(TableRange::new(3, 3)),
                 material: crate::MaterialAssignment::Unspecified,
                 attributes: TableRange::new(0, 4),
-            }
-            .into(),
-        ]
+            },
+            Some(&[0, 1, 2]),
+            None,
+        )]
         .into(),
         attributes: vec![
             StoredAttribute {
@@ -65,7 +66,9 @@ fn geometry() -> GeometryStorage {
                 domain: AttributeDomain::Vertex,
                 lanes: 3,
                 element_count: 3,
-                payload: StoredAttributePayload::DenseF32(TableRange::new(0, 9)),
+                payload: fixtures.field(StoredAttributePayload::DenseF32(
+                    FiniteScalarPool::fixture(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]),
+                )),
             },
             StoredAttribute {
                 tangent_conventions: None,
@@ -73,11 +76,11 @@ fn geometry() -> GeometryStorage {
                 domain: AttributeDomain::Corner,
                 lanes: 3,
                 element_count: 3,
-                payload: StoredAttributePayload::SparseF32 {
-                    indices: TableRange::new(0, 2),
-                    values: TableRange::new(9, 6),
-                    default: TableRange::new(15, 3),
-                },
+                payload: fixtures.field(StoredAttributePayload::SparseF32 {
+                    indices: vec![0, 2],
+                    values: FiniteScalarPool::fixture(&[0.0, 0.0, 1.0, 0.0, 1.0, 0.0]),
+                    default: FiniteScalarPool::fixture(&[0.0, 0.0, 1.0]),
+                }),
             },
             StoredAttribute {
                 tangent_conventions: None,
@@ -85,7 +88,7 @@ fn geometry() -> GeometryStorage {
                 domain: AttributeDomain::Face,
                 lanes: 1,
                 element_count: 1,
-                payload: StoredAttributePayload::DenseU32(TableRange::new(2, 1)),
+                payload: fixtures.field(StoredAttributePayload::DenseU32(vec![7])),
             },
             StoredAttribute {
                 tangent_conventions: None,
@@ -93,7 +96,9 @@ fn geometry() -> GeometryStorage {
                 domain: AttributeDomain::Vertex,
                 lanes: 1,
                 element_count: 3,
-                payload: StoredAttributePayload::DenseF64(TableRange::new(0, 3)),
+                payload: fixtures.field(StoredAttributePayload::DenseF64(
+                    FiniteScalarPool::fixture(&[1.0e200, 2.0e200, 3.0e200]),
+                )),
             },
         ],
         mesh_instances: vec![StoredMeshInstance {
@@ -101,35 +106,32 @@ fn geometry() -> GeometryStorage {
             logical_mesh: StoredLogicalMeshIndex(0),
         }],
         names: b"ply:mass".to_vec(),
-        f32_values: FiniteScalarPool::fixture(&[
-            0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0,
-            1.0,
-        ]),
-        f64_values: FiniteScalarPool::fixture(&[1.0e200, 2.0e200, 3.0e200]),
-        u32_values: vec![0, 2, 7, 0, 1, 2].into(),
-        i32_values: vec![],
-    }
+    };
+    fixtures.finish(storage).data
 }
 
 fn f64_geometry() -> GeometryStorage {
-    GeometryStorage {
+    let mut fixtures = GeometryFixtures::new();
+    let values: Vec<_> = (0..41)
+        .map(|index| [-0.0, f64::from_bits(1), 16_777_217.0, f64::MAX][index % 4])
+        .collect();
+    let storage = GeometryStorage {
         logical_meshes: vec![StoredLogicalMesh {
             primitives: TableRange::new(0, 1),
             name: None,
         }],
-        primitives: vec![
-            crate::canonical_scene::store::typed_storage::StoredPrimitiveView {
+        primitives: vec![fixtures.primitive(
+            StoredPrimitiveView {
                 topology: TopologyKind::TriangleList,
                 vertex_count: 4,
                 corner_count: 6,
                 face_count: 2,
-                polygon_boundaries: None,
-                indices: Some(TableRange::new(3, 6)),
                 material: crate::MaterialAssignment::Unspecified,
                 attributes: TableRange::new(0, 4),
-            }
-            .into(),
-        ]
+            },
+            Some(&[0, 1, 2, 0, 2, 3]),
+            None,
+        )]
         .into(),
         attributes: vec![
             StoredAttribute {
@@ -138,7 +140,9 @@ fn f64_geometry() -> GeometryStorage {
                 domain: AttributeDomain::Vertex,
                 lanes: 3,
                 element_count: 4,
-                payload: StoredAttributePayload::DenseF64(TableRange::new(0, 12)),
+                payload: fixtures.field(StoredAttributePayload::DenseF64(
+                    FiniteScalarPool::fixture(&values[..12]),
+                )),
             },
             StoredAttribute {
                 semantic: StoredAttributeSemantic::Normal,
@@ -146,11 +150,11 @@ fn f64_geometry() -> GeometryStorage {
                 domain: AttributeDomain::Corner,
                 lanes: 3,
                 element_count: 6,
-                payload: StoredAttributePayload::SparseF64 {
-                    indices: TableRange::new(0, 2),
-                    values: TableRange::new(12, 6),
-                    default: TableRange::new(18, 3),
-                },
+                payload: fixtures.field(StoredAttributePayload::SparseF64 {
+                    indices: vec![0, 3],
+                    values: FiniteScalarPool::fixture(&values[12..18]),
+                    default: FiniteScalarPool::fixture(&values[18..21]),
+                }),
             },
             StoredAttribute {
                 semantic: StoredAttributeSemantic::Tangent,
@@ -158,11 +162,11 @@ fn f64_geometry() -> GeometryStorage {
                 domain: AttributeDomain::Vertex,
                 lanes: 4,
                 element_count: 4,
-                payload: StoredAttributePayload::SparseF64 {
-                    indices: TableRange::new(2, 1),
-                    values: TableRange::new(21, 4),
-                    default: TableRange::new(25, 4),
-                },
+                payload: fixtures.field(StoredAttributePayload::SparseF64 {
+                    indices: vec![1],
+                    values: FiniteScalarPool::fixture(&values[21..25]),
+                    default: FiniteScalarPool::fixture(&values[25..29]),
+                }),
             },
             StoredAttribute {
                 semantic: StoredAttributeSemantic::Texcoord(0),
@@ -170,20 +174,15 @@ fn f64_geometry() -> GeometryStorage {
                 domain: AttributeDomain::Corner,
                 lanes: 2,
                 element_count: 6,
-                payload: StoredAttributePayload::DenseF64(TableRange::new(29, 12)),
+                payload: fixtures.field(StoredAttributePayload::DenseF64(
+                    FiniteScalarPool::fixture(&values[29..]),
+                )),
             },
         ],
         mesh_instances: vec![],
         names: vec![],
-        f32_values: FiniteScalarPool::fixture(&[]),
-        f64_values: FiniteScalarPool::fixture(
-            &(0..41)
-                .map(|index| [-0.0, f64::from_bits(1), 16_777_217.0, f64::MAX][index % 4])
-                .collect::<Vec<_>>(),
-        ),
-        u32_values: vec![0, 3, 1, 0, 1, 2, 0, 2, 3].into(),
-        i32_values: vec![],
-    }
+    };
+    fixtures.finish(storage).data
 }
 
 /// Actual target rows for geometry relation fixtures, including the synthetic root.
@@ -236,7 +235,10 @@ fn geometry_relations_borrow_actual_targets_without_allocating_or_changing_scala
     let storage = geometry();
     let nodes = relation_nodes(2);
     let appearance = relation_appearance(0);
-    let before = storage.f32_values.as_ptr();
+    let StoredAttributePayload::DenseF32(positions) = storage.attributes[0].payload.as_ref() else {
+        panic!("F32 positions")
+    };
+    let before = positions.as_ptr();
     let mut control = Control::default();
     let allocations = allocation_counter::measure(|| {
         assert_eq!(
@@ -248,8 +250,14 @@ fn geometry_relations_borrow_actual_targets_without_allocating_or_changing_scala
     assert_eq!(allocations.bytes_total, 0);
     assert_eq!(control.completed, 2);
     assert_eq!(geometry_relation_work(&storage), Some(2));
-    assert_eq!(storage.f32_values.as_ptr(), before);
-    assert_eq!(&storage.f64_values[..], &[1.0e200, 2.0e200, 3.0e200]);
+    let StoredAttributePayload::DenseF32(positions) = storage.attributes[0].payload.as_ref() else {
+        panic!("F32 positions")
+    };
+    assert_eq!(positions.as_ptr(), before);
+    let StoredAttributePayload::DenseF64(masses) = storage.attributes[3].payload.as_ref() else {
+        panic!("F64 custom values")
+    };
+    assert_eq!(&masses[..], &[1.0e200, 2.0e200, 3.0e200]);
 
     let storage = f64_geometry();
     let mut control = Control::default();
@@ -258,9 +266,12 @@ fn geometry_relations_borrow_actual_targets_without_allocating_or_changing_scala
         Ok(Ok(true))
     );
     assert_eq!(control.completed, 1);
-    assert_eq!(storage.f64_values[0].to_bits(), (-0.0_f64).to_bits());
-    assert_eq!(storage.f64_values[1].to_bits(), 1);
-    assert_eq!(storage.f64_values[2].to_bits(), 16_777_217.0_f64.to_bits());
+    let StoredAttributePayload::DenseF64(positions) = storage.attributes[0].payload.as_ref() else {
+        panic!("F64 positions")
+    };
+    assert_eq!(positions[0].to_bits(), (-0.0_f64).to_bits());
+    assert_eq!(positions[1].to_bits(), 1);
+    assert_eq!(positions[2].to_bits(), 16_777_217.0_f64.to_bits());
 }
 
 #[test]

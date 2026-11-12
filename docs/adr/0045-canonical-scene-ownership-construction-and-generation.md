@@ -222,10 +222,19 @@ owns lineage and storage-first final release.
 The private `SceneStorage` root owns `SceneTables`, containing the actual node, geometry, profile,
 spatial, deformation, animation, and appearance owners. Node rows retain an explicit synthetic/Matrix/TRS
 transform, ordered child ranges, optional name ranges, and optional spatial attachments.
-Geometry rows retain typed logical indices and ranges into contiguous scalar
-pools. A row does not carry a publication-local concrete-store slot for another typed row or pool.
+Geometry owns a compact logical-mesh, primitive, attribute, instance and name directory. Each
+attribute directly retains its complete immutable numeric payload, and each primitive retains
+its present index/polygon streams together. It has no root-wide scalar-kind pools and no edge to
+an ancestor geometry root. These are the independent replacement units used by Assimp's separate
+mesh arrays, adapted to Baozi's existing immutable retained owners and atomic error behavior.
 Dense F32/F64/U32/I32 values, sparse indices and defaults, and Vertex/Corner/Face cardinalities remain
-explicit. Spatial storage owns an inline `SceneSpace`, typed camera projections, and typed light
+explicit and contiguous within each field. Selected shares unchanged fields/topology, materializes
+actual generated or projected fields, and rebuilds current descriptors. Vertex fields survive
+topology projection unchanged; affected Corner/Face fields use the actual origins. Space uses
+the same representation and compares actual per-field source/result values rather than global
+pool packing offsets. A semantic provenance parent does not keep the predecessor's numeric field
+alive. Public slices resolve the current child's actual backing once, without scalar indirection.
+Spatial storage owns an inline `SceneSpace`, typed camera projections, and typed light
 definitions. The existing bounded extension identities remain inline values; no second schema-name
 pool, offset codec, or publication-local spatial reference is needed. Public borrowed views project
 these actual tables without allocating another model.
@@ -399,7 +408,7 @@ their historical counts. Fresh and Space geometry, appearance and animation fina
 derived from actual output rows per invocation instead of inherited scalar/layout schedules. Selected
 charges its actual writes, sharing and new profile relation closure; removed relation loops, sizing
 and scratch initialization contribute no attempted or consumed actions. The selected-edit
-`typed-scene-preparation-actions/v15` contract describes the concrete
+`typed-scene-preparation-actions/v16` contract describes the concrete
 construction, relation, sharing and typed evidence actions.
 
 A node-transform edit replaces its node table and shares the unchanged geometry, spatial,

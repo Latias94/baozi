@@ -4,7 +4,7 @@ use crate::canonical_scene::store::typed_storage::deformation::{
     StoredMorphDelta, StoredMorphTarget, StoredMorphTargetIndex, StoredPrimitiveDeformation,
     StoredSkinIndex,
 };
-use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
+use crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryFixtures;
 use crate::canonical_scene::store::typed_storage::{
     StoredLogicalMesh, StoredLogicalMeshIndex, StoredMeshInstance, StoredPrimitiveView,
 };
@@ -42,14 +42,11 @@ fn empty_geometry() -> GeometryStorage {
         attributes: Vec::new(),
         mesh_instances: Vec::new(),
         names: Vec::new(),
-        f32_values: FiniteScalarPool::fixture(&[]),
-        f64_values: FiniteScalarPool::fixture(&[]),
-        u32_values: Vec::new().into(),
-        i32_values: Vec::new(),
     }
 }
 
 fn geometry_fixture() -> GeometryStorage {
+    let mut fixtures = GeometryFixtures::new();
     let mut geometry = empty_geometry();
     geometry.logical_meshes = vec![
         StoredLogicalMesh {
@@ -62,19 +59,18 @@ fn geometry_fixture() -> GeometryStorage {
         },
     ];
     for vertex_count in [3, 0, 3] {
-        geometry.primitives.push(
+        geometry.primitives.push(fixtures.primitive(
             StoredPrimitiveView {
                 topology: TopologyKind::Points,
                 vertex_count,
                 corner_count: vertex_count,
                 face_count: vertex_count,
-                polygon_boundaries: None,
-                indices: None,
                 material: crate::MaterialAssignment::Unspecified,
                 attributes: TableRange::new(0, 0),
-            }
-            .into(),
-        );
+            },
+            None,
+            None,
+        ));
     }
     geometry.mesh_instances = vec![
         StoredMeshInstance {
@@ -90,7 +86,7 @@ fn geometry_fixture() -> GeometryStorage {
             logical_mesh: StoredLogicalMeshIndex(0),
         },
     ];
-    geometry
+    fixtures.finish(geometry).data
 }
 
 fn fixture() -> (DeformationStorage, GeometryStorage) {

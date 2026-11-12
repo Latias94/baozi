@@ -398,9 +398,12 @@ eligibility remain mandatory. Removing generic evidence records removes only the
 and validation work; actual sharing and typed evidence copying remain. Import uses fixed enum
 diagnostic rows in closed ordinal order and no Store accounting catalog or terminal-only
 dimensions. Edits use their own closed ordinal rows too.
-The preparation action contract remains `typed-scene-preparation-actions/v15`; removing label
-translation does not change the remaining action vocabulary. Exact byte-limit boundaries reflect
-the actual metadata described above.
+The preparation action contract is `typed-scene-preparation-actions/v16`. Its field-owned geometry
+removes unchanged payload-copy actions and charges actual directory writes, new field/topology
+construction and existing child-share actions. Parent directory admission precedes child
+preparation; it excludes separately charged child backings. Exact work/byte boundaries describe
+this real representation, without synthetic charges for removed pools or copies. The earlier
+label-translation deletion did not itself change the action vocabulary.
 Fresh construction and Space geometry final validation charge actual material/instance relations,
 and animation charges target/width/uniqueness relations plus their scratch initialization.
 Appearance charges actual texture targets, material binding
@@ -412,7 +415,7 @@ one physical lifetime. No profile depth array, count mirror, scalar/grammar repl
 work rebind remains. Geometry layout and animation scalar/name replay are also absent. Real
 construction, correspondence and publication actions remain. Node graph compilation retains its
 actual linear algorithm and map; local names/targets qualify at writes, and final placement closes
-actual declarations. Deformation writes its omitted defaults directly and checks local payloads
+actual declarations. Deformation keeps globally omitted defaults implicit and checks authored local payloads
 once; actual requirements/uniqueness/palette relations use scoped scratch after Validate. The Scene
 work envelope cumulatively includes construction, sizing, initialization and relations, without a
 central count/work proof or a new ledger. Changed edits narrow the existing work row before

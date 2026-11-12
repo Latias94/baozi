@@ -81,7 +81,7 @@ pub(super) fn plan<'a, D, C: TypedStorageBuildControl<Error = StoreRuntimeError<
             }
             let wide = control.run_unit(|| {
                 matches!(
-                    attribute.payload,
+                    attribute.payload.as_ref(),
                     Payload::DenseF64(_) | Payload::SparseF64 { .. }
                 )
             })?;

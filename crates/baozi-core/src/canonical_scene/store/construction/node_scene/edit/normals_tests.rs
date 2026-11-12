@@ -38,9 +38,6 @@ use crate::canonical_scene::store::production::{
 use crate::canonical_scene::store::profile_provenance::ProfileProvenanceRef;
 use crate::canonical_scene::store::typed_storage::build::TypedStorageBuildControl;
 use crate::canonical_scene::store::typed_storage::edit::VectorValues;
-use crate::canonical_scene::store::typed_storage::edit::normals::{
-    GeometryNormalsPlan, NormalWritePolicy, TangentPolicy,
-};
 use crate::canonical_scene::store::typed_storage::profile::relations::profile_relation_work;
 use crate::canonical_scene::store::typed_storage::profile::{
     ProfileStorage, StoredMetadataEntry, StoredMetadataValue, StoredOperationKind,
@@ -753,21 +750,6 @@ fn smooth_replacement_retains_distinct_parent_sets_and_compacts_removed_tangent_
         report: source_report,
     } = source_scene_with_reservation(account, true, true, SceneGenerationId::reserve);
     let input = ValidatedScene::from_node_scene(scene);
-    let geometry = GeometryNormalsPlan::try_new(
-        input.as_node_scene().read_geometry(),
-        0,
-        VectorValues::F32(&GENERATED_NORMALS),
-        NormalWritePolicy::Replace,
-        TangentPolicy::Remove,
-        &mut Control::default(),
-    )
-    .expect("normal replacement plan");
-    let mapping = geometry.attribute_mapping();
-    assert_eq!(mapping.source_normal(), Some(1));
-    assert_eq!(mapping.source_tangent(), Some(2));
-    assert_eq!(mapping.output_attribute(2), None);
-    assert_eq!(mapping.output_attribute(3), Some(2));
-    assert_eq!(mapping.output_attribute(7), Some(6));
     let parents = expected_parents(
         input.as_node_scene(),
         &[
@@ -841,16 +823,12 @@ fn smooth_replacement_retains_distinct_parent_sets_and_compacts_removed_tangent_
         )
     );
     let output_geometry = output.output().geometry.as_ref();
-    let StoredAttributePayload::DenseF32(range) = output_geometry.attributes[1].payload else {
+    let StoredAttributePayload::DenseF32(values) = output_geometry.attributes[1].payload.as_ref()
+    else {
         panic!("generated normals retain F32 width")
     };
     assert_eq!(
-        range
-            .get(&output_geometry.f32_values)
-            .unwrap()
-            .iter()
-            .map(|v| v.to_bits())
-            .collect::<Vec<_>>(),
+        values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
         GENERATED_NORMALS
             .as_flattened()
             .iter()
@@ -884,20 +862,6 @@ fn adding_smooth_normals_reindexes_following_owners_without_copying_metadata_pay
         report: source_report,
     } = source_scene_with_reservation(account, false, false, SceneGenerationId::reserve);
     let input = ValidatedScene::from_node_scene(scene);
-    let geometry = GeometryNormalsPlan::try_new(
-        input.as_node_scene().read_geometry(),
-        0,
-        VectorValues::F32(&GENERATED_NORMALS),
-        NormalWritePolicy::Add,
-        TangentPolicy::Reject,
-        &mut Control::default(),
-    )
-    .expect("normal addition plan");
-    let mapping = geometry.attribute_mapping();
-    assert_eq!(mapping.normal_attribute(), 1);
-    assert_eq!(mapping.source_attribute(1), None);
-    assert_eq!(mapping.output_attribute(1), Some(2));
-    assert_eq!(mapping.output_attribute(5), Some(6));
     let parents = expected_parents(
         input.as_node_scene(),
         &[
@@ -970,16 +934,12 @@ fn adding_smooth_normals_reindexes_following_owners_without_copying_metadata_pay
         5
     );
     let output_geometry = output.output().geometry.as_ref();
-    let StoredAttributePayload::DenseF32(range) = output_geometry.attributes[1].payload else {
+    let StoredAttributePayload::DenseF32(values) = output_geometry.attributes[1].payload.as_ref()
+    else {
         panic!("generated normals retain F32 width")
     };
     assert_eq!(
-        range
-            .get(&output_geometry.f32_values)
-            .unwrap()
-            .iter()
-            .map(|v| v.to_bits())
-            .collect::<Vec<_>>(),
+        values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
         GENERATED_NORMALS
             .as_flattened()
             .iter()
@@ -1013,16 +973,6 @@ fn flat_replacement_excludes_smoothing_group_and_unrelated_attribute_provenance(
         report: source_report,
     } = source_scene_with_reservation(account, true, false, SceneGenerationId::reserve);
     let input = ValidatedScene::from_node_scene(scene);
-    let geometry = GeometryNormalsPlan::try_new(
-        input.as_node_scene().read_geometry(),
-        0,
-        VectorValues::F32(&GENERATED_NORMALS),
-        NormalWritePolicy::Replace,
-        TangentPolicy::Reject,
-        &mut Control::default(),
-    )
-    .expect("flat replacement plan");
-    assert_eq!(geometry.attribute_mapping().source_normal(), Some(1));
     let parents = expected_parents(
         input.as_node_scene(),
         &[
@@ -1091,16 +1041,12 @@ fn flat_replacement_excludes_smoothing_group_and_unrelated_attribute_provenance(
         profile.metadata.as_ref()
     ));
     let output_geometry = output.output().geometry.as_ref();
-    let StoredAttributePayload::DenseF32(range) = output_geometry.attributes[1].payload else {
+    let StoredAttributePayload::DenseF32(values) = output_geometry.attributes[1].payload.as_ref()
+    else {
         panic!("generated normals retain F32 width")
     };
     assert_eq!(
-        range
-            .get(&output_geometry.f32_values)
-            .unwrap()
-            .iter()
-            .map(|v| v.to_bits())
-            .collect::<Vec<_>>(),
+        values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
         GENERATED_NORMALS
             .as_flattened()
             .iter()

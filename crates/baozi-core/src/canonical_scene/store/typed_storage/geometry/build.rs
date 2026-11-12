@@ -1,6 +1,13 @@
 //! Source-bound capacity measurement and checked geometry writes.
 
-use baozi_operation::{CapacityPlan, StorePlanError};
+use std::fmt::Debug;
+
+use baozi_operation::__retained_store_integration::authority::{
+    SharedRetainedStorage, StoreOutputExecution, StoreOutputStorageBuildError,
+};
+use baozi_operation::{
+    CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StorePlanError, StoreRuntimeError,
+};
 
 use crate::attribute::{
     AttributeDomain, AttributeSemantic, AttributeSemanticKind, TangentBasisConvention,
@@ -21,7 +28,7 @@ use super::super::build::{
     backing_totals, capacity, finish, push,
 };
 use super::super::finite::{FiniteScalar, FiniteScalarPool, FiniteWriteError};
-use super::super::indices::GeometryU32Pool;
+use super::super::indices::{GeometryU32Pool, StoredTopologyPayload};
 use super::super::{
     GeometryStorage, StoredAttribute, StoredAttributePayload, StoredAttributeSemantic,
     StoredLogicalMesh, StoredLogicalMeshIndex, StoredMeshInstance, StoredNodeIndex,
@@ -72,7 +79,6 @@ type GeometryBuildResult<T, E> = Result<T, GeometryStorageBuildError<E>>;
 pub(in crate::canonical_scene::store) struct GeometryConstruction<'input> {
     input: GeometryAuthoringBatch<'input>,
     lengths: [u64; 9],
-    payload_work: u64,
     relations: u64,
     canonical_bytes: u64,
     construction_work: u64,
@@ -114,7 +120,8 @@ impl<'input> GeometryConstruction<'input> {
             "geometry relations",
         )?;
         let mut payload_work = 0;
-        check_limits(lengths, payload_work, relations, limits)?;
+        let mut topology_count = 0;
+        check_limits(lengths, topology_count, payload_work, relations, limits)?;
         let mut measured = 1_u64;
         for mesh in input.logical_meshes() {
             let bytes = control
@@ -129,11 +136,11 @@ impl<'input> GeometryConstruction<'input> {
                 })
                 .map_err(GeometryAuthoringFailure::Control)??;
             lengths[NAMES] = checked_add(lengths[NAMES], bytes, "geometry name bytes")?;
-            check_limits(lengths, payload_work, relations, limits)?;
+            check_limits(lengths, topology_count, payload_work, relations, limits)?;
             measure_checkpoint(control, &mut measured)?;
         }
         for primitive in input.primitives() {
-            let (indices, boundaries, material) = control
+            let (indices, boundaries, material, topology_present) = control
                 .run_copy_unit(SceneValidationWork::Entity, || {
                     Ok::<_, GeometryAuthoringSemanticError>((
                         match primitive.indices() {
@@ -149,9 +156,18 @@ impl<'input> GeometryConstruction<'input> {
                             _ => 0,
                         },
                         u64::from(primitive.material_assignment().effective().is_some()),
+                        u64::from(
+                            matches!(primitive.indices(), Presence::Present(_))
+                                || matches!(
+                                    primitive.topology(),
+                                    GeometryTopologyAuthoring::Polygons(_)
+                                ),
+                        ),
                     ))
                 })
                 .map_err(GeometryAuthoringFailure::Control)??;
+            topology_count =
+                checked_add(topology_count, topology_present, "geometry topology owners")?;
             lengths[U32] =
                 checked_sum([lengths[U32], indices, boundaries], "geometry u32 scalars")?;
             payload_work = checked_add(
@@ -164,7 +180,7 @@ impl<'input> GeometryConstruction<'input> {
                 "geometry primitive payload work",
             )?;
             relations = checked_add(relations, material, "geometry relations")?;
-            check_limits(lengths, payload_work, relations, limits)?;
+            check_limits(lengths, topology_count, payload_work, relations, limits)?;
             measure_checkpoint(control, &mut measured)?;
         }
         for (index, attribute) in input.attributes().iter().enumerate() {
@@ -181,19 +197,18 @@ impl<'input> GeometryConstruction<'input> {
             }
             lengths[NAMES] = checked_add(lengths[NAMES], name_bytes, "geometry name bytes")?;
             payload_work = checked_add(payload_work, shape.payload_work, "geometry payload work")?;
-            check_limits(lengths, payload_work, relations, limits)?;
+            check_limits(lengths, topology_count, payload_work, relations, limits)?;
             measure_checkpoint(control, &mut measured)?;
         }
         geometry_capacities(lengths).map_err(|_| overflow("typed geometry capacity shape"))?;
         let (canonical_bytes, construction_work, semantic_cells) =
-            check_limits(lengths, payload_work, relations, limits)?;
+            check_limits(lengths, topology_count, payload_work, relations, limits)?;
         if !measured.is_multiple_of(SCENE_VALIDATION_POLL_INTERVAL) {
             control.poll().map_err(GeometryAuthoringFailure::Control)?;
         }
         Ok(Self {
             input,
             lengths,
-            payload_work,
             relations,
             canonical_bytes,
             construction_work,
@@ -203,16 +218,12 @@ impl<'input> GeometryConstruction<'input> {
 
     pub(in crate::canonical_scene::store) fn capacities(
         &self,
-    ) -> Result<[CapacityPlan; 9], StorePlanError> {
+    ) -> Result<[CapacityPlan; 5], StorePlanError> {
         geometry_capacities(self.lengths)
     }
 
     pub(in crate::canonical_scene::store) const fn name_bytes(&self) -> usize {
         self.lengths[NAMES] as usize
-    }
-
-    pub(in crate::canonical_scene::store) fn work(&self) -> Result<u64, StorePlanError> {
-        geometry_work(self.lengths, self.payload_work)
     }
 
     pub(in crate::canonical_scene::store) const fn entity_count(&self) -> u64 {
@@ -241,29 +252,59 @@ impl<'input> GeometryConstruction<'input> {
         0
     }
 
-    /// The caller admits these nine capacities before the first allocation.
-    pub(in crate::canonical_scene::store) fn build<C: TypedStorageBuildControl>(
+    pub(in crate::canonical_scene::store) fn retain<O, PP, U, D>(
         self,
+        execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
         canonical_index_by_local: &[u32],
-        mut control: C,
-    ) -> GeometryBuildResult<(GeometryStorage, u64, u64), C::Error> {
-        let plans = self
-            .capacities()
-            .map_err(|_| TypedStorageBuildError::Invariant)?;
+    ) -> Result<
+        SharedRetainedStorage<GeometryStorage>,
+        StoreOutputStorageBuildError<GeometryAuthoringSemanticError, D>,
+    >
+    where
+        O: OperationOwner,
+        PP: ProgressPhase,
+        U: ProgressUnit,
+        D: Copy + Debug + Send + Sync + 'static,
+    {
+        let plans = self.capacities().map_err(StoreRuntimeError::Plan)?;
+        let name_bytes = self.name_bytes() as u64;
+        execution.try_retain_storage_prepared(
+            plans,
+            0,
+            0,
+            |execution| {
+                execution.charge_semantic_bytes(name_bytes)?;
+                match self.build(plans, canonical_index_by_local, execution) {
+                    Ok(built) => Ok(Ok(built)),
+                    Err(GeometryStorageBuildError::Storage(cause)) => Err(map_build(cause)),
+                    Err(GeometryStorageBuildError::Semantic(cause)) => Ok(Err(cause)),
+                }
+            },
+            |prepared, _| prepared.map_err(StoreOutputStorageBuildError::Rejected),
+        )
+    }
+
+    /// The prepared root reserves only its directory; each complete payload uses the same execution.
+    fn build<O, PP, U, D>(
+        self,
+        plans: [CapacityPlan; 5],
+        canonical_index_by_local: &[u32],
+        mut control: &mut StoreOutputExecution<'_, O, PP, U, D>,
+    ) -> GeometryBuildResult<(GeometryStorage, u64, u64), StoreRuntimeError<D>>
+    where
+        O: OperationOwner,
+        PP: ProgressPhase,
+        U: ProgressUnit,
+        D: Copy + Debug + Send + Sync + 'static,
+    {
         let mut storage = GeometryStorage {
             logical_meshes: allocate(plans[MESHES])?,
             primitives: super::PrimitiveTable::allocate(plans[PRIMITIVES])?,
             attributes: allocate(plans[ATTRIBUTES])?,
             mesh_instances: allocate(plans[INSTANCES])?,
             names: allocate(plans[NAMES])?,
-            f32_values: FiniteScalarPool::allocate(plans[F32])?,
-            f64_values: FiniteScalarPool::allocate(plans[F64])?,
-            u32_values: GeometryU32Pool::allocate(plans[U32])?,
-            i32_values: allocate(plans[I32])?,
         };
 
-        // Keep attribute U32 payloads ahead of primitive boundaries and indices, so existing
-        // immutable-copy and Space packing correspondence continue to describe the real pools.
         for (primitive_index, primitive) in self.input.primitives().iter().copied().enumerate() {
             let (range, shape) =
                 control
@@ -310,6 +351,7 @@ impl<'input> GeometryConstruction<'input> {
                             )?,
                         ))
                     })
+                    .map_err(StoreRuntimeError::from)
                     .map_err(TypedStorageBuildError::Control)??;
             let mut previous_key: Option<(&AttributeSemantic, AttributeDomain)> = None;
             let mut inferred_vertices = 0;
@@ -349,6 +391,7 @@ impl<'input> GeometryConstruction<'input> {
                         }
                         Ok::<_, GeometryAuthoringSemanticError>(measured)
                     })
+                    .map_err(StoreRuntimeError::from)
                     .map_err(TypedStorageBuildError::Control)??;
                 previous_key = Some((attribute.semantic(), attribute.domain()));
                 if attribute.domain() == AttributeDomain::Vertex {
@@ -370,12 +413,11 @@ impl<'input> GeometryConstruction<'input> {
                     attribute.tangent_conventions(),
                     &mut control,
                 )?;
-                let payload = append_payload(
-                    &mut storage,
-                    plans,
+                let payload = retain_payload(
                     attribute.payload(),
                     attribute_index,
-                    &mut control,
+                    attribute_shape,
+                    control,
                 )?;
                 push(
                     &mut storage.attributes,
@@ -399,8 +441,7 @@ impl<'input> GeometryConstruction<'input> {
             if !shape.has_position
                 && matches!(primitive.indices(), Presence::Present(indices) if !indices.is_empty())
             {
-                inferred_vertices =
-                    infer_missing_position(primitive, inferred_vertices, &mut control)?;
+                inferred_vertices = infer_missing_position(primitive, inferred_vertices, control)?;
             }
             control
                 .run_unit(|| {
@@ -413,6 +454,7 @@ impl<'input> GeometryConstruction<'input> {
                         Ok(())
                     }
                 })
+                .map_err(StoreRuntimeError::from)
                 .map_err(TypedStorageBuildError::Control)??;
         }
         control
@@ -425,6 +467,7 @@ impl<'input> GeometryConstruction<'input> {
                     })
                 }
             })
+            .map_err(StoreRuntimeError::from)
             .map_err(TypedStorageBuildError::Control)??;
 
         for (primitive_index, primitive) in self.input.primitives().iter().copied().enumerate() {
@@ -444,30 +487,15 @@ impl<'input> GeometryConstruction<'input> {
                         position.is_some(),
                     )
                 })
+                .map_err(StoreRuntimeError::from)
                 .map_err(TypedStorageBuildError::Control)??;
-            let (polygon_boundaries, boundary_corners) = match primitive.topology() {
-                GeometryTopologyAuthoring::Polygons(values) => {
-                    let (range, sum) = append_boundaries(
-                        &mut storage.u32_values,
-                        plans[U32],
-                        primitive_index,
-                        values,
-                        &mut control,
-                    )?;
-                    (Some(range), Some(sum))
-                }
-                _ => (None, None),
-            };
-            let indices = storage.u32_values.append_authored_indices(
-                plans[U32],
-                primitive_index,
-                shape.vertex_count,
-                primitive.indices(),
-                &mut control,
-            )?;
+            let RetainedPrimitiveTopology {
+                payload: topology,
+                boundary_corners,
+            } = retain_topology(primitive_index, primitive, shape, control)?;
             ensure_room(&storage.primitives, plans[PRIMITIVES])?;
             control
-                .run_unit(|| -> GeometryBuildResult<(), C::Error> {
+                .run_unit(|| -> GeometryBuildResult<(), StoreRuntimeError<D>> {
                     if let Some(boundary_corners) = boundary_corners
                         && boundary_corners != shape.corner_count
                     {
@@ -484,18 +512,17 @@ impl<'input> GeometryConstruction<'input> {
                             vertex_count: shape.vertex_count,
                             corner_count: shape.corner_count,
                             face_count: shape.face_count,
-                            polygon_boundaries,
-                            indices: None,
                             material: primitive.material_assignment().map(|id| id.index()),
                             attributes: TableRange::new(
                                 primitive.attributes().offset() as usize,
                                 primitive.attributes().count() as usize,
                             ),
                         },
-                        indices,
+                        topology,
                     )?);
                     Ok(())
                 })
+                .map_err(StoreRuntimeError::from)
                 .map_err(TypedStorageBuildError::Control)??;
         }
 
@@ -536,6 +563,7 @@ impl<'input> GeometryConstruction<'input> {
                     }
                     Ok::<_, GeometryAuthoringSemanticError>(end)
                 })
+                .map_err(StoreRuntimeError::from)
                 .map_err(TypedStorageBuildError::Control)??;
             let name = append_name(&mut storage.names, plans[NAMES], mesh.name(), &mut control)?;
             push(
@@ -562,6 +590,7 @@ impl<'input> GeometryConstruction<'input> {
                     })
                 }
             })
+            .map_err(StoreRuntimeError::from)
             .map_err(TypedStorageBuildError::Control)??;
         for (index, instance) in self.input.mesh_instances().iter().copied().enumerate() {
             ensure_room(&storage.mesh_instances, plans[INSTANCES])?;
@@ -581,6 +610,7 @@ impl<'input> GeometryConstruction<'input> {
                     });
                     Ok::<_, GeometryAuthoringSemanticError>(())
                 })
+                .map_err(StoreRuntimeError::from)
                 .map_err(TypedStorageBuildError::Control)??;
         }
         let (bytes, allocations) = backing_totals([
@@ -589,10 +619,6 @@ impl<'input> GeometryConstruction<'input> {
             finish(&storage.attributes, plans[ATTRIBUTES])?,
             finish(&storage.mesh_instances, plans[INSTANCES])?,
             finish(&storage.names, plans[NAMES])?,
-            storage.f32_values.finish(plans[F32])?,
-            storage.f64_values.finish(plans[F64])?,
-            finish(&storage.u32_values, plans[U32])?,
-            finish(&storage.i32_values, plans[I32])?,
         ])?;
         Ok((storage, bytes, allocations))
     }
@@ -969,15 +995,21 @@ fn validate_cardinality(
     Ok(())
 }
 
-fn infer_missing_position<C: TypedStorageBuildControl>(
+fn infer_missing_position<O, PP, U, D>(
     primitive: GeometryPrimitiveAuthoring<'_>,
     mut inferred: u32,
-    control: &mut C,
-) -> GeometryBuildResult<u32, C::Error> {
+    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
+) -> GeometryBuildResult<u32, StoreRuntimeError<D>>
+where
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    D: Copy + Debug + Send + Sync + 'static,
+{
     if let Presence::Present(indices) = primitive.indices() {
         for chunk in indices.chunks(GeometryU32Pool::INDICES_PER_ACTION) {
-            inferred = control
-                .run_bounded_unit(chunk.len() as u16, || {
+            inferred = execution
+                .run_copy(chunk.len() as u16, || {
                     chunk.iter().try_fold(inferred, |maximum, index| {
                         index.checked_add(1).map(|count| maximum.max(count)).ok_or(
                             GeometryAuthoringSemanticError::CountDomainTooLarge {
@@ -986,23 +1018,20 @@ fn infer_missing_position<C: TypedStorageBuildControl>(
                         )
                     })
                 })
+                .map_err(StoreRuntimeError::from)
                 .map_err(TypedStorageBuildError::Control)??;
         }
     }
     Ok(inferred)
 }
 
-fn geometry_capacities(lengths: [u64; 9]) -> Result<[CapacityPlan; 9], StorePlanError> {
+fn geometry_capacities(lengths: [u64; 9]) -> Result<[CapacityPlan; 5], StorePlanError> {
     Ok([
         capacity::<StoredLogicalMesh>(lengths[MESHES])?,
         capacity::<StoredPrimitive>(lengths[PRIMITIVES])?,
         capacity::<StoredAttribute>(lengths[ATTRIBUTES])?,
         capacity::<StoredMeshInstance>(lengths[INSTANCES])?,
         capacity::<u8>(lengths[NAMES])?,
-        capacity::<f32>(lengths[F32])?,
-        capacity::<f64>(lengths[F64])?,
-        capacity::<u32>(lengths[U32])?,
-        capacity::<i32>(lengths[I32])?,
     ])
 }
 
@@ -1027,6 +1056,7 @@ fn geometry_work(lengths: [u64; 9], payload_work: u64) -> Result<u64, StorePlanE
 
 fn check_limits(
     lengths: [u64; 9],
+    topology_count: u64,
     payload_work: u64,
     relations: u64,
     limits: SceneValidationLimits,
@@ -1062,9 +1092,30 @@ fn check_limits(
         std::mem::size_of::<i32>(),
     ];
     let bytes = lengths.into_iter().zip(widths).try_fold(
-        usize_count(
-            std::mem::size_of::<GeometryStorage>(),
-            "typed geometry header",
+        checked_sum(
+            [
+                usize_count(
+                    std::mem::size_of::<GeometryStorage>(),
+                    "typed geometry header",
+                )?,
+                checked_mul(
+                    lengths[ATTRIBUTES],
+                    usize_count(
+                        std::mem::size_of::<StoredAttributePayload>(),
+                        "attribute payload header",
+                    )?,
+                    "geometry attribute payload headers",
+                )?,
+                checked_mul(
+                    topology_count,
+                    usize_count(
+                        std::mem::size_of::<StoredTopologyPayload>(),
+                        "topology payload header",
+                    )?,
+                    "geometry topology payload headers",
+                )?,
+            ],
+            "geometry initialized headers",
         )?,
         |sum, (count, width)| {
             checked_add(
@@ -1195,223 +1246,467 @@ fn ensure_room<T, E>(values: &Vec<T>, plan: CapacityPlan) -> BuildResult<(), E> 
     }
 }
 
-fn append_payload<C: TypedStorageBuildControl>(
-    storage: &mut GeometryStorage,
-    plans: [CapacityPlan; 9],
+fn map_build<D>(error: TypedStorageBuildError<StoreRuntimeError<D>>) -> StoreRuntimeError<D> {
+    match error {
+        TypedStorageBuildError::AllocationFailed => StoreRuntimeError::BatchAllocationFailed,
+        TypedStorageBuildError::Capacity(cause) => StoreRuntimeError::Plan(cause.into()),
+        TypedStorageBuildError::Invariant => StoreRuntimeError::ConstructionInvariantUnverified,
+        TypedStorageBuildError::Control(cause) => cause,
+    }
+}
+
+fn map_geometry_build<D>(
+    error: GeometryStorageBuildError<StoreRuntimeError<D>>,
+) -> StoreOutputStorageBuildError<GeometryAuthoringSemanticError, D> {
+    match error {
+        GeometryStorageBuildError::Storage(cause) => {
+            StoreOutputStorageBuildError::Runtime(map_build(cause))
+        }
+        GeometryStorageBuildError::Semantic(cause) => StoreOutputStorageBuildError::Rejected(cause),
+    }
+}
+
+fn retained_build_error<D>(
+    error: StoreOutputStorageBuildError<GeometryAuthoringSemanticError, D>,
+) -> GeometryStorageBuildError<StoreRuntimeError<D>> {
+    match error {
+        StoreOutputStorageBuildError::Runtime(cause) => {
+            TypedStorageBuildError::Control(cause).into()
+        }
+        StoreOutputStorageBuildError::Rejected(cause) => cause.into(),
+    }
+}
+
+fn retain_payload<O, PP, U, D>(
+    payload: GeometryAttributePayloadAuthoring<'_>,
+    attribute: usize,
+    shape: AttributeShape,
+    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
+) -> GeometryBuildResult<SharedRetainedStorage<StoredAttributePayload>, StoreRuntimeError<D>>
+where
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    D: Copy + Debug + Send + Sync + 'static,
+{
+    let plans = payload_capacities(payload, shape)
+        .map_err(StoreRuntimeError::Plan)
+        .map_err(TypedStorageBuildError::Control)?;
+    execution
+        .try_retain_storage(plans, shape.payload_work, 0, |control| {
+            write_payload(plans, payload, attribute, control).map_err(map_geometry_build)
+        })
+        .map_err(retained_build_error)
+}
+
+fn payload_capacities(
+    payload: GeometryAttributePayloadAuthoring<'_>,
+    shape: AttributeShape,
+) -> Result<[CapacityPlan; 3], StorePlanError> {
+    use GeometryAttributePayloadAuthoring as Payload;
+    let empty = capacity::<u8>(0)?;
+    macro_rules! sparse {
+        ($scalar:ty, $indices:expr, $values:expr, $default:expr) => {
+            [
+                capacity::<u32>($indices.len() as u64)?,
+                capacity::<$scalar>($values.len() as u64)?,
+                capacity::<$scalar>($default.len() as u64)?,
+            ]
+        };
+    }
+    Ok(match payload {
+        Payload::DenseF32 { .. } => [capacity::<f32>(shape.scalars[0])?, empty, empty],
+        Payload::DenseF64 { values, .. } => [capacity::<f64>(values.len() as u64)?, empty, empty],
+        Payload::DenseU32 { values, .. } => [capacity::<u32>(values.len() as u64)?, empty, empty],
+        Payload::DenseI32 { values, .. } => [capacity::<i32>(values.len() as u64)?, empty, empty],
+        Payload::SparseF32 {
+            indices,
+            values,
+            default,
+            ..
+        } => sparse!(f32, indices, values, default),
+        Payload::SparseF64 {
+            indices,
+            values,
+            default,
+            ..
+        } => sparse!(f64, indices, values, default),
+        Payload::SparseU32 {
+            indices,
+            values,
+            default,
+            ..
+        } => sparse!(u32, indices, values, default),
+        Payload::SparseI32 {
+            indices,
+            values,
+            default,
+            ..
+        } => sparse!(i32, indices, values, default),
+    })
+}
+
+fn write_payload<C: TypedStorageBuildControl>(
+    plans: [CapacityPlan; 3],
     payload: GeometryAttributePayloadAuthoring<'_>,
     attribute: usize,
     control: &mut C,
-) -> GeometryBuildResult<StoredAttributePayload, C::Error> {
+) -> GeometryBuildResult<(StoredAttributePayload, u64, u64), C::Error> {
     use GeometryAttributePayloadAuthoring as Payload;
-    Ok(match payload {
+    let written = match payload {
         Payload::DenseF32 {
             lanes,
             source_values,
             source_indices,
         } => {
-            let start = storage.f32_values.len();
+            let mut values = FiniteScalarPool::allocate(plans[0])?;
             match source_indices {
                 Presence::Absent => {
-                    append_finite(
-                        &mut storage.f32_values,
-                        plans[F32],
-                        source_values,
-                        attribute,
-                        0,
-                        control,
-                    )?;
+                    append_finite(&mut values, plans[0], source_values, attribute, 0, control)?;
                 }
-                Presence::Present(indices) => {
-                    // Projection destroys information. Qualify every source scalar first,
-                    // including tuples discarded by an empty or partial selector stream.
-                    for (chunk_index, chunk) in
-                        source_values.chunks(SOURCE_CHECK_SCALARS).enumerate()
-                    {
-                        let invalid = control
-                            .run_bounded_unit(chunk.len() as u16, || {
-                                chunk.iter().position(|value| !value.is_finite())
-                            })
-                            .map_err(TypedStorageBuildError::Control)?;
-                        if let Some(offset) = invalid {
-                            return Err(GeometryAuthoringSemanticError::NonFiniteAttributeValue {
-                                attribute,
-                                scalar: chunk_index * SOURCE_CHECK_SCALARS + offset,
-                            }
-                            .into());
-                        }
-                    }
-                    let source_count = scalar_element_count(attribute, lanes, source_values.len())?;
-                    for (element, index) in indices.iter().copied().enumerate() {
-                        control
-                            .run_bounded_unit(
-                                u16::from(lanes)
-                                    .checked_add(1)
-                                    .ok_or(TypedStorageBuildError::Invariant)?,
-                                || -> GeometryBuildResult<(), C::Error> {
-                                    if index >= source_count {
-                                        return Err(
-                                            GeometryAuthoringSemanticError::SourceProjectionOutOfRange {
-                                                attribute,
-                                                element,
-                                                index,
-                                                source_count,
-                                            }
-                                            .into(),
-                                        );
-                                    }
-                                    let offset = (index as usize)
-                                        .checked_mul(usize::from(lanes))
-                                        .ok_or(TypedStorageBuildError::Invariant)?;
-                                    let end = offset
-                                        .checked_add(usize::from(lanes))
-                                        .ok_or(TypedStorageBuildError::Invariant)?;
-                                    let values = source_values
-                                        .get(offset..end)
-                                        .ok_or(TypedStorageBuildError::Invariant)?;
-                                    match storage.f32_values.try_extend_tuple(values, plans[F32]) {
-                                        Ok(()) => Ok(()),
-                                        Err(FiniteWriteError::Capacity) => {
-                                            Err(TypedStorageBuildError::Invariant.into())
-                                        }
-                                        Err(FiniteWriteError::NonFinite { scalar }) => {
-                                            Err(GeometryAuthoringSemanticError::NonFiniteAttributeValue {
-                                                attribute,
-                                                scalar: offset
-                                                    .checked_add(scalar)
-                                                    .ok_or(TypedStorageBuildError::Invariant)?,
-                                            }
-                                            .into())
-                                        }
-                                    }
-                                },
-                            )
-                            .map_err(TypedStorageBuildError::Control)??;
-                    }
-                }
+                Presence::Present(indices) => append_projected_f32(
+                    &mut values,
+                    plans[0],
+                    source_values,
+                    indices,
+                    attribute,
+                    lanes,
+                    control,
+                )?,
             }
-            StoredAttributePayload::DenseF32(TableRange::new(
-                start,
-                storage.f32_values.len() - start,
-            ))
+            StoredAttributePayload::DenseF32(values)
         }
-        Payload::DenseF64 { values, .. } => StoredAttributePayload::DenseF64(append_finite(
-            &mut storage.f64_values,
-            plans[F64],
-            values,
-            attribute,
-            0,
-            control,
-        )?),
-        Payload::DenseU32 { values, .. } => StoredAttributePayload::DenseU32(
-            storage.u32_values.append(plans[U32], values, control)?,
-        ),
-        Payload::DenseI32 { values, .. } => StoredAttributePayload::DenseI32(append(
-            &mut storage.i32_values,
-            plans[I32],
-            values,
-            control,
-        )?),
+        Payload::DenseF64 { values: source, .. } => {
+            let mut values = FiniteScalarPool::allocate(plans[0])?;
+            append_finite(&mut values, plans[0], source, attribute, 0, control)?;
+            StoredAttributePayload::DenseF64(values)
+        }
+        Payload::DenseU32 { values: source, .. } => {
+            let mut values = allocate(plans[0])?;
+            append(&mut values, plans[0], source, control)?;
+            StoredAttributePayload::DenseU32(values)
+        }
+        Payload::DenseI32 { values: source, .. } => {
+            let mut values = allocate(plans[0])?;
+            append(&mut values, plans[0], source, control)?;
+            StoredAttributePayload::DenseI32(values)
+        }
         Payload::SparseF32 {
             logical_count,
-            indices,
-            values,
-            default,
+            indices: source_indices,
+            values: source,
+            default: source_default,
             ..
-        } => StoredAttributePayload::SparseF32 {
-            indices: append_sparse_indices(
-                &mut storage.u32_values,
-                plans[U32],
+        } => {
+            let mut indices = allocate(plans[0])?;
+            let mut values = FiniteScalarPool::allocate(plans[1])?;
+            let mut default = FiniteScalarPool::allocate(plans[2])?;
+            append_sparse_indices(
+                &mut indices,
+                plans[0],
                 attribute,
                 logical_count,
+                source_indices,
+                control,
+            )?;
+            append_finite(&mut values, plans[1], source, attribute, 0, control)?;
+            append_finite(
+                &mut default,
+                plans[2],
+                source_default,
+                attribute,
+                source.len(),
+                control,
+            )?;
+            StoredAttributePayload::SparseF32 {
                 indices,
-                control,
-            )?,
-            values: append_finite(
-                &mut storage.f32_values,
-                plans[F32],
                 values,
-                attribute,
-                0,
-                control,
-            )?,
-            default: append_finite(
-                &mut storage.f32_values,
-                plans[F32],
                 default,
-                attribute,
-                values.len(),
-                control,
-            )?,
-        },
+            }
+        }
         Payload::SparseF64 {
             logical_count,
-            indices,
-            values,
-            default,
+            indices: source_indices,
+            values: source,
+            default: source_default,
             ..
-        } => StoredAttributePayload::SparseF64 {
-            indices: append_sparse_indices(
-                &mut storage.u32_values,
-                plans[U32],
+        } => {
+            let mut indices = allocate(plans[0])?;
+            let mut values = FiniteScalarPool::allocate(plans[1])?;
+            let mut default = FiniteScalarPool::allocate(plans[2])?;
+            append_sparse_indices(
+                &mut indices,
+                plans[0],
                 attribute,
                 logical_count,
+                source_indices,
+                control,
+            )?;
+            append_finite(&mut values, plans[1], source, attribute, 0, control)?;
+            append_finite(
+                &mut default,
+                plans[2],
+                source_default,
+                attribute,
+                source.len(),
+                control,
+            )?;
+            StoredAttributePayload::SparseF64 {
                 indices,
-                control,
-            )?,
-            values: append_finite(
-                &mut storage.f64_values,
-                plans[F64],
                 values,
-                attribute,
-                0,
-                control,
-            )?,
-            default: append_finite(
-                &mut storage.f64_values,
-                plans[F64],
                 default,
-                attribute,
-                values.len(),
-                control,
-            )?,
-        },
+            }
+        }
         Payload::SparseU32 {
             logical_count,
-            indices,
-            values,
-            default,
+            indices: source_indices,
+            values: source,
+            default: source_default,
             ..
-        } => StoredAttributePayload::SparseU32 {
-            indices: append_sparse_indices(
-                &mut storage.u32_values,
-                plans[U32],
+        } => {
+            let mut indices = allocate(plans[0])?;
+            let mut values = allocate(plans[1])?;
+            let mut default = allocate(plans[2])?;
+            append_sparse_indices(
+                &mut indices,
+                plans[0],
                 attribute,
                 logical_count,
-                indices,
+                source_indices,
                 control,
-            )?,
-            values: storage.u32_values.append(plans[U32], values, control)?,
-            default: storage.u32_values.append(plans[U32], default, control)?,
-        },
+            )?;
+            append(&mut values, plans[1], source, control)?;
+            append(&mut default, plans[2], source_default, control)?;
+            StoredAttributePayload::SparseU32 {
+                indices,
+                values,
+                default,
+            }
+        }
         Payload::SparseI32 {
             logical_count,
+            indices: source_indices,
+            values: source,
+            default: source_default,
+            ..
+        } => {
+            let mut indices = allocate(plans[0])?;
+            let mut values = allocate(plans[1])?;
+            let mut default = allocate(plans[2])?;
+            append_sparse_indices(
+                &mut indices,
+                plans[0],
+                attribute,
+                logical_count,
+                source_indices,
+                control,
+            )?;
+            append(&mut values, plans[1], source, control)?;
+            append(&mut default, plans[2], source_default, control)?;
+            StoredAttributePayload::SparseI32 {
+                indices,
+                values,
+                default,
+            }
+        }
+    };
+    let (bytes, allocations) = match &written {
+        StoredAttributePayload::DenseF32(values) => values.finish(plans[0])?,
+        StoredAttributePayload::DenseF64(values) => values.finish(plans[0])?,
+        StoredAttributePayload::DenseU32(values) => finish(values, plans[0])?,
+        StoredAttributePayload::DenseI32(values) => finish(values, plans[0])?,
+        StoredAttributePayload::SparseF32 {
             indices,
             values,
             default,
-            ..
-        } => StoredAttributePayload::SparseI32 {
-            indices: append_sparse_indices(
-                &mut storage.u32_values,
-                plans[U32],
-                attribute,
-                logical_count,
-                indices,
-                control,
-            )?,
-            values: append(&mut storage.i32_values, plans[I32], values, control)?,
-            default: append(&mut storage.i32_values, plans[I32], default, control)?,
-        },
+        } => backing_totals([
+            finish(indices, plans[0])?,
+            values.finish(plans[1])?,
+            default.finish(plans[2])?,
+        ])?,
+        StoredAttributePayload::SparseF64 {
+            indices,
+            values,
+            default,
+        } => backing_totals([
+            finish(indices, plans[0])?,
+            values.finish(plans[1])?,
+            default.finish(plans[2])?,
+        ])?,
+        StoredAttributePayload::SparseU32 {
+            indices,
+            values,
+            default,
+        } => backing_totals([
+            finish(indices, plans[0])?,
+            finish(values, plans[1])?,
+            finish(default, plans[2])?,
+        ])?,
+        StoredAttributePayload::SparseI32 {
+            indices,
+            values,
+            default,
+        } => backing_totals([
+            finish(indices, plans[0])?,
+            finish(values, plans[1])?,
+            finish(default, plans[2])?,
+        ])?,
+    };
+    Ok((written, bytes, allocations))
+}
+
+struct RetainedPrimitiveTopology {
+    payload: Option<SharedRetainedStorage<StoredTopologyPayload>>,
+    boundary_corners: Option<u32>,
+}
+
+fn retain_topology<O, PP, U, D>(
+    primitive_index: usize,
+    primitive: GeometryPrimitiveAuthoring<'_>,
+    shape: PrimitiveShape,
+    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
+) -> GeometryBuildResult<RetainedPrimitiveTopology, StoreRuntimeError<D>>
+where
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    D: Copy + Debug + Send + Sync + 'static,
+{
+    let boundaries = match primitive.topology() {
+        GeometryTopologyAuthoring::Polygons(values) => Some(values),
+        _ => None,
+    };
+    if boundaries.is_none() && matches!(primitive.indices(), Presence::Absent) {
+        return Ok(RetainedPrimitiveTopology {
+            payload: None,
+            boundary_corners: None,
+        });
+    }
+    let boundary_count = boundaries.map_or(0, <[u32]>::len) as u64;
+    let index_count = match primitive.indices() {
+        Presence::Absent => 0,
+        Presence::Present(values) => values.len() as u64,
+    };
+    let count = boundary_count
+        .checked_add(index_count)
+        .ok_or(TypedStorageBuildError::Invariant)?;
+    let plan = capacity::<u32>(count)
+        .map_err(StoreRuntimeError::Plan)
+        .map_err(TypedStorageBuildError::Control)?;
+    let work = boundary_count
+        .checked_add(index_count.div_ceil(GeometryU32Pool::INDICES_PER_ACTION as u64))
+        .ok_or(TypedStorageBuildError::Invariant)?;
+    let mut boundary_corners = None;
+    let topology = execution
+        .try_retain_storage([plan], work, 0, |control| {
+            let built = (|| {
+                let mut values = GeometryU32Pool::allocate(plan)?;
+                let polygon_boundaries = if let Some(boundaries) = boundaries {
+                    let (range, sum) =
+                        append_boundaries(&mut values, plan, primitive_index, boundaries, control)?;
+                    boundary_corners = Some(sum);
+                    Some(range)
+                } else {
+                    None
+                };
+                let indices = values.append_authored_indices(
+                    plan,
+                    primitive_index,
+                    shape.vertex_count,
+                    primitive.indices(),
+                    control,
+                )?;
+                let (bytes, allocations) = finish(&values, plan)?;
+                Ok((
+                    StoredTopologyPayload {
+                        values,
+                        indices,
+                        polygon_boundaries,
+                    },
+                    bytes,
+                    allocations,
+                ))
+            })();
+            built.map_err(map_geometry_build)
+        })
+        .map_err(retained_build_error)?;
+    Ok(RetainedPrimitiveTopology {
+        payload: Some(topology),
+        boundary_corners,
     })
+}
+
+fn append_projected_f32<C: TypedStorageBuildControl>(
+    pool: &mut FiniteScalarPool<f32>,
+    plan: CapacityPlan,
+    source_values: &[f32],
+    indices: &[u32],
+    attribute: usize,
+    lanes: u8,
+    control: &mut C,
+) -> GeometryBuildResult<(), C::Error> {
+    // Projection destroys information. Qualify every source scalar first,
+    // including tuples discarded by an empty or partial selector stream.
+    for (chunk_index, chunk) in source_values.chunks(SOURCE_CHECK_SCALARS).enumerate() {
+        let invalid = control
+            .run_bounded_unit(chunk.len() as u16, || {
+                chunk.iter().position(|value| !value.is_finite())
+            })
+            .map_err(TypedStorageBuildError::Control)?;
+        if let Some(offset) = invalid {
+            return Err(GeometryAuthoringSemanticError::NonFiniteAttributeValue {
+                attribute,
+                scalar: chunk_index * SOURCE_CHECK_SCALARS + offset,
+            }
+            .into());
+        }
+    }
+    let source_count = scalar_element_count(attribute, lanes, source_values.len())?;
+    for (element, index) in indices.iter().copied().enumerate() {
+        control
+            .run_bounded_unit(
+                u16::from(lanes)
+                    .checked_add(1)
+                    .ok_or(TypedStorageBuildError::Invariant)?,
+                || -> GeometryBuildResult<(), C::Error> {
+                    if index >= source_count {
+                        return Err(GeometryAuthoringSemanticError::SourceProjectionOutOfRange {
+                            attribute,
+                            element,
+                            index,
+                            source_count,
+                        }
+                        .into());
+                    }
+                    let offset = (index as usize)
+                        .checked_mul(usize::from(lanes))
+                        .ok_or(TypedStorageBuildError::Invariant)?;
+                    let end = offset
+                        .checked_add(usize::from(lanes))
+                        .ok_or(TypedStorageBuildError::Invariant)?;
+                    let source_tuple = source_values
+                        .get(offset..end)
+                        .ok_or(TypedStorageBuildError::Invariant)?;
+                    match pool.try_extend_tuple(source_tuple, plan) {
+                        Ok(()) => Ok(()),
+                        Err(FiniteWriteError::Capacity) => {
+                            Err(TypedStorageBuildError::Invariant.into())
+                        }
+                        Err(FiniteWriteError::NonFinite { scalar }) => {
+                            Err(GeometryAuthoringSemanticError::NonFiniteAttributeValue {
+                                attribute,
+                                scalar: offset
+                                    .checked_add(scalar)
+                                    .ok_or(TypedStorageBuildError::Invariant)?,
+                            }
+                            .into())
+                        }
+                    }
+                },
+            )
+            .map_err(TypedStorageBuildError::Control)??;
+    }
+    Ok(())
 }
 
 fn append_finite<T: FiniteScalar, C: TypedStorageBuildControl>(
@@ -1446,7 +1741,7 @@ fn append_finite<T: FiniteScalar, C: TypedStorageBuildControl>(
 }
 
 fn append_sparse_indices<C: TypedStorageBuildControl>(
-    pool: &mut GeometryU32Pool,
+    pool: &mut Vec<u32>,
     plan: CapacityPlan,
     attribute: usize,
     logical_count: u32,
@@ -1476,9 +1771,8 @@ fn append_sparse_indices<C: TypedStorageBuildControl>(
                         }
                         .into());
                     }
-                    if !pool.try_push(index, plan) {
-                        return Err(TypedStorageBuildError::Invariant.into());
-                    }
+                    ensure_room(pool, plan)?;
+                    pool.push(index);
                     Ok(index)
                 })
                 .map_err(TypedStorageBuildError::Control)??,

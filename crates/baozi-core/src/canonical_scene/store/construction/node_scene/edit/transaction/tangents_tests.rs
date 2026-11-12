@@ -5,9 +5,9 @@ use crate::canonical_scene::store::typed_storage::deformation::{
     DeformationStorage, StoredMorphDelta, StoredMorphDeltaPayload, StoredMorphTarget,
     StoredMorphTargetIndex, StoredPrimitiveDeformation,
 };
-use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
+use crate::canonical_scene::store::typed_storage::geometry::fixtures::f64_bits;
 use crate::canonical_scene::store::typed_storage::{
-    GeometryStorage, StoredLogicalMesh, StoredPrimitive, StoredPrimitiveView, TableRange,
+    GeometryStorage, StoredLogicalMesh, StoredPrimitiveView, TableRange,
 };
 use crate::deform::MorphDeltaSemantic;
 
@@ -44,30 +44,23 @@ impl crate::canonical_scene::store::typed_storage::validation::TypedStorageValid
 }
 
 fn source() -> (GeometryStorage, DeformationStorage) {
-    let primitive: StoredPrimitive = StoredPrimitiveView {
+    let primitive = StoredPrimitiveView {
         topology: crate::geometry::TopologyKind::TriangleList,
         vertex_count: 3,
         corner_count: 3,
         face_count: 1,
-        polygon_boundaries: None,
-        indices: None,
         material: crate::MaterialAssignment::Unspecified,
         attributes: TableRange::new(0, 0),
-    }
-    .into();
+    };
     let geometry = GeometryStorage {
         logical_meshes: vec![StoredLogicalMesh {
             primitives: TableRange::new(0, 2),
             name: None,
         }],
-        primitives: vec![primitive; 2].into(),
+        primitives: (0..2).map(|_| primitive.into()).collect::<Vec<_>>().into(),
         attributes: Vec::new(),
         mesh_instances: Vec::new(),
         names: Vec::new(),
-        f32_values: FiniteScalarPool::fixture(&[]),
-        f64_values: FiniteScalarPool::fixture(&[]),
-        u32_values: Vec::new().into(),
-        i32_values: Vec::new(),
     };
     let deformation = DeformationStorage {
         skins: Vec::new(),
@@ -347,11 +340,7 @@ fn actual_candidate_width_rejects_each_f64_dependency_without_changing_the_sourc
                 .id();
             let generation = scene.generation();
             let geometry = scene.as_node_scene().read_geometry();
-            let bits: Vec<_> = geometry
-                .f64_values
-                .iter()
-                .map(|value| value.to_bits())
-                .collect();
+            let bits = f64_bits(geometry);
             let baseline = scene.as_node_scene().lineage().account().snapshot();
             for is_f64 in [false, true] {
                 let mut replacement = SceneGeometryReplacement::new(target);
@@ -392,16 +381,12 @@ fn actual_candidate_width_rejects_each_f64_dependency_without_changing_the_sourc
                         .iter()
                         .find(|a| a.semantic == semantic)
                         .unwrap();
-                    let StoredAttributePayload::DenseF64(range) = attribute.payload else {
+                    let StoredAttributePayload::DenseF64(values) = attribute.payload.as_ref()
+                    else {
                         panic!("generated vectors retain F64 width")
                     };
                     assert_eq!(
-                        range
-                            .get(&geometry.f64_values)
-                            .unwrap()
-                            .iter()
-                            .map(|v| v.to_bits())
-                            .collect::<Vec<_>>(),
+                        values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
                         if tangent {
                             tangents64.as_flattened()
                         } else {
@@ -427,14 +412,7 @@ fn actual_candidate_width_rejects_each_f64_dependency_without_changing_the_sourc
                     scene.primitive(target).unwrap().topology(),
                     crate::geometry::TopologyKind::TriangleList
                 );
-                assert_eq!(
-                    geometry
-                        .f64_values
-                        .iter()
-                        .map(|value| value.to_bits())
-                        .collect::<Vec<_>>(),
-                    bits
-                );
+                assert_eq!(f64_bits(geometry), bits);
                 assert_eq!(
                     scene
                         .as_node_scene()
@@ -509,7 +487,7 @@ fn unrelated_f64_uv_set_does_not_reject_f32_normal_or_tangent_candidates() {
             .find(|a| a.semantic == semantic)
             .unwrap();
         assert!(matches!(
-            attribute.payload,
+            attribute.payload.as_ref(),
             StoredAttributePayload::DenseF32(_)
         ));
         let unrelated = geometry
@@ -518,7 +496,7 @@ fn unrelated_f64_uv_set_does_not_reject_f32_normal_or_tangent_candidates() {
             .find(|a| a.semantic == StoredAttributeSemantic::Texcoord(8))
             .unwrap();
         assert!(matches!(
-            unrelated.payload,
+            unrelated.payload.as_ref(),
             StoredAttributePayload::DenseF64(_)
         ));
         drop(output);

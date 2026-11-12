@@ -106,7 +106,7 @@ fn assert_released(output: &Output, opened: u64, changed: usize, reconstructions
     );
     assert_eq!(
         output.metrics.postprocess_work_action_contract,
-        Some("typed-scene-preparation-actions/v15")
+        Some("typed-scene-preparation-actions/v16")
     );
     assert_eq!(output.metrics.opened_assets, opened);
     assert_eq!(output.metrics.changed_operations, changed);

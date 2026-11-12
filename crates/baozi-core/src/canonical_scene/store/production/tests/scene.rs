@@ -6,6 +6,9 @@ use crate::appearance::{
 };
 use crate::canonical_scene::store::typed_storage::animation::build::AnimationConstruction;
 use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConstruction;
+use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
+    finish_output, fixture_operation,
+};
 use crate::canonical_scene::store::typed_storage::profile::construction::ProfileConstruction;
 
 use super::super::{
@@ -425,13 +428,17 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     let geometry_work = geometry_construction.construction_work();
     let geometry_canonical_bytes = geometry_construction.canonical_bytes();
     let geometry_scratch_bytes = geometry_construction.scratch_bytes();
-    let geometry = geometry_construction
-        .build(node_batch.canonical_index_by_local(), &mut control)
-        .expect("empty geometry storage builds independently")
-        .0;
+    let mut geometry_operation = fixture_operation();
+    let geometry = geometry_operation
+        .with_output_execution(|execution| {
+            geometry_construction.retain(execution, node_batch.canonical_index_by_local())
+        })
+        .expect("empty geometry storage builds independently");
+    let (geometry_owner, _) = finish_output(geometry_operation, geometry);
+    let geometry = geometry_owner.as_ref();
     let deformation_batch = DeformationConstruction::measure(
         deformation_input,
-        &geometry,
+        geometry,
         node_batch.canonical_index_by_local(),
         defaults,
         &mut control,
@@ -653,7 +660,7 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     }
 
     drop(deformation);
-    drop(geometry);
+    drop(geometry_owner);
     drop(node_batch);
     assert_eq!(control.live.get(), 0);
     assert_eq!(control.current_bytes.get(), 0);

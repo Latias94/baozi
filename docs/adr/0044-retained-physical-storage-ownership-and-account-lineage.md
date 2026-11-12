@@ -167,6 +167,15 @@ For an aggregate containing shared children, central admission covers its handle
 before preparation acquires those existing child handles. Preparation and table construction consume
 the same admission. A returned failure destroys the prepared handles and backing vectors before
 releasing that admission. This is one storage ownership path, not a second domain allocator.
+
+Geometry's compact directory admits its five row/name capacities before preparing independently
+retained attribute and primitive-topology children. Each complete field has one existing shared
+owner; sparse selectors, values and defaults do not acquire separate owners. Parent totals exclude
+all separately charged child backings and headers. A derived directory shares actual unchanged
+children from its exact input and builds changed children through the same operation. It retains
+no ancestor geometry directory. Removing or replacing a field releases its original charge only
+after its last actual child handle drops, independently of surviving Position or index payloads.
+
 Both ownership forms use the same storage-first release and poison handling, including ordinary
 host unwind. A destructor failure preserves uncertain charges rather than reporting clean release.
 This also applies to partially initialized buffers and private candidates before publication.

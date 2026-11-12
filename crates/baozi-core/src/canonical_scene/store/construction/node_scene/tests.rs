@@ -775,11 +775,22 @@ fn many_primitives_materialize_into_one_typed_geometry_owner() {
         PRIMITIVE_COUNT
     );
     assert_eq!(
-        parts.scene.read_geometry().f32_values.len(),
+        parts.scene.read_geometry().attributes.iter().map(|attribute| {
+            match attribute.payload.as_ref() {
+                crate::canonical_scene::store::typed_storage::StoredAttributePayload::DenseF32(values) => values.len(),
+                _ => panic!("fixture Position retains its F32 field"),
+            }
+        }).sum::<usize>(),
         PRIMITIVE_COUNT * 3
     );
     assert_eq!(
-        parts.scene.read_geometry().u32_values.len(),
+        parts
+            .scene
+            .read_geometry()
+            .primitives
+            .iter()
+            .map(|primitive| primitive.indices().unwrap().len())
+            .sum::<usize>(),
         PRIMITIVE_COUNT
     );
     let profile = parts.scene.tables.profile.state.as_ref();

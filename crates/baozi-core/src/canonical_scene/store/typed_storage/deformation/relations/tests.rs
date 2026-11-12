@@ -2,6 +2,7 @@ use super::*;
 use crate::attribute::AttributeDomain;
 use crate::canonical_scene::store::production::input::deformation::MorphTargetIdentity;
 use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
+use crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryFixtures;
 use crate::canonical_scene::store::typed_storage::{
     StoredAttribute, StoredAttributePayload, StoredAttributeSemantic, StoredLogicalMesh,
     StoredLogicalMeshIndex, StoredMeshInstance, StoredNode, StoredTangentConventions,
@@ -94,8 +95,9 @@ fn fixture() -> Fixture {
         children: vec![StoredNodeIndex(1), StoredNodeIndex(2)],
         names: Vec::new(),
     };
+    let mut fixtures = GeometryFixtures::new();
     let mut geometry = empty_geometry();
-    for (index, (vertices, start)) in [(3, 0), (0, 30), (1, 30)].into_iter().enumerate() {
+    for (index, vertices) in [3, 0, 1].into_iter().enumerate() {
         let attribute_start = geometry.attributes.len();
         geometry.attributes.push(StoredAttribute {
             semantic: StoredAttributeSemantic::Position,
@@ -103,10 +105,9 @@ fn fixture() -> Fixture {
             domain: AttributeDomain::Vertex,
             lanes: 3,
             element_count: vertices,
-            payload: StoredAttributePayload::DenseF32(TableRange::new(
-                start,
-                vertices as usize * 3,
-            )),
+            payload: fixtures.field(StoredAttributePayload::DenseF32(FiniteScalarPool::fixture(
+                &[0.0; 9][..vertices as usize * 3],
+            ))),
         });
         if index == 0 {
             geometry.attributes.extend([
@@ -116,7 +117,9 @@ fn fixture() -> Fixture {
                     domain: AttributeDomain::Vertex,
                     lanes: 3,
                     element_count: vertices,
-                    payload: StoredAttributePayload::DenseF32(TableRange::new(9, 9)),
+                    payload: fixtures.field(StoredAttributePayload::DenseF32(
+                        FiniteScalarPool::fixture(&[0.0; 9]),
+                    )),
                 },
                 StoredAttribute {
                     semantic: StoredAttributeSemantic::Tangent,
@@ -124,11 +127,13 @@ fn fixture() -> Fixture {
                     domain: AttributeDomain::Vertex,
                     lanes: 4,
                     element_count: vertices,
-                    payload: StoredAttributePayload::DenseF32(TableRange::new(18, 12)),
+                    payload: fixtures.field(StoredAttributePayload::DenseF32(
+                        FiniteScalarPool::fixture(&[0.0; 12]),
+                    )),
                 },
             ]);
         }
-        geometry.primitives.push(
+        geometry.primitives.push(fixtures.primitive(
             crate::canonical_scene::store::typed_storage::StoredPrimitiveView {
                 topology: if index == 2 {
                     TopologyKind::Points
@@ -138,18 +143,16 @@ fn fixture() -> Fixture {
                 vertex_count: vertices,
                 corner_count: vertices,
                 face_count: u32::from(vertices != 0),
-                polygon_boundaries: None,
-                indices: None,
                 material: crate::MaterialAssignment::Unspecified,
                 attributes: TableRange::new(
                     attribute_start,
                     geometry.attributes.len() - attribute_start,
                 ),
-            }
-            .into(),
-        );
+            },
+            None,
+            None,
+        ));
     }
-    geometry.f32_values = FiniteScalarPool::fixture(&[0.0; 33]);
     geometry.logical_meshes = vec![
         StoredLogicalMesh {
             primitives: TableRange::new(0, 2),
@@ -317,7 +320,7 @@ fn fixture() -> Fixture {
     Fixture {
         storage,
         nodes,
-        geometry,
+        geometry: fixtures.finish(geometry).data,
     }
 }
 
@@ -350,10 +353,6 @@ fn empty_geometry() -> GeometryStorage {
         attributes: Vec::new(),
         mesh_instances: Vec::new(),
         names: Vec::new(),
-        f32_values: FiniteScalarPool::fixture(&[]),
-        f64_values: FiniteScalarPool::fixture(&[]),
-        u32_values: Vec::new().into(),
-        i32_values: Vec::new(),
     }
 }
 

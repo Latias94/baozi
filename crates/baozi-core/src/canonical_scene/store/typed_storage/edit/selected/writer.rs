@@ -1,412 +1,823 @@
-//! Structural planning and bounded writes into the builder's geometry.
+//! Retain the compact current directory and only the fields whose values actually change.
 
-use super::super::super::indices::{GeometryU32Pool, PrimitiveIndices};
+use super::super::super::build::{backing_totals, finish};
+use super::super::super::finite::{FiniteScalar, FiniteScalarPool};
+use super::super::super::indices::{GeometryU32Pool, StoredTopologyPayload};
 use super::*;
 
-pub(super) enum Mode<'a> {
-    Plan,
-    Build(&'a mut GeometryStorage, &'a [CapacityPlan; 9]),
+pub(super) struct Writer<'borrow, 'op, O, PP, U, D>
+where
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    D: Copy + Debug + Send + Sync + 'static,
+{
+    output: GeometryStorage,
+    capacities: [CapacityPlan; 5],
+    execution: &'borrow mut StoreOutputExecution<'op, O, PP, U, D>,
 }
 
-pub(super) struct Writer<'a, C> {
-    mode: Mode<'a>,
-    control: &'a mut C,
-    pub(super) counts: [usize; 9],
-    /// Exact materialization actions, including future actions during planning.
-    /// Only work actually performed by the planner enters its control's consumed prefix.
-    pub(super) build_work: u64,
-}
+impl<'borrow, 'op, O, PP, U, D> Writer<'borrow, 'op, O, PP, U, D>
+where
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    D: Copy + Debug + Send + Sync + 'static,
+{
+    pub(super) fn new(
+        capacities: [CapacityPlan; 5],
+        execution: &'borrow mut StoreOutputExecution<'op, O, PP, U, D>,
+    ) -> EditResult<Self, StoreRuntimeError<D>> {
+        Ok(Self {
+            output: GeometryStorage {
+                logical_meshes: super::super::allocate(capacities[0])?,
+                primitives: super::super::super::geometry::PrimitiveTable::allocate(capacities[1])?,
+                attributes: super::super::allocate(capacities[2])?,
+                mesh_instances: super::super::allocate(capacities[3])?,
+                names: super::super::allocate(capacities[4])?,
+            },
+            capacities,
+            execution,
+        })
+    }
 
-impl<'a, C: TypedStorageBuildControl> Writer<'a, C> {
-    pub(super) fn new(mode: Mode<'a>, control: &'a mut C) -> Self {
-        Self {
-            mode,
-            control,
-            counts: [0; 9],
-            build_work: 0,
+    pub(super) fn build(
+        mut self,
+        plan: GeometrySelectionPlan<'_>,
+    ) -> EditResult<(GeometryStorage, u64, u64), StoreRuntimeError<D>> {
+        let mut selected = 0;
+        for (row, primitive) in plan.source.primitives.iter().enumerate() {
+            let edit = plan.edits.get(selected).filter(|_| {
+                plan.mappings
+                    .get(selected)
+                    .is_some_and(|mapping| mapping.row == row)
+            });
+            let attributes = primitive
+                .attributes
+                .get(&plan.source.attributes)
+                .ok_or(TypedStorageBuildError::Invariant)?;
+            let start = self.output.attributes.len();
+            for attribute in AttributeOutputs::new(attributes, edit) {
+                self.attribute(plan.source, attribute, edit)?;
+            }
+            if edit.is_some() {
+                let mapping = plan.mapping(selected);
+                if mapping.output_start != start
+                    || mapping.output_count != self.output.attributes.len() - start
+                {
+                    return Err(TypedStorageBuildError::Invariant);
+                }
+                selected += 1;
+            }
+            self.primitive(
+                primitive,
+                edit.and_then(|edit| edit.origins),
+                TableRange::new(start, self.output.attributes.len() - start),
+            )?;
         }
-    }
-
-    pub(super) fn action<R>(&mut self, action: impl FnOnce() -> R) -> EditResult<R, C::Error> {
-        self.build_work = self.build_work.checked_add(1).ok_or_else(overflow)?;
-        self.control
-            .run_unit(action)
-            .map_err(TypedStorageBuildError::Control)
-    }
-
-    pub(super) fn planning(&self) -> bool {
-        matches!(self.mode, Mode::Plan)
-    }
-
-    /// Account for a validated span without visiting its values. Projection work belongs to
-    /// materialization; this admitted action only calculates its capacity and work envelope.
-    pub(super) fn plan_span(
-        &mut self,
-        pool: usize,
-        length: usize,
-        projection_work: u64,
-    ) -> EditResult<bool, C::Error> {
-        let work = (length as u64)
-            .checked_add(projection_work)
-            .ok_or_else(overflow)?;
-        self.plan_span_work(pool, length, work)
-    }
-
-    pub(super) fn plan_span_work(
-        &mut self,
-        pool: usize,
-        length: usize,
-        build_work: u64,
-    ) -> EditResult<bool, C::Error> {
-        if !self.planning() {
-            return Ok(false);
+        if selected != plan.edits.len() {
+            return Err(TypedStorageBuildError::Invariant);
         }
-        self.control
+        for &mesh in &plan.source.logical_meshes {
+            let name = mesh
+                .name
+                .map(|name| self.name(plan.source, name))
+                .transpose()?;
+            push_value(
+                &mut self.output.logical_meshes,
+                self.capacities[0],
+                StoredLogicalMesh { name, ..mesh },
+                self.execution,
+            )?;
+        }
+        for &instance in &plan.source.mesh_instances {
+            push_value(
+                &mut self.output.mesh_instances,
+                self.capacities[3],
+                instance,
+                self.execution,
+            )?;
+        }
+        let (bytes, allocations) = backing_totals([
+            finish(&self.output.logical_meshes, self.capacities[0])?,
+            finish(&self.output.primitives, self.capacities[1])?,
+            finish(&self.output.attributes, self.capacities[2])?,
+            finish(&self.output.mesh_instances, self.capacities[3])?,
+            finish(&self.output.names, self.capacities[4])?,
+        ])?;
+        Ok((self.output, bytes, allocations))
+    }
+
+    fn attribute(
+        &mut self,
+        source: &GeometryStorage,
+        attribute: AttributeOutput<'_>,
+        edit: Option<&SceneGeometryReplacement<'_>>,
+    ) -> EditResult<(), StoreRuntimeError<D>> {
+        let attribute = match attribute {
+            AttributeOutput::Source(attribute) => {
+                let origins = projection_origins(attribute, edit);
+                let element_count = origins.map_or(Ok(attribute.element_count), |origins| {
+                    u32::try_from(projected_count(attribute.domain, origins)?)
+                        .map_err(|_| overflow())
+                })?;
+                let payload = if let Some(origins) = origins {
+                    PayloadProjection::try_new(attribute, origins, self.execution)?
+                        .retain(self.execution)
+                        .map_err(TypedStorageBuildError::Control)?
+                } else {
+                    // Exact field ownership, not provenance ancestry, decides sharing.
+                    self.execution
+                        .try_share_storage(&attribute.payload)
+                        .map_err(TypedStorageBuildError::Control)?
+                };
+                let semantic = match attribute.semantic {
+                    Semantic::Custom(name) => Semantic::Custom(self.name(source, name)?),
+                    semantic => semantic,
+                };
+                let mut tangent_conventions = attribute.tangent_conventions;
+                if let Some(conventions) = &mut tangent_conventions {
+                    if let StoredTangentBasis::Namespaced { name, .. } = &mut conventions.basis {
+                        *name = self.name(source, *name)?;
+                    }
+                    if let StoredTangentEncoding::Namespaced { name, .. } =
+                        &mut conventions.encoding
+                    {
+                        *name = self.name(source, *name)?;
+                    }
+                }
+                StoredAttribute {
+                    semantic,
+                    tangent_conventions,
+                    domain: attribute.domain,
+                    lanes: attribute.lanes,
+                    element_count,
+                    payload,
+                }
+            }
+            AttributeOutput::Normal(values) => StoredAttribute {
+                semantic: Semantic::Normal,
+                tangent_conventions: None,
+                domain: AttributeDomain::Corner,
+                lanes: 3,
+                element_count: u32::try_from(values.len()).map_err(|_| overflow())?,
+                payload: retain_generated(values, self.execution)
+                    .map_err(TypedStorageBuildError::Control)?,
+            },
+            AttributeOutput::Tangent(values) => StoredAttribute {
+                semantic: Semantic::Tangent,
+                tangent_conventions: Some(StoredTangentConventions {
+                    basis: StoredTangentBasis::TriangleUvDerivative,
+                    encoding: StoredTangentEncoding::SignInW,
+                }),
+                domain: AttributeDomain::Corner,
+                lanes: 4,
+                element_count: u32::try_from(values.len()).map_err(|_| overflow())?,
+                payload: retain_generated(values, self.execution)
+                    .map_err(TypedStorageBuildError::Control)?,
+            },
+        };
+        push_value(
+            &mut self.output.attributes,
+            self.capacities[2],
+            attribute,
+            self.execution,
+        )
+    }
+
+    fn primitive(
+        &mut self,
+        source: &StoredPrimitive,
+        origins: Option<SceneTriangleOrigins<'_>>,
+        attributes: TableRange<StoredAttribute>,
+    ) -> EditResult<(), StoreRuntimeError<D>> {
+        let mut row = StoredPrimitiveView {
+            attributes,
+            ..source.view()
+        };
+        let topology = if let Some(origins) = origins {
+            let count = origins
+                .triangles
+                .len()
+                .checked_mul(3)
+                .ok_or_else(overflow)?;
+            row.topology = TopologyKind::TriangleList;
+            row.corner_count = u32::try_from(count).map_err(|_| overflow())?;
+            row.face_count = u32::try_from(origins.triangles.len()).map_err(|_| overflow())?;
+            Some(
+                retain_topology(source, origins, self.execution)
+                    .map_err(TypedStorageBuildError::Control)?,
+            )
+        } else {
+            source
+                .topology_payload()
+                .map(|payload| self.execution.try_share_storage(payload))
+                .transpose()
+                .map_err(TypedStorageBuildError::Control)?
+        };
+        self.execution
             .run_unit(|| {
-                let end = self.counts[pool].checked_add(length).ok_or_else(overflow)?;
-                let work = self
-                    .build_work
-                    .checked_add(build_work)
-                    .ok_or_else(overflow)?;
-                self.counts[pool] = end;
-                self.build_work = work;
-                Ok(true)
+                let primitive = StoredPrimitive::new(row, topology)?;
+                if self.output.primitives.len() >= self.capacities[1].desired_capacity()
+                    || self.output.primitives.len() == self.output.primitives.capacity()
+                {
+                    return Err(TypedStorageBuildError::Invariant);
+                }
+                self.output.primitives.push(primitive);
+                Ok(())
             })
+            .map_err(StoreRuntimeError::from)
             .map_err(TypedStorageBuildError::Control)?
     }
 
-    pub(super) fn indices(
-        &mut self,
-        vertex_count: u32,
-        values: Option<(usize, impl Iterator<Item = EditResult<u32, C::Error>>)>,
-    ) -> EditResult<Option<PrimitiveIndices>, C::Error> {
-        let Some((length, values)) = values else {
-            return Ok(None);
-        };
-        let start = self.counts[7];
-        let indices = if self.plan_span(7, length, 0)? {
-            None
-        } else if let Mode::Build(output, capacities) = &mut self.mode {
-            let indices = output.u32_values.append_indices(
-                capacities[7],
-                vertex_count,
-                values,
-                self.control,
-            )?;
-            self.build_work = self
-                .build_work
-                .checked_add(indices.len() as u64)
-                .ok_or_else(overflow)?;
-            self.counts[7] = start.checked_add(indices.len()).ok_or_else(overflow)?;
-            Some(indices)
-        } else {
-            return Err(TypedStorageBuildError::Invariant);
-        };
-        Ok(indices)
-    }
-
-    pub(super) fn primitive(
-        &mut self,
-        row: StoredPrimitiveView,
-        indices: Option<PrimitiveIndices>,
-    ) -> EditResult<(), C::Error> {
-        if self.plan_span(1, 1, 0)? {
-            return Ok(());
-        }
-        let index = self.counts[1];
-        let mode = &mut self.mode;
-        self.build_work = self.build_work.checked_add(1).ok_or_else(overflow)?;
-        self.control
-            .run_unit(|| {
-                match mode {
-                    Mode::Plan => return Err(TypedStorageBuildError::Invariant),
-                    Mode::Build(output, capacities) => {
-                        let primitive = StoredPrimitive::new(row, indices)?;
-                        if output.primitives.len() >= capacities[1].desired_capacity()
-                            || output.primitives.len() == output.primitives.capacity()
-                        {
-                            return Err(TypedStorageBuildError::Invariant);
-                        }
-                        output.primitives.push(primitive);
-                    }
-                }
-                Ok(())
-            })
-            .map_err(TypedStorageBuildError::Control)??;
-        self.counts[1] = index.checked_add(1).ok_or_else(overflow)?;
-        Ok(())
-    }
-
-    pub(super) fn inherited_indices(
-        &mut self,
-        source: &GeometryStorage,
-        row: usize,
-    ) -> EditResult<Option<PrimitiveIndices>, C::Error> {
-        let primitive = source
-            .primitives
-            .get(row)
-            .ok_or(TypedStorageBuildError::Invariant)?;
-        let Some(indices) = primitive.indices else {
-            return Ok(None);
-        };
-        let length = indices.len();
-        let work = length.div_ceil(GeometryU32Pool::INDICES_PER_ACTION) as u64;
-        let start = self.counts[7];
-        let indices = if self.plan_span_work(7, length, work)? {
-            None
-        } else if let Mode::Build(output, capacities) = &mut self.mode {
-            let indices = output.u32_values.append_inherited_indices(
-                capacities[7],
-                source,
-                row,
-                self.control,
-            )?;
-            self.build_work = self.build_work.checked_add(work).ok_or_else(overflow)?;
-            self.counts[7] = start.checked_add(length).ok_or_else(overflow)?;
-            indices
-        } else {
-            return Err(TypedStorageBuildError::Invariant);
-        };
-        Ok(indices)
-    }
-
-    pub(super) fn name(
+    fn name(
         &mut self,
         source: &GeometryStorage,
         name: TextRange,
-    ) -> EditResult<TextRange, C::Error> {
-        let start = self.counts[4];
+    ) -> EditResult<TextRange, StoreRuntimeError<D>> {
         let bytes = name
             .0
             .get(&source.names)
             .ok_or(TypedStorageBuildError::Invariant)?;
-        if !self.plan_span(4, bytes.len(), 0)? {
-            for &byte in bytes {
-                self.byte(byte)?;
-            }
+        let start = self.output.names.len();
+        for &byte in bytes {
+            self.execution
+                .run_string_unit(|| {
+                    if self.output.names.len() >= self.capacities[4].desired_capacity()
+                        || self.output.names.len() == self.output.names.capacity()
+                    {
+                        return Err(TypedStorageBuildError::Invariant);
+                    }
+                    self.output.names.push(byte);
+                    Ok(())
+                })
+                .map_err(StoreRuntimeError::from)
+                .map_err(TypedStorageBuildError::Control)??;
         }
-        Ok(TextRange(TableRange::new(start, self.counts[4] - start)))
+        Ok(TextRange(TableRange::new(start, bytes.len())))
     }
+}
 
-    pub(super) fn sparse_index(
-        &mut self,
-        value: u32,
-        element_count: u32,
-        previous: &mut Option<u32>,
-    ) -> EditResult<(), C::Error> {
-        let index = self.counts[7];
-        self.build_work = self.build_work.checked_add(1).ok_or_else(overflow)?;
-        let mode = &mut self.mode;
-        self.control
-            .run_unit(|| {
-                if value >= element_count || previous.is_some_and(|prior| prior >= value) {
-                    return Err(TypedStorageBuildError::Invariant);
-                }
-                let Mode::Build(output, capacities) = mode else {
-                    return Err(TypedStorageBuildError::Invariant);
-                };
-                if !output.u32_values.try_push(value, capacities[7]) {
-                    return Err(TypedStorageBuildError::Invariant);
-                }
-                *previous = Some(value);
-                Ok(())
-            })
-            .map_err(TypedStorageBuildError::Control)??;
-        self.counts[7] = index.checked_add(1).ok_or_else(overflow)?;
-        Ok(())
-    }
+fn retain_topology<O, PP, U, D>(
+    source: &StoredPrimitive,
+    origins: SceneTriangleOrigins<'_>,
+    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
+) -> Result<SharedRetainedStorage<StoredTopologyPayload>, StoreRuntimeError<D>>
+where
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    D: Copy + Debug + Send + Sync + 'static,
+{
+    let count = origins
+        .triangles
+        .len()
+        .checked_mul(3)
+        .ok_or(StoreRuntimeError::AccountingOverflow)?;
+    let plan = capacity::<u32, StoreRuntimeError<D>>(count).map_err(map_build)?;
+    let work = u64::try_from(count).map_err(|_| StoreRuntimeError::AccountingOverflow)?;
+    execution
+        .try_retain_storage::<_, std::convert::Infallible, 1>([plan], work, 0, |control| {
+            let mut build = || {
+                let mut values = GeometryU32Pool::allocate(plan)?;
+                let indices = values.append_indices(
+                    plan,
+                    source.vertex_count,
+                    origins.triangles.iter().flatten().map(|&corner| {
+                        source.indices().map_or(Ok(corner), |indices| {
+                            indices
+                                .get(corner as usize)
+                                .copied()
+                                .ok_or(TypedStorageBuildError::Invariant)
+                        })
+                    }),
+                    control,
+                )?;
+                let (bytes, allocations) = finish(&values, plan)?;
+                Ok((
+                    StoredTopologyPayload {
+                        values,
+                        indices: Some(indices),
+                        polygon_boundaries: None,
+                    },
+                    bytes,
+                    allocations,
+                ))
+            };
+            build().map_err(|cause| StoreOutputStorageBuildError::Runtime(map_build(cause)))
+        })
+        .map_err(StoreOutputStorageBuildError::into_runtime)
+}
 
-    pub(super) fn boundaries(
-        &mut self,
-        source: &GeometryStorage,
-        primitive: &StoredPrimitive,
-    ) -> EditResult<Option<TableRange<u32>>, C::Error> {
-        let Some(range) = primitive.polygon_boundaries else {
-            return Ok(None);
+/// A complete changed field. No source owner is retained by this construction description.
+pub(super) struct PayloadProjection<'a> {
+    source: &'a StoredAttribute,
+    origins: SceneTriangleOrigins<'a>,
+    count: usize,
+    capacities: [CapacityPlan; 3],
+    factory_work: u64,
+    preparation_work: u64,
+}
+
+impl<'a> PayloadProjection<'a> {
+    pub(super) fn try_new<C: TypedStorageBuildControl>(
+        source: &'a StoredAttribute,
+        origins: SceneTriangleOrigins<'a>,
+        control: &mut C,
+    ) -> EditResult<Self, C::Error> {
+        let count = projected_count(source.domain, origins)?;
+        let lanes = usize::from(source.lanes);
+        let scalar_count = count.checked_mul(lanes).ok_or_else(overflow)?;
+        let mut preparation_work = 0_u64;
+        let mut entries = 0_usize;
+        let mut sparse = false;
+        let mut defaults = 0;
+        macro_rules! shape {
+            ($indices:expr, $default:expr) => {{
+                sparse = true;
+                defaults = $default.len();
+                let mut face = 0;
+                for destination in 0..count {
+                    let index =
+                        source_element(source.domain, origins, destination, &mut face, control)?;
+                    let (found, work) = lookup($indices, index, control)?;
+                    preparation_work = preparation_work
+                        .checked_add(1)
+                        .and_then(|work_so_far| work_so_far.checked_add(work))
+                        .ok_or_else(overflow)?;
+                    if found.is_some() {
+                        entries = entries.checked_add(1).ok_or_else(overflow)?;
+                    }
+                }
+            }};
+        }
+        match source.payload.as_ref() {
+            Payload::DenseF32(_)
+            | Payload::DenseF64(_)
+            | Payload::DenseU32(_)
+            | Payload::DenseI32(_) => {}
+            Payload::SparseF32 {
+                indices, default, ..
+            } => shape!(indices, default),
+            Payload::SparseF64 {
+                indices, default, ..
+            } => shape!(indices, default),
+            Payload::SparseU32 {
+                indices, default, ..
+            } => shape!(indices, default),
+            Payload::SparseI32 {
+                indices, default, ..
+            } => shape!(indices, default),
+        }
+        let values = if sparse {
+            entries.checked_mul(lanes).ok_or_else(overflow)?
+        } else {
+            scalar_count
         };
-        let values = range
-            .get(&source.u32_values)
-            .ok_or(TypedStorageBuildError::Invariant)?;
-        let start = self.counts[7];
-        if !self.plan_span(7, values.len(), 0)? {
-            let mut corners = 0_u32;
-            for &value in values {
-                let mode = &mut self.mode;
-                self.build_work = self.build_work.checked_add(1).ok_or_else(overflow)?;
-                self.control
-                    .run_unit(|| {
-                        if value < 3 {
-                            return Err(TypedStorageBuildError::Invariant);
+        macro_rules! scalar_plans {
+            ($ty:ty) => {
+                (
+                    capacity::<$ty, C::Error>(values)?,
+                    capacity::<$ty, C::Error>(defaults)?,
+                )
+            };
+        }
+        let (value_plan, default_plan) = match source.payload.as_ref() {
+            Payload::DenseF32(_) | Payload::SparseF32 { .. } => scalar_plans!(f32),
+            Payload::DenseF64(_) | Payload::SparseF64 { .. } => scalar_plans!(f64),
+            Payload::DenseU32(_) | Payload::SparseU32 { .. } => scalar_plans!(u32),
+            Payload::DenseI32(_) | Payload::SparseI32 { .. } => scalar_plans!(i32),
+        };
+        let factory_work = if sparse {
+            preparation_work
+                .checked_mul(2)
+                .and_then(|work| work.checked_add(entries as u64))
+                .and_then(|work| work.checked_add(values as u64))
+                .and_then(|work| work.checked_add(defaults as u64))
+                .ok_or_else(overflow)?
+        } else {
+            (count as u64)
+                .checked_add(values as u64)
+                .ok_or_else(overflow)?
+        };
+        Ok(Self {
+            source,
+            origins,
+            count,
+            capacities: [
+                capacity::<u32, C::Error>(entries)?,
+                value_plan,
+                default_plan,
+            ],
+            factory_work,
+            preparation_work,
+        })
+    }
+
+    pub(super) fn retention_work<E>(&self) -> EditResult<u64, E> {
+        self.factory_work
+            .checked_add(self.preparation_work)
+            .ok_or_else(overflow)
+    }
+
+    fn retain<O, PP, U, D>(
+        self,
+        execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
+    ) -> Result<SharedRetainedStorage<Payload>, StoreRuntimeError<D>>
+    where
+        O: OperationOwner,
+        PP: ProgressPhase,
+        U: ProgressUnit,
+        D: Copy + Debug + Send + Sync + 'static,
+    {
+        execution
+            .try_retain_storage::<_, std::convert::Infallible, 3>(
+                self.capacities,
+                self.factory_work,
+                0,
+                |control| {
+                    self.build(control)
+                        .map_err(|cause| StoreOutputStorageBuildError::Runtime(map_build(cause)))
+                },
+            )
+            .map_err(StoreOutputStorageBuildError::into_runtime)
+    }
+
+    fn build<C: TypedStorageBuildControl>(
+        self,
+        control: &mut C,
+    ) -> EditResult<(Payload, u64, u64), C::Error> {
+        let [index_plan, value_plan, default_plan] = self.capacities;
+        let lanes = usize::from(self.source.lanes);
+        macro_rules! dense {
+            ($source:expr, $allocate:expr, $push:ident, $finish:expr, $variant:ident) => {{
+                let mut values = $allocate;
+                let mut face = 0;
+                for destination in 0..self.count {
+                    let index = source_element(
+                        self.source.domain,
+                        self.origins,
+                        destination,
+                        &mut face,
+                        control,
+                    )?;
+                    let start = index.checked_mul(lanes).ok_or_else(overflow)?;
+                    for &value in $source
+                        .get(start..start.checked_add(lanes).ok_or_else(overflow)?)
+                        .ok_or(TypedStorageBuildError::Invariant)?
+                    {
+                        $push(&mut values, value_plan, value, control)?;
+                    }
+                }
+                let totals = ($finish)(&values, value_plan)?;
+                (Payload::$variant(values), totals.0, totals.1)
+            }};
+        }
+        macro_rules! sparse {
+            ($source_indices:expr, $source_values:expr, $source_default:expr,
+             $allocate_values:expr, $allocate_default:expr, $push:ident, $finish:expr, $variant:ident) => {{
+                let mut indices = super::super::allocate(index_plan)?;
+                let mut values = $allocate_values;
+                let mut default = $allocate_default;
+                let mut face = 0;
+                let mut previous = None;
+                for destination in 0..self.count {
+                    let source = source_element(
+                        self.source.domain,
+                        self.origins,
+                        destination,
+                        &mut face,
+                        control,
+                    )?;
+                    if lookup($source_indices, source, control)?.0.is_some() {
+                        append_selector(
+                            &mut indices,
+                            index_plan,
+                            u32::try_from(destination).map_err(|_| overflow())?,
+                            u32::try_from(self.count).map_err(|_| overflow())?,
+                            &mut previous,
+                            control,
+                        )?;
+                    }
+                }
+                let mut face = 0;
+                for destination in 0..self.count {
+                    let source = source_element(
+                        self.source.domain,
+                        self.origins,
+                        destination,
+                        &mut face,
+                        control,
+                    )?;
+                    if let Some(index) = lookup($source_indices, source, control)?.0 {
+                        let start = index.checked_mul(lanes).ok_or_else(overflow)?;
+                        for &value in $source_values
+                            .get(start..start.checked_add(lanes).ok_or_else(overflow)?)
+                            .ok_or(TypedStorageBuildError::Invariant)?
+                        {
+                            $push(&mut values, value_plan, value, control)?;
                         }
-                        let total = corners
-                            .checked_add(value)
-                            .ok_or(TypedStorageBuildError::Invariant)?;
-                        let Mode::Build(output, capacities) = mode else {
-                            return Err(TypedStorageBuildError::Invariant);
-                        };
-                        if !output.u32_values.try_push(value, capacities[7]) {
-                            return Err(TypedStorageBuildError::Invariant);
-                        }
-                        corners = total;
-                        Ok(())
-                    })
-                    .map_err(TypedStorageBuildError::Control)??;
-                self.counts[7] = self.counts[7].checked_add(1).ok_or_else(overflow)?;
+                    }
+                }
+                for &value in $source_default.iter() {
+                    $push(&mut default, default_plan, value, control)?;
+                }
+                let (bytes, allocations) = backing_totals([
+                    finish(&indices, index_plan)?,
+                    ($finish)(&values, value_plan)?,
+                    ($finish)(&default, default_plan)?,
+                ])?;
+                (
+                    Payload::$variant {
+                        indices,
+                        values,
+                        default,
+                    },
+                    bytes,
+                    allocations,
+                )
+            }};
+        }
+        Ok(match self.source.payload.as_ref() {
+            Payload::DenseF32(source) => dense!(
+                source,
+                FiniteScalarPool::allocate(value_plan)?,
+                push_finite,
+                FiniteScalarPool::finish,
+                DenseF32
+            ),
+            Payload::DenseF64(source) => dense!(
+                source,
+                FiniteScalarPool::allocate(value_plan)?,
+                push_finite,
+                FiniteScalarPool::finish,
+                DenseF64
+            ),
+            Payload::DenseU32(source) => dense!(
+                source,
+                super::super::allocate(value_plan)?,
+                push_value,
+                finish,
+                DenseU32
+            ),
+            Payload::DenseI32(source) => dense!(
+                source,
+                super::super::allocate(value_plan)?,
+                push_value,
+                finish,
+                DenseI32
+            ),
+            Payload::SparseF32 {
+                indices,
+                values,
+                default,
+            } => sparse!(
+                indices,
+                values,
+                default,
+                FiniteScalarPool::allocate(value_plan)?,
+                FiniteScalarPool::allocate(default_plan)?,
+                push_finite,
+                FiniteScalarPool::finish,
+                SparseF32
+            ),
+            Payload::SparseF64 {
+                indices,
+                values,
+                default,
+            } => sparse!(
+                indices,
+                values,
+                default,
+                FiniteScalarPool::allocate(value_plan)?,
+                FiniteScalarPool::allocate(default_plan)?,
+                push_finite,
+                FiniteScalarPool::finish,
+                SparseF64
+            ),
+            Payload::SparseU32 {
+                indices,
+                values,
+                default,
+            } => sparse!(
+                indices,
+                values,
+                default,
+                super::super::allocate(value_plan)?,
+                super::super::allocate(default_plan)?,
+                push_value,
+                finish,
+                SparseU32
+            ),
+            Payload::SparseI32 {
+                indices,
+                values,
+                default,
+            } => sparse!(
+                indices,
+                values,
+                default,
+                super::super::allocate(value_plan)?,
+                super::super::allocate(default_plan)?,
+                push_value,
+                finish,
+                SparseI32
+            ),
+        })
+    }
+}
+
+fn projected_count<E>(
+    domain: AttributeDomain,
+    origins: SceneTriangleOrigins<'_>,
+) -> EditResult<usize, E> {
+    match domain {
+        AttributeDomain::Corner => origins.triangles.len().checked_mul(3).ok_or_else(overflow),
+        AttributeDomain::Face => Ok(origins.triangles.len()),
+        _ => Err(TypedStorageBuildError::Invariant),
+    }
+}
+
+fn source_element<C: TypedStorageBuildControl>(
+    domain: AttributeDomain,
+    origins: SceneTriangleOrigins<'_>,
+    destination: usize,
+    face: &mut usize,
+    control: &mut C,
+) -> EditResult<usize, C::Error> {
+    control
+        .run_unit(|| match domain {
+            AttributeDomain::Corner => origins.triangles[destination / 3][destination % 3] as usize,
+            AttributeDomain::Face => {
+                while destination >= origins.face_offsets[*face + 1] as usize {
+                    *face += 1;
+                }
+                *face
             }
-            if primitive.topology != TopologyKind::Polygons
-                || values.len() != primitive.face_count as usize
-                || corners != primitive.corner_count
+            _ => unreachable!("only changed Corner and Face fields are projected"),
+        })
+        .map_err(TypedStorageBuildError::Control)
+}
+
+fn lookup<C: TypedStorageBuildControl>(
+    indices: &[u32],
+    index: usize,
+    control: &mut C,
+) -> EditResult<(Option<usize>, u64), C::Error> {
+    let mut first = 0;
+    let mut last = indices.len();
+    let mut work = 0;
+    while first < last {
+        let middle = first + (last - first) / 2;
+        let ordering = control
+            .run_unit(|| (indices[middle] as usize).cmp(&index))
+            .map_err(TypedStorageBuildError::Control)?;
+        work += 1;
+        match ordering {
+            std::cmp::Ordering::Less => first = middle + 1,
+            std::cmp::Ordering::Greater => last = middle,
+            std::cmp::Ordering::Equal => return Ok((Some(middle), work)),
+        }
+    }
+    Ok((None, work))
+}
+
+fn push_value<T, C: TypedStorageBuildControl>(
+    values: &mut Vec<T>,
+    plan: CapacityPlan,
+    value: T,
+    control: &mut C,
+) -> EditResult<(), C::Error> {
+    control
+        .run_unit(|| {
+            if values.len() >= plan.desired_capacity() || values.len() == values.capacity() {
+                return Err(TypedStorageBuildError::Invariant);
+            }
+            values.push(value);
+            Ok(())
+        })
+        .map_err(TypedStorageBuildError::Control)?
+}
+
+fn push_finite<T: FiniteScalar, C: TypedStorageBuildControl>(
+    values: &mut FiniteScalarPool<T>,
+    plan: CapacityPlan,
+    value: T,
+    control: &mut C,
+) -> EditResult<(), C::Error> {
+    control
+        .run_unit(|| {
+            values
+                .try_push(value, plan)
+                .map_err(|_| TypedStorageBuildError::Invariant)
+        })
+        .map_err(TypedStorageBuildError::Control)?
+}
+
+pub(super) fn append_selector<C: TypedStorageBuildControl>(
+    values: &mut Vec<u32>,
+    plan: CapacityPlan,
+    value: u32,
+    count: u32,
+    previous: &mut Option<u32>,
+    control: &mut C,
+) -> EditResult<(), C::Error> {
+    control
+        .run_unit(|| {
+            if value >= count
+                || previous.is_some_and(|previous| previous >= value)
+                || values.len() >= plan.desired_capacity()
+                || values.len() == values.capacity()
             {
                 return Err(TypedStorageBuildError::Invariant);
             }
+            values.push(value);
+            *previous = Some(value);
+            Ok(())
+        })
+        .map_err(TypedStorageBuildError::Control)?
+}
+
+fn retain_generated<const N: usize, O, PP, U, D>(
+    values: VectorValues<'_, N>,
+    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
+) -> Result<SharedRetainedStorage<Payload>, StoreRuntimeError<D>>
+where
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    D: Copy + Debug + Send + Sync + 'static,
+{
+    let work = generated_work(values.len()).map_err(map_build)?;
+    match values {
+        VectorValues::F32(values) => {
+            let plan = capacity::<f32, StoreRuntimeError<D>>(values.as_flattened().len())
+                .map_err(map_build)?;
+            execution
+                .try_retain_storage::<_, std::convert::Infallible, 1>([plan], work, 0, |control| {
+                    let mut build = || {
+                        let mut output = FiniteScalarPool::allocate(plan)?;
+                        for batch in values.chunks(GENERATED_VECTORS_PER_ACTION) {
+                            write_generated_f32(&mut output, plan, batch, control)?;
+                        }
+                        let (bytes, allocations) = output.finish(plan)?;
+                        Ok((Payload::DenseF32(output), bytes, allocations))
+                    };
+                    build().map_err(|cause| StoreOutputStorageBuildError::Runtime(map_build(cause)))
+                })
+                .map_err(StoreOutputStorageBuildError::into_runtime)
         }
-        Ok(Some(TableRange::new(start, self.counts[7] - start)))
+        VectorValues::F64(values) => {
+            let plan = capacity::<f64, StoreRuntimeError<D>>(values.as_flattened().len())
+                .map_err(map_build)?;
+            execution
+                .try_retain_storage::<_, std::convert::Infallible, 1>([plan], work, 0, |control| {
+                    let mut build = || {
+                        let mut output = FiniteScalarPool::allocate(plan)?;
+                        for batch in values.chunks(GENERATED_VECTORS_PER_ACTION) {
+                            write_generated_f64(&mut output, plan, batch, control)?;
+                        }
+                        let (bytes, allocations) = output.finish(plan)?;
+                        Ok((Payload::DenseF64(output), bytes, allocations))
+                    };
+                    build().map_err(|cause| StoreOutputStorageBuildError::Runtime(map_build(cause)))
+                })
+                .map_err(StoreOutputStorageBuildError::into_runtime)
+        }
     }
 }
 
-macro_rules! emit {
-    ($method:ident, $field:ident, $pool:expr, $ty:ty) => {
-        emit!(
-            $method,
-            $field,
-            $pool,
-            $ty,
-            |values: &mut Vec<$ty>, value, _| {
-                if values.len() == values.capacity() {
-                    false
-                } else {
-                    values.push(value);
-                    true
-                }
-            }
-        );
-    };
-    ($method:ident, $field:ident, $pool:expr, $ty:ty, $write:expr) => {
-        impl<C: TypedStorageBuildControl> Writer<'_, C> {
-            pub(super) fn $method(&mut self, value: $ty) -> EditResult<usize, C::Error> {
-                let index = self.counts[$pool];
-                if $pool < 4 && self.plan_span($pool, 1, 0)? {
-                    return Ok(index);
-                }
-                let mode = &mut self.mode;
-                self.build_work = self.build_work.checked_add(1).ok_or_else(overflow)?;
-                let valid = self
-                    .control
-                    .run_unit(|| match mode {
-                        Mode::Plan => false,
-                        Mode::Build(output, capacities) => {
-                            ($write)(&mut output.$field, value, capacities[$pool])
-                        }
-                    })
-                    .map_err(TypedStorageBuildError::Control)?;
-                if !valid {
-                    return Err(TypedStorageBuildError::Invariant);
-                }
-                self.counts[$pool] = index.checked_add(1).ok_or_else(overflow)?;
-                Ok(index)
-            }
-        }
-    };
-}
-
-emit!(mesh, logical_meshes, 0, StoredLogicalMesh);
-emit!(attribute, attributes, 2, StoredAttribute);
-emit!(instance, mesh_instances, 3, StoredMeshInstance);
-emit!(
-    f32,
-    f32_values,
-    5,
-    f32,
-    |values: &mut FiniteScalarPool<f32>, value, plan| values.try_push(value, plan).is_ok()
-);
-emit!(
-    f64,
-    f64_values,
-    6,
-    f64,
-    |values: &mut FiniteScalarPool<f64>, value, plan| values.try_push(value, plan).is_ok()
-);
-emit!(
-    u32,
-    u32_values,
-    7,
-    u32,
-    |values: &mut GeometryU32Pool, value, plan| values.try_push(value, plan)
-);
-emit!(i32, i32_values, 8, i32);
-
-macro_rules! emit_tuple {
-    ($method:ident, $field:ident, $pool:expr, $ty:ty, $variant:ident) => {
-        impl<C: TypedStorageBuildControl> Writer<'_, C> {
-            pub(super) fn $method<const N: usize>(
-                &mut self,
-                values: &[[$ty; N]],
-            ) -> EditResult<(), C::Error> {
-                let index = self.counts[$pool];
-                let mode = &mut self.mode;
-                self.build_work = self.build_work.checked_add(1).ok_or_else(overflow)?;
-                let valid = self
-                    .control
-                    .run_unit(|| {
-                        let tolerance = VectorValues::$variant(values).unit_length_tolerance();
-                        if !matches!(N, 3 | 4)
-                            || !values.iter().all(|value| {
-                                let value = value.map(f64::from);
-                                value.iter().all(|v| v.is_finite())
-                                    && (value[..3].iter().map(|v| v * v).sum::<f64>() - 1.0).abs()
-                                        <= tolerance
-                                    && (N == 3 || value[3].abs() == 1.0)
-                            })
-                        {
-                            return false;
-                        }
-                        match mode {
-                            Mode::Build(output, capacities) => output
-                                .$field
-                                .try_extend_tuple(values.as_flattened(), capacities[$pool])
-                                .is_ok(),
-                            Mode::Plan => false,
-                        }
-                    })
-                    .map_err(TypedStorageBuildError::Control)?;
-                if !valid {
-                    return Err(TypedStorageBuildError::Invariant);
-                }
-                self.counts[$pool] = index
-                    .checked_add(values.as_flattened().len())
-                    .ok_or_else(overflow)?;
-                Ok(())
-            }
-        }
-    };
-}
-
-emit_tuple!(f32_tuple, f32_values, 5, f32, F32);
-emit_tuple!(f64_tuple, f64_values, 6, f64, F64);
-
-impl<C: TypedStorageBuildControl> Writer<'_, C> {
-    fn byte(&mut self, value: u8) -> EditResult<(), C::Error> {
-        let index = self.counts[4];
-        let mode = &mut self.mode;
-        self.build_work = self.build_work.checked_add(1).ok_or_else(overflow)?;
-        let valid = self
-            .control
-            .run_string_unit(|| match mode {
-                Mode::Plan => false,
-                Mode::Build(output, _) => {
-                    if output.names.len() == output.names.capacity() {
-                        false
-                    } else {
-                        output.names.push(value);
-                        true
+macro_rules! generated_writer {
+    ($name:ident, $ty:ty, $variant:ident) => {
+        pub(super) fn $name<const N: usize, C: TypedStorageBuildControl>(
+            output: &mut FiniteScalarPool<$ty>,
+            plan: CapacityPlan,
+            values: &[[$ty; N]],
+            control: &mut C,
+        ) -> EditResult<(), C::Error> {
+            control
+                .run_bounded_unit(values.as_flattened().len() as u16, || {
+                    let tolerance = VectorValues::$variant(values).unit_length_tolerance();
+                    if !matches!(N, 3 | 4)
+                        || !values.iter().all(|value| {
+                            let value = value.map(f64::from);
+                            value.iter().all(|value| value.is_finite())
+                                && (value[..3].iter().map(|value| value * value).sum::<f64>() - 1.0)
+                                    .abs()
+                                    <= tolerance
+                                && (N == 3 || value[3].abs() == 1.0)
+                        })
+                    {
+                        return Err(TypedStorageBuildError::Invariant);
                     }
-                }
-            })
-            .map_err(TypedStorageBuildError::Control)?;
-        if !valid {
-            return Err(TypedStorageBuildError::Invariant);
+                    output
+                        .try_extend_tuple(values.as_flattened(), plan)
+                        .map_err(|_| TypedStorageBuildError::Invariant)
+                })
+                .map_err(TypedStorageBuildError::Control)?
         }
-        self.counts[4] = index.checked_add(1).ok_or_else(overflow)?;
-        Ok(())
-    }
+    };
 }
+
+generated_writer!(write_generated_f32, f32, F32);
+generated_writer!(write_generated_f64, f64, F64);

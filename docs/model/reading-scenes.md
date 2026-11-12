@@ -76,13 +76,14 @@ one finite request. `TriangleLowering::Lists` lowers polygons, strips and fans; 
 geometry reconstruction and its checked constructor publish at most one new generation. Work and
 storage caps come from `PostProcessBudgets::max_work_actions` and `storage_bytes`. Resource
 evidence exposes attempted/consumed work actions with its explicit `work_action_contract`;
-normal operations and bounded Copy chunks use `typed-scene-preparation-actions/v15`, with delegated
+normal operations and bounded Copy chunks use `typed-scene-preparation-actions/v16`, with delegated
 core/share/terminal units on the same ledger. Generated normal/tangent qualification and writes
 process at most eight vectors per action.
-Unchanged primitive indices copy at most 32 values per action from their sealed source span.
-New or remapped indices still qualify each value against its primitive-local vertex domain.
-The private constructor copies or projects immutable source values at their original width, then
-moves the output into immutable retained storage. The Selected constructor owns changed geometry,
+Unchanged primitive topology and attribute payloads share their existing immutable allocation.
+New or remapped indices still qualify each value against their primitive-local vertex domain.
+The private constructor builds generated/projected fields at their original width and directly
+retains unchanged complete fields. A compact new directory holds these actual children, without
+retaining its old geometry root or superseded Normal/Tangent buffers. The Selected constructor owns changed geometry,
 profile and morph dependencies and shares unchanged domains. Read-only discovery can inspect
 strictly ascending target IDs without selection storage; changed explicit selections retain their
 actual sorting/mapping storage. Every explicit target lookup runs in caller order before duplicate

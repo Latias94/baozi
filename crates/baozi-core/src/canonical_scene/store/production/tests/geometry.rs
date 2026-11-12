@@ -1,3 +1,8 @@
+use baozi_operation::__retained_store_integration::authority::{
+    SharedRetainedStorage, StoreOutputStorageBuildError,
+};
+use baozi_operation::{CounterClass, LedgerCause, StoreRuntimeError};
+
 use crate::attribute::{AttributeDomain, AttributeSemantic, CustomAttributeSemantic};
 use crate::canonical_scene::store::production::CanonicalAuthoringControl;
 use crate::canonical_scene::store::production::input::geometry::{
@@ -6,14 +11,12 @@ use crate::canonical_scene::store::production::input::geometry::{
     GeometryTopologyAuthoring, LogicalMeshLocalId,
 };
 use crate::canonical_scene::store::production::{NodeLocalId, Presence};
-use crate::canonical_scene::store::typed_storage::build::{
-    TypedStorageBuildControl, TypedStorageBuildError,
-};
-use crate::canonical_scene::store::typed_storage::geometry::build::{
-    GeometryConstruction, GeometryStorageBuildError,
-};
+use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConstruction;
 use crate::canonical_scene::store::typed_storage::geometry::error::{
     GeometryAuthoringFailure, GeometryAuthoringLimit, GeometryAuthoringSemanticError,
+};
+use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
+    Dimension, finish_output, fixture_operation,
 };
 use crate::canonical_scene::store::typed_storage::{GeometryStorage, StoredAttributePayload};
 use crate::geometry::TopologyKind;
@@ -71,29 +74,6 @@ impl CanonicalAuthoringControl for MeasureControl {
     }
 }
 
-#[derive(Default)]
-struct BuildControl {
-    completed: u64,
-    deny_before: Option<u64>,
-}
-
-impl TypedStorageBuildControl for BuildControl {
-    type Error = u64;
-
-    fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
-        if self.deny_before == Some(self.completed) {
-            return Err(self.completed);
-        }
-        let value = action();
-        self.completed += 1;
-        Ok(value)
-    }
-
-    fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
-        self.run_unit(action)
-    }
-}
-
 fn measure<'input>(input: GeometryAuthoringBatch<'input>) -> GeometryConstruction<'input> {
     GeometryConstruction::measure(
         input,
@@ -103,11 +83,16 @@ fn measure<'input>(input: GeometryAuthoringBatch<'input>) -> GeometryConstructio
     .unwrap()
 }
 
-fn build_geometry(input: GeometryAuthoringBatch<'_>, map: &[u32]) -> GeometryStorage {
-    measure(input)
-        .build(map, BuildControl::default())
-        .unwrap()
-        .0
+fn build_geometry(
+    input: GeometryAuthoringBatch<'_>,
+    map: &[u32],
+) -> SharedRetainedStorage<GeometryStorage> {
+    let construction = measure(input);
+    let mut operation = fixture_operation();
+    let storage = operation
+        .with_output_execution(|execution| construction.retain(execution, map))
+        .unwrap();
+    finish_output(operation, storage).0
 }
 
 fn reject_geometry(
@@ -124,8 +109,9 @@ fn reject_geometry(
         Err(error) => panic!("unexpected measure control failure: {error}"),
     };
     let map: Vec<_> = (1..=authored_node_count as u32).collect();
-    match construction.build(&map, BuildControl::default()) {
-        Err(GeometryStorageBuildError::Semantic(error)) => error,
+    let mut operation = fixture_operation();
+    match operation.with_output_execution(|execution| construction.retain(execution, &map)) {
+        Err(StoreOutputStorageBuildError::Rejected(error)) => error,
         Err(error) => panic!("expected semantic error, got {error:?}"),
         Ok(_) => panic!("expected checked geometry rejection"),
     }
@@ -140,10 +126,18 @@ fn reject_nonfinite_geometry(input: GeometryAuthoringBatch<'_>) -> (usize, usize
     }
 }
 
-fn expected_geometry_bytes(rows: [usize; 4], scalars: [usize; 4], name_bytes: usize) -> u64 {
+fn expected_geometry_bytes(
+    rows: [usize; 4],
+    scalars: [usize; 4],
+    name_bytes: usize,
+    topology_owners: usize,
+) -> u64 {
+    use crate::canonical_scene::store::typed_storage::indices::StoredTopologyPayload;
     use crate::canonical_scene::store::typed_storage::{
         StoredAttribute, StoredLogicalMesh, StoredMeshInstance, StoredPrimitive,
     };
+    let field_headers = rows[2] * std::mem::size_of::<StoredAttributePayload>();
+    let topology_headers = topology_owners * std::mem::size_of::<StoredTopologyPayload>();
     let rows = rows
         .into_iter()
         .zip([
@@ -159,7 +153,12 @@ fn expected_geometry_bytes(rows: [usize; 4], scalars: [usize; 4], name_bytes: us
         .zip([4, 8, 4, 4])
         .map(|(count, width)| count * width)
         .sum::<usize>();
-    (std::mem::size_of::<GeometryStorage>() + rows + scalars + name_bytes) as u64
+    (std::mem::size_of::<GeometryStorage>()
+        + field_headers
+        + topology_headers
+        + rows
+        + scalars
+        + name_bytes) as u64
 }
 
 #[test]
@@ -546,7 +545,7 @@ fn sparse_shape_order_and_defaults_are_rejected_before_publication() {
 
 #[test]
 fn empty_geometry_uses_its_actual_header_and_no_measurement_scratch() {
-    let bytes = expected_geometry_bytes([0; 4], [0; 4], 0);
+    let bytes = expected_geometry_bytes([0; 4], [0; 4], 0, 0);
     let mut control = MeasureControl::default();
     let construction = GeometryConstruction::measure(
         GeometryAuthoringBatch::empty(),
@@ -558,14 +557,36 @@ fn empty_geometry_uses_its_actual_header_and_no_measurement_scratch() {
     .unwrap();
     assert_eq!(construction.canonical_bytes(), bytes);
     assert_eq!(construction.scratch_bytes(), 0);
-    let (storage, backing, allocations) = construction.build(&[], BuildControl::default()).unwrap();
-    assert!(storage.logical_meshes.is_empty());
-    assert!(storage.primitives.is_empty());
-    assert!(storage.primitives.topologies().is_empty());
-    assert!(!storage.primitives.topologies().has_surfaces());
-    assert!(storage.attributes.is_empty());
-    assert!(storage.mesh_instances.is_empty());
-    assert_eq!((backing, allocations), (0, 0));
+    let mut operation = fixture_operation();
+    let before = operation.account().snapshot();
+    let mut storage = None;
+    let allocations = allocation_counter::measure(|| {
+        storage = Some(
+            operation
+                .with_output_execution(|execution| construction.retain(execution, &[]))
+                .unwrap(),
+        );
+    });
+    let storage = storage.unwrap();
+    assert!(storage.as_ref().logical_meshes.is_empty());
+    assert!(storage.as_ref().primitives.is_empty());
+    assert!(storage.as_ref().primitives.topologies().is_empty());
+    assert!(!storage.as_ref().primitives.topologies().has_surfaces());
+    assert!(storage.as_ref().attributes.is_empty());
+    assert!(storage.as_ref().mesh_instances.is_empty());
+    assert!(storage.as_ref().names.is_empty());
+    let after = operation.account().snapshot();
+    assert_eq!(
+        after.live_retained_allocations() - before.live_retained_allocations(),
+        1,
+    );
+    assert_eq!(
+        after.live_retained_bytes() - before.live_retained_bytes(),
+        allocations.bytes_total,
+    );
+    assert_eq!(allocations.count_total, 1);
+    let (storage, lineage) = finish_output(operation, storage);
+    drop((storage, lineage));
     assert!(matches!(
         GeometryConstruction::measure(
             GeometryAuthoringBatch::empty(),
@@ -615,9 +636,10 @@ fn measure_counts_only_descriptor_lengths_and_write_checks_original_float_values
             .unwrap();
     // One top-level shape, mesh name length, primitive lengths, and attribute lengths.
     assert_eq!(measured.completed, 4);
+    let mut operation = fixture_operation();
     assert!(matches!(
-        construction.build(&[], BuildControl::default()),
-        Err(GeometryStorageBuildError::Semantic(
+        operation.with_output_execution(|execution| construction.retain(execution, &[])),
+        Err(StoreOutputStorageBuildError::Rejected(
             GeometryAuthoringSemanticError::NonFiniteAttributeValue {
                 attribute: 0,
                 scalar: 1
@@ -627,7 +649,7 @@ fn measure_counts_only_descriptor_lengths_and_write_checks_original_float_values
 }
 
 #[test]
-fn obj_projection_retains_shared_vertices_exact_corner_tuples_and_pool_order() {
+fn obj_projection_retains_shared_vertices_and_exact_field_and_corner_values() {
     let positions = [-0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
     let indices = [0, 1, 2, 0, 2, 1];
     let normals = [0.0, -0.0, 1.0, 0.0, 0.0, -1.0];
@@ -672,10 +694,11 @@ fn obj_projection_retains_shared_vertices_exact_corner_tuples_and_pool_order() {
         NodeLocalId::new(0),
         LogicalMeshLocalId::new(0),
     )];
-    let storage = build_geometry(
+    let retained = build_geometry(
         GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
         &[3, 1, 2],
     );
+    let storage = retained.as_ref();
     let primitive = &storage.primitives[0];
     assert!(
         storage
@@ -698,20 +721,18 @@ fn obj_projection_retains_shared_vertices_exact_corner_tuples_and_pool_order() {
         ),
         (3, 6, 2)
     );
-    assert_eq!(
-        primitive.indices.unwrap().get(&storage.u32_values),
-        Some(&indices[..])
-    );
+    assert_eq!(primitive.indices(), Some(&indices[..]));
     assert_eq!(storage.mesh_instances[0].owner_node.0, 3);
-    assert_eq!(storage.u32_values.as_slice(), &[1, 0, 0, 1, 2, 0, 2, 1]);
-    let StoredAttributePayload::DenseF32(range) = storage.attributes[1].payload else {
+    let StoredAttributePayload::DenseU32(groups) = storage.attributes[3].payload.as_ref() else {
+        panic!("face smoothing groups")
+    };
+    assert_eq!(groups, &[1, 0]);
+    let StoredAttributePayload::DenseF32(values) = storage.attributes[1].payload.as_ref() else {
         panic!("projected normal payload")
     };
     let expected = [normals[..3].repeat(3), normals[3..].repeat(3)].concat();
     assert_eq!(
-        range
-            .get(&storage.f32_values)
-            .unwrap()
+        values
             .iter()
             .map(|value| value.to_bits())
             .collect::<Vec<_>>(),
@@ -720,14 +741,23 @@ fn obj_projection_retains_shared_vertices_exact_corner_tuples_and_pool_order() {
             .map(|value| value.to_bits())
             .collect::<Vec<_>>()
     );
-    let StoredAttributePayload::DenseF32(range) = storage.attributes[2].payload else {
+    let StoredAttributePayload::DenseF32(values) = storage.attributes[2].payload.as_ref() else {
         panic!("projected UV payload")
     };
     assert_eq!(
-        range.get(&storage.f32_values).unwrap(),
+        &values[..],
         &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.0, 1.0, 1.0, 0.0]
     );
-    assert_eq!(storage.f32_values[0].to_bits(), (-0.0_f32).to_bits());
+    let StoredAttributePayload::DenseF32(values) = storage.attributes[0].payload.as_ref() else {
+        panic!("shared vertex positions")
+    };
+    assert_eq!(
+        values
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>(),
+        positions.map(f32::to_bits),
+    );
 }
 
 #[test]
@@ -815,14 +845,29 @@ fn present_empty_projection_qualifies_every_source_scalar_and_retains_no_scalars
     assert_eq!(construction.semantic_cell_count(), 0);
     assert_eq!(
         construction.canonical_bytes(),
-        expected_geometry_bytes([1, 1, 1, 0], [0; 4], 0)
+        expected_geometry_bytes([1, 1, 1, 0], [0; 4], 0, 0)
     );
-    let mut control = BuildControl::default();
-    let storage = construction.build(&[], &mut control).unwrap().0;
-    assert!(storage.f32_values.is_empty());
-    assert_eq!(storage.attributes[0].element_count, 0);
-    assert_eq!(storage.primitives[0].corner_count, 0);
-    assert!(control.completed >= source.len().div_ceil(32) as u64);
+    let mut operation = fixture_operation();
+    let (storage, completed) = operation
+        .with_output_execution(|execution| {
+            let before = execution.consumed_work()?;
+            let storage = construction.retain(execution, &[])?;
+            Ok::<_, StoreOutputStorageBuildError<GeometryAuthoringSemanticError, Dimension>>((
+                storage,
+                execution.consumed_work()? - before,
+            ))
+        })
+        .unwrap();
+    let StoredAttributePayload::DenseF32(values) = storage.as_ref().attributes[0].payload.as_ref()
+    else {
+        panic!("present empty projected field")
+    };
+    assert!(values.is_empty());
+    assert_eq!(storage.as_ref().attributes[0].element_count, 0);
+    assert_eq!(storage.as_ref().primitives[0].corner_count, 0);
+    assert!(completed >= source.len().div_ceil(32) as u64);
+    let (storage, lineage) = finish_output(operation, storage);
+    drop((storage, lineage));
 }
 
 #[test]
@@ -855,7 +900,7 @@ fn work_limits_cover_actual_measure_writes_names_and_complete_projection() {
     let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
     let construction = measure(input);
     let work = construction.construction_work();
-    let bytes = expected_geometry_bytes([1, 1, 2, 0], [18, 0, 3, 0], "模型".len());
+    let bytes = expected_geometry_bytes([1, 1, 2, 0], [18, 0, 3, 0], "模型".len(), 1);
     assert_eq!(construction.canonical_bytes(), bytes);
     assert_eq!(construction.entity_count(), 4);
     assert_eq!(
@@ -873,11 +918,26 @@ fn work_limits_cover_actual_measure_writes_names_and_complete_projection() {
         .with_max_scratch_bytes(0);
     let mut measured = MeasureControl::default();
     let construction = GeometryConstruction::measure(input, limits, &mut measured).unwrap();
-    let writer_work = construction.work().unwrap();
-    let mut written = BuildControl::default();
-    construction.build(&[], &mut written).unwrap();
-    assert_eq!(written.completed, writer_work);
-    assert_eq!(measured.completed + written.completed, work);
+    let mut operation = fixture_operation();
+    let (storage, written) = operation
+        .with_output_execution(|execution| {
+            let before = execution.consumed_work()?;
+            let storage = construction.retain(execution, &[])?;
+            Ok::<_, StoreOutputStorageBuildError<GeometryAuthoringSemanticError, Dimension>>((
+                storage,
+                execution.consumed_work()? - before,
+            ))
+        })
+        .unwrap();
+    // Core's construction limit covers measurement and semantic writes. The actual operation
+    // also consumes both sharing roles for the root, two fields, and the present topology.
+    let retained_owners = 1 + attributes.len() + primitives.len();
+    assert_eq!(
+        measured.completed + written,
+        work + 2 * retained_owners as u64
+    );
+    let (storage, lineage) = finish_output(operation, storage);
+    drop((storage, lineage));
     for (limit, expected) in [
         (
             limits.with_max_entities(3),
@@ -989,13 +1049,14 @@ fn absent_and_present_empty_indices_keep_different_draw_cardinalities() {
         ),
     ];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 2))];
-    let storage = build_geometry(
+    let retained = build_geometry(
         GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
         &[],
     );
-    assert!(storage.primitives[0].indices.is_none());
+    let storage = retained.as_ref();
+    assert!(storage.primitives[0].indices().is_none());
     assert_eq!(storage.primitives[0].face_count, 1);
-    assert!(storage.primitives[1].indices.unwrap().is_empty());
+    assert_eq!(storage.primitives[1].indices(), Some(&[][..]));
     assert_eq!(storage.primitives[1].corner_count, 0);
     assert_eq!(storage.primitives[1].vertex_count, 3);
 }
@@ -1007,13 +1068,15 @@ fn source_owner_mapping_keeps_original_producer_ids_and_defers_destination_relat
         GeometryMeshInstanceAuthoring::new(NodeLocalId::new(0), LogicalMeshLocalId::new(0)),
     ];
     let input = GeometryAuthoringBatch::new(&[], &[], &[], &instances);
-    let storage = build_geometry(input, &[2, 1]);
+    let retained = build_geometry(input, &[2, 1]);
+    let storage = retained.as_ref();
     assert_eq!(storage.mesh_instances[0].owner_node.0, 1);
     assert_eq!(storage.mesh_instances[1].owner_node.0, 2);
     assert_eq!(storage.mesh_instances[0].logical_mesh.0, 99);
+    let mut operation = fixture_operation();
     assert!(matches!(
-        measure(input).build(&[1], BuildControl::default()),
-        Err(GeometryStorageBuildError::Semantic(
+        operation.with_output_execution(|execution| measure(input).retain(execution, &[1])),
+        Err(StoreOutputStorageBuildError::Rejected(
             GeometryAuthoringSemanticError::InstanceOwnerOutOfRange {
                 instance: 0,
                 owner: 1,
@@ -1235,19 +1298,13 @@ fn polygon_sum_must_match_the_draw_before_a_primitive_is_attached() {
         crate::MaterialAssignment::Unspecified,
         AuthoringRange::new(0, 1),
     )];
-    let storage = build_geometry(
+    let retained = build_geometry(
         GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
         &[],
     );
+    let storage = retained.as_ref();
     assert_eq!(storage.primitives[0].face_count, 1);
-    assert_eq!(
-        storage.primitives[0]
-            .polygon_boundaries
-            .unwrap()
-            .get(&storage.u32_values)
-            .unwrap(),
-        &[4]
-    );
+    assert_eq!(storage.primitives[0].polygon_face_sizes(), Some(&[4][..]));
 }
 
 #[test]
@@ -1265,10 +1322,11 @@ fn material_assignment_presence_and_origin_tags_survive_checked_writing() {
             assignment,
             AuthoringRange::new(0, 0),
         )];
-        let storage = build_geometry(
+        let retained = build_geometry(
             GeometryAuthoringBatch::new(&meshes, &primitives, &[], &[]),
             &[],
         );
+        let storage = retained.as_ref();
         assert_eq!(
             storage.primitives[0].material,
             assignment.map(|id| id.index())
@@ -1277,7 +1335,7 @@ fn material_assignment_presence_and_origin_tags_survive_checked_writing() {
 }
 
 #[test]
-fn build_and_measure_denial_keep_the_control_cause_at_every_real_action() {
+fn build_and_measure_denial_preserve_original_runtime_causes_and_release_storage() {
     let values = [1.0_f32; 3];
     let attributes = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Position,
@@ -1298,8 +1356,19 @@ fn build_and_measure_denial_keep_the_control_cause_at_every_real_action() {
     let construction =
         GeometryConstruction::measure(input, SceneValidationLimits::default(), &mut measured)
             .unwrap();
-    let mut written = BuildControl::default();
-    construction.build(&[], &mut written).unwrap();
+    let mut operation = fixture_operation();
+    let (storage, written) = operation
+        .with_output_execution(|execution| {
+            let before = execution.consumed_work()?;
+            let storage = construction.retain(execution, &[])?;
+            Ok::<_, StoreOutputStorageBuildError<GeometryAuthoringSemanticError, Dimension>>((
+                storage,
+                execution.consumed_work()? - before,
+            ))
+        })
+        .unwrap();
+    let (storage, lineage) = finish_output(operation, storage);
+    drop((storage, lineage));
     for denied in 0..measured.completed {
         let mut control = MeasureControl {
             deny_before: Some(denied),
@@ -1311,14 +1380,40 @@ fn build_and_measure_denial_keep_the_control_cause_at_every_real_action() {
         ));
         assert_eq!(control.completed, denied);
     }
-    for denied in 0..written.completed {
-        let mut control = BuildControl {
-            deny_before: Some(denied),
-            ..BuildControl::default()
-        };
+    for denied in 0..written {
+        let mut operation = fixture_operation();
+        let before = operation.account().snapshot();
+        let mut initial_work = 0;
+        let mut completed = 0;
+        let rejected = operation.with_output_execution(|execution| {
+            initial_work = execution.consumed_work()?;
+            execution.tighten_remaining_work(denied)?;
+            let result = measure(input).retain(execution, &[]);
+            completed = execution.consumed_work()? - initial_work;
+            result
+        });
         assert!(
-            matches!(measure(input).build(&[], &mut control), Err(GeometryStorageBuildError::Storage(TypedStorageBuildError::Control(actual))) if actual == denied)
+            matches!(
+                &rejected,
+                Err(StoreOutputStorageBuildError::Runtime(StoreRuntimeError::Ledger(
+                    LedgerCause::LimitExceeded {
+                        class: CounterClass::Attempted,
+                        dimension: Dimension::Work,
+                        value,
+                        limit,
+                    }
+                ))) if *limit == initial_work + denied && value > limit
+            ),
+            "denied={denied}, completed={completed}, rejection={:?}",
+            rejected.as_ref().err()
         );
-        assert_eq!(control.completed, denied);
+        assert!(completed <= denied);
+        let after = operation.account().snapshot();
+        assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
+        assert_eq!(
+            after.live_retained_allocations(),
+            before.live_retained_allocations(),
+        );
+        assert!(!after.poisoned());
     }
 }

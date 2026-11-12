@@ -7,19 +7,23 @@ mod storage;
 pub use storage::{SceneGeometryPlanScratch, SceneGeometryPlanStorage};
 
 mod writer;
-use writer::{Mode, Writer};
+use writer::{PayloadProjection, Writer};
 
 const GENERATED_VECTORS_PER_ACTION: usize = 8;
 
-use baozi_operation::CapacityPlan;
+use std::fmt::Debug;
+
+use baozi_operation::__retained_store_integration::authority::{
+    SharedRetainedStorage, StoreOutputExecution, StoreOutputStorageBuildError,
+};
+use baozi_operation::{
+    CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError,
+};
 
 use crate::attribute::AttributeDomain;
 use crate::geometry::TopologyKind;
 use crate::identity::PrimitiveId;
 
-use super::super::build::{backing_totals, finish};
-use super::super::finite::FiniteScalarPool;
-use super::super::indices::GeometryU32Pool;
 use super::super::{
     StoredAttributeSemantic as Semantic, StoredPrimitiveView, StoredTangentBasis,
     StoredTangentConventions, StoredTangentEncoding, TextRange,
@@ -27,7 +31,7 @@ use super::super::{
 use super::{
     EditResult, GeometryStorage, StoredAttribute, StoredAttributePayload as Payload,
     StoredLogicalMesh, StoredMeshInstance, StoredPrimitive, TableRange, TypedStorageBuildControl,
-    TypedStorageBuildError, VectorValues, allocate, capacity, overflow,
+    TypedStorageBuildError, VectorValues, capacity, overflow,
 };
 
 /// Exact source-corner triples and source-face prefix offsets. Strip/fan assembly is not rotated.
@@ -109,7 +113,7 @@ pub(in crate::canonical_scene::store) struct GeometrySelectionPlan<'a> {
     source: &'a GeometryStorage,
     edits: &'a [SceneGeometryReplacement<'a>],
     mappings: &'a [LocalMapping],
-    capacities: [CapacityPlan; 9],
+    capacities: [CapacityPlan; 5],
     work: u64,
     changes_fields: bool,
 }
@@ -169,16 +173,7 @@ impl<'a> GeometrySelectionPlan<'a> {
                     .ok_or_else(overflow)?;
             }
         }
-        let (counts, work) = {
-            let mut writer = Writer::new(Mode::Plan, control);
-            reconstruct(
-                source,
-                edits,
-                MappingPass::Planning(&mut *mappings),
-                &mut writer,
-            )?;
-            (writer.counts, writer.build_work)
-        };
+        let (counts, work) = plan_output(source, edits, mappings, control)?;
         u32::try_from(counts[2]).map_err(|_| overflow())?;
         let mut changes_fields = false;
         for (edit, mapping) in edits.iter().zip(mappings.iter()) {
@@ -196,10 +191,6 @@ impl<'a> GeometrySelectionPlan<'a> {
             capacity::<StoredAttribute, C::Error>(counts[2])?,
             capacity::<StoredMeshInstance, C::Error>(counts[3])?,
             capacity::<u8, C::Error>(counts[4])?,
-            capacity::<f32, C::Error>(counts[5])?,
-            capacity::<f64, C::Error>(counts[6])?,
-            capacity::<u32, C::Error>(counts[7])?,
-            capacity::<i32, C::Error>(counts[8])?,
         ];
         Ok(Self {
             source,
@@ -211,10 +202,12 @@ impl<'a> GeometrySelectionPlan<'a> {
         })
     }
 
-    pub(in crate::canonical_scene::store) const fn capacities(self) -> [CapacityPlan; 9] {
+    #[cfg(test)]
+    pub(in crate::canonical_scene::store) const fn capacities(self) -> [CapacityPlan; 5] {
         self.capacities
     }
-    /// Future materialization actions, independent of the planner's actual consumed prefix.
+    /// Actual new directory, payload-planning and changed-field write actions.
+    /// Retained-owner sharing has its own operation charges and is not a scalar-copy action.
     pub(in crate::canonical_scene::store) const fn work(self) -> u64 {
         self.work
     }
@@ -249,46 +242,30 @@ impl<'a> GeometrySelectionPlan<'a> {
             || edit.remove_tangents && self.mappings[index].tangent.is_some()
     }
 
-    pub(in crate::canonical_scene::store) fn materialize<C: TypedStorageBuildControl>(
+    pub(in crate::canonical_scene::store) fn retain<O, PP, U, D>(
         self,
-        control: &mut C,
-    ) -> EditResult<(GeometryStorage, u64, u64), C::Error> {
-        let p = self.capacities;
-        let mut output = GeometryStorage {
-            logical_meshes: allocate(p[0])?,
-            primitives: super::super::geometry::PrimitiveTable::allocate(p[1])?,
-            attributes: allocate(p[2])?,
-            mesh_instances: allocate(p[3])?,
-            names: allocate(p[4])?,
-            f32_values: FiniteScalarPool::allocate(p[5])?,
-            f64_values: FiniteScalarPool::allocate(p[6])?,
-            u32_values: GeometryU32Pool::allocate(p[7])?,
-            i32_values: allocate(p[8])?,
-        };
-        {
-            let mut writer = Writer::new(Mode::Build(&mut output, &p), control);
-            reconstruct(
-                self.source,
-                self.edits,
-                MappingPass::Sealed(self.mappings),
-                &mut writer,
-            )?;
-            if writer.counts != p.map(|p| p.desired_capacity()) || writer.build_work != self.work {
-                return Err(TypedStorageBuildError::Invariant);
-            }
-        }
-        let (bytes, allocations) = backing_totals([
-            finish(&output.logical_meshes, p[0])?,
-            finish(&output.primitives, p[1])?,
-            finish(&output.attributes, p[2])?,
-            finish(&output.mesh_instances, p[3])?,
-            finish(&output.names, p[4])?,
-            output.f32_values.finish(p[5])?,
-            output.f64_values.finish(p[6])?,
-            finish(&output.u32_values, p[7])?,
-            finish(&output.i32_values, p[8])?,
-        ])?;
-        Ok((output, bytes, allocations))
+        execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
+    ) -> Result<SharedRetainedStorage<GeometryStorage>, StoreRuntimeError<D>>
+    where
+        O: OperationOwner,
+        PP: ProgressPhase,
+        U: ProgressUnit,
+        D: Copy + Debug + Send + Sync + 'static,
+    {
+        execution
+            .try_retain_storage_prepared::<_, _, std::convert::Infallible, 5>(
+                self.capacities,
+                0,
+                0,
+                |execution| {
+                    execution.charge_semantic_bytes(self.name_bytes() as u64)?;
+                    Writer::new(self.capacities, execution)
+                        .and_then(|writer| writer.build(self))
+                        .map_err(map_build)
+                },
+                |prepared, _| Ok(prepared),
+            )
+            .map_err(StoreOutputStorageBuildError::into_runtime)
     }
 
     pub(in crate::canonical_scene::store) fn edit_for_primitive(
@@ -432,8 +409,7 @@ fn validate_local<C: TypedStorageBuildControl>(
                 origins.face_offsets[face + 1] as usize,
             );
             let size = if p.topology == TopologyKind::Polygons {
-                *p.polygon_boundaries
-                    .and_then(|r| r.get(&source.u32_values))
+                *p.polygon_face_sizes()
                     .and_then(|s| s.get(face))
                     .ok_or(TypedStorageBuildError::Invariant)?
             } else {
@@ -498,497 +474,279 @@ fn validate_local<C: TypedStorageBuildControl>(
     Ok(())
 }
 
-enum MappingPass<'a> {
-    Planning(&'a mut [LocalMapping]),
-    Sealed(&'a [LocalMapping]),
+/// The concrete replacement decision is independent of provenance's attribute mapping.
+#[derive(Clone, Copy)]
+enum AttributeOutput<'a> {
+    Source(&'a StoredAttribute),
+    Normal(VectorValues<'a, 3>),
+    Tangent(VectorValues<'a, 4>),
 }
-impl MappingPass<'_> {
-    fn get(&self, index: usize) -> Option<LocalMapping> {
-        match self {
-            Self::Planning(rows) => rows.get(index).copied(),
-            Self::Sealed(rows) => rows.get(index).copied(),
-        }
-    }
-    fn record(&mut self, index: usize, mapping: LocalMapping) {
-        if let Self::Planning(rows) = self {
-            rows[index] = mapping;
+
+struct AttributeOutputs<'a> {
+    source: std::slice::Iter<'a, StoredAttribute>,
+    current: Option<&'a StoredAttribute>,
+    normal: Option<VectorValues<'a, 3>>,
+    tangent: Option<VectorValues<'a, 4>>,
+    remove_normals: bool,
+    remove_tangents: bool,
+}
+
+impl<'a> AttributeOutputs<'a> {
+    fn new(source: &'a [StoredAttribute], edit: Option<&SceneGeometryReplacement<'a>>) -> Self {
+        let mut source = source.iter();
+        let current = source.next();
+        Self {
+            source,
+            current,
+            normal: edit.and_then(|edit| edit.normals),
+            tangent: edit.and_then(|edit| edit.tangents),
+            remove_normals: edit.is_some_and(|edit| edit.normals.is_some()),
+            remove_tangents: edit
+                .is_some_and(|edit| edit.remove_tangents || edit.tangents.is_some()),
         }
     }
 }
 
-fn reconstruct<C: TypedStorageBuildControl>(
-    source: &GeometryStorage,
-    edits: &[SceneGeometryReplacement<'_>],
-    mut mappings: MappingPass<'_>,
-    w: &mut Writer<'_, C>,
-) -> EditResult<(), C::Error> {
-    let mut selected = 0;
-    for (row, &primitive) in source.primitives.iter().enumerate() {
-        let edit = edits
-            .get(selected)
-            .filter(|_| mappings.get(selected).is_some_and(|m| m.row == row));
-        let start = w.counts[2];
-        let source_range = primitive
-            .attributes
-            .checked(source.attributes.len())
-            .ok_or(TypedStorageBuildError::Invariant)?;
-        let mut mapping = edit.and_then(|_| mappings.get(selected)).map(|mut m| {
-            m.position = None;
-            m.normal = None;
-            m.tangent = None;
-            m.uv = None;
-            m.smoothing = None;
-            m.output_normal = None;
-            m.output_tangent = None;
-            m
-        });
-        if let Some(m) = &mut mapping {
-            m.source_start = source_range.start;
-            m.source_count = source_range.len();
-            m.output_start = start;
-        }
-        let mut normal_pending = edit.and_then(|e| e.normals);
-        let mut tangent_pending = edit.and_then(|e| e.tangents);
-        for index in source_range {
-            let mut attribute = source.attributes[index];
-            if let (Some(e), Some(m)) = (edit, &mut mapping) {
-                let duplicate = match attribute.semantic {
-                    Semantic::Position => {
-                        m.position = Some(index as u32);
-                        false
-                    }
-                    Semantic::Normal
-                        if e.normals.is_some() || attribute.domain == e.normal_domain =>
-                    {
-                        m.normal.replace(index as u32).is_some() && e.normals.is_some()
-                    }
-                    Semantic::Tangent => {
-                        m.tangent.replace(index as u32).is_some()
-                            && (e.tangents.is_some() || e.remove_tangents)
-                    }
-                    Semantic::SmoothingGroup => {
-                        m.smoothing = Some(index as u32);
-                        false
-                    }
-                    Semantic::Texcoord(set)
-                        if set == e.uv_set && attribute.domain == e.uv_domain =>
-                    {
-                        m.uv = Some(index as u32);
-                        false
-                    }
-                    _ => false,
-                };
-                if duplicate {
-                    return Err(TypedStorageBuildError::Invariant);
-                }
-            }
-            if !matches!(attribute.semantic, Semantic::Position) && normal_pending.is_some() {
-                let index = generated_normal(normal_pending.take().unwrap(), w)?;
-                if let Some(m) = &mut mapping {
-                    m.output_normal = Some(index as u32);
-                }
+impl<'a> Iterator for AttributeOutputs<'a> {
+    type Item = AttributeOutput<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let Some(attribute) = self.current else {
+                return self
+                    .normal
+                    .take()
+                    .map(AttributeOutput::Normal)
+                    .or_else(|| self.tangent.take().map(AttributeOutput::Tangent));
+            };
+            if attribute.semantic != Semantic::Position
+                && let Some(values) = self.normal.take()
+            {
+                return Some(AttributeOutput::Normal(values));
             }
             if !matches!(attribute.semantic, Semantic::Position | Semantic::Normal)
-                && tangent_pending.is_some()
+                && let Some(values) = self.tangent.take()
             {
-                let index = generated_tangent(tangent_pending.take().unwrap(), w)?;
-                if let Some(m) = &mut mapping {
-                    m.output_tangent = Some(index as u32);
-                }
+                return Some(AttributeOutput::Tangent(values));
             }
-            if edit.is_some_and(|e| {
-                e.normals.is_some() && attribute.semantic == Semantic::Normal
-                    || (e.remove_tangents || e.tangents.is_some())
-                        && attribute.semantic == Semantic::Tangent
-            }) {
+            self.current = self.source.next();
+            if self.remove_normals && attribute.semantic == Semantic::Normal
+                || self.remove_tangents && attribute.semantic == Semantic::Tangent
+            {
                 continue;
             }
-            let count = output_count(attribute, edit);
-            attribute.payload = copy_payload(source, attribute, edit, count, w)?;
-            attribute.element_count = count as u32;
-            if let Semantic::Custom(name) = attribute.semantic {
-                attribute.semantic = Semantic::Custom(w.name(source, name)?);
+            return Some(AttributeOutput::Source(attribute));
+        }
+    }
+}
+
+fn plan_output<C: TypedStorageBuildControl>(
+    source: &GeometryStorage,
+    edits: &[SceneGeometryReplacement<'_>],
+    mappings: &mut [LocalMapping],
+    control: &mut C,
+) -> EditResult<([usize; 5], u64), C::Error> {
+    let mut counts = [
+        source.logical_meshes.len(),
+        source.primitives.len(),
+        0,
+        source.mesh_instances.len(),
+        0,
+    ];
+    let mut payload_work = 0_u64;
+    let mut selected = 0;
+    for (row, primitive) in source.primitives.iter().enumerate() {
+        let edit = edits.get(selected).filter(|_| {
+            mappings
+                .get(selected)
+                .is_some_and(|mapping| mapping.row == row)
+        });
+        let range = control
+            .run_unit(|| primitive.attributes.checked(source.attributes.len()))
+            .map_err(TypedStorageBuildError::Control)?
+            .ok_or(TypedStorageBuildError::Invariant)?;
+        let attributes = &source.attributes[range.clone()];
+        let mut mapping = edit.map(|_| {
+            let mut mapping = mappings[selected];
+            mapping.source_start = range.start;
+            mapping.source_count = range.len();
+            mapping.output_start = counts[2];
+            mapping
+        });
+        if let (Some(edit), Some(mapping)) = (edit, &mut mapping) {
+            for (local, attribute) in attributes.iter().enumerate() {
+                control
+                    .run_unit(|| record_dependency(attribute, range.start + local, edit, mapping))
+                    .map_err(TypedStorageBuildError::Control)??;
             }
-            if let Some(conventions) = &mut attribute.tangent_conventions {
-                if let StoredTangentBasis::Namespaced { name, .. } = &mut conventions.basis {
-                    *name = w.name(source, *name)?;
-                }
-                if let StoredTangentEncoding::Namespaced { name, .. } = &mut conventions.encoding {
-                    *name = w.name(source, *name)?;
-                }
-            }
-            let output_index = w.attribute(attribute)? as u32;
-            if let Some(m) = &mut mapping {
-                match attribute.semantic {
-                    Semantic::Normal if m.output_normal.is_none() => {
-                        m.output_normal = Some(output_index)
+        }
+        for output in AttributeOutputs::new(attributes, edit) {
+            let index = counts[2];
+            control
+                .run_unit(|| -> EditResult<(), C::Error> {
+                    counts[2] = counts[2].checked_add(1).ok_or_else(overflow)?;
+                    if let AttributeOutput::Source(attribute) = output {
+                        for name in attribute_names(attribute).into_iter().flatten() {
+                            plan_name(source, name, &mut counts[4])?;
+                        }
                     }
-                    Semantic::Tangent if m.output_tangent.is_none() => {
-                        m.output_tangent = Some(output_index)
+                    Ok(())
+                })
+                .map_err(TypedStorageBuildError::Control)??;
+            let work = match output {
+                AttributeOutput::Source(attribute) => {
+                    if let Some(origins) = projection_origins(attribute, edit) {
+                        PayloadProjection::try_new(attribute, origins, control)?
+                            .retention_work::<C::Error>()?
+                    } else {
+                        0
                     }
-                    _ => {}
+                }
+                AttributeOutput::Normal(values) => generated_work(values.len())?,
+                AttributeOutput::Tangent(values) => generated_work(values.len())?,
+            };
+            payload_work = payload_work.checked_add(work).ok_or_else(overflow)?;
+            if let Some(mapping) = &mut mapping {
+                match output {
+                    AttributeOutput::Normal(_) => mapping.output_normal = Some(index as u32),
+                    AttributeOutput::Tangent(_) => mapping.output_tangent = Some(index as u32),
+                    AttributeOutput::Source(attribute) => match attribute.semantic {
+                        Semantic::Normal if mapping.output_normal.is_none() => {
+                            mapping.output_normal = Some(index as u32);
+                        }
+                        Semantic::Tangent if mapping.output_tangent.is_none() => {
+                            mapping.output_tangent = Some(index as u32);
+                        }
+                        _ => {}
+                    },
                 }
             }
         }
-        if let Some(values) = normal_pending {
-            let index = generated_normal(values, w)?;
-            if let Some(m) = &mut mapping {
-                m.output_normal = Some(index as u32);
-            }
+        if let Some(origins) = edit.and_then(|edit| edit.origins) {
+            let count = origins
+                .triangles
+                .len()
+                .checked_mul(3)
+                .ok_or_else(overflow)?;
+            payload_work = payload_work
+                .checked_add(u64::try_from(count).map_err(|_| overflow())?)
+                .ok_or_else(overflow)?;
         }
-        if let Some(values) = tangent_pending {
-            let index = generated_tangent(values, w)?;
-            if let Some(m) = &mut mapping {
-                m.output_tangent = Some(index as u32);
-            }
-        }
-        if let (Some(_), Some(mut m)) = (edit, mapping) {
-            m.output_count = w.counts[2] - start;
-            mappings.record(selected, m);
+        if let Some(mut mapping) = mapping {
+            mapping.output_count = counts[2] - mapping.output_start;
+            mappings[selected] = mapping;
             selected += 1;
         }
     }
     if selected != edits.len() {
         return Err(TypedStorageBuildError::Invariant);
     }
-    selected = 0;
-    let mut start = 0;
-    for (row, &primitive) in source.primitives.iter().enumerate() {
-        let edit = edits
-            .get(selected)
-            .filter(|_| mappings.get(selected).is_some_and(|m| m.row == row));
-        let count = edit
-            .and_then(|_| mappings.get(selected))
-            .map_or(primitive.attributes.len(), |m| m.output_count);
-        let mut output = StoredPrimitiveView {
-            attributes: TableRange::new(start, count),
-            ..*primitive
-        };
-        let output_indices = if let Some(origins) = edit.and_then(|e| e.origins) {
-            let first = w.counts[7];
-            let indices = primitive
-                .indices
-                .map(|r| {
-                    r.get(&source.u32_values)
-                        .ok_or(TypedStorageBuildError::Invariant)
-                })
-                .transpose()?;
-            let output_indices = w.indices(
-                primitive.vertex_count,
-                Some((
-                    origins
-                        .triangles
-                        .len()
-                        .checked_mul(3)
-                        .ok_or_else(overflow)?,
-                    origins.triangles.iter().flatten().map(|&corner| {
-                        indices.map_or(Ok(corner), |s| {
-                            s.get(corner as usize)
-                                .copied()
-                                .ok_or(TypedStorageBuildError::Invariant)
-                        })
-                    }),
-                )),
-            )?;
-            output.topology = TopologyKind::TriangleList;
-            output.corner_count = u32::try_from(w.counts[7] - first).map_err(|_| overflow())?;
-            output.face_count = u32::try_from(origins.triangles.len()).map_err(|_| overflow())?;
-            output.polygon_boundaries = None;
-            output_indices
-        } else {
-            output.polygon_boundaries = w.boundaries(source, &primitive)?;
-            w.inherited_indices(source, row)?
-        };
-        w.primitive(output, output_indices)?;
-        start += count;
-        if edit.is_some() {
-            selected += 1;
+    for mesh in &source.logical_meshes {
+        control
+            .run_unit(|| -> EditResult<(), C::Error> {
+                if let Some(name) = mesh.name {
+                    plan_name(source, name, &mut counts[4])?;
+                }
+                Ok(())
+            })
+            .map_err(TypedStorageBuildError::Control)??;
+    }
+    let work = counts.into_iter().try_fold(payload_work, |work, count| {
+        work.checked_add(u64::try_from(count).map_err(|_| overflow())?)
+            .ok_or_else(overflow)
+    })?;
+    Ok((counts, work))
+}
+
+fn record_dependency<E>(
+    attribute: &StoredAttribute,
+    index: usize,
+    edit: &SceneGeometryReplacement<'_>,
+    mapping: &mut LocalMapping,
+) -> EditResult<(), E> {
+    let index = u32::try_from(index).map_err(|_| overflow())?;
+    let duplicate = match attribute.semantic {
+        Semantic::Position => {
+            mapping.position = Some(index);
+            false
         }
+        Semantic::Normal if edit.normals.is_some() || attribute.domain == edit.normal_domain => {
+            mapping.normal.replace(index).is_some() && edit.normals.is_some()
+        }
+        Semantic::Tangent => {
+            mapping.tangent.replace(index).is_some()
+                && (edit.tangents.is_some() || edit.remove_tangents)
+        }
+        Semantic::SmoothingGroup => {
+            mapping.smoothing = Some(index);
+            false
+        }
+        Semantic::Texcoord(set) if set == edit.uv_set && attribute.domain == edit.uv_domain => {
+            mapping.uv = Some(index);
+            false
+        }
+        _ => false,
+    };
+    if duplicate {
+        Err(TypedStorageBuildError::Invariant)
+    } else {
+        Ok(())
     }
-    for &mesh in &source.logical_meshes {
-        let name = mesh.name.map(|n| w.name(source, n)).transpose()?;
-        w.mesh(StoredLogicalMesh { name, ..mesh })?;
-    }
-    for &instance in &source.mesh_instances {
-        w.instance(instance)?;
-    }
+}
+
+fn attribute_names(attribute: &StoredAttribute) -> [Option<TextRange>; 3] {
+    [
+        match attribute.semantic {
+            Semantic::Custom(name) => Some(name),
+            _ => None,
+        },
+        attribute
+            .tangent_conventions
+            .and_then(|conventions| match conventions.basis {
+                StoredTangentBasis::Namespaced { name, .. } => Some(name),
+                _ => None,
+            }),
+        attribute
+            .tangent_conventions
+            .and_then(|conventions| match conventions.encoding {
+                StoredTangentEncoding::Namespaced { name, .. } => Some(name),
+                _ => None,
+            }),
+    ]
+}
+
+fn plan_name<E>(source: &GeometryStorage, name: TextRange, bytes: &mut usize) -> EditResult<(), E> {
+    let name = name
+        .0
+        .get(&source.names)
+        .ok_or(TypedStorageBuildError::Invariant)?;
+    *bytes = bytes.checked_add(name.len()).ok_or_else(overflow)?;
     Ok(())
 }
 
-fn output_count(a: StoredAttribute, edit: Option<&SceneGeometryReplacement<'_>>) -> usize {
-    match (a.domain, edit.and_then(|e| e.origins)) {
-        (AttributeDomain::Corner, Some(o)) => o.triangles.len() * 3,
-        (AttributeDomain::Face, Some(o)) => o.triangles.len(),
-        _ => a.element_count as usize,
-    }
+fn projection_origins<'a>(
+    attribute: &StoredAttribute,
+    edit: Option<&SceneGeometryReplacement<'a>>,
+) -> Option<SceneTriangleOrigins<'a>> {
+    matches!(
+        attribute.domain,
+        AttributeDomain::Corner | AttributeDomain::Face
+    )
+    .then(|| edit.and_then(|edit| edit.origins))
+    .flatten()
 }
 
-fn source_element<C: TypedStorageBuildControl>(
-    a: StoredAttribute,
-    edit: Option<&SceneGeometryReplacement<'_>>,
-    destination: usize,
-    face: &mut usize,
-    w: &mut Writer<'_, C>,
-) -> EditResult<usize, C::Error> {
-    w.action(|| match (a.domain, edit.and_then(|e| e.origins)) {
-        (AttributeDomain::Corner, Some(o)) => {
-            o.triangles[destination / 3][destination % 3] as usize
-        }
-        (AttributeDomain::Face, Some(o)) => {
-            while destination >= o.face_offsets[*face + 1] as usize {
-                *face += 1;
-            }
-            *face
-        }
-        _ => destination,
-    })
+fn generated_work<E>(count: usize) -> EditResult<u64, E> {
+    u64::try_from(count.div_ceil(GENERATED_VECTORS_PER_ACTION)).map_err(|_| overflow())
 }
 
-fn copy_payload<C: TypedStorageBuildControl>(
-    source: &GeometryStorage,
-    a: StoredAttribute,
-    edit: Option<&SceneGeometryReplacement<'_>>,
-    count: usize,
-    w: &mut Writer<'_, C>,
-) -> EditResult<Payload, C::Error> {
-    let lanes = usize::from(a.lanes);
-    let remapped = edit.is_some_and(|e| e.origins.is_some())
-        && matches!(a.domain, AttributeDomain::Corner | AttributeDomain::Face);
-    macro_rules! dense {
-        ($range:expr, $pool:ident, $slot:expr, $emit:ident, $variant:ident) => {{
-            let values = $range
-                .get(&source.$pool)
-                .ok_or(TypedStorageBuildError::Invariant)?;
-            let start = w.counts[$slot];
-            let mut face = 0;
-            let length = if remapped {
-                count.checked_mul(lanes).ok_or_else(overflow)?
-            } else {
-                values.len()
-            };
-            // The immutable source owns lane shape; validate_local checks every origin domain.
-            if !w.plan_span($slot, length, if remapped { count as u64 } else { 0 })? {
-                if remapped {
-                    for destination in 0..count {
-                        let index = source_element(a, edit, destination, &mut face, w)?;
-                        for &value in values
-                            .get(index * lanes..index * lanes + lanes)
-                            .ok_or(TypedStorageBuildError::Invariant)?
-                        {
-                            w.$emit(value)?;
-                        }
-                    }
-                } else {
-                    for &value in values {
-                        w.$emit(value)?;
-                    }
-                }
-            }
-            Payload::$variant(TableRange::new(start, w.counts[$slot] - start))
-        }};
+fn map_build<D>(error: TypedStorageBuildError<StoreRuntimeError<D>>) -> StoreRuntimeError<D> {
+    match error {
+        TypedStorageBuildError::AllocationFailed => StoreRuntimeError::BatchAllocationFailed,
+        TypedStorageBuildError::Capacity(cause) => StoreRuntimeError::Plan(cause.into()),
+        TypedStorageBuildError::Invariant => StoreRuntimeError::ConstructionInvariantUnverified,
+        TypedStorageBuildError::Control(cause) => cause,
     }
-    macro_rules! sparse {
-        ($indices:expr, $values:expr, $default:expr, $pool:ident, $slot:expr, $emit:ident, $variant:ident) => {{
-            let indices = $indices
-                .get(&source.u32_values)
-                .ok_or(TypedStorageBuildError::Invariant)?;
-            let values = $values
-                .get(&source.$pool)
-                .ok_or(TypedStorageBuildError::Invariant)?;
-            let defaults = $default
-                .get(&source.$pool)
-                .ok_or(TypedStorageBuildError::Invariant)?;
-            let start = w.counts[7];
-            let mut face = 0;
-            let planned_values = if w.planning() {
-                let (entries, projection_work) = if remapped {
-                    let before = w.build_work;
-                    let mut entries = 0_usize;
-                    for destination in 0..count {
-                        let index = source_element(a, edit, destination, &mut face, w)?;
-                        if lookup(indices, index, w)?.is_some() {
-                            entries = entries.checked_add(1).ok_or_else(overflow)?;
-                        }
-                    }
-                    // Materialization projects twice: once for indices, once for values.
-                    (entries, w.build_work - before)
-                } else {
-                    (indices.len(), 0)
-                };
-                w.plan_span(7, entries, projection_work)?;
-                Some(if remapped {
-                    entries.checked_mul(lanes).ok_or_else(overflow)?
-                } else {
-                    values.len()
-                })
-            } else {
-                None
-            };
-            if planned_values.is_none() {
-                let element_count = u32::try_from(count).map_err(|_| overflow())?;
-                let mut previous = None;
-                if remapped {
-                    for destination in 0..count {
-                        let index = source_element(a, edit, destination, &mut face, w)?;
-                        if lookup(indices, index, w)?.is_some() {
-                            w.sparse_index(
-                                u32::try_from(destination).map_err(|_| overflow())?,
-                                element_count,
-                                &mut previous,
-                            )?;
-                        }
-                    }
-                } else {
-                    for &index in indices {
-                        w.sparse_index(index, element_count, &mut previous)?;
-                    }
-                }
-            }
-            let output_indices = TableRange::new(start, w.counts[7] - start);
-            let start = w.counts[$slot];
-            let mut face = 0;
-            if let Some(length) = planned_values {
-                w.plan_span($slot, length, 0)?;
-            } else if remapped {
-                for destination in 0..count {
-                    let index = source_element(a, edit, destination, &mut face, w)?;
-                    if let Some(index) = lookup(indices, index, w)? {
-                        for &value in values
-                            .get(index * lanes..index * lanes + lanes)
-                            .ok_or(TypedStorageBuildError::Invariant)?
-                        {
-                            w.$emit(value)?;
-                        }
-                    }
-                }
-            } else {
-                for &value in values {
-                    w.$emit(value)?;
-                }
-            }
-            let output_values = TableRange::new(start, w.counts[$slot] - start);
-            let start = w.counts[$slot];
-            if !w.plan_span($slot, defaults.len(), 0)? {
-                for &value in defaults {
-                    w.$emit(value)?;
-                }
-            }
-            Payload::$variant {
-                indices: output_indices,
-                values: output_values,
-                default: TableRange::new(start, w.counts[$slot] - start),
-            }
-        }};
-    }
-    Ok(match a.payload {
-        Payload::DenseF32(r) => dense!(r, f32_values, 5, f32, DenseF32),
-        Payload::DenseF64(r) => dense!(r, f64_values, 6, f64, DenseF64),
-        Payload::DenseU32(r) => dense!(r, u32_values, 7, u32, DenseU32),
-        Payload::DenseI32(r) => dense!(r, i32_values, 8, i32, DenseI32),
-        Payload::SparseF32 {
-            indices,
-            values,
-            default,
-        } => sparse!(indices, values, default, f32_values, 5, f32, SparseF32),
-        Payload::SparseF64 {
-            indices,
-            values,
-            default,
-        } => sparse!(indices, values, default, f64_values, 6, f64, SparseF64),
-        Payload::SparseU32 {
-            indices,
-            values,
-            default,
-        } => sparse!(indices, values, default, u32_values, 7, u32, SparseU32),
-        Payload::SparseI32 {
-            indices,
-            values,
-            default,
-        } => sparse!(indices, values, default, i32_values, 8, i32, SparseI32),
-    })
-}
-
-fn lookup<C: TypedStorageBuildControl>(
-    indices: &[u32],
-    index: usize,
-    w: &mut Writer<'_, C>,
-) -> EditResult<Option<usize>, C::Error> {
-    let mut first = 0;
-    let mut last = indices.len();
-    while first < last {
-        let middle = first + (last - first) / 2;
-        match w.action(|| (indices[middle] as usize).cmp(&index))? {
-            std::cmp::Ordering::Less => first = middle + 1,
-            std::cmp::Ordering::Greater => last = middle,
-            std::cmp::Ordering::Equal => return Ok(Some(middle)),
-        }
-    }
-    Ok(None)
-}
-
-fn generated_normal<C: TypedStorageBuildControl>(
-    values: VectorValues<'_, 3>,
-    w: &mut Writer<'_, C>,
-) -> EditResult<usize, C::Error> {
-    let payload = generated(values, w)?;
-    w.attribute(StoredAttribute {
-        semantic: Semantic::Normal,
-        tangent_conventions: None,
-        domain: AttributeDomain::Corner,
-        lanes: 3,
-        element_count: values.len() as u32,
-        payload,
-    })
-}
-fn generated_tangent<C: TypedStorageBuildControl>(
-    values: VectorValues<'_, 4>,
-    w: &mut Writer<'_, C>,
-) -> EditResult<usize, C::Error> {
-    let payload = generated(values, w)?;
-    w.attribute(StoredAttribute {
-        semantic: Semantic::Tangent,
-        tangent_conventions: Some(StoredTangentConventions {
-            basis: StoredTangentBasis::TriangleUvDerivative,
-            encoding: StoredTangentEncoding::SignInW,
-        }),
-        domain: AttributeDomain::Corner,
-        lanes: 4,
-        element_count: values.len() as u32,
-        payload,
-    })
-}
-fn generated<const N: usize, C: TypedStorageBuildControl>(
-    values: VectorValues<'_, N>,
-    w: &mut Writer<'_, C>,
-) -> EditResult<Payload, C::Error> {
-    Ok(match values {
-        VectorValues::F32(values) => {
-            let first = w.counts[5];
-            if !w.plan_span_work(
-                5,
-                values.as_flattened().len(),
-                values.len().div_ceil(GENERATED_VECTORS_PER_ACTION) as u64,
-            )? {
-                for value in values.chunks(GENERATED_VECTORS_PER_ACTION) {
-                    w.f32_tuple(value)?;
-                }
-            }
-            Payload::DenseF32(TableRange::new(first, w.counts[5] - first))
-        }
-        VectorValues::F64(values) => {
-            let first = w.counts[6];
-            if !w.plan_span_work(
-                6,
-                values.as_flattened().len(),
-                values.len().div_ceil(GENERATED_VECTORS_PER_ACTION) as u64,
-            )? {
-                for value in values.chunks(GENERATED_VECTORS_PER_ACTION) {
-                    w.f64_tuple(value)?;
-                }
-            }
-            Payload::DenseF64(TableRange::new(first, w.counts[6] - first))
-        }
-    })
 }
 
 impl std::fmt::Debug for GeometrySelectionPlan<'_> {

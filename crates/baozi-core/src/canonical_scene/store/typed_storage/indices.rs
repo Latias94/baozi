@@ -1,12 +1,13 @@
-//! Append-only integer storage and primitive-local index spans.
+//! Independently owned primitive topology with checked Vertex-domain indices.
 
 use std::ops::Deref;
 
+use baozi_operation::__retained_store_integration::authority::SharedRetainedStorage;
 use baozi_operation::CapacityPlan;
 
-use super::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append,
-};
+#[cfg(test)]
+use super::build::append;
+use super::build::{BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate};
 use super::geometry::build::GeometryStorageBuildError;
 use super::geometry::error::GeometryAuthoringSemanticError;
 use super::{StoredPrimitiveView, TableRange};
@@ -20,6 +21,7 @@ pub(in crate::canonical_scene::store) struct PrimitiveIndices {
 }
 
 impl PrimitiveIndices {
+    #[cfg(test)]
     pub(in crate::canonical_scene::store) const fn range(self) -> TableRange<u32> {
         self.range
     }
@@ -34,21 +36,64 @@ impl Deref for PrimitiveIndices {
 }
 
 /// Readers borrow the descriptor; writers must supply a qualified index span with its domain.
-#[derive(Debug, Clone, Copy)]
 pub(in crate::canonical_scene::store) struct StoredPrimitive {
     row: StoredPrimitiveView,
+    topology: Option<SharedRetainedStorage<StoredTopologyPayload>>,
+}
+
+/// Both optional topology streams belong to this primitive, independently of all attributes.
+#[derive(Debug)]
+pub(in crate::canonical_scene::store) struct StoredTopologyPayload {
+    pub(in crate::canonical_scene::store) values: GeometryU32Pool,
+    pub(in crate::canonical_scene::store) indices: Option<PrimitiveIndices>,
+    pub(in crate::canonical_scene::store) polygon_boundaries: Option<TableRange<u32>>,
 }
 
 impl StoredPrimitive {
     pub(in crate::canonical_scene::store) fn new<E>(
-        mut row: StoredPrimitiveView,
-        indices: Option<PrimitiveIndices>,
+        row: StoredPrimitiveView,
+        topology: Option<SharedRetainedStorage<StoredTopologyPayload>>,
     ) -> BuildResult<Self, E> {
-        if indices.is_some_and(|indices| indices.vertex_count != row.vertex_count) {
+        if topology
+            .as_ref()
+            .and_then(|payload| payload.as_ref().indices)
+            .is_some_and(|indices| indices.vertex_count != row.vertex_count)
+        {
             return Err(TypedStorageBuildError::Invariant);
         }
-        row.indices = indices.map(PrimitiveIndices::range);
-        Ok(Self { row })
+        Ok(Self { row, topology })
+    }
+
+    pub(in crate::canonical_scene::store) const fn view(&self) -> StoredPrimitiveView {
+        self.row
+    }
+
+    pub(in crate::canonical_scene::store) fn topology_payload(
+        &self,
+    ) -> Option<&SharedRetainedStorage<StoredTopologyPayload>> {
+        self.topology.as_ref()
+    }
+
+    pub(in crate::canonical_scene::store) fn indices(&self) -> Option<&[u32]> {
+        let topology = self.topology.as_ref()?.as_ref();
+        topology.indices?.range.get(&topology.values)
+    }
+
+    pub(in crate::canonical_scene::store) fn polygon_face_sizes(&self) -> Option<&[u32]> {
+        let topology = self.topology.as_ref()?.as_ref();
+        topology.polygon_boundaries?.get(&topology.values)
+    }
+}
+
+impl std::fmt::Debug for StoredPrimitive {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredPrimitive")
+            .field("row", &self.row)
+            .field(
+                "topology",
+                &self.topology.as_ref().map(|payload| payload.as_ref()),
+            )
+            .finish()
     }
 }
 
@@ -63,7 +108,10 @@ impl Deref for StoredPrimitive {
 #[cfg(test)]
 impl From<StoredPrimitiveView> for StoredPrimitive {
     fn from(row: StoredPrimitiveView) -> Self {
-        Self { row }
+        Self {
+            row,
+            topology: None,
+        }
     }
 }
 
@@ -74,8 +122,8 @@ impl std::ops::DerefMut for StoredPrimitive {
     }
 }
 
-/// Attributes and polygon boundaries share this pool with sealed primitive index spans.
-/// Only append operations are exposed, so later non-index writes cannot change an index span.
+/// Only this primitive's polygon boundaries and sealed index spans use this pool.
+/// Later appends cannot change an already checked index span.
 #[derive(Debug)]
 pub(in crate::canonical_scene::store) struct GeometryU32Pool {
     values: Vec<u32>,
@@ -92,6 +140,7 @@ impl GeometryU32Pool {
         })
     }
 
+    #[cfg(test)]
     pub(in crate::canonical_scene::store) fn append<C: TypedStorageBuildControl>(
         &mut self,
         plan: CapacityPlan,
@@ -205,41 +254,6 @@ impl GeometryU32Pool {
             vertex_count,
         })
     }
-
-    /// The immutable source owns both the sealed primitive and its append-only index pool.
-    pub(in crate::canonical_scene::store) fn append_inherited_indices<
-        C: TypedStorageBuildControl,
-    >(
-        &mut self,
-        plan: CapacityPlan,
-        source: &super::GeometryStorage,
-        row: usize,
-        control: &mut C,
-    ) -> BuildResult<Option<PrimitiveIndices>, C::Error> {
-        let primitive = source
-            .primitives
-            .get(row)
-            .ok_or(TypedStorageBuildError::Invariant)?;
-        let Some(range) = primitive.indices else {
-            return Ok(None);
-        };
-        let values = range
-            .get(&source.u32_values)
-            .ok_or(TypedStorageBuildError::Invariant)?;
-        let start = self.values.len();
-        for chunk in values.chunks(Self::INDICES_PER_ACTION) {
-            if !control
-                .run_unit(|| self.try_extend_tuple(chunk, plan))
-                .map_err(TypedStorageBuildError::Control)?
-            {
-                return Err(TypedStorageBuildError::Invariant);
-            }
-        }
-        Ok(Some(PrimitiveIndices {
-            range: TableRange::new(start, values.len()),
-            vertex_count: primitive.vertex_count,
-        }))
-    }
 }
 
 impl Deref for GeometryU32Pool {
@@ -311,36 +325,41 @@ mod tests {
 
     #[test]
     fn index_spans_survive_later_appends_and_cannot_bind_a_different_vertex_domain() {
+        use super::super::geometry::fixtures::GeometryFixtures;
+
         let plan = capacity::<u32>(6).unwrap();
         let mut pool = GeometryU32Pool::allocate::<()>(plan).unwrap();
         let indices = pool
             .append_indices(plan, 3, [Ok(2), Ok(0), Ok(1)], &mut Control::default())
             .unwrap();
+        pool.append(plan, &[u32::MAX, 0, 7], &mut Control::default())
+            .unwrap();
+        assert_eq!(indices.range().get(&pool), Some(&[2, 0, 1][..]));
         let row = StoredPrimitiveView {
             topology: TopologyKind::TriangleList,
             vertex_count: 2,
             corner_count: 3,
             face_count: 1,
-            polygon_boundaries: None,
-            indices: None,
             material: crate::MaterialAssignment::Unspecified,
             attributes: TableRange::<StoredAttribute>::new(0, 0),
         };
+        let mut fixtures = GeometryFixtures::new();
+        let topology = fixtures.topology(3, Some(&[2, 0, 1]), None);
         assert!(matches!(
-            StoredPrimitive::new::<()>(row, Some(indices)),
+            StoredPrimitive::new::<()>(row, topology),
             Err(TypedStorageBuildError::Invariant)
         ));
+        let topology = fixtures.topology(3, Some(&[2, 0, 1]), None);
         let primitive = StoredPrimitive::new::<()>(
             StoredPrimitiveView {
                 vertex_count: 3,
                 ..row
             },
-            Some(indices),
+            topology,
         )
         .unwrap();
-        pool.append(plan, &[u32::MAX, 0, 7], &mut Control::default())
-            .unwrap();
-        assert_eq!(primitive.indices.unwrap().get(&pool), Some(&[2, 0, 1][..]));
+        let (primitive, _) = fixtures.finish_value(primitive);
+        assert_eq!(primitive.indices(), Some(&[2, 0, 1][..]));
     }
 
     #[test]

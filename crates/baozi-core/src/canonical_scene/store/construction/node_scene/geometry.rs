@@ -7,9 +7,7 @@ use crate::canonical_scene::store::typed_storage::GeometryStorage;
 use crate::canonical_scene::store::typed_storage::build::{
     TypedStorageBuildControl, TypedStorageBuildError,
 };
-use crate::canonical_scene::store::typed_storage::geometry::build::{
-    GeometryConstruction, GeometryStorageBuildError,
-};
+use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConstruction;
 use baozi_operation::__retained_store_integration::authority::{
     SharedRetainedStorage as RetainedStorage, StoreOutputExecution, StoreOutputStorageBuildControl,
     StoreOutputStorageBuildError,
@@ -58,23 +56,7 @@ where
     U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
-    execution.try_retain_storage(
-        construction.capacities().map_err(StoreRuntimeError::Plan)?,
-        construction.work().map_err(StoreRuntimeError::Plan)?,
-        construction.name_bytes() as u64,
-        |control| {
-            construction
-                .build(canonical_index_by_local, control)
-                .map_err(|error| match error {
-                    GeometryStorageBuildError::Storage(error) => {
-                        StoreOutputStorageBuildError::Runtime(map_build(error))
-                    }
-                    GeometryStorageBuildError::Semantic(value) => {
-                        StoreOutputStorageBuildError::Rejected(value)
-                    }
-                })
-        },
-    )
+    construction.retain(execution, canonical_index_by_local)
 }
 
 pub(super) fn map_build<D>(

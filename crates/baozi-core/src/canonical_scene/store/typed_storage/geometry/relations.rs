@@ -1,7 +1,7 @@
 //! Destination relations over actual retained geometry rows.
 //!
-//! Construction owns local ranges, names, fields and payloads. Only material targets
-//! and mesh-instance mesh/node attachments remain after those writes.
+//! Construction owns local ranges, names and complete field/topology payloads.
+//! Only material targets and mesh-instance mesh/node attachments remain after those writes.
 
 use crate::canonical_scene::store::production::GeometryAuthoringBatch;
 

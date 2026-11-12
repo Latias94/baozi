@@ -1,6 +1,8 @@
 use std::convert::Infallible;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use baozi_operation::__retained_store_integration::authority::SharedRetainedStorage;
+
 use crate::attribute::{AttributeDomain, AttributeSemantic};
 use crate::canonical_scene::store::production::{
     AuthoringRange, CanonicalAuthoringControl, DeformationAuthoringBatch,
@@ -8,10 +10,14 @@ use crate::canonical_scene::store::production::{
     GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
     InfluenceAuthoring, InfluenceRowsAuthoring, LogicalMeshLocalId, LogicalMorphAuthoring,
     MeshInstanceDeformationAuthoring, MorphDeltaAuthoring, MorphTargetDefinitionAuthoring,
-    NodeLocalId, PrimitiveDeformationAuthoring, PrimitiveMorphTargetAuthoring, SkinLocalId,
+    NodeLocalId, PrimitiveDeformationAuthoring, PrimitiveMorphTargetAuthoring,
+    ScopedAuthoringControl, SkinLocalId,
 };
 use crate::canonical_scene::store::typed_storage::GeometryStorage;
 use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConstruction;
+use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
+    finish_output, fixture_operation,
+};
 use crate::deform::{SkinMatrixCorrection, SkinMatrixSpace};
 use crate::{SceneValidationLimits, SceneValidationWork};
 
@@ -99,11 +105,30 @@ impl TypedStorageBuildControl for Control {
     }
 }
 
+fn retain_geometry(
+    input: GeometryAuthoringBatch<'_>,
+    canonical_index_by_local: &[u32],
+    limits: SceneValidationLimits,
+) -> SharedRetainedStorage<GeometryStorage> {
+    let mut operation = fixture_operation();
+    let geometry = operation
+        .with_output_execution(|execution| {
+            let construction = GeometryConstruction::measure(
+                input,
+                limits,
+                &mut ScopedAuthoringControl::new(execution),
+            )
+            .unwrap();
+            construction.retain(execution, canonical_index_by_local)
+        })
+        .unwrap();
+    finish_output(operation, geometry).0
+}
+
 fn with_fixture<T>(
     action: impl FnOnce(&GeometryStorage, &[u32], DeformationAuthoringBatch<'_>) -> T,
 ) -> T {
     let limits = SceneValidationLimits::default();
-    let mut authoring = AuthoringControl::default();
     // Exercise a nontrivial original node map; forest compilation has its own node tests.
     let node_map = [3, 2, 1];
     let geometry = {
@@ -145,20 +170,16 @@ fn with_fixture<T>(
             GeometryMeshInstanceAuthoring::new(NodeLocalId::new(2), LogicalMeshLocalId::new(1)),
             GeometryMeshInstanceAuthoring::new(NodeLocalId::new(1), LogicalMeshLocalId::new(1)),
         ];
-        GeometryConstruction::measure(
+        retain_geometry(
             GeometryAuthoringBatch::new(
                 &meshes,
                 &geometry_primitives,
                 &attributes,
                 &geometry_instances,
             ),
+            &node_map,
             limits,
-            &mut authoring,
         )
-        .unwrap()
-        .build(&node_map, &mut Control::default())
-        .unwrap()
-        .0
     };
 
     let joints = [NodeLocalId::new(0), NodeLocalId::new(2)];
@@ -284,7 +305,7 @@ fn with_fixture<T>(
         &primitives,
         &instances,
     );
-    action(&geometry, &node_map, input)
+    action(geometry.as_ref(), &node_map, input)
 }
 
 #[test]
@@ -598,16 +619,11 @@ fn affine_bind_and_inline_correction_preserve_shear_reflection_and_singular_bits
     let mut authoring = AuthoringControl::default();
     let limits = SceneValidationLimits::default();
     let node_map = [2, 1];
-    let geometry =
-        GeometryConstruction::measure(GeometryAuthoringBatch::empty(), limits, &mut authoring)
-            .unwrap()
-            .build(&node_map, &mut Control::default())
-            .unwrap()
-            .0;
+    let geometry = retain_geometry(GeometryAuthoringBatch::empty(), &node_map, limits);
     let skins = [skin];
     let construction = DeformationConstruction::measure(
         DeformationAuthoringBatch::new(&skins, &[], &[], &[], &[]),
-        &geometry,
+        geometry.as_ref(),
         &node_map,
         limits,
         &mut authoring,
@@ -647,14 +663,8 @@ fn affine_bind_and_inline_correction_preserve_shear_reflection_and_singular_bits
 #[test]
 fn empty_deformation_has_seventeen_empty_capacities_and_only_its_initialized_header() {
     let limits = SceneValidationLimits::default();
-    let mut authoring = AuthoringControl::default();
     let node_map = [];
-    let geometry =
-        GeometryConstruction::measure(GeometryAuthoringBatch::empty(), limits, &mut authoring)
-            .unwrap()
-            .build(&node_map, &mut Control::default())
-            .unwrap()
-            .0;
+    let geometry = retain_geometry(GeometryAuthoringBatch::empty(), &node_map, limits);
     fn check(geometry: &GeometryStorage, node_map: &[u32]) {
         let limits = SceneValidationLimits::default();
         let mut authoring = AuthoringControl::default();
@@ -688,7 +698,7 @@ fn empty_deformation_has_seventeen_empty_capacities_and_only_its_initialized_hea
             plan
         );
     }
-    check(&geometry, &node_map);
+    check(geometry.as_ref(), &node_map);
     with_fixture(|geometry, node_map, _| check(geometry, node_map));
 }
 
@@ -854,18 +864,14 @@ fn omitted_logical_rows_still_reject_unowned_definitions() {
                 definition_count: 2
             }
         ));
-        let empty_geometry = GeometryConstruction::measure(
+        let empty_geometry = retain_geometry(
             GeometryAuthoringBatch::empty(),
+            node_map,
             SceneValidationLimits::default(),
-            &mut AuthoringControl::default(),
-        )
-        .unwrap()
-        .build(node_map, &mut Control::default())
-        .unwrap()
-        .0;
+        );
         assert!(matches!(
             writer_error(
-                &empty_geometry,
+                empty_geometry.as_ref(),
                 node_map,
                 DeformationAuthoringBatch::new(
                     &[],

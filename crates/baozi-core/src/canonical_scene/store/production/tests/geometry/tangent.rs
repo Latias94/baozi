@@ -120,10 +120,11 @@ fn vertex_and_corner_tangents_retain_independent_inline_declarations() {
         AuthoringRange::new(0, 3),
     )];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
-    let storage = build_geometry(
+    let retained = build_geometry(
         GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
         &[],
     );
+    let storage = retained.as_ref();
     assert_eq!(storage.attributes[0].tangent_conventions, None);
     assert_eq!(
         storage.attributes[1].tangent_conventions,
@@ -194,9 +195,14 @@ fn tangent_schema_names_versions_and_mesh_name_presence_are_retained_exactly() {
         assert_eq!(construction.name_bytes(), bytes);
         assert_eq!(
             construction.canonical_bytes(),
-            expected_geometry_bytes([1, 1, 2, 0], [0, 21, 0, 0], bytes)
+            expected_geometry_bytes([1, 1, 2, 0], [0, 21, 0, 0], bytes, 0)
         );
-        let storage = construction.build(&[], BuildControl::default()).unwrap().0;
+        let mut operation = fixture_operation();
+        let retained = operation
+            .with_output_execution(|execution| construction.retain(execution, &[]))
+            .unwrap();
+        let (retained, _lineage) = finish_output(operation, retained);
+        let storage = retained.as_ref();
         let conventions = storage.attributes[1].tangent_conventions.unwrap();
         let StoredTangentBasis::Namespaced {
             name: basis_name,
@@ -225,13 +231,12 @@ fn tangent_schema_names_versions_and_mesh_name_presence_are_retained_exactly() {
                 Presence::Present(name) => Some(name),
             }
         );
-        let StoredAttributePayload::DenseF64(range) = storage.attributes[1].payload else {
+        let StoredAttributePayload::DenseF64(values) = storage.attributes[1].payload.as_ref()
+        else {
             panic!("F64 tangent")
         };
         assert!(
-            range
-                .get(&storage.f64_values)
-                .unwrap()
+            values
                 .iter()
                 .all(|value| value.to_bits() == (-0.0_f64).to_bits())
         );
