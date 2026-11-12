@@ -1044,3 +1044,24 @@ becomes5750.979/5758.375us; Unique256nominalchanges do not separate twice. The
 rawlimit tests and source. Both owned paths are candidate-hash verified and restored to635b94a.
 Next audit reuse of scanner member classification in typed decoding and actual closedCorewriter
 containment necessity; no repeatedSHAingress or oldstorage/execution experiment is reopened.
+
+The standalone shared-member-tag candidate is now rejected after 564 glTF tests, strict lint/fmt
+and two fixed 55-path plus two scaling 8-path comparisons: zero repeated gains or losses. GLB32
+import changes from 497.125 / 489.209 to 496.438 / 496.250 us. All three owned paths are
+hash-restored; the [decision and 126 rows](../reviews/2026-11-12-json-member-tags.md) retain the result. A fresh
+[current-source CPU profile](../reviews/2026-11-12-json-current-cpu.md) puts Unique256 syntax at
+33.02% / 33.05% and typed decoding at 19.80% / 19.72%; JSON-key SHA compression is only 1.50% / 1.44%.
+Next test one bounded native projection per declaration object, removing repeated traversal and
+per-candidate service calls together. No hash-backend or scalar-equality retry is selected.
+
+The [current OBJ CPU profile](../reviews/2026-11-12-post-dense-obj-cpu.md) locates representative
+dominant inlined offsets in the ASCII token-body loop. The next OBJ candidate replaces complete
+token collection plus interpretation with a single advancing record cursor. Under the authorized
+break, remove whole-record lexical-before-semantic failure priority and private 64-token transcripts;
+an unvisited suffix error need not override an encountered field error. Delete the old descriptor
+array/vector, replay, slash splitting and text-integer route rather than keeping a fallback. Preserve
+whole-selected-surface text conformance, successful grammar/numeric precision/source coordinates,
+actual bounded work and storage guards, the existing first-trusted terminal rule and real face-event
+cancellation. Document changed multiply-invalid-input behavior; migrate only obsolete transcript
+assertions and retain real rejection/release/no-publication checks. The isolated implementation has
+not yet been compiled or timed. Main runtime remains `635b94a`; the 1.2x goal remains open.
