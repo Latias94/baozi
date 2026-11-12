@@ -1218,3 +1218,14 @@ retainsstaticlimitsandordinarydata. Theoneownedfileishashchecked/restored;
 nohelpers/inlineattributesremain. Donotrevivethelargeexecutororinlinesweeps.
 Next qualify128scalarcontiguousfinitewriteactionswithactualreducedworkadmission;
 sourceprojectionfullprecheck/bounds/controlremain. Acceptedb7aa582andgoalopen.
+
+### Contiguous finite span actions rejected (2026-11-13)
+
+The4file128scalarFLOATwriter+actualceilworkadmissionunit passes747Coretests/4skip,
+strictCoreClippy/fmt. Fullprojectedsourceprecheck/selectoractions/integersremain.
+Both55fixed and8dependencyroundsfind0stablegains/losses;Grid128changes11834.501→
+11694.062us and11834.104→11607.251us,belowbothIQRstwice. The
+[126row record](../reviews/2026-11-13-finite-span-actions.md) retainsvalues/contracts.
+All4ownedpathsishashchecked/restored;nochangedfiniteactionsremain. Next test
+glTFJSONduplicatekey exactlexicalsortinginstead ofperbyteSHA256partitioning;
+sourcecontentdigestsremain. No full110/RSSonrejectedsource;acceptedb7aa582,goalopen.
