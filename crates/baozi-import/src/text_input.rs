@@ -1359,12 +1359,24 @@ fn copy_valid_text(
 }
 
 fn ascii_content_len(facts: &TextProfileFacts, bytes: &[u8]) -> usize {
-    bytes
-        .iter()
-        .take_while(|&&byte| {
-            byte.is_ascii() && (!byte.is_ascii_control() || horizontal_tab_allowed(facts, byte))
-        })
-        .count()
+    let mut offset = 0;
+    for block in bytes.as_chunks::<16>().0 {
+        // Inspect only the admitted block. Reduce all lanes so ordinary ASCII can vectorize.
+        let special = block.iter().fold(0_u8, |special, &byte| {
+            special | u8::from(!(b' '..=b'~').contains(&byte))
+        });
+        if special != 0 {
+            break;
+        }
+        offset += block.len();
+    }
+    offset
+        + bytes[offset..]
+            .iter()
+            .take_while(|&&byte| {
+                byte.is_ascii() && (!byte.is_ascii_control() || horizontal_tab_allowed(facts, byte))
+            })
+            .count()
 }
 
 #[derive(Debug, Clone, Copy)]

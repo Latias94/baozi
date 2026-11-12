@@ -914,3 +914,14 @@ regression is found. Retain the two-line change; no additional parser state or c
 contract. The [report and 110 exported rows](../reviews/2026-11-12-obj-reference-delimiter.md)
 record actual medians. Continue with concrete text conformance/line traversal duplication, which
 occupies 18.64%/19.33% in the previous CPU sample. Rejected short-line work batching stays rejected.
+
+
+Safe 16-byte ASCII reduction at the sampled scalar preflight loop now passes 851 related tests,
+strict lint and format checks; the generated release contains actual NEON comparison/reduction.
+Two ordinary 55-path comparisons establish one repeated grid-import gain and no repeated loss:
+13437.521/13311.458 becomes 12895.583/12794.687 us, Assimp 7605.001/7456.270 us (1.696x/1.716x).
+Retain the local change without changing text/control/storage semantics. The
+[report and 330 rows](../reviews/2026-11-12-text-ascii-block.md) include two new complete 110-path
+rounds: 69/68 exceed 1.2x, 67 repeated; five separate Darwin RSS cases pass 3x. Current CPU
+sampling for shared GLB and tiny STL plus a bounded necessity audit of parser per-element terminal/
+session checks will decide the next intervention. A full record-cursor rewrite is still unmeasured.
