@@ -107,9 +107,14 @@ impl<'scene> NodeSceneAppearanceImage<'scene> {
 pub(in crate::canonical_scene::store) struct NodeSceneAppearanceSampler {
     source_index: usize,
     state: SamplerState,
+    implicit_default: bool,
 }
 
 impl NodeSceneAppearanceSampler {
+    pub(in crate::canonical_scene::store) const fn is_implicit_default(self) -> bool {
+        self.implicit_default
+    }
+
     pub(in crate::canonical_scene::store) const fn source_index(self) -> usize {
         self.source_index
     }

@@ -3,7 +3,7 @@ mod common;
 use baozi_import::{
     ImportCause, ImportDiagnostic, ImportDimension, ImportReport, ImportResult,
     ResourceIdentityStability, ResourceRequestOutcome, SceneSnapshotLimits, ScopeAbortCause,
-    SourceObjectKind, SourceObjectLocatorRef, SourceScopeDisposition, SourceScopeEntityKind,
+    SourceObjectKind, SourceObjectLocatorRef, SourceScopeEntityKind,
 };
 use baozi_io::{AssetIo, AssetPath, MemoryAssetIo};
 use baozi_operation::{CancellationOrigin, ControlCause};
@@ -76,7 +76,7 @@ fn buffer_view_image_fixture() -> (Vec<u8>, Vec<u8>) {
     (source, buffer)
 }
 
-fn split_buffer_provenance_fixture() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+fn split_buffer_fixture() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let buffer = triangle_bin();
     let attributes = buffer[..96].to_vec();
     let indices = buffer[96..102].to_vec();
@@ -204,36 +204,6 @@ fn selected_scene_does_not_acquire_omitted_resource_closure() -> TestResult<()> 
     );
     assert_eq!(record.counts(SourceScopeEntityKind::Accessor).selected(), 4);
     assert_eq!(record.counts(SourceScopeEntityKind::Accessor).omitted(), 1);
-    assert!(record.details().any(|detail| {
-        detail.kind() == SourceScopeEntityKind::Buffer
-            && detail.disposition() == SourceScopeDisposition::Omitted
-            && detail.identity() == "b1"
-    }));
-    for (kind, expected) in [
-        (SourceScopeEntityKind::Mesh, vec!["m0", "m1"]),
-        (SourceScopeEntityKind::Primitive, vec!["m0p0", "m1p0"]),
-        (SourceScopeEntityKind::Material, vec!["mat0", "mat1"]),
-        (SourceScopeEntityKind::Texture, vec!["t0", "t1"]),
-        (SourceScopeEntityKind::Image, vec!["i0", "i1"]),
-        (SourceScopeEntityKind::Sampler, vec!["ts0", "ts1"]),
-        (SourceScopeEntityKind::Buffer, vec!["b0", "b1"]),
-        (
-            SourceScopeEntityKind::BufferView,
-            vec!["bv0", "bv1", "bv2", "bv3", "bv4"],
-        ),
-        (
-            SourceScopeEntityKind::Accessor,
-            vec!["acc0", "acc1", "acc2", "acc3", "acc4"],
-        ),
-    ] {
-        let identities = record
-            .details()
-            .filter(|detail| detail.kind() == kind)
-            .map(|detail| detail.identity())
-            .collect::<Vec<_>>();
-        assert_eq!(identities, expected, "source order changed for {kind:?}");
-    }
-
     let observations = report.resources();
     assert_eq!(observations.acquired().len(), 3);
     assert_eq!(observations.requests().len(), 2);
@@ -335,14 +305,9 @@ fn selected_scene_does_not_acquire_omitted_resource_closure() -> TestResult<()> 
             "selected inventory changed for {kind:?}",
         );
     }
-    // Document reuses resource leaf zero; only the selected declarations add source leaves.
+    // The document reuses source zero; selected declarations follow the resource prefix.
     let expected_source_count = snapshot.profile_resource_count() + selected_source_count;
     assert_eq!(snapshot.profile_source_count(), expected_source_count);
-    assert_eq!(
-        snapshot.profile_provenance_node_count(),
-        expected_source_count + 1,
-    );
-    assert!(snapshot.profile_attachment_count() > snapshot.profile_owner_count());
     Ok(())
 }
 
@@ -404,8 +369,8 @@ fn acquired_external_buffer_tail_changes_observations_without_changing_scene() -
 }
 
 #[test]
-fn multiple_buffer_provenance_is_canonicalized_by_source_id() -> TestResult<()> {
-    let (document, indices, attributes) = split_buffer_provenance_fixture();
+fn multiple_buffers_keep_distinct_acquired_resource_identities() -> TestResult<()> {
+    let (document, indices, attributes) = split_buffer_fixture();
     let (report, diagnostics) = import_assets(
         "models/split-buffer.gltf",
         [
@@ -423,7 +388,6 @@ fn multiple_buffer_provenance_is_canonicalized_by_source_id() -> TestResult<()> 
         .scene()
         .capture_snapshot(SceneSnapshotLimits::try_new(32 * 1024, 256, 1_000_000)?)?;
     assert_eq!(snapshot.profile_resource_count(), 4);
-    assert!(snapshot.profile_attachment_count() > snapshot.profile_owner_count());
     Ok(())
 }
 
@@ -652,11 +616,6 @@ fn selected_buffer_view_image_is_materialized_from_selected_buffer() -> TestResu
     // The image has a source declaration but shares the selected buffer's resource leaf.
     let expected_source_count = snapshot.profile_resource_count() + selected_source_count;
     assert_eq!(snapshot.profile_source_count(), expected_source_count);
-    assert_eq!(
-        snapshot.profile_provenance_node_count(),
-        expected_source_count + 1,
-    );
-    assert!(snapshot.profile_attachment_count() > snapshot.profile_owner_count());
     let observations = report.resources();
     assert_eq!(observations.acquired().len(), 2);
     assert_eq!(observations.requests().len(), 1);

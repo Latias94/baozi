@@ -63,8 +63,9 @@ Use this checklist before adding or promoting a `baozi-format-*` crate.
   outcome, after it records bounded diagnostic/loss evidence under descriptor and caller policy.
 - Stage owned authoring payloads and borrowed descriptor tables, then call `ParseContext::submit`
   with a `StaticSceneBuilder`, or `submit_complete` with a `SceneAuthoringBatch`. Both use one
-  completion path: absent deformation tables and document source coverage come from the host;
-  metadata, animation and finer provenance are supplied only when present. Return
+  completion path: absent deformation tables and actual resource snapshots come from the host;
+  metadata, animation and optional direct declaration origins are supplied only when present.
+  No producer or host constructs all-owner provenance or a derivation graph. Return
   `ParseResult<()>`. The session retains the candidate and owns central validation, final control
   reconciliation and publication of `ValidatedScene` by consuming its original direct operation.
   Formats construct no Store publication assembly, fallback, or terminal numerical product.
@@ -124,7 +125,7 @@ Use this checklist before adding or promoting a `baozi-format-*` crate.
   unchanged and returned errors preserve the original root and generation. Selected remaps use
   admitted typed target/Corner/Face buffers, while Space facts are inline. Resource evidence projects
   the original snapshot scalars and releases its backing; nonempty buffers alone count as evidence
-  members. Use the current `typed-scene-preparation-actions/v17` contract.
+  members. Use the current `typed-scene-preparation-actions/v18` contract.
   Invocation errors retain their typed vocabulary/limits/runtime/finalization source chain, original
   domain when created, available detailed control and any real preparation prefix.
   Record executed qualification and measurements separately;

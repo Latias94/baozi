@@ -22,6 +22,12 @@ related:
 
 # ADR 0041: Resource Acquisition and Import Observations
 
+[ADR 0048](0048-direct-source-facts-without-derivation-graphs.md) removes the
+Scene's separate semantic Source/Operation DAG and universal owner coverage.
+It does not remove this ADR's actual declaring origins, resource authorization,
+request outcomes, recursion/depth protection or immutable acquired snapshots.
+Public source identity remains a fact and grants no IO capability.
+
 ## Status and Authority
 
 This accepted decision owns origin-relative resource relationships and the bounded resource

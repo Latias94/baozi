@@ -13,16 +13,14 @@ use baozi_import::authoring::{
     AuthoringRange, CameraLocalId, ColorInterpretation, DeformationAuthoringBatch,
     ExtensionValueRef, GeometryAttributeAuthoring, GeometryAuthoringBatch,
     GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring,
-    GeometryTopologyAuthoring, ImageAuthoring, ImageLocalId, LineageAuthoringBatch,
-    LogicalMeshLocalId, LogicalMorphAuthoring, Mat4, MaterialAuthoring, MaterialBindingAuthoring,
-    MaterialFactors, MeshInstanceDeformationAuthoring, MetadataAuthoringBatch,
-    MetadataAuthoringEntry, NamespacedName, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId,
-    OperationKind, OptionsDigest, OwnerProvenanceAuthoring, Presence,
-    PrimitiveDeformationAuthoring, ProfileAuthoringBatch, ProfileOwner, ProvenanceLocalId,
-    ProvenanceNodeAuthoring, ProvenanceOperationAuthoring, SamplerAuthoring, SamplerLocalId,
-    SamplerState, SceneAuthoringBatch, SceneSpace, ShadingModel, SkinAuthoring, SkinMatrixSpaces,
-    SpatialAuthoringBatch, TextureAuthoring, TextureBlendOperation, TextureChannelSwizzle,
-    TextureLocalId, TextureRole, TextureStrength, TextureTransform,
+    GeometryTopologyAuthoring, ImageAuthoring, ImageLocalId, LogicalMeshLocalId,
+    LogicalMorphAuthoring, Mat4, MaterialAuthoring, MaterialBindingAuthoring, MaterialFactors,
+    MeshInstanceDeformationAuthoring, MetadataAuthoringBatch, MetadataAuthoringEntry,
+    NamespacedName, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, Presence,
+    PrimitiveDeformationAuthoring, ProfileAuthoringBatch, ProfileOwner, SamplerAuthoring,
+    SamplerLocalId, SamplerState, SceneAuthoringBatch, SceneSpace, ShadingModel, SkinAuthoring,
+    SkinMatrixSpaces, SpatialAuthoringBatch, TextureAuthoring, TextureBlendOperation,
+    TextureChannelSwizzle, TextureLocalId, TextureRole, TextureStrength, TextureTransform,
 };
 use baozi_import::{
     CapabilityStatus, CauseOwner, CompiledOptions, DetectionOutcome, DetectionResult,
@@ -374,40 +372,19 @@ fn submit_triangle(scope: &mut ParseContext<'_, '_>, input: Input) -> ParseResul
     } else {
         AnimationAuthoringBatch::empty()
     };
-    let provenance_ids = [ProvenanceLocalId::new(0)];
-    let operation_kind = OperationKind::Generated;
-    let provenance_nodes = [ProvenanceNodeAuthoring::operation(
-        ProvenanceOperationAuthoring::new(
-            &operation_kind,
-            OptionsDigest::sha256([0; 32]),
-            &[],
-            &[],
-        ),
-    )];
-    let owner_provenance = [
-        OwnerProvenanceAuthoring::new(ProfileOwner::Scene, &provenance_ids),
-        OwnerProvenanceAuthoring::new(ProfileOwner::SyntheticRoot, &provenance_ids),
-        OwnerProvenanceAuthoring::new(
-            ProfileOwner::Node(NodeLocalId::new(
-                if matches!(input, Input::InvalidProfileOwner) {
-                    2
-                } else {
-                    0
-                },
-            )),
-            &provenance_ids,
-        ),
-        OwnerProvenanceAuthoring::new(ProfileOwner::LogicalMesh(0), &provenance_ids),
-        OwnerProvenanceAuthoring::new(ProfileOwner::Primitive(0), &provenance_ids),
-        OwnerProvenanceAuthoring::new(ProfileOwner::Attribute(0), &provenance_ids),
-        OwnerProvenanceAuthoring::new(ProfileOwner::Attribute(1), &provenance_ids),
-        OwnerProvenanceAuthoring::new(ProfileOwner::MeshInstance(0), &provenance_ids),
-    ];
     let metadata_key = NamespacedName::new("fixture:value").unwrap();
     let metadata = [MetadataAuthoringEntry::new(
-        ProfileOwner::Scene,
+        if matches!(input, Input::InvalidProfileOwner) {
+            ProfileOwner::Node(NodeLocalId::new(2))
+        } else {
+            ProfileOwner::Scene
+        },
         &metadata_key,
-        ExtensionValueRef::F64(f64::NAN),
+        ExtensionValueRef::F64(if matches!(input, Input::InvalidMetadataValue) {
+            f64::NAN
+        } else {
+            23.5
+        }),
     )];
     let mut scene_space = SceneSpace::UNKNOWN;
     if matches!(input, Input::InvalidSceneSpace) {
@@ -427,8 +404,12 @@ fn submit_triangle(scope: &mut ParseContext<'_, '_>, input: Input) -> ParseResul
         ),
         animation,
         ProfileAuthoringBatch::new(
-            LineageAuthoringBatch::new(&[], &[], &provenance_nodes, &owner_provenance),
-            if matches!(input, Input::InvalidMetadataValue) {
+            &[],
+            &[],
+            if matches!(
+                input,
+                Input::InvalidProfileOwner | Input::InvalidMetadataValue
+            ) {
                 MetadataAuthoringBatch::new(&metadata)
             } else {
                 MetadataAuthoringBatch::empty()

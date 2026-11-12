@@ -131,29 +131,6 @@ impl<'a> AppearanceSpacePlan<'a> {
     }
 }
 
-/// Called within the profile row action after complete numeric preflight. Each row is fixed-size;
-/// selection needs neither an additional traversal nor a retained cache.
-pub(in crate::canonical_scene::store) fn material_changes(
-    source: &AppearanceRows,
-    index: usize,
-    conversion: SpaceConversion,
-) -> bool {
-    source.materials.get(index).is_some_and(|&source| {
-        convert_material(source, conversion)
-            .is_ok_and(|converted| !same_material(source, converted))
-    })
-}
-
-pub(in crate::canonical_scene::store) fn binding_changes(
-    source: &AppearanceRows,
-    index: usize,
-    conversion: SpaceConversion,
-) -> bool {
-    source.bindings.get(index).is_some_and(|&source| {
-        convert_binding(source, conversion).is_ok_and(|converted| !same_binding(source, converted))
-    })
-}
-
 fn preflight_rows<C: TypedStorageBuildControl>(
     source: &AppearanceRows,
     conversion: SpaceConversion,

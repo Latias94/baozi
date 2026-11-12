@@ -28,7 +28,6 @@ pub(super) struct MorphTargetStorage {
 pub(super) struct MorphDeltaStorage<'scope> {
     pub(super) semantic: MorphDeltaSemantic,
     pub(super) values: MeteredVec<'scope, f32>,
-    pub(super) provenance: AccessorSources,
 }
 
 pub(super) struct MorphStorage<'scope> {
@@ -273,14 +272,7 @@ pub(super) fn build_storage<'scope>(
     geometry: &GeometryContracts<'_>,
     contracts: &MorphContracts<'_>,
 ) -> Result<MorphStorage<'scope>> {
-    let provenance_work = to_u64(contracts.deltas)
-        .checked_mul(AccessorSources::COLLECTION_WORK_BOUND + 16)
-        .ok_or_else(|| ctx.allocation_failure("gltf-morph-provenance-work"))?;
-
-    let source_meshes = {
-        ctx.charge_batch([(ImportWorkClass::WorkUnits, provenance_work)])?;
-        document.meshes()
-    };
+    let source_meshes = document.meshes();
     {
         let mut storage = MorphStorage {
             definitions: try_vec_capacity(ctx, contracts.definitions, "gltf-morph-definitions")?,
@@ -378,7 +370,6 @@ pub(super) fn build_storage<'scope>(
                                 accessor.index(),
                                 attribute_semantic == Semantic::Positions,
                             )?;
-                            let provenance = accessor_provenance(ctx, buffers, accessor)?;
                             let values = accessor::bind(ctx, accessor, buffers)?
                                 .samples::<3>()
                                 .ok_or_else(|| {
@@ -432,7 +423,6 @@ pub(super) fn build_storage<'scope>(
                                     storage.deltas.try_push_reserved(MorphDeltaStorage {
                                         semantic,
                                         values: output,
-                                        provenance,
                                     })
                                 }
                             }?;

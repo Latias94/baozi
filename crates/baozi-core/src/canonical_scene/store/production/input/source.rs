@@ -4,10 +4,7 @@ use std::sync::OnceLock;
 
 use crate::FormatId;
 use crate::namespaced::NamespacedName;
-use crate::provenance::{
-    ContentDigest, OperationEvidenceSummary, OperationKind, OptionsDigest, ResourceIdentity,
-    SourceDisplayName, SourceObjectLocator,
-};
+use crate::provenance::{ContentDigest, ResourceIdentity, SourceDisplayName, SourceObjectLocator};
 
 use super::NodeLocalId;
 
@@ -232,100 +229,7 @@ impl<'input> SourceIdentityAuthoring<'input> {
     }
 }
 
-/// Identity of a provenance node within one topologically ordered authoring batch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ProvenanceLocalId(u32);
-
-impl ProvenanceLocalId {
-    pub const fn new(index: u32) -> Self {
-        Self(index)
-    }
-
-    pub(in crate::canonical_scene::store) const fn index(self) -> u32 {
-        self.0
-    }
-}
-
-/// One operation node with ordered parent references and bounded durable evidence.
-#[derive(Debug, Clone, Copy)]
-pub struct ProvenanceOperationAuthoring<'input> {
-    kind: &'input OperationKind,
-    options_digest: OptionsDigest,
-    parents: &'input [ProvenanceLocalId],
-    evidence: &'input [OperationEvidenceSummary],
-}
-
-impl<'input> ProvenanceOperationAuthoring<'input> {
-    pub const fn new(
-        kind: &'input OperationKind,
-        options_digest: OptionsDigest,
-        parents: &'input [ProvenanceLocalId],
-        evidence: &'input [OperationEvidenceSummary],
-    ) -> Self {
-        Self {
-            kind,
-            options_digest,
-            parents,
-            evidence,
-        }
-    }
-
-    pub(in crate::canonical_scene::store) const fn kind(self) -> &'input OperationKind {
-        self.kind
-    }
-
-    pub(in crate::canonical_scene::store) const fn options_digest(self) -> OptionsDigest {
-        self.options_digest
-    }
-
-    pub(in crate::canonical_scene::store) const fn parents(self) -> &'input [ProvenanceLocalId] {
-        self.parents
-    }
-
-    pub(in crate::canonical_scene::store) const fn evidence(
-        self,
-    ) -> &'input [OperationEvidenceSummary] {
-        self.evidence
-    }
-}
-
-/// A source declaration or operation node in producer-supplied topological order.
-///
-/// Source dependencies must be strictly ordered, distinct, earlier Source nodes. They describe
-/// declaration topology independently of source identity and metadata. Operation parents may
-/// reference either kind of earlier node.
-#[derive(Debug, Clone, Copy)]
-pub enum ProvenanceNodeAuthoring<'input> {
-    Source {
-        identity: SourceIdentityLocalId,
-        dependencies: &'input [ProvenanceLocalId],
-    },
-    Operation(ProvenanceOperationAuthoring<'input>),
-}
-
-impl<'input> ProvenanceNodeAuthoring<'input> {
-    /// Authors a source declaration without dependencies.
-    pub const fn source(identity: SourceIdentityLocalId) -> Self {
-        Self::source_with_dependencies(identity, &[])
-    }
-
-    /// Authors actual source-declaration dependencies in provenance-node order.
-    pub const fn source_with_dependencies(
-        identity: SourceIdentityLocalId,
-        dependencies: &'input [ProvenanceLocalId],
-    ) -> Self {
-        Self::Source {
-            identity,
-            dependencies,
-        }
-    }
-
-    pub const fn operation(operation: ProvenanceOperationAuthoring<'input>) -> Self {
-        Self::Operation(operation)
-    }
-}
-
-/// Every canonical owner class that must carry one non-empty provenance row.
+/// An address for descriptive metadata or a direct source declaration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ProfileOwner {
     Scene,
@@ -349,64 +253,23 @@ pub enum ProfileOwner {
     AnimationChannel(u32),
 }
 
-/// One owner row before source-local nodes are normalized to canonical node indices.
+/// One optional direct source declaration for a canonical owner.
 #[derive(Debug, Clone, Copy)]
-pub struct OwnerProvenanceAuthoring<'input> {
+pub struct SourceOriginAuthoring {
     owner: ProfileOwner,
-    provenance: &'input [ProvenanceLocalId],
+    source: SourceIdentityLocalId,
 }
 
-impl<'input> OwnerProvenanceAuthoring<'input> {
-    pub const fn new(owner: ProfileOwner, provenance: &'input [ProvenanceLocalId]) -> Self {
-        Self { owner, provenance }
+impl SourceOriginAuthoring {
+    pub const fn new(owner: ProfileOwner, source: SourceIdentityLocalId) -> Self {
+        Self { owner, source }
     }
 
     pub const fn owner(self) -> ProfileOwner {
         self.owner
     }
 
-    pub const fn provenance(self) -> &'input [ProvenanceLocalId] {
-        self.provenance
-    }
-}
-
-/// Borrowed retained-profile input with identity, lineage, and owner tables kept distinct.
-#[derive(Debug, Clone, Copy)]
-pub struct LineageAuthoringBatch<'input> {
-    resources: &'input [ObservedResourceAuthoring<'input>],
-    source_identities: &'input [SourceIdentityAuthoring<'input>],
-    provenance_nodes: &'input [ProvenanceNodeAuthoring<'input>],
-    owner_provenance: &'input [OwnerProvenanceAuthoring<'input>],
-}
-
-impl<'input> LineageAuthoringBatch<'input> {
-    pub const fn new(
-        resources: &'input [ObservedResourceAuthoring<'input>],
-        source_identities: &'input [SourceIdentityAuthoring<'input>],
-        provenance_nodes: &'input [ProvenanceNodeAuthoring<'input>],
-        owner_provenance: &'input [OwnerProvenanceAuthoring<'input>],
-    ) -> Self {
-        Self {
-            resources,
-            source_identities,
-            provenance_nodes,
-            owner_provenance,
-        }
-    }
-
-    pub const fn resources(self) -> &'input [ObservedResourceAuthoring<'input>] {
-        self.resources
-    }
-
-    pub const fn source_identities(self) -> &'input [SourceIdentityAuthoring<'input>] {
-        self.source_identities
-    }
-
-    pub const fn provenance_nodes(self) -> &'input [ProvenanceNodeAuthoring<'input>] {
-        self.provenance_nodes
-    }
-
-    pub const fn owner_provenance(self) -> &'input [OwnerProvenanceAuthoring<'input>] {
-        self.owner_provenance
+    pub const fn source(self) -> SourceIdentityLocalId {
+        self.source
     }
 }

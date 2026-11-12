@@ -1,11 +1,9 @@
 mod common;
 
-use baozi_core::{ProvenanceKindRef, ProvenanceOperationKindRef};
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
     AnimationTarget, ImportCause, ImportDimension, ImportFailure, ImportLossKind, ImportReport,
-    LossPolicy, SceneSnapshotLimits, ScopeAbortCause, SourceObjectKind, SourceScopeDisposition,
-    SourceScopeEntityKind,
+    LossPolicy, SceneSnapshotLimits, ScopeAbortCause, SourceObjectKind, SourceScopeEntityKind,
 };
 use baozi_operation::{CancellationOrigin, ControlCause};
 use base64::Engine as _;
@@ -139,17 +137,11 @@ fn assert_retained_channel(report: &ImportReport, source_index: usize) -> TestRe
     assert_eq!(channel.values(), &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
     assert_eq!(channel.in_tangents(), None);
     assert_eq!(channel.out_tangents(), None);
-    let sources = scene
-        .owner_provenance(channel.metadata_owner())?
-        .filter_map(|node| match node.kind() {
-            ProvenanceKindRef::Source(source) => structural_locator(source.locator())
-                .filter(|locator| locator.kind() == SourceObjectKind::AnimationChannel),
-            ProvenanceKindRef::Operation(_) => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(sources.len(), 1);
-    assert_eq!(sources[0].parent_index(), Some(0));
-    assert_eq!(sources[0].index(), source_index as u64);
+    let source = scene.source_origin(channel.metadata_owner())?.unwrap();
+    let locator = structural_locator(source.locator()).unwrap();
+    assert_eq!(locator.kind(), SourceObjectKind::AnimationChannel);
+    assert_eq!(locator.parent_index(), Some(0));
+    assert_eq!(locator.index(), source_index as u64);
     let snapshot =
         scene.capture_snapshot(SceneSnapshotLimits::try_new(64 * 1024, 4_096, 4_000_000)?)?;
     assert!(!snapshot.preview_bytes_truncated());
@@ -160,10 +152,6 @@ fn assert_retained_channel(report: &ImportReport, source_index: usize) -> TestRe
             .contains(&format!("channel[{source_index}]"))
     );
     assert!(!snapshot.preview().contains("channel[0]"));
-    assert!(!scene.provenance_nodes().any(|node| matches!(
-        node.kind(), ProvenanceKindRef::Operation(operation)
-            if operation.kind() == ProvenanceOperationKindRef::Repair
-    )));
     Ok(())
 }
 
@@ -189,17 +177,6 @@ fn mixed_core_channels_keep_duration_source_ordinal_and_payload_in_json_and_glb(
             assert_eq!((channels.selected(), channels.omitted()), (1, 1));
             let samplers = scope.counts(SourceScopeEntityKind::AnimationSampler);
             assert_eq!((samplers.selected(), samplers.omitted()), (1, 1));
-            assert_eq!(
-                scope
-                    .details()
-                    .filter(|detail| detail.kind() == SourceScopeEntityKind::AnimationChannel)
-                    .map(|detail| (detail.disposition(), detail.identity()))
-                    .collect::<Vec<_>>(),
-                [
-                    (SourceScopeDisposition::Omitted, "a0c0"),
-                    (SourceScopeDisposition::Selected, "a0c1")
-                ]
-            );
             assert_no_dependencies(&report);
             assert_released(&report);
         }
@@ -232,17 +209,11 @@ fn ignored_clip_then_shared_sampler_keeps_later_clip_and_channel_source_identity
         let channel = clip.channel(0).unwrap();
         assert_eq!(channel.key_times(), &[0.0, 1.0]);
         assert_eq!(channel.values(), &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
-        let locators = scene
-            .owner_provenance(channel.metadata_owner())?
-            .filter_map(|provenance| match provenance.kind() {
-                ProvenanceKindRef::Source(source) => structural_locator(source.locator())
-                    .filter(|locator| locator.kind() == SourceObjectKind::AnimationChannel),
-                ProvenanceKindRef::Operation(_) => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(locators.len(), 1);
-        assert_eq!(locators[0].parent_index(), Some(1));
-        assert_eq!(locators[0].index(), 1);
+        let source = scene.source_origin(channel.metadata_owner())?.unwrap();
+        let locator = structural_locator(source.locator()).unwrap();
+        assert_eq!(locator.kind(), SourceObjectKind::AnimationChannel);
+        assert_eq!(locator.parent_index(), Some(1));
+        assert_eq!(locator.index(), 1);
         let snapshot =
             scene.capture_snapshot(SceneSnapshotLimits::try_new(64 * 1024, 4_096, 4_000_000)?)?;
         assert!(!snapshot.preview_bytes_truncated());
@@ -253,11 +224,6 @@ fn ignored_clip_then_shared_sampler_keeps_later_clip_and_channel_source_identity
         assert_eq!((channels.selected(), channels.omitted()), (1, 2));
         let samplers = scope.counts(SourceScopeEntityKind::AnimationSampler);
         assert_eq!((samplers.selected(), samplers.omitted()), (1, 3));
-        assert!(scope.details().any(|detail| {
-            detail.kind() == SourceScopeEntityKind::AnimationChannel
-                && detail.disposition() == SourceScopeDisposition::Selected
-                && detail.identity() == "a1c1"
-        }));
         let cells = report
             .ledger()
             .dimension(ImportDimension::AnimationCells)

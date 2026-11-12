@@ -3,8 +3,8 @@ use std::sync::Arc;
 use baozi::{
     AssetPath, AttributeElement, Axis, FrontFaceWinding, Handedness, ImportOperationControl,
     ImportRequest, Importer, MaterialAssignment, MemoryAssetIo, MorphDeltaSemantic,
-    OptionCompileLimits, ProvenanceKindRef, SourceObjectKind, SourceObjectLocatorRef,
-    SourceScopeEntityKind, TargetSpace, TextureRole,
+    OptionCompileLimits, SourceObjectKind, SourceObjectLocatorRef, SourceScopeEntityKind,
+    TargetSpace, TextureRole,
     postprocess::{PostProcessControl, SpaceConversionOptions, convert_scene_space},
 };
 use baozi_asset_consumer::{
@@ -319,23 +319,18 @@ fn detached_static_controls_keep_decode_leaf_mesh_sharing_and_selected_source_cl
                 &[1.0, 2.0, 3.0]
             }
         );
-        let mut pending = scene
-            .owner_provenance(positions.metadata_owner())?
-            .collect::<Vec<_>>();
-        let mut visited = Vec::new();
-        let mut sources = Vec::new();
-        while let Some(node) = pending.pop() {
-            if visited.contains(&node.id()) {
-                continue;
-            }
-            assert_eq!(node.id().generation(), scene.generation());
-            visited.push(node.id());
-            assert!(visited.len() <= scene.provenance_node_count());
-            if let ProvenanceKindRef::Source(source) = node.kind() {
-                sources.push(source);
-            }
-            pending.extend(node.parents());
-        }
+        let origin = scene
+            .source_origin(positions.metadata_owner())?
+            .ok_or("missing Position accessor origin")?;
+        assert_eq!(origin.generation(), scene.generation());
+        assert_eq!(origin.resource().identity(), SOURCE);
+        assert!(
+            matches!(origin.locator(), SourceObjectLocatorRef::Structural(locator)
+                if (locator.kind(), locator.parent_index(), locator.index())
+                    == (SourceObjectKind::Accessor, None, 0))
+        );
+        // Selected declaration and resource inventories remain available independently of origins.
+        let sources = scene.source_identities().collect::<Vec<_>>();
         for kind in [
             SourceObjectKind::Accessor,
             SourceObjectKind::BufferView,

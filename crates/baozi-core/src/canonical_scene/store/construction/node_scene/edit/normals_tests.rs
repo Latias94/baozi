@@ -28,36 +28,29 @@ use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, AuthoringRange, CanonicalProfileOwner,
     DeformationAuthoringBatch, GeometryAttributeAuthoring, GeometryAuthoringBatch,
     GeometryLogicalMeshAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
-    LineageAuthoringBatch, LogicalMorphAuthoring, MetadataAuthoringBatch, MetadataAuthoringEntry,
-    NodeLocalId, ObservedResourceAuthoring, OwnerProvenanceAuthoring, Presence,
-    PrimitiveDeformationAuthoring, ProfileAuthoringBatch, ProfileOwner, ProvenanceLocalId,
-    ProvenanceNodeAuthoring, ProvenanceOperationAuthoring, ResourceIdentityLocalId,
-    SceneAuthoringBatch, SessionOpaqueReason, SourceIdentityAuthoring, SourceIdentityLocalId,
-    SpatialAuthoringBatch,
+    LogicalMorphAuthoring, MetadataAuthoringBatch, MetadataAuthoringEntry, NodeLocalId,
+    ObservedResourceAuthoring, Presence, PrimitiveDeformationAuthoring, ProfileAuthoringBatch,
+    ProfileOwner, ResourceIdentityLocalId, SceneAuthoringBatch, SessionOpaqueReason,
+    SourceIdentityAuthoring, SourceIdentityLocalId, SourceOriginAuthoring, SpatialAuthoringBatch,
 };
-use crate::canonical_scene::store::profile_provenance::ProfileProvenanceRef;
+
 use crate::canonical_scene::store::typed_storage::build::TypedStorageBuildControl;
 use crate::canonical_scene::store::typed_storage::edit::VectorValues;
 use crate::canonical_scene::store::typed_storage::profile::relations::profile_relation_work;
 use crate::canonical_scene::store::typed_storage::profile::{
-    ProfileStorage, StoredMetadataEntry, StoredMetadataValue, StoredOperationKind,
-    StoredProvenanceKind,
+    ProfileStorage, StoredMetadataEntry, StoredMetadataValue,
 };
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use crate::canonical_scene::store::typed_storage::{SceneTables, StoredAttributePayload};
 use crate::extension::{ExtensionArrayRef, ExtensionMediaType, ExtensionValueRef};
 use crate::identity::SceneGenerationId;
 use crate::namespaced::NamespacedName;
-use crate::provenance::{
-    OperationKind, OptionsDigest, ResourceIdentity, SourceObjectKind, SourceObjectLocator,
-};
+use crate::provenance::{ResourceIdentity, SourceObjectKind, SourceObjectLocator};
 use crate::scene_space::SceneSpace;
 use crate::{FormatId, SceneValidationLimits};
 
 use super::super::tests::{publish_selected_edit, publish_space_edit};
-use super::super::transaction::{
-    SceneGeometryPlanScratch, SceneGeometryReplacement, resolve_scene_space_conversion,
-};
+use super::super::transaction::{SceneGeometryPlanScratch, SceneGeometryReplacement};
 use super::NodeSceneEditProfilePlan;
 use crate::ValidatedScene;
 use crate::canonical_scene::store::typed_storage::edit::selected::{
@@ -162,7 +155,6 @@ fn source_scene_with_reservation(
         &texcoords,
         Presence::Absent,
     ));
-    let group_index = attributes.len() as u32;
     attributes.push(GeometryAttributeAuthoring::u32(
         AttributeSemantic::SmoothingGroup,
         AttributeDomain::Face,
@@ -222,63 +214,7 @@ fn source_scene_with_reservation(
         &format,
         &locator,
     )];
-    let kind = OperationKind::Generated;
-    let first_parent = [ProvenanceLocalId::new(0)];
-    let second_parent = [ProvenanceLocalId::new(2)];
-    let mut provenance = vec![
-        ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(0)),
-        ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(0)),
-        ProvenanceNodeAuthoring::operation(ProvenanceOperationAuthoring::new(
-            &kind,
-            OptionsDigest::sha256([1; 32]),
-            &first_parent,
-            &[],
-        )),
-        ProvenanceNodeAuthoring::operation(ProvenanceOperationAuthoring::new(
-            &kind,
-            OptionsDigest::sha256([2; 32]),
-            &second_parent,
-            &[],
-        )),
-    ];
-    let mut owners = vec![
-        ProfileOwner::Scene,
-        ProfileOwner::SyntheticRoot,
-        ProfileOwner::Node(NodeLocalId::new(0)),
-        ProfileOwner::LogicalMesh(0),
-        ProfileOwner::Primitive(0),
-        ProfileOwner::Primitive(1),
-    ];
-    owners.extend((0..attributes.len() as u32).map(ProfileOwner::Attribute));
-    // Every owner has its own marker and a shared ancestor. Position and old Normal overlap
-    // at depth two; only SmoothingGroup carries the depth-three ancestor.
-    let attachments: Vec<Vec<_>> = owners
-        .iter()
-        .enumerate()
-        .map(|(ordinal, &owner)| {
-            let unique = provenance.len() as u32;
-            provenance.push(ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(
-                0,
-            )));
-            assert_eq!(unique, 4 + ordinal as u32);
-            let mut parents = vec![ProvenanceLocalId::new(0)];
-            if owner == ProfileOwner::Attribute(0)
-                || normal_index.is_some_and(|index| owner == ProfileOwner::Attribute(index))
-            {
-                parents.push(ProvenanceLocalId::new(2));
-            }
-            if owner == ProfileOwner::Attribute(group_index) {
-                parents.push(ProvenanceLocalId::new(3));
-            }
-            parents.push(ProvenanceLocalId::new(unique));
-            parents
-        })
-        .collect();
-    let owners: Vec<_> = owners
-        .into_iter()
-        .zip(&attachments)
-        .map(|(owner, parents)| OwnerProvenanceAuthoring::new(owner, parents))
-        .collect();
+
     let keys = ["test:normal", "test:tangent", "test:uv", "test:second"]
         .map(|key| NamespacedName::new(key).expect("metadata key"));
     let media_type = ExtensionMediaType::new("application/octet-stream").expect("media type");
@@ -315,10 +251,31 @@ fn source_scene_with_reservation(
         },
     ));
     metadata.reverse();
-    let profile = ProfileAuthoringBatch::new(
-        LineageAuthoringBatch::new(&resources, &sources, &provenance, &owners),
-        MetadataAuthoringBatch::new(&metadata),
-    );
+    let mut origins = vec![
+        SourceOriginAuthoring::new(
+            ProfileOwner::Attribute(texcoord_index),
+            SourceIdentityLocalId::new(0),
+        ),
+        SourceOriginAuthoring::new(
+            ProfileOwner::Attribute(second_start + 1),
+            SourceIdentityLocalId::new(0),
+        ),
+    ];
+    if let Some(index) = normal_index {
+        origins.push(SourceOriginAuthoring::new(
+            ProfileOwner::Attribute(index),
+            SourceIdentityLocalId::new(0),
+        ));
+    }
+    if let Some(index) = tangent_index {
+        origins.push(SourceOriginAuthoring::new(
+            ProfileOwner::Attribute(index),
+            SourceIdentityLocalId::new(0),
+        ));
+    }
+    let profile =
+        ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::new(&metadata))
+            .with_source_origins(&origins);
     let input = SceneAuthoringBatch::new(
         SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
         single_trs_batch(),
@@ -348,7 +305,6 @@ fn selected_profile_plan<'a>(
     input: &'a SceneStorage,
     edits: &'a [SceneGeometryReplacement<'a>],
     mappings: &'a mut Vec<LocalMapping>,
-    options: OptionsDigest,
 ) -> NodeSceneEditProfilePlan<'a> {
     let geometry = GeometrySelectionPlan::try_new(
         input.read_geometry(),
@@ -357,12 +313,9 @@ fn selected_profile_plan<'a>(
         &mut Control::default(),
     )
     .unwrap();
-    BoundPendingNodeSceneEdit::try_selected_geometry::<TestDimension>(
-        input,
-        geometry,
-        options,
-        &mut || Ok(()),
-    )
+    BoundPendingNodeSceneEdit::try_selected_geometry::<TestDimension>(input, geometry, &mut || {
+        Ok(())
+    })
     .unwrap()
     .profile
 }
@@ -536,137 +489,42 @@ fn assert_cancelled_edit(result: &RetainedEdit) {
     );
 }
 
-fn attachments(profile: &ProfileStorage, owner: CanonicalProfileOwner) -> &[ProfileProvenanceRef] {
-    let state = profile.state.as_ref();
-    state
-        .owners
-        .iter()
-        .find(|row| row.owner == owner)
-        .expect("owner row")
-        .attachments
-        .get(&state.attachments)
-        .expect("owner attachments")
-}
-
-fn expected_parents(
-    source: &SceneStorage,
-    owners: &[CanonicalProfileOwner],
-) -> Vec<ProfileProvenanceRef> {
-    let mut parents: Vec<_> = owners
-        .iter()
-        .flat_map(|&owner| attachments(&source.tables.profile, owner).iter().copied())
-        .collect();
-    parents.sort_unstable_by_key(|reference| (reference.segment(), reference.local()));
-    parents.dedup();
-    parents
-}
-
 #[derive(Clone, Copy)]
 struct ProfileValidationFacts {
     output_layout: crate::canonical_scene::store::production::ProfileOwnerLayout,
-    maximum_depth: u32,
 }
 impl From<NodeSceneEditProfilePlan<'_>> for ProfileValidationFacts {
     fn from(plan: NodeSceneEditProfilePlan<'_>) -> Self {
         Self {
             output_layout: plan.output_layout,
-            maximum_depth: plan.maximum_depth,
         }
     }
 }
 fn assert_valid_profile(tables: &SceneTables, plan: impl Into<ProfileValidationFacts>) {
-    let plan = plan.into();
-    let profile = &tables.profile;
     let layout = super::SceneEvidenceCounts::from_tables(tables)
-        .expect("actual Scene counts")
+        .unwrap()
         .profile_owner_layout()
-        .expect("actual destination owner layout");
-    assert_eq!(layout.owner_count(), plan.output_layout.owner_count());
+        .unwrap();
+    assert_eq!(layout, plan.into().output_layout);
     let mut control = Control::default();
-    assert!(
-        profile
-            .validate_relations(&mut control, layout)
-            .expect("infallible test control")
-            .expect("retained edited profile closes actual relations")
+    assert_eq!(
+        tables.profile.validate_relations(&mut control, layout),
+        Ok(Ok(true))
     );
     assert_eq!(
-        profile.state.as_ref().maximum_provenance_depth,
-        plan.maximum_depth
-    );
-    assert_eq!(
-        control.0,
-        profile_relation_work(profile, layout).expect("relation work")
+        Some(control.0),
+        profile_relation_work(&tables.profile, layout)
     );
 }
 
-fn assert_generated_lineage(
-    source: &SceneStorage,
-    output: &ProfileStorage,
-    normal_parents: &[ProfileProvenanceRef],
-    normal_depth: u32,
-    options: OptionsDigest,
-) {
-    let state = output.state.as_ref();
-    let segment = state.segments.last().expect("generated segment");
-    let lineage = segment.lineage.as_ref();
-    assert_eq!(
-        state.segments.len(),
-        source.tables.profile.state.as_ref().segments.len() + 1
-    );
-    assert_eq!(lineage.provenance.len(), 2);
-    assert_eq!(lineage.operations.len(), 2);
-    assert_eq!(
-        lineage.provenance[0].parents.get(&lineage.parents),
-        Some(attachments(
-            &source.tables.profile,
-            CanonicalProfileOwner::Primitive(0)
-        ),)
-    );
-    assert_eq!(lineage.provenance[0].depth, 2);
-    assert_eq!(
-        lineage.provenance[1].parents.get(&lineage.parents),
-        Some(normal_parents)
-    );
-    assert_eq!(lineage.provenance[1].depth, normal_depth);
-    for (local, (node, operation)) in lineage
-        .provenance
-        .iter()
-        .zip(&lineage.operations)
-        .enumerate()
-    {
-        assert!(
-            matches!(node.kind, StoredProvenanceKind::Operation(index) if index == local as u32)
-        );
-        assert!(matches!(operation.kind, StoredOperationKind::Generated));
-        assert_eq!(operation.options, options);
-    }
-    let reference = attachments(output, CanonicalProfileOwner::Attribute(1));
-    assert_eq!(reference.len(), 1);
-    assert_eq!(reference[0].local(), 1);
-    let (_, node) = output
-        .resolve(reference[0])
-        .expect("qualified generated reference");
-    assert_eq!(node.depth, normal_depth);
-    let owner = state
-        .owners
-        .iter()
-        .find(|row| row.owner == CanonicalProfileOwner::Attribute(1))
-        .expect("normal owner");
-    assert_eq!(owner.maximum_depth, normal_depth);
-    for (before, after) in source
-        .tables
-        .profile
+fn origin(profile: &ProfileStorage, owner: CanonicalProfileOwner) -> Option<u32> {
+    profile
         .state
         .as_ref()
-        .segments
+        .source_origins
         .iter()
-        .zip(&state.segments)
-    {
-        assert!(std::ptr::eq(
-            before.lineage.as_ref(),
-            after.lineage.as_ref()
-        ));
-    }
+        .find(|row| row.owner == owner)
+        .map(|row| row.source)
 }
 
 fn metadata<'a>(profile: &'a ProfileStorage, key: &str) -> &'a StoredMetadataEntry {
@@ -737,7 +595,7 @@ fn assert_metadata(profile: &ProfileStorage, normal: bool, uv_owner: u32, second
 }
 
 #[test]
-fn smooth_replacement_retains_distinct_parent_sets_and_compacts_removed_tangent_metadata() {
+fn smooth_replacement_clears_generated_origins_and_compacts_removed_tangent_metadata() {
     let factory = test_factory();
     let account = test_account(&factory, 512);
     let NodeSceneSuccessParts {
@@ -745,21 +603,7 @@ fn smooth_replacement_retains_distinct_parent_sets_and_compacts_removed_tangent_
         report: source_report,
     } = source_scene_with_reservation(account, true, true, SceneGenerationId::reserve);
     let input = ValidatedScene::from_node_scene(scene);
-    let parents = expected_parents(
-        input.as_node_scene(),
-        &[
-            CanonicalProfileOwner::Primitive(0),
-            CanonicalProfileOwner::Attribute(0),
-            CanonicalProfileOwner::Attribute(1),
-            CanonicalProfileOwner::Attribute(4),
-        ],
-    );
-    assert_eq!(
-        parents.len(),
-        7,
-        "shared parents must be deduplicated across four owners"
-    );
-    let options = OptionsDigest::sha256([41; 32]);
+
     let mut replacement = SceneGeometryReplacement::new(
         input
             .meshes()
@@ -775,48 +619,31 @@ fn smooth_replacement_retains_distinct_parent_sets_and_compacts_removed_tangent_
     replacement.smooth = true;
     let edits = [replacement];
     let mut mappings = Vec::with_capacity(1);
-    let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings, options);
-    assert_eq!(plan.target_count.as_u32(), 2);
-    assert_eq!(plan.target_attachment_count.as_u32(), 9);
-    assert_eq!(plan.maximum_depth, 4);
+    let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings);
+
     assert!(plan.metadata.rewrites_payloads());
-    let output = publish_selected_edit(&input, &edits, options);
+    let output = publish_selected_edit(&input, &edits);
     let profile = &output.output().profile;
-    assert_eq!(
-        profile.state.as_ref().owners.len(),
-        input
-            .as_node_scene()
-            .tables
-            .profile
-            .state
-            .as_ref()
-            .owners
-            .len()
-            - 1
-    );
+
     assert_eq!(profile.state.as_ref().metadata_entries.len(), 3);
-    assert_generated_lineage(input.as_node_scene(), profile, &parents, 4, options);
+
     assert_valid_profile(output.output(), plan);
     assert_metadata(profile, true, 2, 6);
+    assert_eq!(origin(profile, CanonicalProfileOwner::Attribute(1)), None);
+    assert_eq!(
+        origin(profile, CanonicalProfileOwner::Attribute(2)),
+        Some(0)
+    );
+    assert_eq!(
+        origin(profile, CanonicalProfileOwner::Attribute(6)),
+        Some(0)
+    );
     assert_eq!(profile.metadata.as_ref().bytes, SECOND_PAYLOAD);
     assert!(!std::ptr::eq(
         input.as_node_scene().tables.profile.metadata.as_ref(),
         profile.metadata.as_ref()
     ));
-    assert_eq!(
-        attachments(profile, CanonicalProfileOwner::Primitive(1)),
-        attachments(
-            &input.as_node_scene().tables.profile,
-            CanonicalProfileOwner::Primitive(1)
-        )
-    );
-    assert_eq!(
-        attachments(profile, CanonicalProfileOwner::Attribute(6)),
-        attachments(
-            &input.as_node_scene().tables.profile,
-            CanonicalProfileOwner::Attribute(7)
-        )
-    );
+
     let output_geometry = output.output().geometry.as_ref();
     let StoredAttributePayload::DenseF32(values) = output_geometry.attributes[1].payload.as_ref()
     else {
@@ -849,16 +676,7 @@ fn adding_smooth_normals_reindexes_following_owners_without_copying_metadata_pay
         report: source_report,
     } = source_scene_with_reservation(account, false, false, SceneGenerationId::reserve);
     let input = ValidatedScene::from_node_scene(scene);
-    let parents = expected_parents(
-        input.as_node_scene(),
-        &[
-            CanonicalProfileOwner::Primitive(0),
-            CanonicalProfileOwner::Attribute(0),
-            CanonicalProfileOwner::Attribute(2),
-        ],
-    );
-    assert_eq!(parents.len(), 6);
-    let options = OptionsDigest::sha256([42; 32]);
+
     let mut replacement = SceneGeometryReplacement::new(
         input
             .meshes()
@@ -874,46 +692,30 @@ fn adding_smooth_normals_reindexes_following_owners_without_copying_metadata_pay
     replacement.smooth = true;
     let edits = [replacement];
     let mut mappings = Vec::with_capacity(1);
-    let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings, options);
-    assert_eq!(plan.target_count.as_u32(), 2);
-    assert_eq!(plan.target_attachment_count.as_u32(), 8);
+    let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings);
+
     assert!(!plan.metadata.rewrites_payloads());
-    let output = publish_selected_edit(&input, &edits, options);
+    let output = publish_selected_edit(&input, &edits);
     let profile = &output.output().profile;
-    assert_eq!(
-        profile.state.as_ref().owners.len(),
-        input
-            .as_node_scene()
-            .tables
-            .profile
-            .state
-            .as_ref()
-            .owners
-            .len()
-            + 1
-    );
+
     assert_eq!(profile.state.as_ref().metadata_entries.len(), 2);
-    assert_generated_lineage(input.as_node_scene(), profile, &parents, 4, options);
+
     assert_valid_profile(output.output(), plan);
     assert_metadata(profile, false, 2, 6);
+    assert_eq!(origin(profile, CanonicalProfileOwner::Attribute(1)), None);
+    assert_eq!(
+        origin(profile, CanonicalProfileOwner::Attribute(2)),
+        Some(0)
+    );
+    assert_eq!(
+        origin(profile, CanonicalProfileOwner::Attribute(6)),
+        Some(0)
+    );
     assert!(std::ptr::eq(
         input.as_node_scene().tables.profile.metadata.as_ref(),
         profile.metadata.as_ref()
     ));
-    assert_eq!(
-        attachments(profile, CanonicalProfileOwner::Attribute(2)),
-        attachments(
-            &input.as_node_scene().tables.profile,
-            CanonicalProfileOwner::Attribute(1)
-        )
-    );
-    assert_eq!(
-        attachments(profile, CanonicalProfileOwner::Attribute(6)),
-        attachments(
-            &input.as_node_scene().tables.profile,
-            CanonicalProfileOwner::Attribute(5)
-        )
-    );
+
     assert_eq!(
         output.output().geometry.as_ref().primitives[1]
             .attributes
@@ -944,7 +746,7 @@ fn adding_smooth_normals_reindexes_following_owners_without_copying_metadata_pay
 }
 
 #[test]
-fn flat_replacement_excludes_smoothing_group_and_unrelated_attribute_provenance() {
+fn flat_replacement_preserves_unrelated_declarations_and_metadata() {
     let factory = test_factory();
     let account = test_account(&factory, 512);
     let NodeSceneSuccessParts {
@@ -952,21 +754,7 @@ fn flat_replacement_excludes_smoothing_group_and_unrelated_attribute_provenance(
         report: source_report,
     } = source_scene_with_reservation(account, true, false, SceneGenerationId::reserve);
     let input = ValidatedScene::from_node_scene(scene);
-    let parents = expected_parents(
-        input.as_node_scene(),
-        &[
-            CanonicalProfileOwner::Primitive(0),
-            CanonicalProfileOwner::Attribute(0),
-            CanonicalProfileOwner::Attribute(1),
-        ],
-    );
-    assert_eq!(parents.len(), 5);
-    let smoothing = attachments(
-        &input.as_node_scene().tables.profile,
-        CanonicalProfileOwner::Attribute(3),
-    );
-    assert!(smoothing.iter().any(|parent| !parents.contains(parent)));
-    let options = OptionsDigest::sha256([43; 32]);
+
     let mut replacement = SceneGeometryReplacement::new(
         input
             .meshes()
@@ -982,39 +770,23 @@ fn flat_replacement_excludes_smoothing_group_and_unrelated_attribute_provenance(
     replacement.smooth = false;
     let edits = [replacement];
     let mut mappings = Vec::with_capacity(1);
-    let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings, options);
-    assert_eq!(plan.target_attachment_count.as_u32(), 7);
-    assert_eq!(
-        plan.maximum_depth, 3,
-        "an unused smoothing ancestor must not deepen the new normal"
-    );
-    let output = publish_selected_edit(&input, &edits, options);
+    let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings);
+
+    let output = publish_selected_edit(&input, &edits);
     let profile = &output.output().profile;
-    assert_eq!(
-        profile.state.as_ref().owners.len(),
-        input
-            .as_node_scene()
-            .tables
-            .profile
-            .state
-            .as_ref()
-            .owners
-            .len()
-    );
-    assert_generated_lineage(input.as_node_scene(), profile, &parents, 3, options);
+
     assert_valid_profile(output.output(), plan);
     assert_metadata(profile, true, 2, 6);
+    assert_eq!(origin(profile, CanonicalProfileOwner::Attribute(1)), None);
     assert_eq!(
-        attachments(profile, CanonicalProfileOwner::Attribute(3)),
-        smoothing
+        origin(profile, CanonicalProfileOwner::Attribute(2)),
+        Some(0)
     );
     assert_eq!(
-        attachments(profile, CanonicalProfileOwner::Attribute(6)),
-        attachments(
-            &input.as_node_scene().tables.profile,
-            CanonicalProfileOwner::Attribute(6)
-        )
+        origin(profile, CanonicalProfileOwner::Attribute(6)),
+        Some(0)
     );
+
     assert!(std::ptr::eq(
         input.as_node_scene().tables.profile.metadata.as_ref(),
         profile.metadata.as_ref()
@@ -1043,7 +815,7 @@ fn flat_replacement_excludes_smoothing_group_and_unrelated_attribute_provenance(
 }
 
 #[test]
-fn winding_conversion_keeps_owner_indices_and_unions_each_owners_scene_parents() {
+fn winding_conversion_keeps_direct_declarations_and_owner_indices() {
     use crate::canonical_scene::store::typed_storage::edit::space::SceneSpacePlan;
     use crate::scene_space::{Axis, FrontFaceWinding, Handedness};
     use crate::space_conversion::{SpaceConversion, TargetSpace};
@@ -1072,63 +844,21 @@ fn winding_conversion_keeps_owner_indices_and_unions_each_owners_scene_parents()
     )
     .unwrap();
     let geometry = space.geometry();
-    let options =
-        resolve_scene_space_conversion(&input, conversion.target(), Some(conversion.source()))
-            .unwrap()
-            .options_digest();
+
     let pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
         input.as_node_scene(),
         space,
-        options,
         &mut || Ok(()),
     )
     .unwrap();
     let plan = pending.profile;
-    let selected = [
-        CanonicalProfileOwner::Scene,
-        CanonicalProfileOwner::Primitive(0),
-        CanonicalProfileOwner::Primitive(1),
-        CanonicalProfileOwner::Attribute(1),
-    ];
-    assert_eq!(plan.target_count.as_usize(), selected.len());
     let output = publish_space_edit(&input, conversion.target(), Some(conversion.source()));
     let profile = &output.output().profile;
     assert!(std::ptr::eq(
         output.output().nodes.as_ref(),
         input.as_node_scene().tables.nodes.as_ref()
     ));
-    let state = profile.state.as_ref();
-    let lineage = state.segments.last().unwrap().lineage.as_ref();
-    for (local, owner) in selected.into_iter().enumerate() {
-        assert_eq!(
-            lineage.provenance[local].parents.get(&lineage.parents),
-            Some(
-                expected_parents(
-                    input.as_node_scene(),
-                    &[owner, CanonicalProfileOwner::Scene]
-                )
-                .as_slice()
-            )
-        );
-        assert!(matches!(
-            lineage.operations[local].kind,
-            StoredOperationKind::Transform
-        ));
-        assert_eq!(lineage.operations[local].options, options);
-        assert_eq!(attachments(profile, owner).len(), 1);
-    }
-    for owner in [
-        CanonicalProfileOwner::Attribute(0),
-        CanonicalProfileOwner::Attribute(2),
-        CanonicalProfileOwner::Attribute(3),
-        CanonicalProfileOwner::Attribute(4),
-        CanonicalProfileOwner::Attribute(5),
-    ] {
-        assert_eq!(
-            attachments(profile, owner),
-            attachments(&input.as_node_scene().tables.profile, owner)
-        );
-    }
+
     assert!(std::ptr::eq(
         profile.metadata.as_ref(),
         input.as_node_scene().tables.profile.metadata.as_ref()
@@ -1172,14 +902,11 @@ fn declaration_only_conversion_shares_node_geometry_and_metadata_owners() {
     let pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
         input.as_node_scene(),
         space,
-        resolve_scene_space_conversion(&input, conversion.target(), Some(conversion.source()))
-            .unwrap()
-            .options_digest(),
         &mut || Ok(()),
     )
     .unwrap();
     let plan = pending.profile;
-    assert_eq!(plan.target_count.as_u32(), 1);
+
     let output = publish_space_edit(&input, conversion.target(), Some(conversion.source()));
     let tables = output.output();
     assert!(std::ptr::eq(
@@ -1211,7 +938,7 @@ fn declaration_only_conversion_shares_node_geometry_and_metadata_owners() {
 }
 
 #[test]
-fn space_conversion_rebinds_changed_deformation_and_curve_owners_with_exact_selection_work() {
+fn space_conversion_preserves_deformation_and_curve_correspondence() {
     use crate::canonical_scene::store::construction::node_scene::tests::build_gltf_capability_scene_for_probe;
     use crate::canonical_scene::store::typed_storage::edit::space::SceneSpacePlan;
     use crate::scene_space::{Axis, FrontFaceWinding, Handedness};
@@ -1245,21 +972,17 @@ fn space_conversion_rebinds_changed_deformation_and_curve_owners_with_exact_sele
     .unwrap();
     assert!(space.deformation().changes_storage());
     assert!(space.animation().changes_storage());
-    let options =
-        resolve_scene_space_conversion(&input, conversion.target(), Some(conversion.source()))
-            .unwrap()
-            .options_digest();
+
     let pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
         input.as_node_scene(),
         space,
-        options,
         &mut || Ok(()),
     )
     .unwrap();
     let plan = pending.profile;
     // 1 skin + 2 bind matrices + 4 deltas + 8 xyz tuples;
     // 3 channels + 18 values + 4 in derivatives + 4 out derivatives.
-    assert_eq!(plan.selection_work, 44);
+
     let output = publish_space_edit(&input, conversion.target(), Some(conversion.source()));
     let tables = output.output();
     assert!(!std::ptr::eq(
@@ -1270,42 +993,6 @@ fn space_conversion_rebinds_changed_deformation_and_curve_owners_with_exact_sele
         tables.animation.as_ref(),
         input.as_node_scene().read_animation()
     ));
-    let profile = &tables.profile;
-    let state = profile.state.as_ref();
-    let segment = state.segments.last().unwrap();
-    let lineage = segment.lineage.as_ref();
-    for owner in [
-        CanonicalProfileOwner::Skin(0),
-        CanonicalProfileOwner::MorphDelta(0),
-        CanonicalProfileOwner::MorphDelta(1),
-        CanonicalProfileOwner::MorphDelta(2),
-        CanonicalProfileOwner::MorphDelta(3),
-        CanonicalProfileOwner::AnimationChannel(0),
-    ] {
-        let refs = attachments(profile, owner);
-        assert_eq!(refs.len(), 1);
-        assert_eq!(refs[0].segment() as usize, state.segments.len() - 1);
-        let node = &lineage.provenance[refs[0].local() as usize];
-        assert_eq!(
-            node.parents.get(&lineage.parents).unwrap(),
-            expected_parents(
-                input.as_node_scene(),
-                &[owner, CanonicalProfileOwner::Scene]
-            )
-        );
-    }
-    for owner in [
-        CanonicalProfileOwner::AnimationChannel(1),
-        CanonicalProfileOwner::AnimationChannel(2),
-        CanonicalProfileOwner::AnimationClip(0),
-        CanonicalProfileOwner::MorphDefinition(0),
-        CanonicalProfileOwner::MeshInstance(0),
-    ] {
-        assert_eq!(
-            attachments(profile, owner),
-            attachments(&input.as_node_scene().tables.profile, owner)
-        );
-    }
     assert_valid_profile(output.output(), plan);
     let mut control = Control::default();
     assert!(space.validate_correspondence(tables, &mut control).unwrap());
@@ -1368,14 +1055,11 @@ fn winding_and_declaration_edits_share_populated_deformation_and_animation_witho
         let pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
             input.as_node_scene(),
             space,
-            resolve_scene_space_conversion(&input, conversion.target(), Some(conversion.source()))
-                .unwrap()
-                .options_digest(),
             &mut || Ok(()),
         )
         .unwrap();
         let plan = pending.profile;
-        assert_eq!(plan.selection_work, 0);
+
         let output = publish_space_edit(&input, conversion.target(), Some(conversion.source()));
         let tables = output.output();
         assert!(std::ptr::eq(
@@ -1420,7 +1104,6 @@ fn complete_space_plan_rejects_a_same_generation_sibling_before_profile_work() {
     let sibling_pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
         &source.scene,
         sibling_plan,
-        OptionsDigest::sha256([47; 32]),
         &mut || Ok(()),
     )
     .unwrap();
@@ -1455,7 +1138,6 @@ fn complete_space_plan_rejects_a_same_generation_sibling_before_profile_work() {
     let result = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
         sibling_scene.as_node_scene(),
         space,
-        OptionsDigest::sha256([48; 32]),
         &mut || {
             polls += 1;
             Ok(())
@@ -1518,7 +1200,6 @@ fn interrupted_space_graph_releases_rebuilt_owners_and_preserves_the_source_acco
         let pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
             &source.scene,
             plan,
-            OptionsDigest::sha256([49; 32]),
             &mut || Ok(()),
         )
         .unwrap();
@@ -1588,7 +1269,7 @@ fn interrupted_space_graph_releases_rebuilt_owners_and_preserves_the_source_acco
 }
 
 #[test]
-fn spatial_conversion_rebinds_camera_and_light_provenance_without_changing_node_layout() {
+fn spatial_conversion_preserves_camera_and_light_correspondence() {
     use crate::canonical_scene::store::construction::node_scene::edit::tests::build_populated_spatial_scene;
     use crate::canonical_scene::store::typed_storage::edit::space::SceneSpacePlan;
     use crate::space_conversion::{SpaceConversion, TargetSpace};
@@ -1623,22 +1304,11 @@ fn spatial_conversion_rebinds_camera_and_light_provenance_without_changing_node_
     let pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
         input.as_node_scene(),
         space,
-        resolve_scene_space_conversion(&input, conversion.target(), Some(conversion.source()))
-            .unwrap()
-            .options_digest(),
         &mut || Ok(()),
     )
     .unwrap();
     let plan = pending.profile;
-    assert_eq!(
-        plan.selection_work, 0,
-        "fixed-size spatial rows use their existing owner action"
-    );
-    assert_eq!(
-        plan.target_count.as_u32(),
-        4,
-        "Scene, camera, light, and the node's reflected signed-zero components"
-    );
+
     let output = publish_space_edit(&input, conversion.target(), Some(conversion.source()));
     let tables = output.output();
     assert_eq!(
@@ -1681,35 +1351,6 @@ fn spatial_conversion_rebinds_camera_and_light_provenance_without_changing_node_
             .authored()
             .unwrap()
             .has_same_authored_bits(expected)
-    );
-    let profile = &tables.profile;
-    let state = profile.state.as_ref();
-    let lineage = state.segments.last().unwrap().lineage.as_ref();
-    for owner in [
-        CanonicalProfileOwner::Node(1),
-        CanonicalProfileOwner::Camera(0),
-        CanonicalProfileOwner::Light(0),
-    ] {
-        let refs = attachments(profile, owner);
-        assert_eq!(refs.len(), 1);
-        assert_eq!(refs[0].segment() as usize, state.segments.len() - 1);
-        assert_eq!(
-            lineage.provenance[refs[0].local() as usize]
-                .parents
-                .get(&lineage.parents)
-                .unwrap(),
-            expected_parents(
-                input.as_node_scene(),
-                &[owner, CanonicalProfileOwner::Scene]
-            )
-        );
-    }
-    assert_eq!(
-        attachments(profile, CanonicalProfileOwner::SyntheticRoot),
-        attachments(
-            &input.as_node_scene().tables.profile,
-            CanonicalProfileOwner::SyntheticRoot
-        )
     );
     assert_valid_profile(output.output(), plan);
     let mut control = Control::default();

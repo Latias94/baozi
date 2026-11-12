@@ -480,8 +480,7 @@ fn builds_a_wide_fanout_without_duplicate_nodes() -> TestResult<()> {
 }
 
 #[test]
-fn empty_projection_accepts_its_exact_hierarchy_depth_with_generated_provenance() -> TestResult<()>
-{
+fn empty_projection_accepts_its_exact_hierarchy_depth() -> TestResult<()> {
     let mut options = GltfTestOptions::memory();
     options.limits.max_graph_nodes = 1;
     options.limits.max_graph_edges = 0;
@@ -497,8 +496,6 @@ fn empty_projection_accepts_its_exact_hierarchy_depth_with_generated_provenance(
             1_000_000,
         )?)?;
     assert_eq!(snapshot.profile_source_count(), 1);
-    assert_eq!(snapshot.profile_operation_count(), 1);
-    assert_eq!(snapshot.profile_provenance_node_count(), 2);
     Ok(())
 }
 

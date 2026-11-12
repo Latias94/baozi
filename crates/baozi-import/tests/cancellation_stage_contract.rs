@@ -25,8 +25,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 const READ_CHUNK_BYTES: usize = 16 * 1024;
 const MULTI_CHUNK_BYTES: usize = READ_CHUNK_BYTES * 3;
-// Keep enough real relation work after removing profile scalar/depth replay.
-const VALIDATION_NODE_COUNT: usize = SCENE_VALIDATION_POLL_INTERVAL as usize * 4;
+// Node placement closure supplies real validation work after removing owner graph replay.
+const VALIDATION_NODE_COUNT: usize = SCENE_VALIDATION_POLL_INTERVAL as usize * 16;
 const CANCEL_DURING_VALIDATION_POLL: usize = 12;
 const DETECTOR_WORK_CHUNK_BYTES: usize = 4;
 const DETECTOR_SCAN_BYTES: &[u8] = b"12345678";

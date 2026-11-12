@@ -2,14 +2,12 @@
 
 use super::{CanonicalMetadataOwner, CanonicalProfileOwner};
 use crate::canonical_scene::store::production::ProfileOwner;
-use baozi_operation::CapacityPlanError;
 use std::error::Error;
 use thiserror::Error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::canonical_scene::store) enum ProfileAuthoringLimit {
     Edges,
-    Depth,
     Entities,
     References,
     PayloadCells,
@@ -19,7 +17,6 @@ pub(in crate::canonical_scene::store) enum ProfileAuthoringLimit {
     MetadataStringBytes,
     CanonicalBytes,
     Work,
-    ScratchBytes,
 }
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
@@ -48,51 +45,17 @@ pub(in crate::canonical_scene::store) enum ProfileAuthoringSemanticError {
         resource: u32,
         resource_count: u32,
     },
-    #[error(
-        "source provenance node {node} references source identity {source_index} outside source count {source_count}"
-    )]
-    SourceIdentityOutOfRange {
-        node: u32,
-        source_index: u32,
-        source_count: u32,
-    },
-    #[error("provenance node {node} references parent {parent}, which is not before the child")]
-    ParentNotBeforeChild { node: u32, parent: u32 },
-    #[error("provenance node {node} repeats parent {parent}")]
-    DuplicateParent { node: u32, parent: u32 },
-    #[error("provenance node {node} parent {parent} is not in strictly increasing order")]
-    ParentOrder { node: u32, parent: u32 },
-    #[error("source provenance node {node} references non-source parent {parent}")]
-    SourceParentNotSource { node: u32, parent: u32 },
-    #[error("provenance operation {node} has {actual} evidence rows; maximum is {maximum}")]
-    EvidenceLimitExceeded {
-        node: u32,
-        actual: usize,
-        maximum: usize,
-    },
-    #[error("provenance operation {node} evidence is not strictly ordered at index {evidence}")]
-    EvidenceOrder { node: u32, evidence: usize },
     #[error("profile owner {owner:?} is outside its actual domain")]
     OwnerOutOfRange { owner: ProfileOwner },
-    #[error("profile owner {owner:?} has more than one provenance row")]
-    DuplicateOwnerProvenance { owner: CanonicalProfileOwner },
-    #[error("profile owner {owner:?} has no provenance row")]
-    MissingOwnerProvenance { owner: CanonicalProfileOwner },
-    #[error("profile owner {owner:?} has an empty provenance row")]
-    EmptyOwnerProvenance { owner: CanonicalProfileOwner },
+    #[error("profile owner {owner:?} has more than one direct source declaration")]
+    DuplicateSourceOrigin { owner: CanonicalProfileOwner },
     #[error(
-        "profile owner {owner:?} provenance attachment {current} must follow {previous} in strictly increasing order"
+        "profile owner {owner:?} references source {source_index} outside source count {source_count}"
     )]
-    OwnerProvenanceOrder {
+    SourceOriginOutOfRange {
         owner: CanonicalProfileOwner,
-        previous: u32,
-        current: u32,
-    },
-    #[error("{usage} references provenance {provenance} outside node count {provenance_count}")]
-    ProvenanceOutOfRange {
-        usage: &'static str,
-        provenance: u32,
-        provenance_count: u32,
+        source_index: u32,
+        source_count: u32,
     },
     #[error("metadata entry {entry} contains a non-finite value")]
     MetadataNonFinite { entry: usize },
@@ -113,12 +76,6 @@ pub(in crate::canonical_scene::store) enum ProfileAuthoringSemanticError {
         previous: usize,
         entry: usize,
         owner: CanonicalMetadataOwner,
-    },
-    #[error("scratch capacity planning failed for {resource}: {cause}")]
-    ScratchCapacity {
-        resource: &'static str,
-        #[source]
-        cause: CapacityPlanError,
     },
 }
 

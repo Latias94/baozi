@@ -28,7 +28,7 @@ use crate::resource_graph::{ImportResources, ResourceGraph};
 use crate::scope::{
     FailureEvidenceStorage, ParseContext, ParseContextParts, ParseFailureKind, read_opened_asset,
 };
-use crate::source_scope::{LiveSourceScopeRecord, SourceScopeRecord};
+use crate::source_scope::SourceScopeRecord;
 use crate::store::ImportParserOutcome;
 use crate::store::{
     ImportRootExecution, ImportStoreFailureCauseAuthority, ImportStoreFinish, ImportStorePlan,
@@ -266,7 +266,7 @@ struct ImportSessionData<'input> {
     resource_graph: Option<RefCell<ResourceGraph>>,
     optional_dependency_evidence: RefCell<AccountedVec<crate::OptionalDependencyEvidence>>,
     loss_evidence: RefCell<AccountedVec<ImportLossEvidence>>,
-    source_scope_record: RefCell<Option<LiveSourceScopeRecord>>,
+    source_scope_record: RefCell<Option<SourceScopeRecord>>,
     terminal: RefCell<Option<ScopeAbortCause>>,
     primary_authority: Option<AuthorityDomain>,
     primary_backend_hard_limit: Option<u64>,
@@ -1194,7 +1194,7 @@ struct LiveReportStaging {
     diagnostics: DiagnosticSink,
     optional_dependency_evidence: AccountedVec<crate::OptionalDependencyEvidence>,
     loss_evidence: AccountedVec<ImportLossEvidence>,
-    source_scope_record: Option<LiveSourceScopeRecord>,
+    source_scope_record: Option<SourceScopeRecord>,
 }
 
 impl LiveReportStaging {
@@ -1203,9 +1203,7 @@ impl LiveReportStaging {
         let diagnostics = self.diagnostics.into_terminal();
         let optional_dependency_evidence = self.optional_dependency_evidence;
         let loss_evidence = self.loss_evidence;
-        let source_scope_record = self
-            .source_scope_record
-            .map(LiveSourceScopeRecord::into_terminal);
+        let source_scope_record = self.source_scope_record;
         let (diagnostics, diagnostic_summary) = diagnostics.into_parts();
         TerminalReportEvidence {
             detection,

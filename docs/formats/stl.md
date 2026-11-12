@@ -24,7 +24,7 @@
 | Animation | Unsupported | STL has no animation data. | not applicable |
 | Skinning | Unsupported | STL has no skinning data. | not applicable |
 | Morph targets | Unsupported | STL has no morph target data. | not applicable |
-| Metadata | Partial | Mesh, primitive, and attribute source lineage retains the original solid ordinal. | `facet_domains.rs` |
+| Metadata | Partial | Logical-mesh and primitive direct origins retain the original solid ordinal. | `facet_domains.rs` |
 | Compression or containers | Unsupported | Raw `.stl` bytes only; archive/container handling is outside this crate. | not applicable |
 | Coordinate and unit metadata | ParsedLossy | STL is unitless and has no reliable up/front axis. Baozi preserves coordinates as-authored. | docs/model tests by convention |
 | Malformed input diagnostics | Supported | Parse errors include line/column or byte offsets where available; empty ASCII solids emit diagnostics. | malformed, ASCII, binary tests |
@@ -112,10 +112,10 @@ and one root node, both carrying the solid name. Empty solids emit a warning dia
 solid is empty, import fails because there is no renderable STL geometry.
 
 Source solid ordinals are zero-based and include empty solids. Omitting an empty solid from the
-geometry does not renumber later solids. The retained mesh, primitive, and attribute source owners
+geometry does not renumber later solids. Retained logical-mesh and primitive direct origins
 refer to `SourceObjectKind::Mesh` with the original solid ordinal, independently of their dense
-Scene indices or names. Generated nodes, mesh instances, and the default material receive the
-host's document source coverage. `facet_domains.rs` checks that two same-named non-empty solids
+Scene indices or names. Generated nodes, mesh instances and the default material have no
+invented declaration origin. `facet_domains.rs` checks that two same-named non-empty solids
 separated by empty solids retain source ordinals `1` and `3`.
 
 Names are the complete remainder of the `solid` or `endsolid` line after trimming surrounding ASCII

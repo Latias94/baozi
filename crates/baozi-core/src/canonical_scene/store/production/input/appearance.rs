@@ -9,7 +9,7 @@ use crate::image::SamplerState;
 
 use super::Presence;
 use super::geometry::AuthoringRange;
-use super::lineage::ResourceIdentityLocalId;
+use super::source::ResourceIdentityLocalId;
 
 macro_rules! local_id {
     ($name:ident) => {
@@ -92,11 +92,27 @@ impl<'a> ImageAuthoring<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SamplerAuthoring {
     state: SamplerState,
+    implicit_default: bool,
 }
 
 impl SamplerAuthoring {
     pub const fn new(state: SamplerState) -> Self {
-        Self { state }
+        Self {
+            state,
+            implicit_default: false,
+        }
+    }
+
+    /// Uses the actual canonical default state without inventing a source declaration.
+    pub const fn implicit_default() -> Self {
+        Self {
+            state: SamplerState::CANONICAL_DEFAULT,
+            implicit_default: true,
+        }
+    }
+
+    pub(in crate::canonical_scene::store) const fn is_implicit_default(self) -> bool {
+        self.implicit_default
     }
 
     pub(in crate::canonical_scene::store) const fn state(self) -> SamplerState {

@@ -7,11 +7,7 @@
 //! The host admits both tables and all five pools before `materialize`.
 //!
 //! The complete Scene plan retains this source binding through publication and checks
-//! correspondence for rebuilt and shared owners. Profile selection uses
-//! `channel_changes` after numeric preflight. Each complete
-//! selection pass costs channels.len() + values.len() + in_tangents.len() +
-//! out_tangents.len(), computed in O(1) and admitted separately for lineage/state
-//! passes. Pure winding/declaration changes bypass selection entirely.
+//! correspondence for rebuilt and shared owners.
 
 use baozi_operation::{CapacityPlan, StorePlanError};
 
@@ -278,48 +274,6 @@ impl<'a> AnimationSpacePlan<'a> {
         }
         Ok(complete(self.source, source_cursors) && complete(actual, actual_cursors))
     }
-}
-
-/// Selects one changed animation owner after numeric preflight, without a cache.
-/// One bounded descriptor action is followed by one action for every values/in/out
-/// scalar, including unchanged morph weights. Finding a change never stops the scan.
-/// Missing or invalid ranges and unadmitted numeric failures return false. Production
-/// callers select only validated owners after complete numeric preflight.
-/// Control failures retain their exact completed prefix.
-pub(in crate::canonical_scene::store) fn channel_changes<C: TypedStorageBuildControl>(
-    source: &AnimationStorage,
-    channel: usize,
-    conversion: SpaceConversion,
-    control: &mut C,
-) -> Result<bool, C::Error> {
-    let Some((target, streams)) = control.run_unit(|| {
-        let row = *source.channels.get(channel)?;
-        // Random access needs only this row's starts, never preceding rows.
-        let mut cursors = [
-            row.times.start(),
-            row.values.start(),
-            row.in_tangents.map_or(0, TableRange::start),
-            row.out_tangents.map_or(0, TableRange::start),
-        ];
-        Some((row.target, channel_streams(source, row, &mut cursors)?))
-    })?
-    else {
-        return Ok(false);
-    };
-    let mut valid = true;
-    let mut changed = false;
-    for (part, values) in streams.parts() {
-        for scalar in 0..values.len() {
-            let scalar_changed = control.run_unit(|| {
-                convert_scalar(conversion, target, part, values, scalar)
-                    .ok()
-                    .map(|expected| expected.to_bits() != values[scalar].to_bits())
-            })?;
-            valid &= scalar_changed.is_some();
-            changed |= scalar_changed.unwrap_or(false);
-        }
-    }
-    Ok(valid && changed)
 }
 
 fn lengths(source: &AnimationStorage) -> [u64; 7] {

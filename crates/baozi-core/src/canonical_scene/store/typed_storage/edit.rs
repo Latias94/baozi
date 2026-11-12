@@ -3,6 +3,15 @@
 use baozi_operation::{CapacityPlan, CapacityPlanError};
 
 #[cfg(test)]
+fn source_attribute_for_output(
+    plan: selected::GeometrySelectionPlan<'_>,
+    output: u32,
+) -> Option<u32> {
+    (0..plan.source_geometry().attributes.len() as u32)
+        .find(|&source| plan.output_attribute(source) == Some(output))
+}
+
+#[cfg(test)]
 use crate::attribute::AttributeDomain;
 #[cfg(test)]
 use crate::geometry::TopologyKind;

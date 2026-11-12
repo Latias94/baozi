@@ -5,39 +5,27 @@ use std::mem::size_of;
 use baozi_operation::{CapacityPlan, StorePlanError};
 
 use crate::canonical_scene::store::production::{
-    CanonicalAuthoringControl, ProfileAuthoringBatch, ProvenanceNodeAuthoring,
-    ResourceIdentityStability,
+    CanonicalAuthoringControl, ProfileAuthoringBatch, ResourceIdentityStability,
 };
 use crate::extension::{ExtensionArrayRef, ExtensionValueRef};
-use crate::provenance::{OperationKind, SourceObjectLocator};
+use crate::provenance::SourceObjectLocator;
 use crate::{SCENE_VALIDATION_POLL_INTERVAL, SceneValidationLimits, SceneValidationWork};
 
-use super::build::{LineageStoragePlan, MetadataStoragePlan, ProfileStatePlan};
+use super::build::{MetadataStoragePlan, ProfileStatePlan, SourceStoragePlan};
 use super::*;
-
-/// Only real owner buckets are temporary. No authored-row permutation or proof is retained.
-#[derive(Clone, Copy, Default)]
-pub(in crate::canonical_scene::store) struct MetadataOwnerBucket {
-    pub(super) count: u32,
-    pub(super) cursor: u32,
-    pub(super) last_input: Option<u32>,
-}
 
 #[derive(Debug)]
 pub(in crate::canonical_scene::store) struct ProfileConstruction<'input, 'nodes> {
     pub(super) input: ProfileAuthoringBatch<'input>,
     pub(super) owners: ProfileOwnerCatalog<'nodes>,
-    pub(super) limits: SceneValidationLimits,
-    pub(super) lineage: LineageStoragePlan,
+    pub(super) sources: SourceStoragePlan,
     pub(super) metadata: MetadataStoragePlan,
     pub(super) state: ProfileStatePlan,
-    pub(super) buckets: CapacityPlan,
     entities: u64,
     relations: u64,
     cells: u64,
     bytes: u64,
     work: u64,
-    scratch: u64,
 }
 
 impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
@@ -56,23 +44,16 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
             .control
             .poll()
             .map_err(ProfileAuthoringFailure::Control)?;
-        let lineage = input.lineage();
         let mut rows = meter.unit(|| {
             Ok([
-                domain(lineage.resources().len(), "observed resources")?,
-                domain(lineage.source_identities().len(), "source identities")?,
-                domain(lineage.provenance_nodes().len(), "provenance nodes")?,
-                0,
-                0,
-                0,
+                domain(input.resources().len(), "observed resources")?,
+                domain(input.source_identities().len(), "source identities")?,
                 0,
             ])
         })?;
-        domain_u64(owners.owner_count(), "profile owners")?;
-        let mut wide = 0;
-        let mut digests = 0;
+        let origins = domain(input.source_origins().len(), "source origins")?;
         let mut cells = 0;
-        for resource in lineage.resources() {
+        for resource in input.resources() {
             let (text, logical) = meter.unit(|| {
                 let identity = length(resource.identity().as_str().len())?;
                 match resource.stability() {
@@ -89,92 +70,36 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
                     }
                 }
             })?;
-            rows[6] = add(rows[6], text)?;
+            rows[2] = add(rows[2], text)?;
             cells = add(cells, logical)?;
         }
-        for source in lineage.source_identities() {
-            let (text, values, digest, logical) = meter.unit(|| {
+        for source in input.source_identities() {
+            let (text, logical) = meter.unit(|| {
                 let format = length(source.format().as_str().len())?;
                 let display = source
                     .display_name()
                     .map_or(Ok(0), |name| length(name.as_str().len()))?;
-                let (locator_text, values, locator_cells) = match source.locator() {
-                    SourceObjectLocator::Indexed { .. } => (0, 1, 9),
+                let (locator_text, locator_cells) = match source.locator() {
+                    SourceObjectLocator::Indexed { .. } => (0, 9),
                     SourceObjectLocator::Structural(locator) => {
                         let values = u64::from(locator.wide_value_count());
-                        (0, values, add(2, mul(values, 8)?)?)
+                        (0, add(2, mul(values, 8)?)?)
                     }
                     SourceObjectLocator::Namespaced(locator) => {
                         let text = add(
                             length(locator.schema_id().name().as_str().len())?,
                             length(locator.value().as_str().len())?,
                         )?;
-                        (text, 0, add(5, text)?)
+                        (text, add(5, text)?)
                     }
                 };
                 Ok((
                     sum([format, display, locator_text])?,
-                    values,
-                    if source.content_digest().is_some() {
-                        32
-                    } else {
-                        0
-                    },
                     sum([format, display, locator_cells, 4])?,
                 ))
             })?;
-            rows[6] = add(rows[6], text)?;
-            wide = add(wide, values)?;
-            digests = add(digests, digest)?;
+            rows[2] = add(rows[2], text)?;
             cells = add(cells, logical)?;
-        }
-        let mut source_nodes = 0;
-        for node in lineage.provenance_nodes() {
-            let (parents, kind_cells, text) = meter.unit(|| match node {
-                ProvenanceNodeAuthoring::Source { dependencies, .. } => {
-                    let parents = domain(dependencies.len(), "provenance parents")?;
-                    Ok((parents, add(1, parents)?, 0))
-                }
-                ProvenanceNodeAuthoring::Operation(operation) => {
-                    let (text, kind_cells) = match operation.kind() {
-                        OperationKind::Namespaced(name) => {
-                            let text = length(name.as_str().len())?;
-                            (text, text)
-                        }
-                        _ => (0, 1),
-                    };
-                    let parents = domain(operation.parents().len(), "provenance parents")?;
-                    Ok((parents, sum([kind_cells, 4, parents])?, text))
-                }
-            })?;
-            rows[5] = add(rows[5], parents)?;
-            rows[6] = add(rows[6], text)?;
-            cells = add(cells, kind_cells)?;
-            if let ProvenanceNodeAuthoring::Operation(value) = node {
-                rows[3] = add(rows[3], 1)?;
-                digests = add(digests, 32)?;
-                for evidence in value.evidence() {
-                    let (text, digest) = meter.unit(|| {
-                        Ok((
-                            length(evidence.code().as_str().len())?,
-                            if evidence.digest().is_some() { 32 } else { 0 },
-                        ))
-                    })?;
-                    rows[4] = add(rows[4], 1)?;
-                    rows[6] = add(rows[6], text)?;
-                    wide = add(wide, 1)?;
-                    digests = add(digests, digest)?;
-                    cells = add(cells, add(text, 3)?)?;
-                }
-            } else {
-                source_nodes = add(source_nodes, 1)?;
-            }
-        }
-        let mut attachments = 0;
-        for owner in lineage.owner_provenance() {
-            let count =
-                meter.unit(|| domain(owner.provenance().len(), "owner provenance attachments"))?;
-            attachments = add(attachments, count)?;
         }
         let entries = domain(input.metadata().entries().len(), "metadata entries")?;
         require_limit(
@@ -207,51 +132,30 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
                 limits.max_metadata_bytes(),
             )?;
         }
-        for count in rows
-            .into_iter()
-            .chain(pools)
-            .chain([wide, digests, attachments])
-        {
+        for count in rows.into_iter().chain(pools).chain([origins]) {
             domain_u64(count, "profile typed pool")?;
         }
         cells = add(cells, sum(pools)?)?;
-        let entities = sum([rows[0], rows[1], rows[2]])?;
-        let relations = sum([rows[1], source_nodes, rows[5], attachments, entries])?;
-        let bucket_count = if entries == 0 {
-            0
-        } else {
-            add(owners.owner_count(), rows[1])?
-        };
-        let lineage_plan = LineageStoragePlan::new(rows, wide, digests).map_err(plan_error)?;
+        let entities = sum([rows[0], rows[1]])?;
+        let relations = sum([rows[1], origins, entries])?;
+        let source_plan = SourceStoragePlan::new(rows).map_err(plan_error)?;
         let metadata_plan = MetadataStoragePlan::new(pools, entries).map_err(plan_error)?;
-        let state = ProfileStatePlan::for_output(1, owners.owner_count(), attachments, entries)
-            .map_err(plan_error)?;
-        let buckets = super::super::build::capacity::<MetadataOwnerBucket>(bucket_count)
-            .map_err(plan_error)?;
-        let scratch = buckets.envelope_delta_bytes().map_err(|cause| {
-            ProfileAuthoringSemanticError::ScratchCapacity {
-                resource: "profile metadata owner buckets",
-                cause,
-            }
-        })?;
+        let state = ProfileStatePlan::for_output(origins, entries).map_err(plan_error)?;
         let bytes = sum([
             length(size_of::<ProfileStorage>())?,
             length(size_of::<ProfileState>())?,
-            length(size_of::<LineageSegment>())?,
+            length(size_of::<SourcePayloads>())?,
             length(size_of::<MetadataPayloads>())?,
-            storage_bytes(lineage_plan.capacities())?,
+            storage_bytes(source_plan.capacities())?,
             storage_bytes(metadata_plan.capacities())?,
             storage_bytes(state.capacities())?,
         ])?;
-        let state_work = state
-            .fresh_work(lineage.owner_provenance().len() as u64, bucket_count)
-            .map_err(plan_error)?;
+        let state_work = state.fresh_work().map_err(plan_error)?;
         let work = sum([
             meter.work,
-            lineage_plan.work().map_err(plan_error)?,
+            source_plan.work().map_err(plan_error)?,
             metadata_plan.work().map_err(plan_error)?,
             state_work,
-            bucket_count,
         ])?;
         for (limit, actual, maximum) in [
             (
@@ -276,11 +180,6 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
                 limits.max_canonical_bytes(),
             ),
             (ProfileAuthoringLimit::Work, work, limits.max_work()),
-            (
-                ProfileAuthoringLimit::ScratchBytes,
-                scratch,
-                limits.max_scratch_bytes(),
-            ),
         ] {
             require_limit(limit, actual, maximum)?;
         }
@@ -291,17 +190,14 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
         Ok(Self {
             input,
             owners,
-            limits,
-            lineage: lineage_plan,
+            sources: source_plan,
             metadata: metadata_plan,
             state,
-            buckets,
             entities,
             relations,
             cells,
             bytes,
             work,
-            scratch,
         })
     }
 
@@ -324,26 +220,17 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
         self.work
     }
     pub(in crate::canonical_scene::store) const fn scratch_bytes(&self) -> u64 {
-        self.scratch
+        0
     }
 
-    pub(in crate::canonical_scene::store) const fn lineage_plan(&self) -> LineageStoragePlan {
-        self.lineage
+    pub(in crate::canonical_scene::store) const fn source_plan(&self) -> SourceStoragePlan {
+        self.sources
     }
     pub(in crate::canonical_scene::store) const fn metadata_plan(&self) -> MetadataStoragePlan {
         self.metadata
     }
     pub(in crate::canonical_scene::store) const fn state_plan(&self) -> ProfileStatePlan {
         self.state
-    }
-    pub(in crate::canonical_scene::store) const fn bucket_plan(&self) -> CapacityPlan {
-        self.buckets
-    }
-    pub(in crate::canonical_scene::store) fn state_work(&self) -> Result<u64, StorePlanError> {
-        self.state.fresh_work(
-            self.input.lineage().owner_provenance().len() as u64,
-            self.buckets.desired_capacity() as u64,
-        )
     }
 }
 

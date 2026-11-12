@@ -406,6 +406,7 @@ fn complete_material_uv_and_sampling_closure_survives_all_source_owners() -> Res
     ];
     for (sampler, expected) in asset.samplers.iter().zip(expected_samplers) {
         assert_eq!(sampler.state, expected);
+        assert!(!sampler.is_implicit_default);
     }
     for (texture, (image, sampler, name)) in asset.textures.iter().zip([
         (0, 0, Some("color-use")),
@@ -619,6 +620,25 @@ fn implicit_and_authored_defaults_keep_distinct_assignments_after_copy_and_drop(
         assert_eq!([emissive.x, emissive.y, emissive.z], [0.0; 3]);
     }
     assert_eq!(implicit.factors, authored.factors);
+    Ok(())
+}
+
+#[test]
+fn implicit_and_authored_sampler_defaults_keep_distinct_facts_after_copy_and_drop() -> Result<()> {
+    let (mut document, payload) = document();
+    document["samplers"] = json!([{}, {}]);
+    document["textures"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("sampler");
+    let asset = copy_document(&document, &payload)?;
+    let authored = &asset.samplers[asset.textures[0].sampler];
+    let implicit = &asset.samplers[asset.textures[1].sampler];
+    assert_eq!(authored.state, SamplerState::CANONICAL_DEFAULT);
+    assert_eq!(implicit.state, authored.state);
+    assert!(!authored.is_implicit_default);
+    assert!(implicit.is_implicit_default);
+    assert_ne!(asset.textures[0].sampler, asset.textures[1].sampler);
     Ok(())
 }
 

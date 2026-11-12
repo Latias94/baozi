@@ -10,14 +10,13 @@ use baozi_import::authoring::{
     DeformationAuthoringBatch, FormatId, FrontFaceWinding, GeometryAttributeAuthoring,
     GeometryAuthoringBatch, GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring,
     GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, Handedness, LightDefinition, LightKind,
-    LightLocalId, LineageAuthoringBatch, LocalAxes, LogicalMeshLocalId, LogicalMorphAuthoring,
+    LightLocalId, LocalAxes, LogicalMeshLocalId, LogicalMorphAuthoring,
     MeshInstanceDeformationAuthoring, MetadataAuthoringBatch, NodeAuthoringBatch,
-    NodeAuthoringNode, NodeLocalId, NodeParent, ObservedResourceAuthoring,
-    OwnerProvenanceAuthoring, Presence, PrimitiveDeformationAuthoring, ProfileAuthoringBatch,
-    ProfileOwner, ProvenanceLocalId, ProvenanceNodeAuthoring, Quat, ResourceIdentity,
+    NodeAuthoringNode, NodeLocalId, NodeParent, ObservedResourceAuthoring, Presence,
+    PrimitiveDeformationAuthoring, ProfileAuthoringBatch, ProfileOwner, Quat, ResourceIdentity,
     ResourceIdentityLocalId, ResourceSnapshotAuthoring, SceneAuthoringBatch, SceneSpace,
     SessionOpaqueReason, SourceIdentityAuthoring, SourceIdentityLocalId, SourceObjectKind,
-    SourceObjectLocator, SpatialAuthoringBatch, Vec3,
+    SourceObjectLocator, SourceOriginAuthoring, SpatialAuthoringBatch, Vec3,
 };
 use baozi_import::{
     CapabilityStatus, CompiledOptions, DetectionOutcome, DetectionResult, DetectionScope, Format,
@@ -267,26 +266,10 @@ impl Format for CameraLightImporter {
                 )
                 .with_content_digest(ContentDigest::sha256(SOURCE_DIGEST)),
             ];
-        let provenance = [ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(
-            0,
-        ))];
-        let attachment = [ProvenanceLocalId::new(0)];
-        let mut owners = vec![ProfileOwner::Scene, ProfileOwner::SyntheticRoot];
-        owners.extend((0..6).map(|index| ProfileOwner::Node(NodeLocalId::new(index))));
-        owners.extend((0..2).map(ProfileOwner::Camera));
-        owners.extend((0..3).map(ProfileOwner::Light));
-        owners.extend([
-            ProfileOwner::LogicalMesh(0),
-            ProfileOwner::Primitive(0),
-            ProfileOwner::Attribute(0),
-            ProfileOwner::MeshInstance(0),
-            ProfileOwner::AnimationClip(0),
-            ProfileOwner::AnimationChannel(0),
-        ]);
-        let owners: Vec<_> = owners
-            .into_iter()
-            .map(|owner| OwnerProvenanceAuthoring::new(owner, &attachment))
-            .collect();
+        let origins = [SourceOriginAuthoring::new(
+            ProfileOwner::Scene,
+            SourceIdentityLocalId::new(0),
+        )];
         let snapshots = [ResourceSnapshotAuthoring::snapshotted(
             context.primary_bytes(),
         )];
@@ -303,11 +286,9 @@ impl Format for CameraLightImporter {
                 &instance_deformation,
             ),
             AnimationAuthoringBatch::new(&clips, &channels),
-            ProfileAuthoringBatch::new(
-                LineageAuthoringBatch::new(&resources, &sources, &provenance, &owners),
-                MetadataAuthoringBatch::empty(),
-            )
-            .with_resource_snapshots(&snapshots),
+            ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::empty())
+                .with_source_origins(&origins)
+                .with_resource_snapshots(&snapshots),
         ))
     }
 }

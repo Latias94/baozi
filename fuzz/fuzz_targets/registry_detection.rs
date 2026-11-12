@@ -2,9 +2,7 @@
 
 use baozi_import::authoring::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, DeformationAuthoringBatch, FormatId,
-    GeometryAuthoringBatch, LineageAuthoringBatch, MetadataAuthoringBatch, NodeAuthoringBatch,
-    OperationKind, OptionsDigest, OwnerProvenanceAuthoring, Presence, ProfileAuthoringBatch,
-    ProfileOwner, ProvenanceLocalId, ProvenanceNodeAuthoring, ProvenanceOperationAuthoring,
+    GeometryAuthoringBatch, NodeAuthoringBatch, Presence, ProfileAuthoringBatch,
     SceneAuthoringBatch, SceneSpace, SpatialAuthoringBatch,
 };
 use baozi_import::{
@@ -247,20 +245,6 @@ impl Format for SyntheticImporter {
     }
 
     fn parse(&self, _options: &Self::Options, scope: &mut ParseContext<'_, '_>) -> ParseResult<()> {
-        let provenance_ids = [ProvenanceLocalId::new(0)];
-        let operation_kind = OperationKind::Generated;
-        let provenance_nodes = [ProvenanceNodeAuthoring::operation(
-            ProvenanceOperationAuthoring::new(
-                &operation_kind,
-                OptionsDigest::sha256([0; 32]),
-                &[],
-                &[],
-            ),
-        )];
-        let owner_provenance = [
-            OwnerProvenanceAuthoring::new(ProfileOwner::Scene, &provenance_ids),
-            OwnerProvenanceAuthoring::new(ProfileOwner::SyntheticRoot, &provenance_ids),
-        ];
         let roots = [];
         let nodes = [];
         let scene_space = SceneSpace::UNKNOWN;
@@ -272,10 +256,7 @@ impl Format for SyntheticImporter {
             GeometryAuthoringBatch::empty(),
             DeformationAuthoringBatch::empty(),
             AnimationAuthoringBatch::empty(),
-            ProfileAuthoringBatch::new(
-                LineageAuthoringBatch::new(&[], &[], &provenance_nodes, &owner_provenance),
-                MetadataAuthoringBatch::empty(),
-            ),
+            ProfileAuthoringBatch::empty(),
         ))
     }
 }
@@ -345,10 +326,6 @@ fn resource_limits() -> ResourceLimits {
     limits.max_work_units = 65_536;
     limits.max_detection_work = 65_536;
     limits.max_canonical_payload_bytes = 1024 * 1024;
-    limits.max_graph_nodes = 16;
-    limits.max_graph_edges = 32;
-    limits.max_graph_depth = 16;
-    limits.max_graph_work = 256;
     limits
 }
 

@@ -25,9 +25,7 @@ use super::super::{
     node_metrics, profile_metrics, remaining_limits_after, spatial_metrics,
     validate_scene_input_envelope,
 };
-use super::{
-    LineageAuthoringBatch, MetadataAuthoringBatch, TestControl, compile, profile_fixture, trs,
-};
+use super::{MetadataAuthoringBatch, TestControl, compile, profile_fixture, trs};
 use crate::LocalAxes;
 use crate::animation::AnimationTimeDomain;
 use crate::entity::{AuthoredTransform, CameraProjection, LightDefinition, LightKind};
@@ -127,7 +125,7 @@ fn scene_envelope_rejects_top_level_input_limit_overflow() {
         ),
         Err(SceneInputEnvelopeError::LimitExceeded {
             limit: "entity lower bound",
-            actual: 5,
+            actual: 4,
             maximum: 1,
         })
     ));
@@ -315,10 +313,7 @@ fn large_typed_tables_validate_envelope_without_traversal_or_allocation() {
         GeometryAuthoringBatch::empty(),
         DeformationAuthoringBatch::empty(),
         AnimationAuthoringBatch::new(&clips, &channels),
-        ProfileAuthoringBatch::new(
-            LineageAuthoringBatch::new(&[], &[], &[], &[]),
-            MetadataAuthoringBatch::empty(),
-        ),
+        ProfileAuthoringBatch::new(&[], &[], MetadataAuthoringBatch::empty()),
     );
     let entities = (8 * ROWS + 1) as u64;
     let limits = SceneValidationLimits::default()

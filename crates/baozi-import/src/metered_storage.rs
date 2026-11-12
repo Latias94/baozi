@@ -578,11 +578,6 @@ fn fail_next_allocation() -> bool {
     FAIL_NEXT_ALLOCATION.with(|fault| fault.replace(false))
 }
 
-#[cfg(test)]
-pub(crate) fn inject_next_accounted_allocation_failure() {
-    FAIL_NEXT_ALLOCATION.with(|fault| fault.set(true));
-}
-
 #[cfg(not(test))]
 const fn fail_next_allocation() -> bool {
     false

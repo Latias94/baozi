@@ -4,7 +4,7 @@ use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
     ImportCause, ImportDiagnostic, ImportDimension, ImportFailure, ImportLossDisposition,
     ImportLossKind, ImportLossSubject, ImportReport, ImportResult, LossPolicy, SceneSnapshot,
-    SceneSnapshotLimits, ScopeAbortCause, SourceScopeDisposition, SourceScopeEntityKind,
+    SceneSnapshotLimits, ScopeAbortCause, SourceScopeEntityKind,
 };
 use baozi_operation::{CancellationOrigin, ControlCause};
 use common::{
@@ -104,7 +104,7 @@ fn imports_node_trs_animation_with_source_order_and_exact_payloads() -> TestResu
 }
 
 #[test]
-fn external_animation_provenance_is_canonicalized_by_source_id() -> TestResult<()> {
+fn external_animation_keeps_distinct_acquired_resource_identities() -> TestResult<()> {
     let (document, output, input) = split_buffer_animation_fixture();
     let (report, diagnostics) = import_assets(
         "animation/split.gltf",
@@ -120,7 +120,6 @@ fn external_animation_provenance_is_canonicalized_by_source_id() -> TestResult<(
     assert_eq!(report.resources().acquired().len(), 3);
     let snapshot = scene_snapshot(&report);
     assert_eq!(snapshot.profile_resource_count(), 3);
-    assert!(snapshot.profile_attachment_count() > snapshot.profile_owner_count());
     Ok(())
 }
 
@@ -728,131 +727,6 @@ fn source_scope_preserves_filtered_animation_and_source_order() -> TestResult<()
             .omitted(),
         0
     );
-    let details = record
-        .details()
-        .map(|detail| {
-            (
-                detail.kind(),
-                detail.disposition(),
-                detail.identity().to_owned(),
-            )
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(details.len(), 24);
-    assert_eq!(
-        details[0],
-        (
-            SourceScopeEntityKind::Scene,
-            SourceScopeDisposition::Selected,
-            "s0".to_owned()
-        )
-    );
-    assert_eq!(
-        details[1],
-        (
-            SourceScopeEntityKind::Scene,
-            SourceScopeDisposition::Omitted,
-            "s1".to_owned()
-        )
-    );
-    assert_eq!(
-        details[2],
-        (
-            SourceScopeEntityKind::Node,
-            SourceScopeDisposition::Selected,
-            "n0".to_owned()
-        )
-    );
-    assert_eq!(
-        details[3],
-        (
-            SourceScopeEntityKind::Node,
-            SourceScopeDisposition::Omitted,
-            "n1".to_owned()
-        )
-    );
-    assert_eq!(
-        details[4],
-        (
-            SourceScopeEntityKind::Animation,
-            SourceScopeDisposition::Selected,
-            "a0".to_owned()
-        )
-    );
-    for (offset, identity) in ["a0s0", "a0s1", "a0s2", "a0s3"].into_iter().enumerate() {
-        assert_eq!(
-            details[5 + offset],
-            (
-                SourceScopeEntityKind::AnimationSampler,
-                SourceScopeDisposition::Selected,
-                identity.to_owned()
-            )
-        );
-    }
-    assert_eq!(
-        details[9],
-        (
-            SourceScopeEntityKind::AnimationChannel,
-            SourceScopeDisposition::Omitted,
-            "a0c0".to_owned()
-        )
-    );
-    assert_eq!(
-        details[10],
-        (
-            SourceScopeEntityKind::AnimationChannel,
-            SourceScopeDisposition::Selected,
-            "a0c1".to_owned()
-        )
-    );
-    assert_eq!(
-        details[11],
-        (
-            SourceScopeEntityKind::AnimationChannel,
-            SourceScopeDisposition::Selected,
-            "a0c2".to_owned()
-        )
-    );
-    assert_eq!(
-        details[12],
-        (
-            SourceScopeEntityKind::AnimationChannel,
-            SourceScopeDisposition::Selected,
-            "a0c3".to_owned()
-        )
-    );
-    assert_eq!(
-        details[13],
-        (
-            SourceScopeEntityKind::Buffer,
-            SourceScopeDisposition::Selected,
-            "b0".to_owned()
-        )
-    );
-    for (offset, identity) in ["bv0", "bv1", "bv2", "bv3", "bv4"].into_iter().enumerate() {
-        assert_eq!(
-            details[14 + offset],
-            (
-                SourceScopeEntityKind::BufferView,
-                SourceScopeDisposition::Selected,
-                identity.to_owned()
-            )
-        );
-    }
-    for (offset, identity) in ["acc0", "acc1", "acc2", "acc3", "acc4"]
-        .into_iter()
-        .enumerate()
-    {
-        assert_eq!(
-            details[19 + offset],
-            (
-                SourceScopeEntityKind::Accessor,
-                SourceScopeDisposition::Selected,
-                identity.to_owned()
-            )
-        );
-    }
-
     let snapshot = scene_snapshot(&report);
     assert!(snapshot_line(&snapshot, "clip[0]").contains(concat!(
         "duration_bits=4611686018427387904 time_domain=0 ",
@@ -893,12 +767,6 @@ fn source_scope_deduplicates_a_shared_animation_sampler() -> TestResult<()> {
             .selected(),
         1
     );
-    let samplers = record
-        .details()
-        .filter(|detail| detail.kind() == SourceScopeEntityKind::AnimationSampler)
-        .collect::<Vec<_>>();
-    assert_eq!(samplers.len(), 1);
-    assert_eq!(samplers[0].identity(), "a0s0");
     Ok(())
 }
 
@@ -934,37 +802,53 @@ fn filtered_animation_cell_budget_fails_before_duration_or_payload_reading() -> 
 
 #[test]
 fn source_scope_budget_fails_before_scene_publication() -> TestResult<()> {
-    let document = filtered_animation_glb();
-    let mut options = GltfTestOptions::memory();
-    options.loss_policy = LossPolicy::preserve_or_fail().allow(ImportLossKind::SourceSemanticLoss);
-    options.limits.max_source_scope_items = 8;
-    let (result, diagnostics) = import_assets_result(
-        "source-scope-limit.glb",
-        [("source-scope-limit.glb", document)],
-        options,
-    )?;
-    let failure = expected_error(result)?;
+    for record_limit in [false, true] {
+        let document = filtered_animation_glb();
+        let mut options = GltfTestOptions::memory();
+        options.loss_policy =
+            LossPolicy::preserve_or_fail().allow(ImportLossKind::SourceSemanticLoss);
+        if record_limit {
+            options.limits.max_source_scope_records = 0;
+        } else {
+            options.limits.max_source_scope_items = 8;
+        }
+        let (result, diagnostics) = import_assets_result(
+            "source-scope-limit.glb",
+            [("source-scope-limit.glb", document)],
+            options,
+        )?;
+        let failure = expected_error(result)?;
 
-    assert_eq!(diagnostics.len(), 1);
-    assert_eq!(
-        diagnostics[0].code().as_str(),
-        "gltf.animation_channel_outside_scene_omitted"
-    );
-    assert_source_channel_loss(
-        failure.loss_evidence(),
-        "gltf.animation_channel_outside_scene_omitted",
-        ImportLossDisposition::Applied,
-    );
-    assert_resource_limit(&failure, "source-scope-items");
-    assert!(failure.source_scope_record().is_none());
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::AnimationCells)
-            .expect("animation cells are configured")
-            .attempted(),
-        0
-    );
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(
+            diagnostics[0].code().as_str(),
+            "gltf.animation_channel_outside_scene_omitted"
+        );
+        assert_source_channel_loss(
+            failure.loss_evidence(),
+            "gltf.animation_channel_outside_scene_omitted",
+            ImportLossDisposition::Applied,
+        );
+        if record_limit {
+            assert!(matches!(failure.cause(), ImportCause::Scope(abort)
+            if matches!(abort.cause(), ScopeAbortCause::Ledger(
+                baozi_import::LedgerCause::LimitExceeded {
+                    dimension: ImportDimension::SourceScopeRecordCount, ..
+                }
+            ))));
+        } else {
+            assert_resource_limit(&failure, "source-scope-items");
+        }
+        assert!(failure.source_scope_record().is_none());
+        assert_eq!(
+            failure
+                .ledger()
+                .dimension(ImportDimension::AnimationCells)
+                .expect("animation cells are configured")
+                .attempted(),
+            0
+        );
+    }
     Ok(())
 }
 
@@ -1024,7 +908,7 @@ fn split_buffer_animation_fixture() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let mut input = Vec::new();
     extend_f32(&mut input, &[0.0, 1.0]);
     let document = br#"{
-  "asset": { "version": "2.0", "generator": "baozi-animation-provenance-test" },
+  "asset": { "version": "2.0", "generator": "baozi-animation-source-test" },
   "scene": 0,
   "scenes": [{ "nodes": [0] }],
   "nodes": [{ "name": "AnimatedNode" }],

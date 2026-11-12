@@ -3,8 +3,8 @@ use baozi::{
 };
 use baozi_format_gltf::{FORMAT_ID, GltfImporter};
 use baozi_import::{
-    ImportDimension, ImportOperationControl, SourceScopeDisposition, SourceScopeEntityKind,
-    SourceScopeSelectionOutcome, SourceScopeSelectionRequest,
+    ImportDimension, ImportOperationControl, SourceScopeEntityKind, SourceScopeSelectionOutcome,
+    SourceScopeSelectionRequest,
 };
 use baozi_io::{AssetPath, MemoryAssetIo};
 use std::sync::Arc;
@@ -78,18 +78,6 @@ fn default_scene_one_seed_selects_its_nodes_and_records_the_omission() {
     assert_eq!(scope.counts(SourceScopeEntityKind::Scene).omitted(), 1);
     assert_eq!(scope.counts(SourceScopeEntityKind::Node).selected(), 2);
     assert_eq!(scope.counts(SourceScopeEntityKind::Node).omitted(), 1);
-    assert_eq!(
-        scope
-            .details()
-            .filter(|detail| detail.kind() == SourceScopeEntityKind::Node)
-            .map(|detail| (detail.disposition(), detail.identity()))
-            .collect::<Vec<_>>(),
-        [
-            (SourceScopeDisposition::Omitted, "n0"),
-            (SourceScopeDisposition::Selected, "n1"),
-            (SourceScopeDisposition::Selected, "n2"),
-        ]
-    );
     assert!(report.diagnostics().is_empty());
     assert!(report.loss_evidence().is_empty());
     support::assert_validated_snapshot(scene);

@@ -1,22 +1,16 @@
-//! Retention of the three actual profile owners through the original operation execution.
+//! Retain real source payloads and sparse descriptors through the owning operation.
 
 use std::fmt::Debug;
 
+use crate::canonical_scene::store::typed_storage::profile::build::ProfileStorageBuildError;
+use crate::canonical_scene::store::typed_storage::profile::construction::ProfileConstruction;
+use crate::canonical_scene::store::typed_storage::profile::{
+    ProfileAuthoringFailure, ProfileAuthoringSemanticError, ProfileStorage,
+};
 use baozi_operation::__retained_store_integration::authority::{
-    RetainedStoreReservation, StoreOutputExecution, StoreOutputStorageBuildError,
+    StoreOutputExecution, StoreOutputStorageBuildError,
 };
 use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
-
-use crate::canonical_scene::store::profile_provenance::issue_profile_segment_nonce;
-use crate::canonical_scene::store::typed_storage::build::allocate;
-use crate::canonical_scene::store::typed_storage::profile::build::ProfileStorageBuildError;
-use crate::canonical_scene::store::typed_storage::profile::construction::{
-    MetadataOwnerBucket, ProfileConstruction,
-};
-use crate::canonical_scene::store::typed_storage::profile::{
-    LineageCounts, ProfileAuthoringFailure, ProfileAuthoringSemanticError, ProfileStorage,
-    StoredProfileSegment,
-};
 
 use super::geometry::map_build;
 use super::{NodeSceneConstructionRejection, SceneConstructionRejection};
@@ -31,31 +25,22 @@ where
     U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
-    let nonce =
-        issue_profile_segment_nonce().map_err(|_| StoreRuntimeError::<D>::MembershipExhausted)?;
-    let lineage_plan = construction.lineage_plan();
+    let source_plan = construction.source_plan();
     let metadata_plan = construction.metadata_plan();
     let state_plan = construction.state_plan();
     let plan_error = StoreRuntimeError::<D>::Plan;
-    let mut maximum_depth = 0;
-    let lineage = execution
+    let sources = execution
         .try_retain_storage(
-            lineage_plan.capacities(),
-            lineage_plan.work().map_err(plan_error)?,
-            lineage_plan.text_bytes() as u64,
+            source_plan.capacities(),
+            source_plan.work().map_err(plan_error)?,
+            source_plan.text_bytes() as u64,
             |control| {
-                let (lineage, depth, bytes, allocations) = lineage_plan
-                    .build(&construction, nonce, control)
-                    .map_err(map_profile_build)?;
-                maximum_depth = depth;
-                Ok((lineage, bytes, allocations))
+                source_plan
+                    .build(&construction, control)
+                    .map_err(map_profile_build)
             },
         )
         .map_err(map_rejection)?;
-
-    // The actual arrays precede their accounting owner in this scope and in the aggregate.
-    let mut scratch = NormalizationScratch::allocate(execution, &construction)
-        .map_err(NodeSceneConstructionRejection::Materialization)?;
     let metadata = execution
         .try_retain_storage(
             metadata_plan.capacities(),
@@ -63,7 +48,7 @@ where
             metadata_plan.text_bytes() as u64,
             |control| {
                 metadata_plan
-                    .build(&construction, &mut scratch.buckets, control)
+                    .build(&construction, control)
                     .map_err(map_profile_build)
             },
         )
@@ -71,90 +56,17 @@ where
     let state = execution
         .try_retain_storage_prepared(
             state_plan.capacities(),
-            construction.state_work().map_err(plan_error)?,
             0,
-            |_| {
-                let mut segments = state_plan.allocate_segments().map_err(map_build)?;
-                segments.push(StoredProfileSegment {
-                    lineage,
-                    prefixes: LineageCounts::default(),
-                });
-                Ok(segments)
-            },
-            |segments, control| {
-                state_plan
-                    .build_fresh(
-                        segments,
-                        &construction,
-                        metadata.as_ref(),
-                        &mut scratch.buckets,
-                        maximum_depth,
-                        control,
-                    )
-                    .map_err(map_profile_build)
-            },
+            0,
+            |execution| Ok(state_plan.build_fresh(&construction, metadata.as_ref(), execution)),
+            |prepared, _control| prepared.map_err(map_profile_build),
         )
         .map_err(map_rejection)?;
-    drop(scratch);
-    Ok(ProfileStorage { state, metadata })
-}
-
-struct NormalizationScratch<O, D>
-where
-    O: OperationOwner,
-    D: Copy,
-{
-    buckets: Vec<MetadataOwnerBucket>,
-    reservation: Option<RetainedStoreReservation<O, D>>,
-}
-
-impl<O, D> NormalizationScratch<O, D>
-where
-    O: OperationOwner,
-    D: Copy + Debug + Send + Sync + 'static,
-{
-    fn allocate<PP: ProgressPhase, U: ProgressUnit>(
-        execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
-        construction: &ProfileConstruction<'_, '_>,
-    ) -> Result<Self, StoreRuntimeError<D>> {
-        let plan = construction.bucket_plan();
-        if plan.desired_capacity() == 0 {
-            return Ok(Self {
-                buckets: Vec::new(),
-                reservation: None,
-            });
-        }
-        let envelope = plan
-            .envelope_delta_bytes()
-            .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
-        let reservation = execution.reserve(envelope, 1)?;
-        let mut scratch = Self {
-            buckets: Vec::new(),
-            reservation: Some(reservation),
-        };
-        let reservation = scratch
-            .reservation
-            .as_mut()
-            .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
-        execution.validate_live_owner(reservation)?;
-        scratch.buckets = allocate(plan).map_err(map_build)?;
-        let actual = plan
-            .finish(0, scratch.buckets.capacity())
-            .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
-        execution.resize(reservation, actual)?;
-        while scratch.buckets.len() < plan.desired_capacity() {
-            execution.run_unit(|| scratch.buckets.push(MetadataOwnerBucket::default()))?;
-        }
-        Ok(scratch)
-    }
-}
-
-impl<O: OperationOwner, D: Copy> Drop for NormalizationScratch<O, D> {
-    fn drop(&mut self) {
-        if let Some(reservation) = self.reservation.take() {
-            reservation.release_storage(std::mem::take(&mut self.buckets));
-        }
-    }
+    Ok(ProfileStorage {
+        sources,
+        state,
+        metadata,
+    })
 }
 
 fn map_profile_build<D>(

@@ -10,8 +10,9 @@ The [exact selected profile](https://github.com/Latias94/baozi/blob/main/docs/fo
 - Select one declared source scene through frozen `GltfImportOptions` and
   `GltfSceneSelection::SceneIndex`, or use `DocumentDefault` for a declared default,
   sole scene or zero-scene parentless-node projection. Multiple scenes without a default
-  require an explicit index. Report evidence records the request and outcome, and generated
-  root provenance binds both. Resources outside the selected closure are omitted;
+  require an explicit index. The report records the request, outcome and typed
+  selected/omitted counts. The synthetic root needs no invented source declaration.
+  Resources outside the selected closure are omitted;
   mixed-target animation filtering requires explicit semantic loss authorization.
 - Preserve all seven point, line and triangle primitive modes, supported vertex streams including
   complete paired `JOINTS_n`/`WEIGHTS_n`, hierarchy and node transforms, skins, VEC3
@@ -20,12 +21,13 @@ The [exact selected profile](https://github.com/Latias94/baozi/blob/main/docs/fo
   placements, and PBR metallic-roughness materials.
   Animation interpolation covers Step, Linear, and CubicSpline.
 - Preserve every admitted influence lane in set/lane source order, including zero weights,
-  with bounded variable rows and complete source provenance. Validate paired contiguous sets,
+  with bounded variable rows and original source-domain meaning. Validate paired contiguous sets,
   nonzero-joint uniqueness and exact all-integer weight sums; preserve F32 sum discrepancies
   with a summary diagnostic instead of silently normalizing.
 - Decode dense and sparse accessors throughout the admitted profile, with an optional base
   or implicit zero values, normalized conversion, bounded layout/index validation and complete
-  base/indices/values buffer provenance.
+  base/indices/values resource references. Direct origins identify actual declarations;
+  no mandatory contributor DAG is retained.
 - Check selected FLOAT base NORMAL and TANGENT.xyz for unit length using a Baozi-defined
   absolute squared-length tolerance of `1e-4` in F64, preserving admitted source bits. This
   same-pass check follows sparse replacement and existing finite/TANGENT.w checks; quantized

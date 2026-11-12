@@ -397,7 +397,8 @@ fn removing_tangents_removes_only_their_schema_text_and_rebases_surviving_name_r
     );
     for (output_row, attribute) in output.attributes.iter().enumerate() {
         if let Semantic::Custom(name) = attribute.semantic {
-            let source_row = plan.source_attribute(output_row as u32).unwrap() as usize;
+            let source_row =
+                super::source_attribute_for_output(plan, output_row as u32).unwrap() as usize;
             let Semantic::Custom(source_name) = source.attributes[source_row].semantic else {
                 unreachable!()
             };
@@ -518,7 +519,7 @@ fn removing_target_tangent_preserves_other_primitive_tangent_conventions_and_nam
     let output_attribute = plan.output_attribute(retained_attribute).unwrap();
     assert_eq!(output_attribute, retained_attribute - 1);
     assert_eq!(
-        plan.source_attribute(output_attribute),
+        super::source_attribute_for_output(plan, output_attribute),
         Some(retained_attribute)
     );
     assert_eq!(plan.name_bytes(), source.names.len() - removed_name_bytes);
@@ -627,7 +628,10 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
             .unwrap();
             assert_eq!(plan.mapping(0).row, 1);
             assert_eq!(plan.mapping(0).output_normal, Some(2));
-            assert_eq!(plan.source_attribute(2), normal.then_some(2));
+            assert_eq!(
+                super::source_attribute_for_output(plan, 2),
+                normal.then_some(2)
+            );
             if tangent {
                 assert_eq!(plan.output_attribute(if normal { 3 } else { 2 }), None);
             }
@@ -701,7 +705,8 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
                 if output_row == 2 {
                     continue;
                 }
-                let source_row = plan.source_attribute(output_row as u32).unwrap() as usize;
+                let source_row =
+                    super::source_attribute_for_output(plan, output_row as u32).unwrap() as usize;
                 assert_eq!(
                     plan.output_attribute(source_row as u32),
                     Some(output_row as u32)
@@ -1024,7 +1029,7 @@ fn sparse_f64_is_shared_through_normal_addition_and_replacement() {
         .unwrap();
         let output_row = plan.output_attribute(source_row as u32).unwrap() as usize;
         assert_eq!(
-            plan.source_attribute(output_row as u32),
+            super::source_attribute_for_output(plan, output_row as u32),
             Some(source_row as u32)
         );
         let mut operation = derived(&source.lineage);
@@ -1091,7 +1096,7 @@ fn add_at_end_of_position_only_range_preserves_later_primitives_and_their_tangen
     assert_eq!(mapping.position, Some(0));
     assert_eq!(mapping.smoothing, None);
     assert_eq!(mapping.output_normal, Some(1));
-    assert_eq!(plan.source_attribute(1), None);
+    assert_eq!(super::source_attribute_for_output(plan, 1), None);
     assert_eq!(plan.output_attribute(1), Some(2));
     let mut operation = derived(&source.lineage);
     let output = operation

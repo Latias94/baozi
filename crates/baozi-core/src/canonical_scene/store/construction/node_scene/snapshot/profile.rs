@@ -4,13 +4,10 @@ use crate::canonical_scene::store::production::{
 use crate::provenance::{DigestAlgorithm, SourceObjectKind, SourceObjectLocatorRef};
 
 use super::super::semantic::{
-    NodeSceneProfileCursor, NodeSceneProfileDigest, NodeSceneProfileEvidence,
-    NodeSceneProfileMetadataArray, NodeSceneProfileMetadataArrayKind,
-    NodeSceneProfileMetadataEntry, NodeSceneProfileMetadataValue, NodeSceneProfileOperation,
-    NodeSceneProfileOperationKind, NodeSceneProfileOwner, NodeSceneProfileProvenance,
-    NodeSceneProfileProvenanceIndices, NodeSceneProfileProvenanceKind, NodeSceneProfileResource,
-    NodeSceneProfileResourceStability, NodeSceneProfileSource, NodeSceneProfileStep,
-    NodeSceneSemanticResult,
+    NodeSceneProfileCursor, NodeSceneProfileDigest, NodeSceneProfileMetadataArray,
+    NodeSceneProfileMetadataArrayKind, NodeSceneProfileMetadataEntry,
+    NodeSceneProfileMetadataValue, NodeSceneProfileResource, NodeSceneProfileResourceStability,
+    NodeSceneProfileSource, NodeSceneProfileStep, NodeSceneSemanticResult,
 };
 use super::{
     CanonicalDigestEncoder, NodeSceneSnapshotError, PRESENCE_ABSENT, PRESENCE_PRESENT, PreviewSink,
@@ -32,23 +29,19 @@ const TAG_I64: u8 = 211;
 const TAG_F32_BITS: u8 = 212;
 const TAG_F64_BITS: u8 = 213;
 const TAG_BYTES: u8 = 214;
-const TAG_REFERENCE: u8 = 215;
 
 const PROFILE_PAYLOAD_CHUNK_BYTES: usize = 4 * 1024;
 
 const COLLECTION_RESOURCES: u8 = 1;
 const COLLECTION_SOURCES: u8 = 2;
-const COLLECTION_PROVENANCE: u8 = 3;
-const COLLECTION_EVIDENCE: u8 = 4;
-const COLLECTION_OWNERS: u8 = 5;
 const COLLECTION_METADATA: u8 = 6;
+const COLLECTION_ORIGINS: u8 = 7;
 
 const ROW_RESOURCE: u8 = 1;
 const ROW_SOURCE: u8 = 2;
-const ROW_PROVENANCE: u8 = 3;
-const ROW_EVIDENCE: u8 = 4;
-const ROW_OWNER: u8 = 5;
 const ROW_METADATA: u8 = 6;
+const ROW_ORIGIN: u8 = 7;
+const ORIGIN_SOURCE: u8 = 2;
 
 const RESOURCE_IDENTITY: u8 = 0;
 const RESOURCE_STABILITY_KIND: u8 = 1;
@@ -71,26 +64,8 @@ const SOURCE_OBJECT_PARENT_INDEX: u8 = 10;
 const SOURCE_OBJECT_BYTE_OFFSET: u8 = 11;
 const SOURCE_OBJECT_BYTE_LENGTH: u8 = 12;
 
-const PROVENANCE_DEPTH: u8 = 0;
-const PROVENANCE_PARENT_OFFSET: u8 = 1;
-const PROVENANCE_PARENTS: u8 = 2;
-const PROVENANCE_KIND: u8 = 3;
-const PROVENANCE_SOURCE: u8 = 4;
-const PROVENANCE_OPERATION_INDEX: u8 = 5;
-const PROVENANCE_OPERATION_KIND: u8 = 6;
-const PROVENANCE_OPERATION_NAME: u8 = 7;
-const PROVENANCE_OPTIONS_DIGEST: u8 = 8;
-const PROVENANCE_EVIDENCE_OFFSET: u8 = 9;
-const PROVENANCE_EVIDENCE_COUNT: u8 = 10;
-
-const EVIDENCE_CODE: u8 = 0;
-const EVIDENCE_OCCURRENCE_COUNT: u8 = 1;
-const EVIDENCE_DIGEST: u8 = 2;
-
 const OWNER_KIND: u8 = 0;
 const OWNER_INDEX: u8 = 1;
-const OWNER_ATTACHMENT_OFFSET: u8 = 2;
-const OWNER_ATTACHMENTS: u8 = 3;
 
 const METADATA_OWNER_KIND: u8 = 0;
 const METADATA_OWNER_INDEX: u8 = 1;
@@ -114,20 +89,15 @@ const PROFILE_METADATA_F32_LANE: u8 = 6;
 pub(super) struct ProfileCollectionCounts {
     pub(super) resources: usize,
     pub(super) sources: usize,
-    pub(super) provenance_nodes: usize,
-    pub(super) operations: usize,
-    pub(super) evidence: usize,
-    pub(super) owners: usize,
-    pub(super) attachments: usize,
+    pub(super) origins: usize,
     pub(super) metadata_entries: usize,
 }
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct ProfilePayloadTotals {
-    pub(super) parent_references: u64,
     pub(super) wide_values: u64,
-    pub(super) lineage_text_bytes: u64,
-    pub(super) lineage_digest_bytes: u64,
+    pub(super) source_text_bytes: u64,
+    pub(super) source_digest_bytes: u64,
     pub(super) metadata_text_bytes: u64,
     pub(super) metadata_payload_bytes: u64,
     pub(super) metadata_bool_scalars: u64,
@@ -147,22 +117,15 @@ pub(super) fn write_profile(
     let counts = ProfileCollectionCounts {
         resources: cursor.resource_count(),
         sources: cursor.source_count(),
-        provenance_nodes: cursor.provenance_count(),
-        operations: cursor.operation_count(),
-        evidence: cursor.evidence_count(),
-        owners: cursor.owner_count(),
-        attachments: cursor.attachment_count(),
+        origins: cursor.origin_count(),
         metadata_entries: cursor.metadata_entry_count(),
     };
     let lanes = cursor.metadata_lanes();
-    let totals = ProfilePayloadTotals {
-        parent_references: count_as_u64(cursor.parent_count(), "profile parent references")?,
-        wide_values: count_as_u64(cursor.wide_count(), "profile wide values")?,
-        lineage_text_bytes: count_as_u64(cursor.lineage_text_bytes(), "profile lineage text")?,
-        lineage_digest_bytes: count_as_u64(
-            cursor.lineage_digest_bytes(),
-            "profile lineage digests",
-        )?,
+    let mut totals = ProfilePayloadTotals {
+        source_text_bytes: count_as_u64(cursor.source_text_bytes(), "profile source text")?,
+        ..ProfilePayloadTotals::default()
+    };
+    totals = ProfilePayloadTotals {
         metadata_text_bytes: count_as_u64(
             lanes.text().map_or(0, str::len),
             "profile metadata text",
@@ -191,6 +154,7 @@ pub(super) fn write_profile(
             lanes.f32s().map_or(0, <[f32]>::len),
             "profile metadata f32 scalars",
         )?,
+        ..totals
     };
 
     work.observe()?;
@@ -242,28 +206,23 @@ pub(super) fn write_profile(
     )?;
 
     write_resources(cursor, counts.resources, transcript, preview, work)?;
-    write_sources(cursor, counts.sources, transcript, preview, work)?;
-    write_provenance(cursor, counts.provenance_nodes, transcript, preview, work)?;
-    write_evidence(cursor, counts.evidence, transcript, preview, work)?;
-    write_owners(cursor, counts, transcript, preview, work)?;
+    let (wide, digests) = write_sources(cursor, counts.sources, transcript, preview, work)?;
+    totals.wide_values = wide;
+    totals.source_digest_bytes = digests;
+    write_origins(cursor, counts.origins, transcript, preview, work)?;
     write_metadata(cursor, counts, transcript, preview, work)?;
     preview.push_str("profile_end\n");
     Ok((counts, totals))
 }
 
-fn next_lineage_item<T>(
+fn next_source_item<T>(
     work: &mut SnapshotWorkMeter<'_>,
     mut step: impl FnMut() -> NodeSceneSemanticResult<NodeSceneProfileStep<T>>,
 ) -> Result<Option<T>, NodeSceneSnapshotError> {
-    loop {
-        // Admission and cancellation polling happen before either one physical
-        // segment checkpoint or one canonical row is decoded.
-        work.observe()?;
-        match step().map_err(super::map_snapshot_invariant)? {
-            NodeSceneProfileStep::Checkpoint => {}
-            NodeSceneProfileStep::Item(item) => return Ok(Some(item)),
-            NodeSceneProfileStep::End => return Ok(None),
-        }
+    work.observe()?;
+    match step().map_err(super::map_snapshot_invariant)? {
+        NodeSceneProfileStep::Item(item) => Ok(Some(item)),
+        NodeSceneProfileStep::End => Ok(None),
     }
 }
 
@@ -284,14 +243,14 @@ fn write_resources(
         count,
     )?;
     for _ in 0..count {
-        let resource = next_lineage_item(work, || cursor.step_resource())?.ok_or(
+        let resource = next_source_item(work, || cursor.step_resource())?.ok_or(
             NodeSceneSnapshotError::InconsistentView {
                 reason: "profile resource collection ended before declared total",
             },
         )?;
         write_resource(resource, transcript, preview, work)?;
     }
-    if next_lineage_item(work, || cursor.step_resource())?.is_some() {
+    if next_source_item(work, || cursor.step_resource())?.is_some() {
         return Err(NodeSceneSnapshotError::InconsistentView {
             reason: "profile resource collection exceeds its declared total",
         });
@@ -350,7 +309,7 @@ fn write_sources(
     transcript: &mut CanonicalDigestEncoder,
     preview: &mut PreviewSink,
     work: &mut SnapshotWorkMeter<'_>,
-) -> Result<(), NodeSceneSnapshotError> {
+) -> Result<(u64, u64), NodeSceneSnapshotError> {
     begin_collection(
         transcript,
         preview,
@@ -360,20 +319,32 @@ fn write_sources(
         true,
         count,
     )?;
+    let mut wide = 0_u64;
+    let mut digests = 0_u64;
     for _ in 0..count {
-        let source = next_lineage_item(work, || cursor.step_source())?.ok_or(
+        let source = next_source_item(work, || cursor.step_source())?.ok_or(
             NodeSceneSnapshotError::InconsistentView {
                 reason: "profile source collection ended before declared total",
             },
         )?;
+        wide += match source.locator() {
+            SourceObjectLocatorRef::Indexed { .. } => 1,
+            SourceObjectLocatorRef::Structural(locator) => u64::from(locator.wide_value_count()),
+            SourceObjectLocatorRef::Namespaced { .. } => 0,
+        };
+        digests += if source.content_digest().is_some() {
+            32
+        } else {
+            0
+        };
         write_source(source, transcript, preview, work)?;
     }
-    if next_lineage_item(work, || cursor.step_source())?.is_some() {
+    if next_source_item(work, || cursor.step_source())?.is_some() {
         return Err(NodeSceneSnapshotError::InconsistentView {
             reason: "profile source collection exceeds its declared total",
         });
     }
-    Ok(())
+    Ok((wide, digests))
 }
 
 fn write_source(
@@ -466,7 +437,7 @@ fn write_source(
     Ok(())
 }
 
-fn write_provenance(
+fn write_origins(
     cursor: &mut NodeSceneProfileCursor<'_>,
     count: usize,
     transcript: &mut CanonicalDigestEncoder,
@@ -477,223 +448,29 @@ fn write_provenance(
         transcript,
         preview,
         work,
-        COLLECTION_PROVENANCE,
-        "profile_provenance",
-        true,
+        COLLECTION_ORIGINS,
+        "profile_origins",
+        count != 0,
         count,
     )?;
-    for _ in 0..count {
-        let provenance = next_lineage_item(work, || cursor.step_provenance())?.ok_or(
-            NodeSceneSnapshotError::InconsistentView {
-                reason: "profile provenance collection ended before declared total",
-            },
-        )?;
-        write_provenance_row(provenance, transcript, preview, work)?;
-    }
-    if next_lineage_item(work, || cursor.step_provenance())?.is_some() {
-        return Err(NodeSceneSnapshotError::InconsistentView {
-            reason: "profile provenance collection exceeds its declared total",
-        });
-    }
-    Ok(())
-}
-
-fn write_provenance_row(
-    provenance: NodeSceneProfileProvenance<'_>,
-    transcript: &mut CanonicalDigestEncoder,
-    preview: &mut PreviewSink,
-    work: &mut SnapshotWorkMeter<'_>,
-) -> Result<(), NodeSceneSnapshotError> {
-    begin_row(transcript, ROW_PROVENANCE, provenance.index())?;
-    write_usize_field(transcript, work, PROVENANCE_DEPTH, provenance.depth())?;
-    write_usize_field(
-        transcript,
-        work,
-        PROVENANCE_PARENT_OFFSET,
-        provenance.parent_offset(),
-    )?;
-    write_provenance_sequence_field(transcript, work, PROVENANCE_PARENTS, provenance.parents())?;
-    let kind = match provenance.kind() {
-        NodeSceneProfileProvenanceKind::Source { source } => {
-            write_u8_field(transcript, work, PROVENANCE_KIND, 0)?;
-            write_usize_field(transcript, work, PROVENANCE_SOURCE, source)?;
-            0
-        }
-        NodeSceneProfileProvenanceKind::Operation(operation) => {
-            write_u8_field(transcript, work, PROVENANCE_KIND, 1)?;
-            write_operation(operation, transcript, work)?;
-            1
-        }
-    };
-
-    let render = preview.begin_geometry_item("profile_provenance", provenance.index())?;
-    preview.geometry_field_usize(render, "depth", provenance.depth());
-    preview.geometry_field_usize(render, "parent_offset", provenance.parent_offset());
-    preview.geometry_field_usize(render, "parent_count", provenance.parents().len());
-    preview.geometry_field_u32(render, "kind", kind);
-    preview.end_geometry_item(render);
-    Ok(())
-}
-
-fn write_operation(
-    operation: NodeSceneProfileOperation<'_>,
-    transcript: &mut CanonicalDigestEncoder,
-    work: &mut SnapshotWorkMeter<'_>,
-) -> Result<(), NodeSceneSnapshotError> {
-    write_usize_field(
-        transcript,
-        work,
-        PROVENANCE_OPERATION_INDEX,
-        operation.index(),
-    )?;
-    let (kind, name) = encode_operation_kind(operation.kind());
-    write_u8_field(transcript, work, PROVENANCE_OPERATION_KIND, kind)?;
-    write_optional_bytes_field(
-        transcript,
-        work,
-        PROVENANCE_OPERATION_NAME,
-        name.map(str::as_bytes),
-    )?;
-    write_required_digest_field(
-        transcript,
-        work,
-        PROVENANCE_OPTIONS_DIGEST,
-        operation.options_digest(),
-    )?;
-    write_usize_field(
-        transcript,
-        work,
-        PROVENANCE_EVIDENCE_OFFSET,
-        operation.evidence_offset(),
-    )?;
-    write_usize_field(
-        transcript,
-        work,
-        PROVENANCE_EVIDENCE_COUNT,
-        operation.evidence_count(),
-    )
-}
-
-fn write_evidence(
-    cursor: &mut NodeSceneProfileCursor<'_>,
-    count: usize,
-    transcript: &mut CanonicalDigestEncoder,
-    preview: &mut PreviewSink,
-    work: &mut SnapshotWorkMeter<'_>,
-) -> Result<(), NodeSceneSnapshotError> {
-    begin_collection(
-        transcript,
-        preview,
-        work,
-        COLLECTION_EVIDENCE,
-        "profile_evidence",
-        true,
-        count,
-    )?;
-    for _ in 0..count {
-        let evidence = next_lineage_item(work, || cursor.step_evidence())?.ok_or(
-            NodeSceneSnapshotError::InconsistentView {
-                reason: "profile evidence collection ended before declared total",
-            },
-        )?;
-        write_evidence_row(evidence, transcript, preview, work)?;
-    }
-    if next_lineage_item(work, || cursor.step_evidence())?.is_some() {
-        return Err(NodeSceneSnapshotError::InconsistentView {
-            reason: "profile evidence collection exceeds its declared total",
-        });
-    }
-    Ok(())
-}
-
-fn write_evidence_row(
-    evidence: NodeSceneProfileEvidence<'_>,
-    transcript: &mut CanonicalDigestEncoder,
-    preview: &mut PreviewSink,
-    work: &mut SnapshotWorkMeter<'_>,
-) -> Result<(), NodeSceneSnapshotError> {
-    begin_row(transcript, ROW_EVIDENCE, evidence.index())?;
-    write_bytes_field(transcript, work, EVIDENCE_CODE, evidence.code().as_bytes())?;
-    write_u64_field(
-        transcript,
-        work,
-        EVIDENCE_OCCURRENCE_COUNT,
-        evidence.occurrence_count(),
-    )?;
-    write_digest_field(transcript, work, EVIDENCE_DIGEST, evidence.digest())?;
-
-    let render = preview.begin_geometry_item("profile_evidence", evidence.index())?;
-    preview.geometry_field_usize(render, "code_bytes", evidence.code().len());
-    preview.geometry_field_u64(render, "occurrences", evidence.occurrence_count());
-    preview.end_geometry_item(render);
-    Ok(())
-}
-
-fn write_owners(
-    cursor: &mut NodeSceneProfileCursor<'_>,
-    counts: ProfileCollectionCounts,
-    transcript: &mut CanonicalDigestEncoder,
-    preview: &mut PreviewSink,
-    work: &mut SnapshotWorkMeter<'_>,
-) -> Result<(), NodeSceneSnapshotError> {
-    begin_collection(
-        transcript,
-        preview,
-        work,
-        COLLECTION_OWNERS,
-        "profile_owners",
-        true,
-        counts.owners,
-    )?;
-    let mut observed_attachments = 0_usize;
-    for ordinal in 0..counts.owners {
+    for ordinal in 0..count {
         work.observe()?;
-        let owner = cursor
-            .next_owner()
-            .map_err(super::map_snapshot_invariant)?
+        let origin = cursor
+            .next_origin()
             .ok_or(NodeSceneSnapshotError::InconsistentView {
-                reason: "profile owner collection ended before declared total",
+                reason: "profile origin collection ended before declared total",
             })?;
-        observed_attachments = observed_attachments
-            .checked_add(owner.attachments().len())
-            .ok_or(NodeSceneSnapshotError::SemanticTotalOverflow {
-                total: "profile owner attachments",
-            })?;
-        write_owner(ordinal, owner, transcript, preview, work)?;
+        begin_row(transcript, ROW_ORIGIN, ordinal)?;
+        let (kind, index) = encode_owner(origin.owner);
+        write_u8_field(transcript, work, OWNER_KIND, kind)?;
+        write_u32_field(transcript, work, OWNER_INDEX, index)?;
+        write_usize_field(transcript, work, ORIGIN_SOURCE, origin.source)?;
+        let render = preview.begin_geometry_item("profile_origin", ordinal)?;
+        preview.geometry_field_u32(render, "kind", u32::from(kind));
+        preview.geometry_field_u32(render, "index", index);
+        preview.geometry_field_usize(render, "source", origin.source);
+        preview.end_geometry_item(render);
     }
-    if observed_attachments != counts.attachments {
-        return Err(NodeSceneSnapshotError::InconsistentView {
-            reason: "profile owner attachments disagree with their declared total",
-        });
-    }
-    Ok(())
-}
-
-fn write_owner(
-    ordinal: usize,
-    owner: NodeSceneProfileOwner<'_>,
-    transcript: &mut CanonicalDigestEncoder,
-    preview: &mut PreviewSink,
-    work: &mut SnapshotWorkMeter<'_>,
-) -> Result<(), NodeSceneSnapshotError> {
-    begin_row(transcript, ROW_OWNER, ordinal)?;
-    let (owner_kind, owner_index) = encode_owner(owner.owner());
-    write_u8_field(transcript, work, OWNER_KIND, owner_kind)?;
-    write_u32_field(transcript, work, OWNER_INDEX, owner_index)?;
-    write_usize_field(
-        transcript,
-        work,
-        OWNER_ATTACHMENT_OFFSET,
-        owner.attachment_offset(),
-    )?;
-    write_provenance_sequence_field(transcript, work, OWNER_ATTACHMENTS, owner.attachments())?;
-
-    let render = preview.begin_geometry_item("profile_owner", ordinal)?;
-    preview.geometry_field_u32(render, "kind", u32::from(owner_kind));
-    preview.geometry_field_u32(render, "index", owner_index);
-    preview.geometry_field_usize(render, "attachment_offset", owner.attachment_offset());
-    preview.geometry_field_usize(render, "attachment_count", owner.attachments().len());
-    preview.end_geometry_item(render);
     Ok(())
 }
 
@@ -1139,17 +916,6 @@ fn write_digest_field(
     }
 }
 
-fn write_required_digest_field(
-    transcript: &mut CanonicalDigestEncoder,
-    work: &mut SnapshotWorkMeter<'_>,
-    field: u8,
-    digest: NodeSceneProfileDigest<'_>,
-) -> Result<(), NodeSceneSnapshotError> {
-    write_field_header(transcript, work, field)?;
-    transcript.tagged_u8(TAG_PRESENCE, PRESENCE_PRESENT)?;
-    write_digest_payload(transcript, work, digest)
-}
-
 fn write_digest_payload(
     transcript: &mut CanonicalDigestEncoder,
     work: &mut SnapshotWorkMeter<'_>,
@@ -1157,23 +923,6 @@ fn write_digest_payload(
 ) -> Result<(), NodeSceneSnapshotError> {
     transcript.tagged_u8(TAG_KIND, encode_digest_algorithm(digest.algorithm()))?;
     write_metered_bytes(transcript, work, digest.bytes())
-}
-
-fn write_provenance_sequence_field(
-    transcript: &mut CanonicalDigestEncoder,
-    work: &mut SnapshotWorkMeter<'_>,
-    field: u8,
-    values: NodeSceneProfileProvenanceIndices<'_>,
-) -> Result<(), NodeSceneSnapshotError> {
-    write_sequence_header(transcript, work, field, values.len())?;
-    for value in values.iter() {
-        let value = value.ok_or(NodeSceneSnapshotError::InconsistentView {
-            reason: "validated qualified provenance address is unreadable",
-        })?;
-        work.observe()?;
-        transcript.tagged_u32(TAG_REFERENCE, value)?;
-    }
-    Ok(())
 }
 
 fn write_u8_sequence_field(
@@ -1296,23 +1045,6 @@ const fn encode_source_object_kind(kind: SourceObjectKind) -> u8 {
     }
 }
 
-const fn encode_operation_kind<'scene>(
-    kind: NodeSceneProfileOperationKind<'scene>,
-) -> (u8, Option<&'scene str>) {
-    match kind {
-        NodeSceneProfileOperationKind::Generated => (0, None),
-        NodeSceneProfileOperationKind::Default => (1, None),
-        NodeSceneProfileOperationKind::Normalize => (2, None),
-        NodeSceneProfileOperationKind::Repair => (3, None),
-        NodeSceneProfileOperationKind::Split => (4, None),
-        NodeSceneProfileOperationKind::Merge => (5, None),
-        NodeSceneProfileOperationKind::Convert => (6, None),
-        NodeSceneProfileOperationKind::Transform => (7, None),
-        NodeSceneProfileOperationKind::Optimize => (8, None),
-        NodeSceneProfileOperationKind::Namespaced(name) => (9, Some(name)),
-    }
-}
-
 const fn encode_digest_algorithm(algorithm: DigestAlgorithm) -> u8 {
     match algorithm {
         DigestAlgorithm::Sha256 => 0,
@@ -1364,43 +1096,47 @@ fn count_as_u64(count: usize, total: &'static str) -> Result<u64, NodeSceneSnaps
 
 #[cfg(test)]
 mod tests {
-    use baozi_operation::CancellationToken;
-
     use super::super::NODE_SCENE_SNAPSHOT_POLL_INTERVAL;
     use super::*;
+    use baozi_operation::CancellationToken;
 
     #[test]
-    fn checkpoint_polling_stops_before_the_next_segment_step() {
+    fn source_row_polling_stops_before_the_next_row_is_read() {
         let cancellation = CancellationToken::new();
         let mut work = SnapshotWorkMeter::new(u64::MAX, Some(&cancellation));
         let mut calls = 0_u64;
-
-        let result: Result<Option<()>, _> = next_lineage_item(&mut work, || {
-            calls += 1;
-            if calls == 1 {
-                cancellation.cancel();
+        let result: Result<(), NodeSceneSnapshotError> = (|| {
+            for _ in 0..NODE_SCENE_SNAPSHOT_POLL_INTERVAL {
+                next_source_item(&mut work, || {
+                    calls += 1;
+                    if calls == 1 {
+                        cancellation.cancel();
+                    }
+                    Ok(NodeSceneProfileStep::Item(()))
+                })?;
             }
-            Ok(NodeSceneProfileStep::Checkpoint)
-        });
-
+            Ok(())
+        })();
         assert!(matches!(result, Err(NodeSceneSnapshotError::Cancelled)));
         assert_eq!(calls, NODE_SCENE_SNAPSHOT_POLL_INTERVAL - 1);
     }
 
     #[test]
-    fn one_short_checkpoint_budget_rejects_before_decoding_the_next_row() {
+    fn one_short_budget_rejects_before_decoding_the_next_source_row() {
         let mut work = SnapshotWorkMeter::new(1, None);
         let mut calls = 0_u64;
-
-        let result: Result<Option<()>, _> = next_lineage_item(&mut work, || {
-            calls += 1;
-            Ok(if calls == 1 {
-                NodeSceneProfileStep::Checkpoint
-            } else {
-                NodeSceneProfileStep::Item(())
+        assert_eq!(
+            next_source_item(&mut work, || {
+                calls += 1;
+                Ok(NodeSceneProfileStep::Item(()))
             })
+            .unwrap(),
+            Some(())
+        );
+        let result = next_source_item(&mut work, || {
+            calls += 1;
+            Ok(NodeSceneProfileStep::Item(()))
         });
-
         assert!(matches!(
             result,
             Err(NodeSceneSnapshotError::WorkBudgetExceeded { .. })

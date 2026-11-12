@@ -1,4 +1,4 @@
-use baozi_import::{SourceScopeDisposition, SourceScopeEntityKind};
+use baozi_import::SourceScopeEntityKind;
 use common::{GltfTestOptions, TestResult, import_assets};
 
 mod common;
@@ -28,15 +28,5 @@ fn source_scope_records_selected_and_omitted_cameras() -> TestResult<()> {
         .expect("camera projection must publish source-scope evidence");
     assert_eq!(record.counts(SourceScopeEntityKind::Camera).selected(), 1);
     assert_eq!(record.counts(SourceScopeEntityKind::Camera).omitted(), 1);
-    assert!(record.details().any(|detail| {
-        detail.kind() == SourceScopeEntityKind::Camera
-            && detail.disposition() == SourceScopeDisposition::Selected
-            && detail.identity() == "c0"
-    }));
-    assert!(record.details().any(|detail| {
-        detail.kind() == SourceScopeEntityKind::Camera
-            && detail.disposition() == SourceScopeDisposition::Omitted
-            && detail.identity() == "c1"
-    }));
     Ok(())
 }

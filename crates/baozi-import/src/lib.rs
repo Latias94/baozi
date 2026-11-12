@@ -128,10 +128,10 @@ pub use resource_graph::{
 pub use scope::{ImportWorkClass, ParseContext, ParseFailure, ParseResult};
 pub use session::ReadHint;
 pub use source_scope::{
-    FinalizedSourceScopeRecord, SourceScopeCounts, SourceScopeDetail, SourceScopeDetailState,
-    SourceScopeDetails, SourceScopeDigest, SourceScopeDisposition, SourceScopeDocumentIdentity,
-    SourceScopeEntityKind, SourceScopeRecord, SourceScopeRecordBuilder,
-    SourceScopeSelectionOutcome, SourceScopeSelectionRequest, SourceScopeSourceIdentity,
+    FinalizedSourceScopeRecord, SourceScopeCounts, SourceScopeDisposition,
+    SourceScopeDocumentIdentity, SourceScopeEntityKind, SourceScopeRecord,
+    SourceScopeRecordBuilder, SourceScopeSelectionOutcome, SourceScopeSelectionRequest,
+    SourceScopeSourceIdentity,
 };
 pub use text_input::{
     ConformedTextInput, TextConformanceResult, TextConformanceViolation,

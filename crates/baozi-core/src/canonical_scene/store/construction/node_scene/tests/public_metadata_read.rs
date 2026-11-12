@@ -1,6 +1,6 @@
 use baozi_operation::PhysicalStorageAccount;
 
-use super::{profile_fixture, successful_parts, test_account, test_factory, test_limits};
+use super::{successful_parts, test_account, test_factory, test_limits};
 use crate::canonical_scene::store::construction::node_scene::{
     NodeSceneSuccessParts, NodeSceneTestTransaction,
 };
@@ -19,7 +19,7 @@ use crate::{
 const JSON: &[u8] = br#" { "nested": [null, {"x": 1e+02}], "escape": "\u0061" } "#;
 const PRECISE: f64 = f64::from_bits(0x3ff0_0000_0000_0001);
 
-fn build_metadata_scene(account: PhysicalStorageAccount) -> NodeSceneSuccessParts {
+pub(super) fn build_metadata_scene(account: PhysicalStorageAccount) -> NodeSceneSuccessParts {
     // The metadata's authored node zero becomes canonical node two.
     let roots = [NodeLocalId::new(1)];
     let node_rows = [
@@ -42,7 +42,6 @@ fn build_metadata_scene(account: PhysicalStorageAccount) -> NodeSceneSuccessPart
     let geometry = GeometryAuthoringBatch::empty();
     let deformation = DeformationAuthoringBatch::empty();
     let animation = AnimationAuthoringBatch::empty();
-    let fixture = profile_fixture(spatial, nodes, appearance, geometry, deformation, animation);
     let identities = [
         ResourceIdentity::new("models/scene.glb").unwrap(),
         ResourceIdentity::new("models/buffer.bin").unwrap(),
@@ -132,14 +131,13 @@ fn build_metadata_scene(account: PhysicalStorageAccount) -> NodeSceneSuccessPart
             },
         ),
     ]);
-    let provenance = [ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(
-        0,
-    ))];
-    // Source metadata does not require a provenance owner row for either source object.
-    let profile = ProfileAuthoringBatch::new(
-        LineageAuthoringBatch::new(&resources, &sources, &provenance, &fixture.owners),
-        MetadataAuthoringBatch::new(&entries),
-    );
+    let origins = [SourceOriginAuthoring::new(
+        ProfileOwner::Node(NodeLocalId::new(0)),
+        SourceIdentityLocalId::new(1),
+    )];
+    let profile =
+        ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::new(&entries))
+            .with_source_origins(&origins);
     successful_parts(
         NodeSceneTestTransaction::with_account(
             account,

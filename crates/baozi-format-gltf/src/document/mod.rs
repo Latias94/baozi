@@ -368,12 +368,6 @@ impl<'a> Accessor<'a> {
     pub(crate) fn count(&self) -> usize {
         self.row().count as usize
     }
-    pub(crate) fn view(&self) -> Option<View<'a>> {
-        self.row().buffer_view.map(|id| View {
-            doc: self.doc,
-            index: id.value(),
-        })
-    }
     pub(crate) fn sparse(&self) -> Option<Sparse<'a>> {
         self.row()
             .sparse
@@ -393,12 +387,6 @@ impl<'a> Sparse<'a> {
         SparseIndices {
             doc: self.doc,
             row: &self.row.indices,
-        }
-    }
-    pub(crate) fn values(&self) -> SparseValues<'a> {
-        SparseValues {
-            doc: self.doc,
-            row: &self.row.values,
         }
     }
 }
@@ -437,18 +425,6 @@ impl<'a> SparseIndices<'a> {
             C::U8 => IndexType::U8,
             C::U16 => IndexType::U16,
             _ => IndexType::U32,
-        }
-    }
-}
-pub(crate) struct SparseValues<'a> {
-    doc: &'a Document<'a>,
-    row: &'a schema::accessor::Values,
-}
-impl<'a> SparseValues<'a> {
-    pub(crate) fn view(&self) -> View<'a> {
-        View {
-            doc: self.doc,
-            index: self.row.buffer_view.value(),
         }
     }
 }

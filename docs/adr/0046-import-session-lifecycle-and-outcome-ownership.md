@@ -40,6 +40,13 @@ related:
 
 # ADR 0046: Import Session Lifecycle and Outcome Ownership
 
+[ADR 0048](0048-direct-source-facts-without-derivation-graphs.md) narrows the
+Scene's semantic profile and the source-scope report. Import no longer fills
+missing owner provenance or retains per-entity string/hash transcripts. It
+resolves actual resource/snapshot rows and retains truthful selection/count
+facts through the same session. Original error ownership, selected detection,
+physical leases, Validate/DraftBuilt and consuming completion remain mandatory.
+
 ## Status and Authority
 
 This accepted ADR is the sole authority for import-session ownership, detection and parse

@@ -20,9 +20,9 @@ use baozi_import::authoring::{
     GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
     ImageAuthoring, ImageLocalId, LogicalMeshLocalId, MaterialAuthoring, MaterialBindingAuthoring,
     MaterialFactors, MaterialLocalId, NodeAuthoringNode, NodeLocalId, Presence,
-    ResourceIdentityLocalId, SamplerAuthoring, SamplerLocalId, SamplerState, ShadingModel,
-    StaticSceneBuilder, TextureAuthoring, TextureBlendOperation, TextureChannelSwizzle,
-    TextureLocalId, TextureRole, TextureStrength, TextureTransform,
+    ResourceIdentityLocalId, SamplerAuthoring, SamplerLocalId, ShadingModel, StaticSceneBuilder,
+    TextureAuthoring, TextureBlendOperation, TextureChannelSwizzle, TextureLocalId, TextureRole,
+    TextureStrength, TextureTransform,
 };
 use baozi_import::{
     CapabilityStatus, CompiledOptions, DependencyRequirement, DependencyRoleId, DetectionOutcome,
@@ -455,7 +455,7 @@ fn parse(context: &mut ParseContext<'_, '_>, options: &ExternalOptions) -> Parse
         NodeLocalId::new(0),
         LogicalMeshLocalId::new(0),
     )];
-    let samplers = [SamplerAuthoring::new(SamplerState::CANONICAL_DEFAULT)];
+    let samplers = [SamplerAuthoring::implicit_default()];
     let materials = [MaterialAuthoring::try_from_parts(
         AuthoringRange::new(0, appearance.bindings.len() as u32),
         ShadingModel::Unlit,

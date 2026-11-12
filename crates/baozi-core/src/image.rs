@@ -34,7 +34,7 @@ pub enum TextureAddressMode {
     Decal,
 }
 
-/// Provenance-free sampler behavior used inside a canonical sampler owner.
+/// Sampler behavior used inside a canonical sampler owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SamplerState {
     minification: TexelFilter,

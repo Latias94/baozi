@@ -130,24 +130,6 @@ fn staged_animation_descriptors_borrow_outer_payloads_before_complete_submission
                 Presence::Absent,
                 Presence::Absent,
             )];
-            let provenance = [ProvenanceLocalId::new(0)];
-            let operation_kind = OperationKind::Generated;
-            let provenance_nodes = [ProvenanceNodeAuthoring::operation(
-                ProvenanceOperationAuthoring::new(
-                    &operation_kind,
-                    OptionsDigest::sha256([0; 32]),
-                    &[],
-                    &[],
-                ),
-            )];
-            let owner_provenance = [
-                ProfileOwner::Scene,
-                ProfileOwner::SyntheticRoot,
-                ProfileOwner::Node(NodeLocalId::new(0)),
-                ProfileOwner::AnimationClip(0),
-                ProfileOwner::AnimationChannel(0),
-            ]
-            .map(|owner| OwnerProvenanceAuthoring::new(owner, &provenance));
             let batch = SceneAuthoringBatch::new(
                 SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
                 NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
@@ -155,10 +137,7 @@ fn staged_animation_descriptors_borrow_outer_payloads_before_complete_submission
                 GeometryAuthoringBatch::empty(),
                 DeformationAuthoringBatch::empty(),
                 animations,
-                ProfileAuthoringBatch::new(
-                    LineageAuthoringBatch::new(&[], &[], &provenance_nodes, &owner_provenance),
-                    MetadataAuthoringBatch::empty(),
-                ),
+                ProfileAuthoringBatch::empty(),
             );
             let construction = SceneConstruction::try_new(batch, SceneValidationLimits::default())
                 .expect("the staged buffers must form an actual complete Scene construction");

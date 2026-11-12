@@ -914,41 +914,6 @@ fn correspondence_rejects_changed_shape_and_same_shape_foreign_source_values() {
 }
 
 #[test]
-fn profile_selection_uses_actual_row_bits_and_needs_no_extra_traversal_or_allocation() {
-    let source = fixture();
-    let winding = SpaceConversion::try_new(
-        &source.space,
-        target(1.0, FrontFaceWinding::Clockwise),
-        None,
-    )
-    .unwrap();
-    let almost_identity = units(f64::from_bits(1.0_f64.to_bits() + 1));
-    for (conversion, expected_cameras, expected_lights) in [
-        (units(1.0), [false; 3], [false; 5]),
-        (winding, [false; 3], [false; 5]),
-        (almost_identity, [false; 3], [false; 5]),
-        (units(0.5), [true; 3], [false, true, false, true, false]),
-        (reflected(), [true; 3], [true; 5]),
-    ] {
-        // The selectors are only called after this complete numeric preflight succeeds.
-        let _plan =
-            SpatialSpacePlan::try_new(&source, conversion, &mut Control::default()).unwrap();
-        let allocations = allocation_counter::measure(|| {
-            for (index, expected) in expected_cameras.into_iter().enumerate() {
-                assert_eq!(camera_changes(&source, index, conversion), expected);
-            }
-            for (index, expected) in expected_lights.into_iter().enumerate() {
-                assert_eq!(light_changes(&source, index, conversion), expected);
-            }
-            assert!(!camera_changes(&source, usize::MAX, conversion));
-            assert!(!light_changes(&source, usize::MAX, conversion));
-        });
-        assert_eq!(allocations.count_total, 0);
-        assert_eq!(allocations.bytes_total, 0);
-    }
-}
-
-#[test]
 fn declaration_only_and_empty_owners_keep_exact_work_and_preserve_uv_origin() {
     let source = SpatialStorage {
         space: SceneSpace {

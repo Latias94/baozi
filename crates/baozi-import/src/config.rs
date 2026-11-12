@@ -80,7 +80,6 @@ pub enum ImportLossKind {
     OptionalDependencyUnavailable,
     FormatRecovery,
     SourceSemanticLoss,
-    ProvenanceEvidenceLoss,
 }
 
 /// Common authority for accepting explicitly classified import loss.
@@ -93,7 +92,6 @@ impl LossPolicy {
     const OPTIONAL_DEPENDENCY_UNAVAILABLE: u8 = 1 << 0;
     const FORMAT_RECOVERY: u8 = 1 << 1;
     const SOURCE_SEMANTIC_LOSS: u8 = 1 << 2;
-    const PROVENANCE_EVIDENCE_LOSS: u8 = 1 << 3;
 
     pub const fn preserve_or_fail() -> Self {
         Self { allowed: 0 }
@@ -121,7 +119,6 @@ const fn loss_kind_bit(kind: ImportLossKind) -> u8 {
         }
         ImportLossKind::FormatRecovery => LossPolicy::FORMAT_RECOVERY,
         ImportLossKind::SourceSemanticLoss => LossPolicy::SOURCE_SEMANTIC_LOSS,
-        ImportLossKind::ProvenanceEvidenceLoss => LossPolicy::PROVENANCE_EVIDENCE_LOSS,
     }
 }
 

@@ -883,16 +883,11 @@ fn mixed_selection_reports_complete_source_order_and_final_unchanged_identities(
         let primitive = scene.primitive(unchanged.output_target()).unwrap();
         assert_eq!(primitive.topology(), TopologyKind::TriangleList);
         assert_eq!(primitive.indices(), Some(&[0, 1, 2][..]));
-        let mut provenance = scene.owner_provenance(primitive.metadata_owner()).unwrap();
-        assert!(matches!(
-            provenance
-                .next()
-                .expect("retained source provenance")
-                .kind(),
-            baozi_core::ProvenanceKindRef::Source(_)
-        ));
         assert!(
-            provenance.all(|node| matches!(node.kind(), baozi_core::ProvenanceKindRef::Source(_)))
+            scene
+                .source_origin(primitive.metadata_owner())
+                .unwrap()
+                .is_none()
         );
     }
     for &id in &ids {
@@ -1269,17 +1264,11 @@ fn cross_mesh_subsets_preserve_authored_report_order_and_unchanged_prefix() {
                     &[0, 1, 2, 3][..]
                 }
             );
-            let mut provenance = scene.owner_provenance(primitive.metadata_owner()).unwrap();
-            assert!(matches!(
-                provenance
-                    .next()
-                    .expect("retained source provenance")
-                    .kind(),
-                baozi_core::ProvenanceKindRef::Source(_)
-            ));
             assert!(
-                provenance
-                    .all(|node| matches!(node.kind(), baozi_core::ProvenanceKindRef::Source(_)))
+                scene
+                    .source_origin(primitive.metadata_owner())
+                    .unwrap()
+                    .is_none()
             );
         }
         let origins = [0, 1, 2, 1, 3, 2];
@@ -1436,44 +1425,6 @@ fn batch_matches_actual_single_target_lowering_normal_and_tangent_semantics() {
             .unwrap()
             .source_corner_origins()
     );
-}
-
-#[test]
-fn lowering_and_field_generation_publish_their_actual_provenance_kind() {
-    for generate in [false, true] {
-        let (mut scene, _) = import(Fixture {
-            topology: TopologyKind::TriangleFan,
-            ..Fixture::lists(2)
-        })
-        .into_parts();
-        let ids = targets(&scene);
-        let options = TrianglePreparationOptions {
-            normals: generate.then_some(NormalOptions {
-                mode: NormalMode::Flat,
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let report =
-            prepare_triangles(&mut scene, &ids, options, PostProcessControl::default()).unwrap();
-        for target in report.geometry_preparation().unwrap().targets() {
-            let primitive = scene.primitive(target.output_target()).unwrap();
-            let mut attachments = scene.owner_provenance(primitive.metadata_owner()).unwrap();
-            let node = attachments.next().expect("changed primitive provenance");
-            assert!(attachments.next().is_none());
-            let baozi_core::ProvenanceKindRef::Operation(operation) = node.kind() else {
-                panic!("selected edit operation")
-            };
-            assert_eq!(
-                operation.kind(),
-                if generate {
-                    baozi_core::ProvenanceOperationKindRef::Generated
-                } else {
-                    baozi_core::ProvenanceOperationKindRef::Split
-                }
-            );
-        }
-    }
 }
 
 #[test]

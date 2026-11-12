@@ -1,15 +1,14 @@
 use std::sync::OnceLock;
 
 use crate::canonical_scene::store::production::{
-    CanonicalAuthoringControl, LineageAuthoringBatch, MetadataAuthoringBatch,
-    MetadataAuthoringEntry, ObservedResourceAuthoring, OwnerProvenanceAuthoring,
-    ProfileAuthoringBatch, ProfileAuthoringFailure, ProfileAuthoringLimit,
-    ProfileAuthoringSemanticError, ProfileOwner, ProfileOwnerCatalog, ProfileOwnerCounts,
-    ProfileOwnerLayout, ProvenanceLocalId, ProvenanceNodeAuthoring, ResourceIdentityLocalId,
-    ResourceIdentityStability, SessionOpaqueReason, SourceIdentityAuthoring, SourceIdentityLocalId,
-    StableResourceIdentityFixture, classify_stable_resource_identity_fixture,
+    CanonicalAuthoringControl, MetadataAuthoringBatch, MetadataAuthoringEntry,
+    ObservedResourceAuthoring, ProfileAuthoringBatch, ProfileAuthoringFailure,
+    ProfileAuthoringLimit, ProfileAuthoringSemanticError, ProfileOwner, ProfileOwnerCatalog,
+    ProfileOwnerCounts, ProfileOwnerLayout, ResourceIdentityLocalId, ResourceIdentityStability,
+    SessionOpaqueReason, SourceIdentityAuthoring, StableResourceIdentityFixture,
+    classify_stable_resource_identity_fixture,
 };
-use crate::canonical_scene::store::profile_provenance::issued_profile_segment_nonce_count_for_test;
+
 use crate::canonical_scene::store::typed_storage::profile::construction::ProfileConstruction;
 use crate::extension::{ExtensionArrayRef, ExtensionValueRef};
 use crate::math::Vec3;
@@ -117,24 +116,13 @@ fn with_input<R>(body: impl FnOnce(ProfileAuthoringBatch<'_>, ProfileOwnerCatalo
         &vocabulary.locator,
     )
     .with_content_digest(ContentDigest::sha256([7; 32]))];
-    let provenance = [ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(
-        0,
-    ))];
-    let attachment = [ProvenanceLocalId::new(0)];
-    let owners = [
-        OwnerProvenanceAuthoring::new(ProfileOwner::Scene, &attachment),
-        OwnerProvenanceAuthoring::new(ProfileOwner::SyntheticRoot, &attachment),
-    ];
     let entries = [MetadataAuthoringEntry::new(
         ProfileOwner::Scene,
         &vocabulary.key,
         ExtensionValueRef::String("profile 世界"),
     )];
     body(
-        ProfileAuthoringBatch::new(
-            LineageAuthoringBatch::new(&resources, &sources, &provenance, &owners),
-            MetadataAuthoringBatch::new(&entries),
-        ),
+        ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::new(&entries)),
         ProfileOwnerCatalog::new(&[], ProfileOwnerLayout::try_new(COUNTS).unwrap()),
     )
 }
@@ -167,7 +155,6 @@ fn stable_resource_identity_requires_fixture_authority_and_binds_exact_identity(
 #[test]
 fn profile_measurement_accepts_exact_limits_and_rejects_each_one_short_without_retention() {
     with_input(|input, owners| {
-        let nonce_before = issued_profile_segment_nonce_count_for_test();
         let mut control = MeasureControl::default();
         let baseline = ProfileConstruction::measure(
             input,
@@ -184,7 +171,7 @@ fn profile_measurement_accepts_exact_limits_and_rejects_each_one_short_without_r
         let work = baseline.construction_work();
         let scratch = baseline.scratch_bytes();
         assert!(
-            [entities, edges, references, cells, bytes, work, scratch]
+            [entities, edges, references, cells, bytes, work]
                 .into_iter()
                 .all(|n| n > 0)
         );
@@ -229,11 +216,6 @@ fn profile_measurement_accepts_exact_limits_and_rejects_each_one_short_without_r
                 ProfileAuthoringLimit::Work,
                 work,
             ),
-            (
-                exact.with_max_scratch_bytes(scratch - 1),
-                ProfileAuthoringLimit::ScratchBytes,
-                scratch,
-            ),
         ] {
             assert!(matches!(
                 ProfileConstruction::measure(input, owners, limits, &mut MeasureControl::default()),
@@ -241,11 +223,6 @@ fn profile_measurement_accepts_exact_limits_and_rejects_each_one_short_without_r
                     if limit == expected && actual == count && maximum == count - 1
             ));
         }
-        assert_eq!(
-            issued_profile_segment_nonce_count_for_test(),
-            nonce_before,
-            "descriptor measurement and rejected admission must not mint lineage addresses"
-        );
     });
 }
 
@@ -265,7 +242,7 @@ fn measurement_is_allocation_free_and_payload_cardinality_does_not_walk_values()
         )];
         let mut small_control = MeasureControl::default();
         let small = ProfileConstruction::measure(
-            ProfileAuthoringBatch::new(input.lineage(), MetadataAuthoringBatch::new(&small)),
+            input.with_metadata(MetadataAuthoringBatch::new(&small)),
             owners,
             SceneValidationLimits::default(),
             &mut small_control,
@@ -276,10 +253,7 @@ fn measurement_is_allocation_free_and_payload_cardinality_does_not_walk_values()
         let allocation = allocation_counter::measure(|| {
             measured = Some(
                 ProfileConstruction::measure(
-                    ProfileAuthoringBatch::new(
-                        input.lineage(),
-                        MetadataAuthoringBatch::new(&large),
-                    ),
+                    input.with_metadata(MetadataAuthoringBatch::new(&large)),
                     owners,
                     SceneValidationLimits::default(),
                     &mut large_control,
@@ -311,21 +285,17 @@ fn measurement_is_allocation_free_and_payload_cardinality_does_not_walk_values()
 #[test]
 fn inline_digests_and_wide_locator_values_are_charged_once() {
     with_input(|input, owners| {
-        let source = input.lineage().source_identities()[0];
+        let source = input.source_identities()[0];
         let without_digest = [SourceIdentityAuthoring::new(
             source.resource(),
             &vocabulary().format,
             &vocabulary().locator,
         )];
-        let lineage = input.lineage();
+        let source_profile = input;
         let without = ProfileConstruction::measure(
             ProfileAuthoringBatch::new(
-                LineageAuthoringBatch::new(
-                    lineage.resources(),
-                    &without_digest,
-                    lineage.provenance_nodes(),
-                    lineage.owner_provenance(),
-                ),
+                source_profile.resources(),
+                &without_digest,
                 input.metadata(),
             ),
             owners,
@@ -448,22 +418,32 @@ fn metadata_limits_are_inclusive_and_reject_the_original_descriptor() {
 }
 
 #[test]
-fn actual_dense_owner_domain_rejects_u32_overflow_without_allocating() {
+fn sparse_profile_does_not_allocate_for_unannotated_owner_domains() {
     let layout = ProfileOwnerLayout::try_new(ProfileOwnerCounts {
         nodes: u32::MAX,
         ..COUNTS
     })
     .unwrap();
-    let mut control = MeasureControl::default();
-    assert!(matches!(
-        ProfileConstruction::measure(
-            ProfileAuthoringBatch::empty(),
-            ProfileOwnerCatalog::new(&[], layout),
-            SceneValidationLimits::default(),
-            &mut control,
-        ),
-        Err(ProfileAuthoringFailure::Semantic(
-            ProfileAuthoringSemanticError::CountDomainTooLarge { .. }
-        ))
-    ));
+    let mut result = None;
+    let allocation = allocation_counter::measure(|| {
+        result = Some(
+            ProfileConstruction::measure(
+                ProfileAuthoringBatch::empty(),
+                ProfileOwnerCatalog::new(&[], layout),
+                SceneValidationLimits::default().with_max_scratch_bytes(0),
+                &mut MeasureControl::default(),
+            )
+            .unwrap(),
+        );
+    });
+    assert_eq!(allocation.count_total, 0);
+    let plan = result.unwrap();
+    assert_eq!(plan.scratch_bytes(), 0);
+    assert_eq!(plan.entity_count(), 0);
+    assert!(
+        plan.state_plan()
+            .capacities()
+            .iter()
+            .all(|plan| plan.desired_capacity() == 0)
+    );
 }

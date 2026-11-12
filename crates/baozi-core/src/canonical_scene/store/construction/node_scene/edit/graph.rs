@@ -30,14 +30,6 @@ where
     U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
-    if u64::from(pending.profile.maximum_depth) > limits.max_provenance_depth() {
-        return Err(SceneEditRejection::Limit {
-            resource: "provenance depth",
-            unit: SceneEditLimitUnit::Depth,
-            actual: u64::from(pending.profile.maximum_depth),
-            maximum: limits.max_provenance_depth(),
-        });
-    }
     let tables = rewrite_tables(execution, pending)?;
     match &pending.program {
         NodeSceneEditProgram::SelectedGeometry(_) => {
@@ -201,12 +193,7 @@ where
     } else {
         execution.try_share_storage(&pending.input.tables.animation)?
     };
-    let profile = retain_edited_profile(
-        execution,
-        pending.input,
-        pending.profile,
-        &pending.operation,
-    )?;
+    let profile = retain_edited_profile(execution, pending.input, pending.profile)?;
     Ok(SceneTables {
         nodes,
         spatial,

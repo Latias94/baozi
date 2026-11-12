@@ -10,8 +10,8 @@ use baozi_import::{
     ImportResult, LossPolicy, NoFormatOptions, OptionCompileError, OptionCompileLimits,
     ParseContext, ParseResult, ReadConfidence, ReadHint, RegistryBuildLimits, RegistryBuildScope,
     RegistryBuilder, ResourceLimits, ResourceLimitsOverlay, ScopeAbortCause,
-    SourceScopeDetailState, SourceScopeDisposition, SourceScopeEntityKind,
-    SourceScopeSelectionOutcome, SourceScopeSelectionRequest,
+    SourceScopeDisposition, SourceScopeEntityKind, SourceScopeSelectionOutcome,
+    SourceScopeSelectionRequest,
 };
 use baozi_io::AssetPath;
 use baozi_operation::{CancellationOrigin, CancellationToken, ControlCause};
@@ -36,7 +36,7 @@ enum Exit {
 
 struct ScopeImporter {
     exit: Exit,
-    identities: &'static [&'static str],
+    entities: u64,
 }
 
 struct SourceSemanticLossImporter;
@@ -61,7 +61,7 @@ impl Format for SelectionImporter {
     fn descriptor(&self) -> FormatDescriptor {
         ScopeImporter {
             exit: Exit::Success,
-            identities: &[],
+            entities: 0,
         }
         .descriptor()
     }
@@ -86,11 +86,11 @@ impl Format for SelectionImporter {
             None => SourceScopeSelectionOutcome::parentless_node_projection(document),
         };
         let mut builder = context.source_scope_builder(self.requested, actual)?;
-        builder.observe(
+        builder.count(
             context,
             SourceScopeEntityKind::Scene,
             SourceScopeDisposition::Selected,
-            "scene:main",
+            1,
         )?;
         let record = builder.finish(context)?;
         context.record_source_scope(record)?;
@@ -190,15 +190,15 @@ impl Format for ScopeImporter {
         match self.exit {
             Exit::NoRecord => {}
             Exit::TypedSuccess => record_typed(context)?,
-            Exit::LightSuccess => record_lights(context, self.identities)?,
+            Exit::LightSuccess => record_lights(context, self.entities)?,
             Exit::Success | Exit::FailureAfterRecord | Exit::Duplicate => {
-                record(context, self.identities)?;
+                record(context, self.entities)?;
                 match self.exit {
                     Exit::FailureAfterRecord => {
                         return Err(context.format_failure(TestFormatFailure));
                     }
                     Exit::Duplicate => {
-                        record(context, &["scene:duplicate"])?;
+                        record(context, 2)?;
                         unreachable!("the sealed source-scope slot must reject a duplicate")
                     }
                     _ => {}
@@ -209,11 +209,11 @@ impl Format for ScopeImporter {
     }
 }
 
-struct CancelBeforeEmptyIdentityImporter {
+struct CancelBeforeCountImporter {
     cancellation: CancellationToken,
 }
 
-impl Format for CancelBeforeEmptyIdentityImporter {
+impl Format for CancelBeforeCountImporter {
     type Options = NoFormatOptions;
 
     fn compile_defaults(
@@ -254,29 +254,33 @@ impl Format for CancelBeforeEmptyIdentityImporter {
             selection_outcome(),
         )?;
         self.cancellation.cancel();
-        builder.observe(
+        builder.count(
             context,
             SourceScopeEntityKind::Scene,
             SourceScopeDisposition::Selected,
-            "",
+            0,
         )?;
-        unreachable!("an empty source identity must still observe cancellation")
+        unreachable!("a zero count must still observe cancellation")
     }
 }
 
-fn record(scope: &mut ParseContext<'_, '_>, identities: &[&str]) -> ParseResult<()> {
+fn record(scope: &mut ParseContext<'_, '_>, entities: u64) -> ParseResult<()> {
     let mut builder = scope.source_scope_builder(
         SourceScopeSelectionRequest::DocumentDefault,
         selection_outcome(),
     )?;
-    for (index, identity) in identities.iter().enumerate() {
-        let disposition = if index == 0 {
-            SourceScopeDisposition::Selected
-        } else {
-            SourceScopeDisposition::Omitted
-        };
-        builder.observe(scope, SourceScopeEntityKind::Scene, disposition, identity)?;
-    }
+    builder.count(
+        scope,
+        SourceScopeEntityKind::Scene,
+        SourceScopeDisposition::Selected,
+        entities.min(1),
+    )?;
+    builder.count(
+        scope,
+        SourceScopeEntityKind::Scene,
+        SourceScopeDisposition::Omitted,
+        entities.saturating_sub(1),
+    )?;
     let record = builder.finish(scope)?;
     scope.record_source_scope(record)
 }
@@ -286,50 +290,48 @@ fn record_typed(scope: &mut ParseContext<'_, '_>) -> ParseResult<()> {
         SourceScopeSelectionRequest::DocumentDefault,
         selection_outcome(),
     )?;
-    for (kind, disposition, identity) in [
+    for (kind, disposition, count) in [
         (
             SourceScopeEntityKind::Scene,
             SourceScopeDisposition::Selected,
-            "",
+            1,
         ),
         (
             SourceScopeEntityKind::Node,
             SourceScopeDisposition::Omitted,
-            "a",
+            3,
         ),
         (
             SourceScopeEntityKind::Mesh,
             SourceScopeDisposition::Selected,
-            "bc",
+            2,
         ),
     ] {
-        builder.observe(scope, kind, disposition, identity)?;
+        builder.count(scope, kind, disposition, count)?;
     }
     let record = builder.finish(scope)?;
     scope.record_source_scope(record)
 }
 
-fn record_lights(scope: &mut ParseContext<'_, '_>, identities: &[&str]) -> ParseResult<()> {
+fn record_lights(scope: &mut ParseContext<'_, '_>, entities: u64) -> ParseResult<()> {
     let mut builder = scope.source_scope_builder(
         SourceScopeSelectionRequest::DocumentDefault,
         selection_outcome(),
     )?;
-    for (index, identity) in identities.iter().enumerate() {
-        builder.observe(
-            scope,
-            SourceScopeEntityKind::Light,
-            if index == 1 {
-                SourceScopeDisposition::Omitted
-            } else {
-                SourceScopeDisposition::Selected
-            },
-            identity,
-        )?;
-    }
-    {
-        let record = builder.finish(scope)?;
-        scope.record_source_scope(record)
-    }
+    builder.count(
+        scope,
+        SourceScopeEntityKind::Light,
+        SourceScopeDisposition::Selected,
+        entities.saturating_sub(1),
+    )?;
+    builder.count(
+        scope,
+        SourceScopeEntityKind::Light,
+        SourceScopeDisposition::Omitted,
+        entities.min(1),
+    )?;
+    let record = builder.finish(scope)?;
+    scope.record_source_scope(record)
 }
 
 #[derive(Debug)]
@@ -367,11 +369,11 @@ fn operation_result<T>(result: ImportResult<T>) -> Result<T, ImportFailure> {
 
 fn request_for(
     exit: Exit,
-    identities: &'static [&'static str],
+    entities: u64,
     limits: ResourceLimits,
     loss_policy: LossPolicy,
 ) -> ImportPlan {
-    compile_request(ScopeImporter { exit, identities }, limits, loss_policy)
+    compile_request(ScopeImporter { exit, entities }, limits, loss_policy)
 }
 
 fn compile_request(
@@ -402,20 +404,16 @@ fn compile_request(
 )]
 fn run(
     exit: Exit,
-    identities: &'static [&'static str],
+    entities: u64,
     limits: ResourceLimits,
     loss_policy: LossPolicy,
 ) -> Result<ImportReport, ImportFailure> {
-    let request = request_for(exit, identities, limits, loss_policy);
+    let request = request_for(exit, entities, limits, loss_policy);
     operation_result(request.read_bytes(
         AssetPath::new(SOURCE).unwrap(),
         b"scope",
         ImportOperationControl::default(),
     ))
-}
-
-fn provenance_loss_policy() -> LossPolicy {
-    LossPolicy::preserve_or_fail().allow(ImportLossKind::ProvenanceEvidenceLoss)
 }
 
 #[allow(
@@ -475,12 +473,11 @@ fn assert_source_scope_bundle_unpublished(failure: &ImportFailure) {
 fn absent_record_remains_none() {
     let report = run(
         Exit::NoRecord,
-        &[],
+        0,
         ResourceLimits::default(),
         LossPolicy::preserve_or_fail(),
     )
     .unwrap();
-
     assert!(report.source_scope_record().is_none());
 }
 
@@ -523,10 +520,10 @@ fn source_semantic_loss_requires_explicit_authority_and_retains_typed_evidence()
 }
 
 #[test]
-fn empty_identity_observation_polls_before_charging_work() {
+fn zero_count_observes_cancellation_before_admission() {
     let cancellation = CancellationToken::new();
     let request = compile_request(
-        CancelBeforeEmptyIdentityImporter {
+        CancelBeforeCountImporter {
             cancellation: cancellation.clone(),
         },
         ResourceLimits::default(),
@@ -538,545 +535,189 @@ fn empty_identity_observation_polls_before_charging_work() {
         ImportOperationControl::default().with_cancellation(cancellation),
     ))
     .unwrap_err();
-
-    let baozi_import::ImportCause::Scope(abort) = failure.cause() else {
-        panic!("source-scope cancellation must remain an operation-owned scope failure")
-    };
-    assert!(matches!(
-        abort.cause(),
-        ScopeAbortCause::Control(ControlCause::Cancelled {
-            origin: CancellationOrigin::Signal,
-        })
-    ));
-    assert!(failure.source_scope_record().is_none());
-    for dimension in [
-        ImportDimension::SourceScopeItemCount,
-        ImportDimension::SourceScopeDigestBytes,
-        ImportDimension::SourceScopeDetailCount,
-        ImportDimension::SourceScopeDetailBytes,
-    ] {
-        let evidence = failure.ledger().dimension(dimension).unwrap();
-        assert_eq!(evidence.attempted(), 0, "{dimension:?} charged before poll");
-        assert_eq!(evidence.consumed(), 0, "{dimension:?} charged before poll");
-    }
+    assert!(matches!(failure.cause(), ImportCause::Scope(abort)
+        if matches!(abort.cause(), ScopeAbortCause::Control(ControlCause::Cancelled { origin: CancellationOrigin::Signal }))));
+    assert_source_scope_bundle_unpublished(&failure);
+    let items = failure
+        .ledger()
+        .dimension(ImportDimension::SourceScopeItemCount)
+        .unwrap();
+    assert_eq!(items.attempted(), 0);
+    assert_eq!(items.consumed(), 0);
     assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 #[test]
-fn detailed_record_survives_success_with_exact_typed_counts() {
+fn record_survives_success_with_exact_typed_counts() {
     let report = run(
         Exit::Success,
-        &["scene:main", "scene:preview"],
+        2,
         ResourceLimits::default(),
         LossPolicy::preserve_or_fail(),
     )
     .unwrap();
     let record = report.source_scope_record().unwrap();
-
-    assert_eq!(record.detail_state(), SourceScopeDetailState::Detailed);
-    let counts = record.counts(SourceScopeEntityKind::Scene);
-    assert_eq!(counts.selected(), 1);
-    assert_eq!(counts.omitted(), 1);
-    let details = record.details().collect::<Vec<_>>();
-    assert_eq!(details.len(), 2);
-    assert_eq!(details[0].identity(), "scene:main");
-    assert_eq!(details[0].disposition(), SourceScopeDisposition::Selected);
-    assert_eq!(details[1].identity(), "scene:preview");
-    assert_eq!(details[1].disposition(), SourceScopeDisposition::Omitted);
+    assert_eq!(record.counts(SourceScopeEntityKind::Scene).selected(), 1);
+    assert_eq!(record.counts(SourceScopeEntityKind::Scene).omitted(), 1);
     assert_eq!(report.ledger().current_live_bytes(), 0);
 }
 
 #[test]
-fn typed_counts_remain_partitioned_by_source_entity_kind() {
+fn batched_counts_remain_partitioned_by_source_entity_kind() {
     let report = run(
         Exit::TypedSuccess,
-        &[],
+        0,
         ResourceLimits::default(),
         LossPolicy::preserve_or_fail(),
     )
     .unwrap();
     let record = report.source_scope_record().unwrap();
-
-    let scenes = record.counts(SourceScopeEntityKind::Scene);
-    assert_eq!(scenes.selected(), 1);
-    assert_eq!(scenes.omitted(), 0);
+    assert_eq!(record.counts(SourceScopeEntityKind::Scene).selected(), 1);
+    assert_eq!(record.counts(SourceScopeEntityKind::Scene).omitted(), 0);
     assert_eq!(record.counts(SourceScopeEntityKind::Node).selected(), 0);
-    assert_eq!(record.counts(SourceScopeEntityKind::Node).omitted(), 1);
-    assert_eq!(record.counts(SourceScopeEntityKind::Mesh).selected(), 1);
-    assert_eq!(record.counts(SourceScopeEntityKind::Mesh).omitted(), 0);
+    assert_eq!(record.counts(SourceScopeEntityKind::Node).omitted(), 3);
+    assert_eq!(record.counts(SourceScopeEntityKind::Mesh).selected(), 2);
     assert_eq!(record.counts(SourceScopeEntityKind::Material).total(), 0);
-    assert_eq!(
-        record
-            .details()
-            .map(|detail| detail.kind())
-            .collect::<Vec<_>>(),
-        vec![
-            SourceScopeEntityKind::Scene,
-            SourceScopeEntityKind::Node,
-            SourceScopeEntityKind::Mesh,
-        ]
-    );
-    assert_eq!(
-        record.digest().as_bytes(),
-        &[
-            0xfa, 0x60, 0x52, 0x53, 0x6a, 0x36, 0xa6, 0x1f, 0xab, 0xaf, 0x5d, 0xd8, 0xaa, 0x94,
-            0xb5, 0x90, 0x3a, 0xd8, 0xf6, 0x65, 0x9d, 0x83, 0x35, 0x4f, 0x96, 0x72, 0x64, 0x2b,
-            0x63, 0xf0, 0x3d, 0xd4,
-        ]
-    );
 }
 
 #[test]
-fn light_definitions_have_a_distinct_tag_and_full_digest_when_details_collapse() {
-    assert_eq!(SourceScopeEntityKind::AnimationSampler as u8, 15);
-    assert_eq!(SourceScopeEntityKind::Light as u8, 16);
-    // Independently framed v1 prefix, default/parentless scene.scope selection,
-    // then [16, disposition] + u64_le(2) + l0/l1/l2. No production encoder.
-    let expected = [
-        0x1e, 0x10, 0xbb, 0x69, 0x8e, 0x58, 0x1f, 0x68, 0xe1, 0x19, 0x36, 0xac, 0x9a, 0x4c, 0x99,
-        0xd2, 0xa4, 0x9e, 0xf8, 0x00, 0xb2, 0x68, 0xb7, 0x76, 0x3f, 0x89, 0x40, 0x35, 0xd3, 0xd0,
-        0xf4, 0x28,
-    ];
-    for collapse in [false, true] {
-        let mut limits = ResourceLimits::default();
-        limits.max_source_scope_items = 3;
-        limits.max_source_scope_digest_bytes = 6;
-        if collapse {
-            limits.max_source_scope_detail_count = 0;
-        }
-        let report = run(
-            Exit::LightSuccess,
-            &["l0", "l1", "l2"],
-            limits,
-            provenance_loss_policy(),
-        )
-        .unwrap();
-        let record = report.source_scope_record().unwrap();
-        assert_eq!(record.counts(SourceScopeEntityKind::Light).selected(), 2);
-        assert_eq!(record.counts(SourceScopeEntityKind::Light).omitted(), 1);
-        assert_eq!(
-            record
-                .counts(SourceScopeEntityKind::AnimationSampler)
-                .total(),
-            0
-        );
-        assert_eq!(record.counts(SourceScopeEntityKind::Node).total(), 0);
-        assert_eq!(record.digest().as_bytes(), &expected);
-        if collapse {
-            assert_eq!(record.detail_state(), SourceScopeDetailState::Collapsed);
-            assert_eq!(record.details().count(), 0);
-            assert_eq!(record.collapsed_detail_count(), 3);
-            assert_eq!(record.collapsed_detail_bytes(), 6);
-        } else {
-            assert_eq!(record.detail_state(), SourceScopeDetailState::Detailed);
-            let details = record.details().collect::<Vec<_>>();
-            assert_eq!(details.len(), 3);
-            for (detail, identity) in details.iter().zip(["l0", "l1", "l2"]) {
-                assert_eq!(detail.kind(), SourceScopeEntityKind::Light);
-                assert_eq!(detail.identity(), identity);
-            }
-            assert_eq!(details[1].disposition(), SourceScopeDisposition::Omitted);
-        }
-        assert_eq!(report.ledger().current_live_bytes(), 0);
-    }
-
-    let mut limits = ResourceLimits::default();
-    limits.max_source_scope_detail_count = 0;
-    let changed = run(
+fn light_definition_counts_remain_distinct_from_node_placements() {
+    let report = run(
         Exit::LightSuccess,
-        &["l0", "l1", "l3"],
-        limits,
-        provenance_loss_policy(),
+        3,
+        ResourceLimits::default(),
+        LossPolicy::preserve_or_fail(),
     )
     .unwrap();
-    assert_ne!(
-        changed.source_scope_record().unwrap().digest().as_bytes(),
-        &expected
-    );
+    let record = report.source_scope_record().unwrap();
+    assert_eq!(record.counts(SourceScopeEntityKind::Light).selected(), 2);
+    assert_eq!(record.counts(SourceScopeEntityKind::Light).omitted(), 1);
+    assert_eq!(record.counts(SourceScopeEntityKind::Node).total(), 0);
 }
 
 #[test]
 fn record_survives_a_later_format_failure() {
     let failure = run(
         Exit::FailureAfterRecord,
-        &["scene:main", "scene:other"],
+        2,
         ResourceLimits::default(),
         LossPolicy::preserve_or_fail(),
     )
     .unwrap_err();
-
-    let record = failure.source_scope_record().unwrap();
-    assert_eq!(record.counts(SourceScopeEntityKind::Scene).total(), 2);
-    assert_eq!(record.details().count(), 2);
-}
-
-#[test]
-fn duplicate_record_is_rejected_and_retains_the_first_record() {
-    let failure = run(
-        Exit::Duplicate,
-        &["scene:first"],
-        ResourceLimits::default(),
-        LossPolicy::preserve_or_fail(),
-    )
-    .unwrap_err();
-
     assert_eq!(
         failure
             .source_scope_record()
             .unwrap()
-            .details()
-            .next()
-            .unwrap()
-            .identity(),
-        "scene:first"
+            .counts(SourceScopeEntityKind::Scene)
+            .total(),
+        2
     );
-    let baozi_import::ImportCause::Scope(abort) = failure.cause() else {
-        panic!("duplicate submission must be a scope failure")
-    };
-    assert!(matches!(
-        abort.cause(),
-        ScopeAbortCause::DescriptorContract {
-            code: "source-scope-record-already-submitted"
-        }
-    ));
+    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 #[test]
-fn exact_detail_budget_preserves_full_details() {
-    let mut limits = ResourceLimits::default();
-    limits.max_source_scope_detail_count = 2;
-    limits.max_source_scope_detail_bytes = 6;
-    let report = run(
-        Exit::Success,
-        &["abc", "def"],
-        limits,
+fn duplicate_record_rejects_and_retains_first_counts() {
+    let failure = run(
+        Exit::Duplicate,
+        1,
+        ResourceLimits::default(),
         LossPolicy::preserve_or_fail(),
     )
-    .unwrap();
-
-    let record = report.source_scope_record().unwrap();
-    assert_eq!(record.detail_state(), SourceScopeDetailState::Detailed);
-    let detail_bytes = report
-        .ledger()
-        .dimension(ImportDimension::SourceScopeDetailBytes)
-        .unwrap();
-    assert_eq!(detail_bytes.consumed(), 6);
-}
-
-#[test]
-fn item_and_full_digest_budgets_are_independent_and_exact() {
-    let mut exact = ResourceLimits::default();
-    exact.max_source_scope_items = 1;
-    exact.max_source_scope_digest_bytes = 3;
-    let report = run(
-        Exit::Success,
-        &["abc"],
-        exact,
-        LossPolicy::preserve_or_fail(),
-    )
-    .unwrap();
+    .unwrap_err();
     assert_eq!(
-        report
+        failure
+            .source_scope_record()
+            .unwrap()
+            .counts(SourceScopeEntityKind::Scene)
+            .total(),
+        1
+    );
+    assert!(matches!(failure.cause(), ImportCause::Scope(abort)
+        if matches!(abort.cause(), ScopeAbortCause::DescriptorContract { code: "source-scope-record-already-submitted" })));
+}
+
+#[test]
+fn source_cardinality_and_record_limits_preserve_real_admission() {
+    let mut limits = ResourceLimits::default();
+    limits.max_source_scope_items = 3;
+    let report = run(
+        Exit::Success,
+        3,
+        limits.clone(),
+        LossPolicy::preserve_or_fail(),
+    )
+    .unwrap();
+    let items = report
+        .ledger()
+        .dimension(ImportDimension::SourceScopeItemCount)
+        .unwrap();
+    assert_eq!(items.attempted(), 3);
+    assert_eq!(items.consumed(), 3);
+    limits.max_source_scope_items = 2;
+    let failure = run(
+        Exit::Success,
+        3,
+        limits.clone(),
+        LossPolicy::preserve_or_fail(),
+    )
+    .unwrap_err();
+    assert_source_scope_bundle_unpublished(&failure);
+    assert_eq!(
+        failure
+            .ledger()
+            .dimension(ImportDimension::SourceScopeItemCount)
+            .unwrap()
+            .attempted(),
+        3
+    );
+    assert_eq!(
+        failure
             .ledger()
             .dimension(ImportDimension::SourceScopeItemCount)
             .unwrap()
             .consumed(),
         1
     );
-    assert_eq!(
-        report
-            .ledger()
-            .dimension(ImportDimension::SourceScopeDigestBytes)
-            .unwrap()
-            .consumed(),
-        3
-    );
-
-    let mut digest_excess = ResourceLimits::default();
-    digest_excess.max_source_scope_digest_bytes = 2;
-    let digest_failure = run(
-        Exit::Success,
-        &["abc"],
-        digest_excess,
-        provenance_loss_policy(),
-    )
-    .unwrap_err();
-    assert!(digest_failure.source_scope_record().is_none());
-
-    let mut item_excess = ResourceLimits::default();
-    item_excess.max_source_scope_items = 0;
-    let item_failure =
-        run(Exit::Success, &[""], item_excess, provenance_loss_policy()).unwrap_err();
-    assert!(item_failure.source_scope_record().is_none());
-}
-
-#[test]
-fn excess_detail_fails_without_provenance_loss_authority() {
-    let mut limits = ResourceLimits::default();
-    limits.max_source_scope_detail_bytes = 5;
-    let failure = run(
-        Exit::Success,
-        &["abc", "def"],
-        limits,
-        LossPolicy::preserve_or_fail(),
-    )
-    .unwrap_err();
-
-    assert_source_scope_bundle_unpublished(&failure);
-}
-
-#[test]
-fn authorized_excess_collapses_details_and_atomically_publishes_evidence() {
-    let mut limits = ResourceLimits::default();
-    limits.max_source_scope_detail_bytes = 5;
-    let report = run(
-        Exit::Success,
-        &["abc", "def", "ghi"],
-        limits,
-        provenance_loss_policy(),
-    )
-    .unwrap();
-
-    let record = report.source_scope_record().unwrap();
-    assert_eq!(record.detail_state(), SourceScopeDetailState::Collapsed);
-    assert_eq!(record.counts(SourceScopeEntityKind::Scene).total(), 3);
-    assert_eq!(record.details().count(), 0);
-    assert_eq!(record.collapsed_detail_count(), 3);
-    assert_eq!(record.collapsed_detail_bytes(), 9);
-    assert_eq!(report.loss_evidence().len(), 1);
-    assert_eq!(
-        report.loss_evidence()[0].subject(),
-        ImportLossSubject::SourceScopeDetails
-    );
-    assert_eq!(report.loss_evidence()[0].raw_range(), None);
-    assert_eq!(report.diagnostics().len(), 1);
-    assert_eq!(
-        report.diagnostics()[0].code().as_str(),
-        "baozi.source_scope_details_collapsed"
-    );
-    for dimension in [
-        ImportDimension::SourceScopeRecordCount,
-        ImportDimension::LossEvidenceCount,
-        ImportDimension::DiagnosticCount,
-    ] {
-        assert_eq!(report.ledger().dimension(dimension).unwrap().consumed(), 1);
-    }
-    assert!(
-        report
-            .ledger()
-            .dimension(ImportDimension::LossEvidenceBytes)
-            .unwrap()
-            .consumed()
-            > 0
-    );
-    assert!(
-        report
-            .ledger()
-            .dimension(ImportDimension::DiagnosticBytes)
-            .unwrap()
-            .consumed()
-            > 0
-    );
-}
-
-#[test]
-fn loss_budget_failure_rolls_back_the_collapsed_bundle() {
-    let mut limits = ResourceLimits::default();
-    limits.max_source_scope_detail_bytes = 0;
-    limits.max_loss_evidence = 0;
-    let failure = run(Exit::Success, &["scene"], limits, provenance_loss_policy()).unwrap_err();
-
-    assert_source_scope_bundle_unpublished(&failure);
-}
-
-#[test]
-fn diagnostic_budget_failure_rolls_back_the_collapsed_bundle() {
-    let mut limits = ResourceLimits::default();
-    limits.max_source_scope_detail_bytes = 0;
-    limits.max_diagnostics = 0;
-    let failure = run(Exit::Success, &["scene"], limits, provenance_loss_policy()).unwrap_err();
-
-    assert_source_scope_bundle_unpublished(&failure);
-    assert_eq!(failure.diagnostic_summary().attempted_count(), 1);
-    assert_eq!(failure.diagnostic_summary().dropped_count(), 1);
-    assert_eq!(failure.diagnostic_summary().stored_count(), 0);
-    assert!(matches!(
-        failure.cause(),
-        baozi_import::ImportCause::Scope(abort)
-            if matches!(
-                abort.cause(),
-                ScopeAbortCause::ResourceLimit {
-                    resource: "source-scope-collapse-diagnostic-count",
-                    limit: 0,
-                }
-            )
-    ));
-}
-
-#[test]
-fn diagnostic_byte_budget_failure_reports_the_byte_limit() {
-    let mut limits = ResourceLimits::default();
-    limits.max_source_scope_detail_bytes = 0;
-    limits.max_diagnostic_bytes = 0;
-    let failure = run(Exit::Success, &["scene"], limits, provenance_loss_policy()).unwrap_err();
-
-    assert_source_scope_bundle_unpublished(&failure);
-    assert_eq!(failure.diagnostic_summary().attempted_count(), 1);
-    assert_eq!(failure.diagnostic_summary().dropped_count(), 1);
-    assert_eq!(failure.diagnostic_summary().stored_count(), 0);
-    assert!(matches!(
-        failure.cause(),
-        baozi_import::ImportCause::Scope(abort)
-            if matches!(
-                abort.cause(),
-                ScopeAbortCause::ResourceLimit {
-                    resource: "source-scope-collapse-diagnostic-bytes",
-                    limit: 0,
-                }
-            )
-    ));
-}
-
-#[test]
-fn record_budget_failure_rolls_back_the_collapsed_bundle() {
-    let mut limits = ResourceLimits::default();
-    limits.max_source_scope_detail_bytes = 0;
+    assert_eq!(failure.ledger().current_live_bytes(), 0);
+    limits.max_source_scope_items = 3;
     limits.max_source_scope_records = 0;
-    let failure = run(Exit::Success, &["scene"], limits, provenance_loss_policy()).unwrap_err();
-
+    let failure = run(Exit::Success, 3, limits, LossPolicy::preserve_or_fail()).unwrap_err();
     assert_source_scope_bundle_unpublished(&failure);
+    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 #[test]
-fn full_digest_is_sensitive_to_tail_changes() {
-    let first = run(
-        Exit::Success,
-        &["scene:prefix-tail-a"],
-        ResourceLimits::default(),
-        LossPolicy::preserve_or_fail(),
-    )
-    .unwrap();
-    let second = run(
-        Exit::Success,
-        &["scene:prefix-tail-b"],
-        ResourceLimits::default(),
-        LossPolicy::preserve_or_fail(),
-    )
-    .unwrap();
-
-    assert_ne!(
-        first.source_scope_record().unwrap().digest(),
-        second.source_scope_record().unwrap().digest()
-    );
-
-    let segmented = run(
-        Exit::Success,
-        &["a", "bc"],
-        ResourceLimits::default(),
-        LossPolicy::preserve_or_fail(),
-    )
-    .unwrap();
-    let joined = run(
-        Exit::Success,
-        &["ab", "c"],
-        ResourceLimits::default(),
-        LossPolicy::preserve_or_fail(),
-    )
-    .unwrap();
-    let reordered = run(
-        Exit::Success,
-        &["bc", "a"],
-        ResourceLimits::default(),
-        LossPolicy::preserve_or_fail(),
-    )
-    .unwrap();
-    let segmented_digest = segmented.source_scope_record().unwrap().digest();
-    assert_ne!(
-        segmented_digest,
-        joined.source_scope_record().unwrap().digest()
-    );
-    assert_ne!(
-        segmented_digest,
-        reordered.source_scope_record().unwrap().digest()
-    );
-
-    let canonical = run(
-        Exit::Success,
-        &["scene:main"],
-        ResourceLimits::default(),
-        LossPolicy::preserve_or_fail(),
-    )
-    .unwrap();
-    assert_eq!(
-        canonical.source_scope_record().unwrap().digest().as_bytes(),
-        &[
-            0x78, 0xed, 0x3d, 0xe1, 0x22, 0x0e, 0xca, 0x84, 0xd0, 0x5a, 0x1d, 0x2c, 0xb0, 0xf8,
-            0xce, 0xfe, 0x21, 0xce, 0x54, 0xc9, 0xb7, 0x8c, 0x91, 0xf0, 0xcb, 0x02, 0xdb, 0x79,
-            0x64, 0xc7, 0x25, 0x2b,
-        ]
-    );
-}
-
-#[test]
-fn selection_request_is_retained_and_changes_the_digest_for_the_same_outcome() {
-    let mut digests = Vec::new();
-    // Independent v1 transcripts use LE64 scene indices and one selected scene:main row.
-    for (requested, expected) in [
-        (
-            SourceScopeSelectionRequest::DocumentDefault,
-            [
-                0xa9, 0x3f, 0xd6, 0x22, 0xcf, 0xb2, 0x0f, 0x9c, 0x45, 0x1a, 0xce, 0xb0, 0xa3, 0x04,
-                0x4c, 0xbf, 0x59, 0xd7, 0xb1, 0xeb, 0x82, 0x40, 0xbb, 0xac, 0xf5, 0x59, 0x73, 0x9c,
-                0x0d, 0xb7, 0x8a, 0x99,
-            ],
-        ),
-        (
-            SourceScopeSelectionRequest::ExplicitScene { scene_index: 3 },
-            [
-                0x81, 0xf6, 0xbf, 0x93, 0x71, 0x17, 0xa4, 0x3f, 0x20, 0xe3, 0xeb, 0x1d, 0xdb, 0x7e,
-                0xc4, 0x8f, 0x2c, 0x64, 0x43, 0x21, 0x0f, 0x97, 0xc4, 0x49, 0x66, 0x5a, 0x8b, 0xad,
-                0x7e, 0xe0, 0x66, 0x37,
-            ],
-        ),
+fn selection_request_and_outcome_survive_success_and_later_failure() {
+    for requested in [
+        SourceScopeSelectionRequest::DocumentDefault,
+        SourceScopeSelectionRequest::ExplicitScene { scene_index: 3 },
     ] {
-        let mut limits = ResourceLimits::default();
-        limits.max_source_scope_items = 1;
-        limits.max_source_scope_digest_bytes = 10;
-        limits.max_source_scope_detail_count = 1;
-        limits.max_source_scope_detail_bytes = 10;
-        let request = compile_request(
-            SelectionImporter {
-                requested,
-                actual_scene: Some(3),
-                document: SOURCE,
-                fail_after_record: false,
-            },
-            limits,
-            LossPolicy::preserve_or_fail(),
-        );
-        let report = operation_result(request.read_bytes(
-            AssetPath::new(SOURCE).unwrap(),
-            b"scope",
-            ImportOperationControl::default(),
-        ))
-        .unwrap();
-        let record = report.source_scope_record().unwrap();
-        assert_eq!(record.selection_request(), &requested);
-        assert_eq!(record.selection_outcome().scene_index(), Some(3));
-        assert_eq!(record.detail_state(), SourceScopeDetailState::Detailed);
-        assert_eq!(record.details().count(), 1);
-        assert_eq!(record.digest().as_bytes(), &expected);
-        digests.push(record.digest());
-        assert_eq!(
-            report
-                .ledger()
-                .dimension(ImportDimension::SourceScopeDigestBytes)
-                .unwrap()
-                .consumed(),
-            10
-        );
+        for fail_after_record in [false, true] {
+            let request = compile_request(
+                SelectionImporter {
+                    requested,
+                    actual_scene: Some(3),
+                    document: SOURCE,
+                    fail_after_record,
+                },
+                ResourceLimits::default(),
+                LossPolicy::preserve_or_fail(),
+            );
+            let result = operation_result(request.read_bytes(
+                AssetPath::new(SOURCE).unwrap(),
+                b"scope",
+                ImportOperationControl::default(),
+            ));
+            let record = match &result {
+                Ok(report) => report.source_scope_record().unwrap(),
+                Err(failure) => failure.source_scope_record().unwrap(),
+            };
+            assert_eq!(result.is_err(), fail_after_record);
+            assert_eq!(record.selection_request(), &requested);
+            assert_eq!(record.selection_outcome().scene_index(), Some(3));
+            assert_eq!(record.counts(SourceScopeEntityKind::Scene).selected(), 1);
+        }
     }
-    assert_ne!(digests[0], digests[1]);
 }
 
 #[test]
@@ -1125,48 +766,4 @@ fn invalid_selection_request_outcome_pairs_are_rejected_before_evidence_admissio
         assert_source_scope_bundle_unpublished(&failure);
         assert_eq!(failure.ledger().current_live_bytes(), 0);
     }
-}
-
-#[test]
-fn collapsed_selection_request_survives_later_failure_with_the_complete_digest() {
-    let requested = SourceScopeSelectionRequest::ExplicitScene { scene_index: 3 };
-    let mut digests = Vec::new();
-    for collapse in [false, true] {
-        let mut limits = ResourceLimits::default();
-        limits.max_source_scope_detail_count = if collapse { 0 } else { 1 };
-        let request = compile_request(
-            SelectionImporter {
-                requested,
-                actual_scene: Some(3),
-                document: SOURCE,
-                fail_after_record: true,
-            },
-            limits,
-            provenance_loss_policy(),
-        );
-        let failure = operation_result(request.read_bytes(
-            AssetPath::new(SOURCE).unwrap(),
-            b"scope",
-            ImportOperationControl::default(),
-        ))
-        .unwrap_err();
-        let record = failure.source_scope_record().unwrap();
-        assert_eq!(record.selection_request(), &requested);
-        assert_eq!(record.selection_outcome().scene_index(), Some(3));
-        assert_eq!(record.counts(SourceScopeEntityKind::Scene).selected(), 1);
-        assert_eq!(record.details().count(), usize::from(!collapse));
-        assert_eq!(record.collapsed_detail_count(), u64::from(collapse));
-        assert_eq!(
-            record.detail_state(),
-            if collapse {
-                SourceScopeDetailState::Collapsed
-            } else {
-                SourceScopeDetailState::Detailed
-            }
-        );
-        assert_eq!(failure.loss_evidence().len(), usize::from(collapse));
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        digests.push(record.digest());
-    }
-    assert_eq!(digests[0], digests[1]);
 }

@@ -1,8 +1,8 @@
 mod common;
 
 use baozi_core::{
-    ColorInterpretation, MaterialAssignment, MetadataOwnerRef, MetadataValueRef, ProvenanceKindRef,
-    ShadingModel, SourceObjectKind, TextureRole,
+    ColorInterpretation, MaterialAssignment, MetadataOwnerRef, MetadataValueRef, ShadingModel,
+    SourceObjectKind, TextureRole,
 };
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
@@ -568,9 +568,10 @@ fn escaped_long_keys_keep_exact_extras_and_material_source_ranges_in_gltf_and_gl
                 assert_eq!(media_type, "application/json");
                 assert_eq!(payload, expected.as_bytes());
             }
-            assert!(scene.owner_provenance(retained.metadata_owner())?.any(|node| {
-                matches!(node.kind(), ProvenanceKindRef::Source(candidate) if candidate == source)
-            }));
+            assert_eq!(
+                scene.source_origin(retained.metadata_owner())?,
+                Some(source)
+            );
         }
     }
     Ok(())

@@ -1042,10 +1042,8 @@ fn influence_and_metadata_validation_scale() {
                 destination_profile.metadata.as_ref(),
             ));
             assert!(std::ptr::eq(
-                source_profile.state.as_ref().segments[0].lineage.as_ref(),
-                destination_profile.state.as_ref().segments[0]
-                    .lineage
-                    .as_ref(),
+                source_profile.sources.as_ref(),
+                destination_profile.sources.as_ref(),
             ));
             assert!(std::ptr::eq(positions(&source), positions(&destination)));
             assert!(

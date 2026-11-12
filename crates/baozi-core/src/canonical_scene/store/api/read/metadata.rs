@@ -6,7 +6,7 @@ use crate::canonical_scene::store::construction::node_scene::semantic::profile::
     NodeSceneProfileResource, NodeSceneProfileResourceStability, NodeSceneProfileSource,
     NodeSceneProfileTables,
 };
-pub use crate::canonical_scene::store::production::input::lineage::SessionOpaqueReason as ProfileSessionOpaqueReason;
+pub use crate::canonical_scene::store::production::input::source::SessionOpaqueReason as ProfileSessionOpaqueReason;
 use crate::canonical_scene::store::production::{CanonicalMetadataOwner, CanonicalProfileOwner};
 use crate::canonical_scene::store::typed_storage::TableRange;
 use crate::canonical_scene::store::typed_storage::profile::{
@@ -26,8 +26,7 @@ pub(super) fn tables(scene: &ValidatedScene) -> NodeSceneProfileTables<'_> {
 ///
 /// Its descriptor uses canonical coordinates, including the hidden synthetic-root offset for
 /// nodes. Compare tokens obtained from entity views rather than constructing numeric indices.
-/// This same token selects the entity's retained provenance via
-/// [`ValidatedScene::owner_provenance`], even when it has no descriptive metadata entries.
+/// This token also selects its optional direct declaration via [`ValidatedScene::source_origin`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EntityMetadataOwner {
     generation: SceneGenerationId,
@@ -115,7 +114,7 @@ impl<'s> ProfileResourceRef<'s> {
 
 /// A source identity retained independently of the canonical entities derived from it.
 ///
-/// Source/resource resolution uses a segment range search in O(log segment count). Field getters
+/// Source/resource resolution reads the shared source table in O(1). Field getters
 /// read the resolved row directly. Numeric positions are generation-local, not persistence keys.
 /// Equality compares generation and row; correlate different Scenes using the retained identity
 /// fields, with content digests and replay stability considered separately.
@@ -369,10 +368,10 @@ impl ValidatedScene {
     pub fn source_identity_count(&self) -> usize {
         self.as_node_scene()
             .read_profile()
-            .state
-            .as_ref()
-            .lineage_counts
             .sources
+            .as_ref()
+            .sources
+            .len()
     }
 
     pub fn source_identities(
@@ -384,10 +383,10 @@ impl ValidatedScene {
     pub fn profile_resource_count(&self) -> usize {
         self.as_node_scene()
             .read_profile()
-            .state
+            .sources
             .as_ref()
-            .lineage_counts
             .resources
+            .len()
     }
 
     pub fn profile_resources(

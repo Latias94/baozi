@@ -20,13 +20,12 @@ pub use super::super::production::input::geometry::{
     GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring,
     GeometryTopologyAuthoring, LogicalMeshLocalId,
 };
-pub use super::super::production::input::lineage::{
-    LineageAuthoringBatch, ObservedResourceAuthoring, OwnerProvenanceAuthoring, ProfileOwner,
-    ProvenanceLocalId, ProvenanceNodeAuthoring, ProvenanceOperationAuthoring,
-    ResourceIdentityLocalId, SessionOpaqueReason, SourceIdentityAuthoring, SourceIdentityLocalId,
-};
 pub use super::super::production::input::metadata::{
     MetadataAuthoringBatch, MetadataAuthoringEntry,
+};
+pub use super::super::production::input::source::{
+    ObservedResourceAuthoring, ProfileOwner, ResourceIdentityLocalId, SessionOpaqueReason,
+    SourceIdentityAuthoring, SourceIdentityLocalId, SourceOriginAuthoring,
 };
 pub use super::super::production::input::spatial::{
     CameraLocalId, LightLocalId, SpatialAuthoringBatch,
@@ -58,8 +57,7 @@ pub use crate::image::{MipmapFilter, SamplerState, TexelFilter, TextureAddressMo
 pub use crate::math::{Color, Mat4, Quat, Vec2, Vec3};
 pub use crate::namespaced::NamespacedName;
 pub use crate::provenance::{
-    ContentDigest, DIGEST_LEN, DigestAlgorithm, EvidenceDigest, MAX_RESOURCE_IDENTITY_LEN,
-    OperationEvidenceSummary, OperationKind, OptionsDigest, ResourceIdentity,
+    ContentDigest, DIGEST_LEN, DigestAlgorithm, MAX_RESOURCE_IDENTITY_LEN, ResourceIdentity,
     ResourceIdentityError, SourceDisplayName, SourceLocatorValue, SourceObjectKind,
     SourceObjectLocator, StructuralSourceObjectLocator,
 };

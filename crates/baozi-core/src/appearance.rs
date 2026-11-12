@@ -1,6 +1,6 @@
 //! Canonical material factors and texture-usage semantics.
 //!
-//! Retained scene storage owns identity, provenance, and collection layout.
+//! Retained scene storage owns identity, direct source facts, and collection layout.
 //! This module defines validated appearance values and the semantic values
 //! consumed while producing that storage. Only descriptive source keys borrow
 //! from their producer; closed behavior values are owned directly.
@@ -15,7 +15,7 @@ pub const MAX_TEXTURE_SOURCE_KEY_BYTES: usize = 128;
 /// One primitive's authored material choice and its effective shading assignment.
 ///
 /// The same closed value carries producer-local identities during authoring and borrowed
-/// material views during reading. An implicit default has a real material owner and provenance;
+/// material views during reading. An implicit default has a real material owner;
 /// its absence in the source remains distinct from an authored binding to equivalent factors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MaterialAssignment<M> {

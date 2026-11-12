@@ -2,8 +2,9 @@ mod common;
 
 use baozi_core::{
     AttributeData, AttributeDomain, AttributeElement, AttributeSemanticRef, MaterialAssignment,
-    PrimitiveRef, ProvenanceKindRef, SourceObjectKind, SourceObjectLocatorRef,
+    PrimitiveRef, SourceObjectKind, SourceObjectLocatorRef,
 };
+use baozi_import::ResourceKind;
 use baozi_postprocess::{
     ExistingNormals, NormalMode, NormalOptions, PostProcessControl, PostProcessRunDisposition,
     TangentPolicy, generate_normals, list_vertices, triangle_vertices,
@@ -78,15 +79,26 @@ fn coincident_ascii_and_binary_facets_retain_source_domains_and_exact_scalar_bit
         let report = import_bytes(source, bytes).unwrap();
         assert!(report.diagnostics().is_empty());
         assert!(report.loss_evidence().is_empty());
-        let primitive = report
-            .scene()
-            .meshes()
-            .next()
-            .unwrap()
-            .primitives()
-            .next()
-            .unwrap();
+        let scene = report.scene();
+        let mesh = scene.meshes().next().unwrap();
+        let primitive = mesh.primitives().next().unwrap();
         assert_source_facets(primitive);
+        let origin = scene
+            .source_origin(mesh.metadata_owner())
+            .unwrap()
+            .expect("ASCII and binary meshes retain their actual source object");
+        assert_eq!(
+            scene.source_origin(primitive.metadata_owner()).unwrap(),
+            Some(origin)
+        );
+        assert_eq!(origin.resource().identity(), source);
+        assert_eq!(
+            origin.locator(),
+            SourceObjectLocatorRef::Indexed {
+                kind: SourceObjectKind::Mesh,
+                index: 0,
+            }
+        );
     }
 }
 
@@ -101,6 +113,8 @@ fn omitted_empty_solids_do_not_renumber_later_source_solids() {
     assert_eq!(report.diagnostics().len(), 2);
     let scene = report.scene();
     assert_eq!(scene.mesh_count(), 2);
+    assert_eq!(scene.source_identity_count(), 2);
+    assert_eq!(scene.profile_resource_count(), 1);
     for (mesh, ordinal) in scene.meshes().zip([1, 3]) {
         assert_eq!(mesh.name(), Some("same name"));
         assert_eq!(mesh.morph_target_count(), 0);
@@ -108,28 +122,27 @@ fn omitted_empty_solids_do_not_renumber_later_source_solids() {
         let primitive = mesh.primitives().next().unwrap();
         assert_eq!(primitive.morph_target_count(), 0);
         assert!(primitive.influences().is_none());
-        for owner in [mesh.metadata_owner(), primitive.metadata_owner()]
-            .into_iter()
-            .chain(
-                primitive
-                    .attributes()
-                    .map(|attribute| attribute.metadata_owner()),
-            )
-        {
-            let sources = scene
-                .owner_provenance(owner)
+        for owner in [mesh.metadata_owner(), primitive.metadata_owner()] {
+            let source = scene
+                .source_origin(owner)
                 .unwrap()
-                .filter_map(|provenance| match provenance.kind() {
-                    ProvenanceKindRef::Source(source) => Some(source.locator()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
+                .expect("a retained solid keeps its direct source declaration");
+            assert_eq!(source.resource().identity(), "solid-ordinals.stl");
+            assert_eq!(source.format(), baozi_format_stl::FORMAT_ID);
             assert_eq!(
-                sources,
-                [SourceObjectLocatorRef::Indexed {
+                source.locator(),
+                SourceObjectLocatorRef::Indexed {
                     kind: SourceObjectKind::Mesh,
                     index: ordinal
-                }]
+                }
+            );
+        }
+        for attribute in primitive.attributes() {
+            assert!(
+                scene
+                    .source_origin(attribute.metadata_owner())
+                    .unwrap()
+                    .is_none()
             );
         }
     }
@@ -148,20 +161,36 @@ fn omitted_empty_solids_do_not_renumber_later_source_solids() {
             .mesh_instances()
             .map(|instance| instance.metadata_owner()),
     ) {
-        let mut provenance = scene.owner_provenance(owner).unwrap();
-        let ProvenanceKindRef::Source(source) = provenance.next().unwrap().kind() else {
-            panic!("generated STL owners inherit the host's document source")
-        };
-        assert!(provenance.next().is_none());
+        assert!(scene.source_origin(owner).unwrap().is_none());
+    }
+    for (source, ordinal) in scene.source_identities().zip([1, 3]) {
+        assert_eq!(source.resource().identity(), "solid-ordinals.stl");
+        assert_eq!(source.format(), baozi_format_stl::FORMAT_ID);
         assert_eq!(
             source.locator(),
             SourceObjectLocatorRef::Indexed {
-                kind: SourceObjectKind::Document,
-                index: 0,
+                kind: SourceObjectKind::Mesh,
+                index: ordinal,
             }
         );
-        assert!(source.content_digest().is_some());
     }
+    let observations = report.resources();
+    assert_eq!(observations.acquired().len(), 1);
+    let primary = observations
+        .resource(observations.primary())
+        .expect("the complete STL input remains an acquired primary resource");
+    assert_eq!(primary.kind(), ResourceKind::Primary);
+    assert_eq!(primary.identity().value().as_str(), "solid-ordinals.stl");
+    assert_eq!(primary.byte_length(), source.len() as u64);
+    // SHA-256 includes the omitted empty solids as well as both retained declarations.
+    assert_eq!(
+        primary.content_digest().as_bytes(),
+        [
+            0x75, 0x03, 0x33, 0xfe, 0x35, 0x50, 0x7c, 0x71, 0x17, 0x3b, 0xd2, 0x53, 0xa6, 0x9c,
+            0x92, 0x46, 0x65, 0xb0, 0x57, 0x49, 0x7a, 0x20, 0xb6, 0xe6, 0xb4, 0xac, 0xcd, 0x31,
+            0x4f, 0x0c, 0x6c, 0xa4,
+        ]
+    );
 }
 
 fn assert_draw_tuples(primitive: PrimitiveRef<'_>, generated: bool) {
@@ -231,6 +260,11 @@ fn face_fields_follow_draw_tuples_and_explicit_normal_policies() {
     let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
     assert_source_facets(primitive);
     assert_draw_tuples(primitive, false);
+    let origin = scene
+        .source_origin(primitive.metadata_owner())
+        .unwrap()
+        .expect("direct source facts outlive the import evidence");
+    assert_eq!(origin.resource().identity(), "facet-operations.stl");
     let target = primitive.id();
     let report = generate_normals(
         &mut scene,

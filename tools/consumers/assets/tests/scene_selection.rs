@@ -4,7 +4,7 @@ use baozi::{
     AssetPath, GltfImportOptions, GltfSceneSelection, ImmutableMemoryAssetIo, ImportCause,
     ImportConfigOverlay, ImportDimension, ImportEvidence, ImportOperationControl, ImportPlan,
     ImportPreset, ImportRequest, ImportRequestLayer, Importer, OptionCompileLimits,
-    SourceObjectKind, SourceScopeDisposition, SourceScopeEntityKind, SourceScopeSelectionOutcome,
+    SourceObjectKind, SourceScopeEntityKind, SourceScopeSelectionOutcome,
     SourceScopeSelectionRequest, TopologyKind,
 };
 use baozi_asset_consumer::{ApplicationAsset, Result};
@@ -148,22 +148,6 @@ fn assert_scope(
         let counts = record.counts(kind);
         assert_eq!((counts.selected(), counts.omitted()), (selected, omitted));
     }
-    let buffer_details: Vec<_> = record
-        .details()
-        .filter(|detail| detail.kind() == SourceScopeEntityKind::Buffer)
-        .map(|detail| (detail.identity().to_owned(), detail.disposition()))
-        .collect();
-    let expected: Vec<_> = (0..4)
-        .map(|index| {
-            let disposition = if index == 0 || index == scene_index + 1 {
-                SourceScopeDisposition::Selected
-            } else {
-                SourceScopeDisposition::Omitted
-            };
-            (format!("b{index}"), disposition)
-        })
-        .collect();
-    assert_eq!(buffer_details, expected);
     for (dimension, expected) in [
         (ImportDimension::AssetOpen, 3),
         (ImportDimension::DependencyReference, 2),
@@ -321,18 +305,6 @@ fn explicit_caller_selection_reuses_a_frozen_request_and_owns_only_its_projectio
         outputs
     };
     // Reports, Scenes, the immutable IO namespace, importer, and prepared request are gone.
-    assert_eq!(
-        outputs[0]
-            .1
-            .source_scope_record()
-            .ok_or("missing first scope")?
-            .digest(),
-        outputs[1]
-            .1
-            .source_scope_record()
-            .ok_or("missing second scope")?
-            .digest()
-    );
     for (asset, evidence) in outputs {
         assert_scope(
             &evidence,

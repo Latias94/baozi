@@ -220,15 +220,13 @@ impl PublishedEdit {
 pub(super) fn publish_selected_edit(
     input: &crate::ValidatedScene,
     replacements: &[super::transaction::SceneGeometryReplacement<'_>],
-    digest: crate::provenance::OptionsDigest,
 ) -> PublishedEdit {
-    try_publish_selected_edit(input, replacements, digest).unwrap()
+    try_publish_selected_edit(input, replacements).unwrap()
 }
 
 pub(super) fn try_publish_selected_edit(
     input: &crate::ValidatedScene,
     replacements: &[super::transaction::SceneGeometryReplacement<'_>],
-    digest: crate::provenance::OptionsDigest,
 ) -> Result<PublishedEdit, super::transaction::SceneEditRejection<TestDimension>> {
     use super::transaction::{
         SceneEditTransaction, SceneGeometryPlanStorage, build_direct_scene_edit,
@@ -250,7 +248,6 @@ pub(super) fn try_publish_selected_edit(
             input,
             replacements,
             mappings.scratch(),
-            digest,
             SceneValidationLimits::default(),
         ),
         &mut operation,

@@ -17,7 +17,6 @@ pub enum ImportLossDisposition {
 #[non_exhaustive]
 pub enum ImportLossSubject {
     FormatRecovery,
-    SourceScopeDetails,
     SourceEntity(SourceScopeEntityKind),
 }
 

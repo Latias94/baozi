@@ -78,23 +78,16 @@ pub(super) use input::geometry::{
 };
 #[cfg(test)]
 pub(super) use input::geometry::{GeometryAttributePayloadAuthoring, GeometryTopologyAuthoring};
-pub(super) use input::lineage::ProfileOwner;
-#[cfg(test)]
-pub(super) use input::lineage::{
-    LineageAuthoringBatch, ObservedResourceAuthoring, OwnerProvenanceAuthoring, ProvenanceLocalId,
-    ProvenanceOperationAuthoring, ResourceIdentityLocalId, SourceIdentityAuthoring,
-    SourceIdentityLocalId,
-};
-pub(super) use input::lineage::{
-    ProvenanceNodeAuthoring, ResourceIdentityStability, SessionOpaqueReason,
-};
-#[cfg(test)]
-pub(super) use input::lineage::{
-    StableResourceIdentityFixture, classify_stable_resource_identity_fixture,
-};
 pub(super) use input::metadata::MetadataAuthoringOwner;
 #[cfg(test)]
 pub(super) use input::metadata::{MetadataAuthoringBatch, MetadataAuthoringEntry};
+#[cfg(test)]
+pub(super) use input::source::{
+    ObservedResourceAuthoring, ResourceIdentityLocalId, SourceIdentityAuthoring,
+    SourceIdentityLocalId, SourceOriginAuthoring, StableResourceIdentityFixture,
+    classify_stable_resource_identity_fixture,
+};
+pub(super) use input::source::{ProfileOwner, ResourceIdentityStability, SessionOpaqueReason};
 #[cfg(test)]
 pub(super) use input::spatial::{CameraLocalId, LightLocalId, SpatialAuthoringBatch};
 #[cfg(test)]

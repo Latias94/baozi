@@ -1,6 +1,6 @@
 mod common;
 
-use baozi_core::{AttributeElement, ProvenanceKindRef};
+use baozi_core::AttributeElement;
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::authoring::{Quat, Vec3};
 use baozi_import::{
@@ -268,38 +268,24 @@ fn sparse_mat4_replaces_only_the_second_bind_and_preserves_every_lane_bit() -> T
         primitive.positions().unwrap().element(0),
         Some(AttributeElement::F32(&[1.0, 2.0, 3.0]))
     );
-    {
-        let mut pending = scene
-            .owner_provenance(skin.metadata_owner())?
-            .collect::<Vec<_>>();
-        let mut visited = Vec::new();
-        let mut sources = Vec::new();
-        while let Some(node) = pending.pop() {
-            if visited.contains(&node.id()) {
-                continue;
-            }
-            visited.push(node.id());
-            assert!(visited.len() <= scene.provenance_node_count());
-            if let ProvenanceKindRef::Source(source) = node.kind() {
-                sources.push(source);
-            }
-            pending.extend(node.parents());
-        }
-        for (kind, index) in [
-            (SourceObjectKind::Accessor, 3),
-            (SourceObjectKind::BufferView, 3),
-            (SourceObjectKind::BufferView, 4),
-            (SourceObjectKind::BufferView, 5),
-        ] {
-            assert!(
-                sources.iter().any(|source| {
-                    source.resource().identity() == SOURCE
-                        && structural_locator(source.locator()).map(source_coordinates)
-                            == Some((kind, None, index))
-                }),
-                "skin must own the base, sparse selector and replacement sources: {kind:?} {index}"
-            );
-        }
+    let source = scene.source_origin(skin.metadata_owner())?.unwrap();
+    assert_eq!(
+        structural_locator(source.locator()).map(source_coordinates),
+        Some((SourceObjectKind::Skin, None, 0))
+    );
+    for (kind, index) in [
+        (SourceObjectKind::Accessor, 3),
+        (SourceObjectKind::BufferView, 3),
+        (SourceObjectKind::BufferView, 4),
+        (SourceObjectKind::BufferView, 5),
+    ] {
+        assert!(
+            scene
+                .source_identities()
+                .any(|source| source.resource().identity() == SOURCE
+                    && structural_locator(source.locator()).map(source_coordinates)
+                        == Some((kind, None, index)))
+        );
     }
     assert_released_without_dependencies(report.ledger());
     drop(report);

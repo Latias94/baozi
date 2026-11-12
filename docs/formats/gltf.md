@@ -56,8 +56,8 @@ document. Fresh target/sanitizer and archive-consumer evidence belongs to the
 - Application-defined vertex attributes retain their exact `_SOURCE` semantic under the `gltf`
   namespace. SCALAR and VEC2/VEC3/VEC4 fields preserve F32 values or unnormalized U8/U16 integers
   as canonical U32. Normalized U8/U16 fields decode to F32 using the common normalization rule.
-  Dense, sparse and implicit-zero custom accessors use the selected resource closure and source
-  provenance of the built-in attributes.
+  Dense, sparse and implicit-zero custom accessors use the selected resource closure and
+  direct accessor origins of the built-in attributes.
 - Contiguous `TEXCOORD_n` and `COLOR_n` sets have no fixed eight-set limit. Actual descriptors,
   logical cells, work and storage bounds determine admission; large set numbers do not create
   max-index-sized tables. Indexed spelling and continuity rules are detailed below.
@@ -123,8 +123,8 @@ document. Fresh target/sanitizer and archive-consumer evidence belongs to the
   checked before canonical publication; unsupported morph semantics are rejected explicitly.
 - Perspective and orthographic camera projection data.
 - Typed `KHR_lights_punctual` directional, point and spot definitions, selected by node
-  attachments. Shared definitions retain their source ordinals, names, exact extras and owner
-  provenance; unreferenced definitions remain omitted. Light-only scenes need no geometry or
+  attachments. Shared definitions retain their source ordinals, names, exact extras and direct declaration
+  origins; unreferenced definitions remain omitted. Light-only scenes need no geometry or
   sidecar IO. The existing checked core photometry and spatial conversion remain authoritative.
 - Selected `extras` values, including document/asset, scene, buffer/view/accessor, animation sampler,
   and nested schema sites, retained as exact `application/json` bytes under source-object metadata
@@ -145,7 +145,7 @@ document. Fresh target/sanitizer and archive-consumer evidence belongs to the
 - Clearcoat intensity samples red as data, coat roughness green as data, and the independent
   coat normal RGB as data with its finite signed scale. Sheen color samples RGB as sRGB color;
   sheen roughness samples alpha as data. Each slot retains its own UV selection, texture transform,
-  exact nested extras, texture/image/sampler identity and provenance. Binding order is the existing
+  exact nested extras, texture/image/sampler identity and direct declaration origins. Binding order is the existing
   five core slots followed by coat, coat roughness, coat normal, sheen color and sheen roughness.
   A clearcoat normal binding requires authored NORMAL and TANGENT attributes or a base normal
   texture, as the extension specifies. Import does not silently generate the missing frame.
@@ -187,17 +187,16 @@ document. Fresh target/sanitizer and archive-consumer evidence belongs to the
   dependency IO; omitted external buffers/images are not authorized, and selected data-URI or
   buffer-view images are materialized as encoded payloads.
 - Typed source-scope selection evidence retains the requested mode and actual source scene or
-  parentless projection. Generated root provenance includes both the request and resolved
-  projection in its versioned options digest, even when default and explicit requests resolve
-  to the same scene.
+  parentless projection, plus exact selected/omitted counts. Synthetic roots do not
+  manufacture a declaration origin or an operation digest.
 - Selected external buffers and images are recorded in the canonical source profile after the
-  primary document, with formal Buffer/Image locators and owner provenance for geometry,
-  attributes, skins, animation clips/channels, and buffer-view images. External buffer snapshots
+  primary document, with formal Buffer/Image locators. Actual geometry, attributes,
+  skins and animation owners retain direct declaration origins. External buffer snapshots
   are borrowed at their declared prefix instead of copied. The Scene digest therefore reflects
-  only consumed canonical meaning, while the successful input manifest still hashes and measures
+  only consumed canonical meaning, while the resource observation report still hashes and measures
   the complete acquired dependency, including any unconsumed tail bytes.
 - The canonical profile conservatively classifies these dependency identities as session-opaque.
-  Registered resolver stability remains authoritative in the successful input manifest until the
+  Registered resolver stability remains authoritative in the resource observation report until the
   import/core boundary provides a sealed stable-evidence bridge; format code must not forge that
   evidence from URI strings.
 - Development resource-limit coverage for primary assets, decoded JSON text surfaces, external
@@ -270,19 +269,12 @@ different projections separately when several source scenes are needed.
 
 `source_scope_record().selection_request()` exposes `DocumentDefault` or
 `ExplicitScene { scene_index }`; `selection_outcome()` exposes the resolved source identity.
-Both participate in the `baozi.source-scope.v1\0` digest and survive optional-detail collapse or a
-later import failure. The generated root operation uses `org.baozi.gltf:projection-root-v1`;
-its source parents identify the actual document and scene, while its options digest distinguishes
-the requested modes. Its 18-byte request/resolution frame retains big-endian u64 index lanes and
-the default request's zero index lane.
-
-**2026-11-02 U12 amendment:** These owned draft-v1 identities supersede the earlier source-scope v3
-and projection v2 names. Source-scope request indices remain little-endian u64; the selection frame,
-ordered observations including Light, actual source parents and selected resource closure are
-unchanged. Persisted draft evidence binds the exact source closure and vector set under
-[ADR 0026](../adr/0026-validation-snapshot-and-fuzz-gates.md#snapshot-schema-lifecycle). Earlier
-revision-qualified evidence retains its original source binding; the import-options codec remains
-its separate version-one family.
+Both survive a later import failure. Typed selected/omitted counts retain the
+actual closure cardinalities, without per-entity strings, transcript hashing or
+detail collapse. The synthetic root preserves selected child order and has no
+invented source. [ADR 0048](../adr/0048-direct-source-facts-without-derivation-graphs.md)
+replaces the former operation/options digest and derivation-graph contract.
+The import-options codec remains its separate version-one family.
 
 This follows [ADR 0039](../adr/0039-source-document-scene-selection-and-import-closure.md) and
 the [pinned Khronos scenes contract](https://github.com/KhronosGroup/glTF/blob/59ecbdba704206bb656965ab4e202881806066f1/specification/2.0/Specification.adoc#scenes).
@@ -357,7 +349,7 @@ original U8/U16/U32 component type. The check runs before source-width informati
 These rules follow the [Khronos mesh contract](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#meshes).
 Repeated indices and degenerate elements remain present; import does not perform geometric repair.
 
-### Sparse accessor validation and provenance
+### Sparse accessor validation and direct sources
 
 The shared accessor preflight checks the base and both sparse layouts before dependency I/O.
 Short-component base vertex streams require explicit four-byte-multiple `byteStride`;
@@ -380,41 +372,22 @@ This scan borrows source bytes, charges DecodeWork by sparse index count, and po
 at-most-4096-index chunks. It creates no auxiliary index table. Source-width primitive restart
 checks and semantic value checks then operate on the final accessor values as for dense input.
 
-The accessor's provenance retains all distinct declared base, sparse-index and sparse-value views.
-Each View Source has its Buffer declaration as its immediate Source parent; each Accessor Source
-has its distinct declared Views as its immediate Source parents. These references remain strictly
-ordered in the existing provenance graph. Even a completely replaced base remains a declared
-source. An implicit-zero accessor without a base or sparse views has no dependency parents.
-Existing resource sources, including the primary resource for embedded bytes, retain their roles.
+All declared base, sparse-index and sparse-value references participate in the
+actual selected resource closure and preflight, including a completely replaced
+base. Selected declaration identities retain their original locators and extras.
+They do not retain Source-parent edges after decoding.
 
-Canonical owners attach their direct declarations. A Primitive uses its actual index and attribute
-Accessors, including JOINTS/WEIGHTS retained as influences. An Attribute or MorphDelta uses only its
-own Accessor and contextual Primitive declaration. The Primitive Source itself remains a leaf, so
-following that context does not pull sibling attributes into an Attribute's sources. Images backed
-by a view use that View directly. Skins keep their actual inverse-bind Accessor and joint/skeleton
-declarations as direct uses; the Skin Source remains a leaf. Animation clips use duration inputs,
-while retained channels use both input and output Accessors. AnimationSampler Sources remain
-leaves, preserving the clip's input-only declaration role even when the same sampler has a retained
-channel. Existing external-resource attachments are retained independently of these declaration
-roles.
+Canonical direct origins identify actual declarations: Primitive to Primitive,
+Attribute and MorphDelta to their Accessor, Skin to Skin, animation clip/channel
+to the corresponding animation declaration, and image to Image. Mesh instances
+identify their source Node. Generated/default objects need no invented origin.
+`scene.source_origin(owner)` returns that optional declaration; it does not
+expose transitive contributing sources or operation history. Source inventories
+and source-owned extras remain readable independently of entity origins.
 
-`owner_provenance()` and `parents()` return immediate relations. To obtain a complete effective
-source set, walk `parents()` from the owner's attachments and deduplicate shared ancestors under
-the application's own traversal and storage budget. Source identities and source-owned extras are
-independent of topology. Generated projection roots, implicit samplers and implicit materials retain
-their actual Operation kinds, options digests, evidence and direct parents; declaration dependencies
-do not create Operations.
-
-The producer records dependencies once for the already selected View/Accessor inventory before
-decoder teardown. This inventory includes duration-only animation inputs; ignored outputs and
-unselected declarations are not visited to populate dependencies. Each selected declaration keeps
-at most three dependency IDs inline. IDs use the actual resource prefix (primary, external buffers,
-external images), and normalized authoring borrows those final slices. Real direct owner uses still
-use the existing admitted sort/deduplication and owner directory. No flattened declaration closure
-is retained alongside the Source parents.
-
-These rules follow the [Khronos sparse accessor contract](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#sparse-accessors).
-They do not add new component types, extension-provided element sources or matrix forms.
+The validation rules follow the
+[Khronos sparse accessor contract](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#sparse-accessors).
+They add no new component types, extension-provided element sources or matrix forms.
 
 ### Application-defined vertex attributes
 
@@ -445,7 +418,7 @@ does not add custom, UV or color morph deltas.
 Optional min/max bounds are checked in the stored component domain after sparse replacement.
 Custom streams use the same checked base/stride, sparse index/value and implicit-zero accessors
 as built-in streams. Each selected custom accessor contributes its base, sparse selectors and
-sparse replacements to dependency closure and precise attribute provenance; fields on omitted
+sparse replacements to dependency closure, with its direct Accessor origin; fields on omitted
 meshes do not authorize their external buffers. Canonical values and names outlive the private
 document, and borrowed readers remain tied to the final Scene owner. Applications copy selected
 typed elements into their own buffers when those buffers must outlive the Scene.
@@ -481,8 +454,9 @@ normals rather than generating a frame to bypass consumer policy.
 Each selected primitive must provide both JOINTS_n and WEIGHTS_n for each set, with contiguous
 set indices starting at zero. JOINTS uses U8/U16 VEC4 without normalized conversion; WEIGHTS uses
 F32 or normalized U8/U16 VEC4. Every accessor has the primitive's complete Position count and
-passes shared dense/sparse layout checks. All contributing accessor/buffer sources remain in
-primitive provenance, including higher-set sparse dependencies.
+passes shared dense/sparse layout checks. All contributing accessor/buffer references,
+including higher-set sparse dependencies, remain part of selected resource closure
+and source inventory. No permanent contributor graph is constructed.
 
 The importer writes all `4 * set_count` lanes per Vertex to existing variable influence rows.
 Order is ascending set index, then source lane; `source_order` is `4 * set + lane`. Zero and
@@ -570,10 +544,10 @@ and import-contract tests.
 - The current `SourceScopeRecord` includes ADR 0039's typed selection outcome, camera rows, and
   animation-sampler rows. Entity-level extension rows, typed extension-reference closure for
   reference-bearing schemas, and a sealed bridge for stable canonical dependency evidence remain
-  outside this profile. Unsupported selected payloads are rejected. Selected dependency provenance and the complete successful
-  input manifest are now compiled and tested, global extension declarations are gated, and GLB BIN
+  outside this profile. Unsupported selected payloads are rejected. Selected source identities and the complete resource
+  observation report are compiled and tested, global extension declarations are gated, and GLB BIN
   data stays borrowed until selected buffer materialization. Canonical dependency identities remain
-  session-opaque; the successful input manifest retains resolver stability evidence.
+  session-opaque; the resource observation report retains resolver stability evidence.
 - The selected-profile document remains private. Canonical authoring reads the bounded normalized
   model after document tables, decoded strings and syntax indexes have been released.
 
@@ -666,7 +640,7 @@ with the explicit restrictions listed below.
 The narrow regression cases are in `crates/baozi-format-gltf/tests/version_uri.rs`. Existing animation
 and source-profile semantics are outside this bounded version/URI change.
 
-Canonical provenance resource labels reversibly escape literal `%`, `#`, and `?` in normalized
+Canonical source resource labels reversibly escape literal `%`, `#`, and `?` in normalized
 filenames. This label is distinct from the dependency path and manifest identity: a file named
 `base#.png` is opened under that exact filename, while its canonical logical label contains
 `base%23.png`. Label allocation remains admitted for the lifetime of its authoring owner.

@@ -2,14 +2,12 @@ mod common;
 
 use std::sync::atomic::Ordering;
 
-use baozi_core::{
-    AttributeData, AttributeElement, AttributeSemanticRef, ProvenanceKindRef, TopologyKind,
-};
+use baozi_core::{AttributeData, AttributeElement, AttributeSemanticRef, TopologyKind};
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::authoring::{AttributeDomain, MorphDeltaSemantic, Vec3};
 use baozi_import::{
     FormatFailureDetailValue, ImportCause, ImportDimension, ScopeAbortCause, SourceObjectKind,
-    SourceScopeDisposition, SourceScopeEntityKind,
+    SourceScopeEntityKind,
 };
 use baozi_operation::{CancellationOrigin, ControlCause};
 use common::{
@@ -611,37 +609,29 @@ fn every_added_tuple_retains_f32_values_in_dense_zero_base_and_sparse_overlay() 
                     assert_eq!(attribute.element(3), None);
                     attribute.metadata_owner()
                 };
-                let mut pending = scene.owner_provenance(owner)?.collect::<Vec<_>>();
-                let mut visited = Vec::new();
-                let mut locators = Vec::new();
-                let mut resources = Vec::new();
-                while let Some(node) = pending.pop() {
-                    if visited.contains(&node.id()) {
-                        continue;
-                    }
-                    assert_eq!(node.id().generation(), scene.generation());
-                    visited.push(node.id());
-                    assert!(visited.len() <= scene.provenance_node_count());
-                    if let ProvenanceKindRef::Source(source) = node.kind() {
-                        assert_eq!(source.generation(), scene.generation());
-                        resources.push(source.resource().identity());
-                        if let Some(locator) = structural_locator(source.locator()) {
-                            locators.push(source_coordinates(locator));
-                        }
-                    }
-                    pending.extend(node.parents());
-                }
-                assert!(locators.contains(&(SourceObjectKind::Accessor, None, 4)));
-                assert!(resources.contains(&BINARY));
-                if storage != "zero-base" {
-                    assert!(locators.contains(&(SourceObjectKind::BufferView, None, 4)));
-                }
-                if storage != "dense" {
-                    for index in [5, 6] {
-                        assert!(
-                            locators.contains(&(SourceObjectKind::BufferView, None, index)),
-                            "missing buffer view {index}"
-                        );
+                let origin = scene.source_origin(owner)?.unwrap();
+                assert_eq!(origin.generation(), scene.generation());
+                assert_eq!(
+                    structural_locator(origin.locator()).map(source_coordinates),
+                    Some((SourceObjectKind::Accessor, None, 4))
+                );
+                assert!(
+                    report.resources().acquired().iter().any(|resource| resource
+                        .identity()
+                        .value()
+                        .as_str()
+                        == BINARY)
+                );
+                for (required, index) in [
+                    (storage != "zero-base", 4),
+                    (storage != "dense", 5),
+                    (storage != "dense", 6),
+                ] {
+                    if required {
+                        assert!(scene.source_identities().any(|source| {
+                            structural_locator(source.locator()).map(source_coordinates)
+                                == Some((SourceObjectKind::BufferView, None, index))
+                        }));
                     }
                 }
                 assert_eq!(report.ledger().current_live_bytes(), 0);
@@ -856,13 +846,6 @@ fn omitted_quantized_mesh_needs_declarations_but_never_opens_its_buffer() -> Tes
             assert_eq!(scope.counts(SourceScopeEntityKind::Mesh).omitted(), 1);
             assert_eq!(scope.counts(SourceScopeEntityKind::Buffer).selected(), 0);
             assert_eq!(scope.counts(SourceScopeEntityKind::Buffer).omitted(), 1);
-            assert!(
-                scope
-                    .details()
-                    .any(|row| row.kind() == SourceScopeEntityKind::Buffer
-                        && row.identity() == "b0"
-                        && row.disposition() == SourceScopeDisposition::Omitted)
-            );
             assert_eq!(
                 report
                     .ledger()

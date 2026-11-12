@@ -1,18 +1,12 @@
+use super::{NodeSceneSemanticResult, invariant};
 use crate::canonical_scene::store::production::{CanonicalProfileOwner, SessionOpaqueReason};
-use crate::canonical_scene::store::profile_provenance::ProfileProvenanceRef;
 use crate::canonical_scene::store::typed_storage::TextRange;
 use crate::canonical_scene::store::typed_storage::profile::{
-    LineageCounts, LineageSegment, MetadataPayloads, ProfileState, ProfileStorage,
-    StoredOperationEvidence, StoredOperationKind, StoredProfileSegment, StoredProvenance,
-    StoredProvenanceKind, StoredResource, StoredResourceStability, StoredSource,
-    StoredSourceLocator,
+    MetadataPayloads, ProfileState, ProfileStorage, SourcePayloads, StoredResource,
+    StoredResourceStability, StoredSource, StoredSourceLocator,
 };
 use crate::provenance::{DigestAlgorithm, SourceObjectLocatorRef};
-
-use super::{NodeSceneSemanticResult, invariant};
-
 mod metadata;
-
 use metadata::MetadataCursor;
 pub(in crate::canonical_scene::store) use metadata::{
     NodeSceneProfileMetadataArray, NodeSceneProfileMetadataArrayKind,
@@ -20,54 +14,8 @@ pub(in crate::canonical_scene::store) use metadata::{
 };
 
 #[derive(Clone, Copy)]
-pub(in crate::canonical_scene::store) struct NodeSceneProfileProvenanceIndices<'scene> {
-    references: &'scene [ProfileProvenanceRef],
-    profile: &'scene ProfileStorage,
-}
-
-impl<'scene> NodeSceneProfileProvenanceIndices<'scene> {
-    const fn new(
-        profile: &'scene ProfileStorage,
-        references: &'scene [ProfileProvenanceRef],
-    ) -> Self {
-        Self {
-            references,
-            profile,
-        }
-    }
-
-    pub(in crate::canonical_scene::store) const fn len(self) -> usize {
-        self.references.len()
-    }
-
-    pub(in crate::canonical_scene::store) fn iter(
-        self,
-    ) -> impl ExactSizeIterator<Item = Option<u32>> + DoubleEndedIterator + Clone + 'scene {
-        self.references
-            .iter()
-            .map(move |reference| self.profile.resolve(*reference).map(|(index, _)| index))
-    }
-}
-
-impl std::fmt::Debug for NodeSceneProfileProvenanceIndices<'_> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_list().entries(self.iter()).finish()
-    }
-}
-
-impl<'left, 'right> PartialEq<NodeSceneProfileProvenanceIndices<'right>>
-    for NodeSceneProfileProvenanceIndices<'left>
-{
-    fn eq(&self, other: &NodeSceneProfileProvenanceIndices<'right>) -> bool {
-        self.len() == other.len() && self.iter().eq(other.iter())
-    }
-}
-
-impl Eq for NodeSceneProfileProvenanceIndices<'_> {}
-
-#[derive(Clone, Copy)]
 pub(in crate::canonical_scene::store) struct NodeSceneProfileTables<'scene> {
-    profile: &'scene ProfileStorage,
+    sources: &'scene SourcePayloads,
     state: &'scene ProfileState,
     metadata: &'scene MetadataPayloads,
 }
@@ -76,268 +24,71 @@ impl<'scene> NodeSceneProfileTables<'scene> {
     pub(in crate::canonical_scene::store) fn try_new(
         profile: &'scene ProfileStorage,
     ) -> NodeSceneSemanticResult<Self> {
-        let state = profile.state.as_ref();
-        if state.segments.is_empty() || state.owners.len() < 2 {
-            return Err(invariant(
-                "validated typed profile is missing segments or required owners",
-            ));
-        }
         Ok(Self {
-            profile,
-            state,
+            sources: profile.sources.as_ref(),
+            state: profile.state.as_ref(),
             metadata: profile.metadata.as_ref(),
         })
     }
 
-    /// Range ends remain monotone even when edits append segments with no source rows.
     pub(in crate::canonical_scene::store) fn source_at(
         self,
         index: usize,
     ) -> NodeSceneSemanticResult<NodeSceneProfileSource<'scene>> {
-        if index >= self.state.lineage_counts.sources {
-            return Err(invariant(
-                "profile source index is outside the validated Scene",
-            ));
-        }
-        let ordinal = self.state.segments.partition_point(|segment| {
-            segment.prefixes.sources + segment.lineage.as_ref().sources.len() <= index
-        });
-        let segment = self
-            .state
-            .segments
-            .get(ordinal)
-            .ok_or_else(|| invariant("validated source segment is absent"))?;
-        let row = index
-            .checked_sub(segment.prefixes.sources)
-            .ok_or_else(|| invariant("validated source segment prefix is inconsistent"))?;
-        let source = segment
-            .lineage
-            .as_ref()
-            .sources
-            .get(row)
-            .ok_or_else(|| invariant("validated source row is absent"))?;
-        read_source(segment, row, source)
+        read_source(
+            self.sources,
+            index,
+            self.sources
+                .sources
+                .get(index)
+                .ok_or_else(|| invariant("source row is outside its actual table"))?,
+        )
     }
-
     pub(in crate::canonical_scene::store) fn resource_at(
         self,
         index: usize,
     ) -> NodeSceneSemanticResult<NodeSceneProfileResource<'scene>> {
-        if index >= self.state.lineage_counts.resources {
-            return Err(invariant(
-                "profile resource index is outside the validated Scene",
-            ));
-        }
-        let ordinal = self.state.segments.partition_point(|segment| {
-            segment.prefixes.resources + segment.lineage.as_ref().resources.len() <= index
-        });
-        let segment = self
-            .state
-            .segments
-            .get(ordinal)
-            .ok_or_else(|| invariant("validated resource segment is absent"))?;
-        let row = index
-            .checked_sub(segment.prefixes.resources)
-            .ok_or_else(|| invariant("validated resource segment prefix is inconsistent"))?;
-        let resource = segment
-            .lineage
-            .as_ref()
-            .resources
-            .get(row)
-            .ok_or_else(|| invariant("validated resource row is absent"))?;
-        read_resource(segment, row, resource)
+        read_resource(
+            self.sources,
+            index,
+            self.sources
+                .resources
+                .get(index)
+                .ok_or_else(|| invariant("resource row is outside its actual table"))?,
+        )
     }
-
-    pub(in crate::canonical_scene::store) fn owner_attachments(
+    pub(in crate::canonical_scene::store) fn source_origin(
         self,
         owner: CanonicalProfileOwner,
-    ) -> NodeSceneSemanticResult<NodeSceneProfileProvenanceIndices<'scene>> {
-        let row = self
-            .state
-            .owners
+    ) -> Option<usize> {
+        self.state
+            .source_origins
             .binary_search_by_key(&owner, |row| row.owner)
-            .map_err(|_| invariant("validated profile owner is absent"))?;
-        let attachments = self.state.owners[row]
-            .attachments
-            .get(&self.state.attachments)
-            .ok_or_else(|| invariant("validated profile attachment range is unreadable"))?;
-        Ok(NodeSceneProfileProvenanceIndices::new(
-            self.profile,
-            attachments,
-        ))
+            .ok()
+            .map(|index| self.state.source_origins[index].source as usize)
     }
-
-    pub(in crate::canonical_scene::store) fn provenance_at(
-        self,
-        index: usize,
-    ) -> NodeSceneSemanticResult<NodeSceneProfileProvenance<'scene>> {
-        if index >= self.state.lineage_counts.provenance {
-            return Err(invariant(
-                "profile provenance index is outside the validated Scene",
-            ));
-        }
-        let ordinal = self.state.segments.partition_point(|segment| {
-            segment.prefixes.provenance + segment.lineage.as_ref().provenance.len() <= index
-        });
-        let segment = self
-            .state
-            .segments
-            .get(ordinal)
-            .ok_or_else(|| invariant("validated provenance segment is absent"))?;
-        let row = index
-            .checked_sub(segment.prefixes.provenance)
-            .ok_or_else(|| invariant("validated provenance segment prefix is inconsistent"))?;
-        let provenance = segment
-            .lineage
-            .as_ref()
-            .provenance
-            .get(row)
-            .ok_or_else(|| invariant("validated provenance row is absent"))?;
-        read_provenance(self.profile, segment, row, provenance)
-    }
-
-    pub(in crate::canonical_scene::store) fn evidence_at(
-        self,
-        index: usize,
-    ) -> NodeSceneSemanticResult<NodeSceneProfileEvidence<'scene>> {
-        if index >= self.state.lineage_counts.evidence {
-            return Err(invariant(
-                "profile evidence index is outside the validated Scene",
-            ));
-        }
-        let ordinal = self.state.segments.partition_point(|segment| {
-            segment.prefixes.evidence + segment.lineage.as_ref().evidence.len() <= index
-        });
-        let segment = self
-            .state
-            .segments
-            .get(ordinal)
-            .ok_or_else(|| invariant("validated evidence segment is absent"))?;
-        let row = index
-            .checked_sub(segment.prefixes.evidence)
-            .ok_or_else(|| invariant("validated evidence segment prefix is inconsistent"))?;
-        let evidence = segment
-            .lineage
-            .as_ref()
-            .evidence
-            .get(row)
-            .ok_or_else(|| invariant("validated evidence row is absent"))?;
-        read_evidence(segment, row, evidence)
-    }
-
     pub(super) fn into_cursor(self) -> NodeSceneProfileCursor<'scene> {
         NodeSceneProfileCursor {
             tables: self,
-            resources: LineageCursor::default(),
-            sources: LineageCursor::default(),
-            provenance: LineageCursor::default(),
-            evidence: LineageCursor::default(),
-            next_operation: 0,
-            next_owner: 0,
-            next_attachment: 0,
-            previous_owner: None,
+            next_resource: 0,
+            next_source: 0,
+            next_origin: 0,
             metadata: MetadataCursor::default(),
         }
     }
 }
 
-/// A call opens at most one segment or reads one semantic row. Segment framing
-/// produces a checkpoint so snapshot work can yield even through empty domains.
 pub(in crate::canonical_scene::store) enum NodeSceneProfileStep<T> {
-    Checkpoint,
     Item(T),
     End,
-}
-
-#[derive(Default)]
-struct LineageCursor<'scene> {
-    next_segment: usize,
-    next_row: usize,
-    prefixes: LineageCounts,
-    active: Option<&'scene StoredProfileSegment>,
-    finished: bool,
-    #[cfg(test)]
-    decoded_rows: usize,
-    #[cfg(test)]
-    segment_checkpoints: usize,
-}
-
-impl<'scene> LineageCursor<'scene> {
-    fn step<Row: 'scene, View>(
-        &mut self,
-        profile: &'scene ProfileStorage,
-        rows: impl FnOnce(&'scene LineageSegment) -> &'scene [Row],
-        read: impl FnOnce(
-            &'scene StoredProfileSegment,
-            usize,
-            &'scene Row,
-        ) -> NodeSceneSemanticResult<View>,
-    ) -> NodeSceneSemanticResult<NodeSceneProfileStep<View>> {
-        if self.finished {
-            return Ok(NodeSceneProfileStep::End);
-        }
-        if let Some(segment) = self.active {
-            let rows = rows(segment.lineage.as_ref());
-            if let Some(row) = rows.get(self.next_row) {
-                let value = read(segment, self.next_row, row)?;
-                self.next_row += 1;
-                #[cfg(test)]
-                {
-                    self.decoded_rows += 1;
-                }
-                return Ok(NodeSceneProfileStep::Item(value));
-            }
-            if self.next_row != rows.len() {
-                return Err(invariant("profile lineage cursor exceeds its typed rows"));
-            }
-            self.active = None;
-        }
-        let state = profile.state.as_ref();
-        if self.next_segment == state.segments.len() {
-            if self.prefixes != state.lineage_counts {
-                return Err(invariant(
-                    "validated profile segment totals disagree with typed storage",
-                ));
-            }
-            self.finished = true;
-            return Ok(NodeSceneProfileStep::End);
-        }
-        let segment = state
-            .segments
-            .get(self.next_segment)
-            .ok_or_else(|| invariant("profile lineage cursor exceeds its typed segments"))?;
-        let counts = segment.lineage.as_ref().counts();
-        if segment.prefixes != self.prefixes || counts == LineageCounts::default() {
-            return Err(invariant(
-                "validated profile segment prefixes are inconsistent",
-            ));
-        }
-        self.prefixes = self
-            .prefixes
-            .checked_add(counts)
-            .ok_or_else(|| invariant("validated profile segment totals overflow"))?;
-        self.next_segment += 1;
-        self.next_row = 0;
-        self.active = Some(segment);
-        #[cfg(test)]
-        {
-            self.segment_checkpoints += 1;
-        }
-        Ok(NodeSceneProfileStep::Checkpoint)
-    }
 }
 
 #[must_use = "the profile cursor must be consumed or deliberately discarded"]
 pub(in crate::canonical_scene::store) struct NodeSceneProfileCursor<'scene> {
     tables: NodeSceneProfileTables<'scene>,
-    resources: LineageCursor<'scene>,
-    sources: LineageCursor<'scene>,
-    provenance: LineageCursor<'scene>,
-    evidence: LineageCursor<'scene>,
-    next_operation: usize,
-    next_owner: usize,
-    next_attachment: usize,
-    previous_owner: Option<CanonicalProfileOwner>,
+    next_resource: usize,
+    next_source: usize,
+    next_origin: usize,
     metadata: MetadataCursor<'scene>,
 }
 
@@ -383,54 +134,21 @@ impl<'scene> NodeSceneProfileMetadataLanes<'scene> {
 }
 
 impl<'scene> NodeSceneProfileCursor<'scene> {
-    pub(in crate::canonical_scene::store) const fn resource_count(&self) -> usize {
-        self.tables.state.lineage_counts.resources
+    pub(in crate::canonical_scene::store) fn resource_count(&self) -> usize {
+        self.tables.sources.resources.len()
     }
-
-    pub(in crate::canonical_scene::store) const fn source_count(&self) -> usize {
-        self.tables.state.lineage_counts.sources
+    pub(in crate::canonical_scene::store) fn source_count(&self) -> usize {
+        self.tables.sources.sources.len()
     }
-
-    pub(in crate::canonical_scene::store) const fn provenance_count(&self) -> usize {
-        self.tables.state.lineage_counts.provenance
+    pub(in crate::canonical_scene::store) fn origin_count(&self) -> usize {
+        self.tables.state.source_origins.len()
     }
-
-    pub(in crate::canonical_scene::store) const fn operation_count(&self) -> usize {
-        self.tables.state.lineage_counts.operations
+    pub(in crate::canonical_scene::store) fn source_text_bytes(&self) -> usize {
+        self.tables.sources.text.len()
     }
-
-    pub(in crate::canonical_scene::store) const fn evidence_count(&self) -> usize {
-        self.tables.state.lineage_counts.evidence
-    }
-
-    pub(in crate::canonical_scene::store) const fn parent_count(&self) -> usize {
-        self.tables.state.lineage_counts.parents
-    }
-
-    pub(in crate::canonical_scene::store) const fn wide_count(&self) -> usize {
-        self.tables.state.lineage_counts.wide
-    }
-
-    pub(in crate::canonical_scene::store) const fn lineage_text_bytes(&self) -> usize {
-        self.tables.state.lineage_counts.text
-    }
-
-    pub(in crate::canonical_scene::store) const fn lineage_digest_bytes(&self) -> usize {
-        self.tables.state.lineage_counts.digests
-    }
-
-    pub(in crate::canonical_scene::store) const fn owner_count(&self) -> usize {
-        self.tables.state.owners.len()
-    }
-
-    pub(in crate::canonical_scene::store) const fn attachment_count(&self) -> usize {
-        self.tables.state.attachments.len()
-    }
-
-    pub(in crate::canonical_scene::store) const fn metadata_entry_count(&self) -> usize {
+    pub(in crate::canonical_scene::store) fn metadata_entry_count(&self) -> usize {
         self.tables.state.metadata_entries.len()
     }
-
     pub(in crate::canonical_scene::store) fn metadata_lanes(
         &self,
     ) -> NodeSceneProfileMetadataLanes<'scene> {
@@ -450,158 +168,56 @@ impl<'scene> NodeSceneProfileCursor<'scene> {
     pub(in crate::canonical_scene::store) fn step_resource(
         &mut self,
     ) -> NodeSceneSemanticResult<NodeSceneProfileStep<NodeSceneProfileResource<'scene>>> {
-        self.resources.step(
-            self.tables.profile,
-            |segment| &segment.resources,
-            read_resource,
-        )
+        if self.next_resource == self.resource_count() {
+            return Ok(NodeSceneProfileStep::End);
+        }
+        let row = self.tables.resource_at(self.next_resource)?;
+        self.next_resource += 1;
+        Ok(NodeSceneProfileStep::Item(row))
     }
-
     pub(in crate::canonical_scene::store) fn step_source(
         &mut self,
     ) -> NodeSceneSemanticResult<NodeSceneProfileStep<NodeSceneProfileSource<'scene>>> {
-        self.sources
-            .step(self.tables.profile, |segment| &segment.sources, read_source)
-    }
-
-    pub(in crate::canonical_scene::store) fn step_provenance(
-        &mut self,
-    ) -> NodeSceneSemanticResult<NodeSceneProfileStep<NodeSceneProfileProvenance<'scene>>> {
-        let profile = self.tables.profile;
-        let next_operation = &mut self.next_operation;
-        self.provenance.step(
-            profile,
-            |segment| &segment.provenance,
-            |segment, row, value| {
-                let node = read_provenance(profile, segment, row, value)?;
-                if let NodeSceneProfileProvenanceKind::Operation(operation) = node.kind() {
-                    if operation.index() != *next_operation {
-                        return Err(invariant(
-                            "validated profile operations are not fully and uniquely covered",
-                        ));
-                    }
-                    *next_operation = checked_add(*next_operation, 1)?;
-                }
-                Ok(node)
-            },
-        )
-    }
-
-    pub(in crate::canonical_scene::store) fn step_evidence(
-        &mut self,
-    ) -> NodeSceneSemanticResult<NodeSceneProfileStep<NodeSceneProfileEvidence<'scene>>> {
-        self.evidence.step(
-            self.tables.profile,
-            |segment| &segment.evidence,
-            read_evidence,
-        )
-    }
-
-    pub(in crate::canonical_scene::store) fn next_owner(
-        &mut self,
-    ) -> NodeSceneSemanticResult<Option<NodeSceneProfileOwner<'scene>>> {
-        if self.next_owner == self.owner_count() {
-            return Ok(None);
+        if self.next_source == self.source_count() {
+            return Ok(NodeSceneProfileStep::End);
         }
-        let row = self
-            .tables
-            .state
-            .owners
-            .get(self.next_owner)
-            .ok_or_else(|| invariant("profile owner cursor exceeds its typed rows"))?;
-        require_owner_order(self.next_owner, row.owner, self.previous_owner)?;
-        if row.attachments.is_empty() {
-            return Err(invariant("profile owner has no attachments"));
-        }
-        let attachments = row
-            .attachments
-            .get(&self.tables.state.attachments)
-            .ok_or_else(|| invariant("validated profile attachment range is unreadable"))?;
-        let attachment_offset = self.next_attachment;
-        self.next_attachment = checked_add(attachment_offset, attachments.len())?;
-        self.next_owner += 1;
-        self.previous_owner = Some(row.owner);
-        Ok(Some(NodeSceneProfileOwner {
+        let row = self.tables.source_at(self.next_source)?;
+        self.next_source += 1;
+        Ok(NodeSceneProfileStep::Item(row))
+    }
+    pub(in crate::canonical_scene::store) fn next_origin(
+        &mut self,
+    ) -> Option<NodeSceneProfileOrigin> {
+        let row = self.tables.state.source_origins.get(self.next_origin)?;
+        self.next_origin += 1;
+        Some(NodeSceneProfileOrigin {
             owner: row.owner,
-            attachment_offset,
-            attachments: NodeSceneProfileProvenanceIndices::new(self.tables.profile, attachments),
-        }))
+            source: row.source as usize,
+        })
     }
-
     pub(in crate::canonical_scene::store) fn next_metadata_entry(
         &mut self,
     ) -> NodeSceneSemanticResult<Option<NodeSceneProfileMetadataEntry<'scene>>> {
         self.metadata.next(self.tables.state, self.tables.metadata)
     }
-
     pub(in crate::canonical_scene::store) fn finish(self) -> NodeSceneSemanticResult<()> {
-        // Observing End also closes each domain's segment totals, including empty domains.
-        if !self.resources.finished
-            || !self.sources.finished
-            || !self.provenance.finished
-            || !self.evidence.finished
-            || self.next_operation != self.operation_count()
+        if self.next_resource != self.resource_count()
+            || self.next_source != self.source_count()
+            || self.next_origin != self.origin_count()
         {
             return Err(invariant(
-                "profile cursor ended before all lineage rows were exhausted",
-            ));
-        }
-        if self.next_owner != self.owner_count() || self.next_attachment != self.attachment_count()
-        {
-            return Err(invariant(
-                "profile cursor ended before all owners and attachments were exhausted",
+                "profile cursor ended before real source rows were exhausted",
             ));
         }
         self.metadata
             .finish(self.tables.state, self.tables.metadata)
     }
-
-    #[cfg(test)]
-    pub(in crate::canonical_scene::store) const fn decoded_lineage_rows_for_test(
-        &self,
-    ) -> [usize; 4] {
-        [
-            self.resources.decoded_rows,
-            self.sources.decoded_rows,
-            self.provenance.decoded_rows,
-            self.evidence.decoded_rows,
-        ]
-    }
-
-    #[cfg(test)]
-    pub(in crate::canonical_scene::store) const fn lineage_segment_checkpoints_for_test(
-        &self,
-    ) -> [usize; 4] {
-        [
-            self.resources.segment_checkpoints,
-            self.sources.segment_checkpoints,
-            self.provenance.segment_checkpoints,
-            self.evidence.segment_checkpoints,
-        ]
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::canonical_scene::store) struct NodeSceneProfileOwner<'scene> {
-    owner: CanonicalProfileOwner,
-    attachment_offset: usize,
-    attachments: NodeSceneProfileProvenanceIndices<'scene>,
-}
-
-impl<'scene> NodeSceneProfileOwner<'scene> {
-    pub(in crate::canonical_scene::store) const fn owner(self) -> CanonicalProfileOwner {
-        self.owner
-    }
-
-    pub(in crate::canonical_scene::store) const fn attachment_offset(self) -> usize {
-        self.attachment_offset
-    }
-
-    pub(in crate::canonical_scene::store) const fn attachments(
-        self,
-    ) -> NodeSceneProfileProvenanceIndices<'scene> {
-        self.attachments
-    }
+pub(in crate::canonical_scene::store) struct NodeSceneProfileOrigin {
+    pub(in crate::canonical_scene::store) owner: CanonicalProfileOwner,
+    pub(in crate::canonical_scene::store) source: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -691,130 +307,12 @@ impl<'scene> NodeSceneProfileSource<'scene> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::canonical_scene::store) enum NodeSceneProfileOperationKind<'scene> {
-    Generated,
-    Default,
-    Normalize,
-    Repair,
-    Split,
-    Merge,
-    Convert,
-    Transform,
-    Optimize,
-    Namespaced(&'scene str),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::canonical_scene::store) struct NodeSceneProfileOperation<'scene> {
-    index: usize,
-    kind: NodeSceneProfileOperationKind<'scene>,
-    options_digest: NodeSceneProfileDigest<'scene>,
-    evidence_offset: usize,
-    evidence_count: usize,
-}
-
-impl<'scene> NodeSceneProfileOperation<'scene> {
-    pub(in crate::canonical_scene::store) const fn index(self) -> usize {
-        self.index
-    }
-
-    pub(in crate::canonical_scene::store) const fn kind(
-        self,
-    ) -> NodeSceneProfileOperationKind<'scene> {
-        self.kind
-    }
-
-    pub(in crate::canonical_scene::store) const fn options_digest(
-        self,
-    ) -> NodeSceneProfileDigest<'scene> {
-        self.options_digest
-    }
-
-    pub(in crate::canonical_scene::store) const fn evidence_offset(self) -> usize {
-        self.evidence_offset
-    }
-
-    pub(in crate::canonical_scene::store) const fn evidence_count(self) -> usize {
-        self.evidence_count
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::canonical_scene::store) enum NodeSceneProfileProvenanceKind<'scene> {
-    Source { source: usize },
-    Operation(NodeSceneProfileOperation<'scene>),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::canonical_scene::store) struct NodeSceneProfileProvenance<'scene> {
-    index: usize,
-    depth: usize,
-    parent_offset: usize,
-    parents: NodeSceneProfileProvenanceIndices<'scene>,
-    kind: NodeSceneProfileProvenanceKind<'scene>,
-}
-
-impl<'scene> NodeSceneProfileProvenance<'scene> {
-    pub(in crate::canonical_scene::store) const fn index(self) -> usize {
-        self.index
-    }
-
-    pub(in crate::canonical_scene::store) const fn depth(self) -> usize {
-        self.depth
-    }
-
-    pub(in crate::canonical_scene::store) const fn parent_offset(self) -> usize {
-        self.parent_offset
-    }
-
-    pub(in crate::canonical_scene::store) const fn parents(
-        self,
-    ) -> NodeSceneProfileProvenanceIndices<'scene> {
-        self.parents
-    }
-
-    pub(in crate::canonical_scene::store) const fn kind(
-        self,
-    ) -> NodeSceneProfileProvenanceKind<'scene> {
-        self.kind
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::canonical_scene::store) struct NodeSceneProfileEvidence<'scene> {
-    index: usize,
-    code: &'scene str,
-    occurrence_count: u64,
-    digest: Option<NodeSceneProfileDigest<'scene>>,
-}
-
-impl<'scene> NodeSceneProfileEvidence<'scene> {
-    pub(in crate::canonical_scene::store) const fn index(self) -> usize {
-        self.index
-    }
-
-    pub(in crate::canonical_scene::store) const fn code(self) -> &'scene str {
-        self.code
-    }
-
-    pub(in crate::canonical_scene::store) const fn occurrence_count(self) -> u64 {
-        self.occurrence_count
-    }
-
-    pub(in crate::canonical_scene::store) const fn digest(
-        self,
-    ) -> Option<NodeSceneProfileDigest<'scene>> {
-        self.digest
-    }
-}
-
 fn read_resource<'scene>(
-    segment: &'scene StoredProfileSegment,
+    payloads: &'scene SourcePayloads,
     row: usize,
     resource: &'scene StoredResource,
 ) -> NodeSceneSemanticResult<NodeSceneProfileResource<'scene>> {
-    let text = segment.lineage.as_ref().text.as_str();
+    let text = payloads.text.as_str();
     let stability = match resource.stability {
         StoredResourceStability::Stable {
             owner,
@@ -830,25 +328,24 @@ fn read_resource<'scene>(
         }
     };
     Ok(NodeSceneProfileResource {
-        index: checked_add(segment.prefixes.resources, row)?,
+        index: row,
         identity: read_text(text, resource.identity)?,
         stability,
     })
 }
 
 fn read_source<'scene>(
-    segment: &'scene StoredProfileSegment,
+    payloads: &'scene SourcePayloads,
     row: usize,
     source: &'scene StoredSource,
 ) -> NodeSceneSemanticResult<NodeSceneProfileSource<'scene>> {
-    let lineage = segment.lineage.as_ref();
     let resource = index(source.resource)?;
-    if resource >= checked_add(segment.prefixes.resources, lineage.resources.len())? {
+    if resource >= payloads.resources.len() {
         return Err(invariant(
             "validated profile source is outside resource space",
         ));
     }
-    let text = lineage.text.as_str();
+    let text = payloads.text.as_str();
     let locator = match source.locator {
         StoredSourceLocator::Indexed { kind, index } => {
             SourceObjectLocatorRef::Indexed { kind, index }
@@ -865,7 +362,7 @@ fn read_source<'scene>(
         },
     };
     Ok(NodeSceneProfileSource {
-        index: checked_add(segment.prefixes.sources, row)?,
+        index: row,
         resource,
         format: read_text(text, source.format)?,
         locator,
@@ -883,105 +380,6 @@ fn read_source<'scene>(
     })
 }
 
-fn read_provenance<'scene>(
-    profile: &'scene ProfileStorage,
-    segment: &'scene StoredProfileSegment,
-    row: usize,
-    provenance: &'scene StoredProvenance,
-) -> NodeSceneSemanticResult<NodeSceneProfileProvenance<'scene>> {
-    let lineage = segment.lineage.as_ref();
-    let parents = provenance
-        .parents
-        .get(&lineage.parents)
-        .ok_or_else(|| invariant("validated profile provenance parent range is unreadable"))?;
-    let depth = index(provenance.depth)?;
-    let kind = match provenance.kind {
-        StoredProvenanceKind::Source(source) => {
-            let source = index(source)?;
-            if depth == 0
-                || parents.is_empty() != (depth == 1)
-                || source >= checked_add(segment.prefixes.sources, lineage.sources.len())?
-            {
-                return Err(invariant(
-                    "validated source provenance node is inconsistent",
-                ));
-            }
-            NodeSceneProfileProvenanceKind::Source { source }
-        }
-        StoredProvenanceKind::Operation(operation) => {
-            if depth == 0 {
-                return Err(invariant("validated operation provenance depth is zero"));
-            }
-            NodeSceneProfileProvenanceKind::Operation(read_operation(segment, index(operation)?)?)
-        }
-    };
-    Ok(NodeSceneProfileProvenance {
-        index: checked_add(segment.prefixes.provenance, row)?,
-        depth,
-        parent_offset: checked_add(segment.prefixes.parents, provenance.parents.start())?,
-        parents: NodeSceneProfileProvenanceIndices::new(profile, parents),
-        kind,
-    })
-}
-
-fn read_operation<'scene>(
-    segment: &'scene StoredProfileSegment,
-    row: usize,
-) -> NodeSceneSemanticResult<NodeSceneProfileOperation<'scene>> {
-    let lineage = segment.lineage.as_ref();
-    let operation = lineage
-        .operations
-        .get(row)
-        .ok_or_else(|| invariant("validated profile operation row is unreadable"))?;
-    let kind = match operation.kind {
-        StoredOperationKind::Generated => NodeSceneProfileOperationKind::Generated,
-        StoredOperationKind::Default => NodeSceneProfileOperationKind::Default,
-        StoredOperationKind::Normalize => NodeSceneProfileOperationKind::Normalize,
-        StoredOperationKind::Repair => NodeSceneProfileOperationKind::Repair,
-        StoredOperationKind::Split => NodeSceneProfileOperationKind::Split,
-        StoredOperationKind::Merge => NodeSceneProfileOperationKind::Merge,
-        StoredOperationKind::Convert => NodeSceneProfileOperationKind::Convert,
-        StoredOperationKind::Transform => NodeSceneProfileOperationKind::Transform,
-        StoredOperationKind::Optimize => NodeSceneProfileOperationKind::Optimize,
-        StoredOperationKind::Namespaced(name) => {
-            NodeSceneProfileOperationKind::Namespaced(read_text(&lineage.text, name)?)
-        }
-    };
-    let evidence = operation
-        .evidence
-        .checked(lineage.evidence.len())
-        .ok_or_else(|| invariant("validated profile operation evidence range is unreadable"))?;
-    Ok(NodeSceneProfileOperation {
-        index: checked_add(segment.prefixes.operations, row)?,
-        kind,
-        options_digest: NodeSceneProfileDigest {
-            algorithm: operation.options.algorithm(),
-            bytes: operation.options.as_bytes(),
-        },
-        evidence_offset: checked_add(segment.prefixes.evidence, evidence.start)?,
-        evidence_count: operation.evidence.len(),
-    })
-}
-
-fn read_evidence<'scene>(
-    segment: &'scene StoredProfileSegment,
-    row: usize,
-    evidence: &'scene StoredOperationEvidence,
-) -> NodeSceneSemanticResult<NodeSceneProfileEvidence<'scene>> {
-    Ok(NodeSceneProfileEvidence {
-        index: checked_add(segment.prefixes.evidence, row)?,
-        code: read_text(&segment.lineage.as_ref().text, evidence.code)?,
-        occurrence_count: evidence.occurrences.get(),
-        digest: evidence
-            .digest
-            .as_ref()
-            .map(|digest| NodeSceneProfileDigest {
-                algorithm: digest.algorithm(),
-                bytes: digest.as_bytes(),
-            }),
-    })
-}
-
 fn read_text(text: &str, range: TextRange) -> NodeSceneSemanticResult<&str> {
     range
         .get_str(text)
@@ -989,27 +387,6 @@ fn read_text(text: &str, range: TextRange) -> NodeSceneSemanticResult<&str> {
         .ok_or_else(|| invariant("validated profile text range is unreadable or empty"))
 }
 
-fn checked_add(left: usize, right: usize) -> NodeSceneSemanticResult<usize> {
-    left.checked_add(right)
-        .ok_or_else(|| invariant("validated profile count overflows"))
-}
-
 fn index(value: u32) -> NodeSceneSemanticResult<usize> {
     usize::try_from(value).map_err(|_| invariant("validated profile index does not fit usize"))
-}
-
-fn require_owner_order(
-    row: usize,
-    owner: CanonicalProfileOwner,
-    previous: Option<CanonicalProfileOwner>,
-) -> NodeSceneSemanticResult<()> {
-    if row == 0 && owner != CanonicalProfileOwner::Scene
-        || row == 1 && owner != CanonicalProfileOwner::SyntheticRoot
-        || row > 1 && previous.is_none_or(|previous| owner <= previous)
-    {
-        return Err(invariant(
-            "validated profile owners are not canonically ordered",
-        ));
-    }
-    Ok(())
 }

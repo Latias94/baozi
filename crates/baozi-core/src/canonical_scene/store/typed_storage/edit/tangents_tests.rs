@@ -366,7 +366,10 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
         );
         for source_row in 0..source.attributes.len() as u32 {
             let destination = plan.output_attribute(source_row).unwrap();
-            assert_eq!(plan.source_attribute(destination), Some(source_row));
+            assert_eq!(
+                super::source_attribute_for_output(plan, destination),
+                Some(source_row)
+            );
             if destination == 5 {
                 continue;
             }
@@ -665,7 +668,7 @@ fn sparse_f64_is_shared_through_tangent_addition_and_replacement() {
         .unwrap();
         let output_row = plan.output_attribute(source_row as u32).unwrap() as usize;
         assert_eq!(
-            plan.source_attribute(output_row as u32),
+            super::source_attribute_for_output(plan, output_row as u32),
             Some(source_row as u32)
         );
         let mut operation = derived(&source.lineage);

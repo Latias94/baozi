@@ -7,17 +7,16 @@ use baozi_import::authoring::{
     AuthoredTransform, AuthoringRange, ContentDigest, CustomAttributeSemantic,
     DeformationAuthoringBatch, FormatId, GeometryAttributeAuthoring, GeometryAuthoringBatch,
     GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring,
-    GeometryTopologyAuthoring, InfluenceAuthoring, InfluenceRowsAuthoring, LineageAuthoringBatch,
-    LogicalMeshLocalId, LogicalMorphAuthoring, Mat4, MeshInstanceDeformationAuthoring,
-    MetadataAuthoringBatch, MorphDeltaAuthoring, MorphDeltaPayloadAuthoring,
-    MorphTargetDefinitionAuthoring, MorphTargetIdentity, NodeAuthoringBatch, NodeAuthoringNode,
-    NodeLocalId, ObservedResourceAuthoring, OwnerProvenanceAuthoring, Presence,
-    PrimitiveDeformationAuthoring, PrimitiveMorphTargetAuthoring, ProfileAuthoringBatch,
-    ProfileOwner, ProvenanceLocalId, ProvenanceNodeAuthoring, ResourceIdentity,
+    GeometryTopologyAuthoring, InfluenceAuthoring, InfluenceRowsAuthoring, LogicalMeshLocalId,
+    LogicalMorphAuthoring, Mat4, MeshInstanceDeformationAuthoring, MetadataAuthoringBatch,
+    MorphDeltaAuthoring, MorphDeltaPayloadAuthoring, MorphTargetDefinitionAuthoring,
+    MorphTargetIdentity, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId,
+    ObservedResourceAuthoring, Presence, PrimitiveDeformationAuthoring,
+    PrimitiveMorphTargetAuthoring, ProfileAuthoringBatch, ProfileOwner, ResourceIdentity,
     ResourceIdentityLocalId, ResourceSnapshotAuthoring, SceneAuthoringBatch, SceneSpace,
     SessionOpaqueReason, SkinAuthoring, SkinLocalId, SkinMatrixSpaces, SourceIdentityAuthoring,
-    SourceIdentityLocalId, SourceObjectKind, SourceObjectLocator, SpatialAuthoringBatch,
-    StaticSceneBuilder,
+    SourceIdentityLocalId, SourceObjectKind, SourceObjectLocator, SourceOriginAuthoring,
+    SpatialAuthoringBatch, StaticSceneBuilder,
 };
 use baozi_import::{
     CapabilityStatus, CompiledOptions, DetectionOutcome, DetectionResult, DetectionScope, Format,
@@ -513,24 +512,10 @@ fn submit_deformed(
                     0xff, 0x61, 0xf2, 0x00, 0x15, 0xad,
                 ])),
         ];
-    let provenance = [ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(
-        0,
-    ))];
-    let attachment = [ProvenanceLocalId::new(0)];
-    let mut owners = vec![ProfileOwner::Scene, ProfileOwner::SyntheticRoot];
-    owners.extend((0..4).map(|index| ProfileOwner::Node(NodeLocalId::new(index))));
-    owners.extend((0..2).map(ProfileOwner::LogicalMesh));
-    owners.extend((0..3).map(ProfileOwner::Primitive));
-    owners.extend((0..attributes.len() as u32).map(ProfileOwner::Attribute));
-    owners.extend((0..2).map(ProfileOwner::MeshInstance));
-    owners.extend((0..2).map(ProfileOwner::Skin));
-    owners.extend((0..5).map(ProfileOwner::MorphDefinition));
-    // Primitive 0 has four delta rows, primitive 1 three, and primitive 2 one.
-    owners.extend((0..8).map(ProfileOwner::MorphDelta));
-    let owners: Vec<_> = owners
-        .into_iter()
-        .map(|owner| OwnerProvenanceAuthoring::new(owner, &attachment))
-        .collect();
+    let origins = [SourceOriginAuthoring::new(
+        ProfileOwner::Scene,
+        SourceIdentityLocalId::new(0),
+    )];
     let snapshots = [ResourceSnapshotAuthoring::snapshotted(
         context.primary_bytes(),
     )];
@@ -547,11 +532,9 @@ fn submit_deformed(
             &instance_deformations,
         ),
         AnimationAuthoringBatch::empty(),
-        ProfileAuthoringBatch::new(
-            LineageAuthoringBatch::new(&resources, &sources, &provenance, &owners),
-            MetadataAuthoringBatch::empty(),
-        )
-        .with_resource_snapshots(&snapshots),
+        ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::empty())
+            .with_source_origins(&origins)
+            .with_resource_snapshots(&snapshots),
     ))
 }
 

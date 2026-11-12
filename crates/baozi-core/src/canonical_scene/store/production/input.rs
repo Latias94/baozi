@@ -4,8 +4,8 @@ pub(in crate::canonical_scene::store) mod animation;
 pub(in crate::canonical_scene::store) mod appearance;
 pub(in crate::canonical_scene::store) mod deformation;
 pub(in crate::canonical_scene::store) mod geometry;
-pub(in crate::canonical_scene::store) mod lineage;
 pub(in crate::canonical_scene::store) mod metadata;
+pub(in crate::canonical_scene::store) mod source;
 pub(in crate::canonical_scene::store) mod spatial;
 
 /// Distinguishes an absent source field from a present value, including an empty slice.
@@ -136,31 +136,41 @@ pub struct NodeAuthoringBatch<'a> {
     nodes: &'a [NodeAuthoringNode<'a>],
 }
 
-/// Source identity, lineage, descriptive metadata, and transient resource snapshots for one
-/// canonical Scene batch.
-///
-/// Metadata may be empty, but the lineage batch must still cover the Scene, synthetic root, and
-/// every canonical owner admitted by the other authoring domains. Resource snapshots are
-/// authoring-only input: canonical publication retains owned payload bytes and profile lineage,
-/// not this transient table.
+/// Real source identities, optional direct origins, descriptive metadata and resource snapshots.
 #[derive(Debug, Clone, Copy)]
 pub struct ProfileAuthoringBatch<'a> {
-    lineage: lineage::LineageAuthoringBatch<'a>,
+    resources: &'a [source::ObservedResourceAuthoring<'a>],
+    source_identities: &'a [source::SourceIdentityAuthoring<'a>],
+    source_origins: &'a [source::SourceOriginAuthoring],
     metadata: metadata::MetadataAuthoringBatch<'a>,
     resource_snapshots: &'a [ResourceSnapshotAuthoring<'a>],
 }
 
 impl<'a> ProfileAuthoringBatch<'a> {
     pub const fn empty() -> Self {
-        Self::new(
-            lineage::LineageAuthoringBatch::new(&[], &[], &[], &[]),
-            metadata::MetadataAuthoringBatch::empty(),
-        )
+        Self::new(&[], &[], metadata::MetadataAuthoringBatch::empty())
     }
 
-    /// Returns the transient snapshots in producer resource order.
-    pub const fn snapshots(self) -> &'a [ResourceSnapshotAuthoring<'a>] {
-        self.resource_snapshots
+    pub const fn new(
+        resources: &'a [source::ObservedResourceAuthoring<'a>],
+        source_identities: &'a [source::SourceIdentityAuthoring<'a>],
+        metadata: metadata::MetadataAuthoringBatch<'a>,
+    ) -> Self {
+        Self {
+            resources,
+            source_identities,
+            source_origins: &[],
+            metadata,
+            resource_snapshots: &[],
+        }
+    }
+
+    pub const fn with_source_origins(
+        mut self,
+        origins: &'a [source::SourceOriginAuthoring],
+    ) -> Self {
+        self.source_origins = origins;
+        self
     }
 
     pub const fn with_metadata(mut self, metadata: metadata::MetadataAuthoringBatch<'a>) -> Self {
@@ -168,42 +178,35 @@ impl<'a> ProfileAuthoringBatch<'a> {
         self
     }
 
-    pub const fn new(
-        lineage: lineage::LineageAuthoringBatch<'a>,
-        metadata: metadata::MetadataAuthoringBatch<'a>,
-    ) -> Self {
-        Self {
-            lineage,
-            metadata,
-            resource_snapshots: &[],
-        }
-    }
-
-    /// Injects transient bytes captured by the owning import session.
-    ///
-    /// Rows are positionally aligned with the profile resource table. They are consumed only to
-    /// resolve same-session image references during materialization and never enter the retained
-    /// profile or expose resource locators as canonical appearance semantics.
+    /// Injects transient session bytes for same-session image resolution.
     pub const fn with_resource_snapshots(
         mut self,
-        resource_snapshots: &'a [ResourceSnapshotAuthoring<'a>],
+        snapshots: &'a [ResourceSnapshotAuthoring<'a>],
     ) -> Self {
-        self.resource_snapshots = resource_snapshots;
+        self.resource_snapshots = snapshots;
         self
     }
 
-    pub const fn lineage(self) -> lineage::LineageAuthoringBatch<'a> {
-        self.lineage
+    pub const fn resources(self) -> &'a [source::ObservedResourceAuthoring<'a>] {
+        self.resources
     }
-
+    pub const fn source_identities(self) -> &'a [source::SourceIdentityAuthoring<'a>] {
+        self.source_identities
+    }
+    pub const fn source_origins(self) -> &'a [source::SourceOriginAuthoring] {
+        self.source_origins
+    }
     pub const fn metadata(self) -> metadata::MetadataAuthoringBatch<'a> {
         self.metadata
+    }
+    pub const fn snapshots(self) -> &'a [ResourceSnapshotAuthoring<'a>] {
+        self.resource_snapshots
     }
 
     pub(in crate::canonical_scene::store) const fn resource_snapshots(
         self,
     ) -> ResourceSnapshotAuthoringTable<'a> {
-        ResourceSnapshotAuthoringTable::new(self.lineage.resources().len(), self.resource_snapshots)
+        ResourceSnapshotAuthoringTable::new(self.resources.len(), self.resource_snapshots)
     }
 }
 
@@ -270,8 +273,7 @@ impl<'a> ResourceSnapshotAuthoringTable<'a> {
 /// The store accepts this aggregate as a unit so admission, validation, and
 /// publication cannot observe a node graph without its spatial foundation or
 /// the appearance, geometry, deformation, and animation domains that qualify
-/// the same Scene, or without the profile that accounts for every canonical
-/// owner's source identity, lineage, and metadata.
+/// the same Scene, or without its source identities and metadata.
 #[derive(Debug, Clone, Copy)]
 pub struct SceneAuthoringBatch<'a> {
     spatial: spatial::SpatialAuthoringBatch<'a>,

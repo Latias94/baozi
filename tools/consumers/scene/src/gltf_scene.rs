@@ -157,12 +157,7 @@ pub(crate) fn verify_gltf(importer: &Importer) -> Result<(), Box<dyn std::error:
     }
     assert_scene(external.scene());
     assert_eq!(io.opens.load(std::sync::atomic::Ordering::Relaxed), 3);
-    assert_eq!(
-        external
-            .resources()
-            .acquired().len(),
-        3
-    );
+    assert_eq!(external.resources().acquired().len(), 3);
     assert!(matches!(
         external
             .scene()
@@ -578,6 +573,7 @@ fn assert_appearance(scene: &ValidatedScene) {
     assert_eq!(image.encoded_bytes(), PNG);
     assert_eq!(scene.image(image.id()).unwrap().encoded_bytes(), PNG);
     let sampler = textures[0].sampler();
+    assert!(!sampler.is_implicit_default());
     let state = sampler.state();
     assert_eq!(state.minification(), TexelFilter::Linear);
     assert_eq!(state.magnification(), TexelFilter::Nearest);

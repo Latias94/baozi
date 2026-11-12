@@ -18,7 +18,6 @@ pub(super) fn plan<'a, D, C: TypedStorageBuildControl<Error = StoreRuntimeError<
     input: &'a ValidatedScene,
     replacements: &'a [SceneGeometryReplacement<'a>],
     scratch: SceneGeometryPlanScratch<'a>,
-    digest: OptionsDigest,
     control: &mut C,
 ) -> Result<(EditStoragePlan<'a>, BoundPendingNodeSceneEdit<'a>), SceneEditRejection<D>> {
     if replacements.is_empty() {
@@ -133,13 +132,12 @@ pub(super) fn plan<'a, D, C: TypedStorageBuildControl<Error = StoreRuntimeError<
     let geometry =
         GeometrySelectionPlan::try_new(source.read_geometry(), replacements, scratch, control)
             .map_err(map_build)?;
-    let pending =
-        BoundPendingNodeSceneEdit::try_selected_geometry(source, geometry, digest, &mut || {
-            control
-                .run_unit(|| ())
-                .map_err(NodeSceneEditPlanError::from)
-        })
-        .map_err(map_plan)?;
+    let pending = BoundPendingNodeSceneEdit::try_selected_geometry(source, geometry, &mut || {
+        control
+            .run_unit(|| ())
+            .map_err(NodeSceneEditPlanError::from)
+    })
+    .map_err(map_plan)?;
     Ok((EditStoragePlan::Selection(geometry), pending))
 }
 

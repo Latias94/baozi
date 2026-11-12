@@ -51,7 +51,7 @@ Status values: `Supported`, `Partial`, `ParsedLossy`, `IgnoredWithDiagnostic`, `
   including UV/normal seams and smoothing groups, through retained origin relations.
 - Attribute projection: positions are compacted per primitive by source position index, while UV and normal source tables are projected in element-corner order as Corner-domain attributes. UV or normal seams remain distinguishable without duplicating shared positions. Complete elements with different optional-channel presence or UV width start separate ordered partitions and need no loss permission. Missing and present values within the same element remain a partial-channel boundary: the sparse attribute representation supplies defaults rather than preserving absent corner values, so retaining the rest of that element requires explicit loss authorization for its incomplete channel.
 - Partial attribute loss: `LossPolicy::preserve_or_fail().allow(ImportLossKind::SourceSemanticLoss)` permits omitting each incomplete UV or normal channel while retaining positions, topology, and any complete channel. Each omitted channel records `SourceSemanticLoss` evidence with disposition `Applied` and its own code, `obj.partial_texcoord_channel` or `obj.partial_normal_channel`. Without authorization, the first incomplete channel records `RejectedByLossPolicy` evidence and terminates import. Diagnostics identify the affected channel at `/segments/{index}/attributes/texcoord` or `/segments/{index}/attributes/normal`; the typed loss subject is the source mesh. These are source-semantic omissions, independent of text recovery and conformance policy.
-- Object identity and partitions: every `o` declaration creates a new source object ordinal, including repeated display names. Each object with geometry produces one logical mesh, node, and placement. Empty declarations produce no empty mesh and do not renumber later source objects. Adjacent records combine only when object, topology, material, and channel state agree; a red→blue→red material sequence remains three ordered primitives. Without an `o`, the first geometry record creates an implicit object. Mesh metadata retains `obj:object` when named and `obj:ordinal`; mesh, placement, node, primitive, and attribute provenance identifies that source object.
+- Object identity and partitions: every `o` declaration creates a new source object ordinal, including repeated display names. Each object with geometry produces one logical mesh, node, and placement. Empty declarations produce no empty mesh and do not renumber later source objects. Adjacent records combine only when object, topology, material, and channel state agree; a red→blue→red material sequence remains three ordered primitives. Without an `o`, the first geometry record creates an implicit object. Mesh metadata retains `obj:object` when named and `obj:ordinal`; logical-mesh and primitive direct origins identify that source object.
 - Groups: `g` does not create a mesh, node, or primitive partition. Overlapping memberships retain their source text in primitive metadata runs: `obj:group0_names`, `obj:group0_start`, and `obj:group0_count`, then subsequent numbered runs. Start/count refer to elements within that primitive; an empty `g` clears membership. Files with no group statements do not gain invented group metadata.
 - Point/line handling: point-only, line-only, and mixed objects import directly without semantic-loss permission. Point records require at least one valid position index. Line records require at least two valid position or position/texture-coordinate references. Each polyline becomes its own adjacent edge pairs: `l 1 2 3` yields `(1, 2)` and `(2, 3)`. Separate line statements never gain a connecting edge. Positive and negative references resolve against the source tables at that statement. Missing vertices, zero/out-of-range indices, malformed integers, point texture suffixes, empty line texture suffixes, and normal-index suffixes remain format errors. Other line/free-form dialects remain outside this bounded profile. A file with no retained primitive records fails with `obj.empty_geometry`.
 
@@ -142,7 +142,7 @@ definition are not merged into the replacement. Missing ambient/specular factors
 
 Each material owns at most one effective binding per admitted role. The last admitted map
 statement for that role replaces the entire earlier map, including path, transform, sampler,
-strength, source key, source text, and statement provenance. `bump` and `map_bump` replace the
+strength, source key, source text, and direct statement origin. `bump` and `map_bump` replace the
 same Height slot. Surviving bindings follow their effective statements' source order; replacing
 an earlier role moves it after intervening bindings. Discarded maps are not acquired. Syntax and
 recognized semantic omissions are still checked as each source statement is parsed.
@@ -170,11 +170,11 @@ share one encoded image, while each usage retains its own role, sampler, transfo
 Repeated references share the session's cached snapshot/open. Equal raw relative paths in different
 MTL origins do not identify the same image, and equal bytes from distinct resources are not merged.
 
-Public provenance identifies each material's declaring MTL with a `Material` locator whose index
+The material's direct origin identifies its declaring MTL with a `Material` locator whose index
 is the one-based `newmtl` line. Each binding, texture, and sampler identifies its declaring MTL
-with a `Statement` locator whose index is the one-based effective map line. Image provenance
-identifies the acquired image resource. Resource snapshots and default document coverage come
-from `ParseContext::resource` and the common authoring completion path.
+with a `Statement` locator whose index is the one-based effective map line. Actual image
+resources and immutable snapshots come from `ParseContext::resource` and the common
+authoring completion path. Generated or undefined objects have no invented origin.
 
 ### Texture Options
 
@@ -307,6 +307,6 @@ Once an MTL snapshot is available, it is parsed under the same text, resource, a
 | --- | --- | --- | --- |
 | hand-authored in tests | triangles, quads, N-gons, separate indices, materials, sidecars, malformed input, limits | Baozi project license | direct assertions and `SceneSnapshot` support |
 | `mixed_primitives.rs`, `vertex_colors.rs`, `object_identity.rs` | ordered mixed topology, independent line statements, complete-element channel partitions, RGB/RGBA presence, repeated object names, group ranges, and source ordinals | Baozi project license; independently authored fixture bytes | borrowed typed Scene assertions |
-| `texture_roles.rs`, `material_sources.rs` | four typed MTL roles, signed Height strength, map/material replacement, shared images and physical opens, declaring MTL paths and statement provenance | Baozi project license; independently authored fixture bytes | borrowed typed Scene, IO-count, and report-evidence assertions |
+| `texture_roles.rs`, `material_sources.rs` | four typed MTL roles, signed Height strength, map/material replacement, shared images and physical opens, declaring MTL paths and direct statement origin | Baozi project license; independently authored fixture bytes | borrowed typed Scene, IO-count, and report-evidence assertions |
 | `mtl_semantics.rs`, `geometry_loss.rs` | typed UV transforms, sampler/factor defaults, named UV sampling profile, finite zero/extreme transform components, full-definition replacement, and each recognized omission/conformance branch | Baozi project license; independently authored fixture bytes | borrowed typed Scene assertions and bounded report evidence |
 | `fuzz/corpus/obj_import/*` | seed inputs for sanitizer fuzzing | Baozi project license | fuzz target corpus |

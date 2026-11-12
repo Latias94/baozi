@@ -354,3 +354,15 @@ a compatibility freeze; no second encoder or migration reader is retained.
 - Rationale: this closes an ambiguity inside the existing snapshot evidence concern and strengthens
   its compatibility boundary without moving ownership, reversing the selected digest design, or
   requiring a replacement ADR.
+
+### 2026-11-13: Source-facts snapshot revision 2
+
+ADR 0048 removes the unpublished semantic Source/Operation DAG, universal
+owner coverage and permanent edit history. The core-owned snapshot advances
+to revision 2 to encode actual resources, sources, optional direct origins,
+metadata and the sampler's implicit-default fact. It retains the existing
+snapshot domain and SHA-256 algorithm. Old revision-bound measurements remain
+historical evidence; no compatibility encoder or graph preview is retained.
+Actual independent source vectors and complete surviving semantic/lifetime
+checks qualify the new schema. Source-scope transcript and graph-only option
+families disappear with their operations rather than receiving fake new hashes.

@@ -85,7 +85,6 @@ dependencies = [
  "baozi-test-support",
  "base64",
  "serde_json",
- "sha2",
 ]
 
 [[package]]
@@ -158,7 +157,6 @@ dependencies = [
  "baozi-import",
  "baozi-io",
  "baozi-operation",
- "sha2",
  "thiserror",
  "tracing",
 ]

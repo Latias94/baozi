@@ -24,8 +24,6 @@ mod relation_limits;
 mod scene;
 mod spatial;
 
-const PROFILE_SOURCE_PROVENANCE: [ProvenanceLocalId; 1] = [ProvenanceLocalId::new(0)];
-
 fn expected_node_bytes(authored_nodes: usize, name_bytes: usize) -> u64 {
     use crate::canonical_scene::store::typed_storage::{NodeStorage, StoredNode, StoredNodeIndex};
     (std::mem::size_of::<NodeStorage>()
@@ -53,110 +51,29 @@ fn profile_fixture_vocabulary() -> &'static ProfileFixtureVocabulary {
 struct ProfileFixture {
     resources: [ObservedResourceAuthoring<'static>; 1],
     sources: [SourceIdentityAuthoring<'static>; 1],
-    provenance: [ProvenanceNodeAuthoring<'static>; 1],
-    owners: Vec<OwnerProvenanceAuthoring<'static>>,
+    origins: [SourceOriginAuthoring; 1],
 }
 
 impl ProfileFixture {
     fn batch(&self) -> ProfileAuthoringBatch<'_> {
         ProfileAuthoringBatch::new(
-            LineageAuthoringBatch::new(
-                &self.resources,
-                &self.sources,
-                &self.provenance,
-                &self.owners,
-            ),
+            &self.resources,
+            &self.sources,
             MetadataAuthoringBatch::empty(),
         )
+        .with_source_origins(&self.origins)
     }
 }
 
 fn profile_fixture(
-    spatial: SpatialAuthoringBatch<'_>,
-    nodes: NodeAuthoringBatch<'_>,
-    appearance: AppearanceAuthoringBatch<'_>,
-    geometry: GeometryAuthoringBatch<'_>,
-    deformation: DeformationAuthoringBatch<'_>,
-    animation: AnimationAuthoringBatch<'_>,
+    _spatial: SpatialAuthoringBatch<'_>,
+    _nodes: NodeAuthoringBatch<'_>,
+    _appearance: AppearanceAuthoringBatch<'_>,
+    _geometry: GeometryAuthoringBatch<'_>,
+    _deformation: DeformationAuthoringBatch<'_>,
+    _animation: AnimationAuthoringBatch<'_>,
 ) -> ProfileFixture {
     let vocabulary = profile_fixture_vocabulary();
-    let mut owners = vec![ProfileOwner::Scene, ProfileOwner::SyntheticRoot];
-    owners.extend(nodes.nodes().iter().enumerate().map(|(index, _)| {
-        ProfileOwner::Node(NodeLocalId::new(
-            u32::try_from(index).expect("test node index"),
-        ))
-    }));
-    owners.extend(indexed_profile_owners(
-        spatial.cameras().len(),
-        ProfileOwner::Camera,
-    ));
-    owners.extend(indexed_profile_owners(
-        spatial.lights().len(),
-        ProfileOwner::Light,
-    ));
-    owners.extend(indexed_profile_owners(
-        appearance.images().len(),
-        ProfileOwner::Image,
-    ));
-    owners.extend(indexed_profile_owners(
-        appearance.samplers().len(),
-        ProfileOwner::Sampler,
-    ));
-    owners.extend(indexed_profile_owners(
-        appearance.textures().len(),
-        ProfileOwner::Texture,
-    ));
-    owners.extend(indexed_profile_owners(
-        appearance.bindings().len(),
-        ProfileOwner::TextureBinding,
-    ));
-    owners.extend(indexed_profile_owners(
-        appearance.materials().len(),
-        ProfileOwner::Material,
-    ));
-    owners.extend(indexed_profile_owners(
-        geometry.logical_meshes().len(),
-        ProfileOwner::LogicalMesh,
-    ));
-    owners.extend(indexed_profile_owners(
-        geometry.primitives().len(),
-        ProfileOwner::Primitive,
-    ));
-    owners.extend(indexed_profile_owners(
-        geometry.attributes().len(),
-        ProfileOwner::Attribute,
-    ));
-    owners.extend(indexed_profile_owners(
-        geometry.mesh_instances().len(),
-        ProfileOwner::MeshInstance,
-    ));
-    owners.extend(indexed_profile_owners(
-        deformation.skins().len(),
-        ProfileOwner::Skin,
-    ));
-    owners.extend(indexed_profile_owners(
-        deformation.morph_target_definitions().len(),
-        ProfileOwner::MorphDefinition,
-    ));
-    let morph_delta_count = deformation
-        .primitives()
-        .iter()
-        .flat_map(|primitive| primitive.morph_targets())
-        .map(|target| target.deltas().len())
-        .sum();
-    owners.extend(indexed_profile_owners(
-        morph_delta_count,
-        ProfileOwner::MorphDelta,
-    ));
-    owners.extend(indexed_profile_owners(
-        animation.clips().len(),
-        ProfileOwner::AnimationClip,
-    ));
-    owners.extend(indexed_profile_owners(
-        animation.channels().len(),
-        ProfileOwner::AnimationChannel,
-    ));
-
     ProfileFixture {
         resources: [ObservedResourceAuthoring::session_opaque(
             &vocabulary.resource,
@@ -167,21 +84,11 @@ fn profile_fixture(
             &vocabulary.format,
             &vocabulary.locator,
         )],
-        provenance: [ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(
-            0,
-        ))],
-        owners: owners
-            .into_iter()
-            .map(|owner| OwnerProvenanceAuthoring::new(owner, &PROFILE_SOURCE_PROVENANCE))
-            .collect(),
+        origins: [SourceOriginAuthoring::new(
+            ProfileOwner::Scene,
+            SourceIdentityLocalId::new(0),
+        )],
     }
-}
-
-fn indexed_profile_owners(
-    len: usize,
-    owner: impl Fn(u32) -> ProfileOwner,
-) -> impl Iterator<Item = ProfileOwner> {
-    (0..len).map(move |index| owner(u32::try_from(index).expect("test profile owner index")))
 }
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]

@@ -1,11 +1,9 @@
 mod common;
 
-use baozi_core::ProvenanceKindRef;
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
     DiagnosticSeverity, ImportCause, ImportDimension, ImportFailure, ImportReport,
-    SceneValidationError, ScopeAbortCause, SourceObjectKind, SourceScopeDisposition,
-    SourceScopeEntityKind,
+    SceneValidationError, ScopeAbortCause, SourceObjectKind, SourceScopeEntityKind,
 };
 use common::{
     TestResult, assert_gltf_failure, assert_resource_limit, expected_error, import_assets,
@@ -326,7 +324,8 @@ fn later_set_strided_accessors_skip_padding_and_keep_exact_weight_bits() -> Test
 }
 
 #[test]
-fn sparse_normalized_later_sets_retain_values_and_complete_typed_provenance() -> TestResult<()> {
+fn sparse_normalized_later_sets_retain_values_source_inventory_and_direct_origin() -> TestResult<()>
+{
     // The mixed U8/U16 numerators are the exact-sum example in the pinned glTF spec.
     for (low_component, high_component, joint_component, low, high, expected_bits) in [
         (
@@ -458,27 +457,12 @@ fn sparse_normalized_later_sets_retain_values_and_complete_typed_provenance() ->
             ],
         );
 
-        let mut pending = scene
-            .owner_provenance(primitive.metadata_owner())?
-            .collect::<Vec<_>>();
-        assert!(!pending.is_empty());
-        let mut visited = Vec::new();
-        let mut sources = Vec::new();
-        while let Some(node) = pending.pop() {
-            if visited.contains(&node.id()) {
-                continue;
-            }
-            assert_eq!(node.id().generation(), scene.generation());
-            assert_eq!(scene.provenance(node.id())?, node);
-            visited.push(node.id());
-            assert!(visited.len() <= scene.provenance_node_count());
-            if let ProvenanceKindRef::Source(source) = node.kind() {
-                assert_eq!(source.generation(), scene.generation());
-                assert_eq!(source.resource().generation(), scene.generation());
-                sources.push(source);
-            }
-            pending.extend(node.parents());
-        }
+        let origin = scene.source_origin(primitive.metadata_owner())?.unwrap();
+        assert_eq!(
+            structural_locator(origin.locator()).map(source_coordinates),
+            Some((SourceObjectKind::Primitive, Some(0), 0))
+        );
+        assert_eq!(origin.generation(), scene.generation());
         for coordinates in [
             (SourceObjectKind::Primitive, Some(0), 0),
             (SourceObjectKind::Accessor, None, 4),
@@ -497,20 +481,14 @@ fn sparse_normalized_later_sets_retain_values_and_complete_typed_provenance() ->
                 })
                 .unwrap_or_else(|| panic!("missing higher-set source {coordinates:?}"));
             assert_eq!(source.resource().identity(), SOURCE);
-            assert!(
-                sources.contains(&source),
-                "primitive lost ancestry for {coordinates:?}"
-            );
+            assert_eq!(source.generation(), scene.generation());
         }
         for resource in [SOURCE, BASE, INDICES, VALUES] {
             let source = scene
                 .source_identities()
                 .find(|source| source.resource().identity() == resource)
                 .unwrap_or_else(|| panic!("missing source resource {resource}"));
-            assert!(
-                sources.contains(&source),
-                "primitive lost resource {resource}"
-            );
+            assert_eq!(source.generation(), scene.generation());
         }
     }
     Ok(())
@@ -1305,13 +1283,6 @@ fn selected_scene_omits_invalid_higher_sets_and_their_missing_external_buffer() 
         assert_eq!(record.counts(kind).selected(), selected);
         assert_eq!(record.counts(kind).omitted(), omitted);
     }
-    assert!(
-        record
-            .details()
-            .any(|detail| detail.kind() == SourceScopeEntityKind::Buffer
-                && detail.disposition() == SourceScopeDisposition::Omitted
-                && detail.identity() == "b1")
-    );
     let cells = report
         .ledger()
         .dimension(ImportDimension::InfluenceCells)

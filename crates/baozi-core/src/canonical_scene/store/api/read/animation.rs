@@ -124,7 +124,7 @@ impl<'s> AnimationChannelRef<'s> {
         Self {
             generation: scene.generation(),
             // Source ordinals may be non-contiguous or repeated across clips.
-            // Profile owners use the global retained row, independent of that provenance.
+            // Metadata and direct source origins use the global retained row.
             index: row as u32,
             channel: expect_validated(tables(scene).channel_at(row)),
         }

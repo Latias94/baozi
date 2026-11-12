@@ -348,6 +348,7 @@ pub struct Texture {
 pub struct Sampler {
     pub name: Option<String>,
     pub state: SamplerState,
+    pub is_implicit_default: bool,
 }
 
 #[derive(Debug)]
@@ -508,6 +509,7 @@ impl ApplicationAsset {
             samplers.push(Sampler {
                 name: None,
                 state: sampler.state(),
+                is_implicit_default: sampler.is_implicit_default(),
             });
         }
         let mut images = Vec::new();

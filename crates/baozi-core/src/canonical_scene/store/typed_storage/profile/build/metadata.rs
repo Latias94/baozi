@@ -7,9 +7,7 @@ use crate::canonical_scene::store::typed_storage::build::{
     count_work, finish, push,
 };
 use crate::canonical_scene::store::typed_storage::finite::FiniteScalar;
-use crate::canonical_scene::store::typed_storage::profile::construction::{
-    MetadataOwnerBucket, ProfileConstruction,
-};
+use crate::canonical_scene::store::typed_storage::profile::construction::ProfileConstruction;
 use crate::canonical_scene::store::typed_storage::profile::{
     CanonicalMetadataOwner, ProfileAuthoringSemanticError,
 };
@@ -62,7 +60,6 @@ impl MetadataStoragePlan {
     pub(in crate::canonical_scene::store) fn build<C: TypedStorageBuildControl>(
         self,
         construction: &ProfileConstruction<'_, '_>,
-        buckets: &mut [MetadataOwnerBucket],
         control: &mut C,
     ) -> ProfileBuildResult<(MetadataPayloads, u64, u64), C::Error> {
         let p = self.capacities;
@@ -76,50 +73,10 @@ impl MetadataStoragePlan {
             f32s: allocate(p[6])?,
         };
         let entries = construction.input.metadata().entries();
-        let source_count = u32::try_from(construction.input.lineage().source_identities().len())
-            .map_err(|_| TypedStorageBuildError::Invariant)?;
         for (index, entry) in entries.iter().copied().enumerate() {
-            semantic_unit(control, || {
-                let (owner, ordinal) =
-                    construction
-                        .owners
-                        .normalize_metadata(entry.owner(), source_count, index)?;
-                let bucket = buckets.get_mut(ordinal).ok_or(
-                    ProfileAuthoringSemanticError::AccountingOverflow {
-                        dimension: "metadata owner bucket",
-                    },
-                )?;
-                if let Some(previous) = bucket.last_input {
-                    let previous = previous as usize;
-                    match entries[previous].key().cmp(entry.key()) {
-                        std::cmp::Ordering::Less => {}
-                        std::cmp::Ordering::Equal => {
-                            return Err(ProfileAuthoringSemanticError::DuplicateMetadataKey {
-                                first: previous,
-                                duplicate: index,
-                            });
-                        }
-                        std::cmp::Ordering::Greater => {
-                            return Err(ProfileAuthoringSemanticError::MetadataKeyOrder {
-                                previous,
-                                entry: index,
-                                owner,
-                            });
-                        }
-                    }
-                }
-                bucket.count = bucket.count.checked_add(1).ok_or(
-                    ProfileAuthoringSemanticError::AccountingOverflow {
-                        dimension: "metadata owner entry count",
-                    },
-                )?;
-                bucket.last_input = Some(u32::try_from(index).map_err(|_| {
-                    ProfileAuthoringSemanticError::CountDomainTooLarge {
-                        collection: "metadata entries",
-                    }
-                })?);
-                Ok(())
-            })?;
+            let entry = control
+                .run_unit(|| entry)
+                .map_err(TypedStorageBuildError::Control)?;
             text(&mut pools.text, p[0], entry.key().as_str(), control)?;
             copy_value(&mut pools, p, entry.value(), index, control)?;
         }

@@ -93,6 +93,7 @@ fn uv1_affine_after_origin_mapping_and_unlit_inactive_closure() {
     });
     asset.samplers.push(Sampler {
         name: None,
+        is_implicit_default: false,
         state: SamplerState::CANONICAL_DEFAULT,
     });
     asset.materials[0].bindings.push(Binding {
@@ -210,6 +211,7 @@ fn zero_transmission_and_thickness_do_not_activate_bindings_or_image_uv_closure(
     });
     asset.samplers.push(Sampler {
         name: None,
+        is_implicit_default: false,
         state: SamplerState::CANONICAL_DEFAULT,
     });
     asset.textures.push(Texture {

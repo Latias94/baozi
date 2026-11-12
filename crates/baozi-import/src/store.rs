@@ -281,7 +281,7 @@ impl ImportStoreSessionOwner {
 pub(crate) fn scene_validation_limits(limits: &ResourceLimits) -> SceneValidationLimits {
     let count = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
     // Format graph counters cover source topology only. Canonical validation also counts
-    // profile, provenance, appearance, and deformation relations, so graph-specific limits
+    // profile, appearance, and deformation relations, so graph-specific limits
     // cannot be reused as the aggregate Scene edge/reference envelope. Every retained relation
     // consumes canonical payload bytes, making the payload-byte limit a conservative upper bound.
     let canonical_relations = limits.max_canonical_payload_bytes;
@@ -299,9 +299,6 @@ pub(crate) fn scene_validation_limits(limits: &ResourceLimits) -> SceneValidatio
         .with_max_nodes(count(limits.max_graph_nodes))
         .with_max_edges(canonical_relations)
         .with_max_depth(count(limits.max_graph_depth))
-        // Provenance has a separate DAG: generated/default nodes do not deepen the hierarchy.
-        // Every retained provenance step consumes canonical bytes and entity/work admission.
-        .with_max_provenance_depth(limits.max_canonical_payload_bytes)
         .with_max_entities(limits.max_canonical_payload_bytes)
         .with_max_references(canonical_relations)
         .with_max_payload_cells(payload_cells)
@@ -482,11 +479,9 @@ mod tests {
 
     use crate::authoring::{
         AnimationAuthoringBatch, AppearanceAuthoringBatch, AuthoredTransform,
-        DeformationAuthoringBatch, GeometryAuthoringBatch, LineageAuthoringBatch,
-        MetadataAuthoringBatch, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, NodeParent,
-        OperationKind, OptionsDigest, OwnerProvenanceAuthoring, Presence, ProfileAuthoringBatch,
-        ProfileOwner, ProvenanceLocalId, ProvenanceNodeAuthoring, ProvenanceOperationAuthoring,
-        SceneAuthoringBatch, SceneSpace, SpatialAuthoringBatch,
+        DeformationAuthoringBatch, GeometryAuthoringBatch, NodeAuthoringBatch, NodeAuthoringNode,
+        NodeLocalId, NodeParent, Presence, ProfileAuthoringBatch, SceneAuthoringBatch, SceneSpace,
+        SpatialAuthoringBatch,
     };
     use crate::store::ImportParserOutcome;
     use baozi_core::__scene_integration::integration::SceneConstruction;
@@ -536,7 +531,6 @@ mod tests {
         assert_eq!(scene.max_edges(), 1_024);
         assert_eq!(scene.max_references(), 1_024);
         assert_eq!(scene.max_depth(), 1);
-        assert_eq!(scene.max_provenance_depth(), 1_024);
     }
 
     fn start_store_owner(
@@ -655,22 +649,6 @@ mod tests {
         child_parent: NodeLocalId,
         action: impl for<'input> FnOnce(SceneConstruction<'input>) -> R,
     ) -> R {
-        let provenance = [ProvenanceLocalId::new(0)];
-        let operation_kind = OperationKind::Generated;
-        let provenance_nodes = [ProvenanceNodeAuthoring::operation(
-            ProvenanceOperationAuthoring::new(
-                &operation_kind,
-                OptionsDigest::sha256([0; 32]),
-                &[],
-                &[],
-            ),
-        )];
-        let owner_provenance = [
-            OwnerProvenanceAuthoring::new(ProfileOwner::Scene, &provenance),
-            OwnerProvenanceAuthoring::new(ProfileOwner::SyntheticRoot, &provenance),
-            OwnerProvenanceAuthoring::new(ProfileOwner::Node(NodeLocalId::new(0)), &provenance),
-            OwnerProvenanceAuthoring::new(ProfileOwner::Node(NodeLocalId::new(1)), &provenance),
-        ];
         let roots = [NodeLocalId::new(0)];
         let nodes = [
             NodeAuthoringNode::new(
@@ -693,10 +671,7 @@ mod tests {
             GeometryAuthoringBatch::empty(),
             DeformationAuthoringBatch::empty(),
             AnimationAuthoringBatch::empty(),
-            ProfileAuthoringBatch::new(
-                LineageAuthoringBatch::new(&[], &[], &provenance_nodes, &owner_provenance),
-                MetadataAuthoringBatch::empty(),
-            ),
+            ProfileAuthoringBatch::empty(),
         );
         let construction = SceneConstruction::try_new(input, SceneValidationLimits::default())
             .expect("the complete node-only batch must form one authority-free Scene construction");

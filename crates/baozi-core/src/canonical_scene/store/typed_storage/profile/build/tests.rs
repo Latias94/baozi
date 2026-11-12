@@ -3,15 +3,12 @@ use std::convert::Infallible;
 use super::super::owner::{ProfileOwnerCounts, ProfileOwnerLayout};
 use super::*;
 use crate::canonical_scene::store::production::{
-    CanonicalAuthoringControl, LineageAuthoringBatch, MetadataAuthoringBatch,
-    MetadataAuthoringEntry, ObservedResourceAuthoring, OwnerProvenanceAuthoring,
-    ProfileAuthoringBatch, ProfileOwner, ProvenanceLocalId, ProvenanceOperationAuthoring,
-    ResourceIdentityLocalId, SessionOpaqueReason, SourceIdentityAuthoring, SourceIdentityLocalId,
+    CanonicalAuthoringControl, MetadataAuthoringBatch, MetadataAuthoringEntry,
+    ProfileAuthoringBatch, ProfileOwner,
 };
 use crate::extension::{ExtensionArrayRef, ExtensionValueRef};
 use crate::namespaced::NamespacedName;
-use crate::provenance::{OptionsDigest, ResourceIdentity, SourceObjectKind};
-use crate::{FormatId, SceneValidationLimits, SceneValidationWork};
+use crate::{SceneValidationLimits, SceneValidationWork};
 
 #[derive(Default)]
 struct Measure;
@@ -114,10 +111,7 @@ fn metadata_payloads_follow_producer_order_and_descriptors_only_compute_ranges()
             ExtensionValueRef::U64(u64::MAX),
         ),
     ];
-    let input = ProfileAuthoringBatch::new(
-        LineageAuthoringBatch::new(&[], &[], &[], &[]),
-        MetadataAuthoringBatch::new(&entries),
-    );
+    let input = ProfileAuthoringBatch::new(&[], &[], MetadataAuthoringBatch::new(&entries));
     let construction = ProfileConstruction::measure(
         input,
         catalog(),
@@ -125,15 +119,9 @@ fn metadata_payloads_follow_producer_order_and_descriptors_only_compute_ranges()
         &mut Measure,
     )
     .unwrap();
-    let mut buckets = vec![
-        super::super::construction::MetadataOwnerBucket::default();
-        construction.bucket_plan().desired_capacity()
-    ];
     let plan = construction.metadata_plan();
     let mut control = Control::default();
-    let (payloads, _, _) = plan
-        .build(&construction, &mut buckets, &mut control)
-        .unwrap();
+    let (payloads, _, _) = plan.build(&construction, &mut control).unwrap();
     assert_eq!(
         payloads
             .f64s
@@ -145,13 +133,6 @@ fn metadata_payloads_follow_producer_order_and_descriptors_only_compute_ranges()
     assert_eq!(payloads.u64s, [u64::MAX]);
     assert_eq!(control.completed, plan.work().unwrap());
     assert_eq!(control.strings, plan.text_bytes() as u64);
-    assert_eq!(
-        buckets
-            .iter()
-            .map(|bucket| bucket.count)
-            .collect::<Vec<_>>(),
-        [1, 2]
-    );
     let mut cursor = MetadataDescriptorCursor::default();
     let first = cursor
         .entry(
@@ -190,96 +171,6 @@ fn metadata_payloads_follow_producer_order_and_descriptors_only_compute_ranges()
 }
 
 #[test]
-fn fresh_dag_depths_come_from_prior_actual_rows_and_work_is_exact() {
-    let identity = ResourceIdentity::new("fixtures/profile/writer.glb").unwrap();
-    let format = FormatId::new("org.baozi.gltf").unwrap();
-    let locators = [
-        SourceObjectLocator::indexed(SourceObjectKind::Buffer, u64::MAX),
-        SourceObjectLocator::indexed(SourceObjectKind::BufferView, 4),
-        SourceObjectLocator::indexed(SourceObjectKind::Accessor, 7),
-    ];
-    let resources = [ObservedResourceAuthoring::session_opaque(
-        &identity,
-        SessionOpaqueReason::CallerLabel,
-    )];
-    let sources = locators.each_ref().map(|locator| {
-        SourceIdentityAuthoring::new(ResourceIdentityLocalId::new(0), &format, locator)
-    });
-    let parents_1 = [ProvenanceLocalId::new(0)];
-    let parents_2 = [ProvenanceLocalId::new(0), ProvenanceLocalId::new(1)];
-    let parents_3 = [ProvenanceLocalId::new(2)];
-    let parents_4 = [ProvenanceLocalId::new(0), ProvenanceLocalId::new(3)];
-    let kind = OperationKind::Transform;
-    let nodes = [
-        ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(0)),
-        ProvenanceNodeAuthoring::source_with_dependencies(
-            SourceIdentityLocalId::new(1),
-            &parents_1,
-        ),
-        ProvenanceNodeAuthoring::source_with_dependencies(
-            SourceIdentityLocalId::new(2),
-            &parents_2,
-        ),
-        ProvenanceNodeAuthoring::Operation(ProvenanceOperationAuthoring::new(
-            &kind,
-            OptionsDigest::sha256([1; 32]),
-            &parents_3,
-            &[],
-        )),
-        ProvenanceNodeAuthoring::Operation(ProvenanceOperationAuthoring::new(
-            &kind,
-            OptionsDigest::sha256([2; 32]),
-            &parents_4,
-            &[],
-        )),
-    ];
-    let attach = [ProvenanceLocalId::new(4)];
-    let owners = [
-        OwnerProvenanceAuthoring::new(ProfileOwner::Scene, &attach),
-        OwnerProvenanceAuthoring::new(ProfileOwner::SyntheticRoot, &attach),
-    ];
-    let input = ProfileAuthoringBatch::new(
-        LineageAuthoringBatch::new(&resources, &sources, &nodes, &owners),
-        MetadataAuthoringBatch::empty(),
-    );
-    let construction = ProfileConstruction::measure(
-        input,
-        catalog(),
-        SceneValidationLimits::default(),
-        &mut Measure,
-    )
-    .unwrap();
-    let plan = construction.lineage_plan();
-    let nonce =
-        crate::canonical_scene::store::profile_provenance::issue_profile_segment_nonce().unwrap();
-    let mut control = Control::default();
-    let (lineage, depth, _, _) = plan.build(&construction, nonce, &mut control).unwrap();
-    assert_eq!(
-        lineage
-            .provenance
-            .iter()
-            .map(|row| row.depth)
-            .collect::<Vec<_>>(),
-        [1, 2, 3, 4, 5]
-    );
-    assert_eq!(depth, 5);
-    assert_eq!(lineage.operations.len(), 2);
-    for (index, row) in lineage.provenance[..3].iter().enumerate() {
-        assert!(matches!(row.kind, StoredProvenanceKind::Source(source) if source == index as u32));
-    }
-    assert_eq!(
-        lineage
-            .parents
-            .iter()
-            .map(|reference| reference.local())
-            .collect::<Vec<_>>(),
-        [0, 0, 1, 2, 0, 3]
-    );
-    assert_eq!(control.completed, plan.work().unwrap());
-    assert_eq!(control.strings, plan.text_bytes() as u64);
-}
-
-#[test]
 fn finite_metadata_checks_complete_the_attempt_and_denial_preserves_the_control_cause() {
     let key = NamespacedName::new("test:a").unwrap();
     let values = [1.0_f64, f64::INFINITY, 3.0];
@@ -288,10 +179,7 @@ fn finite_metadata_checks_complete_the_attempt_and_denial_preserves_the_control_
         &key,
         ExtensionValueRef::DenseArray(ExtensionArrayRef::F64(&values)),
     )];
-    let input = ProfileAuthoringBatch::new(
-        LineageAuthoringBatch::new(&[], &[], &[], &[]),
-        MetadataAuthoringBatch::new(&entries),
-    );
+    let input = ProfileAuthoringBatch::new(&[], &[], MetadataAuthoringBatch::new(&entries));
     let construction = ProfileConstruction::measure(
         input,
         catalog(),
@@ -300,28 +188,20 @@ fn finite_metadata_checks_complete_the_attempt_and_denial_preserves_the_control_
     )
     .unwrap();
     let plan = construction.metadata_plan();
-    let mut buckets = vec![
-        super::super::construction::MetadataOwnerBucket::default();
-        construction.bucket_plan().desired_capacity()
-    ];
     let mut control = Control::default();
     assert!(matches!(
-        plan.build(&construction, &mut buckets, &mut control),
+        plan.build(&construction, &mut control),
         Err(ProfileStorageBuildError::Semantic(
             ProfileAuthoringSemanticError::MetadataNonFinite { entry: 0 }
         ))
     ));
     assert_eq!(control.completed, 1 + 6 + 2);
-    let mut buckets = vec![
-        super::super::construction::MetadataOwnerBucket::default();
-        construction.bucket_plan().desired_capacity()
-    ];
     let mut control = Control {
         deny_before: Some(1 + 6 + 1),
         ..Control::default()
     };
     assert!(matches!(
-        plan.build(&construction, &mut buckets, &mut control),
+        plan.build(&construction, &mut control),
         Err(ProfileStorageBuildError::Storage(
             TypedStorageBuildError::Control(8)
         ))

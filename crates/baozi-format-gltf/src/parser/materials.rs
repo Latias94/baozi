@@ -582,7 +582,6 @@ fn add_texture_binding<'scope, 'document>(
         &mut storage.bindings,
         BindingStorage {
             texture: texture_id,
-            provenance: 0,
             role: contract.role,
             uv_set: contract.uv_set,
             channel_mapping: contract.channel_mapping,

@@ -1287,3 +1287,25 @@ consumers of mandatory complete owner provenance, preserving actual resource
 identity, authorization, precision, raw payload and semantic error duties.
 Do not merely re-label existing source-sort/cache/executor experiments, or
 derive removal authority from a CPU percentage. The 1.2x goal remains open.
+
+### Replace universal provenance with direct facts (2026-11-13)
+
+The product/consumer/Assimp audit distinguishes actual resource/source identity,
+raw metadata and edit correspondence from universal contributor tracing. Adopt
+the [source-facts implementation plan](2026-11-13-0340-refactor-scene-source-facts-plan.md):
+remove the mandatory Source/Operation DAG, all-owner nonempty coverage and
+accumulated history API; retain direct authored origins, exact source inventories,
+raw extras, actual resources and edit remaps. This explicitly revises the earlier
+graph-specific surviving clauses, without relaxing precision, authorization,
+real input validation, cancellation, terminal precedence or physical lifetime.
+It is a breaking product simplification, not another sorting/cache variant.
+The vertical replacement passes all 14 maintained qualification gates, 2,852
+workspace tests, 29 doctests, strict Clippy, independent consumer formatting and
+ten real archives/offline rehearsals. Two paired rounds establish seven repeated
+gains and no regressions across eight dependency lanes; 55 fixed memory lanes
+have no repeated gains or regressions. [Absolute results and remaining ratios](../reviews/2026-11-13-scene-source-facts.md)
+keep the latency target at 1.2 times: final full rounds leave 56 / 54 paths above
+it, with 52 repeated. Five separate RSS lanes pass. The source-facts cut is
+complete; the overall performance goal remains open. Current-source attribution
+prioritizes origin sorting and format geometry staging. An isolated geometry
+value-pool draft is ready for main-thread validation, without an accepted gain.

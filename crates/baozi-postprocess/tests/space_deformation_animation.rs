@@ -12,17 +12,16 @@ use baozi_import::authoring::{
     AuthoringRange, ContentDigest, DeformationAuthoringBatch, GeometryAttributeAuthoring,
     GeometryAuthoringBatch, GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring,
     GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, InfluenceAuthoring,
-    InfluenceRowsAuthoring, LineageAuthoringBatch, LogicalMeshLocalId, LogicalMorphAuthoring,
+    InfluenceRowsAuthoring, LogicalMeshLocalId, LogicalMorphAuthoring,
     MeshInstanceDeformationAuthoring, MetadataAuthoringBatch, MorphDeltaAuthoring,
     MorphDeltaPayloadAuthoring, MorphTargetDefinitionAuthoring, MorphTargetIdentity,
     NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, NodeParent, ObservedResourceAuthoring,
-    OwnerProvenanceAuthoring, Presence, PrimitiveDeformationAuthoring,
-    PrimitiveMorphTargetAuthoring, ProfileAuthoringBatch, ProfileOwner, ProvenanceLocalId,
-    ProvenanceNodeAuthoring, ResourceIdentity, ResourceIdentityLocalId, ResourceSnapshotAuthoring,
+    Presence, PrimitiveDeformationAuthoring, PrimitiveMorphTargetAuthoring, ProfileAuthoringBatch,
+    ProfileOwner, ResourceIdentity, ResourceIdentityLocalId, ResourceSnapshotAuthoring,
     SceneAuthoringBatch, SceneSpace, SessionOpaqueReason, SkinAuthoring, SkinLocalId,
     SourceIdentityAuthoring, SourceIdentityLocalId, SourceObjectKind, SourceObjectLocator,
-    SpatialAuthoringBatch, TangentBasisConvention, TangentConventions, TangentHandednessEncoding,
-    UvOrigin,
+    SourceOriginAuthoring, SpatialAuthoringBatch, TangentBasisConvention, TangentConventions,
+    TangentHandednessEncoding, UvOrigin,
 };
 use baozi_import::{
     CapabilityStatus, CompiledOptions, DetectionOutcome, DetectionResult, DetectionScope, Format,
@@ -357,7 +356,7 @@ impl Format for DeformationAnimationImporter {
             },
         )];
         let edit_targets;
-        let (targets, delta_count) = if let Fixture::NormalEdit {
+        let targets = if let Fixture::NormalEdit {
             semantic,
             sparse,
             empty,
@@ -381,9 +380,9 @@ impl Format for DeformationAnimationImporter {
                 PrimitiveMorphTargetAuthoring::new(&[]),
                 PrimitiveMorphTargetAuthoring::new(&[]),
             ];
-            (&edit_targets, 1)
+            &edit_targets
         } else {
-            (&full_targets, 7)
+            &full_targets
         };
         let influences = [
             InfluenceAuthoring::new(1, 0.25, 1),
@@ -517,33 +516,10 @@ impl Format for DeformationAnimationImporter {
                 )
                 .with_content_digest(ContentDigest::sha256(SOURCE_DIGEST)),
             ];
-        let provenance = [ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(
-            0,
-        ))];
-        let attachments = [ProvenanceLocalId::new(0)];
-        let mut owners = vec![
+        let origins = [SourceOriginAuthoring::new(
             ProfileOwner::Scene,
-            ProfileOwner::SyntheticRoot,
-            ProfileOwner::Node(NodeLocalId::new(0)),
-            ProfileOwner::Node(NodeLocalId::new(1)),
-            ProfileOwner::Node(NodeLocalId::new(2)),
-            ProfileOwner::LogicalMesh(0),
-            ProfileOwner::Primitive(0),
-            ProfileOwner::Attribute(0),
-            ProfileOwner::Attribute(1),
-            ProfileOwner::Attribute(2),
-            ProfileOwner::MeshInstance(0),
-            ProfileOwner::MeshInstance(1),
-            ProfileOwner::Skin(0),
-        ];
-        owners.extend((0..4).map(ProfileOwner::MorphDefinition));
-        owners.extend((0..delta_count).map(ProfileOwner::MorphDelta));
-        owners.extend((0..4).map(ProfileOwner::AnimationClip));
-        owners.extend((0..6).map(ProfileOwner::AnimationChannel));
-        let owners: Vec<_> = owners
-            .into_iter()
-            .map(|owner| OwnerProvenanceAuthoring::new(owner, &attachments))
-            .collect();
+            SourceIdentityLocalId::new(0),
+        )];
         let snapshots = [ResourceSnapshotAuthoring::snapshotted(
             context.primary_bytes(),
         )];
@@ -567,11 +543,9 @@ impl Format for DeformationAnimationImporter {
                 &instance_deformations,
             ),
             AnimationAuthoringBatch::new(&clips, &channels),
-            ProfileAuthoringBatch::new(
-                LineageAuthoringBatch::new(&resources, &sources, &provenance, &owners),
-                MetadataAuthoringBatch::empty(),
-            )
-            .with_resource_snapshots(&snapshots),
+            ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::empty())
+                .with_source_origins(&origins)
+                .with_resource_snapshots(&snapshots),
         ))
     }
 }

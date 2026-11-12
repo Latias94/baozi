@@ -1,7 +1,7 @@
 mod common;
 
-use baozi_core::{AttributeElement, AttributeSemanticRef, ProvenanceKindRef};
-use baozi_import::{EntityMetadataOwner, SourceIdentityRef, SourceObjectKind, ValidatedScene};
+use baozi_core::{AttributeElement, AttributeSemanticRef};
+use baozi_import::SourceObjectKind;
 use common::{TestResult, import_assets, sidecar_options, source_coordinates, structural_locator};
 use serde_json::{Value, json};
 
@@ -162,28 +162,6 @@ fn exact_custom_keys_types_and_bits_outlive_document_and_scene_owners() -> TestR
     Ok(())
 }
 
-fn attribute_sources(
-    scene: &ValidatedScene,
-    owner: EntityMetadataOwner,
-) -> TestResult<Vec<SourceIdentityRef<'_>>> {
-    let mut pending = scene.owner_provenance(owner)?.collect::<Vec<_>>();
-    let mut visited = Vec::new();
-    let mut sources = Vec::new();
-    while let Some(node) = pending.pop() {
-        if visited.contains(&node.id()) {
-            continue;
-        }
-        visited.push(node.id());
-        assert_eq!(node.id().generation(), scene.generation());
-        if let ProvenanceKindRef::Source(source) = node.kind() {
-            assert_eq!(source.generation(), scene.generation());
-            sources.push(source);
-        }
-        pending.extend(node.parents());
-    }
-    Ok(sources)
-}
-
 #[test]
 fn selected_dense_and_sparse_custom_fields_keep_values_and_accessor_sources() -> TestResult<()> {
     for component in [5126, 5123] {
@@ -333,33 +311,33 @@ fn selected_dense_and_sparse_custom_fields_keep_values_and_accessor_sources() ->
                     );
                 }
             }
-            let ancestry = attribute_sources(scene, sparse.metadata_owner())?;
+            let source = scene.source_origin(sparse.metadata_owner())?.unwrap();
+            assert_eq!(
+                structural_locator(source.locator()).map(source_coordinates),
+                Some((SourceObjectKind::Accessor, None, 2))
+            );
+            assert_eq!(source.resource().identity(), SOURCE);
+            assert_eq!(source.generation(), scene.generation());
             for (kind, index) in [
-                (SourceObjectKind::Accessor, 2),
                 (SourceObjectKind::BufferView, 3),
                 (SourceObjectKind::BufferView, 4),
             ] {
-                assert!(
-                    ancestry
-                        .iter()
-                        .any(|source| source.resource().identity() == SOURCE
-                            && structural_locator(source.locator()).map(source_coordinates)
-                                == Some((kind, None, index)))
-                );
+                assert!(scene.source_identities().any(|source| {
+                    structural_locator(source.locator()).map(source_coordinates)
+                        == Some((kind, None, index))
+                }));
             }
             for resource in [INDICES, VALUES] {
                 assert!(
-                    ancestry
-                        .iter()
-                        .any(|source| source.resource().identity() == resource)
+                    report.resources().acquired().iter().any(|acquired| acquired
+                        .identity()
+                        .value()
+                        .as_str()
+                        == resource)
                 );
             }
-            assert!(!ancestry.iter().any(|source| {
-                structural_locator(source.locator()).map(source_coordinates)
-                    == Some((SourceObjectKind::Accessor, None, 1))
-            }));
             if with_base {
-                assert!(ancestry.iter().any(|source| {
+                assert!(scene.source_identities().any(|source| {
                     structural_locator(source.locator()).map(source_coordinates)
                         == Some((SourceObjectKind::BufferView, None, 2))
                 }));

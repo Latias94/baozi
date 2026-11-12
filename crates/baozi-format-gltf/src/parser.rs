@@ -651,80 +651,6 @@ fn decimal_digits(mut value: usize) -> usize {
     digits
 }
 
-fn accessor_provenance(
-    _ctx: &mut ParseContext<'_, '_>,
-    buffers: &[Option<BufferData<'_>>],
-    accessor: crate::document::Accessor<'_>,
-) -> Result<AccessorSources> {
-    // Collection work is prepaid before the caller enters its decode work scope.
-    let sparse = accessor.sparse();
-    let views = [
-        accessor.view(),
-        sparse.as_ref().map(|sparse| sparse.indices().view()),
-        sparse.as_ref().map(|sparse| sparse.values().view()),
-    ];
-    let mut sources = [None; AccessorSources::MAX_SOURCES];
-    for (source, view) in sources.iter_mut().zip(views) {
-        let Some(view) = view else { continue };
-        let buffer_index = view.buffer().index();
-        *source = Some(
-            buffers
-                .get(buffer_index)
-                .and_then(Option::as_ref)
-                .map(BufferData::provenance)
-                .ok_or_else(|| {
-                    gltf_parse_error(format_args!(
-                        "glTF accessor {} references unavailable buffer {buffer_index}",
-                        accessor.index()
-                    ))
-                })?,
-        );
-    }
-    Ok(AccessorSources::new(sources))
-}
-
-/// Appends one owner's sorted unique sources, preserving every earlier owner's range.
-/// Pending storage is reused; every compare/copy records only its completed leaf.
-fn try_extend_provenance_unique<'session>(
-    ctx: &mut ParseContext<'session, '_>,
-    values: &mut MeteredVec<'session, u32>,
-    pending: &mut MeteredVec<'session, u32>,
-) -> Result<()> {
-    let mut actions = 0usize;
-    pending.try_sort_unstable_by(|left, right| -> Result<_> {
-        poll_parser_loop(ctx, actions)?;
-
-        let ordering = {
-            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-            left.cmp(right)
-        };
-        actions += 1;
-        Ok(ordering)
-    })?;
-    let retained = pending.try_partition_dedup_by(|left, right| -> Result<_> {
-        poll_parser_loop(ctx, actions)?;
-
-        let equal = {
-            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-            left == right
-        };
-        actions += 1;
-        Ok(equal)
-    })?;
-    pending.truncate(retained);
-    for &source in pending.as_slice() {
-        poll_parser_loop(ctx, actions)?;
-
-        {
-            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-            values.try_push_reserved(source)
-        }?;
-        actions += 1;
-    }
-    pending.truncate(0);
-    Ok(())
-}
-
 fn load_buffers<'scope>(
     ctx: &mut ParseContext<'scope, '_>,
     gltf: &crate::document::Document<'_>,
@@ -734,7 +660,6 @@ fn load_buffers<'scope>(
     let buffer_count = { gltf.buffers().count() };
     let mut buffers = ctx.vec("gltf-buffer-list");
     ctx.reserve(&mut buffers, buffer_count)?;
-    let mut external_resource_count = 0usize;
     for (ordinal, buffer) in gltf.buffers().enumerate() {
         poll_parser_loop(ctx, ordinal)?;
         if !closure
@@ -775,17 +700,7 @@ fn load_buffers<'scope>(
                 load_data_uri_buffer(ctx, uri, buffer.index(), declared_length)?
             }
             BufferSource::Uri(uri) => {
-                let resource_index = external_resource_count
-                    .checked_add(1)
-                    .ok_or_else(|| ctx.allocation_failure("gltf-external-buffer-resource"))?;
-                let provenance =
-                    authoring_u32(ctx, resource_index, "gltf-external-buffer-provenance")?;
-                let loaded =
-                    load_external_buffer(ctx, uri, buffer.index(), declared_length, provenance)?;
-                external_resource_count = external_resource_count
-                    .checked_add(1)
-                    .ok_or_else(|| ctx.allocation_failure("gltf-external-buffer-count"))?;
-                loaded
+                load_external_buffer(ctx, uri, buffer.index(), declared_length)?
             }
         };
 
@@ -995,7 +910,6 @@ fn load_external_buffer<'scope>(
     uri: &str,
     buffer_index: usize,
     declared_length: usize,
-    provenance: u32,
 ) -> Result<BufferData<'scope>> {
     {
         let argument_0 = ctx.limits().max_string_bytes;
@@ -1020,7 +934,6 @@ fn load_external_buffer<'scope>(
         identity,
         snapshot,
         declared_length,
-        provenance,
     })
 }
 
@@ -1142,7 +1055,6 @@ fn normalize_document<'scope>(
         )
     })?;
     let mut normalized = NormalizedGltf {
-        selection_request: prepared.node_graph.selection_request,
         sources,
         appearance: appearance_storage,
         geometry: geometry_storage,
@@ -1220,9 +1132,7 @@ fn build_appearance_storage<'scope>(
         encoded_image_payloads: ctx.vec("gltf-authoring-encoded-image-payloads"),
         samplers: ctx.vec("gltf-authoring-samplers"),
         sampler_names: ctx.vec("gltf-normalized-sampler-names"),
-        sampler_provenance: ctx.vec("gltf-sampler-provenance"),
         textures: ctx.vec("gltf-authoring-textures"),
-        texture_provenance: ctx.vec("gltf-texture-provenance"),
         texture_names: ctx.vec("gltf-authoring-texture-names"),
         bindings: ctx.vec("gltf-authoring-material-bindings"),
         materials: ctx.vec("gltf-authoring-materials"),
@@ -1310,7 +1220,7 @@ fn build_shared_appearance_resources<'scope>(
         {
             continue;
         }
-        let (payload, provenance, media_type) = match image.source() {
+        let (payload, media_type) = match image.source() {
             ImageSource::Uri { uri, mime_type } if is_data_uri(uri) => {
                 let decoded = decode_data_uri_payload(
                     ctx,
@@ -1324,7 +1234,6 @@ fn build_shared_appearance_resources<'scope>(
                     image_media_type(ctx, image_index, mime_type.or(decoded.media_type))?;
                 (
                     store_encoded_image_payload(storage, decoded.bytes)?,
-                    0,
                     media_type,
                 )
             }
@@ -1364,13 +1273,12 @@ fn build_shared_appearance_resources<'scope>(
                         ))
                     }
                 };
-                (payload, resource_index, media_type)
+                (payload, media_type)
             }
             ImageSource::View { view, mime_type } => {
-                let (bytes, provenance) = copy_buffer_view_image(ctx, buffers, view, image_index)?;
+                let bytes = copy_buffer_view_image(ctx, buffers, view, image_index)?;
                 (
                     store_encoded_image_payload(storage, bytes)?,
-                    provenance,
                     image_media_type(ctx, image_index, Some(mime_type))?,
                 )
             }
@@ -1384,7 +1292,6 @@ fn build_shared_appearance_resources<'scope>(
             &mut storage.images,
             ImageStorage {
                 payload,
-                provenance,
                 media_type,
             },
         )?;
@@ -1410,10 +1317,6 @@ fn build_shared_appearance_resources<'scope>(
     ctx.reserve(&mut storage.samplers, selected_sampler_count)?;
     ctx.reserve(
         &mut storage.sampler_names,
-        selected_sampler_count.saturating_add(1),
-    )?;
-    ctx.reserve(
-        &mut storage.sampler_provenance,
         selected_sampler_count.saturating_add(1),
     )?;
     for (sampler_index, sampler) in gltf.samplers().enumerate() {
@@ -1448,7 +1351,6 @@ fn build_shared_appearance_resources<'scope>(
             name,
             "gltf-normalized-sampler-name",
         )?)?;
-        ctx.push(&mut storage.sampler_provenance, 0)?;
         let Some(slot) = storage.sampler_ids.as_mut_slice().get_mut(sampler_index) else {
             return Err(gltf_parse_error("glTF sampler id map is incomplete"));
         };
@@ -1457,7 +1359,6 @@ fn build_shared_appearance_resources<'scope>(
 
     let selected_texture_count = selected_count(ctx, closure.textures.as_slice())?;
     ctx.reserve(&mut storage.textures, selected_texture_count)?;
-    ctx.reserve(&mut storage.texture_provenance, selected_texture_count)?;
     ctx.reserve(&mut storage.texture_names, selected_texture_count)?;
     for (texture_index, texture) in gltf.textures().enumerate() {
         poll_parser_loop(ctx, texture_index)?;
@@ -1502,12 +1403,8 @@ fn build_shared_appearance_resources<'scope>(
                         storage.samplers.len(),
                         "gltf-authoring-default-sampler-id",
                     )?);
-                    ctx.push(
-                        &mut storage.samplers,
-                        SamplerAuthoring::new(map_sampler(texture.sampler())),
-                    )?;
+                    ctx.push(&mut storage.samplers, SamplerAuthoring::implicit_default())?;
                     storage.sampler_names.try_push_reserved(None)?;
-                    ctx.push(&mut storage.sampler_provenance, 0)?;
                     storage.default_sampler = Some(default_sampler);
                     default_sampler
                 }
@@ -1522,7 +1419,6 @@ fn build_shared_appearance_resources<'scope>(
             &mut storage.textures,
             TextureAuthoring::new(image_id, sampler_id),
         )?;
-        ctx.push(&mut storage.texture_provenance, 0)?;
         storage.texture_names.try_push_reserved(owned_name(
             ctx,
             texture.name(),
@@ -1565,7 +1461,7 @@ fn copy_buffer_view_image<'scope>(
     buffers: &[Option<BufferData<'_>>],
     view: crate::document::View<'_>,
     image_index: usize,
-) -> Result<(MeteredVec<'scope, u8>, u32)> {
+) -> Result<MeteredVec<'scope, u8>> {
     let buffer_index = view.buffer().index();
     let buffer = buffers
         .get(buffer_index)
@@ -1585,10 +1481,7 @@ fn copy_buffer_view_image<'scope>(
             view.index()
         ))
     })?;
-    Ok((
-        copy_buffer_bytes(ctx, bytes, "gltf-buffer-view-image")?,
-        buffer.provenance(),
-    ))
+    copy_buffer_bytes(ctx, bytes, "gltf-buffer-view-image")
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2074,42 +1967,6 @@ fn build_geometry_storage<'scope>(
     }
     ctx.reserve(&mut logical_meshes, selected_mesh_count)?;
     let mut logical_mesh_ids = try_vec_filled(ctx, mesh_count, None, "gltf-logical-mesh-id-map")?;
-    let available_provenance_count = {
-        let mut count = 0usize;
-        for (index, buffer) in buffers.iter().enumerate() {
-            poll_parser_loop(ctx, index)?;
-            {
-                ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-                {
-                    count += usize::from(buffer.is_some());
-                }
-            };
-        }
-        count.max(1)
-    };
-    let mut primitive_provenance_capacity = 0usize;
-    for (mesh_index, mesh) in contracts.meshes.as_slice().iter().enumerate() {
-        poll_parser_loop(ctx, mesh_index)?;
-        let Some(mesh) = mesh else { continue };
-        for (index, primitive) in mesh.primitives.as_slice().iter().enumerate() {
-            poll_parser_loop(ctx, index)?;
-            let reference_count = primitive
-                .attribute_stream_count
-                .checked_add(1)
-                .and_then(|count| count.checked_mul(AccessorSources::MAX_SOURCES))
-                .ok_or_else(|| ctx.allocation_failure("gltf-primitive-buffer-provenance-count"))?;
-            primitive_provenance_capacity = primitive_provenance_capacity
-                .checked_add(reference_count.min(available_provenance_count))
-                .ok_or_else(|| ctx.allocation_failure("gltf-primitive-buffer-provenance-count"))?;
-        }
-    }
-    let mut primitive_provenance = try_vec_capacity(
-        ctx,
-        primitive_provenance_capacity,
-        "gltf-primitive-buffer-provenance",
-    )?;
-    let mut pending_provenance = ctx.vec("gltf-primitive-pending-provenance");
-
     for (mesh_ordinal, mesh) in gltf.meshes().enumerate() {
         poll_parser_loop(ctx, mesh_ordinal)?;
         let mesh_contracts = contracts
@@ -2155,14 +2012,7 @@ fn build_geometry_storage<'scope>(
                     gltf_parse_error("glTF geometry contract primitive table is incomplete")
                 })?;
             primitives.try_push_reserved(build_primitive_authoring(
-                ctx,
-                buffers,
-                &mesh,
-                primitive,
-                contract,
-                appearance,
-                &mut primitive_provenance,
-                &mut pending_provenance,
+                ctx, buffers, &mesh, primitive, contract, appearance,
             )?)?;
         }
         logical_meshes.try_push_reserved(LogicalMeshStorage {
@@ -2173,14 +2023,9 @@ fn build_geometry_storage<'scope>(
     Ok(GeometryStorage {
         logical_meshes,
         logical_mesh_ids,
-        primitive_provenance,
     })
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the existing authoring inputs borrow separate admitted provenance output and reusable scratch"
-)]
 fn build_primitive_authoring<'scope>(
     ctx: &mut ParseContext<'scope, '_>,
     buffers: &[Option<BufferData<'_>>],
@@ -2188,45 +2033,13 @@ fn build_primitive_authoring<'scope>(
     primitive: crate::document::Primitive<'_>,
     contract: PrimitiveContract,
     appearance: &AppearanceStorage<'_>,
-    provenance: &mut MeteredVec<'scope, u32>,
-    pending_provenance: &mut MeteredVec<'scope, u32>,
 ) -> Result<PrimitiveStorage<'scope>> {
-    let accessor_count = contract
-        .attribute_stream_count
-        .checked_add(1)
-        .ok_or_else(|| ctx.allocation_failure("gltf-primitive-provenance-references"))?;
-    let provenance_references = accessor_count
-        .checked_mul(AccessorSources::MAX_SOURCES)
-        .ok_or_else(|| ctx.allocation_failure("gltf-primitive-provenance-references"))?;
-    // Each accessor contributes to the primitive and, for attributes, its own retained row.
-    let collection_work = to_u64(accessor_count)
-        .checked_mul(2 * AccessorSources::COLLECTION_WORK_BOUND)
-        .ok_or_else(|| ctx.allocation_failure("gltf-primitive-provenance-work"))?;
-
-    let source_attributes = {
-        ctx.charge_batch([(ImportWorkClass::WorkUnits, collection_work)])?;
-        primitive.attributes()
-    };
-    ctx.reserve(&mut *pending_provenance, provenance_references)?;
     let (output, non_unit_rows) = {
         ctx.charge_batch([
             (ImportWorkClass::Primitives, 1),
             (ImportWorkClass::Faces, to_u64(contract.face_count)),
         ])?;
         {
-            let provenance_offset = provenance.len();
-            for (ordinal, (_, accessor)) in source_attributes.enumerate() {
-                poll_parser_loop(ctx, ordinal)?;
-                pending_provenance.try_extend_from_slice_reserved(
-                    accessor_provenance(ctx, buffers, accessor)?.as_slice(),
-                )?;
-            }
-            if let Some(accessor) = primitive.indices() {
-                pending_provenance.try_extend_from_slice_reserved(
-                    accessor_provenance(ctx, buffers, accessor)?.as_slice(),
-                )?;
-            }
-            try_extend_provenance_unique(ctx, provenance, pending_provenance)?;
             let position_source = primitive.get(&Semantic::Positions).ok_or_else(|| {
                 gltf_parse_error("glTF POSITION accessor disappeared after preflight")
             })?;
@@ -2306,13 +2119,6 @@ fn build_primitive_authoring<'scope>(
                     semantic: AttributeSemantic::Position,
                     lanes: 3,
                     values: AttributeValues::F32(positions),
-                    provenance: accessor_provenance(
-                        ctx,
-                        buffers,
-                        primitive.get(&Semantic::Positions).ok_or_else(|| {
-                            gltf_parse_error("glTF POSITION accessor disappeared after preflight")
-                        })?,
-                    )?,
                 };
                 ctx.push(&mut attributes, value)
             }?;
@@ -2322,13 +2128,6 @@ fn build_primitive_authoring<'scope>(
                         semantic: AttributeSemantic::Normal,
                         lanes: 3,
                         values: AttributeValues::F32(normals),
-                        provenance: accessor_provenance(
-                            ctx,
-                            buffers,
-                            primitive.get(&Semantic::Normals).ok_or_else(|| {
-                                gltf_parse_error("glTF NORMAL accessor disappeared after preflight")
-                            })?,
-                        )?,
                     };
                     ctx.push(&mut attributes, value)
                 }?;
@@ -2339,15 +2138,6 @@ fn build_primitive_authoring<'scope>(
                         semantic: AttributeSemantic::Tangent,
                         lanes: 4,
                         values: AttributeValues::F32(tangents),
-                        provenance: accessor_provenance(
-                            ctx,
-                            buffers,
-                            primitive.get(&Semantic::Tangents).ok_or_else(|| {
-                                gltf_parse_error(
-                                    "glTF TANGENT accessor disappeared after preflight",
-                                )
-                            })?,
-                        )?,
                     };
                     ctx.push(&mut attributes, value)
                 }?;
@@ -2426,7 +2216,6 @@ fn build_primitive_authoring<'scope>(
                     semantic,
                     lanes,
                     values,
-                    provenance: accessor_provenance(ctx, buffers, source)?,
                 };
                 ctx.push(&mut attributes, value)?;
             }
@@ -2466,8 +2255,6 @@ fn build_primitive_authoring<'scope>(
                 attributes,
                 influence_offsets: influences.offsets,
                 influences: influences.values,
-                provenance_offset,
-                provenance_count: provenance.len() - provenance_offset,
             }, influences.non_unit_rows)
         }
     };
@@ -3265,309 +3052,108 @@ fn record_source_scope(
         }
     };
     let mut builder = ctx.source_scope_builder(graph.selection_request, selection_outcome)?;
-    let mut identity = ctx.string("gltf-source-scope-identity");
-    ctx.reserve_string(&mut identity, 32)?;
-
-    for scene_index in 0..document.scenes.len() {
-        observe_source_index(
-            ctx,
-            &mut builder,
-            &mut identity,
-            SourceScopeEntityKind::Scene,
-            graph.selection_outcome.selected_scene_index() == Some(scene_index),
-            's',
-            scene_index,
-        )?;
-    }
-    for (node_index, selected) in graph.selected.as_slice().iter().copied().enumerate() {
-        observe_source_index(
-            ctx,
-            &mut builder,
-            &mut identity,
-            SourceScopeEntityKind::Node,
-            selected,
-            'n',
-            node_index,
-        )?;
-    }
-    for (camera_index, selected) in closure.cameras.as_slice().iter().copied().enumerate() {
-        observe_source_index(
-            ctx,
-            &mut builder,
-            &mut identity,
-            SourceScopeEntityKind::Camera,
-            selected,
-            'c',
-            camera_index,
-        )?;
-    }
-    for (mesh_index, selected) in closure.meshes.as_slice().iter().copied().enumerate() {
-        observe_source_index(
-            ctx,
-            &mut builder,
-            &mut identity,
-            SourceScopeEntityKind::Mesh,
-            selected,
-            'm',
-            mesh_index,
-        )?;
-        let mesh = document.meshes.get(mesh_index).ok_or_else(|| {
-            gltf_parse_error(format_args!(
-                "glTF source-scope mesh {mesh_index} is missing"
-            ))
-        })?;
-        for (primitive_index, _primitive) in mesh.primitives.iter().enumerate() {
-            observe_source_identity(
-                ctx,
-                &mut builder,
-                &mut identity,
-                SourceScopeEntityKind::Primitive,
-                selected,
-                format_args!("m{mesh_index}p{primitive_index}"),
-            )?;
-        }
-    }
-    for (material_index, selected) in closure.materials.as_slice().iter().copied().enumerate() {
-        observe_source_identity(
-            ctx,
-            &mut builder,
-            &mut identity,
+    count_source_scope(
+        ctx,
+        &mut builder,
+        SourceScopeEntityKind::Scene,
+        usize::from(graph.selection_outcome.selected_scene_index().is_some()),
+        document.scenes.len(),
+    )?;
+    for (kind, selection) in [
+        (SourceScopeEntityKind::Node, graph.selected.as_slice()),
+        (SourceScopeEntityKind::Camera, closure.cameras.as_slice()),
+        (SourceScopeEntityKind::Mesh, closure.meshes.as_slice()),
+        (
             SourceScopeEntityKind::Material,
-            selected,
-            format_args!("mat{material_index}"),
-        )?;
-    }
-    for (texture_index, selected) in closure.textures.as_slice().iter().copied().enumerate() {
-        observe_source_identity(
-            ctx,
-            &mut builder,
-            &mut identity,
-            SourceScopeEntityKind::Texture,
-            selected,
-            format_args!("t{texture_index}"),
-        )?;
-    }
-    for (image_index, selected) in closure.images.as_slice().iter().copied().enumerate() {
-        observe_source_identity(
-            ctx,
-            &mut builder,
-            &mut identity,
-            SourceScopeEntityKind::Image,
-            selected,
-            format_args!("i{image_index}"),
-        )?;
-    }
-    for (sampler_index, selected) in closure.samplers.as_slice().iter().copied().enumerate() {
-        observe_source_identity(
-            ctx,
-            &mut builder,
-            &mut identity,
-            SourceScopeEntityKind::Sampler,
-            selected,
-            format_args!("ts{sampler_index}"),
-        )?;
-    }
-    for (skin_index, selected) in closure.skins.as_slice().iter().copied().enumerate() {
-        observe_source_index(
-            ctx,
-            &mut builder,
-            &mut identity,
-            SourceScopeEntityKind::Skin,
-            selected,
-            'k',
-            skin_index,
-        )?;
-    }
-    for (animation_index, selected) in animation_contracts
-        .selected_animations
-        .as_slice()
-        .iter()
-        .copied()
-        .enumerate()
-    {
-        observe_source_index(
-            ctx,
-            &mut builder,
-            &mut identity,
+            closure.materials.as_slice(),
+        ),
+        (SourceScopeEntityKind::Texture, closure.textures.as_slice()),
+        (SourceScopeEntityKind::Image, closure.images.as_slice()),
+        (SourceScopeEntityKind::Sampler, closure.samplers.as_slice()),
+        (SourceScopeEntityKind::Skin, closure.skins.as_slice()),
+        (
             SourceScopeEntityKind::Animation,
-            selected,
-            'a',
-            animation_index,
-        )?;
+            animation_contracts.selected_animations.as_slice(),
+        ),
+        (
+            SourceScopeEntityKind::AnimationSampler,
+            closure.animation_samplers.as_slice(),
+        ),
+        (SourceScopeEntityKind::Buffer, closure.buffers.as_slice()),
+        (
+            SourceScopeEntityKind::BufferView,
+            closure.buffer_views.as_slice(),
+        ),
+        (
+            SourceScopeEntityKind::Accessor,
+            closure.accessors.as_slice(),
+        ),
+        (SourceScopeEntityKind::Light, closure.lights.as_slice()),
+    ] {
+        let selected = selected_count(ctx, selection)?;
+        count_source_scope(ctx, &mut builder, kind, selected, selection.len())?;
     }
-    for (animation_index, sampler_range) in closure
-        .animation_sampler_ranges
-        .as_slice()
+    let mut primitives = 0_usize;
+    let mut selected_primitives = 0_usize;
+    for (index, (mesh, selected)) in document
+        .meshes
         .iter()
+        .zip(closure.meshes.as_slice())
         .enumerate()
     {
-        let samplers = closure
-            .animation_samplers
-            .as_slice()
-            .get(sampler_range.clone())
-            .ok_or_else(|| {
-                ContentError::from(GltfFailure::internal(
-                    "source-scope animation sampler range is invalid",
-                ))
-            })?;
-        for (sampler_index, selected) in samplers.iter().copied().enumerate() {
-            observe_source_identity(
-                ctx,
-                &mut builder,
-                &mut identity,
-                SourceScopeEntityKind::AnimationSampler,
-                selected,
-                format_args!("a{animation_index}s{sampler_index}"),
-            )?;
+        poll_parser_loop(ctx, index)?;
+        ctx.charge(ImportWorkClass::WorkUnits, 1)?;
+        primitives = primitives
+            .checked_add(mesh.primitives.len())
+            .ok_or_else(|| ctx.allocation_failure("gltf-source-scope-primitive-count"))?;
+        if *selected {
+            selected_primitives = selected_primitives
+                .checked_add(mesh.primitives.len())
+                .ok_or_else(|| ctx.allocation_failure("gltf-source-scope-primitive-count"))?;
         }
     }
-    let mut source_channel_index = 0usize;
-    for (animation_index, animation) in document.animations.iter().enumerate() {
-        for channel_index in 0..animation.channels.len() {
-            let selected = animation_contracts
-                .source_channels
-                .as_slice()
-                .get(source_channel_index)
-                .copied()
-                .ok_or_else(|| {
-                    ContentError::from(GltfFailure::internal(
-                        "animation source-scope channel selection is incomplete",
-                    ))
-                })?;
-            observe_source_channel(
-                ctx,
-                &mut builder,
-                &mut identity,
-                selected.is_retained(),
-                animation_index,
-                channel_index,
-            )?;
-            source_channel_index = source_channel_index
-                .checked_add(1)
-                .ok_or_else(|| ctx.allocation_failure("gltf-source-scope-channel-index"))?;
-        }
+    count_source_scope(
+        ctx,
+        &mut builder,
+        SourceScopeEntityKind::Primitive,
+        selected_primitives,
+        primitives,
+    )?;
+    let channels = animation_contracts.source_channels.as_slice();
+    let mut selected_channels = 0;
+    for chunk in channels.chunks(GEOMETRY_POLL_INTERVAL) {
+        ctx.charge(ImportWorkClass::WorkUnits, to_u64(chunk.len()))?;
+        selected_channels += chunk.iter().filter(|channel| channel.is_retained()).count();
     }
-    if source_channel_index != animation_contracts.source_channels.len() {
-        return Err(ContentError::from(GltfFailure::internal(
-            "animation source-scope channel selection length changed",
-        )));
-    }
-    for (buffer_index, selected) in closure.buffers.as_slice().iter().copied().enumerate() {
-        observe_source_identity(
-            ctx,
-            &mut builder,
-            &mut identity,
-            SourceScopeEntityKind::Buffer,
-            selected,
-            format_args!("b{buffer_index}"),
-        )?;
-    }
-    for (view_index, selected) in closure.buffer_views.as_slice().iter().copied().enumerate() {
-        observe_source_identity(
-            ctx,
-            &mut builder,
-            &mut identity,
-            SourceScopeEntityKind::BufferView,
-            selected,
-            format_args!("bv{view_index}"),
-        )?;
-    }
-    for (accessor_index, selected) in closure.accessors.as_slice().iter().copied().enumerate() {
-        observe_source_identity(
-            ctx,
-            &mut builder,
-            &mut identity,
-            SourceScopeEntityKind::Accessor,
-            selected,
-            format_args!("acc{accessor_index}"),
-        )?;
-    }
-
-    for (light_index, selected) in closure.lights.as_slice().iter().copied().enumerate() {
-        observe_source_identity(
-            ctx,
-            &mut builder,
-            &mut identity,
-            SourceScopeEntityKind::Light,
-            selected,
-            format_args!("l{light_index}"),
-        )?;
-    }
+    count_source_scope(
+        ctx,
+        &mut builder,
+        SourceScopeEntityKind::AnimationChannel,
+        selected_channels,
+        channels.len(),
+    )?;
     let record = builder.finish(ctx)?;
     ctx.record_source_scope(record)?;
     Ok(())
 }
 
-fn observe_source_index<'session>(
+fn count_source_scope<'session>(
     ctx: &mut ParseContext<'session, '_>,
     builder: &mut SourceScopeRecordBuilder<'session>,
-    identity: &mut MeteredString<'session>,
     kind: SourceScopeEntityKind,
-    selected: bool,
-    prefix: char,
-    index: usize,
+    selected: usize,
+    total: usize,
 ) -> Result<()> {
-    identity.truncate(0);
-    ctx.write_fmt(&mut *identity, format_args!("{prefix}{index}"))?;
-    builder.observe(
+    let omitted = total
+        .checked_sub(selected)
+        .ok_or_else(|| GltfFailure::internal("glTF selected source count exceeds its table"))?;
+    builder.count(
         ctx,
         kind,
-        if selected {
-            SourceScopeDisposition::Selected
-        } else {
-            SourceScopeDisposition::Omitted
-        },
-        identity.as_str(),
+        SourceScopeDisposition::Selected,
+        to_u64(selected),
     )?;
-    Ok(())
-}
-
-fn observe_source_identity<'session>(
-    ctx: &mut ParseContext<'session, '_>,
-    builder: &mut SourceScopeRecordBuilder<'session>,
-    identity: &mut MeteredString<'session>,
-    kind: SourceScopeEntityKind,
-    selected: bool,
-    value: fmt::Arguments<'_>,
-) -> Result<()> {
-    identity.truncate(0);
-    ctx.write_fmt(&mut *identity, value)?;
-    builder.observe(
-        ctx,
-        kind,
-        if selected {
-            SourceScopeDisposition::Selected
-        } else {
-            SourceScopeDisposition::Omitted
-        },
-        identity.as_str(),
-    )?;
-    Ok(())
-}
-
-fn observe_source_channel<'session>(
-    ctx: &mut ParseContext<'session, '_>,
-    builder: &mut SourceScopeRecordBuilder<'session>,
-    identity: &mut MeteredString<'session>,
-    selected: bool,
-    animation_index: usize,
-    channel_index: usize,
-) -> Result<()> {
-    identity.truncate(0);
-    ctx.write_fmt(
-        &mut *identity,
-        format_args!("a{animation_index}c{channel_index}"),
-    )?;
-    builder.observe(
-        ctx,
-        SourceScopeEntityKind::AnimationChannel,
-        if selected {
-            SourceScopeDisposition::Selected
-        } else {
-            SourceScopeDisposition::Omitted
-        },
-        identity.as_str(),
-    )?;
+    builder.count(ctx, kind, SourceScopeDisposition::Omitted, to_u64(omitted))?;
     Ok(())
 }
 
@@ -3987,17 +3573,6 @@ fn build_skins<'scope>(
             None => None,
         };
 
-        let inverse_bind_source = {
-            ctx.charge_batch([(
-                ImportWorkClass::WorkUnits,
-                AccessorSources::COLLECTION_WORK_BOUND,
-            )])?;
-            skin.inverse_bind_matrices()
-        };
-        let provenance = inverse_bind_source
-            .map(|accessor| accessor_provenance(ctx, buffers, accessor))
-            .transpose()?
-            .unwrap_or(AccessorSources::ROOT);
         let inverse_bind_matrices =
             collect_inverse_bind_matrices(ctx, buffers, &skin, mapped_joints.len())?;
 
@@ -4019,7 +3594,6 @@ fn build_skins<'scope>(
             joints: mapped_joints,
             inverse_bind_matrices,
             skeleton_root,
-            provenance,
         })?;
         let Some(slot) = storage.skin_ids.as_mut_slice().get_mut(skin_index) else {
             return Err(gltf_parse_error(format_args!(
@@ -4365,7 +3939,7 @@ fn push_warning(
 }
 
 #[cfg(test)]
-mod provenance_work_tests {
+mod resource_work_tests {
     use super::*;
     use baozi_import::{
         DetectionOutcome, DetectionResult, DetectionScope, Format, FormatDescriptor,
@@ -4426,9 +4000,7 @@ mod provenance_work_tests {
                 error => context.format_failure(error.into_format_failure()),
             })?;
             self.completed.store(true, Ordering::SeqCst);
-            Err(context.format_failure(GltfFailure::internal(
-                "provenance work inspection completed",
-            )))
+            Err(context.format_failure(GltfFailure::internal("resource work inspection completed")))
         }
     }
 
@@ -4525,43 +4097,6 @@ mod provenance_work_tests {
         Ok(())
     }
 
-    fn inspect_unique_sources(
-        scope: &mut ParseContext<'_, '_>,
-        count: usize,
-        exercise: bool,
-    ) -> Result<()> {
-        let mut pending = scope.vec("pending-provenance-fixture");
-        let mut values = scope.vec("retained-provenance-fixture");
-        scope.reserve(&mut pending, 2 * count)?;
-        scope.reserve(&mut values, count + 2)?;
-        values.try_push_reserved(91)?;
-        values.try_push_reserved(72)?;
-        for source in (0..count).rev() {
-            pending.try_push_reserved(u32::try_from(source).unwrap())?;
-            pending.try_push_reserved(u32::try_from(source).unwrap())?;
-        }
-        let capacity = pending.capacity();
-        if exercise {
-            if let Err(failure) = try_extend_provenance_unique(scope, &mut values, &mut pending) {
-                assert_eq!(values.as_slice(), &[91, 72]);
-                return Err(failure);
-            }
-            assert_eq!(&values.as_slice()[..2], &[91, 72]);
-            assert_eq!(values.len(), count + 2);
-            for (index, &source) in values.as_slice()[2..].iter().enumerate() {
-                assert_eq!(source, u32::try_from(index).unwrap());
-            }
-            assert!(pending.is_empty());
-            assert_eq!(pending.capacity(), capacity);
-            // Reusing the scratch must append another owner without merging with the prefix.
-            scope.reserve(&mut values, 2)?;
-            scope.extend(&mut pending, &[7, 2, 7])?;
-            try_extend_provenance_unique(scope, &mut values, &mut pending)?;
-            assert_eq!(&values.as_slice()[count + 2..], &[2, 7]);
-        }
-        Ok(())
-    }
-
     #[test]
     fn external_image_lookup_meters_sparse_hits_and_misses() -> TestResult<()> {
         let mut work = Vec::new();
@@ -4577,45 +4112,6 @@ mod provenance_work_tests {
         }
         assert!(work[2] > work[1]);
         assert!(work[2] < 3 * work[1]);
-        Ok(())
-    }
-
-    #[test]
-    fn provenance_ranges_deduplicate_with_bounded_work() -> TestResult<()> {
-        let (_, completed) = inspect_work(inspect_unique_sources, 0, true, None)?;
-        assert!(completed);
-        let mut work = Vec::new();
-        for count in [64, 128] {
-            let (failure, completed) = inspect_work(inspect_unique_sources, count, true, None)?;
-            assert!(completed);
-            let consumed = admitted_work(&failure);
-            assert!(consumed >= to_u64(2 * count));
-            assert!(consumed < to_u64(2 * count) * 32);
-            work.push(consumed);
-        }
-        assert!(work[1] > work[0]);
-        assert!(work[1] < 3 * work[0]);
-        Ok(())
-    }
-
-    #[test]
-    fn provenance_work_limit_preserves_the_unmodified_owner_prefix() -> TestResult<()> {
-        let (baseline, completed) = inspect_work(inspect_unique_sources, 64, false, None)?;
-        assert!(completed);
-        let baseline_work = admitted_work(&baseline);
-        let (failure, completed) =
-            inspect_work(inspect_unique_sources, 64, true, Some(baseline_work + 1))?;
-        assert!(!completed);
-        assert!(matches!(
-            failure.cause(),
-            baozi_import::ImportCause::Scope(abort)
-                if matches!(abort.cause(), baozi_import::ScopeAbortCause::Ledger(
-                    baozi_import::LedgerCause::LimitExceeded {
-                        dimension: ImportDimension::WorkUnits, ..
-                    }
-                ))
-        ));
-        assert_eq!(admitted_work(&failure), baseline_work + 2);
         Ok(())
     }
 }

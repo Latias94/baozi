@@ -553,14 +553,13 @@ fn direct_validate_cancellation_keeps_draft_built_and_original_control() {
 }
 
 #[test]
-fn late_profile_rejection_releases_geometry_built_before_deformation() {
+fn invalid_direct_origin_releases_previously_built_geometry() {
     use crate::attribute::{AttributeDomain, AttributeSemantic};
     use crate::canonical_scene::store::production::{
         AuthoringRange, GeometryAttributeAuthoring, GeometryLogicalMeshAuthoring,
         GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
-        LineageAuthoringBatch, LogicalMeshLocalId, LogicalMorphAuthoring,
-        MeshInstanceDeformationAuthoring, MetadataAuthoringBatch, PrimitiveDeformationAuthoring,
-        ProfileAuthoringBatch,
+        LogicalMeshLocalId, LogicalMorphAuthoring, MeshInstanceDeformationAuthoring,
+        MetadataAuthoringBatch, PrimitiveDeformationAuthoring, ProfileAuthoringBatch,
     };
     let (factory, mut operation) = operation(OperationControl::default());
     let physical_before = operation.account().snapshot();
@@ -589,6 +588,12 @@ fn late_profile_rejection_releases_geometry_built_before_deformation() {
         Presence::Absent,
         Presence::Absent,
     )];
+    let invalid_origins = [
+        crate::canonical_scene::store::production::SourceOriginAuthoring::new(
+            crate::canonical_scene::store::production::ProfileOwner::Scene,
+            crate::canonical_scene::store::production::SourceIdentityLocalId::new(0),
+        ),
+    ];
     let input = SceneAuthoringBatch::new(
         SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
         nodes,
@@ -596,10 +601,8 @@ fn late_profile_rejection_releases_geometry_built_before_deformation() {
         GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
         DeformationAuthoringBatch::new(&[], &[], &morphs, &deformations, &instance_deformations),
         AnimationAuthoringBatch::empty(),
-        ProfileAuthoringBatch::new(
-            LineageAuthoringBatch::new(&[], &[], &[], &[]),
-            MetadataAuthoringBatch::empty(),
-        ),
+        ProfileAuthoringBatch::new(&[], &[], MetadataAuthoringBatch::empty())
+            .with_source_origins(&invalid_origins),
     );
     let construction = SceneConstruction::try_new(input, SceneValidationLimits::default()).unwrap();
     let rejection = operation
@@ -611,14 +614,16 @@ fn late_profile_rejection_releases_geometry_built_before_deformation() {
             )
         })
         .err()
-        .expect("missing profile coverage must reject after actual geometry construction");
+        .expect("an invalid supplied origin must reject after actual geometry construction");
     assert!(matches!(
         rejection.scene_validation_error(),
-        Some(crate::SceneValidationError::MissingOwnerProvenance {
+        Some(crate::SceneValidationError::SourceOriginOutOfRange {
             owner: crate::SceneProfileOwner::Scene,
+            source_index: 0,
+            source_count: 0,
         })
     ));
-    assert!(rejection.is_draft_built());
+    assert!(rejection.is_authoring_rejection());
     assert_eq!(
         operation.account().snapshot().live_retained_bytes(),
         physical_before.live_retained_bytes()

@@ -261,7 +261,7 @@ fn finish_edit(
             assert_eq!(report.resources().active_reservations(), 0);
             assert_eq!(
                 report.resources().work_action_contract(),
-                "typed-scene-preparation-actions/v17"
+                "typed-scene-preparation-actions/v18"
             );
             match report.disposition() {
                 PostProcessRunDisposition::Changed => {
@@ -500,10 +500,6 @@ fn import_limits() -> ResourceLimits {
     limits.max_morph_cells = 0;
     limits.max_animation_cells = 0;
     limits.max_canonical_payload_bytes = 2 * 1024 * 1024;
-    limits.max_graph_nodes = 64;
-    limits.max_graph_edges = 128;
-    limits.max_graph_depth = 16;
-    limits.max_graph_work = 4_096;
     limits.max_resource_graph_nodes = 4;
     limits.max_resource_graph_relations = 4;
     limits.max_resource_graph_depth = 4;
@@ -514,8 +510,5 @@ fn import_limits() -> ResourceLimits {
     limits.max_diagnostic_message_bytes = 1024;
     limits.max_attempted_diagnostic_bytes = 64 * 1024;
     limits.max_source_scope_items = 1024;
-    limits.max_source_scope_detail_count = 1024;
-    limits.max_source_scope_detail_bytes = 64 * 1024;
-    limits.max_source_scope_digest_bytes = 64 * 1024;
     limits
 }

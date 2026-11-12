@@ -106,7 +106,7 @@ impl AppearanceStoragePlan {
         let rows = self.row_counts();
         Ok([
             capacity::<StoredImage>(rows[0])?,
-            capacity::<SamplerState>(rows[1])?,
+            capacity::<StoredSampler>(rows[1])?,
             capacity::<StoredTexture>(rows[2])?,
             capacity::<StoredBinding>(rows[3])?,
             capacity::<StoredMaterial>(rows[4])?,
@@ -175,7 +175,7 @@ impl AppearanceStoragePlan {
     ) -> Result<u64, StorePlanError> {
         let parts = [
             (rows[0], std::mem::size_of::<StoredImage>()),
-            (rows[1], std::mem::size_of::<SamplerState>()),
+            (rows[1], std::mem::size_of::<StoredSampler>()),
             (rows[2], std::mem::size_of::<StoredTexture>()),
             (rows[3], std::mem::size_of::<StoredBinding>()),
             (rows[4], std::mem::size_of::<StoredMaterial>()),
@@ -260,7 +260,10 @@ impl AppearanceConstruction<'_> {
             push(
                 &mut storage.samplers,
                 capacities[SAMPLERS],
-                sampler.state(),
+                StoredSampler {
+                    state: sampler.state(),
+                    implicit_default: sampler.is_implicit_default(),
+                },
                 &mut control,
             )?;
         }

@@ -1,232 +1,66 @@
-//! Concrete profile edits against the final owner layout.
+//! Share real source facts and remap only actual origin and metadata records.
 
 #[cfg(test)]
 #[path = "normals_tests.rs"]
 mod normals_tests;
-
 #[cfg(test)]
 #[path = "tangents_tests.rs"]
 mod tangents_tests;
 
-use std::fmt::Debug;
-
-use baozi_operation::__retained_store_integration::authority::{
-    StoreOutputExecution, StoreOutputStorageBuildError,
-};
-use baozi_operation::{
-    CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StorePlanError, StoreRuntimeError,
-};
-
-use crate::attribute::AttributeDomain;
+use super::super::geometry::map_storage_build;
+use super::super::{SceneEvidenceCounts, SceneStorage};
+use super::plan::NodeSceneEditPlanError;
 use crate::canonical_scene::store::production::{
     CanonicalMetadataOwner, CanonicalProfileOwner, ProfileOwnerLayout,
 };
-use crate::canonical_scene::store::profile_provenance::{
-    ProfileProvenanceRef, ProfileSegmentAddressDomain, issue_profile_segment_nonce,
-};
-use crate::canonical_scene::store::typed_storage::TableRange;
 use crate::canonical_scene::store::typed_storage::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_totals,
-    capacity, count_work, finish, push,
+    finish, push,
 };
-use crate::canonical_scene::store::typed_storage::profile::build::ProfileStatePlan;
+use crate::canonical_scene::store::typed_storage::profile::build::{ProfileStatePlan, sort_rows};
 use crate::canonical_scene::store::typed_storage::profile::edit_metadata::{
     MetadataEditCursor, MetadataEditPlan, MetadataOwnerDeletion,
 };
 use crate::canonical_scene::store::typed_storage::profile::{
-    LineageCounts, LineageSegment, ProfileState, ProfileStorage, StoredOperation,
-    StoredOperationKind, StoredProfileOwner, StoredProfileSegment, StoredProvenance,
-    StoredProvenanceKind,
+    ProfileState, ProfileStorage, StoredSourceOrigin,
 };
-use crate::provenance::{DIGEST_LEN, OperationIdentity, OperationKind};
+use baozi_operation::__retained_store_integration::authority::{
+    StoreOutputExecution, StoreOutputStorageBuildError,
+};
+use baozi_operation::{
+    OperationOwner, ProgressPhase, ProgressUnit, StorePlanError, StoreRuntimeError,
+};
+use std::fmt::Debug;
 
-use super::super::geometry::{map_build, map_storage_build};
-use super::super::{SceneEvidenceCounts, SceneStorage};
-use super::plan::{CheckedCount, NodeSceneEditPlanError};
-
-/// Each changed owner retains its own parent set.
 #[derive(Debug, Clone, Copy)]
 #[allow(
     clippy::large_enum_variant,
-    reason = "the source-bound plan is Copy and borrowed; boxing would add unmetered allocation"
+    reason = "the source-bound geometry plan stays borrowed and allocation-free"
 )]
 pub(super) enum ProfileEditTargets<'scene> {
     Selection(
         crate::canonical_scene::store::typed_storage::edit::selected::GeometrySelectionPlan<'scene>,
     ),
-    Space(crate::space_conversion::SpaceConversion),
+    Space,
 }
 
 impl ProfileEditTargets<'_> {
-    fn selects<C: TypedStorageBuildControl>(
-        self,
-        owner: CanonicalProfileOwner,
-        input: &SceneStorage,
-        control: &mut C,
-    ) -> Result<bool, C::Error> {
-        if let Self::Space(conversion) = self
-            && conversion.changes_coordinates()
-        {
-            use crate::canonical_scene::store::typed_storage::edit::{
-                space_animation::channel_changes,
-                space_deformation::{morph_delta_changes, skin_changes},
-            };
-            match owner {
-                CanonicalProfileOwner::Skin(index) => {
-                    return skin_changes(
-                        input.read_deformation(),
-                        index as usize,
-                        conversion,
-                        control,
-                    );
+    fn origin_owner(self, source: CanonicalProfileOwner) -> Option<CanonicalProfileOwner> {
+        if let (Self::Selection(plan), CanonicalProfileOwner::Attribute(index)) = (self, source) {
+            let next = plan
+                .mappings()
+                .partition_point(|mapping| mapping.source_start <= index as usize);
+            if let Some(selected) = next.checked_sub(1) {
+                let mapping = plan.mapping(selected);
+                let edit = &plan.edits()[selected];
+                if edit.normals.is_some() && mapping.normal == Some(index)
+                    || edit.tangents.is_some() && mapping.tangent == Some(index)
+                {
+                    return None;
                 }
-                CanonicalProfileOwner::MorphDelta(index) => {
-                    return morph_delta_changes(
-                        input.read_deformation(),
-                        index as usize,
-                        conversion,
-                        control,
-                    );
-                }
-                CanonicalProfileOwner::AnimationChannel(index) => {
-                    return channel_changes(
-                        input.read_animation(),
-                        index as usize,
-                        conversion,
-                        control,
-                    );
-                }
-                _ => {}
             }
         }
-        let geometry = input.read_geometry();
-        Ok(match (self, owner) {
-            (Self::Space(conversion), CanonicalProfileOwner::Material(index)) => {
-                crate::canonical_scene::store::typed_storage::edit::space_appearance::material_changes(
-                    input.tables.appearance.rows.as_ref(),
-                    index as usize,
-                    conversion,
-                )
-            }
-            (Self::Space(conversion), CanonicalProfileOwner::TextureBinding(index)) => {
-                crate::canonical_scene::store::typed_storage::edit::space_appearance::binding_changes(
-                    input.tables.appearance.rows.as_ref(),
-                    index as usize,
-                    conversion,
-                )
-            }
-            (Self::Space(conversion), CanonicalProfileOwner::Camera(index)) => {
-                crate::canonical_scene::store::typed_storage::edit::space_spatial::camera_changes(
-                    input.tables.spatial.as_ref(),
-                    index as usize,
-                    conversion,
-                )
-            }
-            (Self::Space(conversion), CanonicalProfileOwner::Light(index)) => {
-                crate::canonical_scene::store::typed_storage::edit::space_spatial::light_changes(
-                    input.tables.spatial.as_ref(),
-                    index as usize,
-                    conversion,
-                )
-            }
-            (Self::Space(_), CanonicalProfileOwner::Scene) => true,
-            (Self::Space(conversion), CanonicalProfileOwner::Node(index)) => {
-                conversion.changes_coordinates()
-                    && input
-                        .read_nodes()
-                        .nodes
-                        .get(index as usize)
-                        .and_then(|row| row.transform.authored())
-                        .is_some_and(|authored| {
-                            conversion
-                                .authored_transform(authored)
-                                .is_ok_and(|converted| !authored.has_same_authored_bits(converted))
-                        })
-            }
-            (Self::Space(conversion), CanonicalProfileOwner::Primitive(index)) => geometry
-                .primitives
-                .get(index as usize)
-                .is_some_and(|primitive| {
-                    (conversion.changes_coordinates() && primitive.vertex_count != 0)
-                        || (conversion.reverse_winding()
-                            && primitive.topology == crate::geometry::TopologyKind::TriangleList
-                            && primitive.corner_count != 0)
-                }),
-            (Self::Space(conversion), CanonicalProfileOwner::Attribute(index)) => {
-                let Some(attribute) = geometry.attributes.get(index as usize) else {
-                    return Ok(false);
-                };
-                if conversion.changes_coordinates() && matches!(attribute.semantic,
-                    crate::canonical_scene::store::typed_storage::StoredAttributeSemantic::Position
-                    | crate::canonical_scene::store::typed_storage::StoredAttributeSemantic::Normal
-                    | crate::canonical_scene::store::typed_storage::StoredAttributeSemantic::Tangent) { return Ok(true); }
-                if !conversion.reverse_winding() || attribute.domain != AttributeDomain::Corner {
-                    return Ok(false);
-                }
-                // Validated u32 cardinalities bound this binary lookup to 32 comparisons.
-                let primitive = geometry
-                    .primitives
-                    .partition_point(|primitive| primitive.attributes.start() <= index as usize);
-                primitive
-                    .checked_sub(1)
-                    .and_then(|index| geometry.primitives.get(index))
-                    .is_some_and(|primitive| {
-                        primitive.topology == crate::geometry::TopologyKind::TriangleList
-                            && primitive.corner_count != 0
-                    })
-            }
-            (Self::Selection(plan), CanonicalProfileOwner::Primitive(index)) => plan.edit_for_primitive(index as usize).is_some(),
-            (Self::Selection(plan), CanonicalProfileOwner::Attribute(index)) => {
-                let next = plan.mappings().partition_point(|m| m.output_start <= index as usize);
-                next.checked_sub(1).is_some_and(|i| {
-                    let e = &plan.edits()[i];
-                    let m = plan.mapping(i);
-                    if index as usize >= m.output_start + m.output_count { return false; }
-                    e.normals.is_some() && m.output_normal == Some(index)
-                        || e.tangents.is_some() && m.output_tangent == Some(index)
-                        || e.origins.is_some() && plan.source_attribute(index).and_then(|i| geometry.attributes.get(i as usize)).is_some_and(|a| matches!(a.domain, AttributeDomain::Corner | AttributeDomain::Face))
-                })
-            }
-            _ => false,
-        })
-    }
-
-    /// Every payload-owner selector exhausts its own actual matrix/curve/delta range.
-    /// Source central validation proves those ranges partition the corresponding pools.
-    /// These are the additional controlled actions beyond the existing per-owner visits.
-    fn selection_work(self, input: &SceneStorage) -> Result<u64, StorePlanError> {
-        let Self::Space(conversion) = self else {
-            return Ok(0);
-        };
-        if !conversion.changes_coordinates() {
-            return Ok(0);
-        }
-        let deformation = input.read_deformation();
-        let animation = input.read_animation();
-        [
-            deformation.skins.len(),
-            deformation.inverse_bind_matrices.len(),
-            deformation.morph_deltas.len(),
-            deformation.morph_values.len() / 3,
-            animation.channels.len(),
-            animation.values.len(),
-            animation.in_tangents.len(),
-            animation.out_tangents.len(),
-        ]
-        .into_iter()
-        .try_fold(0_u64, |work, count| {
-            work.checked_add(count as u64)
-                .ok_or(StorePlanError::SizeOverflow)
-        })
-    }
-
-    fn source_owner(self, output: CanonicalProfileOwner) -> Option<CanonicalProfileOwner> {
-        match (self, output) {
-            (Self::Selection(plan), CanonicalProfileOwner::Attribute(index)) => plan
-                .source_attribute(index)
-                .map(CanonicalProfileOwner::Attribute),
-            _ => Some(output),
-        }
+        self.output_owner(source)
     }
 
     fn output_owner(self, source: CanonicalProfileOwner) -> Option<CanonicalProfileOwner> {
@@ -256,121 +90,12 @@ impl<D, F: FnMut() -> Result<(), NodeSceneEditPlanError<D>>> TypedStorageBuildCo
     }
 }
 
-fn profile_owner(
-    source: &ProfileState,
-    layout: ProfileOwnerLayout,
-    owner: CanonicalProfileOwner,
-) -> Option<&StoredProfileOwner> {
-    source
-        .owners
-        .get(usize::try_from(layout.ordinal(owner)?).ok()?)
-        .filter(|row| row.owner == owner)
-}
-
-/// A bounded merge of at most six proven source-owner attachment lists.
-struct OwnerParents<'a> {
-    lists: [&'a [ProfileProvenanceRef]; 6],
-    maximum_depth: u32,
-}
-
-impl OwnerParents<'_> {
-    fn iter(&self) -> impl Iterator<Item = ProfileProvenanceRef> + '_ {
-        let mut next = [0_usize; 6];
-        std::iter::from_fn(move || {
-            let candidate = self
-                .lists
-                .iter()
-                .zip(next)
-                .filter_map(|(list, next)| list.get(next))
-                .min_by_key(|reference| (reference.segment(), reference.local()))
-                .copied()?;
-            for (list, next) in self.lists.iter().zip(&mut next) {
-                if list.get(*next) == Some(&candidate) {
-                    *next += 1;
-                }
-            }
-            Some(candidate)
-        })
-    }
-}
-
-fn owner_parents<'a>(
-    input: &'a SceneStorage,
-    layout: ProfileOwnerLayout,
-    targets: ProfileEditTargets<'_>,
-    output_owner: CanonicalProfileOwner,
-) -> Option<OwnerParents<'a>> {
-    let source = input.tables.profile.state.as_ref();
-    let mut owners = [None; 6];
-    if let (ProfileEditTargets::Selection(plan), CanonicalProfileOwner::Attribute(index)) =
-        (targets, output_owner)
-    {
-        let next = plan
-            .mappings()
-            .partition_point(|m| m.output_start <= index as usize);
-        let selected = next.checked_sub(1)?;
-        let edit = plan.edits().get(selected)?;
-        let m = plan.mapping(selected);
-        if edit.normals.is_some() && m.output_normal == Some(index) {
-            owners[0] = Some(CanonicalProfileOwner::Primitive(m.row as u32));
-            owners[1] = m.position.map(CanonicalProfileOwner::Attribute);
-            owners[2] = m.normal.map(CanonicalProfileOwner::Attribute);
-            owners[3] = if edit.smooth {
-                m.smoothing.map(CanonicalProfileOwner::Attribute)
-            } else {
-                None
-            };
-        } else if edit.tangents.is_some() && m.output_tangent == Some(index) {
-            owners[0] = Some(CanonicalProfileOwner::Primitive(m.row as u32));
-            owners[1] = m.position.map(CanonicalProfileOwner::Attribute);
-            owners[2] = m.normal.map(CanonicalProfileOwner::Attribute);
-            owners[3] = m.uv.map(CanonicalProfileOwner::Attribute);
-            owners[4] = m.tangent.map(CanonicalProfileOwner::Attribute);
-            owners[5] = if edit.normals.is_some() && edit.smooth {
-                m.smoothing.map(CanonicalProfileOwner::Attribute)
-            } else {
-                None
-            };
-        } else {
-            owners[0] = plan
-                .source_attribute(index)
-                .map(CanonicalProfileOwner::Attribute);
-            owners[1] = Some(CanonicalProfileOwner::Primitive(m.row as u32));
-        }
-    } else {
-        owners[0] = Some(targets.source_owner(output_owner)?);
-        if matches!(targets, ProfileEditTargets::Space(_)) {
-            owners[1] = Some(CanonicalProfileOwner::Scene);
-        }
-    }
-    let mut parents = OwnerParents {
-        lists: [&[]; 6],
-        maximum_depth: 0,
-    };
-    for (index, owner) in owners.into_iter().enumerate() {
-        if let Some(owner) = owner {
-            let row = profile_owner(source, layout, owner)?;
-            parents.lists[index] = row.attachments.get(&source.attachments)?;
-            parents.maximum_depth = parents.maximum_depth.max(row.maximum_depth);
-        }
-    }
-    (parents.maximum_depth != 0).then_some(parents)
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct NodeSceneEditProfilePlan<'scene> {
-    source_layout: ProfileOwnerLayout,
     output_layout: ProfileOwnerLayout,
     targets: ProfileEditTargets<'scene>,
-    lineage: [CapacityPlan; 3],
     state: ProfileStatePlan,
     metadata: MetadataEditPlan<ProfileEditTargets<'scene>>,
-    selection_work: u64,
-    pub(super) source_segment_count: CheckedCount,
-    pub(super) target_count: CheckedCount,
-    #[cfg(test)]
-    pub(super) target_attachment_count: CheckedCount,
-    pub(super) maximum_depth: u32,
 }
 
 impl<'scene> NodeSceneEditProfilePlan<'scene> {
@@ -381,12 +106,8 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
         poll: &mut impl FnMut() -> Result<(), NodeSceneEditPlanError<D>>,
     ) -> Result<Self, NodeSceneEditPlanError<D>> {
         let invalid = || NodeSceneEditPlanError::InvalidSource {
-            reason: "profile owners disagree with the final Scene layout",
+            reason: "profile records disagree with the final Scene layout",
         };
-        let source_layout = SceneEvidenceCounts::from_tables(&input.tables)
-            .ok_or_else(invalid)?
-            .profile_owner_layout()
-            .ok_or_else(invalid)?;
         let output_layout = output.profile_owner_layout().ok_or_else(invalid)?;
         let source = input.tables.profile.state.as_ref();
         let metadata = MetadataEditPlan::try_new(
@@ -398,291 +119,53 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
             TypedStorageBuildError::Control(cause) => cause,
             _ => invalid(),
         })?;
-        let mut targets_count = 0_u32;
-        let mut parents = 0_u32;
-        let mut attachments = 0_u32;
-        let mut maximum_depth = source.maximum_provenance_depth;
-        for ordinal in 0..output_layout.owner_count() {
+        let mut origins = 0_u64;
+        for row in &source.source_origins {
             poll()?;
-            let owner = output_layout.owner_at(ordinal).ok_or_else(invalid)?;
-            let count = if targets.selects(owner, input, &mut ProfilePlanningControl(poll))? {
-                let sources =
-                    owner_parents(input, source_layout, targets, owner).ok_or_else(invalid)?;
-                let mut source_count = 0_u32;
-                for _ in sources.iter() {
-                    poll()?;
-                    source_count = source_count
-                        .checked_add(1)
-                        .ok_or(StorePlanError::SizeOverflow)?;
+            if let Some(owner) = targets.origin_owner(row.owner) {
+                if !output_layout.contains(owner) {
+                    return Err(invalid());
                 }
-                targets_count = targets_count
-                    .checked_add(1)
-                    .ok_or(StorePlanError::SizeOverflow)?;
-                parents = parents
-                    .checked_add(source_count)
-                    .ok_or(StorePlanError::SizeOverflow)?;
-                let depth = sources
-                    .maximum_depth
-                    .checked_add(1)
-                    .ok_or(StorePlanError::SizeOverflow)?;
-                maximum_depth = maximum_depth.max(depth);
-                1
-            } else {
-                let source_owner = targets
-                    .source_owner(owner)
-                    .and_then(|owner| profile_owner(source, source_layout, owner))
-                    .ok_or_else(invalid)?;
-                u32::try_from(source_owner.attachments.len())
-                    .map_err(|_| StorePlanError::SizeOverflow)?
-            };
-            attachments = attachments
-                .checked_add(count)
-                .ok_or(StorePlanError::SizeOverflow)?;
+                origins = origins.checked_add(1).ok_or(StorePlanError::SizeOverflow)?;
+            }
         }
-        if targets_count == 0 {
-            return Err(invalid());
-        }
-        let source_segment_count =
-            CheckedCount::try_from_usize::<D>(source.segments.len(), "source segments")?;
-        let output_segments = source_segment_count
-            .as_u32()
-            .checked_add(1)
-            .ok_or(StorePlanError::SizeOverflow)?;
-        let added_digests = (targets_count as usize)
-            .checked_mul(DIGEST_LEN)
-            .ok_or(StorePlanError::SizeOverflow)?;
-        for (source_count, added) in [
-            (source.lineage_counts.provenance, targets_count as usize),
-            (source.lineage_counts.operations, targets_count as usize),
-            (source.lineage_counts.parents, parents as usize),
-            (source.lineage_counts.digests, added_digests),
-        ] {
-            let count = source_count
-                .checked_add(added)
-                .ok_or(StorePlanError::SizeOverflow)?;
-            u32::try_from(count).map_err(|_| StorePlanError::SizeOverflow)?;
-        }
-        u32::try_from(output_layout.owner_count()).map_err(|_| StorePlanError::SizeOverflow)?;
         Ok(Self {
-            source_layout,
             output_layout,
             targets,
+            state: ProfileStatePlan::for_output(origins, u64::from(metadata.output_entries()))?,
             metadata,
-            selection_work: targets.selection_work(input)?,
-            lineage: [
-                capacity::<StoredProvenance>(u64::from(targets_count))?,
-                capacity::<StoredOperation>(u64::from(targets_count))?,
-                capacity::<ProfileProvenanceRef>(u64::from(parents))?,
-            ],
-            state: ProfileStatePlan::for_output(
-                u64::from(output_segments),
-                output_layout.owner_count(),
-                u64::from(attachments),
-                u64::from(metadata.output_entries()),
-            )?,
-            source_segment_count,
-            target_count: CheckedCount::try_from_u32::<D>(targets_count, "changed profile owners")?,
-            #[cfg(test)]
-            target_attachment_count: CheckedCount::try_from_u32::<D>(
-                parents,
-                "changed owners' parents",
-            )?,
-            maximum_depth,
         })
-    }
-
-    fn source_owner(
-        self,
-        source: &ProfileState,
-        output_owner: CanonicalProfileOwner,
-    ) -> Option<&StoredProfileOwner> {
-        let ordinal = usize::try_from(self.source_layout.ordinal(output_owner)?).ok()?;
-        source
-            .owners
-            .get(ordinal)
-            .filter(|row| row.owner == output_owner)
-    }
-
-    fn lineage_work(self) -> Result<u64, StorePlanError> {
-        count_work(self.lineage)?
-            .checked_add(self.output_layout.owner_count())
-            .and_then(|work| work.checked_add(self.selection_work))
-            .ok_or(StorePlanError::SizeOverflow)
-    }
-
-    fn state_work(self, input: &SceneStorage) -> Result<u64, StorePlanError> {
-        self.state
-            .work()?
-            .checked_add(input.tables.profile.state.as_ref().metadata_entries.len() as u64)
-            .and_then(|work| work.checked_add(self.selection_work))
-            .ok_or(StorePlanError::SizeOverflow)
-    }
-
-    fn build_lineage<C: TypedStorageBuildControl>(
-        self,
-        input: &SceneStorage,
-        operation: &OperationIdentity,
-        nonce: crate::canonical_scene::store::profile_provenance::ProfileSegmentNonce,
-        control: &mut C,
-    ) -> BuildResult<(LineageSegment, u64, u64), C::Error> {
-        let mut provenance = allocate(self.lineage[0])?;
-        let mut operations = allocate(self.lineage[1])?;
-        let mut parents = allocate(self.lineage[2])?;
-        let kind = match operation.kind() {
-            OperationKind::Transform => StoredOperationKind::Transform,
-            OperationKind::Split => StoredOperationKind::Split,
-            OperationKind::Generated => StoredOperationKind::Generated,
-            _ => return Err(TypedStorageBuildError::Invariant),
-        };
-        for ordinal in 0..self.output_layout.owner_count() {
-            let owner = control
-                .run_unit(|| self.output_layout.owner_at(ordinal))
-                .map_err(TypedStorageBuildError::Control)?
-                .ok_or(TypedStorageBuildError::Invariant)?;
-            if !self
-                .targets
-                .selects(owner, input, control)
-                .map_err(TypedStorageBuildError::Control)?
-            {
-                continue;
-            }
-            let sources = owner_parents(input, self.source_layout, self.targets, owner)
-                .ok_or(TypedStorageBuildError::Invariant)?;
-            let start = parents.len();
-            for parent in sources.iter() {
-                #[allow(unused_mut)]
-                let mut parent = parent;
-                #[cfg(test)]
-                crate::canonical_scene::store::profile_provenance::apply_profile_reference_corruption_for_test(&mut parent);
-                push(&mut parents, self.lineage[2], parent, control)?;
-            }
-            let local =
-                u32::try_from(operations.len()).map_err(|_| TypedStorageBuildError::Invariant)?;
-            push(
-                &mut operations,
-                self.lineage[1],
-                StoredOperation {
-                    kind,
-                    options: *operation.options_digest(),
-                    evidence: TableRange::new(0, 0),
-                },
-                control,
-            )?;
-            push(
-                &mut provenance,
-                self.lineage[0],
-                StoredProvenance {
-                    kind: StoredProvenanceKind::Operation(local),
-                    depth: sources
-                        .maximum_depth
-                        .checked_add(1)
-                        .ok_or(TypedStorageBuildError::Invariant)?,
-                    parents: TableRange::new(start, parents.len() - start),
-                },
-                control,
-            )?;
-        }
-        let (bytes, allocations) = backing_totals([
-            finish(&provenance, self.lineage[0])?,
-            finish(&operations, self.lineage[1])?,
-            finish(&parents, self.lineage[2])?,
-        ])?;
-        Ok((
-            LineageSegment {
-                nonce,
-                resources: Vec::new(),
-                sources: Vec::new(),
-                provenance,
-                operations,
-                evidence: Vec::new(),
-                parents,
-                text: String::new(),
-                wide_value_count: 0,
-                digest_byte_count: self
-                    .target_count
-                    .as_usize()
-                    .checked_mul(DIGEST_LEN)
-                    .ok_or(TypedStorageBuildError::Invariant)?,
-            },
-            bytes,
-            allocations,
-        ))
     }
 
     fn build_state<C: TypedStorageBuildControl>(
         self,
         input: &SceneStorage,
-        mut segments: Vec<StoredProfileSegment>,
         control: &mut C,
     ) -> BuildResult<(ProfileState, u64, u64), C::Error> {
-        let (lineage_counts, segment_bytes, segment_allocations) =
-            self.state.initialize_segments(&mut segments, control)?;
-        let p = self.state.capacities();
-        let mut owners = allocate(p[1])?;
-        let mut attachments = allocate(p[2])?;
-        let mut metadata_entries = allocate(p[3])?;
         let source = input.tables.profile.state.as_ref();
-        let segment = segments.last().ok_or(TypedStorageBuildError::Invariant)?;
-        let domain = ProfileSegmentAddressDomain::new(
-            self.source_segment_count.as_u32(),
-            segment.lineage.as_ref().nonce,
-            u32::try_from(segment.prefixes.provenance)
-                .map_err(|_| TypedStorageBuildError::Invariant)?,
-            self.target_count.as_u32(),
-        );
-        let mut local = 0;
-        for ordinal in 0..self.output_layout.owner_count() {
-            let owner = self
-                .output_layout
-                .owner_at(ordinal)
-                .ok_or(TypedStorageBuildError::Invariant)?;
-            let start = attachments.len();
-            let maximum_depth = if self
-                .targets
-                .selects(owner, input, control)
-                .map_err(TypedStorageBuildError::Control)?
-            {
-                let reference = domain
-                    .reference(local)
-                    .ok_or(TypedStorageBuildError::Invariant)?;
-                local = local
-                    .checked_add(1)
-                    .ok_or(TypedStorageBuildError::Invariant)?;
-                push(&mut attachments, p[2], reference, control)?;
-                owner_parents(input, self.source_layout, self.targets, owner)
-                    .ok_or(TypedStorageBuildError::Invariant)?
-                    .maximum_depth
-                    .checked_add(1)
-                    .ok_or(TypedStorageBuildError::Invariant)?
-            } else {
-                let row = self
-                    .targets
-                    .source_owner(owner)
-                    .and_then(|owner| self.source_owner(source, owner))
-                    .ok_or(TypedStorageBuildError::Invariant)?;
-                for &reference in row
-                    .attachments
-                    .get(&source.attachments)
-                    .ok_or(TypedStorageBuildError::Invariant)?
-                {
-                    push(&mut attachments, p[2], reference, control)?;
+        let p = self.state.capacities();
+        let mut source_origins = allocate(p[0])?;
+        for row in &source.source_origins {
+            let owner = control
+                .run_unit(|| self.targets.origin_owner(row.owner))
+                .map_err(TypedStorageBuildError::Control)?;
+            if let Some(owner) = owner {
+                if !self.output_layout.contains(owner) {
+                    return Err(TypedStorageBuildError::Invariant);
                 }
-                row.maximum_depth
-            };
-            push(
-                &mut owners,
-                p[1],
-                StoredProfileOwner {
-                    owner,
-                    attachments: TableRange::new(start, attachments.len() - start),
-                    maximum_depth,
-                },
-                control,
-            )?;
+                push(
+                    &mut source_origins,
+                    p[0],
+                    StoredSourceOrigin {
+                        owner,
+                        source: row.source,
+                    },
+                    control,
+                )?;
+            }
         }
-        if local != self.target_count.as_u32() {
-            return Err(TypedStorageBuildError::Invariant);
-        }
+        sort_rows(&mut source_origins, |row| row.owner, control)?;
+        let mut metadata_entries = allocate(p[1])?;
         let mut cursor = MetadataEditCursor::new();
         for &entry in &source.metadata_entries {
             let entry = control
@@ -698,7 +181,8 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
                             CanonicalMetadataOwner::Entity(owner)
                         }
                         CanonicalMetadataOwner::SourceObject(index) => {
-                            if index as usize >= source.lineage_counts.sources {
+                            if index as usize >= input.tables.profile.sources.as_ref().sources.len()
+                            {
                                 return Err(TypedStorageBuildError::Invariant);
                             }
                             entry.owner
@@ -716,23 +200,22 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
                 })
                 .map_err(TypedStorageBuildError::Control)??;
             if let Some(entry) = entry {
-                push(&mut metadata_entries, p[3], entry, control)?;
+                push(&mut metadata_entries, p[1], entry, control)?;
             }
         }
+        sort_rows(
+            &mut metadata_entries,
+            |row| (row.owner, row.key.0.start()),
+            control,
+        )?;
         let (bytes, allocations) = backing_totals([
-            (segment_bytes, segment_allocations),
-            finish(&owners, p[1])?,
-            finish(&attachments, p[2])?,
-            finish(&metadata_entries, p[3])?,
+            finish(&source_origins, p[0])?,
+            finish(&metadata_entries, p[1])?,
         ])?;
         Ok((
             ProfileState {
-                segments,
-                owners,
-                attachments,
+                source_origins,
                 metadata_entries,
-                lineage_counts,
-                maximum_provenance_depth: self.maximum_depth,
             },
             bytes,
             allocations,
@@ -744,7 +227,6 @@ pub(super) fn retain_edited_profile<O, PP, U, D>(
     execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
     input: &SceneStorage,
     plan: NodeSceneEditProfilePlan<'_>,
-    operation: &OperationIdentity,
 ) -> Result<ProfileStorage, StoreRuntimeError<D>>
 where
     O: OperationOwner,
@@ -752,19 +234,7 @@ where
     U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
-    let nonce =
-        issue_profile_segment_nonce().map_err(|_| StoreRuntimeError::MembershipExhausted)?;
-    let lineage = execution
-        .try_retain_storage(
-            plan.lineage,
-            plan.lineage_work().map_err(StoreRuntimeError::Plan)?,
-            0,
-            |control| {
-                plan.build_lineage(input, operation, nonce, control)
-                    .map_err(map_storage_build)
-            },
-        )
-        .map_err(StoreOutputStorageBuildError::into_runtime)?;
+    let sources = execution.try_share_storage(&input.tables.profile.sources)?;
     let metadata = if plan.metadata.rewrites_payloads() {
         execution
             .try_retain_storage(
@@ -784,29 +254,17 @@ where
     let state = execution
         .try_retain_storage_prepared(
             plan.state.capacities(),
-            plan.state_work(input).map_err(StoreRuntimeError::Plan)?,
             0,
-            |execution| {
-                let mut segments = plan.state.allocate_segments().map_err(map_build)?;
-                for segment in &input.tables.profile.state.as_ref().segments {
-                    segments.push(StoredProfileSegment {
-                        lineage: execution.try_share_storage(&segment.lineage)?,
-                        prefixes: segment.prefixes,
-                    });
-                }
-                segments.push(StoredProfileSegment {
-                    lineage,
-                    prefixes: LineageCounts::default(),
-                });
-                Ok(segments)
-            },
-            |segments, control| {
-                plan.build_state(input, segments, control)
-                    .map_err(map_storage_build)
-            },
+            0,
+            |execution| Ok(plan.build_state(input, execution)),
+            |prepared, _control| prepared.map_err(map_storage_build),
         )
         .map_err(StoreOutputStorageBuildError::into_runtime)?;
-    Ok(ProfileStorage { state, metadata })
+    Ok(ProfileStorage {
+        sources,
+        state,
+        metadata,
+    })
 }
 
 impl MetadataOwnerDeletion for ProfileEditTargets<'_> {

@@ -3,7 +3,7 @@
 use thiserror::Error;
 
 pub use super::super::production::input::animation::AnimationTargetAuthoring as SceneAnimationTarget;
-pub use super::super::production::input::lineage::ProfileOwner as SceneAuthoredProfileOwner;
+pub use super::super::production::input::source::ProfileOwner as SceneAuthoredProfileOwner;
 pub use crate::appearance::{
     AppearanceBuildResource, AppearanceLimitDimension, ColorInterpretation, MaterialFactorGroup,
     ShadingModel, TextureRole, TextureStrengthRequirement,
@@ -73,8 +73,7 @@ pub enum SceneInputCollection {
     AnimationChannels,
     Resources,
     SourceIdentities,
-    ProvenanceNodes,
-    OwnerProvenance,
+    SourceOrigins,
     MetadataEntries,
 }
 
@@ -1050,51 +1049,17 @@ pub enum SceneValidationError {
         resource: u32,
         resource_count: u32,
     },
-    #[error(
-        "source provenance node {node} references source identity {source_index} outside source count {source_count}"
-    )]
-    SourceIdentityOutOfRange {
-        node: u32,
-        source_index: u32,
-        source_count: u32,
-    },
-    #[error("provenance node {node} references parent {parent}, which is not before the child")]
-    ParentNotBeforeChild { node: u32, parent: u32 },
-    #[error("provenance node {node} repeats parent {parent}")]
-    DuplicateParent { node: u32, parent: u32 },
-    #[error("provenance node {node} parent {parent} is not in strictly increasing order")]
-    ParentOrder { node: u32, parent: u32 },
-    #[error("source provenance node {node} references non-source parent {parent}")]
-    SourceParentNotSource { node: u32, parent: u32 },
-    #[error("provenance operation {node} has {actual} evidence rows; maximum is {maximum}")]
-    EvidenceLimitExceeded {
-        node: u32,
-        actual: usize,
-        maximum: usize,
-    },
-    #[error("provenance operation {node} evidence is not strictly ordered at index {evidence}")]
-    EvidenceOrder { node: u32, evidence: usize },
     #[error("profile owner {owner:?} is outside its validated domain")]
     OwnerOutOfRange { owner: SceneAuthoredProfileOwner },
-    #[error("profile owner {owner:?} has more than one provenance row")]
-    DuplicateOwnerProvenance { owner: SceneProfileOwner },
-    #[error("profile owner {owner:?} has no provenance row")]
-    MissingOwnerProvenance { owner: SceneProfileOwner },
-    #[error("profile owner {owner:?} has an empty provenance row")]
-    EmptyOwnerProvenance { owner: SceneProfileOwner },
+    #[error("profile owner {owner:?} has more than one direct source declaration")]
+    DuplicateSourceOrigin { owner: SceneProfileOwner },
     #[error(
-        "profile owner {owner:?} provenance attachment {current} must follow {previous} in strictly increasing order"
+        "profile owner {owner:?} references source {source_index} outside source count {source_count}"
     )]
-    OwnerProvenanceOrder {
+    SourceOriginOutOfRange {
         owner: SceneProfileOwner,
-        previous: u32,
-        current: u32,
-    },
-    #[error("{usage} references provenance {provenance} outside node count {provenance_count}")]
-    ProvenanceOutOfRange {
-        usage: &'static str,
-        provenance: u32,
-        provenance_count: u32,
+        source_index: u32,
+        source_count: u32,
     },
     #[error("metadata entry {entry} contains a non-finite value")]
     MetadataNonFinite { entry: usize },
@@ -1212,19 +1177,9 @@ impl SceneValidationError {
             | Self::OrphanCamera { .. }
             | Self::OrphanLight { .. } => SceneValidationDomain::Spatial,
             Self::ResourceOutOfRange { .. }
-            | Self::SourceIdentityOutOfRange { .. }
-            | Self::ParentNotBeforeChild { .. }
-            | Self::DuplicateParent { .. }
-            | Self::ParentOrder { .. }
-            | Self::SourceParentNotSource { .. }
-            | Self::EvidenceLimitExceeded { .. }
-            | Self::EvidenceOrder { .. }
+            | Self::DuplicateSourceOrigin { .. }
+            | Self::SourceOriginOutOfRange { .. }
             | Self::OwnerOutOfRange { .. }
-            | Self::DuplicateOwnerProvenance { .. }
-            | Self::MissingOwnerProvenance { .. }
-            | Self::EmptyOwnerProvenance { .. }
-            | Self::OwnerProvenanceOrder { .. }
-            | Self::ProvenanceOutOfRange { .. }
             | Self::MetadataNonFinite { .. }
             | Self::DuplicateMetadataKey { .. }
             | Self::MetadataSourceOutOfRange { .. }
@@ -1405,19 +1360,9 @@ impl SceneValidationError {
             Self::OrphanCamera { .. } => "spatial.orphan-camera",
             Self::OrphanLight { .. } => "spatial.orphan-light",
             Self::ResourceOutOfRange { .. } => "profile.resource-out-of-range",
-            Self::SourceIdentityOutOfRange { .. } => "profile.source-identity-out-of-range",
-            Self::ParentNotBeforeChild { .. } => "profile.parent-not-before-child",
-            Self::DuplicateParent { .. } => "profile.duplicate-parent",
-            Self::ParentOrder { .. } => "profile.parent-order",
-            Self::SourceParentNotSource { .. } => "profile.source-parent-not-source",
-            Self::EvidenceLimitExceeded { .. } => "profile.evidence-limit-exceeded",
-            Self::EvidenceOrder { .. } => "profile.evidence-order",
             Self::OwnerOutOfRange { .. } => "profile.owner-out-of-range",
-            Self::DuplicateOwnerProvenance { .. } => "profile.duplicate-owner-provenance",
-            Self::MissingOwnerProvenance { .. } => "profile.missing-owner-provenance",
-            Self::EmptyOwnerProvenance { .. } => "profile.empty-owner-provenance",
-            Self::OwnerProvenanceOrder { .. } => "profile.owner-provenance-order",
-            Self::ProvenanceOutOfRange { .. } => "profile.provenance-out-of-range",
+            Self::DuplicateSourceOrigin { .. } => "profile.duplicate-source-origin",
+            Self::SourceOriginOutOfRange { .. } => "profile.source-origin-out-of-range",
             Self::MetadataNonFinite { .. } => "profile.metadata-non-finite",
             Self::DuplicateMetadataKey { .. } => "profile.duplicate-metadata-key",
             Self::MetadataSourceOutOfRange { .. } => "profile.metadata-source-out-of-range",
@@ -1508,8 +1453,7 @@ pub(super) fn input_validation_error(
                 "animation channels" => SceneInputCollection::AnimationChannels,
                 "observed resources" => SceneInputCollection::Resources,
                 "source identities" => SceneInputCollection::SourceIdentities,
-                "provenance nodes" => SceneInputCollection::ProvenanceNodes,
-                "owner provenance rows" => SceneInputCollection::OwnerProvenance,
+                "source origins" => SceneInputCollection::SourceOrigins,
                 "metadata entries" => SceneInputCollection::MetadataEntries,
                 _ => return None,
             };

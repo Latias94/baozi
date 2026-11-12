@@ -2,8 +2,7 @@ mod common;
 
 use baozi_core::{
     AlphaMode, AttributeDomain, AttributeElement, AttributeSemanticRef, ColorInterpretation,
-    MaterialAssignment, PbrMetallicRoughnessFactors, ProvenanceKindRef, ShadingModel,
-    SourceObjectKind, TextureRole,
+    MaterialAssignment, PbrMetallicRoughnessFactors, ShadingModel, SourceObjectKind, TextureRole,
 };
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
@@ -822,28 +821,15 @@ fn escaped_unlit_keys_preserve_exact_extras_on_the_existing_material_source() ->
                 assert_eq!(payload, raw.as_bytes());
             }
             assert_eq!(scene.metadata_count(), 3);
-            let lineage = scene
-                .owner_provenance(material.metadata_owner())?
-                .collect::<Vec<_>>();
-            let leaf = lineage
-                .iter()
-                .find(|node| {
-                    matches!(node.kind(), ProvenanceKindRef::Source(candidate) if candidate == source)
-                })
-                .expect("unlit material must keep its existing source leaf");
-            assert_eq!(leaf.depth(), 1);
-            assert_eq!(leaf.parents().len(), 0);
-            assert_eq!(scene.provenance(leaf.id())?, *leaf);
+            assert_eq!(
+                scene.source_origin(material.metadata_owner())?,
+                Some(source)
+            );
             let snapshot =
                 scene.capture_snapshot(SceneSnapshotLimits::try_new(64 * 1024, 256, 1_000_000)?)?;
             assert_eq!(
                 snapshot.profile_source_count(),
                 scene.source_identity_count()
-            );
-            assert_eq!(snapshot.profile_operation_count(), 1);
-            assert_eq!(
-                snapshot.profile_provenance_node_count(),
-                snapshot.profile_source_count() + 1,
             );
         }
     }
@@ -935,10 +921,6 @@ fn unlit_flag_changes_snapshot_digest_with_identical_source_ranges_and_factors()
         lit_scene.source_identity_count(),
         unlit_scene.source_identity_count(),
     );
-    assert_eq!(
-        lit_scene.provenance_node_count(),
-        unlit_scene.provenance_node_count(),
-    );
     for (lit, unlit) in lit_scene
         .source_identities()
         .zip(unlit_scene.source_identities())
@@ -955,10 +937,6 @@ fn unlit_flag_changes_snapshot_digest_with_identical_source_ranges_and_factors()
     assert_eq!(
         lit_snapshot.profile_source_count(),
         unlit_snapshot.profile_source_count(),
-    );
-    assert_eq!(
-        lit_snapshot.profile_operation_count(),
-        unlit_snapshot.profile_operation_count(),
     );
     assert_ne!(lit_snapshot.digest(), unlit_snapshot.digest());
     Ok(())

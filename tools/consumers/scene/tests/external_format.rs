@@ -250,16 +250,22 @@ fn nested_dependencies_share_one_image_and_copied_indexed_buffers_outlive_every_
         assert_eq!(bindings[0].texture().id(), bindings[1].texture().id());
         assert_eq!(bindings[0].texture().image().encoded_bytes(), IMAGE);
         let image = bindings[0].texture().image();
-        let provenance = report
-            .scene()
-            .owner_provenance(image.metadata_owner())
-            .unwrap()
-            .next()
-            .unwrap();
-        let baozi::ProvenanceKindRef::Source(source) = provenance.kind() else {
-            panic!("acquired image source");
-        };
-        assert_eq!(source.resource().identity(), IMAGE_PATH);
+        assert!(
+            report
+                .scene()
+                .source_origin(image.metadata_owner())
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            report
+                .scene()
+                .profile_resources()
+                .any(|resource| resource.identity() == IMAGE_PATH)
+        );
+        let sampler = bindings[0].texture().sampler();
+        assert_eq!(sampler.state(), baozi::SamplerState::CANONICAL_DEFAULT);
+        assert!(sampler.is_implicit_default());
         copy_indexed(&report)
     };
     // IO, importer, plan, report and Scene have all been dropped before these observations.

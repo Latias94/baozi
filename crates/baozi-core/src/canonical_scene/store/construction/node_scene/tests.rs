@@ -16,13 +16,12 @@ use crate::canonical_scene::store::construction::node_scene::semantic::{
 use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, AuthoringRange, DeformationAuthoringBatch,
     GeometryAttributeAuthoring, GeometryAuthoringBatch, GeometryLogicalMeshAuthoring,
-    GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, LineageAuthoringBatch,
-    LogicalMorphAuthoring, MetadataAuthoringBatch, MetadataAuthoringEntry, NodeAuthoringBatch,
-    NodeAuthoringFailure, NodeAuthoringLimit, NodeAuthoringNode, NodeAuthoringSemanticError,
-    NodeLocalId, NodeParent, ObservedResourceAuthoring, OwnerProvenanceAuthoring, Presence,
-    PrimitiveDeformationAuthoring, ProfileAuthoringBatch, ProfileOwner, ProvenanceLocalId,
-    ProvenanceNodeAuthoring, ResourceIdentityLocalId, SceneAuthoringBatch, SessionOpaqueReason,
-    SourceIdentityAuthoring, SourceIdentityLocalId, SpatialAuthoringBatch,
+    GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, LogicalMorphAuthoring,
+    MetadataAuthoringBatch, MetadataAuthoringEntry, NodeAuthoringBatch, NodeAuthoringFailure,
+    NodeAuthoringLimit, NodeAuthoringNode, NodeAuthoringSemanticError, NodeLocalId, NodeParent,
+    ObservedResourceAuthoring, Presence, PrimitiveDeformationAuthoring, ProfileAuthoringBatch,
+    ProfileOwner, ResourceIdentityLocalId, SceneAuthoringBatch, SessionOpaqueReason,
+    SourceIdentityAuthoring, SourceIdentityLocalId, SourceOriginAuthoring, SpatialAuthoringBatch,
 };
 use crate::entity::AuthoredTransform;
 use crate::extension::ExtensionValueRef;
@@ -47,7 +46,7 @@ mod profile_closure;
 mod public_animation_read;
 mod public_base_pose;
 mod public_metadata_read;
-mod public_provenance_read;
+mod public_source_read;
 mod storage_scale;
 
 fn exhaust_profile_for_test(profile: &mut NodeSceneProfileCursor<'_>) {
@@ -59,15 +58,7 @@ fn exhaust_profile_for_test(profile: &mut NodeSceneProfileCursor<'_>) {
         profile.step_source().expect("profile source step"),
         NodeSceneProfileStep::End
     ) {}
-    while !matches!(
-        profile.step_provenance().expect("profile provenance step"),
-        NodeSceneProfileStep::End
-    ) {}
-    while !matches!(
-        profile.step_evidence().expect("profile evidence step"),
-        NodeSceneProfileStep::End
-    ) {}
-    while profile.next_owner().expect("profile owner read").is_some() {}
+    while profile.next_origin().is_some() {}
     while profile
         .next_metadata_entry()
         .expect("profile metadata read")
@@ -75,9 +66,7 @@ fn exhaust_profile_for_test(profile: &mut NodeSceneProfileCursor<'_>) {
     {}
 }
 
-pub(in crate::canonical_scene::store) use gltf_capability::{
-    build_gltf_capability_scene_for_probe, project_gltf_facade_observation_v1_for_probe,
-};
+pub(in crate::canonical_scene::store) use gltf_capability::build_gltf_capability_scene_for_probe;
 
 const SINGLE_TRS_ROOTS: [NodeLocalId; 1] = [NodeLocalId::new(0)];
 const SINGLE_TRS_NODES: [NodeAuthoringNode; 1] = [NodeAuthoringNode::new(
@@ -86,8 +75,6 @@ const SINGLE_TRS_NODES: [NodeAuthoringNode; 1] = [NodeAuthoringNode::new(
     Presence::Absent,
     Presence::Absent,
 )];
-
-const PROFILE_SOURCE_PROVENANCE: [ProvenanceLocalId; 1] = [ProvenanceLocalId::new(0)];
 
 struct ProfileFixtureVocabulary {
     resource: ResourceIdentity,
@@ -108,8 +95,7 @@ fn profile_fixture_vocabulary() -> &'static ProfileFixtureVocabulary {
 pub(super) struct ProfileFixture {
     resources: [ObservedResourceAuthoring<'static>; 1],
     sources: [SourceIdentityAuthoring<'static>; 1],
-    provenance: [ProvenanceNodeAuthoring<'static>; 1],
-    owners: Vec<OwnerProvenanceAuthoring<'static>>,
+    origins: [SourceOriginAuthoring; 1],
 }
 
 impl ProfileFixture {
@@ -121,104 +107,20 @@ impl ProfileFixture {
         &'fixture self,
         metadata: MetadataAuthoringBatch<'fixture>,
     ) -> ProfileAuthoringBatch<'fixture> {
-        ProfileAuthoringBatch::new(
-            LineageAuthoringBatch::new(
-                &self.resources,
-                &self.sources,
-                &self.provenance,
-                &self.owners,
-            ),
-            metadata,
-        )
+        ProfileAuthoringBatch::new(&self.resources, &self.sources, metadata)
+            .with_source_origins(&self.origins)
     }
 }
 
 pub(super) fn profile_fixture(
-    spatial: SpatialAuthoringBatch<'_>,
-    nodes: NodeAuthoringBatch<'_>,
-    appearance: AppearanceAuthoringBatch<'_>,
-    geometry: GeometryAuthoringBatch<'_>,
-    deformation: DeformationAuthoringBatch<'_>,
-    animation: AnimationAuthoringBatch<'_>,
+    _spatial: SpatialAuthoringBatch<'_>,
+    _nodes: NodeAuthoringBatch<'_>,
+    _appearance: AppearanceAuthoringBatch<'_>,
+    _geometry: GeometryAuthoringBatch<'_>,
+    _deformation: DeformationAuthoringBatch<'_>,
+    _animation: AnimationAuthoringBatch<'_>,
 ) -> ProfileFixture {
     let vocabulary = profile_fixture_vocabulary();
-    let mut owners = vec![ProfileOwner::Scene, ProfileOwner::SyntheticRoot];
-    owners.extend(nodes.nodes().iter().enumerate().map(|(index, _)| {
-        ProfileOwner::Node(NodeLocalId::new(
-            u32::try_from(index).expect("test node index"),
-        ))
-    }));
-    owners.extend(indexed_profile_owners(
-        spatial.cameras().len(),
-        ProfileOwner::Camera,
-    ));
-    owners.extend(indexed_profile_owners(
-        spatial.lights().len(),
-        ProfileOwner::Light,
-    ));
-    owners.extend(indexed_profile_owners(
-        appearance.images().len(),
-        ProfileOwner::Image,
-    ));
-    owners.extend(indexed_profile_owners(
-        appearance.samplers().len(),
-        ProfileOwner::Sampler,
-    ));
-    owners.extend(indexed_profile_owners(
-        appearance.textures().len(),
-        ProfileOwner::Texture,
-    ));
-    owners.extend(indexed_profile_owners(
-        appearance.bindings().len(),
-        ProfileOwner::TextureBinding,
-    ));
-    owners.extend(indexed_profile_owners(
-        appearance.materials().len(),
-        ProfileOwner::Material,
-    ));
-    owners.extend(indexed_profile_owners(
-        geometry.logical_meshes().len(),
-        ProfileOwner::LogicalMesh,
-    ));
-    owners.extend(indexed_profile_owners(
-        geometry.primitives().len(),
-        ProfileOwner::Primitive,
-    ));
-    owners.extend(indexed_profile_owners(
-        geometry.attributes().len(),
-        ProfileOwner::Attribute,
-    ));
-    owners.extend(indexed_profile_owners(
-        geometry.mesh_instances().len(),
-        ProfileOwner::MeshInstance,
-    ));
-    owners.extend(indexed_profile_owners(
-        deformation.skins().len(),
-        ProfileOwner::Skin,
-    ));
-    owners.extend(indexed_profile_owners(
-        deformation.morph_target_definitions().len(),
-        ProfileOwner::MorphDefinition,
-    ));
-    let morph_delta_count = deformation
-        .primitives()
-        .iter()
-        .flat_map(|primitive| primitive.morph_targets())
-        .map(|target| target.deltas().len())
-        .sum();
-    owners.extend(indexed_profile_owners(
-        morph_delta_count,
-        ProfileOwner::MorphDelta,
-    ));
-    owners.extend(indexed_profile_owners(
-        animation.clips().len(),
-        ProfileOwner::AnimationClip,
-    ));
-    owners.extend(indexed_profile_owners(
-        animation.channels().len(),
-        ProfileOwner::AnimationChannel,
-    ));
-
     ProfileFixture {
         resources: [ObservedResourceAuthoring::session_opaque(
             &vocabulary.resource,
@@ -229,21 +131,11 @@ pub(super) fn profile_fixture(
             &vocabulary.format,
             &vocabulary.locator,
         )],
-        provenance: [ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(
-            0,
-        ))],
-        owners: owners
-            .into_iter()
-            .map(|owner| OwnerProvenanceAuthoring::new(owner, &PROFILE_SOURCE_PROVENANCE))
-            .collect(),
+        origins: [SourceOriginAuthoring::new(
+            ProfileOwner::Scene,
+            SourceIdentityLocalId::new(0),
+        )],
     }
-}
-
-fn indexed_profile_owners(
-    len: usize,
-    owner: impl Fn(u32) -> ProfileOwner,
-) -> impl Iterator<Item = ProfileOwner> {
-    (0..len).map(move |index| owner(u32::try_from(index).expect("test profile owner index")))
 }
 
 #[derive(Clone)]
@@ -612,10 +504,7 @@ fn source_ordered_forest_materializes_canonical_graph_and_preserves_authored_bit
             .expect("source-ordered forest semantic view");
         assert_eq!(semantic.node_count(), 5);
         assert_eq!(semantic.root_count(), 2);
-        let profile = parts.scene.tables.profile.state.as_ref();
-        assert_eq!(profile.segments.len(), 1);
-        assert_eq!(profile.owners.len(), 7);
-        assert_eq!(profile.attachments.len(), 7);
+
         assert!(generation_before < parts.scene.generation());
         assert!(parts.scene.generation() < generation_after);
         assert_eq!(generation_source.load(Ordering::Relaxed), 3);
@@ -794,11 +683,12 @@ fn many_primitives_materialize_into_one_typed_geometry_owner() {
         PRIMITIVE_COUNT
     );
     let profile = parts.scene.tables.profile.state.as_ref();
-    assert_eq!(profile.segments.len(), 1);
-    assert_eq!(profile.lineage_counts.resources, 1);
-    assert_eq!(profile.lineage_counts.sources, 1);
-    assert_eq!(profile.lineage_counts.provenance, 1);
-    assert_eq!(profile.owners.len(), 4 + 2 * PRIMITIVE_COUNT);
+    assert_eq!(
+        parts.scene.tables.profile.sources.as_ref().resources.len(),
+        1
+    );
+    assert_eq!(parts.scene.tables.profile.sources.as_ref().sources.len(), 1);
+    assert_eq!(profile.source_origins.len(), 1);
     assert_eq!(parts.report.terminal_cause, StoreTerminalCause::Success);
     assert!(parts.report.snapshot.as_ref().peak_live_bytes() > 0);
     drop(parts);
@@ -1082,9 +972,7 @@ fn present_empty_scene_publishes_all_domains() {
     assert_eq!(semantic.root_count(), 0);
     assert!(parts.scene.read_geometry().primitives.is_empty());
     let profile = parts.scene.tables.profile.state.as_ref();
-    assert_eq!(profile.segments.len(), 1);
-    assert_eq!(profile.owners.len(), 2);
-    assert_eq!(profile.attachments.len(), 2);
+
     assert!(profile.metadata_entries.is_empty());
     let mut cursor = semantic
         .into_cursor()

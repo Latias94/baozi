@@ -1,7 +1,7 @@
 use crate::extension::ExtensionValueRef;
 use crate::namespaced::NamespacedName;
 
-use super::lineage::{ProfileOwner, SourceIdentityLocalId};
+use super::source::{ProfileOwner, SourceIdentityLocalId};
 
 #[derive(Debug, Clone, Copy)]
 pub(in crate::canonical_scene::store) enum MetadataAuthoringOwner {
@@ -64,7 +64,7 @@ impl<'input> MetadataAuthoringEntry<'input> {
     }
 }
 
-/// Borrowed descriptive metadata supplied alongside one lineage batch.
+/// Borrowed descriptive metadata supplied alongside direct source facts.
 ///
 /// Entries for one owner may be interleaved with other owners, but their keys must appear in
 /// strictly increasing byte order. Central validation uses that local ordering to reject duplicate

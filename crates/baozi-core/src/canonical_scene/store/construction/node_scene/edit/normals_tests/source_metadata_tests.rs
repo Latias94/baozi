@@ -79,21 +79,6 @@ fn source_scene(account: PhysicalStorageAccount, polygon: bool) -> NodeSceneSucc
     let sources = locators.each_ref().map(|locator| {
         SourceIdentityAuthoring::new(ResourceIdentityLocalId::new(0), &format, locator)
     });
-    let buffer = [ProvenanceLocalId::new(0)];
-    let view = [ProvenanceLocalId::new(1)];
-    let provenance = [
-        ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(0)),
-        ProvenanceNodeAuthoring::source_with_dependencies(SourceIdentityLocalId::new(1), &buffer),
-        ProvenanceNodeAuthoring::source_with_dependencies(SourceIdentityLocalId::new(2), &view),
-    ];
-    let accessor = [ProvenanceLocalId::new(2)];
-    let owners: Vec<_> = fixture
-        .batch()
-        .lineage()
-        .owner_provenance()
-        .iter()
-        .map(|row| OwnerProvenanceAuthoring::new(row.owner(), &accessor))
-        .collect();
     let key = NamespacedName::new("test:extras").unwrap();
     let mime = ExtensionMediaType::new("application/json").unwrap();
     let value = ExtensionValueRef::Bytes {
@@ -104,15 +89,16 @@ fn source_scene(account: PhysicalStorageAccount, polygon: bool) -> NodeSceneSucc
         MetadataAuthoringEntry::for_source(SourceIdentityLocalId::new(2), &key, value),
         MetadataAuthoringEntry::new(ProfileOwner::Attribute(2), &key, value),
     ];
+    let origins = [
+        SourceOriginAuthoring::new(ProfileOwner::Primitive(0), SourceIdentityLocalId::new(2)),
+        SourceOriginAuthoring::new(ProfileOwner::Attribute(2), SourceIdentityLocalId::new(2)),
+    ];
     let profile = ProfileAuthoringBatch::new(
-        LineageAuthoringBatch::new(
-            fixture.batch().lineage().resources(),
-            &sources,
-            &provenance,
-            &owners,
-        ),
+        fixture.batch().resources(),
+        &sources,
         MetadataAuthoringBatch::new(&metadata),
-    );
+    )
+    .with_source_origins(&origins);
     successful_parts(
         NodeSceneTestTransaction::with_account(
             account,
@@ -160,14 +146,6 @@ fn assert_source_payload(profile: &ProfileStorage, expected_entries: usize) {
     );
     assert_eq!(payload.get(&profile.metadata.as_ref().bytes), Some(JSON));
     let tables = NodeSceneProfileTables::try_new(profile).unwrap();
-    let accessor = tables.provenance_at(2).unwrap();
-    assert_eq!(accessor.depth(), 3);
-    assert_eq!(accessor.parents().iter().collect::<Vec<_>>(), [Some(1)]);
-    let view = tables.provenance_at(1).unwrap();
-    assert_eq!(view.depth(), 2);
-    assert_eq!(view.parents().iter().collect::<Vec<_>>(), [Some(0)]);
-    assert_eq!(tables.provenance_at(0).unwrap().parents().len(), 0);
-    // The final source remains addressable before the appended empty-source edit segment.
     assert_eq!(tables.source_at(2).unwrap().index(), 2);
     assert_eq!(
         tables.source_at(2).unwrap().format(),
@@ -190,12 +168,19 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json_after_source_
         report: source_report,
     } = source_scene(account, false);
     let input = ValidatedScene::from_node_scene(scene);
-    let source_handle = input.provenance_nodes().nth(2).unwrap().id();
+    let source_handle = input
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .next()
+        .unwrap()
+        .metadata_owner();
     assert_eq!(
         input.as_node_scene().read_geometry().names.as_slice(),
         b"test:metadata-basistest:metadata-sign"
     );
-    let options = OptionsDigest::sha256([61; 32]);
+
     let mut replacement = SceneGeometryReplacement::new(
         input
             .meshes()
@@ -210,8 +195,8 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json_after_source_
     replacement.remove_tangents = true;
     let edits = [replacement];
     let mut mappings = Vec::with_capacity(1);
-    let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings, options);
-    let output = publish_selected_edit(&input, &edits, options);
+    let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings);
+    let output = publish_selected_edit(&input, &edits);
     let output_geometry = output.output().geometry.as_ref();
     assert!(output_geometry.names.is_empty());
     assert_eq!(output_geometry.attributes.len(), 2);
@@ -224,39 +209,27 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json_after_source_
     assert_valid_profile(output.output(), plan);
     assert_source_payload(&output.output().profile, 1);
     assert!(std::ptr::eq(
-        input.as_node_scene().tables.profile.state.as_ref().segments[0]
-            .lineage
-            .as_ref(),
-        output.output().profile.state.as_ref().segments[0]
-            .lineage
-            .as_ref(),
+        input.as_node_scene().tables.profile.sources.as_ref(),
+        output.output().profile.sources.as_ref(),
     ));
     let edited = &output.scene;
     assert!(matches!(
-        edited.provenance(source_handle),
-        Err(crate::ProvenanceLookupError::GenerationMismatch { .. })
+        edited.source_origin(source_handle),
+        Err(crate::SourceOriginLookupError::GenerationMismatch { .. })
     ));
-    assert_eq!(edited.provenance_node_count(), 5);
-    for node in edited.provenance_nodes().skip(3) {
-        assert_eq!(node.depth(), 4);
-        assert_eq!(node.parents().len(), 1);
-        assert_eq!(
-            node.parents().next().unwrap(),
-            edited.provenance_nodes().nth(2).unwrap()
-        );
-        let crate::ProvenanceKindRef::Operation(operation) = node.kind() else {
-            panic!("only the actual primitive and normal edits append operations")
-        };
-        assert_eq!(
-            operation.kind(),
-            crate::ProvenanceOperationKindRef::Generated
-        );
-        assert_eq!(
-            operation.options_digest(),
-            (crate::DigestAlgorithm::Sha256, [61; 32].as_slice())
-        );
-        assert_eq!(operation.evidence().len(), 0);
-    }
+    let primitive = edited.meshes().next().unwrap().primitives().next().unwrap();
+    assert_eq!(
+        edited
+            .source_origin(primitive.metadata_owner())
+            .unwrap()
+            .unwrap()
+            .index(),
+        2
+    );
+    assert_eq!(
+        output.output().profile.state.as_ref().source_origins.len(),
+        1
+    );
     assert!(
         !output
             .output()
@@ -271,34 +244,12 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json_after_source_
     drop(input);
     drop(source_report);
     assert_source_payload(&output.output().profile, 1);
-    {
-        let edited = &output.scene;
-        let mut ancestors = {
-            let temporary = edited.provenance_nodes().nth(2).unwrap();
-            temporary.parents()
-        };
-        assert_eq!(ancestors.len(), 1);
-        let view = ancestors.next().unwrap();
-        let buffer = view.parents().next().unwrap();
-        for (node, kind, index) in [
-            (view, SourceObjectKind::BufferView, 1),
-            (buffer, SourceObjectKind::Buffer, 0),
-        ] {
-            let crate::ProvenanceKindRef::Source(source) = node.kind() else {
-                panic!("shared declaration ancestors remain Sources after input teardown")
-            };
-            assert_eq!(
-                source.locator(),
-                crate::SourceObjectLocatorRef::Indexed { kind, index }
-            );
-        }
-    }
     drop(output);
     assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
-fn triangulation_shares_source_json_and_keeps_direct_lookup_past_empty_tail_segment() {
+fn triangulation_shares_source_json_and_preserves_direct_declarations() {
     let factory = test_factory();
     let account = test_account(&factory, 1024);
     let NodeSceneSuccessParts {
@@ -307,7 +258,7 @@ fn triangulation_shares_source_json_and_keeps_direct_lookup_past_empty_tail_segm
     } = source_scene(account, true);
     let input = ValidatedScene::from_node_scene(scene);
     let triangles = [[0, 1, 2], [0, 2, 3]];
-    let options = OptionsDigest::sha256([62; 32]);
+
     let mut replacement = SceneGeometryReplacement::new(
         input
             .meshes()
@@ -324,8 +275,8 @@ fn triangulation_shares_source_json_and_keeps_direct_lookup_past_empty_tail_segm
     });
     let edits = [replacement];
     let mut mappings = Vec::with_capacity(1);
-    let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings, options);
-    let output = publish_selected_edit(&input, &edits, options);
+    let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings);
+    let output = publish_selected_edit(&input, &edits);
     assert_eq!(
         output.output().geometry.as_ref().primitives[0].corner_count,
         6
@@ -338,6 +289,27 @@ fn triangulation_shares_source_json_and_keeps_direct_lookup_past_empty_tail_segm
     drop(input);
     drop(source_report);
     assert_source_payload(&output.output().profile, 2);
+    let primitive = output
+        .scene
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .next()
+        .unwrap();
+    assert_eq!(
+        output
+            .scene
+            .source_origin(primitive.metadata_owner())
+            .unwrap()
+            .unwrap()
+            .index(),
+        2
+    );
+    assert_eq!(
+        output.output().profile.state.as_ref().source_origins.len(),
+        2
+    );
     drop(output);
     assert_eq!(factory.snapshot().live_accounts(), 0);
 }
@@ -366,13 +338,10 @@ fn space_conversion_shares_exact_source_json_and_keeps_source_rows_independent_o
         &mut Control::default(),
     )
     .unwrap();
-    let options = resolve_scene_space_conversion(&input, target, None)
-        .unwrap()
-        .options_digest();
+
     let plan = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
         input.as_node_scene(),
         space,
-        options,
         &mut || Ok(()),
     )
     .unwrap()
@@ -386,6 +355,27 @@ fn space_conversion_shares_exact_source_json_and_keeps_source_rows_independent_o
     drop(input);
     drop(source_report);
     assert_source_payload(&output.output().profile, 2);
+    let primitive = output
+        .scene
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .next()
+        .unwrap();
+    assert_eq!(
+        output
+            .scene
+            .source_origin(primitive.metadata_owner())
+            .unwrap()
+            .unwrap()
+            .index(),
+        2
+    );
+    assert_eq!(
+        output.output().profile.state.as_ref().source_origins.len(),
+        2
+    );
     drop(output);
     assert_eq!(factory.snapshot().live_accounts(), 0);
 }

@@ -152,7 +152,7 @@ fn with_fixture<T>(action: impl FnOnce(&AppearanceConstruction<'_>) -> T) -> T {
     );
     let samplers = [
         SamplerAuthoring::new(sampler),
-        SamplerAuthoring::new(SamplerState::CANONICAL_DEFAULT),
+        SamplerAuthoring::implicit_default(),
     ];
     let textures = [
         TextureAuthoring::new(ImageLocalId::new(2), SamplerLocalId::new(1)),
@@ -487,7 +487,7 @@ fn build_owns_resolved_images_and_compact_text_in_source_order_with_exact_work()
     );
     assert!(storage.rows.materials[4].name.is_none());
     assert_eq!(
-        storage.rows.samplers[0],
+        storage.rows.samplers[0].state,
         SamplerState::new(
             TexelFilter::Nearest,
             TexelFilter::Linear,
@@ -497,7 +497,12 @@ fn build_owns_resolved_images_and_compact_text_in_source_order_with_exact_work()
             TextureAddressMode::MirroredRepeat,
         )
     );
-    assert_eq!(storage.rows.samplers[1], SamplerState::CANONICAL_DEFAULT);
+    assert_eq!(
+        storage.rows.samplers[1].state,
+        SamplerState::CANONICAL_DEFAULT
+    );
+    assert!(!storage.rows.samplers[0].implicit_default);
+    assert!(storage.rows.samplers[1].implicit_default);
     for (row, (image, sampler)) in storage.rows.textures.iter().zip([(2, 1), (0, 0), (1, 0)]) {
         assert_eq!(row.image, StoredImageIndex(image));
         assert_eq!(row.sampler, StoredSamplerIndex(sampler));
@@ -686,7 +691,7 @@ fn initialized_footprint_counts_inline_fields_once_and_excludes_spare_capacity()
             + std::mem::size_of::<AppearanceRows>()
             + std::mem::size_of::<AppearancePayloads>()
             + 3 * std::mem::size_of::<StoredImage>()
-            + 2 * std::mem::size_of::<SamplerState>()
+            + 2 * std::mem::size_of::<StoredSampler>()
             + 3 * std::mem::size_of::<StoredTexture>()
             + 4 * std::mem::size_of::<StoredBinding>()
             + 5 * std::mem::size_of::<StoredMaterial>()

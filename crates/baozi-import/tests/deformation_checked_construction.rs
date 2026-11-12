@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use baozi_core::{
-    AttributeData, DigestAlgorithm, EntityMetadataOwner, MorphDeltaData, ProvenanceKindRef,
+    AttributeData, DigestAlgorithm, EntityMetadataOwner, MorphDeltaData,
     SCENE_VALIDATION_POLL_INTERVAL, SceneSnapshot, SceneSnapshotLimits, SourceObjectLocatorRef,
     ValidatedScene,
 };
@@ -16,15 +16,15 @@ use baozi_import::authoring::{
     AuthoredTransform, AuthoringRange, ContentDigest, DeformationAuthoringBatch, FormatId,
     GeometryAttributeAuthoring, GeometryAuthoringBatch, GeometryLogicalMeshAuthoring,
     GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
-    InfluenceAuthoring, InfluenceRowsAuthoring, LineageAuthoringBatch, LogicalMeshLocalId,
-    LogicalMorphAuthoring, Mat4, MaterialAssignment, MeshInstanceDeformationAuthoring,
-    MetadataAuthoringBatch, MorphDeltaAuthoring, MorphDeltaPayloadAuthoring, MorphDeltaSemantic,
+    InfluenceAuthoring, InfluenceRowsAuthoring, LogicalMeshLocalId, LogicalMorphAuthoring, Mat4,
+    MaterialAssignment, MeshInstanceDeformationAuthoring, MetadataAuthoringBatch,
+    MorphDeltaAuthoring, MorphDeltaPayloadAuthoring, MorphDeltaSemantic,
     MorphTargetDefinitionAuthoring, MorphTargetIdentity, NodeAuthoringBatch, NodeAuthoringNode,
-    NodeLocalId, OwnerProvenanceAuthoring, Presence, PrimitiveDeformationAuthoring,
-    PrimitiveMorphTargetAuthoring, ProfileAuthoringBatch, ProfileOwner, ProvenanceLocalId,
-    ProvenanceNodeAuthoring, ResourceIdentityLocalId, SceneAuthoringBatch, SceneSpace,
+    NodeLocalId, Presence, PrimitiveDeformationAuthoring, PrimitiveMorphTargetAuthoring,
+    ProfileAuthoringBatch, ProfileOwner, ResourceIdentityLocalId, SceneAuthoringBatch, SceneSpace,
     SkinAuthoring, SkinLocalId, SkinMatrixSpaces, SourceIdentityAuthoring, SourceIdentityLocalId,
-    SourceObjectKind, SourceObjectLocator, SpatialAuthoringBatch, StaticSceneBuilder,
+    SourceObjectKind, SourceObjectLocator, SourceOriginAuthoring, SpatialAuthoringBatch,
+    StaticSceneBuilder,
 };
 use baozi_import::{
     CapabilityStatus, CauseOwner, CompiledOptions, DetectionOutcome, DetectionResult,
@@ -39,7 +39,6 @@ use baozi_io::AssetPath;
 use baozi_operation::{
     CancellationOrigin, CancellationSignal, ControlCause, ProgressDecision, ProgressEvent,
 };
-use sha2::{Digest, Sha256};
 
 const FORMAT: &str = "dev.baozi.test.checked-deformation";
 const PATH: &str = "models/mesh.checked-deformation";
@@ -340,19 +339,13 @@ impl Format for IndependentFormat {
                 SourceIdentityAuthoring::new(ResourceIdentityLocalId::new(0), &format, &locator)
                     .with_content_digest(ContentDigest::sha256(OBJECT_DIGEST)),
             ];
-        let provenance = [ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(
-            0,
-        ))];
-        let source = [ProvenanceLocalId::new(0)];
-        let owners = [OwnerProvenanceAuthoring::new(
+        let origins = [SourceOriginAuthoring::new(
             ProfileOwner::MorphDelta(0),
-            &source,
+            SourceIdentityLocalId::new(0),
         )];
         let profile = if matches!(self.0, Input::Sparse(_)) {
-            ProfileAuthoringBatch::new(
-                LineageAuthoringBatch::new(&[], &sources, &provenance, &owners),
-                MetadataAuthoringBatch::empty(),
-            )
+            ProfileAuthoringBatch::new(&[], &sources, MetadataAuthoringBatch::empty())
+                .with_source_origins(&origins)
         } else {
             ProfileAuthoringBatch::empty()
         };
@@ -398,26 +391,8 @@ fn snapshot(report: &ImportReport) -> SceneSnapshot {
         .unwrap()
 }
 
-fn assert_document_source(scene: &ValidatedScene, owner: EntityMetadataOwner) {
-    let mut provenance = scene.owner_provenance(owner).unwrap();
-    let ProvenanceKindRef::Source(source) = provenance.next().unwrap().kind() else {
-        panic!("expected original document source");
-    };
-    assert!(provenance.next().is_none());
-    assert_eq!(source.resource().identity(), PATH);
-    assert_eq!(source.format(), FORMAT);
-    assert_eq!(
-        source.locator(),
-        SourceObjectLocatorRef::Indexed {
-            kind: SourceObjectKind::Document,
-            index: 0,
-        }
-    );
-    let expected: [u8; 32] = Sha256::digest(SOURCE).into();
-    assert_eq!(
-        source.content_digest(),
-        Some((DigestAlgorithm::Sha256, &expected[..]))
-    );
+fn assert_no_source_origin(scene: &ValidatedScene, owner: EntityMetadataOwner) {
+    assert!(scene.source_origin(owner).unwrap().is_none());
 }
 
 fn assert_no_publication_and_released(failure: &ImportFailure) {
@@ -455,23 +430,23 @@ fn omitted_tables_keep_logical_defaults_through_both_submission_entries() {
         for mesh in scene.meshes() {
             assert_eq!(mesh.morph_target_count(), 0);
             assert!(mesh.default_morph_weights().is_empty());
-            assert_document_source(scene, mesh.metadata_owner());
+            assert_no_source_origin(scene, mesh.metadata_owner());
             for primitive in mesh.primitives() {
                 assert!(primitive.influences().is_none());
                 assert_eq!(primitive.morph_target_count(), 0);
-                assert_document_source(scene, primitive.metadata_owner());
+                assert_no_source_origin(scene, primitive.metadata_owner());
                 let position = primitive.positions().unwrap();
                 let AttributeData::DenseF32 { values, .. } = position.data() else {
                     panic!("expected unchanged dense positions");
                 };
                 assert_eq!(values[0].to_bits(), (-0.0_f32).to_bits());
-                assert_document_source(scene, position.metadata_owner());
+                assert_no_source_origin(scene, position.metadata_owner());
             }
         }
         for instance in scene.mesh_instances() {
             assert!(instance.skin().is_none());
             assert!(instance.morph_weights().is_none());
-            assert_document_source(scene, instance.metadata_owner());
+            assert_no_source_origin(scene, instance.metadata_owner());
         }
         let snapshot = snapshot(&report);
         assert_eq!(snapshot.digest(), explicit.digest());
@@ -490,8 +465,8 @@ fn omitted_tables_keep_logical_defaults_through_both_submission_entries() {
                 count
             );
         }
-        assert_eq!(snapshot.profile_owner_count(), 16);
-        assert_eq!(snapshot.profile_attachment_count(), 16);
+        assert_eq!(snapshot.profile_resource_count(), 0);
+        assert_eq!(snapshot.profile_source_count(), 0);
         assert_eq!(report.ledger().committed_scene_publications(), 1);
         assert_eq!(report.ledger().current_live_bytes(), 0);
         assert_eq!(report.ledger().active_reservations(), 0);
@@ -529,7 +504,7 @@ fn omission_is_independent_per_table_and_preserves_present_empty_payloads() {
                 }
             );
         }
-        assert_eq!(snapshot(&report).profile_owner_count(), 16);
+        assert_eq!(scene.source_identity_count(), 0);
         assert_eq!(report.ledger().current_live_bytes(), 0);
         assert_eq!(report.ledger().active_reservations(), 0);
     }
@@ -556,12 +531,12 @@ fn skin_only_input_survives_omitted_alignment_tables_and_original_node_projectio
             .mesh_instances()
             .all(|instance| instance.skin().is_none())
     );
-    assert_document_source(scene, skin.metadata_owner());
-    assert_eq!(snapshot(&report).profile_owner_count(), 17);
+    assert_no_source_origin(scene, skin.metadata_owner());
+    assert_eq!(scene.source_identity_count(), 0);
 }
 
 #[test]
-fn authored_empty_sparse_projection_and_all_real_profile_owners_survive_completion() {
+fn authored_empty_sparse_projection_and_direct_delta_source_survive_completion() {
     let report = import(Input::Sparse(MorphDeltaSemantic::Position));
     let scene = report.scene();
     let mesh = scene.meshes().nth(1).unwrap();
@@ -572,8 +547,8 @@ fn authored_empty_sparse_projection_and_all_real_profile_owners_survive_completi
     let definition = mesh.morph_target_definitions().next().unwrap();
     assert_eq!(definition.stable_identity(), 0);
     assert_eq!(definition.name(), Some(""));
-    assert_document_source(scene, definition.metadata_owner());
-    assert_document_source(scene, scene.skins().next().unwrap().metadata_owner());
+    assert_no_source_origin(scene, definition.metadata_owner());
+    assert_no_source_origin(scene, scene.skins().next().unwrap().metadata_owner());
     let primitive = mesh.primitives().nth(1).unwrap();
     let delta = primitive
         .morph_targets()
@@ -590,11 +565,10 @@ fn authored_empty_sparse_projection_and_all_real_profile_owners_survive_completi
             values: &[],
         }
     );
-    let mut provenance = scene.owner_provenance(delta.metadata_owner()).unwrap();
-    let ProvenanceKindRef::Source(source) = provenance.next().unwrap().kind() else {
-        panic!("authored delta retains its finer source");
-    };
-    assert!(provenance.next().is_none());
+    let source = scene
+        .source_origin(delta.metadata_owner())
+        .unwrap()
+        .expect("authored delta retains its direct source");
     assert_eq!(
         source.locator(),
         SourceObjectLocatorRef::Indexed {
@@ -614,9 +588,8 @@ fn authored_empty_sparse_projection_and_all_real_profile_owners_survive_completi
             .all(|instance| instance.morph_weights().is_none())
     );
     let snapshot = snapshot(&report);
-    assert_eq!(snapshot.profile_owner_count(), 19);
-    assert_eq!(snapshot.profile_attachment_count(), 19);
-    assert_eq!(snapshot.profile_source_count(), 2);
+    assert_eq!(snapshot.profile_resource_count(), 1);
+    assert_eq!(snapshot.profile_source_count(), 1);
     assert_eq!(report.ledger().current_live_bytes(), 0);
     assert_eq!(report.ledger().active_reservations(), 0);
 }

@@ -6,13 +6,12 @@ use baozi_import::authoring::{
     AttributeSemantic, AuthoredTransform, AuthoringRange, Color, DeformationAuthoringBatch,
     FormatId, GeometryAttributeAuthoring, GeometryAuthoringBatch, GeometryLogicalMeshAuthoring,
     GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
-    LineageAuthoringBatch, LogicalMeshLocalId, MaterialAuthoring, MaterialFactors, MaterialLocalId,
+    LogicalMeshLocalId, MaterialAuthoring, MaterialFactors, MaterialLocalId,
     MetadataAuthoringBatch, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId,
-    ObservedResourceAuthoring, OwnerProvenanceAuthoring, PbrMetallicRoughnessFactors, Presence,
-    ProfileAuthoringBatch, ProfileOwner, ProvenanceLocalId, ProvenanceNodeAuthoring,
-    ResourceIdentity, ResourceIdentityLocalId, SceneAuthoringBatch, SceneSpace,
+    ObservedResourceAuthoring, PbrMetallicRoughnessFactors, Presence, ProfileAuthoringBatch,
+    ProfileOwner, ResourceIdentity, ResourceIdentityLocalId, SceneAuthoringBatch, SceneSpace,
     SessionOpaqueReason, ShadingModel, SourceIdentityAuthoring, SourceIdentityLocalId,
-    SourceObjectKind, SourceObjectLocator, SpatialAuthoringBatch,
+    SourceObjectKind, SourceObjectLocator, SourceOriginAuthoring, SpatialAuthoringBatch,
 };
 use baozi_import::{
     ImportWorkClass, MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS, MeteredString, MeteredVec, ParseContext,
@@ -258,46 +257,30 @@ fn scene_from_parsed<'session>(
         )?;
     }
     let mut source_identities = context.vec("stl-source-identities");
-    let mut provenance_nodes = context.vec("stl-provenance-nodes");
-    let mut mesh_provenance = context.vec("stl-mesh-provenance");
+    let mut source_origins = context.vec("stl-source-origins");
     for (index, locator) in locators.as_slice().iter().enumerate() {
         let source_index = profile_index(context, index)?;
         context.push(
             &mut source_identities,
             SourceIdentityAuthoring::new(ResourceIdentityLocalId::new(0), &format, locator),
         )?;
-        context.push(
-            &mut provenance_nodes,
-            ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(source_index)),
-        )?;
-        context.push(&mut mesh_provenance, [ProvenanceLocalId::new(source_index)])?;
-    }
-    let mut owner_provenance = context.vec("stl-authoring-owner-provenance");
-    let mut attribute_index = 0;
-    for (index, mesh) in parsed.meshes.as_slice().iter().enumerate() {
-        let local_id = profile_index(context, index)?;
-        let source = &mesh_provenance.as_slice()[index];
+        let source = SourceIdentityLocalId::new(source_index);
         for owner in [
-            ProfileOwner::LogicalMesh(local_id),
-            ProfileOwner::Primitive(local_id),
+            ProfileOwner::LogicalMesh(source_index),
+            ProfileOwner::Primitive(source_index),
         ] {
-            push_owner(context, &mut owner_provenance, owner, source)?;
-        }
-        for _ in 0..2 + usize::from(mesh.colors.is_some()) {
-            let owner = ProfileOwner::Attribute(profile_index(context, attribute_index)?);
-            push_owner(context, &mut owner_provenance, owner, source)?;
-            attribute_index += 1;
+            context.push(
+                &mut source_origins,
+                SourceOriginAuthoring::new(owner, source),
+            )?;
         }
     }
     let profile = ProfileAuthoringBatch::new(
-        LineageAuthoringBatch::new(
-            &resources,
-            source_identities.as_slice(),
-            provenance_nodes.as_slice(),
-            owner_provenance.as_slice(),
-        ),
+        &resources,
+        source_identities.as_slice(),
         MetadataAuthoringBatch::empty(),
-    );
+    )
+    .with_source_origins(source_origins.as_slice());
 
     context.submit_complete(SceneAuthoringBatch::new(
         spatial,
@@ -326,15 +309,6 @@ fn validate_mesh_shape(
         ));
     }
     Ok(())
-}
-
-fn push_owner<'session, 'input>(
-    context: &mut ParseContext<'session, '_>,
-    owners: &mut MeteredVec<'session, OwnerProvenanceAuthoring<'input>>,
-    owner: ProfileOwner,
-    provenance: &'input [ProvenanceLocalId],
-) -> ParseResult<()> {
-    context.push(owners, OwnerProvenanceAuthoring::new(owner, provenance))
 }
 
 fn profile_resource_identity(

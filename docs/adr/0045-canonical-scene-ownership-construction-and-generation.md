@@ -42,6 +42,13 @@ related:
 
 # ADR 0045: Canonical Scene Ownership, Construction, and Generation
 
+[ADR 0048](0048-direct-source-facts-without-derivation-graphs.md) replaces
+semantic profile DAG storage, all-owner coverage and accumulated edit-history
+clauses in this document. Profile construction retains actual resources,
+sources, sparse direct origins and metadata; actual relations validate only
+those supplied records. Physical account/publication lineage, generation,
+table validity, cancellation and edit correspondence remain unchanged.
+
 ## Status and Authority
 
 This accepted ADR is the sole authority for canonical Scene aggregate ownership, construction,

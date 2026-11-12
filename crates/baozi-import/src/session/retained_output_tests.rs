@@ -78,11 +78,11 @@ impl Format for RetainedOutputImporter {
                 SourceScopeSelectionRequest::DocumentDefault,
                 SourceScopeSelectionOutcome::parentless_node_projection(source),
             )?;
-            closure.observe(
+            closure.count(
                 exec,
                 SourceScopeEntityKind::Node,
                 SourceScopeDisposition::Selected,
-                "nodes/zero",
+                1,
             )?;
             let finalized = closure.finish(exec)?;
             exec.record_source_scope(finalized)?;
@@ -214,7 +214,14 @@ fn successful_observations_and_evidence_keep_their_physical_storage_after_scene_
         .find(|diagnostic| diagnostic.code().as_str() == "test.omitted_image")
         .expect("the actual source-semantic loss must retain its diagnostic");
     assert_eq!(loss_diagnostic.object_path(), Some("/images/0"));
-    assert_eq!(report.source_scope_record().unwrap().details().len(), 1);
+    assert_eq!(
+        report
+            .source_scope_record()
+            .unwrap()
+            .counts(SourceScopeEntityKind::Node)
+            .selected(),
+        1,
+    );
     let (scene, evidence) = report.into_parts();
     assert_eq!(evidence.ledger().current_live_bytes(), 0);
     assert_eq!(evidence.ledger().active_reservations(), 0);

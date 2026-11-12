@@ -8,8 +8,8 @@ use crate::appearance::{
 };
 use crate::canonical_scene::store::typed_storage::appearance::relations::appearance_relation_work;
 use crate::canonical_scene::store::typed_storage::appearance::{
-    AppearancePayloads, StoredImage, StoredImageIndex, StoredSamplerIndex, StoredTexture,
-    StoredTextureIndex,
+    AppearancePayloads, StoredImage, StoredImageIndex, StoredSampler, StoredSamplerIndex,
+    StoredTexture, StoredTextureIndex,
 };
 use crate::canonical_scene::store::typed_storage::{TableRange, TextRange};
 use crate::image::{MipmapFilter, SamplerState, TexelFilter, TextureAddressMode};
@@ -192,15 +192,21 @@ fn fixture() -> AppearanceRows {
             },
         ],
         samplers: vec![
-            SamplerState::CANONICAL_DEFAULT,
-            SamplerState::new(
-                TexelFilter::Nearest,
-                TexelFilter::Linear,
-                MipmapFilter::None,
-                TextureAddressMode::ClampToEdge,
-                TextureAddressMode::MirroredRepeat,
-                TextureAddressMode::Decal,
-            ),
+            StoredSampler {
+                state: SamplerState::CANONICAL_DEFAULT,
+                implicit_default: false,
+            },
+            StoredSampler {
+                state: SamplerState::new(
+                    TexelFilter::Nearest,
+                    TexelFilter::Linear,
+                    MipmapFilter::None,
+                    TextureAddressMode::ClampToEdge,
+                    TextureAddressMode::MirroredRepeat,
+                    TextureAddressMode::Decal,
+                ),
+                implicit_default: false,
+            },
         ],
         textures: vec![
             StoredTexture {
@@ -398,7 +404,7 @@ fn height_strength_keeps_its_bits_while_displacement_and_thickness_scale() {
 }
 
 #[test]
-fn selectors_follow_actual_bits_for_axes_winding_rounding_and_zero_lengths() {
+fn preflight_preserves_appearance_bits_for_axes_winding_and_rounded_unit_changes() {
     let source = fixture();
     for conversion in [
         units(1.0),
@@ -409,22 +415,7 @@ fn selectors_follow_actual_bits_for_axes_winding_rounding_and_zero_lengths() {
         let mut control = Control::default();
         assert!(!preflight_rows(&source, conversion, &mut control).unwrap());
         assert_eq!(control.completed, FIXTURE_PREFLIGHT_WORK);
-        for index in 0..source.materials.len() {
-            assert!(!material_changes(&source, index, conversion));
-        }
-        for index in 0..source.bindings.len() {
-            assert!(!binding_changes(&source, index, conversion));
-        }
     }
-    assert!(material_changes(&source, 0, units(0.5)));
-    assert!(!material_changes(&source, 1, units(0.5)));
-    assert!(!material_changes(&source, 2, units(0.5)));
-    assert!(binding_changes(&source, 0, units(0.5)));
-    for index in 1..source.bindings.len() {
-        assert!(!binding_changes(&source, index, units(0.5)));
-    }
-    assert!(!material_changes(&source, usize::MAX, units(0.5)));
-    assert!(!binding_changes(&source, usize::MAX, units(0.5)));
 }
 
 #[test]

@@ -35,67 +35,14 @@ mod validation;
 #[cfg(test)]
 use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, DeformationAuthoringBatch,
-    GeometryAuthoringBatch, LineageAuthoringBatch, MetadataAuthoringBatch, NodeAuthoringBatch,
-    NodeLocalId, OwnerProvenanceAuthoring, ProfileAuthoringBatch, ProfileOwner, ProvenanceLocalId,
-    ProvenanceNodeAuthoring, ProvenanceOperationAuthoring, SpatialAuthoringBatch,
+    GeometryAuthoringBatch, NodeAuthoringBatch, ProfileAuthoringBatch, SpatialAuthoringBatch,
 };
 #[cfg(test)]
-use crate::{
-    provenance::{OperationKind, OptionsDigest},
-    scene_space::SceneSpace,
-};
-#[cfg(test)]
-const TEST_PROFILE_MAX_NODES: usize = 64;
-#[cfg(test)]
-const TEST_PROFILE_PROVENANCE: [ProvenanceLocalId; 1] = [ProvenanceLocalId::new(0)];
-#[cfg(test)]
-static TEST_PROFILE_OPERATION_KIND: OperationKind = OperationKind::Generated;
-#[cfg(test)]
-static TEST_PROFILE_PROVENANCE_NODES: [ProvenanceNodeAuthoring<'static>; 1] =
-    [ProvenanceNodeAuthoring::operation(
-        ProvenanceOperationAuthoring::new(
-            &TEST_PROFILE_OPERATION_KIND,
-            OptionsDigest::sha256([0; 32]),
-            &[],
-            &[],
-        ),
-    )];
-#[cfg(test)]
-static TEST_PROFILE_OWNER_PROVENANCE: [OwnerProvenanceAuthoring<'static>;
-    TEST_PROFILE_MAX_NODES + 2] = test_profile_owner_provenance();
+use crate::scene_space::SceneSpace;
 
 #[cfg(test)]
-const fn test_profile_owner_provenance()
--> [OwnerProvenanceAuthoring<'static>; TEST_PROFILE_MAX_NODES + 2] {
-    let mut rows = [OwnerProvenanceAuthoring::new(ProfileOwner::Scene, &TEST_PROFILE_PROVENANCE);
-        TEST_PROFILE_MAX_NODES + 2];
-    rows[1] = OwnerProvenanceAuthoring::new(ProfileOwner::SyntheticRoot, &TEST_PROFILE_PROVENANCE);
-    let mut node = 0;
-    while node < TEST_PROFILE_MAX_NODES {
-        rows[node + 2] = OwnerProvenanceAuthoring::new(
-            ProfileOwner::Node(NodeLocalId::new(node as u32)),
-            &TEST_PROFILE_PROVENANCE,
-        );
-        node += 1;
-    }
-    rows
-}
-
-#[cfg(test)]
-fn test_node_profile(node_count: usize) -> ProfileAuthoringBatch<'static> {
-    assert!(
-        node_count <= TEST_PROFILE_MAX_NODES,
-        "node-only test profile supports at most {TEST_PROFILE_MAX_NODES} authored nodes"
-    );
-    ProfileAuthoringBatch::new(
-        LineageAuthoringBatch::new(
-            &[],
-            &[],
-            &TEST_PROFILE_PROVENANCE_NODES,
-            &TEST_PROFILE_OWNER_PROVENANCE[..node_count + 2],
-        ),
-        MetadataAuthoringBatch::empty(),
-    )
+fn test_node_profile(_node_count: usize) -> ProfileAuthoringBatch<'static> {
+    ProfileAuthoringBatch::empty()
 }
 
 #[cfg(test)]

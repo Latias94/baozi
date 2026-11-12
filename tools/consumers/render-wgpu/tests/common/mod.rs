@@ -167,6 +167,7 @@ pub fn image(asset: &mut ApplicationAsset, rgba: &[u8], width: u32, height: u32)
     let sampler = asset.samplers.len();
     asset.samplers.push(Sampler {
         name: None,
+        is_implicit_default: false,
         state: SamplerState::new(
             TexelFilter::Nearest,
             TexelFilter::Nearest,

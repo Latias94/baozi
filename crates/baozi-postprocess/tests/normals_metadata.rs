@@ -4,23 +4,23 @@
 )]
 
 use baozi_core::{
-    AttributeData, AttributeDomain, AttributeSemanticRef, PrimitiveId, SceneSnapshot,
-    SceneSnapshotLimits, ValidatedScene,
+    AttributeData, AttributeDomain, AttributeRef, AttributeSemanticRef, DigestAlgorithm,
+    MetadataValueRef, PrimitiveId, SceneSnapshot, SceneSnapshotLimits, SourceObjectLocatorRef,
+    ValidatedScene,
 };
 use baozi_import::authoring::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, AttributeSemantic, AuthoredTransform,
     AuthoringRange, ContentDigest, CustomAttributeSemantic, DeformationAuthoringBatch,
     ExtensionMediaType, ExtensionValueRef, FormatId, GeometryAttributeAuthoring,
     GeometryAuthoringBatch, GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring,
-    GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, LineageAuthoringBatch,
-    LogicalMeshLocalId, LogicalMorphAuthoring, MeshInstanceDeformationAuthoring,
-    MetadataAuthoringBatch, MetadataAuthoringEntry, NamespacedName, NodeAuthoringBatch,
-    NodeAuthoringNode, NodeLocalId, ObservedResourceAuthoring, OperationKind, OptionsDigest,
-    OwnerProvenanceAuthoring, Presence, PrimitiveDeformationAuthoring, ProfileAuthoringBatch,
-    ProfileOwner, ProvenanceLocalId, ProvenanceNodeAuthoring, ProvenanceOperationAuthoring,
-    ResourceIdentity, ResourceIdentityLocalId, ResourceSnapshotAuthoring, SceneAuthoringBatch,
-    SceneSpace, SessionOpaqueReason, SourceIdentityAuthoring, SourceIdentityLocalId,
-    SourceObjectKind, SourceObjectLocator, SpatialAuthoringBatch,
+    GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, LogicalMeshLocalId,
+    LogicalMorphAuthoring, MeshInstanceDeformationAuthoring, MetadataAuthoringBatch,
+    MetadataAuthoringEntry, NamespacedName, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId,
+    ObservedResourceAuthoring, Presence, PrimitiveDeformationAuthoring, ProfileAuthoringBatch,
+    ProfileOwner, ResourceIdentity, ResourceIdentityLocalId, ResourceSnapshotAuthoring,
+    SceneAuthoringBatch, SceneSpace, SessionOpaqueReason, SourceIdentityAuthoring,
+    SourceIdentityLocalId, SourceObjectKind, SourceObjectLocator, SourceOriginAuthoring,
+    SpatialAuthoringBatch,
 };
 use baozi_import::{
     CapabilityStatus, CompiledOptions, DetectionOutcome, DetectionResult, DetectionScope, Format,
@@ -39,6 +39,7 @@ use baozi_postprocess::{
 const FORMAT: &str = "dev.baozi.test.normals-metadata";
 const PATH: &str = "fixtures/two-primitives.nmfixture";
 const SOURCE: &[u8] = b"abc";
+const SOURCE_RAW_METADATA: &[u8] = b" {\"extras\":[1.0000000000000002,-0.0]}\n";
 // SHA-256 of the fixed primary bytes. This is the same digest the import manifest observes.
 const SOURCE_DIGEST: [u8; 32] = [
     0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,
@@ -192,48 +193,33 @@ impl Format for MetadataImporter {
             Presence::Absent,
         )];
 
-        // Explicit source identity matches the selected format, primary path, stability reason,
-        // and observed content digest. Generated provenance remains rooted in that source.
         let resources = [ObservedResourceAuthoring::session_opaque(
             &self.resource,
             SessionOpaqueReason::CallerLabel,
         )];
-        let locator = SourceObjectLocator::indexed(SourceObjectKind::Document, 0);
-        let sources =
-            [
-                SourceIdentityAuthoring::new(
-                    ResourceIdentityLocalId::new(0),
-                    &self.format,
-                    &locator,
-                )
-                .with_content_digest(ContentDigest::sha256(SOURCE_DIGEST)),
-            ];
-        let generated_kind = OperationKind::Generated;
-        let parents = [ProvenanceLocalId::new(0)];
-        let provenance = [
-            ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(0)),
-            ProvenanceNodeAuthoring::operation(ProvenanceOperationAuthoring::new(
-                &generated_kind,
-                OptionsDigest::sha256([19; 32]),
-                &parents,
-                &[],
-            )),
-        ];
-        let attachments = [ProvenanceLocalId::new(0), ProvenanceLocalId::new(1)];
-        let mut owners = vec![
-            ProfileOwner::Scene,
-            ProfileOwner::SyntheticRoot,
-            ProfileOwner::Node(NodeLocalId::new(0)),
-            ProfileOwner::LogicalMesh(0),
-            ProfileOwner::Primitive(0),
-            ProfileOwner::Primitive(1),
-        ];
-        owners.extend((0..attributes.len() as u32).map(ProfileOwner::Attribute));
-        owners.push(ProfileOwner::MeshInstance(0));
-        let owners: Vec<_> = owners
-            .into_iter()
-            .map(|owner| OwnerProvenanceAuthoring::new(owner, &attachments))
+        let mut locators = vec![SourceObjectLocator::indexed(SourceObjectKind::Document, 0)];
+        locators.extend(
+            (0..attributes.len()).map(|index| {
+                SourceObjectLocator::indexed(SourceObjectKind::Accessor, index as u64)
+            }),
+        );
+        let sources: Vec<_> = locators
+            .iter()
+            .map(|locator| {
+                SourceIdentityAuthoring::new(ResourceIdentityLocalId::new(0), &self.format, locator)
+                    .with_content_digest(ContentDigest::sha256(SOURCE_DIGEST))
+            })
             .collect();
+        let mut origins = vec![SourceOriginAuthoring::new(
+            ProfileOwner::Scene,
+            SourceIdentityLocalId::new(0),
+        )];
+        origins.extend((0..attributes.len() as u32).map(|index| {
+            SourceOriginAuthoring::new(
+                ProfileOwner::Attribute(index),
+                SourceIdentityLocalId::new(index + 1),
+            )
+        }));
         let keys = [
             "test:scene",
             "test:normal-label",
@@ -243,9 +229,11 @@ impl Format for MetadataImporter {
             "test:precision-next",
             "test:second-bits",
             "test:second-label",
+            "test:source-raw",
         ]
         .map(|key| NamespacedName::new(key).expect("metadata key"));
         let media_type = ExtensionMediaType::new("application/octet-stream").expect("media type");
+        let raw_media_type = ExtensionMediaType::new("application/json").expect("raw media type");
         let discarded = [0xde, 0xad, 0xbe, 0xef];
         let mut metadata = vec![MetadataAuthoringEntry::new(
             ProfileOwner::Scene,
@@ -293,6 +281,14 @@ impl Format for MetadataImporter {
                 &keys[7],
                 ExtensionValueRef::String("second primitive β"),
             ),
+            MetadataAuthoringEntry::for_source(
+                SourceIdentityLocalId::new(0),
+                &keys[8],
+                ExtensionValueRef::Bytes {
+                    media_type: &raw_media_type,
+                    payload: SOURCE_RAW_METADATA,
+                },
+            ),
         ]);
         let space = SceneSpace::UNKNOWN;
         let snapshots = [ResourceSnapshotAuthoring::snapshotted(
@@ -312,9 +308,11 @@ impl Format for MetadataImporter {
             ),
             AnimationAuthoringBatch::empty(),
             ProfileAuthoringBatch::new(
-                LineageAuthoringBatch::new(&resources, &sources, &provenance, &owners),
+                &resources,
+                &sources,
                 MetadataAuthoringBatch::new(&metadata),
             )
+            .with_source_origins(&origins)
             .with_resource_snapshots(&snapshots),
         ))
     }
@@ -346,7 +344,7 @@ fn import_fixture(authored_normals: bool) -> ImportReport {
             SOURCE,
             ImportOperationControl::default(),
         )
-        .expect("explicit metadata Scene must satisfy the import resource/source closure");
+        .expect("explicit metadata Scene must retain its declared resource and source facts");
     assert_eq!(report.ledger().current_live_bytes(), 0);
     assert_eq!(report.ledger().active_reservations(), 0);
     report
@@ -405,7 +403,7 @@ fn assert_retained_metadata(snapshot: &SceneSnapshot, had_normal: bool) {
     // every surviving row, including exact floating-point bits, rather than only total counts.
     assert_eq!(
         snapshot.profile_metadata_entry_count(),
-        if had_normal { 6 } else { 5 }
+        if had_normal { 7 } else { 6 }
     );
     assert_eq!(
         metadata_rows(snapshot).count(),
@@ -443,6 +441,24 @@ fn assert_retained_metadata(snapshot: &SceneSnapshot, had_normal: bool) {
         6,
         "value_kind=4 string=second primitive β",
     );
+}
+
+fn source_raw_metadata(scene: &ValidatedScene) -> &[u8] {
+    let source = scene.source_identities().next().expect("document source");
+    let entry = source
+        .metadata_entries()
+        .find(|entry| entry.key() == "test:source-raw")
+        .expect("retained source-object metadata");
+    let MetadataValueRef::Bytes {
+        media_type,
+        payload,
+    } = entry.value()
+    else {
+        panic!("raw source metadata must retain its byte payload")
+    };
+    assert_eq!(media_type, "application/json");
+    assert_eq!(payload, SOURCE_RAW_METADATA);
+    payload
 }
 
 fn assert_f32_bits(actual: &[f32], expected: &[f32]) {
@@ -571,6 +587,103 @@ fn assert_output_geometry(scene: &ValidatedScene, output_target: PrimitiveId) {
     assert_f64_bits(values, &SECOND_CUSTOM);
 }
 
+fn assert_attribute_origin(
+    scene: &ValidatedScene,
+    attribute: AttributeRef<'_>,
+    original_index: u32,
+) {
+    let source = scene
+        .source_origin(attribute.metadata_owner())
+        .unwrap()
+        .expect("an existing field retains its direct source declaration");
+    assert_eq!(source.index(), original_index as usize + 1);
+    assert_eq!(source.generation(), scene.generation());
+    assert_eq!(source.resource().identity(), PATH);
+    assert_eq!(source.format(), FORMAT);
+    assert_eq!(
+        source.locator(),
+        SourceObjectLocatorRef::Indexed {
+            kind: SourceObjectKind::Accessor,
+            index: u64::from(original_index),
+        }
+    );
+}
+
+fn assert_retained_origins(scene: &ValidatedScene, output_target: PrimitiveId, had_normal: bool) {
+    assert_eq!(scene.profile_resource_count(), 1);
+    assert_eq!(
+        scene.source_identity_count(),
+        if had_normal { 9 } else { 8 }
+    );
+    for (index, source) in scene.source_identities().enumerate() {
+        assert_eq!(source.resource().identity(), PATH);
+        assert_eq!(source.format(), FORMAT);
+        assert_eq!(
+            source.content_digest(),
+            Some((DigestAlgorithm::Sha256, SOURCE_DIGEST.as_slice()))
+        );
+        assert_eq!(
+            source.locator(),
+            if index == 0 {
+                SourceObjectLocatorRef::Indexed {
+                    kind: SourceObjectKind::Document,
+                    index: 0,
+                }
+            } else {
+                SourceObjectLocatorRef::Indexed {
+                    kind: SourceObjectKind::Accessor,
+                    index: index as u64 - 1,
+                }
+            }
+        );
+    }
+    let source = scene
+        .source_origin(scene.metadata_owner())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        source.locator(),
+        SourceObjectLocatorRef::Indexed {
+            kind: SourceObjectKind::Document,
+            index: 0,
+        }
+    );
+    let primitive = scene.primitive(output_target).unwrap();
+    assert!(
+        scene
+            .source_origin(primitive.metadata_owner())
+            .unwrap()
+            .is_none()
+    );
+    // Replacement retains metadata and source inventory; generated normals have no direct origin.
+    let expected_sources = if had_normal {
+        [Some(0), None, Some(3), Some(4), Some(5), Some(6), Some(7)]
+    } else {
+        [Some(0), None, Some(2), Some(3), Some(4), Some(5), Some(6)]
+    };
+    let attributes: Vec<_> = primitive
+        .mesh()
+        .primitives()
+        .flat_map(|primitive| primitive.attributes())
+        .collect();
+    assert_eq!(attributes.len(), expected_sources.len());
+    for (attribute, expected) in attributes.into_iter().zip(expected_sources) {
+        if let Some(original_index) = expected {
+            assert_attribute_origin(scene, attribute, original_index);
+        } else {
+            assert_eq!(attribute.semantic(), AttributeSemanticRef::Normal);
+            assert_eq!(attribute.domain(), AttributeDomain::Corner);
+            assert!(
+                scene
+                    .source_origin(attribute.metadata_owner())
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+    assert_eq!(source_raw_metadata(scene), SOURCE_RAW_METADATA);
+}
+
 fn assert_finished(resources: &PostProcessResourceEvidence) {
     assert_eq!(resources.current_live_bytes(), 0);
     assert_eq!(resources.active_reservations(), 0);
@@ -668,11 +781,18 @@ fn replace_and_remove_preserves_other_metadata_and_accepts_a_second_new_target_o
     let (mut scene, import_evidence) = import_fixture(true).into_parts();
     let before = snapshot(&scene);
     assert_eq!(before.profile_resource_count(), 1);
-    assert_eq!(before.profile_source_count(), 1);
-    assert_eq!(before.profile_provenance_node_count(), 2);
-    assert_eq!(before.profile_operation_count(), 1);
+    assert_eq!(before.profile_source_count(), 9);
     assert_eq!(before.attribute_count(), 8);
-    assert_eq!(before.profile_metadata_entry_count(), 8);
+    assert_eq!(before.profile_metadata_entry_count(), 9);
+    assert_eq!(source_raw_metadata(&scene), SOURCE_RAW_METADATA);
+    let source_digest_pointer = scene
+        .source_identities()
+        .next()
+        .unwrap()
+        .content_digest()
+        .unwrap()
+        .1
+        .as_ptr();
     assert_attribute_metadata(
         &before,
         "test:uv-negative-zero",
@@ -686,9 +806,17 @@ fn replace_and_remove_preserves_other_metadata_and_accepts_a_second_new_target_o
         "value_kind=4 string=second primitive β",
     );
     let input = target(&scene);
+    let primitive = scene.primitive(input).unwrap();
+    for (original_index, attribute) in primitive
+        .mesh()
+        .primitives()
+        .flat_map(|primitive| primitive.attributes())
+        .enumerate()
+    {
+        assert_attribute_origin(&scene, attribute, original_index as u32);
+    }
     let options = NormalOptions {
         existing: ExistingNormals::Replace,
-
         ..NormalOptions::default()
     };
     let first_report = generate_normals(
@@ -707,20 +835,30 @@ fn replace_and_remove_preserves_other_metadata_and_accepts_a_second_new_target_o
         before.attribute_count() - 1
     );
     assert_eq!(
-        first_snapshot.profile_owner_count(),
-        before.profile_owner_count() - 1
+        first_snapshot.profile_source_count(),
+        before.profile_source_count()
     );
     assert_eq!(
-        first_snapshot.profile_provenance_node_count(),
-        before.profile_provenance_node_count() + 2
-    );
-    assert_eq!(
-        first_snapshot.profile_operation_count(),
-        before.profile_operation_count() + 2
+        first_snapshot.profile_resource_count(),
+        before.profile_resource_count()
     );
     assert_retained_metadata(&first_snapshot, true);
     assert_output_geometry(&scene, first_target);
+    assert_retained_origins(&scene, first_target, true);
+    assert_eq!(
+        scene
+            .source_identities()
+            .next()
+            .unwrap()
+            .content_digest()
+            .unwrap()
+            .1
+            .as_ptr(),
+        source_digest_pointer
+    );
+    let raw_metadata_pointer = source_raw_metadata(&scene).as_ptr();
     drop(import_evidence);
+    assert_eq!(source_raw_metadata(&scene), SOURCE_RAW_METADATA);
 
     let options = NormalOptions {
         mode: NormalMode::Flat,
@@ -757,15 +895,22 @@ fn replace_and_remove_preserves_other_metadata_and_accepts_a_second_new_target_o
     );
     let second_snapshot = snapshot(&scene);
     assert_eq!(
-        second_snapshot.profile_provenance_node_count(),
-        first_snapshot.profile_provenance_node_count() + 2
+        second_snapshot.profile_source_count(),
+        before.profile_source_count()
+    );
+    assert_eq!(
+        second_snapshot.profile_resource_count(),
+        before.profile_resource_count()
     );
     assert!(metadata_rows(&first_snapshot).eq(metadata_rows(&second_snapshot)));
     assert_retained_metadata(&second_snapshot, true);
+    assert_retained_origins(&scene, second_target, true);
+    assert_eq!(source_raw_metadata(&scene).as_ptr(), raw_metadata_pointer);
     drop(first_report);
     drop(second_report);
     assert_output_geometry(&scene, second_target);
     assert_retained_metadata(&snapshot(&scene), true);
+    assert_retained_origins(&scene, second_target, true);
 }
 
 #[test]
@@ -781,7 +926,7 @@ fn add_and_remove_keeps_the_attribute_count_and_retains_a_detached_effect_report
             .is_none()
     );
     assert_eq!(before.attribute_count(), 7);
-    assert_eq!(before.profile_metadata_entry_count(), 7);
+    assert_eq!(before.profile_metadata_entry_count(), 8);
     let options = NormalOptions::default();
     let report = generate_normals(
         &mut scene,
@@ -794,9 +939,14 @@ fn add_and_remove_keeps_the_attribute_count_and_retains_a_detached_effect_report
     let output = assert_changed_report(&report, &scene, input, options, false, true, 2);
     let after = snapshot(&scene);
     assert_eq!(after.attribute_count(), before.attribute_count());
-    assert_eq!(after.profile_owner_count(), before.profile_owner_count());
+    assert_eq!(after.profile_source_count(), before.profile_source_count());
+    assert_eq!(
+        after.profile_resource_count(),
+        before.profile_resource_count()
+    );
     assert_retained_metadata(&after, false);
     assert_output_geometry(&scene, output);
+    assert_retained_origins(&scene, output, false);
     drop(scene);
     drop(import_evidence);
     let effects = report

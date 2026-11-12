@@ -1,10 +1,10 @@
 mod common;
 
-use baozi_core::{MetadataOwnerRef, MetadataValueRef, ProvenanceKindRef, SourceObjectKind};
+use baozi_core::{MetadataOwnerRef, MetadataValueRef, SourceObjectKind};
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
     FormatFailureDetailValue, ImportCause, ImportDimension, ImportLossKind, LossPolicy,
-    ScopeAbortCause, SourceScopeDisposition, SourceScopeEntityKind,
+    ScopeAbortCause, SourceScopeEntityKind,
 };
 use common::{
     GltfTestOptions, TestResult, assert_gltf_failure, controlled_import, expected_error,
@@ -61,11 +61,11 @@ fn root_inventory_is_selected_by_attachments_and_shared_definitions_keep_source_
         2
     );
     for (light, index, name) in [(lights[0], 0, ""), (lights[1], 2, "Shared")] {
-        assert!(scene.owner_provenance(light.metadata_owner())?.any(|node| {
-            matches!(node.kind(), ProvenanceKindRef::Source(source)
-                if structural_locator(source.locator()).map(source_coordinates)
-                    == Some((SourceObjectKind::Light, None, index)))
-        }));
+        let source = scene.source_origin(light.metadata_owner())?.unwrap();
+        assert_eq!(
+            structural_locator(source.locator()).map(source_coordinates),
+            Some((SourceObjectKind::Light, None, index))
+        );
         assert!(scene.metadata_entries().any(|entry| entry.owner()
             == MetadataOwnerRef::Entity(light.metadata_owner())
             && entry.key() == "org.baozi.gltf:source-name"
@@ -74,19 +74,6 @@ fn root_inventory_is_selected_by_attachments_and_shared_definitions_keep_source_
     let scope = report.source_scope_record().unwrap();
     assert_eq!(scope.counts(SourceScopeEntityKind::Light).selected(), 2);
     assert_eq!(scope.counts(SourceScopeEntityKind::Light).omitted(), 1);
-    let details = scope
-        .details()
-        .filter(|detail| detail.kind() == SourceScopeEntityKind::Light)
-        .map(|detail| (detail.identity(), detail.disposition()))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        details,
-        [
-            ("l0", SourceScopeDisposition::Selected),
-            ("l1", SourceScopeDisposition::Omitted),
-            ("l2", SourceScopeDisposition::Selected)
-        ]
-    );
     Ok(())
 }
 

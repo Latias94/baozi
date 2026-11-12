@@ -196,34 +196,9 @@ impl SceneSnapshot {
         self.0.totals.profile_source_count
     }
 
-    /// Returns the total retained provenance-node count.
-    pub const fn profile_provenance_node_count(&self) -> usize {
-        self.0.totals.profile_provenance_node_count
-    }
-
-    /// Returns retained provenance operation nodes in this debug snapshot.
-    pub const fn profile_operation_count(&self) -> usize {
-        self.0.totals.profile_operation_count
-    }
-
-    /// Returns durable operation evidence summaries in this debug snapshot.
-    pub const fn profile_evidence_count(&self) -> usize {
-        self.0.totals.profile_evidence_count
-    }
-
-    /// Returns ordered operation parent references in this debug snapshot.
-    pub const fn profile_parent_reference_count(&self) -> u64 {
-        self.0.totals.profile_parent_reference_count
-    }
-
-    /// Returns the total canonical owner count carrying provenance.
-    pub const fn profile_owner_count(&self) -> usize {
-        self.0.totals.profile_owner_count
-    }
-
-    /// Returns the total provenance attachments across canonical owners.
-    pub const fn profile_attachment_count(&self) -> usize {
-        self.0.totals.profile_attachment_count
+    /// Number of optional direct declarations retained in this Scene.
+    pub const fn profile_origin_count(&self) -> usize {
+        self.0.totals.profile_origin_count
     }
 
     /// Returns the total profile metadata entry count.

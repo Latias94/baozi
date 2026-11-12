@@ -29,7 +29,7 @@ impl<'scene> NodeSceneAppearanceTables<'scene> {
         self,
         row: usize,
     ) -> NodeSceneSemanticResult<NodeSceneAppearanceSampler> {
-        let &state = self
+        let sampler = self
             .rows
             .samplers
             .get(row)
@@ -37,7 +37,8 @@ impl<'scene> NodeSceneAppearanceTables<'scene> {
         record_row_read();
         Ok(NodeSceneAppearanceSampler {
             source_index: row,
-            state,
+            state: sampler.state,
+            implicit_default: sampler.implicit_default,
         })
     }
 

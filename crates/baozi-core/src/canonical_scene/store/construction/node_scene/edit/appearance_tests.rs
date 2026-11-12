@@ -118,20 +118,6 @@ fn source_appearance_geometry(
     });
     let appearance =
         AppearanceAuthoringBatch::new(&images, &samplers, &textures, &bindings, &materials);
-    let owners = [
-        ProfileOwner::Scene,
-        ProfileOwner::SyntheticRoot,
-        ProfileOwner::Node(NodeLocalId::new(0)),
-        ProfileOwner::Image(0),
-        ProfileOwner::Sampler(0),
-        ProfileOwner::Texture(0),
-        ProfileOwner::TextureBinding(0),
-        ProfileOwner::TextureBinding(1),
-        ProfileOwner::TextureBinding(2),
-        ProfileOwner::Material(0),
-        ProfileOwner::Material(1),
-        ProfileOwner::Material(2),
-    ];
     let resource = ResourceIdentity::new("fixtures/appearance/lengths").unwrap();
     let format = FormatId::new("org.baozi.fixture").unwrap();
     let locator = SourceObjectLocator::indexed(SourceObjectKind::Document, 0);
@@ -144,29 +130,6 @@ fn source_appearance_geometry(
         &format,
         &locator,
     )];
-    // Distinct markers make own+Scene parent unions observable, even though the observed
-    // document is shared. No test-only retained owner is constructed.
-    let mut owners = owners.to_vec();
-    if with_geometry {
-        owners.extend([
-            ProfileOwner::LogicalMesh(0),
-            ProfileOwner::Primitive(0),
-            ProfileOwner::Attribute(0),
-            ProfileOwner::MeshInstance(0),
-        ]);
-    }
-    let provenance: Vec<_> = owners
-        .iter()
-        .map(|_| ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(0)))
-        .collect();
-    let markers: Vec<_> = (0..owners.len())
-        .map(|index| [ProvenanceLocalId::new(index as u32)])
-        .collect();
-    let owners: Vec<_> = owners
-        .into_iter()
-        .zip(&markers)
-        .map(|(owner, marker)| OwnerProvenanceAuthoring::new(owner, marker))
-        .collect();
     let input = SceneAuthoringBatch::new(
         SpatialAuthoringBatch::new(&SceneSpace::STANDARD_TARGET, &[], &[]),
         single_trs_batch(),
@@ -174,10 +137,7 @@ fn source_appearance_geometry(
         geometry,
         deformation,
         AnimationAuthoringBatch::empty(),
-        ProfileAuthoringBatch::new(
-            LineageAuthoringBatch::new(&resources, &sources, &provenance, &owners),
-            MetadataAuthoringBatch::empty(),
-        ),
+        ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::empty()),
     );
     successful_parts(
         NodeSceneTestTransaction::with_account(
@@ -229,20 +189,10 @@ fn changed_lengths_retain_only_rows_and_rebind_exact_owners_to_own_and_scene_par
     let pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
         &source.scene,
         space,
-        OptionsDigest::sha256([51; 32]),
         &mut || Ok(()),
     )
     .unwrap();
     let plan = pending.profile;
-    assert_eq!(
-        plan.selection_work, 0,
-        "fixed-size rows use their existing owner action"
-    );
-    assert_eq!(
-        plan.target_count.as_u32(),
-        3,
-        "Scene, one Material, one TextureBinding"
-    );
     let output = retain_edit(pending);
     let tables = output.output();
     let before = &source.scene.tables.appearance;
@@ -272,44 +222,7 @@ fn changed_lengths_retain_only_rows_and_rebind_exact_owners_to_own_and_scene_par
             .unwrap()
     );
     assert_eq!(relations.0, 8);
-    for owner in [
-        CanonicalProfileOwner::Material(0),
-        CanonicalProfileOwner::TextureBinding(0),
-    ] {
-        let refs = attachments(&tables.profile, owner);
-        let lineage = tables
-            .profile
-            .state
-            .as_ref()
-            .segments
-            .last()
-            .unwrap()
-            .lineage
-            .as_ref();
-        assert_eq!(refs.len(), 1);
-        let parents = lineage.provenance[refs[0].local() as usize]
-            .parents
-            .get(&lineage.parents)
-            .unwrap();
-        assert_eq!(parents.len(), 2);
-        assert_eq!(
-            parents,
-            expected_parents(&source.scene, &[owner, CanonicalProfileOwner::Scene])
-        );
-    }
-    for owner in [
-        CanonicalProfileOwner::Material(1),
-        CanonicalProfileOwner::Material(2),
-        CanonicalProfileOwner::TextureBinding(1),
-        CanonicalProfileOwner::TextureBinding(2),
-        CanonicalProfileOwner::Image(0),
-        CanonicalProfileOwner::Texture(0),
-    ] {
-        assert_eq!(
-            attachments(&tables.profile, owner),
-            attachments(&source.scene.tables.profile, owner)
-        );
-    }
+
     assert_valid_profile(tables, plan);
     let mut control = Control::default();
     assert!(space.validate_correspondence(tables, &mut control).unwrap());
@@ -369,11 +282,9 @@ fn unchanged_lengths_share_both_owners_and_equal_bytes_cannot_substitute_payload
     let pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
         &source.scene,
         space,
-        OptionsDigest::sha256([52; 32]),
         &mut || Ok(()),
     )
     .unwrap();
-    assert_eq!(pending.profile.target_count.as_u32(), 1);
     let output = retain_edit(pending);
     assert!(std::ptr::eq(
         source.scene.tables.appearance.rows.as_ref(),
@@ -427,7 +338,6 @@ fn selected_edit_shares_both_appearance_owners_and_closes_relations_after_source
     let pending = BoundPendingNodeSceneEdit::try_selected_geometry::<TestDimension>(
         &source.scene,
         geometry,
-        OptionsDigest::sha256([54; 32]),
         &mut || Ok(()),
     )
     .unwrap();
@@ -497,7 +407,6 @@ fn interrupted_appearance_retention_releases_new_rows_and_preserves_both_source_
         let pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
             &source.scene,
             space,
-            OptionsDigest::sha256([53; 32]),
             &mut || Ok(()),
         )
         .unwrap();

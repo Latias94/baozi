@@ -1,11 +1,8 @@
 mod common;
 
-use baozi_core::{
-    AttributeData, AttributeDomain, AttributeSemanticRef, DigestAlgorithm, ProvenanceKindRef,
-    SourceObjectKind, SourceObjectLocatorRef, TopologyKind,
-};
+use baozi_core::{AttributeData, AttributeDomain, AttributeSemanticRef, TopologyKind};
 use baozi_format_ply::PlyFailureCode;
-use baozi_import::{ImportLossKind, LossPolicy, ResourceLimits};
+use baozi_import::{ImportLossKind, LossPolicy, ResourceKind, ResourceLimits};
 use common::{
     TestResult, ascii_point_cloud, ascii_quad, ascii_triangle, assert_requested_terminal_failure,
     assert_resource_limit, binary_triangle, expected_error, expected_ply_failure, expected_report,
@@ -85,31 +82,24 @@ fn imports_ascii_triangle_with_common_vertex_streams() -> TestResult<()> {
     );
     let scene = report.scene();
     let observations = report.resources();
-    let primary_digest = observations
-        .acquired()
-        .iter()
-        .find(|node| node.id() == observations.primary())
-        .expect("primary resource belongs to the successful observations")
-        .content_digest();
-    assert_eq!(scene.source_identity_count(), 1);
-    assert_eq!(scene.profile_resource_count(), 1);
-    let document = scene.source_identities().next().unwrap();
-    assert_eq!(document.format(), "org.baozi.ply");
-    assert_eq!(document.resource().identity(), "triangle.ply");
+    assert_eq!(observations.acquired().len(), 1);
+    let primary = observations
+        .resource(observations.primary())
+        .expect("primary resource belongs to the successful observations");
+    assert_eq!(primary.kind(), ResourceKind::Primary);
+    assert_eq!(primary.identity().value().as_str(), "triangle.ply");
+    assert_eq!(primary.byte_length(), ascii_triangle().len() as u64);
+    // SHA-256 covers the original header and every source row, independently of Scene profiles.
     assert_eq!(
-        document.locator(),
-        SourceObjectLocatorRef::Indexed {
-            kind: SourceObjectKind::Document,
-            index: 0
-        }
+        primary.content_digest().as_bytes(),
+        [
+            0x70, 0xe1, 0x89, 0xe0, 0xc7, 0xc8, 0xc5, 0x28, 0xb9, 0xb8, 0xb9, 0xa5, 0x30, 0x41,
+            0xc9, 0xfa, 0xb8, 0x61, 0x6b, 0x51, 0x9e, 0x17, 0x65, 0xb9, 0x05, 0x28, 0xdc, 0xf1,
+            0x99, 0x9a, 0x9b, 0xcf,
+        ]
     );
-    assert_eq!(
-        document.content_digest(),
-        Some((
-            DigestAlgorithm::Sha256,
-            primary_digest.as_bytes().as_slice()
-        ))
-    );
+    assert_eq!(scene.source_identity_count(), 0);
+    assert_eq!(scene.profile_resource_count(), 0);
     let mesh = scene.meshes().next().unwrap();
     let primitive = mesh.primitives().next().unwrap();
     for owner in [
@@ -122,16 +112,19 @@ fn imports_ascii_triangle_with_common_vertex_streams() -> TestResult<()> {
         primitive
             .attributes()
             .map(|attribute| attribute.metadata_owner()),
+    )
+    .chain(scene.nodes().map(|node| node.metadata_owner()))
+    .chain(
+        scene
+            .mesh_instances()
+            .map(|instance| instance.metadata_owner()),
     ) {
-        let sources = scene
-            .owner_provenance(owner)
-            .unwrap()
-            .map(|provenance| match provenance.kind() {
-                ProvenanceKindRef::Source(source) => source,
-                _ => panic!("unaltered PLY owners must retain their document source"),
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(sources, [document]);
+        assert!(
+            scene
+                .source_origin(owner)
+                .expect("current-generation owner")
+                .is_none()
+        );
     }
     Ok(())
 }

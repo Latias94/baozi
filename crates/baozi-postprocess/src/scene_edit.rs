@@ -27,7 +27,6 @@ pub(crate) enum PreparedEdit<'a> {
             PostProcessOwner,
             PostProcessDimension,
         >,
-        digest: baozi_core::__scene_integration::authoring::OptionsDigest,
         limits: SceneValidationLimits,
     },
     Space {
@@ -44,15 +43,8 @@ impl PreparedEdit<'_> {
             Self::Selection {
                 replacements,
                 mappings,
-                digest,
                 limits,
-            } => SceneEditTransaction::geometry(
-                input,
-                replacements,
-                mappings.scratch(),
-                *digest,
-                *limits,
-            ),
+            } => SceneEditTransaction::geometry(input, replacements, mappings.scratch(), *limits),
             Self::Space { resolved } => {
                 SceneEditTransaction::space(*resolved, SceneValidationLimits::default())
             }
@@ -390,7 +382,6 @@ mod error_tests {
 
         for (resource, unit) in [
             ("relation scratch", SceneEditLimitUnit::Bytes),
-            ("provenance depth", SceneEditLimitUnit::Depth),
             ("Scene work", SceneEditLimitUnit::WorkActions),
         ] {
             let rejection = SceneEditRejection::Limit {

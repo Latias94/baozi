@@ -10,9 +10,8 @@ retains its input Scene and generation and returns `PostProcessRunError` directl
 their resource evidence and effects independently of the Scene. The application
 then converts the complete prepared Scene to the requested target space once, copies buffers and
 destroys the Scene before returning those buffers and detached import evidence.
-Before extraction it walks the retained provenance of each primitive through the public borrowed
-readers, sharing one visited set across draws. This reports reached source objects without
-inventing a persistent application provenance graph.
+Extraction reads actual source-object identities and exact source-owned metadata
+through the public borrowed readers. It does not construct a contributor graph.
 
 `process_file` and `process` use the shared triangle preparation workflow: TriangleList primitives
 are accepted, TriangleStrip/TriangleFan primitives are lowered to lists, and polygons are triangulated.
@@ -201,8 +200,8 @@ This is a concrete extraction example, not a new canonical representation or a g
   The unchanged `MorphPrimitivesTest` checks all 147 original `/asset/extras` bytes after edits and
   Scene destruction, together with both primitives, shared default morph weights, and its JPEG.
 - This application selects one domain for each normal, tangent, retained UV set and COLOR0.
-  It does not retain other color sets, custom attributes or the complete provenance
-  graph. It is not a round-trip serializer or renderer. Image decoding, shading, tangent generation
+  It does not retain other color sets or custom attributes.
+  It is not a round-trip serializer or renderer. Image decoding, shading, tangent generation
   and GPU packing remain outside this example. `mesh_local_bounds` aggregates base
   mesh-local positions; it does not apply instances, node transforms, skinning, or morph weights.
 
@@ -384,16 +383,16 @@ forward `--normal-intent`. Use the direct consumer command above for an explicit
 OBJ edit. Historical Smooth workload measurements remain bound to their original task; this
 policy correction does not migrate the collector or reinterpret those observations.
 
-Consumer summaries separate import, postprocess, provenance traversal and buffer extraction time.
+Consumer summaries separate import, postprocess and buffer extraction time.
 `postprocess_work_actions` sums the coordinate-conversion and triangle-preparation reports,
 with `postprocess_work_action_contract` identifying their bounded vocabulary;
 `changed_operations` counts changed reports from those two calls.
 `selected_geometry_reconstructions` comes from the preparation report's
 `geometry_reconstruction_count()` and records the actual selected transaction count. It is separate
 from the number of selected primitives, emitted draws and coordinate-conversion changes.
-`traced_primitive_owners`, `traced_provenance_nodes` and `traced_source_objects` count the owners
-and distinct retained ancestors actually reached. Library ledgers cover their existing operation
-scopes; the application's visited sets and indexed buffers use application allocation accounting.
+Library ledgers cover their actual operation scopes; application-owned indexed
+buffers use application allocation accounting. Direct source origins identify
+declarations and do not claim exhaustive contributor tracing.
 The V1 families and semantic expectations are described in
 [fixtures/README.md](fixtures/README.md#v1-workload-definitions-and-regressions); actual executed
 measurements belong to the revision-qualified
@@ -402,7 +401,7 @@ measurements belong to the revision-qualified
 The separate geometry-only [Assimp comparison protocol](../../../docs/testing/assimp-comparison.md)
 uses `--comparison` in this executable. It measures explicit import/preparation/extraction/pipeline
 lifetimes in source space and copies only selected F64 fields plus independent draw placements.
-It does not perform the full material/image/animation extraction or provenance tracing above.
+It does not perform the full material/image/animation extraction above.
 Preparation borrows that endpoint's imported Scene in place; its owned report and target list
 are dropped before the preparation clock stops. Applicable endpoints still invoke preparation
 for unchanged inputs, with the same Preserve or missing-normal policy and no extra warmup call.

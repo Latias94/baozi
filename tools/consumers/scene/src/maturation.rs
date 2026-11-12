@@ -70,13 +70,10 @@ fn material_and_relations(importer: &Importer) -> Result<(), Box<dyn std::error:
         explicit.effective_material().unwrap().factors(),
         implicit.effective_material().unwrap().factors()
     );
-    let generated = scene
-        .owner_provenance(implicit.effective_material().unwrap().metadata_owner())?
-        .next()
-        .unwrap();
     assert!(
-        matches!(generated.kind(), baozi::ProvenanceKindRef::Operation(operation)
-        if operation.kind() == baozi::ProvenanceOperationKindRef::Generated)
+        scene
+            .source_origin(implicit.effective_material().unwrap().metadata_owner())?
+            .is_none()
     );
 
     let relations = scene.relations(RelationsQueryLimits::new(100_000, 1_048_576), None)?;

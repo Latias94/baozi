@@ -1,8 +1,6 @@
 mod common;
 
-use baozi_core::{
-    MetadataOwnerRef, MetadataValueRef, ProvenanceKindRef, SourceObjectKind, SourceObjectLocatorRef,
-};
+use baozi_core::{MetadataOwnerRef, MetadataValueRef, SourceObjectKind, SourceObjectLocatorRef};
 use baozi_import::ResourceLimits;
 use common::{TestResult, import_assets, import_bytes};
 
@@ -128,31 +126,42 @@ fn unused_object_declarations_do_not_renumber_source_identity() -> TestResult<()
         [MetadataValueRef::U64(1), MetadataValueRef::U64(2)]
     );
     for (mesh, ordinal) in report.scene().meshes().zip([1, 2]) {
-        let ProvenanceKindRef::Source(source) = report
+        let source = report
             .scene()
-            .owner_provenance(mesh.metadata_owner())?
-            .next()
-            .unwrap()
-            .kind()
-        else {
-            panic!("a source object retains its exact source identity");
-        };
+            .source_origin(mesh.metadata_owner())?
+            .expect("a source object retains its exact source identity");
         assert!(
             matches!(source.locator(), SourceObjectLocatorRef::Indexed { kind: SourceObjectKind::Mesh, index } if index == ordinal)
         );
         assert_eq!(source.format(), baozi_format_obj::FORMAT_ID);
         let primitive = mesh.primitives().next().unwrap();
-        let ProvenanceKindRef::Source(primitive_source) = report
+        let primitive_source = report
             .scene()
-            .owner_provenance(primitive.metadata_owner())?
-            .next()
-            .unwrap()
-            .kind()
-        else {
-            panic!("an object's draw partitions retain its source identity");
-        };
+            .source_origin(primitive.metadata_owner())?
+            .expect("an object's draw partitions retain its source identity");
         assert_eq!(primitive_source.index(), source.index());
+        for attribute in primitive.attributes() {
+            assert!(
+                report
+                    .scene()
+                    .source_origin(attribute.metadata_owner())?
+                    .is_none()
+            );
+        }
     }
     assert_eq!(report.scene().mesh_instance_count(), 2);
+    for owner in report
+        .scene()
+        .nodes()
+        .map(|node| node.metadata_owner())
+        .chain(
+            report
+                .scene()
+                .mesh_instances()
+                .map(|instance| instance.metadata_owner()),
+        )
+    {
+        assert!(report.scene().source_origin(owner)?.is_none());
+    }
     Ok(())
 }

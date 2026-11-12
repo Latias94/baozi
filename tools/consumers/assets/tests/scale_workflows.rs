@@ -106,7 +106,7 @@ fn assert_released(output: &Output, opened: u64, changed: usize, reconstructions
     );
     assert_eq!(
         output.metrics.postprocess_work_action_contract,
-        Some("typed-scene-preparation-actions/v17")
+        Some("typed-scene-preparation-actions/v18")
     );
     assert_eq!(output.metrics.opened_assets, opened);
     assert_eq!(output.metrics.changed_operations, changed);
@@ -114,12 +114,6 @@ fn assert_released(output: &Output, opened: u64, changed: usize, reconstructions
         output.metrics.selected_geometry_reconstructions,
         reconstructions
     );
-    assert_eq!(
-        output.metrics.traced_primitive_owners,
-        output.asset.draws.len()
-    );
-    assert!(output.metrics.traced_source_objects > 0);
-    assert!(output.metrics.traced_provenance_nodes >= output.metrics.traced_source_objects);
 }
 
 fn assert_grid(asset: &ApplicationAsset, size: usize) {

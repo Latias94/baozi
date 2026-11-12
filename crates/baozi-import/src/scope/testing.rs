@@ -70,7 +70,7 @@ struct SessionFixture {
     graph: RefCell<ResourceGraph>,
     optional_evidence: RefCell<AccountedVec<OptionalDependencyEvidence>>,
     loss_evidence: RefCell<AccountedVec<ImportLossEvidence>>,
-    source_scope: RefCell<Option<LiveSourceScopeRecord>>,
+    source_scope: RefCell<Option<SourceScopeRecord>>,
     failure_storage: RefCell<FailureEvidenceStorage>,
     terminal: RefCell<Option<ScopeAbortCause>>,
 }

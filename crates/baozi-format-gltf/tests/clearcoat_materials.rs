@@ -2,8 +2,8 @@ mod common;
 
 use baozi_core::{
     AttributeElement, AttributeSemanticRef, ColorInterpretation, MaterialAssignment,
-    MetadataOwnerRef, MetadataValueRef, ProvenanceKindRef, SceneSnapshotLimits, ShadingModel,
-    SourceObjectKind, TextureBlendOperation, TextureChannel, TextureRole,
+    MetadataOwnerRef, MetadataValueRef, SceneSnapshotLimits, ShadingModel, SourceObjectKind,
+    TextureBlendOperation, TextureChannel, TextureRole,
 };
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
@@ -648,8 +648,8 @@ fn coat_normal_preserves_authored_frames_across_a_mirrored_uv_seam() -> TestResu
 }
 
 #[test]
-fn exact_layer_texture_and_transform_extras_keep_material_provenance_in_json_and_glb()
--> TestResult<()> {
+fn exact_layer_texture_and_transform_extras_keep_material_origin_in_json_and_glb() -> TestResult<()>
+{
     let raw = r#"{ "label" : "\u0061", "number": 1.2300e+04, "extensions":{"VENDOR_data":{}} }"#;
     let material = format!(
         r#"{{"name":"Coated","normalTexture":{{"index":0}},"extras":{{"parent":true}},"extensions":{{"KHR_materials_clearc\u006fat":{{"extras":{raw},"clearcoatTexture":{{"index":0,"extras":[1],"extensions":{{"KHR_texture_transform":{{"extras":null}}}}}},"clearcoatRoughnessTexture":{{"index":0,"extras":{{}},"extensions":{{"KHR_texture_transform":{{"extras":[]}}}}}},"clearcoatNormalTexture":{{"index":0,"extras":"normal","extensions":{{"KHR_texture_transform":{{"extras":false}}}}}}}}}}}}"#
@@ -713,13 +713,6 @@ fn exact_layer_texture_and_transform_extras_keep_material_provenance_in_json_and
             };
             assert_eq!(media_type, "application/json");
             assert_eq!(payload, expected.as_bytes());
-        }
-        for binding in scene.materials().next().unwrap().bindings() {
-            assert!(scene.owner_provenance(binding.metadata_owner())?.any(|node| matches!(node.kind(), ProvenanceKindRef::Source(candidate) if candidate == source)));
-            assert!(scene.owner_provenance(binding.metadata_owner())?.any(|node| {
-                matches!(node.kind(), ProvenanceKindRef::Source(candidate)
-                    if structural_locator(candidate.locator()).is_some_and(|locator| locator.kind() == SourceObjectKind::Texture))
-            }));
         }
     }
     Ok(())

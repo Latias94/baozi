@@ -62,8 +62,7 @@ struct SceneTopLevelShape {
     animation_channels: usize,
     resources: usize,
     source_identities: usize,
-    provenance_nodes: usize,
-    owner_provenance: usize,
+    source_origins: usize,
     metadata_entries: usize,
 }
 
@@ -76,7 +75,6 @@ impl SceneTopLevelShape {
         let deformation = input.deformation();
         let animations = input.animations();
         let profile = input.profile();
-        let lineage = profile.lineage();
         Self {
             cameras: spatial.cameras().len(),
             lights: spatial.lights().len(),
@@ -101,10 +99,9 @@ impl SceneTopLevelShape {
             mesh_instance_deformations: deformation.mesh_instances().len(),
             animation_clips: animations.clips().len(),
             animation_channels: animations.channels().len(),
-            resources: lineage.resources().len(),
-            source_identities: lineage.source_identities().len(),
-            provenance_nodes: lineage.provenance_nodes().len(),
-            owner_provenance: lineage.owner_provenance().len(),
+            resources: profile.resources().len(),
+            source_identities: profile.source_identities().len(),
+            source_origins: profile.source_origins().len(),
             metadata_entries: profile.metadata().entries().len(),
         }
     }
@@ -134,8 +131,7 @@ impl SceneTopLevelShape {
             ("animation channels", self.animation_channels),
             ("observed resources", self.resources),
             ("source identities", self.source_identities),
-            ("provenance nodes", self.provenance_nodes),
-            ("owner provenance rows", self.owner_provenance),
+            ("source origins", self.source_origins),
             ("metadata entries", self.metadata_entries),
         ] {
             require_count_domain(collection, count, maximum)?;
@@ -174,7 +170,6 @@ impl SceneTopLevelShape {
             usize_to_u64(self.animation_channels, "animation entity lower bound")?,
             usize_to_u64(self.resources, "profile entity lower bound")?,
             usize_to_u64(self.source_identities, "profile entity lower bound")?,
-            usize_to_u64(self.provenance_nodes, "profile entity lower bound")?,
         ]
         .into_iter()
         .try_fold(0_u64, u64::checked_add)

@@ -1,4 +1,4 @@
-//! Borrowed static Scene input with session-owned document provenance.
+//! Borrowed static Scene input with session-owned resource snapshots.
 
 use super::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, CameraProjection, DeformationAuthoringBatch,
@@ -15,15 +15,13 @@ static UNKNOWN_SPACE: SceneSpace = SceneSpace::UNKNOWN;
 ///
 /// Construction allocates nothing. Space declarations default to unknown; geometry and
 /// appearance default to empty. Core construction writes geometry-aligned final defaults for
-/// each omitted deformation table. Submission supplies document source identities using the
-/// selected format and cached content digests.
-/// Missing owner rows use the primary document source, while session-resource image owners
-/// follow their referenced resource. Submission does not invent per-object locators or
-/// generated-operation provenance.
+/// each omitted deformation table. Submission resolves actual session-resource snapshots without manufacturing source origins.
+/// A producer may supply direct declaration origins for actual source objects; omitted origins
+/// remain absent.
 ///
 /// Images may carry encoded bytes, reference primary-document resource zero, or reference an
 /// acquired dependency registered with [`crate::ParseContext::resource`]. Metadata, deformation,
-/// animation and finer provenance compose over the same existing authoring tables.
+/// animation and direct source origins compose over the same existing authoring tables.
 /// [`crate::ParseContext::submit_complete`] accepts a bulk [`SceneAuthoringBatch`] through the
 /// same completion path.
 /// All input passes through the same checked Scene construction and publication boundary.
@@ -108,8 +106,7 @@ impl<'input> StaticSceneBuilder<'input> {
         self
     }
 
-    /// Borrows appearance tables. Acquired images receive their referenced resource's source;
-    /// other missing owner rows receive the primary document source.
+    /// Borrows appearance tables. Session images resolve their referenced resource snapshots.
     pub const fn with_appearance(
         mut self,
         images: &'input [ImageAuthoring<'input>],

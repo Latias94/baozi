@@ -6,7 +6,7 @@
 //!
 //! Preflight, materialization, and correspondence each charge one inline SceneSpace action, one
 //! action per camera/light. The enclosing retained
-//! lane admits the existing two capacities; this module owns no lease or selection cache.
+//! lane admits the existing two capacities; this module owns no lease.
 
 use baozi_operation::{CapacityPlan, StorePlanError};
 
@@ -214,28 +214,6 @@ impl<'a> SpatialSpacePlan<'a> {
         }
         Ok(true)
     }
-}
-
-/// Called inside the profile row action after complete numeric preflight. Each definition is
-/// fixed-size, so selection needs neither an extra metered traversal nor retained scratch.
-pub(in crate::canonical_scene::store) fn camera_changes(
-    source: &SpatialStorage,
-    index: usize,
-    conversion: SpaceConversion,
-) -> bool {
-    source.cameras.get(index).is_some_and(|&source| {
-        convert_camera(source, conversion).is_ok_and(|converted| !same_camera(source, converted))
-    })
-}
-
-pub(in crate::canonical_scene::store) fn light_changes(
-    source: &SpatialStorage,
-    index: usize,
-    conversion: SpaceConversion,
-) -> bool {
-    source.lights.get(index).is_some_and(|&source| {
-        convert_light(source, conversion).is_ok_and(|converted| !same_light(source, converted))
-    })
 }
 
 #[derive(Debug)]

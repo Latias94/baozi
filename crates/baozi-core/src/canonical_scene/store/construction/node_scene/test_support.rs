@@ -109,13 +109,6 @@ impl<'input> NodeSceneTestTransaction<'input> {
         self.finish_draft_with_faults_and_observer(None, |_| {})
     }
 
-    pub(super) fn finish_draft_with_observer(
-        self,
-        before_preflight: impl FnMut(&PhysicalStorageAccount),
-    ) -> Result<NodeSceneDraftBuild, SceneConstructionError> {
-        self.finish_draft_with_faults_and_observer(None, before_preflight)
-    }
-
     pub(super) fn finish_draft_with_faults(
         self,
         faults: NodeSceneBuildFaults,

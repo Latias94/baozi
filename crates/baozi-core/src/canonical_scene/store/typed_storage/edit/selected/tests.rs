@@ -851,7 +851,10 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
             output.attributes[index].payload.as_ref(),
             source.attributes[index].payload.as_ref()
         ));
-        assert_eq!(plan.source_attribute(index as u32), Some(index as u32));
+        assert_eq!(
+            super::super::source_attribute_for_output(plan, index as u32),
+            Some(index as u32)
+        );
     }
     let Payload::SparseF64 {
         indices,
@@ -926,7 +929,7 @@ fn repeated_normal_replacement_releases_only_the_obsolete_numeric_field() {
         &mut Control::default(),
     )
     .unwrap();
-    assert_eq!(plan.source_attribute(1), Some(1));
+    assert_eq!(super::super::source_attribute_for_output(plan, 1), Some(1));
     let (first, first_lineage, _) = retain(plan, &source.lineage);
     assert!(!std::ptr::eq(
         first.as_ref().attributes[1].payload.as_ref(),

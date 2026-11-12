@@ -13,13 +13,11 @@ use crate::__scene_integration::authoring::{
     AuthoredTransform, AuthoringRange, DeformationAuthoringBatch, FormatId,
     GeometryAttributeAuthoring, GeometryAuthoringBatch, GeometryLogicalMeshAuthoring,
     GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
-    LineageAuthoringBatch, LogicalMeshLocalId, LogicalMorphAuthoring,
-    MeshInstanceDeformationAuthoring, MetadataAuthoringBatch, NodeAuthoringBatch,
-    NodeAuthoringNode, NodeLocalId, NodeParent, ObservedResourceAuthoring,
-    OwnerProvenanceAuthoring, Presence, PrimitiveDeformationAuthoring, ProfileAuthoringBatch,
-    ProfileOwner, ProvenanceLocalId, ProvenanceNodeAuthoring, ResourceIdentity,
-    ResourceIdentityLocalId, SceneAuthoringBatch, SceneSpace, SessionOpaqueReason,
-    SourceIdentityAuthoring, SourceIdentityLocalId, SourceObjectKind, SourceObjectLocator,
+    LogicalMeshLocalId, LogicalMorphAuthoring, MeshInstanceDeformationAuthoring,
+    MetadataAuthoringBatch, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, NodeParent,
+    ObservedResourceAuthoring, Presence, PrimitiveDeformationAuthoring, ProfileAuthoringBatch,
+    ResourceIdentity, ResourceIdentityLocalId, SceneAuthoringBatch, SceneSpace,
+    SessionOpaqueReason, SourceIdentityAuthoring, SourceObjectKind, SourceObjectLocator,
     SpatialAuthoringBatch,
 };
 use crate::__scene_integration::integration::{SceneConstruction, scene_output_lineage};
@@ -98,7 +96,7 @@ fn test_owner(
 )]
 fn publish_scene(
     nodes: NodeAuthoringBatch<'_>,
-    node_count: usize,
+    _node_count: usize,
     instance_nodes: &[u32],
 ) -> (ValidatedScene, PhysicalStorageAccountFactory) {
     let factory = PhysicalStorageAccountFactory::try_new(
@@ -164,39 +162,7 @@ fn publish_scene(
         &format,
         &locator,
     )];
-    let provenance = [ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(
-        0,
-    ))];
-    let source_provenance = [ProvenanceLocalId::new(0)];
-    let mut owners = vec![
-        OwnerProvenanceAuthoring::new(ProfileOwner::Scene, &source_provenance),
-        OwnerProvenanceAuthoring::new(ProfileOwner::SyntheticRoot, &source_provenance),
-    ];
-    for index in 0..node_count {
-        owners.push(OwnerProvenanceAuthoring::new(
-            ProfileOwner::Node(NodeLocalId::new(index as u32)),
-            &source_provenance,
-        ));
-    }
-    if !instances.is_empty() {
-        for owner in [
-            ProfileOwner::LogicalMesh(0),
-            ProfileOwner::Primitive(0),
-            ProfileOwner::Attribute(0),
-        ] {
-            owners.push(OwnerProvenanceAuthoring::new(owner, &source_provenance));
-        }
-    }
-    for index in 0..instances.len() {
-        owners.push(OwnerProvenanceAuthoring::new(
-            ProfileOwner::MeshInstance(index as u32),
-            &source_provenance,
-        ));
-    }
-    let profile = ProfileAuthoringBatch::new(
-        LineageAuthoringBatch::new(&resources, &sources, &provenance, &owners),
-        MetadataAuthoringBatch::empty(),
-    );
+    let profile = ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::empty());
     let batch = SceneAuthoringBatch::new(
         SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
         nodes,

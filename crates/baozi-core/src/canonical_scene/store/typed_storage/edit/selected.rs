@@ -115,7 +115,6 @@ pub(in crate::canonical_scene::store) struct GeometrySelectionPlan<'a> {
     mappings: &'a [LocalMapping],
     capacities: [CapacityPlan; 5],
     work: u64,
-    changes_fields: bool,
 }
 
 impl<'a> GeometrySelectionPlan<'a> {
@@ -175,16 +174,6 @@ impl<'a> GeometrySelectionPlan<'a> {
         }
         let (counts, work) = plan_output(source, edits, mappings, control)?;
         u32::try_from(counts[2]).map_err(|_| overflow())?;
-        let mut changes_fields = false;
-        for (edit, mapping) in edits.iter().zip(mappings.iter()) {
-            changes_fields |= control
-                .run_unit(|| {
-                    edit.normals.is_some()
-                        || edit.tangents.is_some()
-                        || edit.remove_tangents && mapping.tangent.is_some()
-                })
-                .map_err(TypedStorageBuildError::Control)?;
-        }
         let capacities = [
             capacity::<StoredLogicalMesh, C::Error>(counts[0])?,
             capacity::<StoredPrimitive, C::Error>(counts[1])?,
@@ -198,7 +187,6 @@ impl<'a> GeometrySelectionPlan<'a> {
             mappings,
             capacities,
             work,
-            changes_fields,
         })
     }
 
@@ -211,9 +199,7 @@ impl<'a> GeometrySelectionPlan<'a> {
     pub(in crate::canonical_scene::store) const fn work(self) -> u64 {
         self.work
     }
-    pub(in crate::canonical_scene::store) const fn changes_fields(self) -> bool {
-        self.changes_fields
-    }
+
     pub(in crate::canonical_scene::store) fn name_bytes(self) -> usize {
         self.capacities[4].desired_capacity()
     }
@@ -266,60 +252,6 @@ impl<'a> GeometrySelectionPlan<'a> {
                 |prepared, _| Ok(prepared),
             )
             .map_err(StoreOutputStorageBuildError::into_runtime)
-    }
-
-    pub(in crate::canonical_scene::store) fn edit_for_primitive(
-        self,
-        row: usize,
-    ) -> Option<&'a SceneGeometryReplacement<'a>> {
-        self.mappings
-            .binary_search_by_key(&row, |m| m.row)
-            .ok()
-            .filter(|&i| self.changed(i))
-            .map(|i| &self.edits[i])
-    }
-
-    pub(in crate::canonical_scene::store) fn source_attribute(self, output: u32) -> Option<u32> {
-        let i = self
-            .mappings
-            .partition_point(|m| m.output_start <= output as usize);
-        let Some(index) = i.checked_sub(1) else {
-            return Some(output);
-        };
-        let edit = &self.edits[index];
-        let m = self.mapping(index);
-        if output as usize >= m.output_start + m.output_count {
-            return u32::try_from(
-                output as usize - m.output_start - m.output_count + m.source_start + m.source_count,
-            )
-            .ok();
-        }
-        if m.output_normal == Some(output) && edit.normals.is_some() {
-            return m.normal;
-        }
-        if m.output_tangent == Some(output) && edit.tangents.is_some() {
-            return m.tangent;
-        }
-        let added_before =
-            usize::from(edit.normals.is_some() && m.output_normal.is_some_and(|i| i < output))
-                + usize::from(
-                    edit.tangents.is_some() && m.output_tangent.is_some_and(|i| i < output),
-                );
-        let mut source =
-            m.source_start + (output as usize - m.output_start).checked_sub(added_before)?;
-        for removed in [
-            m.normal.filter(|_| edit.normals.is_some()),
-            m.tangent
-                .filter(|_| edit.tangents.is_some() || edit.remove_tangents),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if removed as usize <= source {
-                source += 1;
-            }
-        }
-        (source < m.source_start + m.source_count).then_some(source as u32)
     }
 
     pub(in crate::canonical_scene::store) fn output_attribute(self, source: u32) -> Option<u32> {
@@ -474,7 +406,7 @@ fn validate_local<C: TypedStorageBuildControl>(
     Ok(())
 }
 
-/// The concrete replacement decision is independent of provenance's attribute mapping.
+/// The concrete replacement decision is independent of metadata and origin remapping.
 #[derive(Clone, Copy)]
 enum AttributeOutput<'a> {
     Source(&'a StoredAttribute),

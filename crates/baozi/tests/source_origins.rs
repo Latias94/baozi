@@ -1,24 +1,20 @@
 use baozi::{
-    AttributeSemanticRef, CapabilityStatus, DigestAlgorithm, EntityMetadataOwner, FormatCapability,
+    AttributeSemanticRef, CapabilityStatus, EntityMetadataOwner, FormatCapability,
     FormatDescriptor, FormatEncoding, FormatId, ImportReport, Importer, MetadataOwnerRef,
-    MetadataValueRef, ProvenanceKindRef, ProvenanceLookupError, ProvenanceOperationKindRef,
-    ProvenanceRef, ReadConfidence, SourceIdentityRef, SourceObjectKind, SourceObjectLocatorRef,
-    TangentBasisRef, TangentEncodingRef, ValidatedScene,
+    MetadataValueRef, ReadConfidence, SourceIdentityRef, SourceObjectKind, SourceObjectLocatorRef,
+    SourceOriginLookupError, TangentBasisRef, TangentEncodingRef, ValidatedScene,
 };
 use baozi_import::authoring::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, AttributeDomain, AttributeSemantic,
-    AuthoredTransform, AuthoringRange, DeformationAuthoringBatch, EvidenceDigest,
-    ExtensionMediaType, ExtensionSchemaId, ExtensionValueRef, GeometryAttributeAuthoring,
-    GeometryAuthoringBatch, GeometryLogicalMeshAuthoring, GeometryPrimitiveAuthoring,
-    GeometryTopologyAuthoring, LineageAuthoringBatch, LogicalMorphAuthoring,
-    MetadataAuthoringBatch, MetadataAuthoringEntry, NamespacedName, NodeAuthoringBatch,
-    NodeAuthoringNode, NodeLocalId, NodeParent, ObservedResourceAuthoring,
-    OperationEvidenceSummary, OperationKind, OptionsDigest, OwnerProvenanceAuthoring, Presence,
-    PrimitiveDeformationAuthoring, ProfileAuthoringBatch, ProfileOwner, ProvenanceLocalId,
-    ProvenanceNodeAuthoring, ProvenanceOperationAuthoring, ResourceIdentity,
+    AuthoredTransform, AuthoringRange, DeformationAuthoringBatch, ExtensionMediaType,
+    ExtensionSchemaId, ExtensionValueRef, GeometryAttributeAuthoring, GeometryAuthoringBatch,
+    GeometryLogicalMeshAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
+    LogicalMorphAuthoring, MetadataAuthoringBatch, MetadataAuthoringEntry, NamespacedName,
+    NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, NodeParent, ObservedResourceAuthoring,
+    Presence, PrimitiveDeformationAuthoring, ProfileAuthoringBatch, ProfileOwner, ResourceIdentity,
     ResourceIdentityLocalId, SceneAuthoringBatch, SceneSpace, SessionOpaqueReason,
     SourceDisplayName, SourceIdentityAuthoring, SourceIdentityLocalId, SourceLocatorValue,
-    SourceObjectLocator, SpatialAuthoringBatch,
+    SourceObjectLocator, SourceOriginAuthoring, SpatialAuthoringBatch,
 };
 use baozi_import::{
     CompiledOptions, DetectionOutcome, DetectionResult, DetectionScope, Format, NoFormatOptions,
@@ -26,14 +22,14 @@ use baozi_import::{
 };
 
 const JSON: &[u8] = br#"{ "nested": [null, 1.00e+02, {"escape":"\u0061"}] }"#;
-const TANGENT_SOURCE_SCHEMA: &str = "org.baozi.provenance-fixture:tangent-origin";
+const TANGENT_SOURCE_SCHEMA: &str = "org.baozi.source-fixture:tangent-origin";
 const TANGENT_SOURCE_VALUE: &str = "smoothing-group=front";
 
 // Public plugin authoring gives the fixture polygons and tangents that no current format imports
 // together. All observations below use the ordinary baozi facade, including after real edits.
-struct ProvenanceFixture;
+struct SourceFixture;
 
-impl Format for ProvenanceFixture {
+impl Format for SourceFixture {
     type Options = NoFormatOptions;
 
     fn compile_defaults(
@@ -45,10 +41,10 @@ impl Format for ProvenanceFixture {
 
     fn descriptor(&self) -> FormatDescriptor {
         FormatDescriptor::builder(
-            FormatId::new("org.baozi.provenance-fixture").unwrap(),
-            "Provenance reader fixture",
+            FormatId::new("org.baozi.source-fixture").unwrap(),
+            "Direct source reader fixture",
         )
-        .extensions(["provenance"])
+        .extensions(["source"])
         .encoding(FormatEncoding::Binary)
         .capabilities([(FormatCapability::Geometry, CapabilityStatus::Unknown)])
         .build()
@@ -115,12 +111,12 @@ impl Format for ProvenanceFixture {
             [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 2)).with_name("same")];
         let logical_morphs = [LogicalMorphAuthoring::new(AuthoringRange::new(0, 0), &[])];
         let deformations = [PrimitiveDeformationAuthoring::new(Presence::Absent, &[]); 2];
-        let resource = ResourceIdentity::new("models/retained.provenance").unwrap();
+        let resource = ResourceIdentity::new("models/retained.source").unwrap();
         let resources = [ObservedResourceAuthoring::session_opaque(
             &resource,
             SessionOpaqueReason::CallerLabel,
         )];
-        let format = FormatId::new("org.baozi.provenance-fixture").unwrap();
+        let format = FormatId::new("org.baozi.source-fixture").unwrap();
         let same_name = SourceDisplayName::new("same").unwrap();
         let locators = [
             SourceObjectLocator::indexed(SourceObjectKind::Primitive, 93),
@@ -136,54 +132,26 @@ impl Format for ProvenanceFixture {
             SourceIdentityAuthoring::new(ResourceIdentityLocalId::new(0), &format, locator)
                 .with_display_name(&same_name)
         });
-        let generated = OperationKind::Generated;
-        let merged = OperationKind::Merge;
-        let parents = [ProvenanceLocalId::new(0), ProvenanceLocalId::new(2)];
-        let evidence = [OperationEvidenceSummary::new(
-            NamespacedName::new("test:shared").unwrap(),
-            2,
-            Some(EvidenceDigest::sha256([31; 32])),
-        )
-        .unwrap()];
-        // Deliberately independent orders: retained node 0 -> source row 1 -> source index 17.
-        let provenance = [
-            ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(1)),
-            ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(2)),
-            ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(0)),
-            ProvenanceNodeAuthoring::operation(ProvenanceOperationAuthoring::new(
-                &generated,
-                OptionsDigest::sha256([5; 32]),
-                &[],
-                &[],
-            )),
-            ProvenanceNodeAuthoring::operation(ProvenanceOperationAuthoring::new(
-                &merged,
-                OptionsDigest::blake3([7; 32]),
-                &parents,
-                &evidence,
-            )),
-            ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(3)),
-        ];
-        let shared = [ProvenanceLocalId::new(0)];
-        let document = [ProvenanceLocalId::new(1)];
-        let tangent = [ProvenanceLocalId::new(2)];
-        let synthetic = [ProvenanceLocalId::new(3)];
-        let merged_attachment = [ProvenanceLocalId::new(4)];
-        let extension_tangent = [ProvenanceLocalId::new(5)];
-        let owners = [
-            OwnerProvenanceAuthoring::new(ProfileOwner::Scene, &document),
-            OwnerProvenanceAuthoring::new(ProfileOwner::SyntheticRoot, &synthetic),
-            OwnerProvenanceAuthoring::new(ProfileOwner::Node(NodeLocalId::new(0)), &shared),
-            OwnerProvenanceAuthoring::new(ProfileOwner::Node(NodeLocalId::new(1)), &tangent),
-            OwnerProvenanceAuthoring::new(ProfileOwner::LogicalMesh(0), &merged_attachment),
-            OwnerProvenanceAuthoring::new(ProfileOwner::Primitive(0), &merged_attachment),
-            OwnerProvenanceAuthoring::new(ProfileOwner::Primitive(1), &merged_attachment),
-            OwnerProvenanceAuthoring::new(ProfileOwner::Attribute(0), &shared),
-            OwnerProvenanceAuthoring::new(ProfileOwner::Attribute(1), &shared),
-            OwnerProvenanceAuthoring::new(ProfileOwner::Attribute(2), &tangent),
-            OwnerProvenanceAuthoring::new(ProfileOwner::Attribute(3), &shared),
-            OwnerProvenanceAuthoring::new(ProfileOwner::Attribute(4), &shared),
-            OwnerProvenanceAuthoring::new(ProfileOwner::Attribute(5), &extension_tangent),
+        // Source rows and original declaration ordinals deliberately use different orders.
+        // Multiple owners may directly declare the same source; absent origins stay absent.
+        let origins = [
+            SourceOriginAuthoring::new(ProfileOwner::Scene, SourceIdentityLocalId::new(2)),
+            SourceOriginAuthoring::new(
+                ProfileOwner::Node(NodeLocalId::new(0)),
+                SourceIdentityLocalId::new(1),
+            ),
+            SourceOriginAuthoring::new(
+                ProfileOwner::Node(NodeLocalId::new(1)),
+                SourceIdentityLocalId::new(0),
+            ),
+            SourceOriginAuthoring::new(ProfileOwner::Primitive(0), SourceIdentityLocalId::new(1)),
+            SourceOriginAuthoring::new(ProfileOwner::Primitive(1), SourceIdentityLocalId::new(0)),
+            SourceOriginAuthoring::new(ProfileOwner::Attribute(0), SourceIdentityLocalId::new(1)),
+            SourceOriginAuthoring::new(ProfileOwner::Attribute(1), SourceIdentityLocalId::new(1)),
+            SourceOriginAuthoring::new(ProfileOwner::Attribute(2), SourceIdentityLocalId::new(0)),
+            SourceOriginAuthoring::new(ProfileOwner::Attribute(3), SourceIdentityLocalId::new(1)),
+            SourceOriginAuthoring::new(ProfileOwner::Attribute(4), SourceIdentityLocalId::new(1)),
+            SourceOriginAuthoring::new(ProfileOwner::Attribute(5), SourceIdentityLocalId::new(3)),
         ];
         let key = NamespacedName::new("test:extras").unwrap();
         let media_type = ExtensionMediaType::new("application/json").unwrap();
@@ -218,20 +186,22 @@ impl Format for ProvenanceFixture {
             DeformationAuthoringBatch::new(&[], &[], &logical_morphs, &deformations, &[]),
             AnimationAuthoringBatch::empty(),
             ProfileAuthoringBatch::new(
-                LineageAuthoringBatch::new(&resources, &sources, &provenance, &owners),
+                &resources,
+                &sources,
                 MetadataAuthoringBatch::new(&metadata),
-            ),
+            )
+            .with_source_origins(&origins),
         ))
     }
 }
 
 fn fixture_report() -> ImportReport {
     let mut builder = Importer::builder();
-    builder.register(ProvenanceFixture).unwrap();
+    builder.register(SourceFixture).unwrap();
     builder
         .build()
         .unwrap()
-        .read_bytes("fixture.provenance", b"fixture")
+        .read_bytes("fixture.source", b"fixture")
         .unwrap()
 }
 
@@ -254,34 +224,24 @@ fn facade_keeps_undeclared_tangent_conventions_unknown_on_each_attribute() {
     }
 }
 
-fn only_attachment(scene: &ValidatedScene, owner: EntityMetadataOwner) -> ProvenanceRef<'_> {
-    let mut attachments = scene.owner_provenance(owner).unwrap();
-    assert_eq!(attachments.len(), 1);
-    attachments.next().unwrap()
-}
-
-fn source(node: ProvenanceRef<'_>) -> SourceIdentityRef<'_> {
-    let ProvenanceKindRef::Source(source) = node.kind() else {
-        panic!("expected a retained source leaf")
-    };
-    source
+fn direct_source(scene: &ValidatedScene, owner: EntityMetadataOwner) -> SourceIdentityRef<'_> {
+    scene
+        .source_origin(owner)
+        .unwrap()
+        .expect("authored direct source")
 }
 
 fn assert_namespaced_tangent_source(scene: &ValidatedScene, primitive: baozi::PrimitiveRef<'_>) {
     let tangent = primitive
         .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Vertex)
         .unwrap();
-    assert!(
-        source_ancestors(scene, tangent.metadata_owner())
-            .iter()
-            .any(|source| {
-                source.locator()
-                    == SourceObjectLocatorRef::Namespaced {
-                        schema: TANGENT_SOURCE_SCHEMA,
-                        schema_version: 2,
-                        value: TANGENT_SOURCE_VALUE,
-                    }
-            })
+    assert_eq!(
+        direct_source(scene, tangent.metadata_owner()).locator(),
+        SourceObjectLocatorRef::Namespaced {
+            schema: TANGENT_SOURCE_SCHEMA,
+            schema_version: 2,
+            value: TANGENT_SOURCE_VALUE,
+        }
     );
 }
 
@@ -299,35 +259,18 @@ fn extras(source: SourceIdentityRef<'_>) -> &[u8] {
     payload
 }
 
-// Caller-owned traversal state and a fixed visit budget; the library follows immediate edges only.
-fn source_ancestors(
-    scene: &ValidatedScene,
-    owner: EntityMetadataOwner,
-) -> Vec<SourceIdentityRef<'_>> {
-    let mut pending: Vec<_> = scene.owner_provenance(owner).unwrap().rev().collect();
-    let mut sources = Vec::new();
-    let mut visits = 0;
-    while let Some(node) = pending.pop() {
-        visits += 1;
-        assert!(
-            visits <= 64,
-            "fixture ancestry exceeds the caller's visit budget"
-        );
-        if let ProvenanceKindRef::Source(source) = node.kind() {
-            sources.push(source);
-        }
-        pending.extend(node.parents().rev());
-    }
-    sources
-}
-
 #[cfg(feature = "postprocess")]
 fn assert_source_payloads(scene: &ValidatedScene, owner: EntityMetadataOwner) {
-    let sources = source_ancestors(scene, owner);
+    assert_eq!(
+        direct_source(scene, owner).locator(),
+        SourceObjectLocatorRef::Indexed {
+            kind: SourceObjectKind::Primitive,
+            index: 17,
+        }
+    );
     for (index, expected) in [(17, b"null".as_slice()), (93, JSON)] {
-        let source = sources
-            .iter()
-            .copied()
+        let source = scene
+            .source_identities()
             .find(|source| {
                 source.locator()
                     == SourceObjectLocatorRef::Indexed {
@@ -335,46 +278,23 @@ fn assert_source_payloads(scene: &ValidatedScene, owner: EntityMetadataOwner) {
                         index,
                     }
             })
-            .expect("retained edges still reach the original primitive source");
+            .expect("the original source inventory survives an edit");
         assert_eq!(extras(source), expected);
-        assert_eq!(source.resource().identity(), "models/retained.provenance");
+        assert_eq!(source.resource().identity(), "models/retained.source");
+        assert_eq!(source.generation(), scene.generation());
     }
-    assert!(
-        sources
-            .iter()
-            .all(|source| source.generation() == scene.generation())
-    );
-    // Appended edit segments have no evidence rows. The original nonempty summary remains readable.
-    let merge = scene
-        .provenance_nodes()
-        .find_map(|node| match node.kind() {
-            ProvenanceKindRef::Operation(operation)
-                if operation.kind() == ProvenanceOperationKindRef::Merge =>
-            {
-                Some(operation)
-            }
-            _ => None,
-        })
-        .unwrap();
-    let evidence = merge.evidence().next().unwrap();
-    assert_eq!(evidence.code(), "test:shared");
-    assert_eq!(
-        evidence.digest(),
-        Some((DigestAlgorithm::Sha256, [31; 32].as_slice()))
-    );
 }
 
 #[test]
-fn facade_joins_reordered_same_named_and_shared_sources_through_retained_edges() {
+fn facade_joins_reordered_same_named_and_shared_direct_sources() {
     let report = fixture_report();
     let scene = report.scene();
-    assert_eq!(scene.provenance_node_count(), 6);
     assert_eq!(scene.source_identity_count(), 4);
     let root = scene.roots().next().unwrap();
     let child = root.children().next().unwrap();
     assert_eq!((root.name(), child.name()), (Some("same"), Some("same")));
-    let root_source = source(only_attachment(scene, root.metadata_owner()));
-    let child_source = source(only_attachment(scene, child.metadata_owner()));
+    let root_source = direct_source(scene, root.metadata_owner());
+    let child_source = direct_source(scene, child.metadata_owner());
     assert_eq!(root_source.display_name(), child_source.display_name());
     assert_eq!((root_source.index(), child_source.index()), (0, 1));
     assert_eq!(
@@ -395,73 +315,53 @@ fn facade_joins_reordered_same_named_and_shared_sources_through_retained_edges()
         (extras(root_source), extras(child_source)),
         (JSON, b"null".as_slice())
     );
-    assert_eq!(
-        root_source.resource().identity(),
-        "models/retained.provenance"
-    );
+    assert_eq!(root_source.resource().identity(), "models/retained.source");
     assert_eq!(root_source.resource().generation(), scene.generation());
     let mesh = scene.meshes().next().unwrap();
+    assert!(
+        scene
+            .source_origin(mesh.metadata_owner())
+            .unwrap()
+            .is_none()
+    );
     let first = mesh.primitives().next().unwrap();
     let second = mesh.primitives().next_back().unwrap();
     assert_namespaced_tangent_source(scene, second);
-    let position_source = |primitive: baozi::PrimitiveRef<'_>| {
-        only_attachment(scene, primitive.positions().unwrap().metadata_owner())
-    };
-    assert_eq!(position_source(first).id(), position_source(second).id());
-    assert_eq!(source(position_source(first)), child_source);
-    let ancestors = source_ancestors(scene, first.metadata_owner());
-    assert_eq!(ancestors, [child_source, root_source]);
-    assert_eq!(source_ancestors(scene, second.metadata_owner()), ancestors);
-    let node = only_attachment(scene, first.metadata_owner());
-    assert_eq!(node.depth(), 2);
-    assert_eq!(node.parents().len(), 2);
-    let ProvenanceKindRef::Operation(operation) = node.kind() else {
-        panic!("merged primitive")
-    };
-    assert_eq!(operation.kind(), ProvenanceOperationKindRef::Merge);
+    for primitive in [first, second] {
+        assert_eq!(
+            direct_source(scene, primitive.positions().unwrap().metadata_owner()),
+            child_source
+        );
+    }
+    assert_eq!(direct_source(scene, first.metadata_owner()), child_source);
+    assert_eq!(direct_source(scene, second.metadata_owner()), root_source);
+    let document = direct_source(scene, scene.metadata_owner());
     assert_eq!(
-        operation.options_digest(),
-        (DigestAlgorithm::Blake3, [7; 32].as_slice())
+        document.locator(),
+        SourceObjectLocatorRef::Indexed {
+            kind: SourceObjectKind::Document,
+            index: 99,
+        }
     );
-    let evidence = operation.evidence().next().unwrap();
-    assert_eq!(operation.evidence_count(), 1);
-    assert_eq!(
-        (evidence.code(), evidence.occurrence_count()),
-        ("test:shared", 2)
-    );
-    assert_eq!(
-        evidence.digest(),
-        Some((DigestAlgorithm::Sha256, [31; 32].as_slice()))
-    );
-    assert_eq!(scene.provenance(node.id()).unwrap(), node);
-    let generated = scene.provenance_nodes().nth(3).unwrap();
-    assert_eq!(generated.parents().len(), 0);
-    let ProvenanceKindRef::Operation(operation) = generated.kind() else {
-        panic!("generated root")
-    };
-    assert_eq!(operation.kind(), ProvenanceOperationKindRef::Generated);
-    assert_eq!(operation.evidence().len(), 0);
-    let document = source(only_attachment(scene, scene.metadata_owner()));
     assert_eq!(document.metadata_entries().len(), 0);
-    assert_eq!(scene.provenance_nodes().next().unwrap().parents().len(), 0);
 }
 
 #[test]
-fn facade_rejects_tokens_from_another_scene_even_with_identical_source_identities() {
+fn facade_rejects_tokens_from_another_scene_even_when_the_origin_is_absent() {
     let first = fixture_report();
     let second = fixture_report();
     let owner = first.scene().meshes().next().unwrap().metadata_owner();
-    let id = only_attachment(first.scene(), owner).id();
-    assert!(matches!(
-        second.scene().owner_provenance(owner),
-        Err(ProvenanceLookupError::GenerationMismatch { expected, actual })
-            if expected == second.scene().generation() && actual == first.scene().generation()
-    ));
-    assert!(matches!(
-        second.scene().provenance(id),
-        Err(ProvenanceLookupError::GenerationMismatch { expected, actual })
-            if expected == second.scene().generation() && actual == first.scene().generation()
-    ));
+    assert!(first.scene().source_origin(owner).unwrap().is_none());
+    for owner in [
+        owner,
+        first.scene().roots().next().unwrap().metadata_owner(),
+    ] {
+        assert!(matches!(
+            second.scene().source_origin(owner),
+            Err(SourceOriginLookupError::GenerationMismatch { expected, actual })
+                if expected == second.scene().generation() && actual == first.scene().generation()
+        ));
+    }
 }
 
 #[cfg(feature = "postprocess")]
@@ -479,7 +379,6 @@ fn facade_keeps_source_joins_after_triangulation_conversion_and_tangent_deletion
     let mut scene = fixture_report().into_parts().0;
     let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
     let old_owner = primitive.metadata_owner();
-    let old_node = only_attachment(&scene, old_owner).id();
     let target = primitive.id();
     let triangulated =
         triangulate_primitive(&mut scene, target, PostProcessControl::default()).unwrap();
@@ -488,21 +387,22 @@ fn facade_keeps_source_joins_after_triangulation_conversion_and_tangent_deletion
         PostProcessRunDisposition::Changed
     );
     assert!(matches!(
-        scene.owner_provenance(old_owner),
-        Err(ProvenanceLookupError::GenerationMismatch { .. })
+        scene.source_origin(old_owner),
+        Err(SourceOriginLookupError::GenerationMismatch { .. })
     ));
-    assert!(matches!(
-        scene.provenance(old_node),
-        Err(ProvenanceLookupError::GenerationMismatch { .. })
-    ));
-    let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
+    let remap = triangulated.triangulation_remap().unwrap();
+    assert_eq!(remap.input_target(), target);
+    assert_eq!(remap.source_face_triangle_offsets(), &[0, 2]);
+    assert_eq!(remap.source_corner_origins().len(), 6);
+    assert!(
+        remap
+            .source_corner_origins()
+            .iter()
+            .all(|&corner| corner < 4)
+    );
+    let primitive = scene.primitive(remap.output_target()).unwrap();
     assert_eq!(primitive.topology(), TopologyKind::TriangleList);
-    let node = only_attachment(&scene, primitive.metadata_owner());
-    let ProvenanceKindRef::Operation(operation) = node.kind() else {
-        panic!("triangulation operation")
-    };
-    assert_eq!(operation.kind(), ProvenanceOperationKindRef::Split);
-    assert_eq!(node.parents().len(), 1);
+    assert_eq!(primitive.indices(), Some(remap.source_corner_origins()));
     assert_source_payloads(&scene, primitive.metadata_owner());
 
     let converted = convert_scene_space(
@@ -523,21 +423,6 @@ fn facade_keeps_source_joins_after_triangulation_conversion_and_tangent_deletion
     .unwrap();
     assert_eq!(converted.disposition(), PostProcessRunDisposition::Changed);
     let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
-    let node = only_attachment(&scene, primitive.metadata_owner());
-    let ProvenanceKindRef::Operation(operation) = node.kind() else {
-        panic!("conversion operation")
-    };
-    assert_eq!(operation.kind(), ProvenanceOperationKindRef::Transform);
-    assert_eq!(node.parents().len(), 2);
-    let document = source(node.parents().next().unwrap());
-    assert_eq!(
-        document.locator(),
-        SourceObjectLocatorRef::Indexed {
-            kind: SourceObjectKind::Document,
-            index: 99,
-        }
-    );
-    assert_eq!(document.metadata_entries().len(), 0);
     assert_source_payloads(&scene, primitive.metadata_owner());
     let tangent_owner = primitive
         .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Vertex)
@@ -560,8 +445,8 @@ fn facade_keeps_source_joins_after_triangulation_conversion_and_tangent_deletion
     .unwrap();
     assert_eq!(generated.disposition(), PostProcessRunDisposition::Changed);
     assert!(matches!(
-        scene.owner_provenance(tangent_owner),
-        Err(ProvenanceLookupError::GenerationMismatch { .. })
+        scene.source_origin(tangent_owner),
+        Err(SourceOriginLookupError::GenerationMismatch { .. })
     ));
     let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
     assert!(
@@ -583,15 +468,15 @@ fn facade_keeps_source_joins_after_triangulation_conversion_and_tangent_deletion
         .next_back()
         .unwrap();
     assert_namespaced_tangent_source(&scene, untouched);
-    // Deleting canonical metadata can compact the shared payload pools. Exact source bytes and
-    // relationships survive, but pointer identity is only meaningful within one generation.
+    // Removing an entity annotation leaves source-owned bytes and the surviving origins intact.
     assert_source_payloads(&scene, primitive.metadata_owner());
     let normal = primitive.normals(AttributeDomain::Corner).unwrap();
-    let node = only_attachment(&scene, normal.metadata_owner());
-    let ProvenanceKindRef::Operation(operation) = node.kind() else {
-        panic!("normal generation operation")
-    };
-    assert_eq!(operation.kind(), ProvenanceOperationKindRef::Generated);
+    assert!(
+        scene
+            .source_origin(normal.metadata_owner())
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[cfg(feature = "format-gltf")]
@@ -627,17 +512,11 @@ fn facade_follows_actual_gltf_source_locators_after_selected_node_reordering() {
             br#"{"exact":1.00e+02}"#.as_slice(),
         ),
     ] {
-        let (object, locator) = source_ancestors(scene, node.metadata_owner())
-            .into_iter()
-            .find_map(|source| match source.locator() {
-                SourceObjectLocatorRef::Structural(locator)
-                    if locator.kind() == SourceObjectKind::Node =>
-                {
-                    Some((source, locator))
-                }
-                _ => None,
-            })
-            .expect("node ancestry retains its selected original source object");
+        let object = direct_source(scene, node.metadata_owner());
+        let SourceObjectLocatorRef::Structural(locator) = object.locator() else {
+            panic!("node origin retains its selected original source object");
+        };
+        assert_eq!(locator.kind(), SourceObjectKind::Node);
         assert_eq!(locator.index(), expected_index);
         assert_eq!(locator.parent_index(), None);
         let range = locator.byte_range();

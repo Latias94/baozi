@@ -1,17 +1,13 @@
 //! Canonical authoring from the owned, backend-independent glTF model.
 
 use super::{
-    ContentError, GltfFailure, Result, animation, authoring_u32, gltf_parse_error,
-    model::*,
-    morph, poll_parser_loop,
-    source_profile::{self, SelectedSourceProfile},
+    Result, authoring_u32, gltf_parse_error, model::*, morph, poll_parser_loop, source_profile,
     to_u64, uri,
 };
 use crate::FORMAT_ID;
 use baozi_import::ImportWorkClass;
+use baozi_import::ParseContext;
 use baozi_import::authoring::*;
-use baozi_import::{MeteredVec, ParseContext, SourceScopeSelectionRequest};
-use sha2::{Digest, Sha256};
 
 #[cfg(test)]
 mod tests;
@@ -20,54 +16,20 @@ pub(super) fn submit<'session>(
     context: &mut ParseContext<'session, '_>,
     model: &NormalizedGltf<'session>,
 ) -> Result<()> {
-    {
-        let ctx = &mut *context;
-        model
-            .sources
-            .required(ctx, source_profile::DOCUMENT)
-            .map(|_| ())
-    }?;
-    submit_parts(
-        context,
-        &model.appearance,
-        &model.geometry,
-        &model.cameras,
-        &model.lights,
-        &model.nodes,
-        &model.skins,
-        &model.instance_deformations,
-        &model.buffers,
-        &model.external_images,
-        &model.animations,
-        &model.morphs,
-        &model.sources,
-        model.selection_request,
-    )
-}
-
-struct OwnerSource {
-    owner: ProfileOwner,
-    provenance_offset: usize,
-    provenance_count: usize,
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn submit_parts<'session>(
-    context: &mut ParseContext<'session, '_>,
-    appearance_storage: &AppearanceStorage<'session>,
-    geometry_storage: &GeometryStorage<'session>,
-    cameras: &CameraStorage<'session>,
-    lights: &super::lights::LightStorage<'session>,
-    nodes: &NodeStorage<'session>,
-    skins: &SkinStorage<'session>,
-    instance_deformations: &MeteredVec<'session, InstanceDeformationStorage<'session>>,
-    buffers: &BufferResources<'session>,
-    external_images: &ExternalImageResources<'session>,
-    animation_storage: &animation::AnimationStorage<'session>,
-    morph_storage: &morph::MorphStorage<'session>,
-    selected_sources: &SelectedSourceProfile<'session>,
-    selection_request: SourceScopeSelectionRequest,
-) -> Result<()> {
+    let NormalizedGltf {
+        sources: selected_sources,
+        appearance: appearance_storage,
+        geometry: geometry_storage,
+        cameras,
+        lights,
+        nodes,
+        skins,
+        instance_deformations,
+        buffers,
+        external_images,
+        animations: animation_storage,
+        morphs: morph_storage,
+    } = model;
     // Each descriptor layer borrows stable outer storage from the preceding layer.
     // Submission borrows the complete descriptor layers for one synchronous call.
     let (
@@ -598,623 +560,45 @@ pub(super) fn submit_parts<'session>(
         FormatId::new(FORMAT_ID)
             .map_err(|_| gltf_parse_error("static glTF format identity is invalid"))
     }?;
-    let (source_identities, mut provenance_nodes, owner_sources, owner_source_values) = {
+    let source_identities = {
         let ctx = &mut *context;
         let mut source_identities = ctx.vec("gltf-complete-batch-source-identities");
-        let mut provenance_nodes = ctx.vec("gltf-complete-batch-provenance-nodes");
         let source_count = resource_count
             .checked_add(selected_sources.entries().len() - 1)
             .ok_or_else(|| ctx.allocation_failure("gltf-profile-source-count"))?;
         ctx.reserve(&mut source_identities, source_count)?;
-        let operation_count = 1
-            + usize::from(appearance_storage.default_sampler.is_some())
-            + usize::from(appearance_storage.default_material.is_some());
-        {
-            let value = source_count
-                .checked_add(operation_count)
-                .ok_or_else(|| ctx.allocation_failure("gltf-profile-provenance-count"))?;
-            ctx.reserve(&mut provenance_nodes, value)
-        }?;
         let document_locator = &selected_sources
             .required(ctx, source_profile::DOCUMENT)?
             .locator;
-
-        {
-            for index in 0..resource_count {
-                poll_parser_loop(ctx, index)?;
-                {
-                    ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-                    {
-                        let local = u32::try_from(index)
-                            .map_err(|_| ctx.allocation_failure("gltf-profile-source-identity"))?;
-                        let locator = if index == 0 {
-                            document_locator
-                        } else {
-                            locators.as_slice().get(index - 1).ok_or_else(|| {
-                                gltf_parse_error("glTF profile source locator table is incomplete")
-                            })?
-                        };
-                        source_identities.try_push_reserved(SourceIdentityAuthoring::new(
-                            ResourceIdentityLocalId::new(local),
-                            &format,
-                            locator,
-                        ))?;
-                        provenance_nodes.try_push_reserved(ProvenanceNodeAuthoring::source(
-                            SourceIdentityLocalId::new(local),
-                        ))?;
-                    }
-                };
-                #[cfg(test)]
-                crate::control_tests::resource_source_completed(index + 1);
-            }
-        };
-        for source in selected_sources.entries().iter().skip(1) {
-            {
-                ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-                {
-                    let local = u32::try_from(source_identities.len())
-                        .map_err(|_| ctx.allocation_failure("gltf-profile-source-identity"))?;
-                    source_identities.try_push_reserved(SourceIdentityAuthoring::new(
-                        ResourceIdentityLocalId::new(0),
-                        &format,
-                        &source.locator,
-                    ))?;
-                    provenance_nodes.try_push_reserved(
-                        ProvenanceNodeAuthoring::source_with_dependencies(
-                            SourceIdentityLocalId::new(local),
-                            source.dependencies(),
-                        ),
-                    )?;
-                }
-            };
-        }
-
-        let owner_count = [
-            2,
-            nodes.nodes.len(),
-            cameras.authored.len(),
-            lights.authored.len(),
-            appearance_storage.images.len(),
-            appearance_storage.samplers.len(),
-            appearance_storage.textures.len(),
-            appearance_storage.bindings.len(),
-            materials.len(),
-            logical_meshes.len(),
-            primitives.len(),
-            attributes.len(),
-            mesh_instances.len(),
-            skins.skins.len(),
-            morph_storage.definitions.len(),
-            morph_storage.deltas.len(),
-            animation_storage.clip_count(),
-            animation_storage.channel_count(),
-        ]
-        .into_iter()
-        .try_fold(0usize, |count, value| count.checked_add(value))
-        .ok_or_else(|| ctx.allocation_failure("gltf-profile-owner-count"))?;
-        let additional_owner_source_count = [
-            non_primary_provenance_count(
-                ctx,
-                appearance_storage
-                    .images
-                    .as_slice()
-                    .iter()
-                    .map(|image| std::slice::from_ref(&image.provenance)),
-            )?,
-            non_primary_provenance_count(
-                ctx,
-                std::iter::once(appearance_storage.sampler_provenance.as_slice()),
-            )?,
-            non_primary_provenance_count(
-                ctx,
-                std::iter::once(appearance_storage.texture_provenance.as_slice()),
-            )?,
-            non_primary_provenance_count(
-                ctx,
-                appearance_storage
-                    .bindings
-                    .as_slice()
-                    .iter()
-                    .map(|binding| std::slice::from_ref(&binding.provenance)),
-            )?,
-            non_primary_provenance_count(
-                ctx,
-                std::iter::once(geometry_storage.primitive_provenance.as_slice()),
-            )?,
-            non_primary_provenance_count(
-                ctx,
-                geometry_storage
-                    .logical_meshes
-                    .as_slice()
-                    .iter()
-                    .flat_map(|mesh| mesh.primitives.as_slice())
-                    .flat_map(|primitive| primitive.attributes.as_slice())
-                    .map(|attribute| attribute.provenance.as_slice()),
-            )?,
-            non_primary_provenance_count(
-                ctx,
-                skins
-                    .skins
-                    .as_slice()
-                    .iter()
-                    .map(|skin| skin.provenance.as_slice()),
-            )?,
-            non_primary_provenance_count(
-                ctx,
-                morph_storage
-                    .deltas
-                    .as_slice()
-                    .iter()
-                    .map(|delta| delta.provenance.as_slice()),
-            )?,
-            animation_storage.non_primary_provenance_count(ctx)?,
-        ]
-        .into_iter()
-        .try_fold(0usize, |count, value| count.checked_add(value))
-        .ok_or_else(|| ctx.allocation_failure("gltf-profile-owner-source-count"))?;
-        let owner_source_count = owner_count
-            .checked_add(additional_owner_source_count)
-            .and_then(|count| count.checked_add(selected_sources.link_count()))
-            .ok_or_else(|| ctx.allocation_failure("gltf-profile-owner-source-count"))?;
-        let mut owner_sources = ctx.vec("gltf-complete-batch-owner-sources");
-        let mut owner_source_values = ctx.vec("gltf-complete-batch-owner-source-values");
-        ctx.reserve(&mut owner_sources, owner_count)?;
-        ctx.reserve(&mut owner_source_values, owner_source_count)?;
-        push_owner_source(
-            ctx,
-            &mut owner_sources,
-            &mut owner_source_values,
-            selected_sources,
-            resource_count,
-            ProfileOwner::Scene,
-            0,
-        )?;
-        push_owner_source(
-            ctx,
-            &mut owner_sources,
-            &mut owner_source_values,
-            selected_sources,
-            resource_count,
-            ProfileOwner::SyntheticRoot,
-            0,
-        )?;
-        for index in 0..nodes.nodes.len() {
-            {
-                let argument_0 = ProfileOwner::Node(NodeLocalId::new(authoring_u32(
-                    ctx,
-                    index,
-                    "gltf-profile-node-owner",
-                )?));
-                push_owner_source(
-                    ctx,
-                    &mut owner_sources,
-                    &mut owner_source_values,
-                    selected_sources,
-                    resource_count,
-                    argument_0,
-                    0,
-                )
-            }?;
-        }
-        for index in 0..cameras.authored.len() {
-            {
-                let argument_0 =
-                    ProfileOwner::Camera(authoring_u32(ctx, index, "gltf-profile-camera-owner")?);
-                push_owner_source(
-                    ctx,
-                    &mut owner_sources,
-                    &mut owner_source_values,
-                    selected_sources,
-                    resource_count,
-                    argument_0,
-                    0,
-                )
-            }?;
-        }
-        for index in 0..lights.authored.len() {
-            {
-                let argument_0 =
-                    ProfileOwner::Light(authoring_u32(ctx, index, "gltf-profile-light-owner")?);
-                push_owner_source(
-                    ctx,
-                    &mut owner_sources,
-                    &mut owner_source_values,
-                    selected_sources,
-                    resource_count,
-                    argument_0,
-                    0,
-                )
-            }?;
-        }
-        for (index, image) in appearance_storage.images.as_slice().iter().enumerate() {
-            let provenance = image.provenance;
-            let index = authoring_u32(ctx, index, "gltf-profile-image-owner")?;
-            push_owner_source(
-                ctx,
-                &mut owner_sources,
-                &mut owner_source_values,
-                selected_sources,
-                resource_count,
-                ProfileOwner::Image(index),
-                provenance,
-            )?;
-        }
-        for (index, &provenance) in appearance_storage
-            .sampler_provenance
-            .as_slice()
-            .iter()
-            .enumerate()
-        {
-            let index = authoring_u32(ctx, index, "gltf-profile-sampler-owner")?;
-            push_owner_source(
-                ctx,
-                &mut owner_sources,
-                &mut owner_source_values,
-                selected_sources,
-                resource_count,
-                ProfileOwner::Sampler(index),
-                provenance,
-            )?;
-        }
-        for (index, &provenance) in appearance_storage
-            .texture_provenance
-            .as_slice()
-            .iter()
-            .enumerate()
-        {
-            let index = authoring_u32(ctx, index, "gltf-profile-texture-owner")?;
-            push_owner_source(
-                ctx,
-                &mut owner_sources,
-                &mut owner_source_values,
-                selected_sources,
-                resource_count,
-                ProfileOwner::Texture(index),
-                provenance,
-            )?;
-        }
-        for (index, binding) in appearance_storage.bindings.as_slice().iter().enumerate() {
-            let index = authoring_u32(ctx, index, "gltf-profile-texture-binding-owner")?;
-            push_owner_source(
-                ctx,
-                &mut owner_sources,
-                &mut owner_source_values,
-                selected_sources,
-                resource_count,
-                ProfileOwner::TextureBinding(index),
-                binding.provenance,
-            )?;
-        }
-        push_indexed_owner_sources(
-            ctx,
-            &mut owner_sources,
-            &mut owner_source_values,
-            selected_sources,
-            resource_count,
-            materials.len(),
-            ProfileOwner::Material,
-        )?;
-        push_indexed_owner_sources(
-            ctx,
-            &mut owner_sources,
-            &mut owner_source_values,
-            selected_sources,
-            resource_count,
-            logical_meshes.len(),
-            ProfileOwner::LogicalMesh,
-        )?;
-        let mut primitive_owner_index = 0usize;
-        let mut attribute_owner_index = 0usize;
-        for mesh in geometry_storage.logical_meshes.as_slice() {
-            for primitive in mesh.primitives.as_slice() {
-                let provenance_end = primitive
-                    .provenance_offset
-                    .checked_add(primitive.provenance_count)
-                    .ok_or_else(|| ctx.allocation_failure("gltf-profile-primitive-provenance"))?;
-                let provenance = geometry_storage
-                    .primitive_provenance
-                    .as_slice()
-                    .get(primitive.provenance_offset..provenance_end)
-                    .ok_or_else(|| gltf_parse_error("glTF primitive provenance is incomplete"))?;
-                {
-                    let argument_0 = ProfileOwner::Primitive(authoring_u32(
-                        ctx,
-                        primitive_owner_index,
-                        "gltf-profile-primitive-owner",
-                    )?);
-                    push_owner_sources(
-                        ctx,
-                        &mut owner_sources,
-                        &mut owner_source_values,
-                        selected_sources,
-                        resource_count,
-                        argument_0,
-                        provenance.iter().copied(),
-                    )
-                }?;
-                primitive_owner_index = primitive_owner_index
-                    .checked_add(1)
-                    .ok_or_else(|| ctx.allocation_failure("gltf-profile-primitive-owner"))?;
-                for attribute in primitive.attributes.as_slice() {
-                    {
-                        let argument_0 = ProfileOwner::Attribute(authoring_u32(
-                            ctx,
-                            attribute_owner_index,
-                            "gltf-profile-attribute-owner",
-                        )?);
-                        push_owner_sources(
-                            ctx,
-                            &mut owner_sources,
-                            &mut owner_source_values,
-                            selected_sources,
-                            resource_count,
-                            argument_0,
-                            attribute.provenance.as_slice().iter().copied(),
-                        )
-                    }?;
-                    attribute_owner_index = attribute_owner_index
-                        .checked_add(1)
-                        .ok_or_else(|| ctx.allocation_failure("gltf-profile-attribute-owner"))?;
-                }
-            }
-        }
-        push_indexed_owner_sources(
-            ctx,
-            &mut owner_sources,
-            &mut owner_source_values,
-            selected_sources,
-            resource_count,
-            mesh_instances.len(),
-            ProfileOwner::MeshInstance,
-        )?;
-        for (index, skin) in skins.skins.as_slice().iter().enumerate() {
-            {
-                let argument_0 =
-                    ProfileOwner::Skin(authoring_u32(ctx, index, "gltf-profile-skin-owner")?);
-                push_owner_sources(
-                    ctx,
-                    &mut owner_sources,
-                    &mut owner_source_values,
-                    selected_sources,
-                    resource_count,
-                    argument_0,
-                    skin.provenance.as_slice().iter().copied(),
-                )
-            }?;
-        }
-        push_indexed_owner_sources(
-            ctx,
-            &mut owner_sources,
-            &mut owner_source_values,
-            selected_sources,
-            resource_count,
-            morph_storage.definitions.len(),
-            ProfileOwner::MorphDefinition,
-        )?;
-        for (index, delta) in morph_storage.deltas.as_slice().iter().enumerate() {
-            let provenance = {
-                ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-                delta.provenance.as_slice()
-            };
-            {
-                let argument_0 = ProfileOwner::MorphDelta(authoring_u32(
-                    ctx,
-                    index,
-                    "gltf-profile-morph-delta-owner",
-                )?);
-                push_owner_sources(
-                    ctx,
-                    &mut owner_sources,
-                    &mut owner_source_values,
-                    selected_sources,
-                    resource_count,
-                    argument_0,
-                    provenance.iter().copied(),
-                )
-            }?;
-        }
-        for index in 0..animation_storage.clip_count() {
-            let provenance = animation_storage
-                .clip_provenance(index)
-                .ok_or_else(|| gltf_parse_error("glTF animation clip provenance is incomplete"))?;
-            {
-                let argument_0 = ProfileOwner::AnimationClip(authoring_u32(
-                    ctx,
-                    index,
-                    "gltf-profile-animation-clip-owner",
-                )?);
-                push_owner_sources(
-                    ctx,
-                    &mut owner_sources,
-                    &mut owner_source_values,
-                    selected_sources,
-                    resource_count,
-                    argument_0,
-                    provenance.iter().copied(),
-                )
-            }?;
-        }
-        for index in 0..animation_storage.channel_count() {
-            let provenance = animation_storage.channel_provenance(index).ok_or_else(|| {
-                gltf_parse_error("glTF animation channel provenance is incomplete")
-            })?;
-            {
-                let argument_0 = ProfileOwner::AnimationChannel(authoring_u32(
-                    ctx,
-                    index,
-                    "gltf-profile-animation-channel-owner",
-                )?);
-                push_owner_sources(
-                    ctx,
-                    &mut owner_sources,
-                    &mut owner_source_values,
-                    selected_sources,
-                    resource_count,
-                    argument_0,
-                    provenance.iter().copied(),
-                )
-            }?;
-        }
-
-        (
-            source_identities,
-            provenance_nodes,
-            owner_sources,
-            owner_source_values,
-        )
-    };
-
-    let (root_options, root_evidence, root_attachment) = {
-        let ctx = &mut *context;
-        let projection_sources = selected_sources.for_owner(ctx, ProfileOwner::SyntheticRoot)?;
-        let [projection] = projection_sources else {
-            return Err(gltf_parse_error(
-                "glTF synthetic root has no unique projection",
-            ));
-        };
-        let projection = selected_sources.source(ctx, *projection)?.id;
-        let projection_tag = match projection.kind {
-            crate::source_map::SourceEntityKind::Document => 0_u8,
-            crate::source_map::SourceEntityKind::Scene => 1_u8,
-            _ => {
-                return Err(gltf_parse_error(
-                    "glTF synthetic root projection kind is invalid",
-                ));
-            }
-        };
-        let projection_index = u64::try_from(projection.source_index)
-            .map_err(|_| ctx.allocation_failure("gltf-profile-projection-index"))?;
-        // Fixed framing: request mode/index, then resolved projection kind/index.
-        // DocumentDefault has no requested locator and encodes its index lane as zero.
-        let mut instruction = [0_u8; 18];
-        if let SourceScopeSelectionRequest::ExplicitScene { scene_index } = selection_request {
-            instruction[0] = 1;
-            instruction[1..9].copy_from_slice(&scene_index.to_be_bytes());
-        }
-        instruction[9] = projection_tag;
-        instruction[10..].copy_from_slice(&projection_index.to_be_bytes());
-        let (root_options, root_evidence) =
-            generated_evidence(ctx, "org.baozi.gltf:projection-root-v1", &instruction)?;
-        let root_attachment = [ProvenanceLocalId::new(authoring_u32(
-            ctx,
-            provenance_nodes.len(),
-            "gltf-profile-generated-root",
-        )?)];
-        (root_options, root_evidence, root_attachment)
-    };
-
-    let root_kind = OperationKind::Generated;
-    {
-        let ctx = &mut *context;
-        provenance_nodes.try_push_reserved(ProvenanceNodeAuthoring::operation(
-            ProvenanceOperationAuthoring::new(
-                &root_kind,
-                root_options,
-                owner_sources_for(
-                    ctx,
-                    &owner_sources,
-                    &owner_source_values,
-                    ProfileOwner::SyntheticRoot,
-                )?,
-                &root_evidence,
-            ),
-        ))?;
-    };
-
-    let default_sampler_owner = appearance_storage
-        .default_sampler
-        .map(|sampler| ProfileOwner::Sampler(sampler.index()));
-    let (default_options, default_evidence, default_sampler_attachment) = {
-        let ctx = &mut *context;
-        let (default_options, default_evidence) =
-            generated_evidence(ctx, "org.baozi.gltf:implicit-sampler-v1", &[0; 9])?;
-        let default_sampler_attachment = [ProvenanceLocalId::new(authoring_u32(
-            ctx,
-            provenance_nodes.len(),
-            "gltf-profile-default-sampler",
-        )?)];
-        (
-            default_options,
-            default_evidence,
-            default_sampler_attachment,
-        )
-    };
-
-    let default_kind = OperationKind::Default;
-    {
-        let ctx = &mut *context;
-        if let Some(owner) = default_sampler_owner {
-            provenance_nodes.try_push_reserved(ProvenanceNodeAuthoring::operation(
-                ProvenanceOperationAuthoring::new(
-                    &default_kind,
-                    default_options,
-                    owner_sources_for(ctx, &owner_sources, &owner_source_values, owner)?,
-                    &default_evidence,
-                ),
-            ))?;
-        }
-    };
-
-    let default_material_owner = appearance_storage
-        .default_material
-        .map(|material| ProfileOwner::Material(material.index()));
-    let (material_generated, default_material_attachment) = {
-        let ctx = &mut *context;
-        let material_generated = default_material_owner
-            .map(|_| generated_evidence(ctx, "org.baozi.gltf:implicit-material-v1", &[]))
-            .transpose()?;
-        let default_material_attachment = [ProvenanceLocalId::new(authoring_u32(
-            ctx,
-            provenance_nodes.len(),
-            "gltf-profile-default-material",
-        )?)];
-        (material_generated, default_material_attachment)
-    };
-
-    let material_kind = OperationKind::Generated;
-    {
-        let ctx = &mut *context;
-        if let (Some(owner), Some((material_options, material_evidence))) =
-            (default_material_owner, material_generated.as_ref())
-        {
-            provenance_nodes.try_push_reserved(ProvenanceNodeAuthoring::operation(
-                ProvenanceOperationAuthoring::new(
-                    &material_kind,
-                    *material_options,
-                    owner_sources_for(ctx, &owner_sources, &owner_source_values, owner)?,
-                    material_evidence,
-                ),
-            ))?;
-        }
-    };
-
-    let owner_provenance = {
-        let ctx = &mut *context;
-        let mut owner_provenance = ctx.vec("gltf-complete-batch-owner-provenance");
-        ctx.reserve(&mut owner_provenance, owner_sources.len())?;
-        for owner in owner_sources.as_slice() {
-            let end = owner
-                .provenance_offset
-                .checked_add(owner.provenance_count)
-                .ok_or_else(|| ctx.allocation_failure("gltf-profile-owner-provenance-range"))?;
-            let source_parents = owner_source_values
-                .as_slice()
-                .get(owner.provenance_offset..end)
-                .ok_or_else(|| gltf_parse_error("glTF owner provenance is incomplete"))?;
-            let provenance = if owner.owner == ProfileOwner::SyntheticRoot {
-                root_attachment.as_slice()
-            } else if Some(owner.owner) == default_sampler_owner {
-                default_sampler_attachment.as_slice()
-            } else if Some(owner.owner) == default_material_owner {
-                default_material_attachment.as_slice()
+        for index in 0..resource_count {
+            poll_parser_loop(ctx, index)?;
+            ctx.charge(ImportWorkClass::WorkUnits, 1)?;
+            let local = authoring_u32(ctx, index, "gltf-profile-source-identity")?;
+            let locator = if index == 0 {
+                document_locator
             } else {
-                source_parents
+                locators.as_slice().get(index - 1).ok_or_else(|| {
+                    gltf_parse_error("glTF profile source locator table is incomplete")
+                })?
             };
-            owner_provenance
-                .try_push_reserved(OwnerProvenanceAuthoring::new(owner.owner, provenance))?;
+            source_identities.try_push_reserved(SourceIdentityAuthoring::new(
+                ResourceIdentityLocalId::new(local),
+                &format,
+                locator,
+            ))?;
+            #[cfg(test)]
+            crate::control_tests::resource_source_completed(index + 1);
         }
-
-        owner_provenance
+        for (index, source) in selected_sources.entries().iter().skip(1).enumerate() {
+            poll_parser_loop(ctx, index)?;
+            ctx.charge(ImportWorkClass::WorkUnits, 1)?;
+            source_identities.try_push_reserved(SourceIdentityAuthoring::new(
+                ResourceIdentityLocalId::new(0),
+                &format,
+                &source.locator,
+            ))?;
+        }
+        source_identities
     };
 
     let (source_name_key, extras_media_type) = {
@@ -1234,8 +618,7 @@ pub(super) fn submit_parts<'session>(
                 ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
                 extras.source
             };
-            // Source nodes and source identities share the authoring index order. The metadata
-            // references the source identity, never a canonical entity or a provenance attachment.
+            // Exact payload bytes belong to their original source declaration.
             let source = selected_sources.source_index(ctx, resource_count, source_id)?;
             {
                 let value = MetadataAuthoringEntry::for_source(
@@ -1301,14 +684,11 @@ pub(super) fn submit_parts<'session>(
     };
 
     let profile = ProfileAuthoringBatch::new(
-        LineageAuthoringBatch::new(
-            resources.as_slice(),
-            source_identities.as_slice(),
-            provenance_nodes.as_slice(),
-            owner_provenance.as_slice(),
-        ),
+        resources.as_slice(),
+        source_identities.as_slice(),
         MetadataAuthoringBatch::new(metadata.as_slice()),
     )
+    .with_source_origins(selected_sources.origins())
     .with_resource_snapshots(snapshots.as_slice());
     let animations = animation_storage.authoring_tables(context)?;
     context.submit_complete(SceneAuthoringBatch::new(
@@ -1320,188 +700,5 @@ pub(super) fn submit_parts<'session>(
         animations.batch(),
         profile,
     ))?;
-    Ok(())
-}
-
-fn owner_sources_for<'a>(
-    ctx: &mut ParseContext<'_, '_>,
-    owners: &MeteredVec<'_, OwnerSource>,
-    values: &'a MeteredVec<'_, ProvenanceLocalId>,
-    target: ProfileOwner,
-) -> Result<&'a [ProvenanceLocalId]> {
-    for owner in owners.as_slice() {
-        let matches = {
-            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-            owner.owner == target
-        };
-        if matches {
-            let end = owner
-                .provenance_offset
-                .checked_add(owner.provenance_count)
-                .ok_or_else(|| ctx.allocation_failure("gltf-profile-generated-parents"))?;
-            return values
-                .as_slice()
-                .get(owner.provenance_offset..end)
-                .ok_or_else(|| {
-                    gltf_parse_error("glTF generated owner has incomplete source parents")
-                });
-        }
-    }
-    Err(gltf_parse_error(
-        "glTF generated owner has no source parents",
-    ))
-}
-
-// Each versioned instruction identifies the normalization rule and its immutable inputs.
-// Its source parents bind the generated owner to actual declarations without inventing a locator.
-fn generated_evidence(
-    ctx: &mut ParseContext<'_, '_>,
-    code: &'static str,
-    instruction: &[u8],
-) -> Result<(OptionsDigest, [OperationEvidenceSummary; 1])> {
-    let amount = to_u64(code.len()) + to_u64(instruction.len());
-
-    let bytes: [u8; 32] = {
-        ctx.charge_batch([(ImportWorkClass::WorkUnits, amount)])?;
-        {
-            let mut digest = Sha256::new();
-            digest.update(code.as_bytes());
-            digest.update(instruction);
-            digest.finalize().into()
-        }
-    };
-    let code = NamespacedName::new(code)
-        .map_err(|_| gltf_parse_error("static glTF generated evidence code is invalid"))?;
-    let evidence = OperationEvidenceSummary::new(code, 1, Some(EvidenceDigest::sha256(bytes)))
-        .map_err(|_| gltf_parse_error("static glTF generated evidence count is invalid"))?;
-    Ok((OptionsDigest::sha256(bytes), [evidence]))
-}
-
-fn non_primary_provenance_count<'a>(
-    ctx: &mut ParseContext<'_, '_>,
-    provenance: impl IntoIterator<Item = &'a [u32]>,
-) -> Result<usize> {
-    provenance
-        .into_iter()
-        .try_fold(0usize, |mut count, sources| {
-            let _length = {
-                ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-                sources.len()
-            };
-            {
-                for (index, &source) in sources.iter().enumerate() {
-                    poll_parser_loop(ctx, index)?;
-                    {
-                        ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-                        {
-                            count =
-                                count.checked_add(usize::from(source != 0)).ok_or_else(|| {
-                                    ctx.allocation_failure("gltf-profile-owner-source-count")
-                                })?;
-                        }
-                    };
-                }
-            };
-            Ok(count)
-        })
-}
-
-fn push_owner_source<'session>(
-    ctx: &mut ParseContext<'session, '_>,
-    owners: &mut MeteredVec<'session, OwnerSource>,
-    values: &mut MeteredVec<'session, ProvenanceLocalId>,
-    selected_sources: &SelectedSourceProfile<'_>,
-    resource_count: usize,
-    owner: ProfileOwner,
-    provenance: u32,
-) -> Result<()> {
-    push_owner_sources(
-        ctx,
-        owners,
-        values,
-        selected_sources,
-        resource_count,
-        owner,
-        [provenance],
-    )
-}
-
-fn push_owner_sources<'session>(
-    ctx: &mut ParseContext<'session, '_>,
-    owners: &mut MeteredVec<'session, OwnerSource>,
-    values: &mut MeteredVec<'session, ProvenanceLocalId>,
-    selected_sources: &SelectedSourceProfile<'_>,
-    resource_count: usize,
-    owner: ProfileOwner,
-    provenance: impl IntoIterator<Item = u32>,
-) -> Result<()> {
-    let offset = values.len();
-    ctx.push(&mut *values, ProvenanceLocalId::new(0))?;
-    let mut previous = 0;
-
-    for source in provenance {
-        let source = {
-            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-            source
-        };
-        if source == 0 {
-            continue;
-        }
-        if source <= previous {
-            return Err(ContentError::from(GltfFailure::internal(
-                "owner provenance sources are not strictly ordered",
-            )));
-        }
-        ctx.push(&mut *values, ProvenanceLocalId::new(source))?;
-        previous = source;
-    }
-    for &ordinal in selected_sources.for_owner(ctx, owner)? {
-        let source = selected_sources.ordinal_source_index(ctx, resource_count, ordinal)?;
-        if source == 0 {
-            continue;
-        }
-        if source <= previous {
-            return Err(GltfFailure::internal(
-                "selected glTF owner source identities are not ordered",
-            )
-            .into());
-        }
-        ctx.push(&mut *values, ProvenanceLocalId::new(source))?;
-        previous = source;
-    }
-    ctx.push(
-        &mut *owners,
-        OwnerSource {
-            owner,
-            provenance_offset: offset,
-            provenance_count: values.len() - offset,
-        },
-    )?;
-    Ok(())
-}
-
-fn push_indexed_owner_sources<'session>(
-    ctx: &mut ParseContext<'session, '_>,
-    owners: &mut MeteredVec<'session, OwnerSource>,
-    values: &mut MeteredVec<'session, ProvenanceLocalId>,
-    selected_sources: &SelectedSourceProfile<'_>,
-    resource_count: usize,
-    count: usize,
-    owner: impl Fn(u32) -> ProfileOwner,
-) -> Result<()> {
-    for index in 0..count {
-        {
-            let argument_0 = owner(authoring_u32(ctx, index, "gltf-profile-owner-index")?);
-            push_owner_source(
-                ctx,
-                owners,
-                values,
-                selected_sources,
-                resource_count,
-                argument_0,
-                0,
-            )
-        }?;
-    }
     Ok(())
 }

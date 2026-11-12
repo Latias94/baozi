@@ -21,34 +21,34 @@ use crate::canonical_scene::store::production::{
     GeometryAuthoringSemanticError, GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring,
     GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, LogicalMeshLocalId,
     LogicalMorphAuthoring, MeshInstanceDeformationAuthoring, NodeLocalId, Presence,
-    PrimitiveDeformationAuthoring, SceneAuthoringBatch, SpatialAuthoringBatch,
+    PrimitiveDeformationAuthoring, ProfileAuthoringBatch, SceneAuthoringBatch,
+    SpatialAuthoringBatch,
 };
 use crate::geometry::TopologyKind;
 use crate::identity::{ReservedSceneGeneration, SceneGenerationError, SceneGenerationId};
 use crate::scene_space::SceneSpace;
 
 use super::{
-    assert_released, exhaust_profile_for_test, profile_fixture, rejected_scene, single_trs_batch,
-    successful_parts, terminal_failure_class, test_account, test_factory, test_limits,
-    test_limits_with_work,
+    assert_released, exhaust_profile_for_test, rejected_scene, single_trs_batch, successful_parts,
+    terminal_failure_class, test_account, test_factory, test_limits, test_limits_with_work,
 };
 
 const OBJ_POSITIONS: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
 const OBJ_TEXCOORDS: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.5, 0.5]];
 const OBJ_NORMALS: [[f32; 3]; 2] = [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
-// Independently hand-encoded fixed OBJ facts and draft-v1 framing, using Python
-// struct/hashlib without production capture. The complete 2,185-byte expectation
+// Independently hand-encoded fixed OBJ facts and revision-2 framing, using Python
+// struct/hashlib without production capture. The complete 1,419-byte expectation
 // expands six Corner normal/UV rows, Face smoothing [7, 0], empty deformation
-// rows and ten profile owners. Sections below retain reviewable byte boundaries.
-// Profile Node owners use canonical index 1 after the synthetic root; public
-// geometry instance ownership keeps its separate exposed Node index 0.
+// rows and an empty profile without generated origins or contributor graphs.
+// Only revision bytes 40..44 and the profile suffix replace the old vector;
+// sections below retain the unchanged geometry bits and reviewable boundaries.
 const KNOWN_OBJ_CAPABILITY_DIGEST: [u8; 32] = [
-    0xc2, 0xbf, 0xea, 0x2c, 0x49, 0xeb, 0x0a, 0xc6, 0x01, 0x13, 0x74, 0xb9, 0xd6, 0x18, 0xea, 0x22,
-    0x43, 0x56, 0x5e, 0x99, 0x82, 0xb5, 0x41, 0xfd, 0xab, 0x62, 0xda, 0x1e, 0xa2, 0xca, 0xa8, 0xce,
+    0x09, 0x7c, 0x4b, 0x6a, 0xb7, 0x86, 0x2e, 0xb0, 0x03, 0xef, 0xd4, 0xd1, 0x00, 0xb1, 0x8d, 0x23,
+    0xc2, 0xf3, 0x51, 0x2d, 0x10, 0x74, 0xbb, 0x83, 0x15, 0xc6, 0x9e, 0x78, 0x9b, 0x86, 0x3c, 0x72,
 ];
 const KNOWN_OBJ_CAPABILITY_TRANSCRIPT_HEX: &str = concat!(
     // header: bytes 0..59.
-    "011e0000000000000062616f7a692e63616e6f6e6963616c2d7363656e652e736e617073686f74020100000003060000",
+    "011e0000000000000062616f7a692e63616e6f6e6963616c2d7363656e652e736e617073686f74020200000003060000",
     "0000000000736861323536",
     // spatial: bytes 59..100.
     "a60c01a7a800a900aa00ab0c00ac00ad00b30c010b0000000000000000ba0c010b0000000000000000",
@@ -86,27 +86,14 @@ const KNOWN_OBJ_CAPABILITY_TRANSCRIPT_HEX: &str = concat!(
     "000000",
     // animation: bytes 1242..1269.
     "780c01790c010b00000000000000007f0c010b0000000000000000",
-    // profile: bytes 1269..2185.
+    // profile metadata lanes: bytes 1269..1363 (seven absent lanes).
     "c8ce01cb00ce00cf0000000000000000cb01ce00cf0000000000000000cb02ce00cf0000000000000000cb03ce00cf00",
-    "00000000000000cb04ce00cf0000000000000000cb05ce00cf0000000000000000cb06ce00cf0000000000000000c9cc",
-    "01ce01cf0100000000000000cacc01cd0000000000000000cb00ce01d6190000000000000066697874757265732f6e6f",
-    "64652d7363656e652f696e707574cb01d001cb05d000c9cc02ce01cf0100000000000000cacc02cd0000000000000000",
-    "cb00d20000000000000000cb01ce01d611000000000000006f72672e62616f7a692e66697874757265cb02d000cb03d0",
-    "00cb04d20000000000000000cb08ce00cf0000000000000000cb09ce00cf0000000000000000c9cc03ce01cf01000000",
-    "00000000cacc03cd0000000000000000cb00d20100000000000000cb01d20000000000000000cb02ce01cf0000000000",
-    "000000cb03d000cb04d20000000000000000c9cc04ce01cf0000000000000000c9cc05ce01cf0a00000000000000cacc",
-    "05cd0000000000000000cb00d000cb01d100000000cb02d20000000000000000cb03ce01cf0100000000000000d70000",
-    "0000cacc05cd0100000000000000cb00d001cb01d100000000cb02d20100000000000000cb03ce01cf01000000000000",
-    "00d700000000cacc05cd0200000000000000cb00d002cb01d101000000cb02d20200000000000000cb03ce01cf010000",
-    "0000000000d700000000cacc05cd0300000000000000cb00d00acb01d100000000cb02d20300000000000000cb03ce01",
-    "cf0100000000000000d700000000cacc05cd0400000000000000cb00d00bcb01d100000000cb02d20400000000000000",
-    "cb03ce01cf0100000000000000d700000000cacc05cd0500000000000000cb00d00ccb01d100000000cb02d205000000",
-    "00000000cb03ce01cf0100000000000000d700000000cacc05cd0600000000000000cb00d00ccb01d101000000cb02d2",
-    "0600000000000000cb03ce01cf0100000000000000d700000000cacc05cd0700000000000000cb00d00ccb01d1020000",
-    "00cb02d20700000000000000cb03ce01cf0100000000000000d700000000cacc05cd0800000000000000cb00d00ccb01",
-    "d103000000cb02d20800000000000000cb03ce01cf0100000000000000d700000000cacc05cd0900000000000000cb00",
-    "d00dcb01d100000000cb02d20900000000000000cb03ce01cf0100000000000000d700000000c9cc06ce00cf00000000",
-    "00000000",
+    "00000000000000cb04ce00cf0000000000000000cb05ce00cf0000000000000000cb06ce00cf0000000000000000",
+    // profile collections: bytes 1363..1419 (resources, sources, origins, metadata).
+    "c9cc01ce01cf0000000000000000",
+    "c9cc02ce01cf0000000000000000",
+    "c9cc07ce00cf0000000000000000",
+    "c9cc06ce00cf0000000000000000",
 );
 const OBJ_FACES: [ObjTriangle; 2] = [
     ObjTriangle {
@@ -269,14 +256,6 @@ impl ObjCanonicalProjection<'_> {
         let nodes = single_trs_batch();
         let appearance = AppearanceAuthoringBatch::empty();
         let animations = AnimationAuthoringBatch::empty();
-        let profile = profile_fixture(
-            spatial,
-            nodes,
-            appearance,
-            geometry,
-            deformation,
-            animations,
-        );
         use_input(SceneAuthoringBatch::new(
             spatial,
             nodes,
@@ -284,7 +263,7 @@ impl ObjCanonicalProjection<'_> {
             geometry,
             deformation,
             animations,
-            profile.batch(),
+            ProfileAuthoringBatch::empty(),
         ))
     }
 }
@@ -906,10 +885,10 @@ fn normalized_obj_corner_fixture_closes_the_canonical_scene_path() {
     let (captured, transcript) =
         capture_node_scene_with_test_transcript(&parts.scene, snapshot_limits(8_192, 64), None)
             .expect("bounded complete OBJ transcript");
-    assert_eq!(captured.schema_revision, 1);
+    assert_eq!(captured.schema_revision, 2);
     assert_eq!(captured.digest, KNOWN_OBJ_CAPABILITY_DIGEST);
     assert!(transcript.complete);
-    assert_eq!(transcript.bytes.len(), 2_185);
+    assert_eq!(transcript.bytes.len(), 1_419);
     let actual_hex: String = transcript
         .bytes
         .iter()
@@ -926,6 +905,13 @@ fn normalized_obj_corner_fixture_closes_the_canonical_scene_path() {
     assert_eq!(full.totals.canonical_scalar_count, 41);
     assert_eq!(full.totals.f32_scalar_count, 39);
     assert_eq!(full.totals.u32_scalar_count, 2);
+    assert_eq!(full.totals.profile_resource_count, 0);
+    assert_eq!(full.totals.profile_source_count, 0);
+    assert_eq!(full.totals.profile_origin_count, 0);
+    assert_eq!(full.totals.profile_metadata_entry_count, 0);
+    assert_eq!(full.totals.transcript_bytes, 1_419);
+    // The 63-unit single-TRS v2 vector plus 68 geometry and three deformation visits.
+    assert_eq!(full.totals.work_units, 134);
     assert!(
         full.preview
             .text
@@ -1133,7 +1119,7 @@ fn obj_construction_one_short_work_limit_publishes_only_rejected_scene() {
         assert_eq!(
             work.consumed(),
             work_limit,
-            "the final profile relation is one admitted unit"
+            "the final mesh-instance deformation relation is one admitted unit"
         );
         assert_eq!(
             terminal_failure_class(failure.terminal_cause),

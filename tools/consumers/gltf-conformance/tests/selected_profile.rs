@@ -8,8 +8,7 @@ use baozi_gltf_conformance_consumer::{
 };
 use baozi_import::{
     DependencyPolicyError, ImportCause, ImportDimension, ImportEvidence, ImportPhase,
-    ImportRunError, ScopeAbortCause, SourceScopeDisposition, SourceScopeEntityKind,
-    SourceScopeSelectionRequest,
+    ImportRunError, ScopeAbortCause, SourceScopeEntityKind, SourceScopeSelectionRequest,
 };
 use baozi_io::{AssetPath, MemoryAssetIo};
 use std::error::Error;
@@ -219,18 +218,6 @@ fn assert_selected_evidence(evidence: &ImportEvidence) {
             "{kind:?}"
         );
     }
-    let light_sites = scope
-        .details()
-        .filter(|site| site.kind() == SourceScopeEntityKind::Light)
-        .map(|site| (site.identity().to_owned(), site.disposition()))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        light_sites,
-        [
-            ("l0".to_owned(), SourceScopeDisposition::Selected),
-            ("l1".to_owned(), SourceScopeDisposition::Omitted)
-        ]
-    );
 }
 
 #[test]

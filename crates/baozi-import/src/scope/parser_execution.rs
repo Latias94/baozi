@@ -29,7 +29,7 @@ pub(super) struct ParseViews<'borrow, 'session> {
     pub(super) loss_policy: LossPolicy,
     pub(super) diagnostics: &'session RefCell<DiagnosticSink>,
     pub(super) loss_evidence: &'session RefCell<AccountedVec<ImportLossEvidence>>,
-    pub(super) source_scope_record: &'session RefCell<Option<LiveSourceScopeRecord>>,
+    pub(super) source_scope_record: &'session RefCell<Option<SourceScopeRecord>>,
 }
 impl<'session> ParseViews<'_, 'session> {
     fn abort(&self, cause: ScopeAbortCause) -> ParseFailure {

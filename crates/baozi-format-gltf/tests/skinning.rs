@@ -42,7 +42,7 @@ fn imports_skinned_triangle_with_node_level_binding() -> TestResult<()> {
 }
 
 #[test]
-fn skin_source_relations_order_joint_identities_and_deduplicate_the_skeleton() -> TestResult<()> {
+fn skin_direct_origin_keeps_source_ordinal_with_both_joint_orders() -> TestResult<()> {
     for joint_order in ["[1, 3]", "[3, 1]"] {
         let gltf = replace_fixture_fragment(
             String::from_utf8(skinned_triangle_gltf())?,
@@ -61,39 +61,22 @@ fn skin_source_relations_order_joint_identities_and_deduplicate_the_skeleton() -
         let scene = report.scene();
         let skin = scene.skins().next().expect("selected skin");
         assert_eq!(skin.joint_count(), 2);
-        let sources = common::source_ancestors(scene, skin.metadata_owner())?;
-        // Primary and external resource sources precede ordered declaration sources.
-        // Node 1 is both a joint and the skeleton, and must appear only once.
+        let source = scene.source_origin(skin.metadata_owner())?.unwrap();
+        assert_eq!(source.resource().identity(), "models/skin.gltf");
         assert_eq!(
-            sources
-                .iter()
-                .map(|source| source.index())
-                .collect::<Vec<_>>(),
-            [0, 1, 4, 6, 9, 10, 15, 20],
+            structural_locator(source.locator()).map(source_coordinates),
+            Some((SourceObjectKind::Skin, None, 0))
         );
-        assert_eq!(
-            sources
-                .iter()
-                .map(|source| source.resource().index())
-                .collect::<Vec<_>>(),
-            [0, 1, 0, 0, 0, 0, 0, 0],
-        );
-        assert_eq!(sources[0].resource().identity(), "models/skin.gltf");
-        assert_eq!(sources[1].resource().identity(), "models/skin.bin");
-        for (source, (kind, index)) in sources[2..].iter().zip([
-            (SourceObjectKind::Node, 1),
-            (SourceObjectKind::Node, 3),
-            (SourceObjectKind::Skin, 0),
-            (SourceObjectKind::Buffer, 0),
-            (SourceObjectKind::BufferView, 4),
-            (SourceObjectKind::Accessor, 4),
-        ]) {
-            assert_eq!(source.resource().identity(), "models/skin.gltf");
-            assert_eq!(
-                structural_locator(source.locator()).map(source_coordinates),
-                Some((kind, None, index))
-            );
-        }
+        let expected = if joint_order == "[1, 3]" {
+            ["Joint0", "Joint1"]
+        } else {
+            ["Joint1", "Joint0"]
+        };
+        let names = skin
+            .joints()
+            .map(|joint| scene.node(joint).unwrap().name().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(names, expected);
     }
     Ok(())
 }

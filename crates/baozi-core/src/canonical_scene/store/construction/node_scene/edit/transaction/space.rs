@@ -1,6 +1,5 @@
 //! Exact-source resolution and the Scene conversion capability boundary.
 
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::ValidatedScene;
@@ -8,8 +7,7 @@ use crate::canonical_scene::store::typed_storage::{
     StoredAttributeSemantic, StoredTangentEncoding,
 };
 use crate::geometry::TopologyKind;
-use crate::provenance::OptionsDigest;
-use crate::scene_space::{Axis, FrontFaceWinding, Handedness, SceneSpaceField};
+use crate::scene_space::SceneSpaceField;
 use crate::space_conversion::{
     NumericConversionError, SourceSpaceError, SpaceConversion, TargetSpace,
 };
@@ -44,22 +42,6 @@ impl ResolvedSceneSpaceConversion<'_> {
     }
     pub fn assumed_fields_mask(self) -> u8 {
         assumed_mask(self.conversion)
-    }
-
-    /// SHA-256 over a fixed domain/version, resolved source/target facts, and assumption mask.
-    /// Integer fields and unit bits use little-endian encoding in declaration order.
-    pub fn options_digest(self) -> OptionsDigest {
-        let mut hash = Sha256::new();
-        hash.update(b"baozi.scene-space-conversion.options\0");
-        hash.update(1_u32.to_le_bytes());
-        for space in [self.source(), self.target()] {
-            for word in space_words(space) {
-                hash.update(word.to_le_bytes());
-            }
-            hash.update(space.unit_scale_to_meters().to_bits().to_le_bytes());
-        }
-        hash.update([self.assumed_fields_mask()]);
-        OptionsDigest::sha256(hash.finalize().into())
     }
 }
 
@@ -146,35 +128,6 @@ pub enum SceneSpaceConversionIssue {
     },
     #[error("tangent attribute {attribute} has no supported reflection encoding")]
     TangentEncoding { attribute: usize },
-}
-
-pub(super) fn space_words(space: TargetSpace) -> [u32; 4] {
-    [
-        match space.handedness() {
-            Handedness::Right => 1,
-            Handedness::Left => 2,
-            Handedness::Unknown => 0,
-        },
-        axis_word(space.up_axis()),
-        axis_word(space.front_axis()),
-        match space.front_face_winding() {
-            FrontFaceWinding::Clockwise => 1,
-            FrontFaceWinding::CounterClockwise => 2,
-            FrontFaceWinding::Unknown => 0,
-        },
-    ]
-}
-
-fn axis_word(axis: Axis) -> u32 {
-    match axis {
-        Axis::Unknown => 0,
-        Axis::PositiveX => 1,
-        Axis::NegativeX => 2,
-        Axis::PositiveY => 3,
-        Axis::NegativeY => 4,
-        Axis::PositiveZ => 5,
-        Axis::NegativeZ => 6,
-    }
 }
 
 pub(super) fn check_capabilities<

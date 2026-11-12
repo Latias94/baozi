@@ -126,7 +126,7 @@ where
                         .retain(self.execution)
                         .map_err(TypedStorageBuildError::Control)?
                 } else {
-                    // Exact field ownership, not provenance ancestry, decides sharing.
+                    // Exact field ownership decides sharing.
                     self.execution
                         .try_share_storage(&attribute.payload)
                         .map_err(TypedStorageBuildError::Control)?

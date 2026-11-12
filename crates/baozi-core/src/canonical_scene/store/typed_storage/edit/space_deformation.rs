@@ -7,11 +7,6 @@
 //! The complete Scene plan includes this domain in numeric preflight and correspondence.
 //! Unchanged converted bits share the original owner. Rebuilt values qualify at their actual writes;
 //! the caller derives fresh actual relation requirements after reconstruction.
-//!
-//! The profile selectors below revisit every bind/tuple through build control, without a cache.
-//! One complete selection pass over validated owners costs skins + inverse binds + morph deltas +
-//! morph scalars / 3 actions. Charge each lineage/state pass separately; the caller skips this domain
-//! for winding/declaration-only edits. Numeric admission remains owned by `DeformationSpacePlan`.
 
 use baozi_operation::{CapacityPlan, StorePlanError};
 
@@ -400,88 +395,6 @@ impl<'a> DeformationSpacePlan<'a> {
         compare!(morph_sparse_indices, |source, actual| source == actual);
         Ok(true)
     }
-}
-
-/// Selects one skin whose correction or inverse-bind bits change under the admitted conversion.
-///
-/// Exactly one descriptor/correction action plus one action per matrix in this skin's bind range,
-/// even after a change is found. A missing index or invalid bind range returns false after the
-/// descriptor action. Numeric conversion failure also returns false, after visiting all matrices;
-/// call the plan's numeric preflight first to reject such a conversion with its precise location.
-pub(in crate::canonical_scene::store) fn skin_changes<C: TypedStorageBuildControl>(
-    source: &DeformationStorage,
-    skin: usize,
-    conversion: SpaceConversion,
-    control: &mut C,
-) -> Result<bool, C::Error> {
-    let Some((matrices, correction_changed)) = control.run_unit(|| {
-        let skin = *source.skins.get(skin)?;
-        let matrices = skin
-            .inverse_bind_matrices
-            .get(&source.inverse_bind_matrices)?;
-        let correction_changed = convert_skin(conversion, skin)
-            .ok()
-            .map(|converted| !same_skin(skin, converted));
-        Some((matrices, correction_changed))
-    })?
-    else {
-        return Ok(false);
-    };
-    let mut valid = correction_changed.is_some();
-    let mut changed = correction_changed.unwrap_or(false);
-    for &matrix in matrices {
-        let matrix_changed = control.run_unit(|| {
-            convert_affine_matrix(conversion, matrix)
-                .ok()
-                .map(|converted| !same_matrix(matrix, converted))
-        })?;
-        valid &= matrix_changed.is_some();
-        changed |= matrix_changed.unwrap_or(false);
-    }
-    Ok(valid && changed)
-}
-
-/// Selects one morph-delta owner without expanding sparse omissions or inspecting other deltas.
-///
-/// Exactly one descriptor action plus one action per explicit xyz tuple. All tuples are visited,
-/// even after a change or numeric failure. Missing indices, invalid value/sparse-index ranges, and
-/// invalid tuple shape return false after the descriptor action. Numeric failures return false;
-/// the plan's preflight must reject them before profile selection is used for publication.
-pub(in crate::canonical_scene::store) fn morph_delta_changes<C: TypedStorageBuildControl>(
-    source: &DeformationStorage,
-    delta: usize,
-    conversion: SpaceConversion,
-    control: &mut C,
-) -> Result<bool, C::Error> {
-    let Some((semantic, values)) = control.run_unit(|| {
-        let delta = source.morph_deltas.get(delta)?;
-        let values = morph_values(delta.payload).get(&source.morph_values)?;
-        if !values.len().is_multiple_of(3) {
-            return None;
-        }
-        if let StoredMorphDeltaPayload::Sparse { indices, .. } = delta.payload {
-            indices.get(&source.morph_sparse_indices)?;
-            if indices.len().checked_mul(3) != Some(values.len()) {
-                return None;
-            }
-        }
-        Some((delta.semantic, values))
-    })?
-    else {
-        return Ok(false);
-    };
-    let mut valid = true;
-    let mut changed = false;
-    for tuple in values.as_chunks::<3>().0 {
-        let tuple_changed = control.run_unit(|| {
-            convert_morph_tuple(conversion, semantic, tuple)
-                .ok()
-                .map(|converted| !same_morph_tuple(tuple, converted))
-        })?;
-        valid &= tuple_changed.is_some();
-        changed |= tuple_changed.unwrap_or(false);
-    }
-    Ok(valid && changed)
 }
 
 enum SkinConversionError {

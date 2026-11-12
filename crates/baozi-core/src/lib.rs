@@ -106,6 +106,7 @@ pub use base_pose::{
     BasePoseWorldTransforms, SpatialQueryError, SpatialQueryLimit, SpatialQueryLimits,
 };
 pub use canonical_scene::store::api::integration::SceneEditLimitUnit;
+pub use canonical_scene::store::api::read::SourceOriginLookupError;
 pub use canonical_scene::store::api::read::{
     AnimationChannelRef, AnimationClipRef, AnimationTarget,
 };
@@ -123,10 +124,6 @@ pub use canonical_scene::store::api::read::{
 pub use canonical_scene::store::api::read::{
     InfluenceRef, InfluenceRowRef, InfluenceRows, MorphDeltaData, MorphDeltaRef,
     MorphTargetDefinitionRef, MorphTargetRef, SkinRef,
-};
-pub use canonical_scene::store::api::read::{
-    ProvenanceEvidenceRef, ProvenanceId, ProvenanceKindRef, ProvenanceLookupError,
-    ProvenanceOperationKindRef, ProvenanceOperationRef, ProvenanceRef,
 };
 pub use canonical_scene::store::api::scene::{
     SceneSnapshot, SceneSnapshotError, SceneSnapshotLimits, ValidatedScene,

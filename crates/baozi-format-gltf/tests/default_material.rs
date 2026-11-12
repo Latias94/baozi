@@ -1,9 +1,8 @@
 mod common;
 
 use baozi_core::{
-    AlphaMode, MaterialAssignment, MaterialRef, MetadataOwnerRef, ProvenanceKindRef,
-    ProvenanceOperationKindRef, SceneSnapshotLimits, ShadingModel, SourceObjectKind,
-    ValidatedScene,
+    AlphaMode, MaterialAssignment, MaterialRef, MetadataOwnerRef, SceneSnapshotLimits,
+    ShadingModel, SourceObjectKind, ValidatedScene,
 };
 use baozi_import::{ImportDimension, SourceScopeEntityKind};
 use common::{
@@ -22,10 +21,7 @@ fn missing_material_document() -> TestResult<Value> {
     Ok(document)
 }
 
-fn assert_generated_default(
-    scene: &ValidatedScene,
-    material: MaterialRef<'_>,
-) -> TestResult<Vec<u8>> {
+fn assert_generated_default(scene: &ValidatedScene, material: MaterialRef<'_>) -> TestResult<()> {
     assert_eq!(material.name(), None);
     assert_eq!(material.shading_model(), ShadingModel::PbrMetallicRoughness);
     assert_eq!(material.alpha_mode(), AlphaMode::Opaque);
@@ -46,35 +42,12 @@ fn assert_generated_default(
             .any(|entry| { entry.owner() == MetadataOwnerRef::Entity(material.metadata_owner()) })
     );
 
-    let lineage: Vec<_> = scene.owner_provenance(material.metadata_owner())?.collect();
-    assert_eq!(lineage.len(), 1);
-    let generated = lineage[0];
-    assert_eq!(generated.depth(), 2);
-    let ProvenanceKindRef::Operation(operation) = generated.kind() else {
-        panic!("the implicit material must have generated provenance");
-    };
-    assert_eq!(operation.kind(), ProvenanceOperationKindRef::Generated);
-    assert_eq!(operation.evidence_count(), 1);
-    let evidence = operation.evidence().next().unwrap();
-    assert_eq!(evidence.code(), "org.baozi.gltf:implicit-material-v1");
-    assert_eq!(evidence.occurrence_count(), 1);
-    assert_eq!(evidence.digest().unwrap(), operation.options_digest());
-    assert_eq!(generated.parents().len(), 1);
-    let parent = generated.parents().next().unwrap();
-    let ProvenanceKindRef::Source(source) = parent.kind() else {
-        panic!("the generated default must be parented by the source document");
-    };
-    assert!(
-        structural_locator(source.locator())
-            .is_some_and(|locator| locator.kind() == SourceObjectKind::Document)
-    );
-    assert_eq!(parent.parents().len(), 0);
-    Ok(operation.options_digest().1.to_vec())
+    assert!(scene.source_origin(material.metadata_owner())?.is_none());
+    Ok(())
 }
 
 #[test]
 fn missing_bindings_share_one_default_only_within_selected_geometry() -> TestResult<()> {
-    let mut generated_identities = Vec::new();
     for selected in [false, true] {
         for omitted_material in [false, true] {
             let mut document = missing_material_document()?;
@@ -127,7 +100,7 @@ fn missing_bindings_share_one_default_only_within_selected_geometry() -> TestRes
                 }));
                 if selected {
                     let default = scene.materials().next().unwrap();
-                    generated_identities.push(assert_generated_default(scene, default)?);
+                    assert_generated_default(scene, default)?;
                     let primitives: Vec<_> =
                         scene.meshes().flat_map(|mesh| mesh.primitives()).collect();
                     assert_eq!(primitives.len(), 3);
@@ -144,17 +117,8 @@ fn missing_bindings_share_one_default_only_within_selected_geometry() -> TestRes
                     1_000_000,
                 )?)?;
                 assert_eq!(
-                    snapshot.profile_operation_count(),
-                    1 + usize::from(selected)
-                );
-                assert_eq!(snapshot.profile_evidence_count(), 1 + usize::from(selected));
-                assert_eq!(
                     snapshot.profile_source_count(),
                     scene.source_identity_count()
-                );
-                assert_eq!(
-                    snapshot.profile_provenance_node_count(),
-                    snapshot.profile_source_count() + snapshot.profile_operation_count()
                 );
                 assert_eq!(
                     report
@@ -168,11 +132,6 @@ fn missing_bindings_share_one_default_only_within_selected_geometry() -> TestRes
             }
         }
     }
-    assert!(
-        generated_identities
-            .windows(2)
-            .all(|pair| pair[0] == pair[1])
-    );
     Ok(())
 }
 
@@ -219,12 +178,11 @@ fn authored_empty_materials_keep_source_order_and_stay_distinct_from_the_default
                 .collect();
             assert_eq!(source_materials.len(), 2);
             for (material, index) in materials.iter().take(2).zip([1, 2]) {
-                let lineage: Vec<_> = scene.owner_provenance(material.metadata_owner())?.collect();
-                assert!(lineage.iter().any(|node| {
-                    matches!(node.kind(), ProvenanceKindRef::Source(source)
-                        if structural_locator(source.locator()).map(source_coordinates)
-                            == Some((SourceObjectKind::Material, None, index)))
-                }));
+                let source = scene.source_origin(material.metadata_owner())?.unwrap();
+                assert_eq!(
+                    structural_locator(source.locator()).map(source_coordinates),
+                    Some((SourceObjectKind::Material, None, index))
+                );
             }
             let primitives: Vec<_> = scene.meshes().next().unwrap().primitives().collect();
             let offset = usize::from(include_missing);
@@ -254,7 +212,7 @@ fn authored_empty_materials_keep_source_order_and_stay_distinct_from_the_default
 }
 
 #[test]
-fn generated_material_storage_and_lineage_fit_the_exact_live_memory_budget() -> TestResult<()> {
+fn generated_material_storage_and_semantics_fit_the_exact_live_memory_budget() -> TestResult<()> {
     const SOURCE: &str = "default-budget.gltf";
     let document = serde_json::to_vec(&missing_material_document()?)?;
     let (report, diagnostics) = import_assets(

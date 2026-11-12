@@ -82,7 +82,6 @@ version = "0.1.0"
 dependencies = [
  "baozi-import",
  "base64",
- "sha2",
 ]
 
 [[package]]
@@ -149,7 +148,6 @@ version = "0.1.0"
 dependencies = [
  "baozi-core",
  "baozi-operation",
- "sha2",
  "thiserror",
 ]
 

@@ -1,7 +1,7 @@
 mod common;
 
-use baozi_core::{ProvenanceKindRef, SourceObjectKind, SourceObjectLocatorRef, TextureRole};
-use baozi_import::ResourceLimits;
+use baozi_core::{SourceObjectKind, SourceObjectLocatorRef, TextureRole};
+use baozi_import::{ResourceKind, ResourceLimits};
 use common::{TestResult, import_assets};
 
 #[test]
@@ -18,14 +18,10 @@ fn materials_and_bindings_retain_declaring_mtl_and_exact_statements() -> TestRes
     )?;
     let scene = report.scene();
     let material = scene.materials().next().unwrap();
-    let ProvenanceKindRef::Source(source) = scene
-        .owner_provenance(material.metadata_owner())?
-        .next()
-        .unwrap()
-        .kind()
-    else {
-        panic!("material must identify its MTL definition");
-    };
+    assert_eq!(material.binding_count(), 2);
+    let source = scene
+        .source_origin(material.metadata_owner())?
+        .expect("material must identify its MTL definition");
     assert_eq!(source.resource().identity(), "assets/materials/paint.mtl");
     assert_eq!(
         source.locator(),
@@ -35,14 +31,9 @@ fn materials_and_bindings_retain_declaring_mtl_and_exact_statements() -> TestRes
         }
     );
     for (binding, line) in material.bindings().zip([3, 4]) {
-        let ProvenanceKindRef::Source(source) = scene
-            .owner_provenance(binding.metadata_owner())?
-            .next()
-            .unwrap()
-            .kind()
-        else {
-            panic!("binding must identify its MTL statement");
-        };
+        let source = scene
+            .source_origin(binding.metadata_owner())?
+            .expect("binding must identify its MTL statement");
         assert_eq!(source.resource().identity(), "assets/materials/paint.mtl");
         assert_eq!(
             source.locator(),
@@ -51,18 +42,44 @@ fn materials_and_bindings_retain_declaring_mtl_and_exact_statements() -> TestRes
                 index: line
             }
         );
+        assert_eq!(
+            scene.source_origin(binding.texture().metadata_owner())?,
+            Some(source)
+        );
+        let sampler = binding.texture().sampler();
+        assert!(!sampler.is_implicit_default());
+        assert_eq!(scene.source_origin(sampler.metadata_owner())?, Some(source));
     }
     let image = scene.images().next().unwrap();
     assert_eq!(image.encoded_bytes(), b"correct-mtl-relative-image");
-    let ProvenanceKindRef::Source(source) = scene
-        .owner_provenance(image.metadata_owner())?
-        .next()
-        .unwrap()
-        .kind()
-    else {
-        panic!("image must identify its acquired resource");
-    };
-    assert_eq!(source.resource().identity(), "assets/textures/shared.png");
+    assert!(scene.source_origin(image.metadata_owner())?.is_none());
+    assert_eq!(scene.image_count(), 1);
+    assert!(
+        scene
+            .source_identities()
+            .all(|source| source.resource().identity() != "assets/textures/shared.png")
+    );
+    let observations = report.resources();
+    assert_eq!(observations.acquired().len(), 3);
+    let image_resource = observations
+        .acquired()
+        .iter()
+        .find(|resource| resource.identity().value().as_str() == "assets/textures/shared.png")
+        .expect("the MTL-relative image must be acquired");
+    assert_eq!(image_resource.kind(), ResourceKind::Dependency);
+    assert_eq!(
+        image_resource.byte_length(),
+        image.encoded_bytes().len() as u64
+    );
+    // SHA-256 of the complete MTL-relative image, retained as an acquisition observation.
+    assert_eq!(
+        image_resource.content_digest().as_bytes(),
+        [
+            0x1b, 0xd3, 0xd7, 0x47, 0x18, 0x16, 0x39, 0x03, 0x61, 0x5a, 0xce, 0x97, 0x07, 0xb2,
+            0x05, 0x4c, 0xf1, 0xb3, 0xdc, 0x21, 0x69, 0x7c, 0xe9, 0x4f, 0x74, 0xf0, 0xc1, 0xcf,
+            0x57, 0x01, 0x2e, 0x42,
+        ]
+    );
     Ok(())
 }
 
@@ -92,14 +109,9 @@ fn last_material_definition_drops_all_old_roles_and_keeps_the_new_origin() -> Te
             .metadata_entries()
             .any(|entry| matches!(entry.key(), "obj:map_kd" | "obj:map_d" | "obj:bump"))
     );
-    let ProvenanceKindRef::Source(source) = scene
-        .owner_provenance(material.metadata_owner())?
-        .next()
-        .unwrap()
-        .kind()
-    else {
-        panic!("replacement must retain its declaring MTL");
-    };
+    let source = scene
+        .source_origin(material.metadata_owner())?
+        .expect("replacement must retain its declaring MTL");
     assert_eq!(source.resource().identity(), "new/paint.mtl");
     assert_eq!(
         source.locator(),
@@ -143,16 +155,37 @@ fn equal_relative_spellings_in_distinct_mtl_origins_do_not_merge_resources() -> 
         .into_iter()
         .zip(["left/paint.mtl", "right/paint.mtl"])
     {
-        let ProvenanceKindRef::Source(source) = report
+        let source = report
             .scene()
-            .owner_provenance(binding.metadata_owner())?
-            .next()
-            .unwrap()
-            .kind()
-        else {
-            panic!("binding must retain its declaring origin");
-        };
+            .source_origin(binding.metadata_owner())?
+            .expect("binding must retain its declaring origin");
         assert_eq!(source.resource().identity(), path);
     }
+    Ok(())
+}
+
+#[test]
+fn an_undefined_material_has_no_invented_definition_origin() -> TestResult<()> {
+    let report = common::import_bytes(
+        "undefined.obj",
+        b"usemtl missing\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
+    )?;
+    let scene = report.scene();
+    let material = scene.materials().next().unwrap();
+    assert_eq!(material.name(), Some("missing"));
+    assert_eq!(material.binding_count(), 0);
+    assert!(scene.source_origin(material.metadata_owner())?.is_none());
+    assert_eq!(report.diagnostics().len(), 1);
+    assert_eq!(
+        report.diagnostics()[0].code().as_str(),
+        "obj.material_missing"
+    );
+    assert!(scene.source_identities().all(|source| !matches!(
+        source.locator(),
+        SourceObjectLocatorRef::Indexed {
+            kind: SourceObjectKind::Material,
+            ..
+        }
+    )));
     Ok(())
 }

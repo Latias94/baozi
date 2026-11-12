@@ -107,6 +107,7 @@ fn facade_reads_material_factors_bindings_and_encoded_images() {
     assert_eq!(blue_image.encoded_bytes(), BLUE_BYTES);
     assert_eq!(blue_image.media_type(), None);
     assert_eq!(blue_sampler.state(), SamplerState::CANONICAL_DEFAULT);
+    assert!(!blue_sampler.is_implicit_default());
 
     let red = scene.materials().next().unwrap();
     assert_eq!(red.name(), Some("red"));

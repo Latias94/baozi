@@ -7,8 +7,8 @@ use crate::appearance::{
 };
 use crate::canonical_scene::store::typed_storage::appearance::error::AppearanceAuthoringSemanticError;
 use crate::canonical_scene::store::typed_storage::appearance::{
-    StoredBinding, StoredImage, StoredImageIndex, StoredMaterial, StoredSamplerIndex,
-    StoredTexture, StoredTextureIndex,
+    StoredBinding, StoredImage, StoredImageIndex, StoredMaterial, StoredSampler,
+    StoredSamplerIndex, StoredTexture, StoredTextureIndex,
 };
 use crate::canonical_scene::store::typed_storage::{TableRange, TextRange};
 use crate::image::SamplerState;
@@ -114,7 +114,13 @@ fn fixture() -> AppearanceRows {
                 media_type: None,
             },
         ],
-        samplers: vec![SamplerState::CANONICAL_DEFAULT; 2],
+        samplers: vec![
+            StoredSampler {
+                state: SamplerState::CANONICAL_DEFAULT,
+                implicit_default: false
+            };
+            2
+        ],
         textures: vec![
             StoredTexture {
                 image: StoredImageIndex(0),
@@ -335,7 +341,10 @@ fn authority_resets_per_material_and_uv_sets_do_not_acquire_a_primitive_limit() 
     rows.materials[0].bindings = TableRange::new(0, 3);
     rows.materials[1].bindings = TableRange::new(3, 1);
     rows.bindings[3] = binding(TextureRole::Metallic);
-    rows.samplers.push(SamplerState::CANONICAL_DEFAULT);
+    rows.samplers.push(StoredSampler {
+        state: SamplerState::CANONICAL_DEFAULT,
+        implicit_default: false,
+    });
     for uv_set in [0, 2, u16::MAX] {
         rows.bindings[0].uv_set = uv_set;
         let mut control = Control::default();

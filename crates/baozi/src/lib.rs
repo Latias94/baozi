@@ -69,16 +69,12 @@ pub use baozi_core::{
     DigestAlgorithm, EntityMetadataOwner, MetadataArrayRef, MetadataEntryRef, MetadataOwnerRef,
     MetadataValueRef, ProfileResourceRef, ProfileResourceStabilityRef, ProfileSessionOpaqueReason,
     SceneMetadataOwner, SourceIdentityRef, SourceObjectKind, SourceObjectLocatorRef,
-    StructuralSourceObjectLocator,
+    SourceOriginLookupError, StructuralSourceObjectLocator,
 };
 pub use baozi_core::{
     InfluenceRef, InfluenceRowRef, InfluenceRows, MorphDeltaData, MorphDeltaRef,
     MorphDeltaSemantic, MorphTargetDefinitionRef, MorphTargetId, MorphTargetRef, SkinId,
     SkinMatrixCorrection, SkinMatrixCorrectionError, SkinMatrixSpace, SkinMatrixSpaces, SkinRef,
-};
-pub use baozi_core::{
-    ProvenanceEvidenceRef, ProvenanceId, ProvenanceKindRef, ProvenanceLookupError,
-    ProvenanceOperationKindRef, ProvenanceOperationRef, ProvenanceRef,
 };
 pub use baozi_core::{
     RelationsQueryError, RelationsQueryLimit, RelationsQueryLimits, SceneRelations,
@@ -112,13 +108,12 @@ pub use baozi_import::{
     ResourceLimitsOverlay, ResourceRecordId, ResourceReference, ResourceReferenceDetail,
     ResourceRequest, ResourceRequestOutcome, ResourceSessionOpaqueReason, ResourceUnavailableClass,
     ResourceUnavailableCode, SceneSnapshot, SceneSnapshotError, SceneSnapshotLimits, ScopeAbort,
-    ScopeAbortCause, SnapshotDigest, SourceScopeCounts, SourceScopeDetail, SourceScopeDetailState,
-    SourceScopeDetails, SourceScopeDigest, SourceScopeDisposition, SourceScopeDocumentIdentity,
-    SourceScopeEntityKind, SourceScopeRecord, SourceScopeSelectionOutcome,
-    SourceScopeSelectionRequest, SourceScopeSourceIdentity, TextBomPolicy, TextControlPolicy,
-    TextDecodingMode, TextHardCapDimension, TextHardCaps, TextLexicalMode, TextNewline,
-    TextProfile, TextProfileBuilder, TextProfileError, TextProfileField, TextSourceEncoding,
-    TrustedExtensionBoundary, ValidatedScene,
+    ScopeAbortCause, SnapshotDigest, SourceScopeCounts, SourceScopeDisposition,
+    SourceScopeDocumentIdentity, SourceScopeEntityKind, SourceScopeRecord,
+    SourceScopeSelectionOutcome, SourceScopeSelectionRequest, SourceScopeSourceIdentity,
+    TextBomPolicy, TextControlPolicy, TextDecodingMode, TextHardCapDimension, TextHardCaps,
+    TextLexicalMode, TextNewline, TextProfile, TextProfileBuilder, TextProfileError,
+    TextProfileField, TextSourceEncoding, TrustedExtensionBoundary, ValidatedScene,
 };
 pub use baozi_io::{
     AssetIo, AssetLength, AssetObjectKind, AssetOpenError, AssetOpenErrorKind, AssetOpenStage,

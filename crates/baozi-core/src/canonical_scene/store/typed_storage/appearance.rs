@@ -23,6 +23,12 @@ pub(in crate::canonical_scene::store) use error::{
     AppearanceAuthoringFailure, AppearanceAuthoringLimit, AppearanceAuthoringSemanticError,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::canonical_scene::store) struct StoredSampler {
+    pub(in crate::canonical_scene::store) state: SamplerState,
+    pub(in crate::canonical_scene::store) implicit_default: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::canonical_scene::store) struct StoredImageIndex(
     pub(in crate::canonical_scene::store) u32,
@@ -39,7 +45,7 @@ pub(in crate::canonical_scene::store) struct StoredTextureIndex(
 );
 
 /// Session-resource and directly encoded inputs both retain their exact resolved
-/// encoded bytes. Source-resource identity remains in profile ownership/provenance.
+/// encoded bytes. Source-resource identity remains in source profile ownership.
 #[derive(Debug, Clone, Copy)]
 pub(in crate::canonical_scene::store) struct StoredImage {
     pub(in crate::canonical_scene::store) payload: TableRange<u8>,
@@ -117,7 +123,7 @@ pub(in crate::canonical_scene::store) struct AppearanceStorage {
 
 pub(in crate::canonical_scene::store) struct AppearanceRows {
     pub(in crate::canonical_scene::store) images: Vec<StoredImage>,
-    pub(in crate::canonical_scene::store) samplers: Vec<SamplerState>,
+    pub(in crate::canonical_scene::store) samplers: Vec<StoredSampler>,
     pub(in crate::canonical_scene::store) textures: Vec<StoredTexture>,
     pub(in crate::canonical_scene::store) bindings: Vec<StoredBinding>,
     pub(in crate::canonical_scene::store) materials: Vec<StoredMaterial>,

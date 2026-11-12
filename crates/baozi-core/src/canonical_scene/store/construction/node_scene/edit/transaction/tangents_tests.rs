@@ -361,11 +361,7 @@ fn actual_candidate_width_rejects_each_f64_dependency_without_changing_the_sourc
                     });
                     replacement.remove_tangents = true;
                 }
-                let result = try_publish_selected_edit(
-                    &scene,
-                    &[replacement],
-                    OptionsDigest::sha256([0; 32]),
-                );
+                let result = try_publish_selected_edit(&scene, &[replacement]);
                 if is_f64 {
                     let output = result.unwrap_or_else(|cause| {
                         panic!("the F64 candidate must retain {wide:?} precision: {cause:?}")
@@ -474,7 +470,7 @@ fn unrelated_f64_uv_set_does_not_reject_f32_normal_or_tangent_candidates() {
             replacement.normals = Some(VectorValues::F32(&normals));
             replacement.remove_tangents = true;
         }
-        let output = publish_selected_edit(&scene, &[replacement], OptionsDigest::sha256([0; 32]));
+        let output = publish_selected_edit(&scene, &[replacement]);
         let geometry = output.output().geometry.as_ref();
         let semantic = if tangent {
             StoredAttributeSemantic::Tangent

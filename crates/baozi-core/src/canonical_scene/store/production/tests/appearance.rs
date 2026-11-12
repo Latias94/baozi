@@ -353,7 +353,9 @@ fn measurement_is_allocation_free_and_admits_the_actual_two_owner_footprint() {
             + std::mem::size_of::<AppearanceRows>()
             + std::mem::size_of::<AppearancePayloads>()
             + 2 * std::mem::size_of::<StoredImage>()
-            + std::mem::size_of::<SamplerState>()
+            + std::mem::size_of::<
+                crate::canonical_scene::store::typed_storage::appearance::StoredSampler,
+            >()
             + 2 * std::mem::size_of::<StoredTexture>()
             + 3 * std::mem::size_of::<StoredBinding>()
             + 3 * std::mem::size_of::<StoredMaterial>()
@@ -427,7 +429,9 @@ fn actual_writers_own_original_bytes_and_preserve_source_order_after_source_drop
         Some("image/png")
     );
     assert!(rows.images[1].media_type.is_none());
-    assert_eq!(rows.samplers, [SamplerState::CANONICAL_DEFAULT]);
+    assert_eq!(rows.samplers.len(), 1);
+    assert_eq!(rows.samplers[0].state, SamplerState::CANONICAL_DEFAULT);
+    assert!(!rows.samplers[0].implicit_default);
     assert_eq!(rows.textures[0].image.0, 1);
     assert_eq!(rows.textures[1].image.0, 0);
     assert_eq!(

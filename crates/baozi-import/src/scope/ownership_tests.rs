@@ -113,36 +113,31 @@ fn source_builder<'session>(
 }
 
 #[test]
-fn source_scope_builder_observe_finish_and_record_reject_foreign_sessions() {
+fn source_scope_builder_count_finish_and_record_reject_foreign_sessions() {
     with_sessions(|sender, receiver| {
         let mut builder = source_builder(sender);
         assert!(
             builder
-                .observe(
+                .count(
                     receiver,
                     SourceScopeEntityKind::Node,
                     SourceScopeDisposition::Selected,
-                    ""
+                    0
                 )
                 .is_err()
         );
         assert_receiver_stopped(receiver, "parse-storage-foreign-session");
         builder
-            .observe(
+            .count(
                 sender,
                 SourceScopeEntityKind::Node,
                 SourceScopeDisposition::Selected,
-                "nodes/zero",
+                1,
             )
             .unwrap();
         let record = builder.finish(sender).unwrap();
         sender.record_source_scope(record).unwrap();
-        let record = sender
-            .source_scope_record
-            .borrow_mut()
-            .take()
-            .unwrap()
-            .into_terminal();
+        let record = sender.source_scope_record.borrow_mut().take().unwrap();
         assert_eq!(record.counts(SourceScopeEntityKind::Node).selected(), 1);
     });
     with_sessions(|sender, receiver| {

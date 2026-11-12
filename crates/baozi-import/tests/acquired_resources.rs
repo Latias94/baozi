@@ -12,17 +12,16 @@ use std::sync::{
 
 use baozi_core::{
     DigestAlgorithm, NamespacedName, ProfileResourceStabilityRef, ProfileSessionOpaqueReason,
-    ProvenanceKindRef, SceneSnapshotLimits, SceneValidationError, SourceObjectLocatorRef,
+    SceneSnapshotLimits, SceneValidationError, SourceObjectLocatorRef,
 };
 use baozi_import::authoring::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, ContentDigest, DeformationAuthoringBatch,
-    ExtensionValueRef, FormatId, GeometryAuthoringBatch, ImageAuthoring, LineageAuthoringBatch,
-    MetadataAuthoringBatch, MetadataAuthoringEntry, NodeAuthoringBatch, ObservedResourceAuthoring,
-    OperationKind, OptionsDigest, OwnerProvenanceAuthoring, Presence, ProfileAuthoringBatch,
-    ProfileOwner, ProvenanceLocalId, ProvenanceNodeAuthoring, ProvenanceOperationAuthoring,
-    ResourceIdentity, ResourceIdentityLocalId, ResourceSnapshotAuthoring, SceneAuthoringBatch,
-    SceneSpace, SessionOpaqueReason, SourceIdentityAuthoring, SourceIdentityLocalId,
-    SourceObjectKind, SourceObjectLocator, SpatialAuthoringBatch, StaticSceneBuilder,
+    ExtensionValueRef, FormatId, GeometryAuthoringBatch, ImageAuthoring, MetadataAuthoringBatch,
+    MetadataAuthoringEntry, NodeAuthoringBatch, ObservedResourceAuthoring, Presence,
+    ProfileAuthoringBatch, ProfileOwner, ResourceIdentity, ResourceIdentityLocalId,
+    ResourceSnapshotAuthoring, SceneAuthoringBatch, SceneSpace, SessionOpaqueReason,
+    SourceIdentityAuthoring, SourceIdentityLocalId, SourceObjectKind, SourceObjectLocator,
+    SourceOriginAuthoring, SpatialAuthoringBatch, StaticSceneBuilder,
 };
 use baozi_import::{
     CauseOwner, CompiledOptions, DependencyRequirement, DependencyRoleId, DetectionOutcome,
@@ -222,22 +221,6 @@ impl Format for ResourceImporter {
         }
         drop(material);
         if self.mode == Mode::InvalidMetadataSource {
-            let provenance = [ProvenanceNodeAuthoring::operation(
-                ProvenanceOperationAuthoring::new(
-                    &OperationKind::Generated,
-                    OptionsDigest::sha256([0; 32]),
-                    &[],
-                    &[],
-                ),
-            )];
-            let references = [ProvenanceLocalId::new(0)];
-            let owners = [
-                ProfileOwner::Scene,
-                ProfileOwner::SyntheticRoot,
-                ProfileOwner::Image(0),
-                ProfileOwner::Image(1),
-            ]
-            .map(|owner| OwnerProvenanceAuthoring::new(owner, &references));
             let key = NamespacedName::new("fixture:temperature").unwrap();
             let entries = [MetadataAuthoringEntry::for_source(
                 SourceIdentityLocalId::new(0),
@@ -248,7 +231,8 @@ impl Format for ResourceImporter {
                 StaticSceneBuilder::new(Presence::Present(&[]), &[])
                     .with_appearance(images.as_slice(), &[], &[], &[], &[])
                     .with_profile(ProfileAuthoringBatch::new(
-                        LineageAuthoringBatch::new(&[], &[], &provenance, &owners),
+                        &[],
+                        &[],
                         MetadataAuthoringBatch::new(&entries),
                     )),
             );
@@ -264,13 +248,9 @@ impl Format for ResourceImporter {
                 )
                 .with_content_digest(ContentDigest::sha256(Sha256::digest(IMAGE).into())),
             ];
-        let fine_provenance = [ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(
-            0,
-        ))];
-        let fine_roots = [ProvenanceLocalId::new(0)];
-        let fine_owners = [OwnerProvenanceAuthoring::new(
+        let fine_origins = [SourceOriginAuthoring::new(
             ProfileOwner::Image(1),
-            &fine_roots,
+            SourceIdentityLocalId::new(0),
         )];
         let explicit_identity = ResourceIdentity::new("explicit/resource.bin").unwrap();
         let explicit_resources = [ObservedResourceAuthoring::session_opaque(
@@ -286,18 +266,15 @@ impl Format for ResourceImporter {
             ExtensionValueRef::U64(23),
         )];
         let profile = ProfileAuthoringBatch::new(
-            LineageAuthoringBatch::new(
-                if self.mode == Mode::MixedResources {
-                    &explicit_resources
-                } else {
-                    &[]
-                },
-                if fine { &fine_sources } else { &[] },
-                if fine { &fine_provenance } else { &[] },
-                if fine { &fine_owners } else { &[] },
-            ),
+            if self.mode == Mode::MixedResources {
+                &explicit_resources
+            } else {
+                &[]
+            },
+            if fine { &fine_sources } else { &[] },
             MetadataAuthoringBatch::new(if fine { &fine_metadata } else { &[] }),
         )
+        .with_source_origins(if fine { &fine_origins } else { &[] })
         .with_resource_snapshots(if self.mode == Mode::MixedSnapshots {
             &explicit_snapshots
         } else {
@@ -436,7 +413,7 @@ fn nested_acquired_images_keep_real_origins_cached_bytes_and_owned_lifetimes() {
         <[u8; 32]>::from(Sha256::digest(IMAGE))
     );
     assert_eq!(report.scene().profile_resource_count(), 3);
-    assert_eq!(report.scene().source_identity_count(), 3);
+    assert_eq!(report.scene().source_identity_count(), 0);
     let resources: Vec<_> = report
         .scene()
         .profile_resources()
@@ -448,26 +425,23 @@ fn nested_acquired_images_keep_real_origins_cached_bytes_and_owned_lifetimes() {
             image.encoded_bytes(),
             if index == 0 { PRIMARY_BYTES } else { IMAGE }
         );
-        let sources: Vec<_> = report
-            .scene()
-            .owner_provenance(image.metadata_owner())
-            .unwrap()
-            .collect();
-        assert_eq!(sources.len(), 1);
-        let ProvenanceKindRef::Source(source) = sources[0].kind() else {
-            panic!("resource source")
-        };
-        assert_eq!(source.resource().index(), if index == 0 { 0 } else { 2 });
-        assert_eq!(
-            source.resource().identity(),
-            if index == 0 { PRIMARY } else { TEXTURE }
+        assert!(
+            report
+                .scene()
+                .source_origin(image.metadata_owner())
+                .unwrap()
+                .is_none()
         );
+        let resource = observed
+            .resource(if index == 0 {
+                observed.primary()
+            } else {
+                texture.id()
+            })
+            .unwrap();
         assert_eq!(
-            source.content_digest().unwrap(),
-            (
-                DigestAlgorithm::Sha256,
-                Sha256::digest(image.encoded_bytes()).as_slice()
-            )
+            resource.content_digest().as_bytes(),
+            <[u8; 32]>::from(Sha256::digest(image.encoded_bytes()))
         );
     }
     assert_released(&report);
@@ -506,7 +480,7 @@ fn repeated_registration_reuses_one_resource_identity_and_the_cached_digest() {
 }
 
 #[test]
-fn bulk_and_convenience_authoring_complete_the_same_acquired_resource_sources() {
+fn bulk_and_convenience_authoring_complete_the_same_acquired_resources() {
     let (convenience, _) = run(Mode::Default);
     let (bulk, _) = run(Mode::BulkInput);
     let convenience = convenience.unwrap();
@@ -531,13 +505,10 @@ fn supplied_image_source_and_owner_ids_survive_host_resource_completion() {
     let scene = report.scene();
     let image = scene.images().nth(1).unwrap();
     let source = scene
-        .owner_provenance(image.metadata_owner())
+        .source_origin(image.metadata_owner())
         .unwrap()
-        .next()
         .unwrap();
-    let ProvenanceKindRef::Source(source) = source.kind() else {
-        panic!("fine image source")
-    };
+    assert_eq!(scene.source_identity_count(), 1);
     assert_eq!(source.index(), 0, "producer source IDs must not shift");
     assert_eq!(source.resource().index(), 2);
     assert_eq!(
@@ -548,6 +519,10 @@ fn supplied_image_source_and_owner_ids_survive_host_resource_completion() {
         }
     );
     assert_eq!(image.encoded_bytes(), IMAGE);
+    assert_eq!(
+        source.content_digest(),
+        Some((DigestAlgorithm::Sha256, Sha256::digest(IMAGE).as_slice()))
+    );
     let metadata: Vec<_> = source.metadata_entries().collect();
     assert_eq!(metadata.len(), 1);
     assert_eq!(metadata[0].key(), "fixture:temperature");
@@ -607,7 +582,7 @@ fn registered_and_explicit_resource_tables_cannot_be_mixed_or_renumbered() {
 }
 
 #[test]
-fn default_sources_do_not_make_invalid_source_metadata_valid() {
+fn resource_completion_does_not_make_invalid_source_metadata_valid() {
     let (failure, observation) = run(Mode::InvalidMetadataSource);
     let failure = failure.unwrap_err().into_operation_failure().unwrap();
     let expected = SceneValidationError::MetadataSourceOutOfRange {

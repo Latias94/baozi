@@ -91,10 +91,6 @@ fn unselected_payloads_are_scope_omissions() -> TestResult<()> {
         .scene()
         .capture_snapshot(SceneSnapshotLimits::try_new(32 * 1024, 256, 1_000_000)?)?;
     assert_eq!(snapshot.profile_source_count(), 3);
-    assert_eq!(snapshot.profile_provenance_node_count(), 4);
-    assert_eq!(snapshot.profile_operation_count(), 1);
-    assert_eq!(snapshot.profile_evidence_count(), 1);
-    assert_eq!(snapshot.profile_parent_reference_count(), 2);
     Ok(())
 }
 
@@ -111,6 +107,19 @@ fn same_names_with_different_source_ordinals_change_the_retained_profile() -> Te
             GltfTestOptions::memory(),
         )?;
         assert!(diagnostics.is_empty());
+        let node = report
+            .scene()
+            .nodes()
+            .find(|node| node.name() == Some("same"))
+            .unwrap();
+        let source = report
+            .scene()
+            .source_origin(node.metadata_owner())?
+            .unwrap();
+        assert_eq!(
+            common::structural_locator(source.locator()).map(common::source_coordinates),
+            Some((baozi_core::SourceObjectKind::Node, None, selected_node))
+        );
         assert_eq!(
             report
                 .scene()
@@ -124,7 +133,6 @@ fn same_names_with_different_source_ordinals_change_the_retained_profile() -> Te
             .capture_snapshot(SceneSnapshotLimits::try_new(32 * 1024, 256, 1_000_000)?)?;
         assert_eq!(snapshot.profile_resource_count(), 1);
         assert_eq!(snapshot.profile_source_count(), 3);
-        assert_eq!(snapshot.profile_provenance_node_count(), 4);
         digests.push(snapshot.digest());
     }
     assert_ne!(digests[0], digests[1]);
@@ -153,8 +161,7 @@ fn glb_raw_source_ranges_survive_in_the_canonical_profile() -> TestResult<()> {
 }
 
 #[test]
-fn generated_root_and_implicit_sampler_keep_durable_operations_and_source_parents() -> TestResult<()>
-{
+fn sampler_defaults_keep_explicit_state_and_only_authored_origins() -> TestResult<()> {
     use baozi_import::SourceScopeEntityKind;
 
     for implicit_sampler in [false, true] {
@@ -176,31 +183,28 @@ fn generated_root_and_implicit_sampler_keep_durable_operations_and_source_parent
             common::sidecar_options(),
         )?;
         assert!(diagnostics.is_empty());
-        let snapshot = report
-            .scene()
-            .capture_snapshot(SceneSnapshotLimits::try_new(32 * 1024, 256, 1_000_000)?)?;
-        let operations = 1 + usize::from(implicit_sampler);
-        assert_eq!(snapshot.profile_operation_count(), operations);
-        assert_eq!(snapshot.profile_evidence_count(), operations);
+        let scene = report.scene();
+        assert_eq!(scene.root_count(), 1);
+        let sampler = scene.samplers().next().unwrap();
+        if implicit_sampler {
+            assert_eq!(
+                sampler.state(),
+                baozi_import::authoring::SamplerState::CANONICAL_DEFAULT
+            );
+        }
+        assert_eq!(sampler.is_implicit_default(), implicit_sampler);
         assert_eq!(
-            snapshot.profile_provenance_node_count(),
-            snapshot.profile_source_count() + operations
+            scene.source_origin(sampler.metadata_owner())?.is_none(),
+            implicit_sampler
         );
-        // Four View-to-Buffer and four Accessor-to-View dependencies are shared once.
-        // Root: document + selected scene. Default sampler: document + referencing texture.
-        assert_eq!(
-            snapshot.profile_parent_reference_count(),
-            (operations * 2 + 8) as u64
-        );
-        assert_eq!(
-            report
-                .scene()
-                .provenance_nodes()
-                .filter(|node| matches!(node.kind(), baozi_core::ProvenanceKindRef::Operation(_)))
-                .map(|node| node.parents().len())
-                .sum::<usize>(),
-            operations * 2
-        );
+        if !implicit_sampler {
+            let source = scene.source_origin(sampler.metadata_owner())?.unwrap();
+            assert!(
+                common::structural_locator(source.locator()).is_some_and(|locator| locator.kind()
+                    == baozi_core::SourceObjectKind::Sampler
+                    && locator.index() == 0)
+            );
+        }
         assert_eq!(report.scene().sampler_count(), 1);
         assert_eq!(
             report

@@ -1,8 +1,8 @@
 mod common;
 
 use baozi_core::{
-    ColorInterpretation, MetadataOwnerRef, MetadataValueRef, ProvenanceKindRef,
-    SceneSnapshotLimits, SourceObjectKind, TextureBlendOperation, TextureChannel, TextureRole,
+    ColorInterpretation, MetadataOwnerRef, MetadataValueRef, SceneSnapshotLimits, SourceObjectKind,
+    TextureBlendOperation, TextureChannel, TextureRole,
 };
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
@@ -394,17 +394,13 @@ fn sparse_selected_material_ranges_preserve_all_ten_slots_and_shared_resources()
         trailing.texture().sampler().state()
     );
     assert_eq!(first.image().encoded_bytes(), triangle_png());
-    for (material, source_index, texture_index) in [(materials[0], 0, 0), (materials[2], 3, 1)] {
+    for (material, source_index) in [(materials[0], 0), (materials[2], 3)] {
         for binding in material.bindings() {
-            for (kind, index) in [
-                (SourceObjectKind::Material, source_index),
-                (SourceObjectKind::Texture, texture_index),
-            ] {
-                assert!(scene.owner_provenance(binding.metadata_owner())?.any(|node| {
-                    matches!(node.kind(), ProvenanceKindRef::Source(source)
-                        if structural_locator(source.locator()).map(source_coordinates) == Some((kind, None, index)))
-                }));
-            }
+            let source = scene.source_origin(binding.metadata_owner())?.unwrap();
+            assert_eq!(
+                structural_locator(source.locator()).map(source_coordinates),
+                Some((SourceObjectKind::Material, None, source_index))
+            );
         }
     }
     let scope = report.source_scope_record().unwrap();
@@ -796,7 +792,8 @@ fn omitted_invalid_sheen_and_nested_references_do_not_acquire_resources() -> Tes
 }
 
 #[test]
-fn exact_sheen_texture_and_transform_extras_keep_provenance_in_json_and_glb() -> TestResult<()> {
+fn exact_sheen_texture_and_transform_extras_keep_source_ownership_in_json_and_glb() -> TestResult<()>
+{
     let raw = r#"{ "label" : "\u0062", "number": 4.500e+02, "extensions":{"VENDOR_data":{}} }"#;
     let material = format!(
         r#"{{"name":"Cloth","extras":{{"parent":true}},"extensions":{{"KHR_materials_sh\u0065en":{{"sheenColorFactor":[0.25,0.5,0.75],"extras":{raw},"sheenColorTexture":{{"index":0,"extras":null,"extensions":{{"KHR_texture_transform":{{"extras":[1]}}}}}},"sheenRoughnessTexture":{{"index":0,"extras":{{}},"extensions":{{"KHR_texture_transform":{{"extras":[]}}}}}}}}}}}}"#
@@ -854,7 +851,7 @@ fn exact_sheen_texture_and_transform_extras_keep_provenance_in_json_and_glb() ->
             assert_eq!(payload, expected.as_bytes());
         }
         for binding in scene.materials().next().unwrap().bindings() {
-            assert!(scene.owner_provenance(binding.metadata_owner())?.any(|node| matches!(node.kind(), ProvenanceKindRef::Source(candidate) if candidate == source)));
+            assert_eq!(scene.source_origin(binding.metadata_owner())?, Some(source));
         }
     }
     Ok(())

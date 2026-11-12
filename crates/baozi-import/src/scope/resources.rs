@@ -12,7 +12,6 @@ use crate::{MeteredOpaqueAllowance, MeteredVec, SnapshotDigest};
 pub(crate) struct AuthoringResource<'session> {
     pub(crate) identity: AuthoringResourceIdentity<'session>,
     pub(crate) snapshot: Arc<SharedDependencySnapshot>,
-    pub(crate) digest: SnapshotDigest,
 }
 
 pub(crate) struct AuthoringResourceIdentity<'session> {
@@ -29,8 +28,8 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
     /// dense IDs starting at one, in first-registration order. Repeated references to the same
     /// cached snapshot return the same ID. The snapshot must belong to this parse session.
     ///
-    /// Submission supplies resource rows, transient bytes and default source provenance. Do not
-    /// also supply an explicit resource or snapshot table; finer source and owner rows may refer
+    /// Submission supplies resource rows and transient bytes. Do not
+    /// also supply an explicit resource or snapshot table; direct source and origin rows may refer
     /// to these IDs without being renumbered. Logical paths remain session-opaque identities.
     pub fn resource(
         &mut self,
@@ -97,7 +96,6 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
             AuthoringResource {
                 identity,
                 snapshot: Arc::clone(snapshot),
-                digest,
             },
         )?;
         Ok(id)
@@ -106,7 +104,6 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
     pub(crate) fn complete_authoring(
         &mut self,
         input: SceneAuthoringBatch<'_>,
-        format: &baozi_core::FormatId,
         digest: SnapshotDigest,
     ) -> ParseResult<()> {
         // Local ownership permits borrowing snapshot bytes while completion mutates the context.
@@ -115,7 +112,6 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
         let result = crate::authoring::completion::submit(
             self,
             input,
-            format,
             digest,
             resources.as_ref().map_or(&[], MeteredVec::as_slice),
         );

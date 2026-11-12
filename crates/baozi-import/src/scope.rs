@@ -11,9 +11,8 @@ use crate::dependency::{
 use crate::descriptor::TextDecodingMode;
 use crate::diagnostic::{
     DiagnosticByteRange, DiagnosticCause, DiagnosticCode, DiagnosticDetailSink,
-    DiagnosticDropReason, DiagnosticLineColumn, DiagnosticPrepareCause, DiagnosticSeverity,
-    DiagnosticSink, DiagnosticSource, PreparedDiagnostic, TextDiagnosticLocation,
-    valid_diagnostic_code,
+    DiagnosticLineColumn, DiagnosticPrepareCause, DiagnosticSeverity, DiagnosticSink,
+    DiagnosticSource, PreparedDiagnostic, TextDiagnosticLocation, valid_diagnostic_code,
 };
 use crate::error::{
     BoundedFormatFailureDetailSink, FormatFailureDetailCause, FormatFailureEnvelope,
@@ -36,8 +35,8 @@ use crate::resource_graph::{
     unavailable_disposition,
 };
 use crate::source_scope::{
-    FinalizedSourceScopeRecord, LiveSourceScopeRecord, SourceScopeEntityKind,
-    SourceScopeRecordBuilder, SourceScopeSelectionOutcome, SourceScopeSelectionRequest,
+    FinalizedSourceScopeRecord, SourceScopeEntityKind, SourceScopeRecord, SourceScopeRecordBuilder,
+    SourceScopeSelectionOutcome, SourceScopeSelectionRequest,
 };
 use crate::store::{ImportStoreReservation, ImportStoreSessionOwner, scene_validation_limits};
 use baozi_core::__scene_integration::integration::SceneConstruction;
@@ -241,7 +240,7 @@ pub struct ParseContext<'session, 'inv: 'session> {
     resource_graph: &'session RefCell<ResourceGraph>,
     optional_dependency_evidence: &'session RefCell<AccountedVec<OptionalDependencyEvidence>>,
     loss_evidence: &'session RefCell<AccountedVec<ImportLossEvidence>>,
-    source_scope_record: &'session RefCell<Option<LiveSourceScopeRecord>>,
+    source_scope_record: &'session RefCell<Option<SourceScopeRecord>>,
     format_failure_storage: &'session RefCell<FailureEvidenceStorage>,
     dependency_failure: RefCell<Option<DependencyResolutionContext>>,
     dependency_failure_context: RefCell<Option<DependencyFailureContext>>,
@@ -276,7 +275,7 @@ pub(crate) struct ParseContextParts<'session, 'inv: 'session> {
     pub resource_graph: &'session RefCell<ResourceGraph>,
     pub optional_dependency_evidence: &'session RefCell<AccountedVec<OptionalDependencyEvidence>>,
     pub loss_evidence: &'session RefCell<AccountedVec<ImportLossEvidence>>,
-    pub source_scope_record: &'session RefCell<Option<LiveSourceScopeRecord>>,
+    pub source_scope_record: &'session RefCell<Option<SourceScopeRecord>>,
     pub format_failure_storage: &'session RefCell<FailureEvidenceStorage>,
     pub terminal: &'session RefCell<Option<ScopeAbortCause>>,
 }
@@ -304,10 +303,6 @@ impl PreparedDiagnosticEvent {
 
     const fn stored_bytes(&self) -> u64 {
         self.prepared.stored_bytes()
-    }
-
-    const fn drop_reason(&self) -> Option<DiagnosticDropReason> {
-        self.prepared.drop_reason()
     }
 
     fn can_commit_to(&self, diagnostics: &DiagnosticSink) -> bool {
@@ -452,8 +447,7 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
             })?
             .primary_content_digest()
             .map_err(|cause| latch_abort(self.terminal, cause.into_scope_cause()))?;
-        let format = self.entry.descriptor().id().clone();
-        self.complete_authoring(input, &format, content_digest)
+        self.complete_authoring(input, content_digest)
     }
 
     pub(crate) fn publish_scene(&mut self, input: SceneAuthoringBatch<'_>) -> ParseResult<()> {
@@ -522,20 +516,12 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
         self.views.source
     }
 
-    pub const fn loss_policy(&self) -> LossPolicy {
-        self.views.loss_policy
-    }
-
     pub fn diagnostic_source(&self) -> DiagnosticSource<'session> {
         DiagnosticSource::new(
             self.views.primary_authority.clone(),
             self.views.source,
             self.views.bytes,
         )
-    }
-
-    pub fn limits(&self) -> &'session ResourceLimits {
-        self.views.limits
     }
 
     #[cfg(test)]
@@ -752,20 +738,6 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
             return failure;
         }
         self.abort(ScopeAbortCause::Allocation { resource })
-    }
-
-    /// Enforces one format-local bound that has no aggregate ledger dimension.
-    pub fn enforce_resource_limit(
-        &self,
-        resource: &'static str,
-        attempted: u64,
-        limit: u64,
-    ) -> ParseResult<()> {
-        self.preflight_active()?;
-        if attempted <= limit {
-            return Ok(());
-        }
-        Err(self.abort(ScopeAbortCause::ResourceLimit { resource, limit }))
     }
 
     /// Reports a checked-arithmetic overflow as an already-proven resource-limit failure.
@@ -1021,113 +993,24 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
         &mut self,
         finalized: FinalizedSourceScopeRecord<'session>,
     ) -> ParseResult<()> {
-        let diagnostics = self.views.diagnostics;
-        let loss_evidence = self.views.loss_evidence;
         let source_scope_record = self.views.source_scope_record;
-
         self.preflight_active()?;
         if !finalized.is_issued_by(self.views.issuer) {
             return Err(self.abort(ScopeAbortCause::DescriptorContract {
                 code: "source-scope-record-owner-mismatch",
             }));
         }
-        let mut source_scope_slot = source_scope_record
+        let mut slot = source_scope_record
             .try_borrow_mut()
             .map_err(|_| self.reentrant_capability_failure())?;
-        if source_scope_slot.is_some() {
+        if slot.is_some() {
             return Err(self.abort(ScopeAbortCause::DescriptorContract {
                 code: "source-scope-record-already-submitted",
             }));
         }
-
         self.source_scope_charge_attempted(ImportDimension::SourceScopeRecordCount, 1)?;
-        let record = finalized.into_record();
-        if !record.is_collapsed() {
-            self.source_scope_charge_consumed(ImportDimension::SourceScopeRecordCount, 1)?;
-            *source_scope_slot = Some(record);
-            return Ok(());
-        }
-
-        let code = DiagnosticCode::new("baozi.source_scope_details_collapsed").map_err(|_| {
-            self.abort(ScopeAbortCause::DescriptorContract {
-                code: "source-scope-collapse-code-invalid",
-            })
-        })?;
-        let diagnostic_source = self.diagnostic_source();
-        let loss = self.prepare_loss_evidence(
-            ImportLossKind::ProvenanceEvidenceLoss,
-            ImportLossSubject::SourceScopeDetails,
-            code,
-            &diagnostic_source,
-            None,
-            ImportLossDisposition::Applied,
-        )?;
-        let diagnostic = self.prepare_diagnostic_event(
-            DiagnosticEventMetadata {
-                severity: DiagnosticSeverity::Warning,
-                code,
-                phase: ImportProgressPhase::Normalize,
-                source: self.views.source,
-                byte_range: None,
-                line_column: None,
-                object_path: None,
-            },
-            |details| {
-                details.unsigned("detail_count", record.collapsed_detail_count());
-                details.unsigned("detail_bytes", record.collapsed_detail_bytes());
-            },
-            format_args!("source-scope details were collapsed after explicit caller authority"),
-        )?;
-        if let Some(reason) = diagnostic.drop_reason() {
-            self.discard_diagnostic_event(diagnostic)?;
-            drop(loss);
-            let (resource, limit) = match reason {
-                DiagnosticDropReason::CountLimit => (
-                    "source-scope-collapse-diagnostic-count",
-                    self.views.limits.max_diagnostics,
-                ),
-                DiagnosticDropReason::StoredByteLimit => (
-                    "source-scope-collapse-diagnostic-bytes",
-                    self.views.limits.max_diagnostic_bytes,
-                ),
-            };
-            return Err(self.abort(ScopeAbortCause::ResourceLimit { resource, limit }));
-        }
-
-        let mut loss_evidence = match loss_evidence.try_borrow_mut() {
-            Ok(evidence) => evidence,
-            Err(_) => {
-                self.discard_diagnostic_event(diagnostic)?;
-                drop(loss);
-                return Err(self.reentrant_capability_failure());
-            }
-        };
-        let mut diagnostics = match diagnostics.try_borrow_mut() {
-            Ok(diagnostics) => diagnostics,
-            Err(_) => {
-                drop(loss_evidence);
-                self.discard_diagnostic_event(diagnostic)?;
-                drop(loss);
-                return Err(self.reentrant_capability_failure());
-            }
-        };
-        if !loss_evidence.has_slots(1) || !diagnostic.can_commit_to(&diagnostics) {
-            diagnostic.discard(&mut diagnostics);
-            drop(loss);
-            return Err(self.abort(ScopeAbortCause::DescriptorContract {
-                code: "source-scope-publication-capacity-not-admitted",
-            }));
-        }
-        if let Err(failure) =
-            self.charge_source_scope_bundle_consumed(loss.stored_bytes, diagnostic.stored_bytes())
-        {
-            diagnostic.discard(&mut diagnostics);
-            drop(loss);
-            return Err(failure);
-        }
-        loss_evidence.push_reserved_infallible(loss.evidence);
-        diagnostic.commit_infallible(&mut diagnostics);
-        *source_scope_slot = Some(record);
+        self.source_scope_charge_consumed(ImportDimension::SourceScopeRecordCount, 1)?;
+        *slot = Some(finalized.into_record());
         Ok(())
     }
 
@@ -1614,16 +1497,6 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
                 (ImportDimension::DiagnosticBytes, stored_bytes),
             ])
             .map_err(|cause| self.abort(cause.into_scope_abort_cause()))
-    }
-
-    fn discard_diagnostic_event(&self, event: PreparedDiagnosticEvent) -> ParseResult<()> {
-        let diagnostics = self.views.diagnostics;
-
-        let mut diagnostics = diagnostics
-            .try_borrow_mut()
-            .map_err(|_| self.reentrant_capability_failure())?;
-        event.discard(&mut diagnostics);
-        Ok(())
     }
 
     fn reserve_diagnostic_scratch_cause(
@@ -2902,9 +2775,9 @@ impl ParseServices<'_, '_, '_> {
         self.abort(cause)
     }
 
-    pub(crate) fn source_scope_charge_batch(
+    pub(crate) fn source_scope_charge_batch<const N: usize>(
         &mut self,
-        charges: &[(ImportDimension, u64); 2],
+        charges: &[(ImportDimension, u64); N],
     ) -> ParseResult<()> {
         self.preflight_active()?;
         self.store
@@ -2931,23 +2804,6 @@ impl ParseServices<'_, '_, '_> {
         self.preflight_active()?;
         self.store
             .charge_consumed(dimension, amount)
-            .map_err(|cause| self.abort(cause.into_scope_abort_cause()))
-    }
-
-    fn charge_source_scope_bundle_consumed(
-        &mut self,
-        loss_bytes: u64,
-        diagnostic_bytes: u64,
-    ) -> ParseResult<()> {
-        self.preflight_active()?;
-        self.store
-            .charge_consumed_batch(&[
-                (ImportDimension::DiagnosticCount, 1),
-                (ImportDimension::DiagnosticBytes, diagnostic_bytes),
-                (ImportDimension::LossEvidenceCount, 1),
-                (ImportDimension::LossEvidenceBytes, loss_bytes),
-                (ImportDimension::SourceScopeRecordCount, 1),
-            ])
             .map_err(|cause| self.abort(cause.into_scope_abort_cause()))
     }
 

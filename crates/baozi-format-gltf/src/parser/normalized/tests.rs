@@ -1,14 +1,14 @@
 use super::*;
 use crate::parser::model::{AttributeStorage, LogicalMeshStorage, PrimitiveStorage};
-use crate::parser::{ContentError, owned_name};
+use crate::parser::{ContentError, animation, owned_name};
 use crate::source_map::{GltfSourceMap, SourceEntityKind};
-use baozi_import::ParseContext;
 use baozi_import::{
     DetectionOutcome, DetectionResult, DetectionScope, Format, FormatDescriptor, FormatSelection,
     ImportConfigOverlay, ImportOperationControl, ImportRequest, ImportRequestLayer,
     OptionCompileLimits, ParseResult, Probe, ReadConfidence, ReadHint, RegistryBuildLimits,
     RegistryBuilder, SourceObjectLocatorRef,
 };
+use baozi_import::{MeteredVec, ParseContext};
 use baozi_io::{AssetPath, MemoryAssetIo};
 use std::sync::Arc;
 
@@ -20,7 +20,7 @@ enum FixtureFault {
     #[default]
     None,
     MissingNodeSource,
-    MissingNodeOwner,
+    MissingNodeOrigin,
     InspectSourceMap,
     Light,
 }
@@ -82,7 +82,7 @@ fn build_fixture<'scope>(
     scope: &mut ParseContext<'scope, '_>,
     fault: FixtureFault,
 ) -> Result<NormalizedGltf<'scope>> {
-    use source_profile::{DOCUMENT, OwnerSourceRun, SelectedSourceProfile, entity};
+    use source_profile::{DOCUMENT, SelectedSourceProfile, entity};
     let map = GltfSourceMap::from_primary_for_test(scope)?;
     if matches!(fault, FixtureFault::InspectSourceMap) {
         inspect_source_inventory(scope, &map)?;
@@ -106,43 +106,25 @@ fn build_fixture<'scope>(
         inventory.contains(&id)
             && !(matches!(fault, FixtureFault::MissingNodeSource) && id == node_source)
     })?;
-    let mut run = OwnerSourceRun::new(scope)?;
-    let suspended = OwnerSourceRun::new(scope)?;
-    for (owner, identities) in [
-        (ProfileOwner::Scene, &[DOCUMENT][..]),
-        (ProfileOwner::SyntheticRoot, &[DOCUMENT][..]),
-        (ProfileOwner::Node(NodeLocalId::new(0)), &[node_source][..]),
-        (ProfileOwner::LogicalMesh(0), &[mesh_source][..]),
-        (ProfileOwner::Primitive(0), &[primitive_source][..]),
-        (
-            ProfileOwner::Attribute(0),
-            &[primitive_source, position_source][..],
-        ),
-        (
-            ProfileOwner::MeshInstance(0),
-            &[node_source, mesh_source][..],
-        ),
-        (ProfileOwner::MorphDefinition(0), &[mesh_source][..]),
-        (
-            ProfileOwner::MorphDelta(0),
-            &[primitive_source, delta_source][..],
-        ),
+    for (owner, source) in [
+        (ProfileOwner::Node(NodeLocalId::new(0)), node_source),
+        (ProfileOwner::LogicalMesh(0), mesh_source),
+        (ProfileOwner::Primitive(0), primitive_source),
+        (ProfileOwner::Attribute(0), position_source),
+        (ProfileOwner::MeshInstance(0), node_source),
+        (ProfileOwner::MorphDefinition(0), mesh_source),
+        (ProfileOwner::MorphDelta(0), delta_source),
     ] {
-        if matches!(fault, FixtureFault::MissingNodeOwner)
+        if matches!(fault, FixtureFault::MissingNodeOrigin)
             && owner == ProfileOwner::Node(NodeLocalId::new(0))
         {
             continue;
         }
-        for &source in identities {
-            sources.link(scope, &mut run, owner, source)?;
-        }
-        sources.complete_owner(scope, &mut run, owner)?;
+        sources.declare_origin(scope, 1, owner, source)?;
     }
     if matches!(fault, FixtureFault::Light) {
-        sources.link(scope, &mut run, ProfileOwner::Light(0), light_source)?;
-        sources.complete_owner(scope, &mut run, ProfileOwner::Light(0))?;
+        sources.declare_origin(scope, 1, ProfileOwner::Light(0), light_source)?;
     }
-    sources.finish(scope, &run, &suspended)?;
     let positions = AttributeStorage {
         semantic: AttributeSemantic::Position,
         lanes: 3,
@@ -150,7 +132,6 @@ fn build_fixture<'scope>(
             scope,
             &[0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0, 0.0],
         )?),
-        provenance: AccessorSources::ROOT,
     };
     let primitive = PrimitiveStorage {
         topology: GeometryTopologyAuthoring::TriangleList,
@@ -160,8 +141,6 @@ fn build_fixture<'scope>(
         attributes: one(scope, positions)?,
         influence_offsets: values(scope, &[])?,
         influences: values(scope, &[])?,
-        provenance_offset: 0,
-        provenance_count: 1,
     };
     let appearance = AppearanceStorage {
         images: scope.vec("fixture-images"),
@@ -169,9 +148,7 @@ fn build_fixture<'scope>(
         encoded_image_payloads: scope.vec("fixture-images"),
         samplers: scope.vec("fixture-samplers"),
         sampler_names: scope.vec("fixture-sampler-names"),
-        sampler_provenance: values(scope, &[])?,
         textures: scope.vec("fixture-textures"),
-        texture_provenance: values(scope, &[])?,
         texture_names: scope.vec("fixture-texture-names"),
         bindings: scope.vec("fixture-bindings"),
         materials: scope.vec("fixture-materials"),
@@ -190,7 +167,6 @@ fn build_fixture<'scope>(
     let geometry = GeometryStorage {
         logical_meshes: one(scope, mesh)?,
         logical_mesh_ids: values(scope, &[Some(LogicalMeshLocalId::new(0))])?,
-        primitive_provenance: values(scope, &[0])?,
     };
     let nodes = NodeStorage {
         roots: values(scope, &[node_id])?,
@@ -242,13 +218,11 @@ fn build_fixture<'scope>(
             let argument_0 = morph::MorphDeltaStorage {
                 semantic: MorphDeltaSemantic::Position,
                 values: values(scope, &[0.0, 0.0, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 3.0])?,
-                provenance: AccessorSources::ROOT,
             };
             one(scope, argument_0)
         }?,
     };
     Ok(NormalizedGltf {
-        selection_request: SourceScopeSelectionRequest::DocumentDefault,
         sources,
         appearance,
         geometry,
@@ -333,7 +307,7 @@ fn import_fixture(
 }
 
 #[test]
-fn hand_built_light_reaches_spatial_authoring_and_root_definition_provenance()
+fn hand_built_light_reaches_spatial_authoring_and_direct_source_origin()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     // The light payload deliberately has no decoder meaning; this seam submits the owned model.
     let primary = br#"{"fixture":true,"nodes":[{}],"meshes":[{"primitives":[{}]}],"accessors":[{},{}],"extensions":{"KHR_lights_punctual":{"lights":[{"fixture":true}]}}}"#;
@@ -350,14 +324,13 @@ fn hand_built_light_reaches_spatial_authoring_and_root_definition_provenance()
     let offset = std::str::from_utf8(primary)?
         .find(r#"{"fixture":true}]}}"#)
         .unwrap();
-    assert!(scene.owner_provenance(light.metadata_owner())?.any(|node| {
-        matches!(node.kind(), baozi_core::ProvenanceKindRef::Source(source)
-            if matches!(source.locator(), SourceObjectLocatorRef::Structural(locator)
-                if locator.kind() == SourceObjectKind::Light
-                    && locator.parent_index().is_none()
-                    && locator.index() == 0
-                    && locator.byte_range() == (offset as u64..offset as u64 + 16)))
-    }));
+    let source = scene.source_origin(light.metadata_owner())?.unwrap();
+    assert!(
+        matches!(source.locator(), SourceObjectLocatorRef::Structural(locator)
+        if locator.kind() == SourceObjectKind::Light
+            && locator.parent_index().is_none() && locator.index() == 0
+            && locator.byte_range() == (offset as u64..offset as u64 + 16))
+    );
     Ok(())
 }
 
@@ -421,22 +394,16 @@ fn canonical_authoring_accepts_a_hand_built_model_without_a_decoder()
     )?)?;
     assert_eq!(snapshot.profile_resource_count(), 1);
     assert_eq!(snapshot.profile_source_count(), 6);
-    assert_eq!(snapshot.profile_provenance_node_count(), 7);
-    assert_eq!(snapshot.profile_operation_count(), 1);
-    assert_eq!(snapshot.profile_evidence_count(), 1);
-    assert_eq!(snapshot.profile_parent_reference_count(), 1);
-    assert_eq!(snapshot.profile_attachment_count(), 19);
     Ok(())
 }
 
 #[test]
-fn normalized_authoring_rejects_missing_required_source_ranges_and_owner_links()
+fn normalized_authoring_rejects_missing_declared_source_ranges()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     let missing_source = br#"{"fixture":true,"meshes":[{"primitives":[{}]}],"accessors":[{},{}]}"#;
     for (primary, fault) in [
         (missing_source.as_slice(), FixtureFault::None),
         (FIXTURE_PRIMARY, FixtureFault::MissingNodeSource),
-        (FIXTURE_PRIMARY, FixtureFault::MissingNodeOwner),
     ] {
         let result = import_fixture(primary, fault)?;
         assert!(
@@ -451,7 +418,7 @@ fn inspect_source_inventory(
     scope: &mut ParseContext<'_, '_>,
     map: &GltfSourceMap<'_>,
 ) -> Result<()> {
-    use source_profile::{DOCUMENT, OwnerSourceRun, SelectedSourceProfile, entity};
+    use source_profile::{DOCUMENT, SelectedSourceProfile, entity};
     let mut sources = SelectedSourceProfile::from_source_map(scope, map, |id| {
         id.kind != SourceEntityKind::Node || id.source_index < 2
     })?;
@@ -526,50 +493,17 @@ fn inspect_source_inventory(
             raw_base + offset as u64..raw_base + (offset + node_text.len()) as u64
         );
     }
-    let mut run = OwnerSourceRun::new(scope)?;
-    let suspended = OwnerSourceRun::new(scope)?;
-    let owner = ProfileOwner::Node(NodeLocalId::new(1));
-    sources.link(scope, &mut run, owner, node_one)?;
-    sources.complete_owner(scope, &mut run, owner)?;
-    let owner = ProfileOwner::Node(NodeLocalId::new(0));
-    sources.link(scope, &mut run, owner, node_zero)?;
-    sources.link(scope, &mut run, owner, node_zero)?;
-    sources.complete_owner(scope, &mut run, owner)?;
-    sources.finish(scope, &run, &suspended)?;
-    assert_eq!(sources.link_count(), 2);
-    let ordinal = sources.for_owner(scope, owner)?[0];
-    assert_eq!(sources.source(scope, ordinal)?.id, node_zero);
-    assert_ne!(
-        sources.source_index(scope, 1, node_zero)?,
-        sources.source_index(scope, 1, node_one)?
-    );
-    let mut owners = scope.vec("fixture-source-order-owners");
-    let mut provenance = scope.vec("fixture-source-order-values");
-    push_owner_sources(
-        scope,
-        &mut owners,
-        &mut provenance,
-        &sources,
-        3,
-        owner,
-        [0, 1, 2],
-    )?;
-    let other = ProfileOwner::Node(NodeLocalId::new(1));
-    push_owner_sources(
-        scope,
-        &mut owners,
-        &mut provenance,
-        &sources,
-        3,
-        other,
-        [0, 2],
-    )?;
+    sources.declare_origin(scope, 3, ProfileOwner::Node(NodeLocalId::new(0)), node_zero)?;
+    sources.declare_origin(scope, 3, ProfileOwner::Node(NodeLocalId::new(1)), node_one)?;
+    assert_eq!(sources.origins().len(), 2);
     assert_eq!(
-        provenance.as_slice(),
-        [0, 1, 2, 3, 0, 2, 4].map(ProvenanceLocalId::new)
+        sources.origins()[0].source(),
+        SourceIdentityLocalId::new(sources.source_index(scope, 3, node_zero)?)
     );
-    assert_eq!(owners.as_slice()[0].provenance_count, 4);
-    assert_eq!(owners.as_slice()[1].provenance_offset, 4);
+    assert_ne!(
+        sources.source_index(scope, 3, node_zero)?,
+        sources.source_index(scope, 3, node_one)?
+    );
     Ok(())
 }
 
@@ -602,11 +536,9 @@ fn selected_inventory_preserves_nested_parent_identity_and_glb_raw_offsets_witho
 }
 
 #[test]
-fn borrowed_source_dependencies_keep_external_prefix_sparse_base_extras_and_image_roles()
+fn direct_origins_keep_external_inventory_sparse_base_extras_and_image_roles()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
-    use baozi_core::{
-        MetadataOwnerRef, MetadataValueRef, ProvenanceKindRef, ProvenanceOperationKindRef,
-    };
+    use baozi_core::{MetadataOwnerRef, MetadataValueRef};
     let primary = serde_json::to_vec(&serde_json::json!({
         "asset": {"version": "2.0"}, "scene": 0,
         "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
@@ -660,88 +592,45 @@ fn borrowed_source_dependencies_keep_external_prefix_sparse_base_extras_and_imag
     let (scene, evidence) = report.into_parts();
     drop((evidence, io, primary, replacements));
 
-    let coordinates = |node: baozi_core::ProvenanceRef<'_>| {
-        let ProvenanceKindRef::Source(source) = node.kind() else {
-            panic!("source dependencies must remain Source nodes");
-        };
-        let SourceObjectLocatorRef::Structural(locator) = source.locator() else {
-            panic!("declaration dependencies retain primary structural locators");
-        };
-        assert_eq!(source.resource().index(), 0);
-        assert!(source.index() >= 5);
-        (locator.kind(), locator.index())
-    };
     let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
-    let direct = scene
-        .owner_provenance(primitive.positions().unwrap().metadata_owner())?
-        .collect::<Vec<_>>();
-    let accessor = direct
-        .iter()
-        .copied()
-        .find(|node| {
-            matches!(node.kind(), ProvenanceKindRef::Source(source)
-            if matches!(source.locator(), SourceObjectLocatorRef::Structural(locator)
-                if locator.kind() == SourceObjectKind::Accessor))
-        })
+    let source = scene
+        .source_origin(primitive.positions().unwrap().metadata_owner())?
         .unwrap();
-    assert_eq!(coordinates(accessor), (SourceObjectKind::Accessor, 0));
-    assert_eq!(accessor.depth(), 3);
-    assert_eq!(
-        accessor.parents().map(coordinates).collect::<Vec<_>>(),
-        vec![
-            (SourceObjectKind::BufferView, 0),
-            (SourceObjectKind::BufferView, 1),
-            (SourceObjectKind::BufferView, 2),
-        ]
+    assert!(
+        matches!(source.locator(), SourceObjectLocatorRef::Structural(locator)
+        if locator.kind() == SourceObjectKind::Accessor && locator.index() == 0)
     );
-    for (index, view) in accessor.parents().enumerate() {
-        assert_eq!(view.depth(), 2);
-        assert_eq!(view.parents().len(), 1);
-        let buffer = view.parents().next().unwrap();
-        assert_eq!(
-            coordinates(buffer),
-            (SourceObjectKind::Buffer, index as u64)
+    assert_eq!(source.resource().index(), 0);
+    assert!(source.index() >= 5);
+    for (kind, index) in [
+        (SourceObjectKind::Buffer, 0),
+        (SourceObjectKind::Buffer, 1),
+        (SourceObjectKind::Buffer, 2),
+        (SourceObjectKind::BufferView, 0),
+        (SourceObjectKind::BufferView, 1),
+        (SourceObjectKind::BufferView, 2),
+        (SourceObjectKind::BufferView, 3),
+        (SourceObjectKind::Accessor, 1),
+    ] {
+        assert!(
+            scene
+                .source_identities()
+                .any(|source| source.resource().index() == 0
+                    && matches!(source.locator(), SourceObjectLocatorRef::Structural(locator)
+                if locator.kind() == kind && locator.index() == index))
         );
-        assert_eq!(buffer.depth(), 1);
-        assert_eq!(buffer.parents().len(), 0);
     }
-    let implicit_zero = scene
-        .provenance_nodes()
-        .find(|node| {
-            matches!(node.kind(), ProvenanceKindRef::Source(source)
-            if matches!(source.locator(), SourceObjectLocatorRef::Structural(locator)
-                if locator.kind() == SourceObjectKind::Accessor && locator.index() == 1))
-        })
-        .unwrap();
-    assert_eq!(implicit_zero.parents().len(), 0);
-    assert_eq!(implicit_zero.depth(), 1);
     let images = scene.images().collect::<Vec<_>>();
-    let external_image = scene
-        .owner_provenance(images[0].metadata_owner())?
-        .collect::<Vec<_>>();
-    assert_eq!(external_image.len(), 3);
-    assert!(external_image.iter().any(|node| {
-        matches!(node.kind(), ProvenanceKindRef::Source(source)
-            if source.resource().index() == 4 && source.resource().identity() == "image.png")
-    }));
-    let embedded_image = scene
-        .owner_provenance(images[1].metadata_owner())?
-        .collect::<Vec<_>>();
-    assert_eq!(embedded_image.len(), 4);
-    let image_view = embedded_image
-        .iter()
-        .copied()
-        .find(|node| {
-            matches!(node.kind(), ProvenanceKindRef::Source(source)
-            if matches!(source.locator(), SourceObjectLocatorRef::Structural(locator)
-                if locator.kind() == SourceObjectKind::BufferView))
-        })
-        .unwrap();
-    assert_eq!(coordinates(image_view), (SourceObjectKind::BufferView, 3));
-    assert_eq!(
-        image_view.parents().map(coordinates).collect::<Vec<_>>(),
-        vec![(SourceObjectKind::Buffer, 2)]
-    );
+    for (index, image) in images.iter().enumerate() {
+        let source = scene.source_origin(image.metadata_owner())?.unwrap();
+        assert!(
+            matches!(source.locator(), SourceObjectLocatorRef::Structural(locator)
+            if locator.kind() == SourceObjectKind::Image && locator.index() == index as u64)
+        );
+    }
+    assert!(scene.source_identities().any(
+        |source| source.resource().index() == 4 && source.resource().identity() == "image.png"
+    ));
     for (kind, raw) in [
         (
             SourceObjectKind::Buffer,
@@ -769,62 +658,37 @@ fn borrowed_source_dependencies_keep_external_prefix_sparse_base_extras_and_imag
             .any(|entry| entry.key() == "org.baozi.gltf:source-name"
                 && matches!(entry.value(), MetadataValueRef::String("external")))
     );
-    let operations = scene
-        .provenance_nodes()
-        .filter_map(|node| match node.kind() {
-            ProvenanceKindRef::Operation(operation) => Some((node, operation)),
-            ProvenanceKindRef::Source(_) => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(operations.len(), 2);
-    for ((node, operation), (kind, code, digest, parents)) in operations.into_iter().zip([
-        (
-            ProvenanceOperationKindRef::Generated,
-            "org.baozi.gltf:projection-root-v1",
-            "a75232861e1b7e0e75bcb08fef6c333c6fb6800c72e71a76b2131707b68edf8e",
-            2,
-        ),
-        (
-            ProvenanceOperationKindRef::Default,
-            "org.baozi.gltf:implicit-sampler-v1",
-            "92460eb46123a64f897fea883fe3fe8cd370ef08786c8b1ab3ca88681130c026",
-            3,
-        ),
-    ]) {
-        assert_eq!(operation.kind(), kind);
-        assert_eq!(node.parents().len(), parents);
-        let actual_digest = operation
-            .options_digest()
-            .1
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
-        assert_eq!(actual_digest, digest);
-        let evidence = operation.evidence().collect::<Vec<_>>();
-        assert_eq!(evidence.len(), 1);
-        assert_eq!(evidence[0].code(), code);
-        assert_eq!(evidence[0].occurrence_count(), 1);
-        assert_eq!(evidence[0].digest(), Some(operation.options_digest()));
-    }
+    let sampler = scene.samplers().next().unwrap();
+    assert!(sampler.is_implicit_default());
+    assert!(scene.source_origin(sampler.metadata_owner())?.is_none());
     let snapshot = scene.capture_snapshot(baozi_import::SceneSnapshotLimits::try_new(
         128 * 1024,
         4096,
         1_000_000,
     )?)?;
     assert_eq!(snapshot.profile_resource_count(), 5);
-    assert_eq!(snapshot.profile_operation_count(), 2);
-    assert_eq!(snapshot.profile_parent_reference_count(), 12);
     let other = plan.read_bytes(
         AssetPath::new("different-generation.gltf")?,
         br#"{"asset":{"version":"2.0"}}"#,
         ImportOperationControl::default(),
     )?;
-    assert!(other.scene().provenance(accessor.id()).is_err());
     assert!(
-        other
-            .scene()
-            .owner_provenance(primitive.metadata_owner())
-            .is_err()
+        matches!(other.scene().source_origin(primitive.metadata_owner()),
+        Err(baozi_core::SourceOriginLookupError::GenerationMismatch { expected, actual })
+            if expected == other.scene().generation() && actual == scene.generation())
     );
+    Ok(())
+}
+
+#[test]
+fn normalized_authoring_accepts_an_owner_without_a_declared_origin()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let report = import_fixture(FIXTURE_PRIMARY, FixtureFault::MissingNodeOrigin)??;
+    let scene = report.scene();
+    let node = scene
+        .nodes()
+        .find(|node| node.name() == Some("手工节点"))
+        .unwrap();
+    assert!(scene.source_origin(node.metadata_owner())?.is_none());
     Ok(())
 }

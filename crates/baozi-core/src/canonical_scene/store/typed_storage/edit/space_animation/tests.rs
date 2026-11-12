@@ -883,114 +883,7 @@ fn correspondence_retains_unchanged_morph_signed_zero_and_the_exact_source_bindi
 }
 
 #[test]
-fn channel_selection_has_exact_work_for_mixed_targets_and_unchanged_morph_scalars() {
-    let source = mixed();
-    let conversion = mixed_conversion();
-    let expected_work = [19, 25, 19, 13, 4, 9, 6];
-    let expected_changed = [true, true, true, false, true, false, false];
-    let mut control = Control::default();
-    let allocations = allocation_counter::measure(|| {
-        // A later row must not scan the prefix or depend on an earlier query.
-        for index in [6, 2, 5, 0, 4, 1, 3] {
-            let before = control.completed;
-            assert_eq!(
-                channel_changes(&source, index, conversion, &mut control).unwrap(),
-                expected_changed[index]
-            );
-            assert_eq!(control.completed - before, expected_work[index]);
-        }
-    });
-    assert_eq!(allocations.count_total, 0);
-    assert_eq!(allocations.bytes_total, 0);
-    let aggregate = source.channels.len() as u64
-        + source.values.len() as u64
-        + source.in_tangents.len() as u64
-        + source.out_tangents.len() as u64;
-    assert_eq!(aggregate, 95);
-    assert_eq!(control.completed, aggregate);
-    assert_eq!(control.attempted, aggregate);
-    assert_eq!(control.string_completed, 0);
-
-    // Identity still compares every scalar; integration bypasses the selector
-    // entirely for pure winding/declaration operations instead of changing cost.
-    let identity = units_conversion(1.0);
-    let mut control = Control::default();
-    for index in 0..source.channels.len() {
-        assert!(!channel_changes(&source, index, identity, &mut control).unwrap());
-    }
-    assert_eq!(control.completed, aggregate);
-
-    let weights = vec![-0.0; 4_096];
-    let input = vec![f32::from_bits(1); 4_096];
-    let output = vec![f32::MAX; 4_096];
-    let source = one_channel(
-        StoredAnimationTarget::MeshInstanceMorphWeights(StoredMeshInstanceIndex(0)),
-        AnimationInterpolation::CubicSpline,
-        &[-1e100],
-        &weights,
-        Some(&input),
-        Some(&output),
-    );
-    let mut control = Control::default();
-    let allocations = allocation_counter::measure(|| {
-        assert!(!channel_changes(&source, 0, conversion, &mut control).unwrap());
-    });
-    assert_eq!(allocations.count_total, 0);
-    assert_eq!(allocations.bytes_total, 0);
-    assert_eq!(control.completed, 12_289);
-    assert_eq!(control.attempted, 12_289);
-}
-
-#[test]
-fn channel_selection_finds_late_changes_and_finishes_every_stream_after_early_changes() {
-    let conversion = units_conversion(0.5); // Q is identity and s=2.
-    for change in 0..5 {
-        let mut source = one_channel(
-            StoredAnimationTarget::NodeTranslation(StoredNodeIndex(1)),
-            AnimationInterpolation::CubicSpline,
-            &[-100.0, 100.0],
-            &[0.0; 6],
-            Some(&[0.0; 6]),
-            Some(&[0.0; 6]),
-        );
-        match change {
-            0 => {} // Every scalar is unchanged.
-            1 => source.values[5] = 7.0,
-            2 => source.in_tangents[5] = 7.0,
-            3 => source.out_tangents[5] = 7.0, // First difference is the final scalar.
-            _ => source.values[0] = 7.0,       // Still visit all 17 later scalars.
-        }
-        let mut control = Control::default();
-        assert_eq!(
-            channel_changes(&source, 0, conversion, &mut control).unwrap(),
-            change != 0,
-            "change {change}"
-        );
-        assert_eq!(control.completed, 19);
-        assert_eq!(control.attempted, 19);
-        assert_eq!(control.string_completed, 0);
-    }
-}
-
-#[test]
-fn channel_selection_still_observes_a_late_interruption_after_finding_a_change() {
-    let source = mixed();
-    let conversion = mixed_conversion();
-    // Channel 1 changes at its first value, but its last derivative must still be visited.
-    let mut control = Control {
-        reject_before: Some(24),
-        ..Control::default()
-    };
-    assert_eq!(
-        channel_changes(&source, 1, conversion, &mut control),
-        Err(24)
-    );
-    assert_eq!(control.completed, 24);
-    assert_eq!(control.attempted, 25);
-}
-
-#[test]
-fn channel_selection_does_not_hide_late_numeric_failure_behind_an_earlier_change() {
+fn numeric_preflight_reports_late_derivative_failure_after_an_earlier_changed_value() {
     let source = one_channel(
         StoredAnimationTarget::NodeTranslation(StoredNodeIndex(1)),
         AnimationInterpolation::CubicSpline,
@@ -1009,13 +902,6 @@ fn channel_selection_does_not_hide_late_numeric_failure_behind_an_earlier_change
             ..
         })
     ));
-    let mut control = Control::default();
-    assert_eq!(
-        channel_changes(&source, 0, conversion, &mut control),
-        Ok(false)
-    );
-    assert_eq!(control.completed, 19);
-    assert_eq!(control.attempted, 19);
 }
 
 #[test]

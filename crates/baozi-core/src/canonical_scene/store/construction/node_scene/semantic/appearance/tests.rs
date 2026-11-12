@@ -4,8 +4,8 @@ use crate::appearance::{
     TransmissionFactors,
 };
 use crate::canonical_scene::store::typed_storage::appearance::{
-    AppearancePayloads, AppearanceRows, StoredImage, StoredImageIndex, StoredSamplerIndex,
-    StoredTexture, StoredTextureIndex,
+    AppearancePayloads, AppearanceRows, StoredImage, StoredImageIndex, StoredSampler,
+    StoredSamplerIndex, StoredTexture, StoredTextureIndex,
 };
 use crate::image::{MipmapFilter, TexelFilter, TextureAddressMode};
 use crate::math::{Color, Vec2, Vec3};
@@ -87,14 +87,17 @@ fn fixture() -> Storage {
                     media_type: None,
                 },
             ],
-            samplers: vec![SamplerState::new(
-                TexelFilter::Nearest,
-                TexelFilter::Linear,
-                MipmapFilter::None,
-                TextureAddressMode::Repeat,
-                TextureAddressMode::MirroredRepeat,
-                TextureAddressMode::ClampToBorder,
-            )],
+            samplers: vec![StoredSampler {
+                state: SamplerState::new(
+                    TexelFilter::Nearest,
+                    TexelFilter::Linear,
+                    MipmapFilter::None,
+                    TextureAddressMode::Repeat,
+                    TextureAddressMode::MirroredRepeat,
+                    TextureAddressMode::ClampToBorder,
+                ),
+                implicit_default: false,
+            }],
             textures: vec![
                 StoredTexture {
                     image: StoredImageIndex(0),
@@ -216,7 +219,11 @@ fn selected_views_borrow_actual_rows_bytes_and_text_without_allocating() {
         assert!(last_image.media_type().is_none());
         let sampler = view.sampler_at(0).unwrap();
         assert_eq!(sampler.source_index(), 0);
-        assert_eq!(sampler.state(), storage.rows.samplers[0]);
+        assert_eq!(sampler.state(), storage.rows.samplers[0].state);
+        assert_eq!(
+            sampler.is_implicit_default(),
+            storage.rows.samplers[0].implicit_default
+        );
         let texture = view.texture_at(1).unwrap();
         assert_eq!(
             (texture.source_index(), texture.image(), texture.sampler()),

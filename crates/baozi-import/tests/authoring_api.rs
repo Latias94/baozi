@@ -1,7 +1,7 @@
 use baozi_import::authoring::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, DeformationAuthoringBatch,
-    GeometryAuthoringBatch, LineageAuthoringBatch, MetadataAuthoringBatch, NodeAuthoringBatch,
-    Presence, ProfileAuthoringBatch, SceneAuthoringBatch, SceneSpace, SpatialAuthoringBatch,
+    GeometryAuthoringBatch, MetadataAuthoringBatch, NodeAuthoringBatch, Presence,
+    ProfileAuthoringBatch, SceneAuthoringBatch, SceneSpace, SpatialAuthoringBatch,
 };
 use baozi_import::{ParseContext, ParseResult};
 
@@ -15,10 +15,7 @@ fn custom_importers_receive_one_authority_free_authoring_surface() {
         GeometryAuthoringBatch::empty(),
         DeformationAuthoringBatch::empty(),
         AnimationAuthoringBatch::empty(),
-        ProfileAuthoringBatch::new(
-            LineageAuthoringBatch::new(&[], &[], &[], &[]),
-            MetadataAuthoringBatch::empty(),
-        ),
+        ProfileAuthoringBatch::new(&[], &[], MetadataAuthoringBatch::empty()),
     );
 
     fn accepts_input(_: SceneAuthoringBatch<'_>) {}

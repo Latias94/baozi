@@ -210,7 +210,6 @@ fn run(
         scene,
         edits,
         mappings.scratch(),
-        OptionsDigest::sha256([91; 32]),
         SceneValidationLimits::default(),
     );
     let candidate = match build_direct_scene_edit(transaction, &mut operation, evidence_dimension) {
@@ -347,7 +346,6 @@ fn evidence_writer_charges_actual_typed_rows_and_preserves_cancelled_copy_prefix
                     &input,
                     &edits,
                     mappings.scratch(),
-                    OptionsDigest::sha256([92; 32]),
                     SceneValidationLimits::default(),
                 )
                 .build(execution)
@@ -707,7 +705,7 @@ fn implicit_defaults_are_shared_and_read_after_selected_normal_edits_release_the
 }
 
 #[test]
-fn selected_unchanged_fan_and_empty_list_keep_source_lineage_and_final_identity() {
+fn selected_unchanged_fan_and_empty_list_keep_topology_and_final_identity() {
     let factory = test_factory();
     let account = test_account(&factory, 2048);
     let source = source(account, false, false);
@@ -742,9 +740,6 @@ fn selected_unchanged_fan_and_empty_list_keep_source_lineage_and_final_identity(
         assert!(target.corner_origins().is_none());
         let primitive = output.primitive(target.output_target()).unwrap();
         assert_eq!(primitive.topology(), topology);
-        for parent in output.owner_provenance(primitive.metadata_owner()).unwrap() {
-            assert!(matches!(parent.kind(), crate::ProvenanceKindRef::Source(_)));
-        }
     }
     drop(output);
     drop(evidence);
@@ -789,7 +784,6 @@ fn selected_plan_rejects_an_equal_shape_foreign_geometry_before_profile_work() {
     let result = BoundPendingNodeSceneEdit::try_selected_geometry::<TestDimension>(
         foreign.as_node_scene(),
         geometry,
-        OptionsDigest::sha256([91; 32]),
         &mut || {
             profile_polls += 1;
             Ok(())
@@ -974,7 +968,6 @@ fn selected_construction_and_new_profile_share_the_exact_core_work_ceiling() {
                     &input,
                     &edits,
                     mappings.scratch(),
-                    OptionsDigest::sha256([94; 32]),
                     SceneValidationLimits::default().with_max_work(maximum),
                 )
                 .build(execution)?;
@@ -1051,7 +1044,6 @@ fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
             &input,
             &edits,
             mappings.scratch(),
-            OptionsDigest::sha256([93; 32]),
             SceneValidationLimits::default(),
         ),
         &mut operation,
@@ -1100,7 +1092,6 @@ fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
             &input,
             &edits,
             mappings.scratch(),
-            OptionsDigest::sha256([93; 32]),
             SceneValidationLimits::default(),
         ),
         &mut sibling,
@@ -1186,7 +1177,6 @@ fn final_cancellation_drops_retained_remaps_before_the_terminal_snapshot() {
             &input,
             &edits,
             mappings.scratch(),
-            OptionsDigest::sha256([94; 32]),
             SceneValidationLimits::default(),
         ),
         &mut operation,

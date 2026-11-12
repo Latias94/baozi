@@ -419,6 +419,9 @@ fn assert_tangent(scene: &baozi::ValidatedScene, expected: [f32; 4]) {
 }
 
 fn assert_appearance(scene: &baozi::ValidatedScene, thickness: f32, displacement: f32) {
+    let sampler = scene.samplers().next().unwrap();
+    assert_eq!(sampler.state(), SamplerState::CANONICAL_DEFAULT);
+    assert!(!sampler.is_implicit_default());
     assert_eq!(
         scene.images().next().unwrap().encoded_bytes(),
         &[0xde, 0xad, 0xbe, 0xef]

@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use baozi::{
     AssetPath, Axis, FrontFaceWinding, Handedness, Importer, InfluenceRowRef, Mat4,
-    MaterialAssignment, MemoryAssetIo, ProvenanceKindRef, TargetSpace, TopologyKind,
-    ValidatedScene,
+    MaterialAssignment, MemoryAssetIo, SourceObjectKind, SourceObjectLocatorRef, TargetSpace,
+    TopologyKind, ValidatedScene,
     postprocess::{
         PostProcessControl, PostProcessRunDisposition, SpaceConversionOptions, convert_scene_space,
         list_vertices,
@@ -89,7 +89,7 @@ fn influence_sets_io(sets: usize, weights: &[[f32; 12]; 5]) -> Result<MemoryAsse
 
         attributes[format!("WEIGHTS_{set}")] = json!(accessors.len());
         if set == 2 {
-            // Separate external resources make loss of higher-set sparse provenance observable.
+            // Separate external resources make loss of higher-set sparse input observable.
             accessors.push(json!({
                 "componentType": 5126, "count": 5, "type": "VEC4",
                 "sparse": {"count": 2,
@@ -256,23 +256,20 @@ fn assert_scene(
         );
     }
 
-    // Traverse only this primitive's ancestry. Sparse resources are used exclusively by WEIGHTS_2.
-    let mut pending: Vec<_> = scene
-        .owner_provenance(primitive.metadata_owner())?
-        .collect();
-    let mut visited = Vec::new();
-    let mut resources = Vec::new();
-    while let Some(node) = pending.pop() {
-        if visited.contains(&node.id()) {
-            continue;
-        }
-        visited.push(node.id());
-        assert!(visited.len() <= scene.provenance_node_count());
-        if let ProvenanceKindRef::Source(source) = node.kind() {
-            resources.push(source.resource().identity());
-        }
-        pending.extend(node.parents());
-    }
+    let origin = scene
+        .source_origin(primitive.metadata_owner())?
+        .ok_or("missing primitive declaration origin")?;
+    assert_eq!(origin.resource().identity(), "influence-sets.gltf");
+    assert!(
+        matches!(origin.locator(), SourceObjectLocatorRef::Structural(locator)
+            if (locator.kind(), locator.parent_index(), locator.index())
+                == (SourceObjectKind::Primitive, Some(0), 0))
+    );
+    // Resource observations survive edits independently of the primitive's direct declaration.
+    let resources = scene
+        .profile_resources()
+        .map(|resource| resource.identity())
+        .collect::<Vec<_>>();
     assert!(resources.contains(&"influence-sets.bin"));
     if sets == 3 {
         assert!(resources.contains(&"influence-indices.bin"));
@@ -453,6 +450,6 @@ fn two_contiguous_sets_preserve_complete_owned_rows_through_space_conversion() -
 }
 
 #[test]
-fn sparse_third_set_preserves_complete_owned_rows_and_external_provenance() -> Result<()> {
+fn sparse_third_set_preserves_complete_owned_rows_and_resource_observations() -> Result<()> {
     exercise_influence_sets(3)
 }

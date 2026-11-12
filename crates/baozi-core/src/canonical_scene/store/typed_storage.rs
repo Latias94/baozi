@@ -79,6 +79,8 @@ impl<T> TableRange<T> {
     pub(super) const fn len(self) -> usize {
         self.count
     }
+
+    #[cfg(test)]
     pub(super) const fn is_empty(self) -> bool {
         self.count == 0
     }

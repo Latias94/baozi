@@ -33,6 +33,14 @@ related:
 
 # ADR 0047: Operation Ledger Evidence and Resource Accounting
 
+[ADR 0048](0048-direct-source-facts-without-derivation-graphs.md) removes
+semantic derivation-graph and source-scope transcript operations. Their deleted
+work, detail/digest byte limits and collapse-evidence dimensions are not charged
+as compatibility micro-units. Actual selection cardinalities, allocations,
+source/metadata writes, physical lifetime and terminal facts retain the same
+original operation and ledger. Physical account lineage is independent of the
+removed semantic history graph.
+
 ## Status and Authority
 
 This accepted ADR is the sole authority for operation attempted, consumed, live, peak, actual output

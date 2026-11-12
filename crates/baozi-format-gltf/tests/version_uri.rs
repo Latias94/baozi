@@ -374,10 +374,6 @@ fn uri_decoding_is_single_pass_and_preserves_literal_plus_and_escaped_fragment_c
     // URI escaping preserves the three resource leaves and the full selected declaration set.
     let expected_source_count = snapshot.profile_resource_count() + selected_source_count;
     assert_eq!(snapshot.profile_source_count(), expected_source_count);
-    assert_eq!(
-        snapshot.profile_provenance_node_count(),
-        expected_source_count + 1,
-    );
     Ok(())
 }
 

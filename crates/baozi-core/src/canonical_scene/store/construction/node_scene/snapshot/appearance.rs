@@ -65,6 +65,7 @@ const TAG_CLEARCOAT_PRESENCE: u8 = 230;
 const TAG_TRANSMISSION_PRESENCE: u8 = 231;
 const TAG_THICKNESS_PRESENCE: u8 = 232;
 const TAG_SHEEN_PRESENCE: u8 = 233;
+const TAG_SAMPLER_IMPLICIT_DEFAULT: u8 = 234;
 
 const SNAPSHOT_PAYLOAD_CHUNK_BYTES: usize = 4 * 1024;
 
@@ -205,6 +206,10 @@ fn write_samplers(
                 reason: "sampler collection ended before declared total",
             })?;
         let state = sampler.state();
+        transcript.tagged_u8(
+            TAG_SAMPLER_IMPLICIT_DEFAULT,
+            u8::from(sampler.is_implicit_default()),
+        )?;
         transcript.write_tag(TAG_SAMPLER)?;
         transcript.tagged_usize(TAG_REFERENCE, sampler.source_index())?;
         transcript.tagged_u8(TAG_MINIFICATION, encode_texel_filter(state.minification()))?;
@@ -217,6 +222,11 @@ fn write_samplers(
         transcript.tagged_u8(TAG_ADDRESS_V, encode_address_mode(state.address_v()))?;
         transcript.tagged_u8(TAG_ADDRESS_W, encode_address_mode(state.address_w()))?;
         let render = preview.begin_geometry_item("sampler", sampler.source_index())?;
+        preview.geometry_field_u32(
+            render,
+            "implicit_default",
+            u32::from(sampler.is_implicit_default()),
+        );
         preview_sampler(preview, render, state);
         preview.end_geometry_item(render);
     }

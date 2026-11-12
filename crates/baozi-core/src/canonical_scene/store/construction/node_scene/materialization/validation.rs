@@ -1353,79 +1353,20 @@ pub(super) fn profile_validation_error(
             resource: *resource,
             resource_count: *resource_count,
         },
-        Source::SourceIdentityOutOfRange {
-            node,
-            source_index,
-            source_count,
-        } => SceneValidationError::SourceIdentityOutOfRange {
-            node: *node,
-            source_index: *source_index,
-            source_count: *source_count,
-        },
-        Source::ParentNotBeforeChild { node, parent } => {
-            SceneValidationError::ParentNotBeforeChild {
-                node: *node,
-                parent: *parent,
-            }
-        }
-        Source::DuplicateParent { node, parent } => SceneValidationError::DuplicateParent {
-            node: *node,
-            parent: *parent,
-        },
-        Source::ParentOrder { node, parent } => SceneValidationError::ParentOrder {
-            node: *node,
-            parent: *parent,
-        },
-        Source::SourceParentNotSource { node, parent } => {
-            SceneValidationError::SourceParentNotSource {
-                node: *node,
-                parent: *parent,
-            }
-        }
-        Source::EvidenceLimitExceeded {
-            node,
-            actual,
-            maximum,
-        } => SceneValidationError::EvidenceLimitExceeded {
-            node: *node,
-            actual: *actual,
-            maximum: *maximum,
-        },
-        Source::EvidenceOrder { node, evidence } => SceneValidationError::EvidenceOrder {
-            node: *node,
-            evidence: *evidence,
-        },
         Source::OwnerOutOfRange { owner } => {
             SceneValidationError::OwnerOutOfRange { owner: *owner }
         }
-        Source::DuplicateOwnerProvenance { owner } => {
-            SceneValidationError::DuplicateOwnerProvenance {
-                owner: profile_owner(*owner),
-            }
-        }
-        Source::MissingOwnerProvenance { owner } => SceneValidationError::MissingOwnerProvenance {
+        Source::DuplicateSourceOrigin { owner } => SceneValidationError::DuplicateSourceOrigin {
             owner: profile_owner(*owner),
         },
-        Source::EmptyOwnerProvenance { owner } => SceneValidationError::EmptyOwnerProvenance {
-            owner: profile_owner(*owner),
-        },
-        Source::OwnerProvenanceOrder {
+        Source::SourceOriginOutOfRange {
             owner,
-            previous,
-            current,
-        } => SceneValidationError::OwnerProvenanceOrder {
+            source_index,
+            source_count,
+        } => SceneValidationError::SourceOriginOutOfRange {
             owner: profile_owner(*owner),
-            previous: *previous,
-            current: *current,
-        },
-        Source::ProvenanceOutOfRange {
-            usage,
-            provenance,
-            provenance_count,
-        } => SceneValidationError::ProvenanceOutOfRange {
-            usage,
-            provenance: *provenance,
-            provenance_count: *provenance_count,
+            source_index: *source_index,
+            source_count: *source_count,
         },
         Source::MetadataNonFinite { entry } => {
             SceneValidationError::MetadataNonFinite { entry: *entry }
@@ -1468,7 +1409,6 @@ pub(super) fn profile_validation_error(
             domain: SceneValidationDomain::Profile,
             limit: match limit {
                 ProfileAuthoringLimit::Edges => SceneValidationLimit::Edges,
-                ProfileAuthoringLimit::Depth => SceneValidationLimit::Depth,
                 ProfileAuthoringLimit::Entities => SceneValidationLimit::Entities,
                 ProfileAuthoringLimit::References => SceneValidationLimit::References,
                 ProfileAuthoringLimit::PayloadCells => SceneValidationLimit::SemanticCells,
@@ -1480,11 +1420,10 @@ pub(super) fn profile_validation_error(
                 }
                 ProfileAuthoringLimit::CanonicalBytes => SceneValidationLimit::CanonicalBytes,
                 ProfileAuthoringLimit::Work => SceneValidationLimit::Work,
-                ProfileAuthoringLimit::ScratchBytes => SceneValidationLimit::ScratchBytes,
             },
             actual: *actual,
             maximum: *maximum,
         },
-        Source::AccountingOverflow { .. } | Source::ScratchCapacity { .. } => return None,
+        Source::AccountingOverflow { .. } => return None,
     })
 }

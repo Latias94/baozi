@@ -15,7 +15,7 @@ use crate::attribute::{AttributeDomain, AttributeSemantic, CustomAttributeSemant
 use crate::canonical_scene::store::construction::SceneConstructionLimits;
 use crate::canonical_scene::store::construction::node_scene::semantic::{
     NodeSceneProfileCursor, NodeSceneProfileMetadataArray, NodeSceneProfileMetadataArrayKind,
-    NodeSceneProfileMetadataValue, NodeSceneProfileProvenanceKind, NodeSceneProfileStep,
+    NodeSceneProfileMetadataValue, NodeSceneProfileStep,
 };
 use crate::canonical_scene::store::construction::node_scene::{
     NodeSceneConstructionTerminal, NodeSceneSuccessParts, NodeSceneTestTransaction, SceneStorage,
@@ -25,13 +25,12 @@ use crate::canonical_scene::store::production::{
     CanonicalProfileOwner, DeformationAuthoringBatch, GeometryAttributeAuthoring,
     GeometryAuthoringBatch, GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring,
     GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, ImageAuthoring, LightLocalId,
-    LineageAuthoringBatch, LogicalMeshLocalId, LogicalMorphAuthoring, MaterialAuthoring,
-    MaterialLocalId, MeshInstanceDeformationAuthoring, MetadataAuthoringBatch,
-    MetadataAuthoringEntry, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, NodeParent,
-    ObservedResourceAuthoring, OwnerProvenanceAuthoring, Presence, PrimitiveDeformationAuthoring,
-    ProfileAuthoringBatch, ProfileOwner, ProvenanceLocalId, ProvenanceNodeAuthoring,
-    ProvenanceOperationAuthoring, ResourceIdentityLocalId, ResourceSnapshotAuthoring,
-    SceneAuthoringBatch, SessionOpaqueReason, SourceIdentityAuthoring, SourceIdentityLocalId,
+    LogicalMeshLocalId, LogicalMorphAuthoring, MaterialAuthoring, MaterialLocalId,
+    MeshInstanceDeformationAuthoring, MetadataAuthoringBatch, MetadataAuthoringEntry,
+    NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, NodeParent, ObservedResourceAuthoring,
+    Presence, PrimitiveDeformationAuthoring, ProfileAuthoringBatch, ProfileOwner,
+    ResourceIdentityLocalId, ResourceSnapshotAuthoring, SamplerAuthoring, SceneAuthoringBatch,
+    SessionOpaqueReason, SourceIdentityAuthoring, SourceIdentityLocalId, SourceOriginAuthoring,
     SpatialAuthoringBatch,
 };
 use crate::entity::{
@@ -40,11 +39,12 @@ use crate::entity::{
 use crate::extension::{
     ExtensionArrayRef, ExtensionMediaType, ExtensionSchemaId, ExtensionValueRef,
 };
+use crate::image::SamplerState;
 use crate::math::{Color, Mat4, Quat, Vec2, Vec3, Vec4};
 use crate::namespaced::NamespacedName;
 use crate::provenance::{
-    OperationKind, ResourceIdentity, SourceObjectKind, SourceObjectLocator, SourceObjectLocatorRef,
-    StructuralSourceObjectLocator,
+    ContentDigest, ResourceIdentity, SourceDisplayName, SourceObjectKind, SourceObjectLocator,
+    SourceObjectLocatorRef, StructuralSourceObjectLocator,
 };
 use crate::scene_space::{Axis, FrontFaceWinding, Handedness, SceneSpace, UvOrigin};
 use crate::{
@@ -52,49 +52,44 @@ use crate::{
     TangentHandednessEncoding,
 };
 
-use super::super::edit::transaction::resolve_scene_space_conversion;
-use super::super::test_support::publish_space_edit_for_test;
 use super::super::tests::profile_fixture;
 use super::{
     MAX_COLLECTION_ITEMS, MAX_PREVIEW_BYTES, MAX_WORK, NodeSceneSnapshot,
     NodeSceneSnapshotAlgorithm, NodeSceneSnapshotError, NodeSceneSnapshotLimit,
     NodeSceneSnapshotLimits, SnapshotWorkMeter, capture_node_scene_with_test_transcript,
 };
-use crate::space_conversion::TargetSpace;
 
-// Draft v1 retains independent material strength/lobe presence and forty factor slots.
-// SceneSpace ends after UV origin; camera/light right/up/forward axes retain their
-// framing (c8 01 c9 03 ca 06 for the standard frame). The U32 LE revision at
-// bytes 40..44 is 1. Unspecified/authored/implicit-default assignment tags and
-// caller attribute schema versions stay unchanged. SHA-256 expectations were
-// independently derived from the complete handwritten transcripts below.
+// Revision 2 retains direct resource/source facts, sparse origins, and metadata.
+// The U32 LE revision at bytes 40..44 is 2. Ordinary fixtures have an empty
+// profile; no contributor graph or generated owner rows enter their transcripts.
+// SHA-256 expectations are independently derived from the handwritten bytes below.
 const KNOWN_SINGLE_TRS_DIGEST: [u8; 32] = [
-    0x62, 0xbe, 0x99, 0xb2, 0x2c, 0x56, 0xab, 0x7d, 0x73, 0x7c, 0xcd, 0x0f, 0x39, 0x00, 0x95, 0x0e,
-    0x24, 0x9b, 0xde, 0xc1, 0x7c, 0x58, 0x08, 0x56, 0x87, 0x0c, 0x9a, 0xdd, 0xc3, 0xc7, 0x2b, 0x7a,
+    0x27, 0x65, 0x1a, 0x03, 0xed, 0x8f, 0x35, 0xc1, 0x4a, 0xf2, 0x9d, 0xee, 0xaa, 0x87, 0xe3, 0x43,
+    0x9e, 0xf0, 0xd8, 0x1e, 0x66, 0x77, 0xd4, 0x18, 0xcc, 0x27, 0xbf, 0x1d, 0x44, 0xa9, 0x46, 0x58,
 ];
 const KNOWN_GENERIC_METADATA_DIGEST: [u8; 32] = [
-    0x55, 0xba, 0x3c, 0xb5, 0x5b, 0x78, 0x68, 0x7b, 0x3f, 0x96, 0x93, 0xa8, 0xd9, 0xb2, 0xeb, 0x55,
-    0x27, 0x98, 0x8d, 0x03, 0xc8, 0x0f, 0xf5, 0x9c, 0xee, 0x51, 0xc7, 0x45, 0x0e, 0xe4, 0x6f, 0xe4,
+    0xc2, 0xf7, 0x11, 0xc4, 0x78, 0x16, 0x7f, 0x9b, 0x48, 0x30, 0x29, 0x32, 0xed, 0x3c, 0x4d, 0xf2,
+    0xfa, 0x5d, 0x84, 0xfa, 0xbf, 0xe8, 0xbe, 0x0a, 0x98, 0x49, 0x74, 0xc7, 0xc2, 0x68, 0x1c, 0x8b,
 ];
-// Known vectors are factored at canonical domain and owner-row boundaries, but every
+// Known vectors are factored at canonical domain boundaries, but every
 // assertion still compares the complete transcript byte for byte.
 const KNOWN_SINGLE_TRS_TRANSCRIPT_PREFIX_HEX: &str = concat!(
-    "011e0000000000000062616f7a692e63616e6f6e6963616c2d7363656e652e736e617073686f740201000000030600000000",
+    "011e0000000000000062616f7a692e63616e6f6e6963616c2d7363656e652e736e617073686f740202000000030600000000",
     "000000736861323536a60c01a7a800a900aa00ab0c00ac00ad00b30c010b0000000000000000ba0c010b0000000000000000",
     "040c01080d00000000000000000b0100000000000000050c01060d00000000000000000a020e000000000e000000000e0000",
     "00000e000000000e000000000e000000000e0000803f0e0000803f0e0000803f0e0000803f0b0a00000000000000da0c00c4",
     "0c00c50c00070c010b00000000000000000b0100000000000000",
 );
 const KNOWN_MATRIX_CHILD_DIGEST: [u8; 32] = [
-    0x9f, 0x9d, 0xca, 0x4b, 0xb9, 0xbf, 0x7a, 0x64, 0x5e, 0xfb, 0x50, 0xe8, 0xff, 0x11, 0x1e, 0xdf,
-    0x20, 0xa4, 0x6b, 0xb5, 0xe0, 0xf3, 0x54, 0x87, 0xb0, 0x48, 0x4a, 0x8c, 0xe5, 0x54, 0xf2, 0xca,
+    0xdf, 0xd2, 0xed, 0x92, 0x86, 0x16, 0xac, 0x90, 0x5d, 0x78, 0xd7, 0x46, 0x53, 0x0a, 0xd2, 0x78,
+    0xbe, 0x49, 0xab, 0xf8, 0x81, 0xf7, 0x1a, 0x87, 0x2d, 0x14, 0xf3, 0xee, 0xec, 0x8e, 0x4e, 0x77,
 ];
 const KNOWN_SPATIAL_DIGEST: [u8; 32] = [
-    0x60, 0x15, 0xc5, 0xdf, 0x20, 0xb0, 0x26, 0x0c, 0x7f, 0xe2, 0xfb, 0x99, 0xdb, 0xff, 0xff, 0x27,
-    0xfc, 0x60, 0x02, 0xb7, 0x19, 0x2b, 0x36, 0x60, 0xee, 0x8e, 0x77, 0x4e, 0x12, 0xba, 0xc7, 0x19,
+    0x82, 0x34, 0x12, 0x92, 0x8b, 0x37, 0xa5, 0xf7, 0x90, 0xaf, 0xae, 0x46, 0x4a, 0x15, 0xef, 0x22,
+    0xdd, 0x4c, 0xa0, 0x05, 0x4b, 0xf7, 0x16, 0x9e, 0x51, 0x13, 0xe8, 0x01, 0xf4, 0x5b, 0x45, 0xc8,
 ];
 const KNOWN_SPATIAL_TRANSCRIPT_PREFIX_HEX: &str = concat!(
-    "011e0000000000000062616f7a692e63616e6f6e6963616c2d7363656e652e736e617073686f740201000000030600000000",
+    "011e0000000000000062616f7a692e63616e6f6e6963616c2d7363656e652e736e617073686f740202000000030600000000",
     "000000736861323536a60c01a7a802a904aa05ab0c01c67b14ae47e17a843fac01ad02b30c01b40d0000000000000000c801",
     "c903ca06b500b6c70000803fb70c01c70000c03fb8c7cdcccc3db90c01c70000c8420b0100000000000000ba0c01bb0d0000",
     "000000000000c801c903ca06bc02bd0c01c700004842be0c01c70000803ebf0c01c70000403fc0c70000803fc1c70000803f",
@@ -104,7 +99,7 @@ const KNOWN_SPATIAL_TRANSCRIPT_PREFIX_HEX: &str = concat!(
     "0000000000000b0100000000000000",
 );
 const KNOWN_MATRIX_CHILD_TRANSCRIPT_PREFIX_HEX: &str = concat!(
-    "011e0000000000000062616f7a692e63616e6f6e6963616c2d7363656e652e736e617073686f740201000000030600000000",
+    "011e0000000000000062616f7a692e63616e6f6e6963616c2d7363656e652e736e617073686f740202000000030600000000",
     "000000736861323536a60c01a7a800a900aa00ab0c00ac00ad00b30c010b0000000000000000ba0c010b0000000000000000",
     "040c01080d00000000000000000b0100000000000000050c01060d00000000000000000a010e0000803f0e000000000e0000",
     "00000e000000000e000000000e0000803f0e000000000e000000000e000000000e000000000e0000803f0e000000000e0000",
@@ -122,7 +117,7 @@ const EMPTY_PRE_PROFILE_DOMAINS_TRANSCRIPT_HEX: &str = concat!(
     "00780c01790c010b00000000000000007f0c010b0000000000000000",
 );
 const EMPTY_SCENE_TRANSCRIPT_PREFIX_HEX: &str = concat!(
-    "011e0000000000000062616f7a692e63616e6f6e6963616c2d7363656e652e736e617073686f740201000000030600000000",
+    "011e0000000000000062616f7a692e63616e6f6e6963616c2d7363656e652e736e617073686f740202000000030600000000",
     "000000736861323536a60c01a7a800a900aa00ab0c00ac00ad00b30c010b0000000000000000ba0c010b0000000000000000",
     "040c010b0000000000000000050c010b0000000000000000",
 );
@@ -139,66 +134,34 @@ const KNOWN_GENERIC_METADATA_LANES_TRANSCRIPT_HEX: &str = concat!(
     "cb03ce01cf0100000000000000cb04ce01cf0100000000000000cb05ce01cf0100000000000000",
     "cb06ce01cf1d00000000000000",
 );
-const FRESH_PROFILE_LINEAGE_TRANSCRIPT_PREFIX_HEX: &str = concat!(
-    "c9cc01ce01cf0100000000000000cacc01cd0000000000000000",
-    "cb00ce01d6190000000000000066697874757265732f6e6f64652d7363656e652f696e707574cb01d001cb05d000",
-    "c9cc02ce01cf0100000000000000cacc02cd0000000000000000cb00d20000000000000000",
-    "cb01ce01d611000000000000006f72672e62616f7a692e66697874757265cb02d000cb03d000",
-    "cb04d20000000000000000cb08ce00cf0000000000000000cb09ce00cf0000000000000000",
-    "c9cc03ce01cf0100000000000000cacc03cd0000000000000000cb00d20100000000000000",
-    "cb01d20000000000000000cb02ce01cf0000000000000000cb03d000cb04d20000000000000000",
-    "c9cc04ce01cf0000000000000000",
-);
-const PROFILE_OWNER_COLLECTION_2_HEX: &str = "c9cc05ce01cf0200000000000000";
-const PROFILE_OWNER_COLLECTION_3_HEX: &str = "c9cc05ce01cf0300000000000000";
-const PROFILE_OWNER_COLLECTION_4_HEX: &str = "c9cc05ce01cf0400000000000000";
-const PROFILE_OWNER_COLLECTION_5_HEX: &str = "c9cc05ce01cf0500000000000000";
-const PROFILE_OWNER_COLLECTION_8_HEX: &str = "c9cc05ce01cf0800000000000000";
-const PROFILE_SCENE_OWNER_ROW_HEX: &str = concat!(
-    "cacc05cd0000000000000000cb00d000cb01d100000000cb02d20000000000000000",
-    "cb03ce01cf0100000000000000d700000000",
-);
-const PROFILE_SYNTHETIC_ROOT_OWNER_ROW_HEX: &str = concat!(
-    "cacc05cd0100000000000000cb00d001cb01d100000000cb02d20100000000000000",
-    "cb03ce01cf0100000000000000d700000000",
-);
-const PROFILE_NODE_0_OWNER_ROW_HEX: &str = concat!(
-    "cacc05cd0200000000000000cb00d002cb01d101000000cb02d20200000000000000",
-    "cb03ce01cf0100000000000000d700000000",
-);
-const PROFILE_NODE_1_OWNER_ROW_HEX: &str = concat!(
-    "cacc05cd0300000000000000cb00d002cb01d102000000cb02d20300000000000000",
-    "cb03ce01cf0100000000000000d700000000",
-);
-const PROFILE_CAMERA_0_OWNER_ROW_HEX: &str = concat!(
-    "cacc05cd0300000000000000cb00d003cb01d100000000cb02d20300000000000000",
-    "cb03ce01cf0100000000000000d700000000",
-);
-const PROFILE_LIGHT_0_OWNER_ROW_HEX: &str = concat!(
-    "cacc05cd0400000000000000cb00d004cb01d100000000cb02d20400000000000000",
-    "cb03ce01cf0100000000000000d700000000",
-);
-const PROFILE_MATERIAL_0_OWNER_ROW_HEX: &str = concat!(
-    "cacc05cd0300000000000000cb00d009cb01d100000000cb02d20300000000000000",
-    "cb03ce01cf0100000000000000d700000000",
-);
-const PROFILE_LOGICAL_MESH_0_OWNER_ROW_HEX: &str = concat!(
-    "cacc05cd0400000000000000cb00d00acb01d100000000cb02d20400000000000000",
-    "cb03ce01cf0100000000000000d700000000",
-);
-const PROFILE_PRIMITIVE_0_OWNER_ROW_HEX: &str = concat!(
-    "cacc05cd0500000000000000cb00d00bcb01d100000000cb02d20500000000000000",
-    "cb03ce01cf0100000000000000d700000000",
-);
-const PROFILE_ATTRIBUTE_0_OWNER_ROW_HEX: &str = concat!(
-    "cacc05cd0600000000000000cb00d00ccb01d100000000cb02d20600000000000000",
-    "cb03ce01cf0100000000000000d700000000",
-);
-const PROFILE_MESH_INSTANCE_0_OWNER_ROW_HEX: &str = concat!(
-    "cacc05cd0700000000000000cb00d00dcb01d100000000cb02d20700000000000000",
-    "cb03ce01cf0100000000000000d700000000",
+const EMPTY_PROFILE_SOURCES_AND_ORIGINS_TRANSCRIPT_HEX: &str = concat!(
+    "c9cc01ce01cf0000000000000000",
+    "c9cc02ce01cf0000000000000000",
+    "c9cc07ce00cf0000000000000000",
 );
 const EMPTY_PROFILE_METADATA_TRANSCRIPT_HEX: &str = "c9cc06ce00cf0000000000000000";
+// One observed resource, two indexed node declarations, and source-owned metadata.
+// Source 0 retains its display name and SHA-256 digest; source 1 has neither.
+const KNOWN_DIRECT_SOURCE_PROFILE_PREFIX_HEX: &str = concat!(
+    "c8ce01cb00ce01cf1300000000000000cb01ce00cf0000000000000000cb02ce00cf0000000000000000",
+    "cb03ce00cf0000000000000000cb04ce00cf0000000000000000cb05ce00cf0000000000000000",
+    "cb06ce00cf0000000000000000",
+    "c9cc01ce01cf0100000000000000cacc01cd0000000000000000",
+    "cb00ce01d61b0000000000000066697874757265732f6469726563742d736f75726365732e676c62",
+    "cb01d001cb05d000",
+    "c9cc02ce01cf0200000000000000cacc02cd0000000000000000cb00d20000000000000000",
+    "cb01ce01d611000000000000006f72672e62616f7a692e66697874757265",
+    "cb02d000cb03d002cb04d20700000000000000cb08ce01d604000000000000004d657368",
+    "cb09ce01cc00d620000000000000004242424242424242424242424242424242424242424242424242424242424242",
+    "cacc02cd0100000000000000cb00d20000000000000000",
+    "cb01ce01d611000000000000006f72672e62616f7a692e66697874757265",
+    "cb02d000cb03d002cb04d20800000000000000cb08ce00cf0000000000000000cb09ce00cf0000000000000000",
+);
+const KNOWN_SOURCE_METADATA_TRANSCRIPT_HEX: &str = concat!(
+    "c9cc06ce01cf0100000000000000cacc06cd0000000000000000cb00d013cb01d100000000",
+    "cb02ce01d60b00000000000000746573743a736f75726365cb03d004cb05d20100000000000000",
+    "cb06ce01d60800000000000000617574686f726564",
+);
 // Explicit rows for the handwritten all-value-kind metadata fixture. The field
 // bytes retain scene ownership, sorted keys, scalar bits, media type, and the
 // empty dense array's Vec3 element kind and f32 storage kind.
@@ -233,11 +196,11 @@ const KNOWN_GENERIC_METADATA_TRANSCRIPT_HEX: &str = concat!(
     "cb03d00bcb04d005cb05d20000000000000000cb08d005cb06ce01cf0000000000000000",
 );
 const KNOWN_POINT_GEOMETRY_DIGEST: [u8; 32] = [
-    0x65, 0xb2, 0x89, 0x6f, 0xcc, 0x82, 0x62, 0x09, 0x39, 0xd2, 0x23, 0x8d, 0xa4, 0xb4, 0x91, 0x58,
-    0x1f, 0xd7, 0x5d, 0xfd, 0x0e, 0x40, 0x22, 0xaf, 0x8e, 0x15, 0x43, 0x12, 0x3e, 0xb4, 0x2e, 0x39,
+    0x58, 0x53, 0x5a, 0xbe, 0x19, 0xce, 0xf0, 0x06, 0xb7, 0x97, 0x21, 0xef, 0x84, 0xe9, 0x9f, 0xc0,
+    0x73, 0xf7, 0xe9, 0x4a, 0x8b, 0x3e, 0x3e, 0xae, 0x35, 0x60, 0xf9, 0x5f, 0xad, 0xa5, 0x69, 0x95,
 ];
 const KNOWN_POINT_GEOMETRY_TRANSCRIPT_HEX: &str = concat!(
-    "011e0000000000000062616f7a692e63616e6f6e6963616c2d7363656e652e736e617073686f74020100000003060000",
+    "011e0000000000000062616f7a692e63616e6f6e6963616c2d7363656e652e736e617073686f74020200000003060000",
     "0000000000736861323536a60c01a7a800a900aa00ab0c00ac00ad00b30c010b0000000000000000ba0c010b00000000",
     "00000000040c01080d00000000000000000b0100000000000000050c01060d00000000000000000a020e000000000e00",
     "0000000e000000000e000000000e000000000e000000000e0000803f0e0000803f0e0000803f0e0000803f0b0a000000",
@@ -518,14 +481,6 @@ fn build_scene_with_spatial_appearance_geometry_and_metadata<'input>(
     );
     let node_batch = NodeAuthoringBatch::new(Presence::Present(roots), nodes);
     let animations = AnimationAuthoringBatch::empty();
-    let profile = profile_fixture(
-        spatial,
-        node_batch,
-        appearance,
-        geometry,
-        deformation,
-        animations,
-    );
     let input = SceneAuthoringBatch::new(
         spatial,
         node_batch,
@@ -533,7 +488,7 @@ fn build_scene_with_spatial_appearance_geometry_and_metadata<'input>(
         geometry,
         deformation,
         animations,
-        profile.batch_with_metadata(metadata),
+        ProfileAuthoringBatch::empty().with_metadata(metadata),
     );
     publish_scene_input(account, input)
 }
@@ -563,83 +518,6 @@ fn publish_scene_input(
 }
 
 #[test]
-fn source_dependency_topology_changes_the_snapshot_without_creating_operations() {
-    let factory = factory();
-    let resource = ResourceIdentity::new("fixtures/source-dependencies.glb").unwrap();
-    let resources = [ObservedResourceAuthoring::session_opaque(
-        &resource,
-        SessionOpaqueReason::CallerLabel,
-    )];
-    let format = FormatId::new("org.baozi.fixture").unwrap();
-    let locators = [
-        SourceObjectLocator::indexed(SourceObjectKind::Buffer, 0),
-        SourceObjectLocator::indexed(SourceObjectKind::Buffer, 1),
-        SourceObjectLocator::indexed(SourceObjectKind::BufferView, 2),
-    ];
-    let sources = locators.each_ref().map(|locator| {
-        SourceIdentityAuthoring::new(ResourceIdentityLocalId::new(0), &format, locator)
-    });
-    let first_buffer = [ProvenanceLocalId::new(0)];
-    let second_buffer = [ProvenanceLocalId::new(1)];
-    let attachment = [ProvenanceLocalId::new(2)];
-    let owners = [
-        OwnerProvenanceAuthoring::new(ProfileOwner::Scene, &attachment),
-        OwnerProvenanceAuthoring::new(ProfileOwner::SyntheticRoot, &attachment),
-    ];
-    let mut snapshots = Vec::new();
-    for dependencies in [&[][..], &first_buffer[..], &second_buffer[..]] {
-        let provenance = [
-            ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(0)),
-            ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(1)),
-            ProvenanceNodeAuthoring::source_with_dependencies(
-                SourceIdentityLocalId::new(2),
-                dependencies,
-            ),
-        ];
-        let parts = publish_scene_input(
-            account(&factory),
-            SceneAuthoringBatch::new(
-                SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
-                NodeAuthoringBatch::new(Presence::Present(&[]), &[]),
-                AppearanceAuthoringBatch::empty(),
-                GeometryAuthoringBatch::empty(),
-                DeformationAuthoringBatch::empty(),
-                AnimationAuthoringBatch::empty(),
-                ProfileAuthoringBatch::new(
-                    LineageAuthoringBatch::new(&resources, &sources, &provenance, &owners),
-                    MetadataAuthoringBatch::empty(),
-                ),
-            ),
-        );
-        let snapshot = capture_node_scene(&parts.scene, snapshot_limits(4096, 64), None).unwrap();
-        assert_eq!(snapshot.totals.profile_source_count, 3);
-        assert_eq!(snapshot.totals.profile_provenance_node_count, 3);
-        assert_eq!(snapshot.totals.profile_operation_count, 0);
-        assert_eq!(snapshot.totals.profile_lineage_digest_bytes, 0);
-        assert_eq!(
-            snapshot.totals.profile_parent_reference_count,
-            dependencies.len() as u64
-        );
-        let scene = crate::ValidatedScene::from_node_scene(parts.scene);
-        let root = scene
-            .owner_provenance(scene.metadata_owner())
-            .unwrap()
-            .next()
-            .unwrap();
-        assert_eq!(root.depth(), if dependencies.is_empty() { 1 } else { 2 });
-        assert!(
-            matches!(root.kind(), crate::ProvenanceKindRef::Source(source) if source.index() == 2)
-        );
-        assert_eq!(root.parents().len(), dependencies.len());
-        snapshots.push(snapshot);
-    }
-    assert_ne!(snapshots[0].digest, snapshots[1].digest);
-    assert_eq!(snapshots[1].preview.text, snapshots[2].preview.text);
-    assert_ne!(snapshots[1].digest, snapshots[2].digest);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
-}
-
-#[test]
 fn structural_source_snapshot_encodes_original_location_and_parent_presence() {
     let factory = factory();
 
@@ -649,14 +527,6 @@ fn structural_source_snapshot_encodes_original_location_and_parent_presence() {
         &resource,
         SessionOpaqueReason::CallerLabel,
     )];
-    let provenance = [ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(
-        0,
-    ))];
-    let parents = [ProvenanceLocalId::new(0)];
-    let owners = [
-        OwnerProvenanceAuthoring::new(ProfileOwner::Scene, &parents),
-        OwnerProvenanceAuthoring::new(ProfileOwner::SyntheticRoot, &parents),
-    ];
     let mut previous_digest = None;
     for (parent, offset, wide, vector) in [
         // Locator kind 2, AnimationSampler kind 23, original index, absent parent, range.
@@ -702,17 +572,17 @@ fn structural_source_snapshot_encodes_original_location_and_parent_presence() {
                 GeometryAuthoringBatch::empty(),
                 DeformationAuthoringBatch::empty(),
                 AnimationAuthoringBatch::empty(),
-                ProfileAuthoringBatch::new(
-                    LineageAuthoringBatch::new(&resources, &sources, &provenance, &owners),
-                    MetadataAuthoringBatch::empty(),
-                ),
+                ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::empty()),
             ),
         );
         let (snapshot, transcript) =
             capture_node_scene_with_test_transcript(&parts.scene, snapshot_limits(4096, 64), None)
                 .expect("structural source snapshot");
         assert_eq!(snapshot.totals.profile_wide_value_count, wide);
-        assert_eq!(snapshot.totals.profile_lineage_text_bytes, 36);
+        assert_eq!(snapshot.totals.profile_source_text_bytes, 36);
+        assert_eq!(snapshot.totals.profile_resource_count, 1);
+        assert_eq!(snapshot.totals.profile_source_count, 1);
+        assert_eq!(snapshot.totals.profile_origin_count, 0);
         assert!(transcript.complete);
         assert!(encode_hex(&transcript.bytes).contains(vector));
         assert_ne!(Some(snapshot.digest), previous_digest);
@@ -725,6 +595,321 @@ fn structural_source_snapshot_encodes_original_location_and_parent_presence() {
         );
         assert_eq!(source.resource().identity(), "fixtures/source.glb");
     }
+}
+
+fn direct_source_scene(
+    account: PhysicalStorageAccount,
+    origins: &[SourceOriginAuthoring],
+    digest: ContentDigest,
+) -> NodeSceneSuccessParts {
+    let resource =
+        ResourceIdentity::new("fixtures/direct-sources.glb").expect("direct source resource");
+    let resources = [ObservedResourceAuthoring::session_opaque(
+        &resource,
+        SessionOpaqueReason::CallerLabel,
+    )];
+    let format = FormatId::new("org.baozi.fixture").expect("direct source format");
+    let locators = [
+        SourceObjectLocator::indexed(SourceObjectKind::Node, 7),
+        SourceObjectLocator::indexed(SourceObjectKind::Node, 8),
+    ];
+    let display_name = SourceDisplayName::new("Mesh").expect("direct source display name");
+    let sources = [
+        SourceIdentityAuthoring::new(ResourceIdentityLocalId::new(0), &format, &locators[0])
+            .with_display_name(&display_name)
+            .with_content_digest(digest),
+        SourceIdentityAuthoring::new(ResourceIdentityLocalId::new(0), &format, &locators[1]),
+    ];
+    let key = NamespacedName::new("test:source").expect("source metadata key");
+    let metadata = [MetadataAuthoringEntry::for_source(
+        SourceIdentityLocalId::new(0),
+        &key,
+        ExtensionValueRef::String("authored"),
+    )];
+    let roots = [NodeLocalId::new(0)];
+    let nodes = [NodeAuthoringNode::new(
+        Presence::Absent,
+        AuthoredTransform::identity_trs(),
+        Presence::Absent,
+        Presence::Absent,
+    )];
+    publish_scene_input(
+        account,
+        SceneAuthoringBatch::new(
+            SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
+            NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
+            AppearanceAuthoringBatch::empty(),
+            GeometryAuthoringBatch::empty(),
+            DeformationAuthoringBatch::empty(),
+            AnimationAuthoringBatch::empty(),
+            ProfileAuthoringBatch::new(
+                &resources,
+                &sources,
+                MetadataAuthoringBatch::new(&metadata),
+            )
+            .with_source_origins(origins),
+        ),
+    )
+}
+
+#[test]
+fn direct_source_snapshot_pins_sparse_origins_and_source_metadata() {
+    let factory = factory();
+    let mut snapshots = Vec::new();
+    for (source, expected_origins) in [
+        (None, "c9cc07ce00cf0000000000000000"),
+        (
+            Some(SourceIdentityLocalId::new(0)),
+            "c9cc07ce01cf0100000000000000cacc07cd0000000000000000cb00d002cb01d101000000cb02d20000000000000000",
+        ),
+        (
+            Some(SourceIdentityLocalId::new(1)),
+            "c9cc07ce01cf0100000000000000cacc07cd0000000000000000cb00d002cb01d101000000cb02d20100000000000000",
+        ),
+    ] {
+        let origins = source.map(|source| {
+            SourceOriginAuthoring::new(ProfileOwner::Node(NodeLocalId::new(0)), source)
+        });
+        let parts = direct_source_scene(
+            account(&factory),
+            origins.as_slice(),
+            ContentDigest::sha256([0x42; 32]),
+        );
+        let (snapshot, transcript) =
+            capture_node_scene_with_test_transcript(&parts.scene, snapshot_limits(8_192, 64), None)
+                .expect("direct source snapshot");
+        assert!(transcript.complete);
+        assert_hex_parts(
+            &transcript.bytes,
+            &[
+                KNOWN_SINGLE_TRS_TRANSCRIPT_PREFIX_HEX,
+                EMPTY_PRE_PROFILE_DOMAINS_TRANSCRIPT_HEX,
+                KNOWN_DIRECT_SOURCE_PROFILE_PREFIX_HEX,
+                expected_origins,
+                KNOWN_SOURCE_METADATA_TRANSCRIPT_HEX,
+            ],
+        );
+        assert_eq!(snapshot.totals.profile_resource_count, 1);
+        assert_eq!(snapshot.totals.profile_source_count, 2);
+        assert_eq!(
+            snapshot.totals.profile_origin_count,
+            origins.as_slice().len()
+        );
+        assert_eq!(snapshot.totals.profile_metadata_entry_count, 1);
+        assert_eq!(snapshot.totals.profile_wide_value_count, 2);
+        assert_eq!(snapshot.totals.profile_source_text_bytes, 65);
+        assert_eq!(snapshot.totals.profile_source_digest_bytes, 32);
+        assert_eq!(snapshot.totals.profile_metadata_text_bytes, 19);
+        snapshots.push(snapshot);
+    }
+    assert_ne!(snapshots[0].digest, snapshots[1].digest);
+    assert_ne!(snapshots[1].digest, snapshots[2].digest);
+    assert_eq!(snapshots[1].totals, snapshots[2].totals);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
+}
+
+#[test]
+fn source_content_digest_algorithm_and_bytes_are_snapshot_semantics() {
+    let factory = factory();
+    let mut digests = Vec::new();
+    for content_digest in [
+        ContentDigest::sha256([0x42; 32]),
+        ContentDigest::blake3([0x42; 32]),
+        ContentDigest::sha256([0x43; 32]),
+    ] {
+        let parts = direct_source_scene(account(&factory), &[], content_digest);
+        let snapshot = capture_node_scene(&parts.scene, snapshot_limits(0, 0), None)
+            .expect("source content digest snapshot");
+        assert_eq!(snapshot.totals.profile_source_digest_bytes, 32);
+        digests.push(snapshot.digest);
+    }
+    assert_ne!(digests[0], digests[1]);
+    assert_ne!(digests[0], digests[2]);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
+}
+
+#[test]
+fn implicit_default_sampler_flag_changes_snapshot_with_identical_state() {
+    let factory = factory();
+    let mut snapshots = Vec::new();
+    for (sampler, implicit, expected_row) in [
+        (
+            SamplerAuthoring::new(SamplerState::CANONICAL_DEFAULT),
+            false,
+            "ea00390d00000000000000003a013b013c023d003e003f00",
+        ),
+        (
+            SamplerAuthoring::implicit_default(),
+            true,
+            "ea01390d00000000000000003a013b013c023d003e003f00",
+        ),
+    ] {
+        let samplers = [sampler];
+        let parts = build_scene_with_appearance_and_geometry(
+            account(&factory),
+            &[],
+            &[],
+            AppearanceAuthoringBatch::new(&[], &samplers, &[], &[], &[]),
+            GeometryAuthoringBatch::empty(),
+        );
+        let (snapshot, transcript) =
+            capture_node_scene_with_test_transcript(&parts.scene, snapshot_limits(8_192, 64), None)
+                .expect("default sampler snapshot");
+        assert!(transcript.complete);
+        // The entire row pins the flag, sampler index, filters, and all three address modes.
+        assert_eq!(
+            encode_hex(&transcript.bytes).matches(expected_row).count(),
+            1
+        );
+        assert_eq!(snapshot.totals.sampler_count, 1);
+        assert_eq!(snapshot.totals.profile_resource_count, 0);
+        assert_eq!(snapshot.totals.profile_source_count, 0);
+        assert_eq!(snapshot.totals.profile_origin_count, 0);
+        assert!(snapshot.preview.text.contains(if implicit {
+            "sampler[0] implicit_default=1"
+        } else {
+            "sampler[0] implicit_default=0"
+        }));
+        let scene = crate::ValidatedScene::from_node_scene(parts.scene);
+        let sampler = scene.samplers().next().expect("retained sampler");
+        assert_eq!(sampler.state(), SamplerState::CANONICAL_DEFAULT);
+        assert_eq!(sampler.is_implicit_default(), implicit);
+        snapshots.push(snapshot);
+    }
+    assert_eq!(snapshots[0].totals, snapshots[1].totals);
+    assert_ne!(snapshots[0].digest, snapshots[1].digest);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
+}
+
+#[test]
+fn profile_cursor_allows_interleaved_direct_source_facts() {
+    let factory = factory();
+    let origins = [SourceOriginAuthoring::new(
+        ProfileOwner::Node(NodeLocalId::new(0)),
+        SourceIdentityLocalId::new(0),
+    )];
+    let parts = direct_source_scene(
+        account(&factory),
+        &origins,
+        ContentDigest::sha256([0x42; 32]),
+    );
+    inspect_single_node_profile(&parts.scene, |profile| {
+        let origin = profile.next_origin().expect("origin before source rows");
+        assert_eq!(origin.owner, CanonicalProfileOwner::Node(1));
+        assert_eq!(origin.source, 0);
+        assert_eq!(profile.next_origin(), None);
+        let metadata = profile
+            .next_metadata_entry()
+            .expect("source metadata read")
+            .expect("metadata before source rows");
+        assert_eq!(metadata.owner(), CanonicalMetadataOwner::SourceObject(0));
+        assert_eq!(metadata.key(), "test:source");
+        assert!(matches!(
+            metadata.value(),
+            NodeSceneProfileMetadataValue::String("authored")
+        ));
+
+        let NodeSceneProfileStep::Item(source) = profile.step_source().expect("source row") else {
+            panic!("profile must expose its first source declaration");
+        };
+        assert_eq!(source.index(), 0);
+        assert_eq!(source.resource(), 0);
+        assert_eq!(source.display_name(), Some("Mesh"));
+        assert_eq!(
+            source.content_digest().expect("source digest").bytes(),
+            &[0x42; 32]
+        );
+        let NodeSceneProfileStep::Item(resource) = profile.step_resource().expect("resource row")
+        else {
+            panic!("profile must expose its observed resource");
+        };
+        assert_eq!(resource.identity(), "fixtures/direct-sources.glb");
+        let NodeSceneProfileStep::Item(source) = profile.step_source().expect("second source row")
+        else {
+            panic!("profile must expose its second source declaration");
+        };
+        assert_eq!(source.index(), 1);
+        assert_eq!(source.display_name(), None);
+        assert_eq!(source.content_digest(), None);
+        assert!(matches!(
+            profile.step_source().expect("source end"),
+            NodeSceneProfileStep::End
+        ));
+        assert!(matches!(
+            profile.step_resource().expect("resource end"),
+            NodeSceneProfileStep::End
+        ));
+        assert!(
+            profile
+                .next_metadata_entry()
+                .expect("metadata end")
+                .is_none()
+        );
+    });
+    drop(parts);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
+}
+
+#[test]
+fn profile_cursor_finish_rejects_each_unconsumed_real_table() {
+    let factory = factory();
+    let origins = [SourceOriginAuthoring::new(
+        ProfileOwner::Node(NodeLocalId::new(0)),
+        SourceIdentityLocalId::new(0),
+    )];
+    let parts = direct_source_scene(
+        account(&factory),
+        &origins,
+        ContentDigest::sha256([0x42; 32]),
+    );
+    for incomplete_table in 0..4 {
+        let view = parts.scene.semantic_view().expect("profile semantic view");
+        let mut cursor = view.into_cursor().expect("profile semantic cursor");
+        let mut roots = cursor.take_roots().expect("profile roots");
+        assert_eq!(roots.next().expect("profile root"), Some(0));
+        roots.finish().expect("complete profile roots");
+        cursor
+            .next_node()
+            .expect("profile node read")
+            .expect("profile node")
+            .into_children()
+            .finish()
+            .expect("complete profile node children");
+        let profile = cursor.profile().expect("profile cursor");
+        if incomplete_table != 0 {
+            assert!(matches!(
+                profile.step_resource().expect("resource row"),
+                NodeSceneProfileStep::Item(_)
+            ));
+        }
+        assert!(matches!(
+            profile.step_source().expect("first source row"),
+            NodeSceneProfileStep::Item(_)
+        ));
+        if incomplete_table != 1 {
+            assert!(matches!(
+                profile.step_source().expect("second source row"),
+                NodeSceneProfileStep::Item(_)
+            ));
+        }
+        if incomplete_table != 2 {
+            assert!(profile.next_origin().is_some());
+        }
+        if incomplete_table != 3 {
+            assert!(
+                profile
+                    .next_metadata_entry()
+                    .expect("metadata row")
+                    .is_some()
+            );
+        }
+        assert!(
+            cursor.finish().is_err(),
+            "table {incomplete_table} was left unread"
+        );
+    }
+    drop(parts);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 fn parent(node: u32, ordinal: u32) -> Presence<NodeParent> {
@@ -1238,7 +1423,7 @@ fn known_vector_is_stable_and_human_reviewable() {
             .expect("known Scene snapshot");
 
     assert_eq!(snapshot.domain, "baozi.canonical-scene.snapshot");
-    assert_eq!(snapshot.schema_revision, 1);
+    assert_eq!(snapshot.schema_revision, 2);
     assert_eq!(snapshot.algorithm, NodeSceneSnapshotAlgorithm::Sha256);
     assert_eq!(snapshot.digest, KNOWN_SINGLE_TRS_DIGEST);
     assert!(transcript.complete);
@@ -1248,11 +1433,7 @@ fn known_vector_is_stable_and_human_reviewable() {
             KNOWN_SINGLE_TRS_TRANSCRIPT_PREFIX_HEX,
             EMPTY_PRE_PROFILE_DOMAINS_TRANSCRIPT_HEX,
             EMPTY_METADATA_LANES_TRANSCRIPT_HEX,
-            FRESH_PROFILE_LINEAGE_TRANSCRIPT_PREFIX_HEX,
-            PROFILE_OWNER_COLLECTION_3_HEX,
-            PROFILE_SCENE_OWNER_ROW_HEX,
-            PROFILE_SYNTHETIC_ROOT_OWNER_ROW_HEX,
-            PROFILE_NODE_0_OWNER_ROW_HEX,
+            EMPTY_PROFILE_SOURCES_AND_ORIGINS_TRANSCRIPT_HEX,
             EMPTY_PROFILE_METADATA_TRANSCRIPT_HEX,
         ],
     );
@@ -1277,17 +1458,12 @@ fn known_vector_is_stable_and_human_reviewable() {
     assert_eq!(snapshot.totals.deformation_mesh_instance_count, 0);
     assert_eq!(snapshot.totals.animation_clip_count, 0);
     assert_eq!(snapshot.totals.animation_channel_count, 0);
-    assert_eq!(snapshot.totals.profile_resource_count, 1);
-    assert_eq!(snapshot.totals.profile_source_count, 1);
-    assert_eq!(snapshot.totals.profile_provenance_node_count, 1);
-    assert_eq!(snapshot.totals.profile_operation_count, 0);
-    assert_eq!(snapshot.totals.profile_evidence_count, 0);
-    assert_eq!(snapshot.totals.profile_parent_reference_count, 0);
-    assert_eq!(snapshot.totals.profile_owner_count, 3);
-    assert_eq!(snapshot.totals.profile_attachment_count, 3);
+    assert_eq!(snapshot.totals.profile_resource_count, 0);
+    assert_eq!(snapshot.totals.profile_source_count, 0);
+    assert_eq!(snapshot.totals.profile_origin_count, 0);
     assert_eq!(snapshot.totals.profile_metadata_entry_count, 0);
-    assert_eq!(snapshot.totals.transcript_bytes, 1_006);
-    assert_eq!(snapshot.totals.work_units, 109);
+    assert_eq!(snapshot.totals.transcript_bytes, 604);
+    assert_eq!(snapshot.totals.work_units, 63);
     assert!(snapshot.preview.text.contains("roots(present,total=1)=[0]"));
     assert!(snapshot.preview.text.contains("transform=trs(total=10)"));
     assert!(
@@ -1414,14 +1590,11 @@ fn image_scene<'input>(
     let geometry = GeometryAuthoringBatch::empty();
     let deformation = DeformationAuthoringBatch::empty();
     let animations = AnimationAuthoringBatch::empty();
-    let profile = profile_fixture(
-        spatial,
-        nodes,
-        appearance,
-        geometry,
-        deformation,
-        animations,
-    );
+    let resource = ResourceIdentity::new("fixtures/image.png").expect("image resource identity");
+    let resources = [ObservedResourceAuthoring::session_opaque(
+        &resource,
+        SessionOpaqueReason::CallerLabel,
+    )];
     publish_scene_input(
         account,
         SceneAuthoringBatch::new(
@@ -1431,7 +1604,8 @@ fn image_scene<'input>(
             geometry,
             deformation,
             animations,
-            profile.batch().with_resource_snapshots(resource_snapshots),
+            ProfileAuthoringBatch::new(&resources, &[], MetadataAuthoringBatch::empty())
+                .with_resource_snapshots(resource_snapshots),
         ),
     )
 }
@@ -1556,7 +1730,7 @@ fn entity_names_are_canonical_snapshot_semantics() {
 }
 
 #[test]
-fn generic_metadata_round_trips_every_value_kind_without_provenance_ids() {
+fn generic_metadata_round_trips_every_value_kind_without_source_origins() {
     let factory = factory();
 
     let roots = [NodeLocalId::new(0)];
@@ -1642,27 +1816,15 @@ fn generic_metadata_round_trips_every_value_kind_without_provenance_ids() {
     );
 
     inspect_single_node_profile(&parts.scene, |profile| {
-        macro_rules! drain_lineage_domain {
-            ($method:ident) => {
-                loop {
-                    if matches!(
-                        profile.$method().expect(stringify!($method)),
-                        NodeSceneProfileStep::End
-                    ) {
-                        break;
-                    }
-                }
-            };
-        }
-        drain_lineage_domain!(step_resource);
-        drain_lineage_domain!(step_source);
-        drain_lineage_domain!(step_provenance);
-        drain_lineage_domain!(step_evidence);
-        let mut owner_count = 0_usize;
-        while profile.next_owner().expect("metadata owner read").is_some() {
-            owner_count += 1;
-        }
-        assert_eq!(owner_count, 3);
+        assert!(matches!(
+            profile.step_resource().expect("resource end"),
+            NodeSceneProfileStep::End
+        ));
+        assert!(matches!(
+            profile.step_source().expect("source end"),
+            NodeSceneProfileStep::End
+        ));
+        assert_eq!(profile.next_origin(), None);
 
         for (index, key) in keys.iter().enumerate() {
             let entry = profile
@@ -1748,15 +1910,11 @@ fn generic_metadata_round_trips_every_value_kind_without_provenance_ids() {
             KNOWN_SINGLE_TRS_TRANSCRIPT_PREFIX_HEX,
             EMPTY_PRE_PROFILE_DOMAINS_TRANSCRIPT_HEX,
             KNOWN_GENERIC_METADATA_LANES_TRANSCRIPT_HEX,
-            FRESH_PROFILE_LINEAGE_TRANSCRIPT_PREFIX_HEX,
-            PROFILE_OWNER_COLLECTION_3_HEX,
-            PROFILE_SCENE_OWNER_ROW_HEX,
-            PROFILE_SYNTHETIC_ROOT_OWNER_ROW_HEX,
-            PROFILE_NODE_0_OWNER_ROW_HEX,
+            EMPTY_PROFILE_SOURCES_AND_ORIGINS_TRANSCRIPT_HEX,
             KNOWN_GENERIC_METADATA_TRANSCRIPT_HEX,
         ],
     );
-    assert_eq!(snapshot.totals.transcript_bytes, 2_101);
+    assert_eq!(snapshot.totals.transcript_bytes, 1_699);
     assert!(
         snapshot
             .preview
@@ -1767,693 +1925,6 @@ fn generic_metadata_round_trips_every_value_kind_without_provenance_ids() {
     assert!(!snapshot.preview.items_truncated);
 
     drop(parts);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
-}
-
-#[test]
-fn fresh_segment_nonce_is_excluded_from_the_semantic_snapshot() {
-    let factory = factory();
-
-    let first = single_root_scene(account(&factory), AuthoredTransform::identity_trs());
-    let second = single_root_scene(account(&factory), AuthoredTransform::identity_trs());
-    let segment_nonce = |scene: &SceneStorage| {
-        scene
-            .tables
-            .profile
-            .state
-            .as_ref()
-            .segments
-            .first()
-            .expect("validated fresh profile segment nonce")
-            .lineage
-            .as_ref()
-            .nonce
-            .get()
-    };
-    assert_ne!(segment_nonce(&first.scene), segment_nonce(&second.scene));
-    let first_profile = &first.scene.tables.profile;
-    let second_profile = &second.scene.tables.profile;
-    let first_reference = first_profile.state.as_ref().attachments[0];
-    let second_reference = second_profile.state.as_ref().attachments[0];
-    assert_eq!(first_reference.segment(), second_reference.segment());
-    assert_eq!(first_reference.local(), second_reference.local());
-    assert_eq!(
-        first_profile
-            .resolve(first_reference)
-            .map(|(index, _)| index),
-        Some(0)
-    );
-    assert_eq!(
-        second_profile
-            .resolve(second_reference)
-            .map(|(index, _)| index),
-        Some(0)
-    );
-    assert!(first_profile.resolve(second_reference).is_none());
-    assert!(second_profile.resolve(first_reference).is_none());
-
-    let (first_snapshot, first_transcript) =
-        capture_node_scene_with_test_transcript(&first.scene, snapshot_limits(4_096, 64), None)
-            .expect("first nonce-independent snapshot");
-    let (second_snapshot, second_transcript) =
-        capture_node_scene_with_test_transcript(&second.scene, snapshot_limits(4_096, 64), None)
-            .expect("second nonce-independent snapshot");
-
-    assert_eq!(first_snapshot.digest, second_snapshot.digest);
-    assert_eq!(first_snapshot.preview.text, second_snapshot.preview.text);
-    assert_eq!(first_snapshot.totals, second_snapshot.totals);
-    assert_eq!(first_transcript.bytes, second_transcript.bytes);
-
-    drop(second);
-    drop(first);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
-}
-
-pub(in crate::canonical_scene::store) struct SegmentPartitionSnapshotObservation {
-    pub(in crate::canonical_scene::store) direct: SegmentPartitionSnapshotReceipt,
-    pub(in crate::canonical_scene::store) edited: SegmentPartitionSnapshotReceipt,
-}
-
-pub(in crate::canonical_scene::store) struct SegmentPartitionSnapshotReceipt {
-    pub(in crate::canonical_scene::store) segment_count: usize,
-    pub(in crate::canonical_scene::store) digest: [u8; 32],
-    pub(in crate::canonical_scene::store) preview_text: String,
-    pub(in crate::canonical_scene::store) preview_items_omitted_by_limit: u64,
-    pub(in crate::canonical_scene::store) preview_bytes_truncated: bool,
-    pub(in crate::canonical_scene::store) preview_items_truncated: bool,
-    pub(in crate::canonical_scene::store) transcript: Vec<u8>,
-    pub(in crate::canonical_scene::store) normalized_semantic_totals:
-        super::NodeSceneSnapshotTotals,
-    pub(in crate::canonical_scene::store) work_units: u64,
-}
-
-pub(in crate::canonical_scene::store) fn collect_segment_partition_snapshot_observation_for_probe()
--> SegmentPartitionSnapshotObservation {
-    const SOURCE_PROVENANCE: [ProvenanceLocalId; 1] = [ProvenanceLocalId::new(0)];
-    const OPERATION_PROVENANCE: [ProvenanceLocalId; 1] = [ProvenanceLocalId::new(1)];
-
-    let factory = factory();
-
-    let resource_identity = ResourceIdentity::new("fixtures/snapshot/segment-partitioning.glb")
-        .expect("segment-partitioning resource identity");
-    let format = FormatId::new("org.baozi.snapshot-segment-partitioning")
-        .expect("segment-partitioning format identity");
-    let locator = SourceObjectLocator::indexed(SourceObjectKind::Document, 0);
-    let resources = [ObservedResourceAuthoring::session_opaque(
-        &resource_identity,
-        SessionOpaqueReason::CallerLabel,
-    )];
-    let sources = [SourceIdentityAuthoring::new(
-        ResourceIdentityLocalId::new(0),
-        &format,
-        &locator,
-    )];
-    let source_only = [ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(
-        0,
-    ))];
-    let source_owners = [
-        OwnerProvenanceAuthoring::new(ProfileOwner::Scene, &SOURCE_PROVENANCE),
-        OwnerProvenanceAuthoring::new(ProfileOwner::SyntheticRoot, &SOURCE_PROVENANCE),
-        OwnerProvenanceAuthoring::new(ProfileOwner::Node(NodeLocalId::new(0)), &SOURCE_PROVENANCE),
-    ];
-    let roots = [NodeLocalId::new(0)];
-    let nodes = [NodeAuthoringNode::new(
-        Presence::Absent,
-        AuthoredTransform::identity_trs(),
-        Presence::Absent,
-        Presence::Absent,
-    )];
-    let base_input = SceneAuthoringBatch::new(
-        SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
-        NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
-        AppearanceAuthoringBatch::empty(),
-        GeometryAuthoringBatch::empty(),
-        DeformationAuthoringBatch::empty(),
-        AnimationAuthoringBatch::empty(),
-        ProfileAuthoringBatch::new(
-            LineageAuthoringBatch::new(&resources, &sources, &source_only, &source_owners),
-            MetadataAuthoringBatch::empty(),
-        ),
-    );
-    let base = publish_scene_input(account(&factory), base_input);
-    let input = crate::ValidatedScene::from_node_scene(base.scene);
-    let resolved =
-        resolve_scene_space_conversion(&input, TargetSpace::STANDARD, Some(TargetSpace::STANDARD))
-            .expect("space declaration source resolution");
-    assert!(!resolved.changes_coordinates());
-    let options_digest = resolved.options_digest();
-    let edited =
-        publish_space_edit_for_test(&input, TargetSpace::STANDARD, Some(TargetSpace::STANDARD));
-
-    let operation_kind = OperationKind::Transform;
-    let operation =
-        ProvenanceOperationAuthoring::new(&operation_kind, options_digest, &SOURCE_PROVENANCE, &[]);
-    let source_then_operation = [
-        ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(0)),
-        ProvenanceNodeAuthoring::operation(operation),
-    ];
-    let final_owners = [
-        OwnerProvenanceAuthoring::new(ProfileOwner::Scene, &OPERATION_PROVENANCE),
-        OwnerProvenanceAuthoring::new(ProfileOwner::SyntheticRoot, &SOURCE_PROVENANCE),
-        OwnerProvenanceAuthoring::new(ProfileOwner::Node(NodeLocalId::new(0)), &SOURCE_PROVENANCE),
-    ];
-    let final_space = SceneSpace {
-        handedness: Handedness::Right,
-        up_axis: Axis::PositiveY,
-        front_axis: Axis::NegativeZ,
-        unit_scale_to_meters: Some(1.0),
-        front_face_winding: FrontFaceWinding::CounterClockwise,
-        ..SceneSpace::UNKNOWN
-    };
-    let direct_input = SceneAuthoringBatch::new(
-        SpatialAuthoringBatch::new(&final_space, &[], &[]),
-        NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
-        AppearanceAuthoringBatch::empty(),
-        GeometryAuthoringBatch::empty(),
-        DeformationAuthoringBatch::empty(),
-        AnimationAuthoringBatch::empty(),
-        ProfileAuthoringBatch::new(
-            LineageAuthoringBatch::new(&resources, &sources, &source_then_operation, &final_owners),
-            MetadataAuthoringBatch::empty(),
-        ),
-    );
-    let direct = publish_scene_input(account(&factory), direct_input);
-
-    let direct_segment_count = direct.scene.tables.profile.state.as_ref().segments.len();
-    let edited_segment_count = edited
-        .scene
-        .as_node_scene()
-        .tables
-        .profile
-        .state
-        .as_ref()
-        .segments
-        .len();
-    assert_eq!(direct_segment_count, 1);
-    assert_eq!(edited_segment_count, 2);
-    let limits = snapshot_limits(MAX_PREVIEW_BYTES, MAX_COLLECTION_ITEMS);
-    let (direct_snapshot, direct_transcript) =
-        capture_node_scene_with_test_transcript(&direct.scene, limits, None)
-            .expect("single-segment semantic snapshot");
-    let (edited_snapshot, edited_transcript) =
-        capture_node_scene_with_test_transcript(edited.scene.as_node_scene(), limits, None)
-            .expect("two-segment semantic snapshot");
-
-    assert!(direct_transcript.complete);
-    assert!(edited_transcript.complete);
-    assert_eq!(direct_snapshot.domain, edited_snapshot.domain);
-    assert_eq!(
-        direct_snapshot.schema_revision,
-        edited_snapshot.schema_revision
-    );
-    assert_eq!(direct_snapshot.algorithm, edited_snapshot.algorithm);
-    let direct_work = direct_snapshot.totals.work_units;
-    let edited_work = edited_snapshot.totals.work_units;
-    let mut direct_totals = direct_snapshot.totals;
-    let mut edited_totals = edited_snapshot.totals;
-    direct_totals.work_units = 0;
-    edited_totals.work_units = 0;
-
-    let observation = SegmentPartitionSnapshotObservation {
-        direct: SegmentPartitionSnapshotReceipt {
-            segment_count: direct_segment_count,
-            digest: direct_snapshot.digest,
-            preview_text: direct_snapshot.preview.text,
-            preview_items_omitted_by_limit: direct_snapshot.preview.items_omitted_by_limit,
-            preview_bytes_truncated: direct_snapshot.preview.bytes_truncated,
-            preview_items_truncated: direct_snapshot.preview.items_truncated,
-            transcript: direct_transcript.bytes,
-            normalized_semantic_totals: direct_totals,
-            work_units: direct_work,
-        },
-        edited: SegmentPartitionSnapshotReceipt {
-            segment_count: edited_segment_count,
-            digest: edited_snapshot.digest,
-            preview_text: edited_snapshot.preview.text,
-            preview_items_omitted_by_limit: edited_snapshot.preview.items_omitted_by_limit,
-            preview_bytes_truncated: edited_snapshot.preview.bytes_truncated,
-            preview_items_truncated: edited_snapshot.preview.items_truncated,
-            transcript: edited_transcript.bytes,
-            normalized_semantic_totals: edited_totals,
-            work_units: edited_work,
-        },
-    };
-
-    drop(direct);
-    drop(edited);
-    drop(input);
-    drop(base.report);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
-
-    observation
-}
-
-#[test]
-fn snapshot_semantics_are_independent_of_validated_profile_segment_partitioning() {
-    let observation = collect_segment_partition_snapshot_observation_for_probe();
-    assert_eq!(observation.direct.segment_count, 1);
-    assert_eq!(observation.edited.segment_count, 2);
-    assert_eq!(observation.direct.digest, observation.edited.digest);
-    assert_eq!(
-        observation.direct.preview_text,
-        observation.edited.preview_text
-    );
-    assert_eq!(
-        observation.direct.preview_items_omitted_by_limit,
-        observation.edited.preview_items_omitted_by_limit
-    );
-    assert_eq!(
-        observation.direct.preview_bytes_truncated,
-        observation.edited.preview_bytes_truncated
-    );
-    assert_eq!(
-        observation.direct.preview_items_truncated,
-        observation.edited.preview_items_truncated
-    );
-    assert_eq!(observation.direct.transcript, observation.edited.transcript);
-    assert_eq!(
-        observation.direct.normalized_semantic_totals,
-        observation.edited.normalized_semantic_totals
-    );
-    assert!(observation.edited.work_units > observation.direct.work_units);
-}
-
-#[test]
-fn profile_cursor_allows_interleaved_lineage_phases() {
-    let factory = factory();
-
-    let parts = single_root_scene(account(&factory), AuthoredTransform::identity_trs());
-
-    inspect_single_node_profile(&parts.scene, |profile| {
-        assert!(matches!(
-            profile
-                .step_source()
-                .expect("interleaved source checkpoint"),
-            NodeSceneProfileStep::Checkpoint
-        ));
-        assert!(matches!(
-            profile
-                .step_provenance()
-                .expect("interleaved provenance checkpoint"),
-            NodeSceneProfileStep::Checkpoint
-        ));
-        assert!(matches!(
-            profile
-                .step_resource()
-                .expect("interleaved resource checkpoint"),
-            NodeSceneProfileStep::Checkpoint
-        ));
-        assert!(matches!(
-            profile
-                .step_evidence()
-                .expect("interleaved empty evidence checkpoint"),
-            NodeSceneProfileStep::Checkpoint
-        ));
-
-        let expected_owners = [
-            CanonicalProfileOwner::Scene,
-            CanonicalProfileOwner::SyntheticRoot,
-            CanonicalProfileOwner::Node(1),
-        ];
-        for expected_owner in expected_owners {
-            let owner = profile
-                .next_owner()
-                .expect("owner before lineage exhaustion")
-                .expect("interleaved profile owner");
-            assert_eq!(owner.owner(), expected_owner);
-            assert!(owner.attachments().iter().eq([Some(0)]));
-        }
-        assert!(
-            profile
-                .next_owner()
-                .expect("interleaved owner end")
-                .is_none()
-        );
-        assert!(
-            profile
-                .next_metadata_entry()
-                .expect("metadata before lineage exhaustion")
-                .is_none()
-        );
-
-        let NodeSceneProfileStep::Item(provenance) = profile
-            .step_provenance()
-            .expect("interleaved provenance read")
-        else {
-            panic!("interleaved profile must expose its source provenance");
-        };
-        assert_eq!(provenance.index(), 0);
-        assert_eq!(provenance.depth(), 1);
-        assert_eq!(
-            provenance.kind(),
-            NodeSceneProfileProvenanceKind::Source { source: 0 },
-        );
-        let NodeSceneProfileStep::Item(resource) =
-            profile.step_resource().expect("interleaved resource read")
-        else {
-            panic!("interleaved profile must expose its resource identity");
-        };
-        assert_eq!(resource.index(), 0);
-        assert_eq!(resource.identity(), "fixtures/node-scene/input");
-        let NodeSceneProfileStep::Item(source) =
-            profile.step_source().expect("interleaved source read")
-        else {
-            panic!("interleaved profile must expose its source identity");
-        };
-        assert_eq!(source.index(), 0);
-        assert_eq!(source.resource(), 0);
-        assert_eq!(source.format(), "org.baozi.fixture");
-
-        assert!(matches!(
-            profile.step_provenance().expect("provenance end"),
-            NodeSceneProfileStep::End
-        ));
-        assert!(matches!(
-            profile.step_evidence().expect("empty evidence end"),
-            NodeSceneProfileStep::End
-        ));
-        assert!(matches!(
-            profile.step_source().expect("source end"),
-            NodeSceneProfileStep::End
-        ));
-        assert!(matches!(
-            profile.step_resource().expect("resource end"),
-            NodeSceneProfileStep::End
-        ));
-        assert_eq!(profile.decoded_lineage_rows_for_test(), [1, 1, 1, 0]);
-        assert_eq!(profile.lineage_segment_checkpoints_for_test(), [1; 4]);
-    });
-
-    drop(parts);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
-}
-
-#[test]
-fn profile_cursor_finish_rejects_each_unexhausted_lineage_phase() {
-    let factory = factory();
-
-    let parts = single_root_scene(account(&factory), AuthoredTransform::identity_trs());
-
-    for incomplete_phase in 0..4 {
-        let view = parts.scene.semantic_view().expect("profile semantic view");
-        let mut cursor = view.into_cursor().expect("profile semantic cursor");
-        let mut roots = cursor.take_roots().expect("profile roots");
-        assert_eq!(roots.next().expect("profile root"), Some(0));
-        assert_eq!(roots.next().expect("profile root end"), None);
-        roots.finish().expect("complete profile roots");
-        let node = cursor
-            .next_node()
-            .expect("profile node read")
-            .expect("profile node");
-        node.into_children()
-            .finish()
-            .expect("complete profile node children");
-        assert!(cursor.next_node().expect("profile node end").is_none());
-
-        let profile = cursor.profile().expect("profile cursor");
-        macro_rules! consume_lineage_phase {
-            ($phase:expr, $step:ident) => {
-                if incomplete_phase == $phase {
-                    assert!(matches!(
-                        profile.$step().expect("unexhausted segment checkpoint"),
-                        NodeSceneProfileStep::Checkpoint
-                    ));
-                    if incomplete_phase != 3 {
-                        assert!(matches!(
-                            profile.$step().expect("last unexhausted lineage row"),
-                            NodeSceneProfileStep::Item(_)
-                        ));
-                    }
-                } else {
-                    while !matches!(
-                        profile.$step().expect("complete lineage phase"),
-                        NodeSceneProfileStep::End
-                    ) {}
-                }
-            };
-        }
-        consume_lineage_phase!(2, step_provenance);
-        consume_lineage_phase!(0, step_resource);
-        consume_lineage_phase!(3, step_evidence);
-        consume_lineage_phase!(1, step_source);
-        while profile.next_owner().expect("profile owner read").is_some() {}
-        while profile
-            .next_metadata_entry()
-            .expect("profile metadata read")
-            .is_some()
-        {}
-        assert_eq!(profile.decoded_lineage_rows_for_test(), [1, 1, 1, 0]);
-        assert_eq!(profile.lineage_segment_checkpoints_for_test(), [1; 4]);
-        assert!(
-            cursor.finish().is_err(),
-            "phase {incomplete_phase} must observe End even when all its rows were read",
-        );
-    }
-
-    drop(parts);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
-}
-
-#[test]
-fn profile_steps_bound_empty_segments_without_replaying_prior_domains() {
-    const EDIT_COUNT: usize = 32;
-
-    let factory = factory();
-
-    let NodeSceneSuccessParts { scene, report } =
-        single_root_scene(account(&factory), AuthoredTransform::identity_trs());
-    let mut scene = crate::ValidatedScene::from_node_scene(scene);
-    drop(report);
-
-    for ordinal in 0..EDIT_COUNT {
-        let winding = if ordinal % 2 == 0 {
-            FrontFaceWinding::Clockwise
-        } else {
-            FrontFaceWinding::CounterClockwise
-        };
-        let target = TargetSpace::try_new(
-            Handedness::Right,
-            Axis::PositiveY,
-            Axis::NegativeZ,
-            1.0,
-            winding,
-        )
-        .expect("alternating winding target");
-        let assumptions = (ordinal == 0).then_some(TargetSpace::STANDARD);
-        let edited = publish_space_edit_for_test(&scene, target, assumptions);
-        let previous = scene;
-        scene = edited.scene;
-        drop(edited.report);
-        drop(previous);
-    }
-
-    let full = capture_node_scene(
-        scene.as_node_scene(),
-        snapshot_limits(MAX_PREVIEW_BYTES, MAX_COLLECTION_ITEMS),
-        None,
-    )
-    .expect("multi-segment profile snapshot");
-    let exact = NodeSceneSnapshotLimits::try_new(
-        MAX_PREVIEW_BYTES,
-        MAX_COLLECTION_ITEMS,
-        full.totals.work_units,
-    )
-    .expect("exact multi-segment snapshot work");
-    capture_node_scene(scene.as_node_scene(), exact, None)
-        .expect("exact profile checkpoint budget");
-    let one_short = NodeSceneSnapshotLimits::try_new(
-        MAX_PREVIEW_BYTES,
-        MAX_COLLECTION_ITEMS,
-        full.totals
-            .work_units
-            .checked_sub(1)
-            .expect("nonzero multi-segment snapshot work"),
-    )
-    .expect("one-short multi-segment snapshot work");
-    assert!(matches!(
-        capture_node_scene(scene.as_node_scene(), one_short, None),
-        Err(NodeSceneSnapshotError::WorkBudgetExceeded { .. })
-    ));
-
-    let view = scene
-        .as_node_scene()
-        .semantic_view()
-        .expect("multi-segment semantic view");
-    let mut cursor = view.into_cursor().expect("multi-segment semantic cursor");
-    let mut roots = cursor.take_roots().expect("multi-segment roots");
-    assert_eq!(roots.next().expect("multi-segment root"), Some(0));
-    assert_eq!(roots.next().expect("multi-segment root end"), None);
-    roots.finish().expect("complete multi-segment roots");
-    let node = cursor
-        .next_node()
-        .expect("multi-segment node read")
-        .expect("multi-segment node");
-    node.into_children()
-        .finish()
-        .expect("complete multi-segment node children");
-    assert!(
-        cursor
-            .next_node()
-            .expect("multi-segment node end")
-            .is_none()
-    );
-
-    {
-        let appearance = cursor.appearance().expect("multi-segment appearance");
-        assert!(appearance.next_image().expect("image end").is_none());
-        assert!(appearance.next_sampler().expect("sampler end").is_none());
-        assert!(appearance.next_texture().expect("texture end").is_none());
-        assert!(appearance.next_material().expect("material end").is_none());
-        assert!(appearance.next_binding().expect("binding end").is_none());
-    }
-    {
-        let geometry = cursor.geometry().expect("multi-segment geometry");
-        assert!(
-            geometry
-                .next_logical_mesh()
-                .expect("logical mesh end")
-                .is_none()
-        );
-        assert!(geometry.next_primitive().expect("primitive end").is_none());
-        assert!(geometry.next_attribute().expect("attribute end").is_none());
-        assert!(
-            geometry
-                .next_mesh_instance()
-                .expect("mesh instance end")
-                .is_none()
-        );
-    }
-    {
-        let deformation = cursor.deformation().expect("multi-segment deformation");
-        assert!(deformation.next_skin().expect("skin end").is_none());
-        assert!(
-            deformation
-                .next_logical_morph()
-                .expect("logical morph end")
-                .is_none()
-        );
-        assert!(
-            deformation
-                .next_morph_definition()
-                .expect("morph definition end")
-                .is_none()
-        );
-        assert!(
-            deformation
-                .next_primitive()
-                .expect("deformation primitive end")
-                .is_none()
-        );
-        assert!(
-            deformation
-                .next_morph_target()
-                .expect("morph target end")
-                .is_none()
-        );
-        assert!(
-            deformation
-                .next_morph_delta()
-                .expect("morph delta end")
-                .is_none()
-        );
-        assert!(
-            deformation
-                .next_mesh_instance()
-                .expect("deformation mesh instance end")
-                .is_none()
-        );
-    }
-    {
-        let animation = cursor.animation().expect("multi-segment animation");
-        assert!(animation.next_clip().expect("animation clip end").is_none());
-        assert!(
-            animation
-                .next_channel()
-                .expect("animation channel end")
-                .is_none()
-        );
-    }
-
-    let profile = cursor.profile().expect("multi-segment profile cursor");
-    macro_rules! drain_lineage_domain {
-        ($method:ident) => {{
-            let mut checkpoints = 0_usize;
-            let mut items = 0_usize;
-            loop {
-                match profile.$method().expect(stringify!($method)) {
-                    NodeSceneProfileStep::Checkpoint => checkpoints += 1,
-                    NodeSceneProfileStep::Item(_) => items += 1,
-                    NodeSceneProfileStep::End => break,
-                }
-            }
-            (checkpoints, items)
-        }};
-    }
-    let segment_count = EDIT_COUNT + 1;
-    assert_eq!(drain_lineage_domain!(step_resource), (segment_count, 1));
-    assert_eq!(drain_lineage_domain!(step_source), (segment_count, 1));
-    assert_eq!(
-        drain_lineage_domain!(step_provenance),
-        (segment_count, segment_count)
-    );
-    assert_eq!(drain_lineage_domain!(step_evidence), (segment_count, 0));
-    assert_eq!(
-        profile.decoded_lineage_rows_for_test(),
-        [1, 1, segment_count, 0]
-    );
-    assert_eq!(
-        profile.lineage_segment_checkpoints_for_test(),
-        [segment_count; 4]
-    );
-    while profile.next_owner().expect("profile owner read").is_some() {}
-    while profile
-        .next_metadata_entry()
-        .expect("profile metadata read")
-        .is_some()
-    {}
-    cursor.finish().expect("complete multi-segment traversal");
-
-    drop(scene);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
-}
-
-#[test]
-fn changed_scene_edit_appends_snapshot_visible_profile_lineage() {
-    let factory = factory();
-
-    let source = single_root_scene(account(&factory), AuthoredTransform::identity_trs());
-    let input = crate::ValidatedScene::from_node_scene(source.scene);
-    let source_snapshot = capture_node_scene(
-        input.as_node_scene(),
-        snapshot_limits(MAX_PREVIEW_BYTES, MAX_COLLECTION_ITEMS),
-        None,
-    )
-    .expect("source profile snapshot");
-    let edited =
-        publish_space_edit_for_test(&input, TargetSpace::STANDARD, Some(TargetSpace::STANDARD));
-
-    let snapshot = capture_node_scene(
-        edited.scene.as_node_scene(),
-        snapshot_limits(MAX_PREVIEW_BYTES, MAX_COLLECTION_ITEMS),
-        None,
-    )
-    .expect("edited profile snapshot");
-    assert_ne!(snapshot.digest, source_snapshot.digest);
-    assert_eq!(snapshot.totals.profile_resource_count, 1);
-    assert_eq!(snapshot.totals.profile_source_count, 1);
-    assert_eq!(snapshot.totals.profile_provenance_node_count, 2);
-    assert_eq!(snapshot.totals.profile_operation_count, 1);
-    assert_eq!(snapshot.totals.profile_evidence_count, 0);
-    assert_eq!(snapshot.totals.profile_parent_reference_count, 1);
-    assert_eq!(snapshot.totals.profile_owner_count, 3);
-    assert_eq!(snapshot.totals.profile_attachment_count, 3);
-    assert_eq!(snapshot.totals.profile_metadata_entry_count, 0);
-    assert_eq!(snapshot.totals.profile_lineage_digest_bytes, 32);
-    assert!(snapshot.preview.text.contains("profile_provenance[1]"));
-
-    drop(edited);
-    drop(input);
-    drop(source.report);
     assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
@@ -2533,18 +2004,12 @@ fn spatial_known_vector_pins_scene_space_cameras_lights_and_attachments() {
             KNOWN_SPATIAL_TRANSCRIPT_PREFIX_HEX,
             EMPTY_PRE_PROFILE_DOMAINS_TRANSCRIPT_HEX,
             EMPTY_METADATA_LANES_TRANSCRIPT_HEX,
-            FRESH_PROFILE_LINEAGE_TRANSCRIPT_PREFIX_HEX,
-            PROFILE_OWNER_COLLECTION_5_HEX,
-            PROFILE_SCENE_OWNER_ROW_HEX,
-            PROFILE_SYNTHETIC_ROOT_OWNER_ROW_HEX,
-            PROFILE_NODE_0_OWNER_ROW_HEX,
-            PROFILE_CAMERA_0_OWNER_ROW_HEX,
-            PROFILE_LIGHT_0_OWNER_ROW_HEX,
+            EMPTY_PROFILE_SOURCES_AND_ORIGINS_TRANSCRIPT_HEX,
             EMPTY_PROFILE_METADATA_TRANSCRIPT_HEX,
         ],
     );
-    assert_eq!(snapshot.totals.transcript_bytes, 1_249);
-    assert_eq!(snapshot.totals.work_units, 140);
+    assert_eq!(snapshot.totals.transcript_bytes, 743);
+    assert_eq!(snapshot.totals.work_units, 82);
     assert_eq!(snapshot.totals.camera_count, 1);
     assert_eq!(snapshot.totals.light_count, 1);
     assert_eq!(snapshot.totals.camera_attachment_count, 1);
@@ -3205,20 +2670,15 @@ fn matrix_and_child_known_vector_pins_node_framing_and_empty_domains() {
             KNOWN_MATRIX_CHILD_TRANSCRIPT_PREFIX_HEX,
             EMPTY_PRE_PROFILE_DOMAINS_TRANSCRIPT_HEX,
             EMPTY_METADATA_LANES_TRANSCRIPT_HEX,
-            FRESH_PROFILE_LINEAGE_TRANSCRIPT_PREFIX_HEX,
-            PROFILE_OWNER_COLLECTION_4_HEX,
-            PROFILE_SCENE_OWNER_ROW_HEX,
-            PROFILE_SYNTHETIC_ROOT_OWNER_ROW_HEX,
-            PROFILE_NODE_0_OWNER_ROW_HEX,
-            PROFILE_NODE_1_OWNER_ROW_HEX,
+            EMPTY_PROFILE_SOURCES_AND_ORIGINS_TRANSCRIPT_HEX,
             EMPTY_PROFILE_METADATA_TRANSCRIPT_HEX,
         ],
     );
     assert_eq!(snapshot.totals.node_count, 2);
     assert_eq!(snapshot.totals.root_count, 1);
     assert_eq!(snapshot.totals.edge_count, 1);
-    assert_eq!(snapshot.totals.transcript_bytes, 1_190);
-    assert_eq!(snapshot.totals.work_units, 137);
+    assert_eq!(snapshot.totals.transcript_bytes, 736);
+    assert_eq!(snapshot.totals.work_units, 85);
 }
 
 #[test]
@@ -3239,16 +2699,7 @@ fn point_geometry_known_vector_pins_complete_scene_framing() {
         &[
             KNOWN_POINT_GEOMETRY_TRANSCRIPT_HEX,
             EMPTY_METADATA_LANES_TRANSCRIPT_HEX,
-            FRESH_PROFILE_LINEAGE_TRANSCRIPT_PREFIX_HEX,
-            PROFILE_OWNER_COLLECTION_8_HEX,
-            PROFILE_SCENE_OWNER_ROW_HEX,
-            PROFILE_SYNTHETIC_ROOT_OWNER_ROW_HEX,
-            PROFILE_NODE_0_OWNER_ROW_HEX,
-            PROFILE_MATERIAL_0_OWNER_ROW_HEX,
-            PROFILE_LOGICAL_MESH_0_OWNER_ROW_HEX,
-            PROFILE_PRIMITIVE_0_OWNER_ROW_HEX,
-            PROFILE_ATTRIBUTE_0_OWNER_ROW_HEX,
-            PROFILE_MESH_INSTANCE_0_OWNER_ROW_HEX,
+            EMPTY_PROFILE_SOURCES_AND_ORIGINS_TRANSCRIPT_HEX,
             EMPTY_PROFILE_METADATA_TRANSCRIPT_HEX,
         ],
     );
@@ -3271,9 +2722,8 @@ fn point_geometry_known_vector_pins_complete_scene_framing() {
     assert_eq!(snapshot.totals.canonical_scalar_count, 3);
     assert_eq!(snapshot.totals.f32_scalar_count, 3);
     assert_eq!(snapshot.totals.u32_scalar_count, 0);
-    // Five presence tag/value pairs add ten bytes; the appended strength adds five.
-    assert_eq!(snapshot.totals.transcript_bytes, 1_892);
-    assert_eq!(snapshot.totals.work_units, 195);
+    assert_eq!(snapshot.totals.transcript_bytes, 1_230);
+    assert_eq!(snapshot.totals.work_units, 119);
     assert!(snapshot.preview.text.contains("material[0]"));
     assert!(
         snapshot
@@ -3516,13 +2966,11 @@ fn empty_scene_snapshot_is_complete_and_deterministic() {
     assert_eq!(first_snapshot.totals.deformation_mesh_instance_count, 0);
     assert_eq!(first_snapshot.totals.animation_clip_count, 0);
     assert_eq!(first_snapshot.totals.animation_channel_count, 0);
-    assert_eq!(first_snapshot.totals.profile_resource_count, 1);
-    assert_eq!(first_snapshot.totals.profile_source_count, 1);
-    assert_eq!(first_snapshot.totals.profile_provenance_node_count, 1);
-    assert_eq!(first_snapshot.totals.profile_owner_count, 2);
-    assert_eq!(first_snapshot.totals.profile_attachment_count, 2);
-    assert_eq!(first_snapshot.totals.transcript_bytes, 852);
-    assert_eq!(first_snapshot.totals.work_units, 87);
+    assert_eq!(first_snapshot.totals.profile_resource_count, 0);
+    assert_eq!(first_snapshot.totals.profile_source_count, 0);
+    assert_eq!(first_snapshot.totals.profile_origin_count, 0);
+    assert_eq!(first_snapshot.totals.transcript_bytes, 502);
+    assert_eq!(first_snapshot.totals.work_units, 47);
     assert!(transcript.complete);
     assert_hex_parts(
         &transcript.bytes,
@@ -3530,10 +2978,7 @@ fn empty_scene_snapshot_is_complete_and_deterministic() {
             EMPTY_SCENE_TRANSCRIPT_PREFIX_HEX,
             EMPTY_PRE_PROFILE_DOMAINS_TRANSCRIPT_HEX,
             EMPTY_METADATA_LANES_TRANSCRIPT_HEX,
-            FRESH_PROFILE_LINEAGE_TRANSCRIPT_PREFIX_HEX,
-            PROFILE_OWNER_COLLECTION_2_HEX,
-            PROFILE_SCENE_OWNER_ROW_HEX,
-            PROFILE_SYNTHETIC_ROOT_OWNER_ROW_HEX,
+            EMPTY_PROFILE_SOURCES_AND_ORIGINS_TRANSCRIPT_HEX,
             EMPTY_PROFILE_METADATA_TRANSCRIPT_HEX,
         ],
     );
@@ -3561,9 +3006,7 @@ fn geometry_tables_payload_kinds_and_totals_are_complete() {
     assert_eq!(snapshot.totals.f32_scalar_count, 33);
     assert_eq!(snapshot.totals.i32_scalar_count, 5);
     assert_eq!(snapshot.totals.u32_scalar_count, 3);
-    assert_eq!(snapshot.totals.profile_owner_count, 17);
-    assert_eq!(snapshot.totals.profile_attachment_count, 17);
-    assert_eq!(snapshot.totals.work_units, 335);
+    assert_eq!(snapshot.totals.work_units, 205);
     assert!(snapshot.preview.text.contains("payload=dense"));
     assert!(snapshot.preview.text.contains("payload=sparse"));
     assert!(snapshot.preview.text.contains("semantic=ply:dense_signed"));
@@ -4136,14 +3579,15 @@ fn traversal_scales_linearly_while_preview_stays_bounded() {
         assert!(snapshot.preview.text.len() <= 64);
         assert_eq!(
             snapshot.totals.transcript_bytes,
-            852 + 154 * node_count as u64
+            502 + 102 * node_count as u64
         );
-        assert_eq!(snapshot.totals.work_units, 87 + 22 * node_count as u64);
+        assert_eq!(snapshot.totals.work_units, 47 + 16 * node_count as u64);
         assert_eq!(snapshot.totals.node_count, node_count);
         assert_eq!(snapshot.totals.root_count, 1);
         assert_eq!(snapshot.totals.edge_count, node_count - 1);
-        assert_eq!(snapshot.totals.profile_owner_count, node_count + 2);
-        assert_eq!(snapshot.totals.profile_attachment_count, node_count + 2);
+        assert_eq!(snapshot.totals.profile_resource_count, 0);
+        assert_eq!(snapshot.totals.profile_source_count, 0);
+        assert_eq!(snapshot.totals.profile_origin_count, 0);
         observed.push((
             snapshot.totals.transcript_bytes,
             snapshot.totals.work_units,
@@ -4152,12 +3596,12 @@ fn traversal_scales_linearly_while_preview_stays_bounded() {
         ));
     }
 
-    assert_eq!(observed[1].0 - observed[0].0, 9 * 154);
-    assert_eq!(observed[2].0 - observed[0].0, 99 * 154);
-    assert_eq!(observed[1].1 - observed[0].1, 9 * 22);
-    assert_eq!(observed[2].1 - observed[0].1, 99 * 22);
-    assert_eq!(observed[3].0 - observed[0].0, 999 * 154);
-    assert_eq!(observed[3].1 - observed[0].1, 999 * 22);
+    assert_eq!(observed[1].0 - observed[0].0, 9 * 102);
+    assert_eq!(observed[2].0 - observed[0].0, 99 * 102);
+    assert_eq!(observed[1].1 - observed[0].1, 9 * 16);
+    assert_eq!(observed[2].1 - observed[0].1, 99 * 16);
+    assert_eq!(observed[3].0 - observed[0].0, 999 * 102);
+    assert_eq!(observed[3].1 - observed[0].1, 999 * 16);
     assert_eq!(observed[1].2, observed[0].2);
     assert_eq!(observed[2].2, observed[0].2);
     assert_eq!(observed[3].2, observed[0].2);

@@ -1,5 +1,4 @@
 use baozi_core::AttributeDomain;
-use sha2::{Digest, Sha256};
 
 /// Treatment of authored tangent streams on the selected primitive.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -36,23 +35,5 @@ impl TangentOptions {
             uv_domain,
             existing: ExistingTangents::Preserve,
         }
-    }
-
-    pub(crate) fn digest(self) -> baozi_core::__scene_integration::authoring::OptionsDigest {
-        let mut hash = Sha256::new();
-        hash.update(b"baozi.generate_tangents/triangle-uv-derivative-v1\0");
-        hash.update([domain(self.normal_domain), domain(self.uv_domain)]);
-        hash.update(self.uv_set.to_le_bytes());
-        hash.update([u8::from(self.existing == ExistingTangents::Replace)]);
-        baozi_core::__scene_integration::authoring::OptionsDigest::sha256(hash.finalize().into())
-    }
-}
-
-const fn domain(value: AttributeDomain) -> u8 {
-    match value {
-        AttributeDomain::Vertex => 0,
-        AttributeDomain::Corner => 1,
-        AttributeDomain::Face => 2,
-        AttributeDomain::Instance => 3,
     }
 }

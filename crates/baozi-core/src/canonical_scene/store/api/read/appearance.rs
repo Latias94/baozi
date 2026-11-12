@@ -395,6 +395,11 @@ impl<'s> SamplerRef<'s> {
         self.read().state()
     }
 
+    /// Whether this row was supplied as the format's implicit default sampler.
+    pub fn is_implicit_default(self) -> bool {
+        self.read().is_implicit_default()
+    }
+
     fn read(self) -> NodeSceneAppearanceSampler {
         expect_validated(tables(self.scene).sampler_at(self.index))
     }

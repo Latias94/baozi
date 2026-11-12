@@ -1,7 +1,9 @@
 ---
-status: accepted
+status: superseded
 date: 2026-07-10
-updated: 2026-11-11
+updated: 2026-11-13
+superseded_by:
+  - docs/adr/0048-direct-source-facts-without-derivation-graphs.md
 authors:
   - Codex
 decision_type: architecture
@@ -19,6 +21,11 @@ related:
 ---
 
 # ADR 0036: Source Identity, Provenance, and Metadata
+
+Historical decision. [ADR 0048](0048-direct-source-facts-without-derivation-graphs.md)
+retains actual source identity and metadata while replacing mandatory graph
+coverage and accumulated operation history with optional direct authored origins.
+The graph-specific requirements below no longer describe the current contract.
 
 ## Context
 

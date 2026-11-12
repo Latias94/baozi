@@ -204,6 +204,7 @@ fn shared_image_color_data_and_distinct_sampler_state_reach_gpu() {
     let sampler = asset.samplers.len();
     asset.samplers.push(Sampler {
         name: None,
+        is_implicit_default: false,
         state: SamplerState::new(
             TexelFilter::Linear,
             TexelFilter::Linear,

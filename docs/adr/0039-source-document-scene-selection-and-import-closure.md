@@ -19,6 +19,14 @@ related:
 
 # ADR 0039: Source Document Scene Selection and Import Closure
 
+[ADR 0048](0048-direct-source-facts-without-derivation-graphs.md) replaces the
+semantic provenance/history and per-entity transcript clauses below. Actual
+selection, original source identities, selected dependency closure, complete
+structural validation and explicit semantic-loss authority remain. The report
+retains selection request/outcome and typed selected/omitted counts; the Scene
+retains direct declaration origins and exact source-owned metadata. Synthetic
+roots and filtered clips require no fabricated operation nodes.
+
 ## Context
 
 The canonical Scene is one rooted tree, but source documents may declare several named scenes that

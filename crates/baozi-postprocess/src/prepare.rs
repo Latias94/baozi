@@ -491,7 +491,6 @@ fn execute_selected(
         PreparedEdit::Selection {
             replacements: replacements.values(),
             mappings,
-            digest: options.digest(),
             limits: baozi_core::SceneValidationLimits::default()
                 .with_max_work(options.budgets.max_work_actions)
                 .with_max_scratch_bytes(options.budgets.storage_bytes)

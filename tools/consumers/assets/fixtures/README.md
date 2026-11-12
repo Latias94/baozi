@@ -208,7 +208,7 @@ image content. CesiumMan covers one LINEAR skeletal clip; it does not add morph,
 sparse, compression, cubic spline, sampled playback or rendering coverage.
 Encoded image preservation does not test image decoding. The small source
 decoder intentionally supports only this dense U16/F32 fixture layout.
-The production workflow also traverses each primitive's retained provenance
-through the public reader, and regressions require reached owners and source
-objects after edits. `SHA256SUMS` covers these workload definitions and the
-unchanged upstream files.
+The production workflow reads actual source identities and exact source-owned
+metadata. Regressions preserve those bytes and direct authored origins through
+real edit mappings and owner teardown. `SHA256SUMS` covers these workload
+definitions and the unchanged upstream files.

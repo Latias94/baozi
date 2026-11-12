@@ -39,7 +39,6 @@ use crate::canonical_scene::store::typed_storage::edit::space_nodes::NodeSpacePl
 use crate::canonical_scene::store::typed_storage::edit::space_spatial::SpatialSpacePlanError;
 use crate::canonical_scene::store::validation::SceneRelationFailure;
 use crate::identity::{PrimitiveId, SceneGenerationId};
-use crate::provenance::OptionsDigest;
 use baozi_operation::__retained_store_integration::authority::{
     DirectStoreOperation, StoreOutputExecution, StoreOutputOrigin,
 };
@@ -52,7 +51,6 @@ use thiserror::Error;
 enum EditRequest<'a> {
     Selection {
         replacements: &'a [SceneGeometryReplacement<'a>],
-        digest: OptionsDigest,
     },
     ConvertSpace(ResolvedSceneSpaceConversion<'a>),
 }
@@ -280,8 +278,6 @@ pub(super) fn map_relation_failure<D>(
 pub enum SceneEditLimitUnit {
     /// Retained or temporary byte capacity.
     Bytes,
-    /// Maximum provenance graph depth.
-    Depth,
     /// Bounded semantic work actions.
     WorkActions,
 }
@@ -290,7 +286,6 @@ impl std::fmt::Display for SceneEditLimitUnit {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::Bytes => "bytes",
-            Self::Depth => "depth",
             Self::WorkActions => "work actions",
         })
     }
@@ -352,15 +347,11 @@ impl<'a> SceneEditTransaction<'a> {
         input: &'a ValidatedScene,
         replacements: &'a [SceneGeometryReplacement<'a>],
         scratch: SceneGeometryPlanScratch<'a>,
-        digest: OptionsDigest,
         limits: SceneValidationLimits,
     ) -> Self {
         Self {
             input,
-            replacement: EditRequest::Selection {
-                replacements,
-                digest,
-            },
+            replacement: EditRequest::Selection { replacements },
             limits,
             selection_scratch: Some(scratch),
         }
@@ -392,16 +383,12 @@ impl<'a> SceneEditTransaction<'a> {
         semantic.tighten_remaining_work(self.limits.max_work())?;
         let work_started = semantic.consumed_work()?;
         let (plan, pending) = match self.replacement {
-            EditRequest::Selection {
-                replacements,
-                digest,
-            } => selected::plan(
+            EditRequest::Selection { replacements } => selected::plan(
                 input,
                 replacements,
                 self.selection_scratch
                     .take()
                     .ok_or(SceneEditCompileError::InvalidSource)?,
-                digest,
                 semantic,
             )?,
             EditRequest::ConvertSpace(resolved) => {
@@ -415,7 +402,6 @@ impl<'a> SceneEditTransaction<'a> {
                 let pending = BoundPendingNodeSceneEdit::try_space_conversion(
                     input.as_node_scene(),
                     plan,
-                    resolved.options_digest(),
                     &mut || {
                         semantic
                             .run_unit(|| ())
@@ -514,7 +500,6 @@ fn map_plan<D>(cause: NodeSceneEditPlanError<D>) -> SceneEditRejection<D> {
     match cause {
         NodeSceneEditPlanError::Runtime(cause) => cause.into(),
         NodeSceneEditPlanError::ValidationPlan(cause) => StoreRuntimeError::Plan(cause).into(),
-        NodeSceneEditPlanError::SizeOverflow { .. } => SceneEditCompileError::SizeOverflow.into(),
         NodeSceneEditPlanError::InvalidSource { .. } => SceneEditCompileError::InvalidSource.into(),
     }
 }
@@ -605,7 +590,6 @@ mod tests {
             let request =
                 resolve_scene_space_conversion(&first_scene, TargetSpace::STANDARD, None).unwrap();
             assert!(request.is_unchanged());
-            let _ = request.options_digest();
             resolved = Some(request);
         });
         assert_eq!(allocation.count_total, 0);
@@ -645,7 +629,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_source_assumptions_are_a_changed_declaration_with_a_fixed_options_digest() {
+    fn explicit_source_assumptions_are_a_changed_declaration() {
         let factory = test_factory();
         let account = test_account(&factory, 1_024);
         let source = build_single_trs_scene(account, &AtomicU64::new(1));
@@ -678,14 +662,7 @@ mod tests {
         }
         assert!(!resolved.assumed_source_field(SceneSpaceField::UvOrigin));
         // Independently encoded fixed domain, LE revision=1, twice [1,3,6,2]+f64(1), mask=31.
-        assert_eq!(
-            *resolved.options_digest().as_bytes(),
-            [
-                0x96, 0x29, 0xcc, 0xdd, 0x92, 0x8c, 0x66, 0x42, 0xcc, 0x43, 0x87, 0x33, 0x47, 0x88,
-                0x14, 0xa4, 0x88, 0x4d, 0x91, 0xf8, 0x64, 0xbf, 0x8a, 0x36, 0x86, 0x53, 0x12, 0x33,
-                0x29, 0xc9, 0xeb, 0x2a,
-            ]
-        );
+
         let evidence::SceneEditFacts::SpaceConversion(facts) =
             evidence::SceneEditFacts::space(resolved)
         else {

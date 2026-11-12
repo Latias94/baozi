@@ -24,12 +24,10 @@ pub(in crate::canonical_scene::store) use geometry::{
     NodeSceneGeometryPayloadKind, NodeSceneGeometryScalarKind, NodeSceneGeometryU32Cursor,
 };
 pub(in crate::canonical_scene::store) use profile::{
-    NodeSceneProfileCursor, NodeSceneProfileDigest, NodeSceneProfileEvidence,
-    NodeSceneProfileMetadataArray, NodeSceneProfileMetadataArrayKind,
-    NodeSceneProfileMetadataEntry, NodeSceneProfileMetadataValue, NodeSceneProfileOperation,
-    NodeSceneProfileOperationKind, NodeSceneProfileOwner, NodeSceneProfileProvenance,
-    NodeSceneProfileProvenanceIndices, NodeSceneProfileProvenanceKind, NodeSceneProfileResource,
-    NodeSceneProfileResourceStability, NodeSceneProfileSource, NodeSceneProfileStep,
+    NodeSceneProfileCursor, NodeSceneProfileDigest, NodeSceneProfileMetadataArray,
+    NodeSceneProfileMetadataArrayKind, NodeSceneProfileMetadataEntry,
+    NodeSceneProfileMetadataValue, NodeSceneProfileResource, NodeSceneProfileResourceStability,
+    NodeSceneProfileSource, NodeSceneProfileStep,
 };
 pub(in crate::canonical_scene::store) use spatial::{
     NodeSceneSpatialCamera, NodeSceneSpatialLight, NodeSceneSpatialSceneSpace,

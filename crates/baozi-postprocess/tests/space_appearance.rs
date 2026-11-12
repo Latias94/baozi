@@ -202,7 +202,10 @@ impl Format for AppearanceImporter {
         let encoded = vec![0xa5; self.image_len];
         let media = ExtensionMediaType::new("image/png").unwrap();
         let images = [ImageAuthoring::encoded(&encoded, Presence::Present(&media))];
-        let samplers = [SamplerAuthoring::new(SamplerState::CANONICAL_DEFAULT)];
+        let samplers = [
+            SamplerAuthoring::new(SamplerState::CANONICAL_DEFAULT),
+            SamplerAuthoring::implicit_default(),
+        ];
         let textures = [TextureAuthoring::new(
             ImageLocalId::new(0),
             SamplerLocalId::new(0),
@@ -399,7 +402,7 @@ fn assert_appearance(scene: &ValidatedScene, expected: Lengths, image_len: usize
             scene.sampler_count(),
             scene.texture_count()
         ),
-        (1, 1, 1)
+        (1, 2, 1)
     );
     let image = scene.images().next().unwrap();
     assert_eq!(image.media_type(), Some("image/png"));
@@ -408,6 +411,10 @@ fn assert_appearance(scene: &ValidatedScene, expected: Lengths, image_len: usize
     assert_eq!(image.encoded_bytes().last(), Some(&0xa5));
     let sampler = scene.samplers().next().unwrap();
     assert_eq!(sampler.state(), SamplerState::CANONICAL_DEFAULT);
+    assert!(!sampler.is_implicit_default());
+    let implicit_sampler = scene.samplers().nth(1).unwrap();
+    assert_eq!(implicit_sampler.state(), SamplerState::CANONICAL_DEFAULT);
+    assert!(implicit_sampler.is_implicit_default());
     let texture = scene.textures().next().unwrap();
     assert_eq!(texture.image().id(), image.id());
     assert_eq!(texture.sampler().id(), sampler.id());

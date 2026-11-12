@@ -5,11 +5,9 @@
 
 use baozi_import::authoring::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, AuthoredTransform,
-    DeformationAuthoringBatch, GeometryAuthoringBatch, LineageAuthoringBatch,
-    MetadataAuthoringBatch, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, NodeParent,
-    OperationKind, OptionsDigest, OwnerProvenanceAuthoring, Presence, ProfileAuthoringBatch,
-    ProfileOwner, ProvenanceLocalId, ProvenanceNodeAuthoring, ProvenanceOperationAuthoring,
-    SceneAuthoringBatch, SceneSpace, SpatialAuthoringBatch,
+    DeformationAuthoringBatch, GeometryAuthoringBatch, NodeAuthoringBatch, NodeAuthoringNode,
+    NodeLocalId, NodeParent, Presence, ProfileAuthoringBatch, SceneAuthoringBatch, SceneSpace,
+    SpatialAuthoringBatch,
 };
 use baozi_import::{
     DependencyOutcome, DependencyRoleId, DependencySnapshot, ParseContext, ParseResult,
@@ -56,16 +54,6 @@ fn submit_node_scene_with_name(
     node_count: usize,
     name: Option<&str>,
 ) -> ParseResult<()> {
-    let provenance_ids = [ProvenanceLocalId::new(0)];
-    let operation_kind = OperationKind::Generated;
-    let provenance_nodes = [ProvenanceNodeAuthoring::operation(
-        ProvenanceOperationAuthoring::new(
-            &operation_kind,
-            OptionsDigest::sha256([0; 32]),
-            &[],
-            &[],
-        ),
-    )];
     let roots = (0..node_count)
         .map(|index| NodeLocalId::new(u32::try_from(index).expect("test node index fits u32")))
         .collect::<Vec<_>>();
@@ -83,11 +71,6 @@ fn submit_node_scene_with_name(
             }
         })
         .collect::<Vec<_>>();
-    let owner_provenance = std::iter::once(ProfileOwner::Scene)
-        .chain(std::iter::once(ProfileOwner::SyntheticRoot))
-        .chain(roots.iter().copied().map(ProfileOwner::Node))
-        .map(|owner| OwnerProvenanceAuthoring::new(owner, &provenance_ids))
-        .collect::<Vec<_>>();
     let scene_space = SceneSpace::UNKNOWN;
 
     scope.submit_complete(SceneAuthoringBatch::new(
@@ -97,25 +80,12 @@ fn submit_node_scene_with_name(
         GeometryAuthoringBatch::empty(),
         DeformationAuthoringBatch::empty(),
         AnimationAuthoringBatch::empty(),
-        ProfileAuthoringBatch::new(
-            LineageAuthoringBatch::new(&[], &[], &provenance_nodes, &owner_provenance),
-            MetadataAuthoringBatch::empty(),
-        ),
+        ProfileAuthoringBatch::empty(),
     ))
 }
 
 /// Submits a complete Scene whose node-parent relation must be rejected by canonical preflight.
 pub(crate) fn submit_invalid_parent_scene(scope: &mut ParseContext<'_, '_>) -> ParseResult<()> {
-    let provenance_ids = [ProvenanceLocalId::new(0)];
-    let operation_kind = OperationKind::Generated;
-    let provenance_nodes = [ProvenanceNodeAuthoring::operation(
-        ProvenanceOperationAuthoring::new(
-            &operation_kind,
-            OptionsDigest::sha256([0; 32]),
-            &[],
-            &[],
-        ),
-    )];
     let roots = [NodeLocalId::new(0)];
     let nodes = [
         NodeAuthoringNode::new(
@@ -131,12 +101,6 @@ pub(crate) fn submit_invalid_parent_scene(scope: &mut ParseContext<'_, '_>) -> P
             Presence::Absent,
         ),
     ];
-    let owner_provenance = [
-        OwnerProvenanceAuthoring::new(ProfileOwner::Scene, &provenance_ids),
-        OwnerProvenanceAuthoring::new(ProfileOwner::SyntheticRoot, &provenance_ids),
-        OwnerProvenanceAuthoring::new(ProfileOwner::Node(NodeLocalId::new(0)), &provenance_ids),
-        OwnerProvenanceAuthoring::new(ProfileOwner::Node(NodeLocalId::new(1)), &provenance_ids),
-    ];
     let scene_space = SceneSpace::UNKNOWN;
 
     scope.submit_complete(SceneAuthoringBatch::new(
@@ -146,10 +110,7 @@ pub(crate) fn submit_invalid_parent_scene(scope: &mut ParseContext<'_, '_>) -> P
         GeometryAuthoringBatch::empty(),
         DeformationAuthoringBatch::empty(),
         AnimationAuthoringBatch::empty(),
-        ProfileAuthoringBatch::new(
-            LineageAuthoringBatch::new(&[], &[], &provenance_nodes, &owner_provenance),
-            MetadataAuthoringBatch::empty(),
-        ),
+        ProfileAuthoringBatch::empty(),
     ))
 }
 
@@ -158,20 +119,6 @@ pub(crate) fn submit_scene_with_space(
     scope: &mut ParseContext<'_, '_>,
     scene_space: SceneSpace,
 ) -> ParseResult<()> {
-    let provenance_ids = [ProvenanceLocalId::new(0)];
-    let operation_kind = OperationKind::Generated;
-    let provenance_nodes = [ProvenanceNodeAuthoring::operation(
-        ProvenanceOperationAuthoring::new(
-            &operation_kind,
-            OptionsDigest::sha256([0; 32]),
-            &[],
-            &[],
-        ),
-    )];
-    let owner_provenance = [
-        OwnerProvenanceAuthoring::new(ProfileOwner::Scene, &provenance_ids),
-        OwnerProvenanceAuthoring::new(ProfileOwner::SyntheticRoot, &provenance_ids),
-    ];
     let roots = [];
     let nodes = [];
     scope.submit_complete(SceneAuthoringBatch::new(
@@ -181,9 +128,6 @@ pub(crate) fn submit_scene_with_space(
         GeometryAuthoringBatch::empty(),
         DeformationAuthoringBatch::empty(),
         AnimationAuthoringBatch::empty(),
-        ProfileAuthoringBatch::new(
-            LineageAuthoringBatch::new(&[], &[], &provenance_nodes, &owner_provenance),
-            MetadataAuthoringBatch::empty(),
-        ),
+        ProfileAuthoringBatch::empty(),
     ))
 }

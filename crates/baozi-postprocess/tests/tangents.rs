@@ -2,24 +2,22 @@ mod common;
 
 use baozi_core::{
     AttributeData, AttributeDomain, AttributeRef, AttributeSemanticRef, Axis, FormatId,
-    FrontFaceWinding, Handedness, MorphDeltaSemantic, PrimitiveId, PrimitiveRef, ProvenanceKindRef,
-    ProvenanceOperationKindRef, SceneLookupError, SceneProfileOwner, SceneSnapshot,
-    SceneSnapshotLimits, TangentBasisRef, TangentConventionsRef, TangentEncodingRef, TargetSpace,
-    ValidatedScene,
+    FrontFaceWinding, Handedness, MorphDeltaSemantic, PrimitiveId, PrimitiveRef, SceneLookupError,
+    SceneProfileOwner, SceneSnapshot, SceneSnapshotLimits, SourceOriginLookupError,
+    TangentBasisRef, TangentConventionsRef, TangentEncodingRef, TargetSpace, ValidatedScene,
 };
 use baozi_import::authoring::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, AttributeSemantic, AuthoringRange,
     ContentDigest, CustomAttributeSemantic, DeformationAuthoringBatch, GeometryAttributeAuthoring,
     GeometryAuthoringBatch, GeometryLogicalMeshAuthoring, GeometryPrimitiveAuthoring,
-    GeometryTopologyAuthoring, LineageAuthoringBatch, LogicalMorphAuthoring,
-    MetadataAuthoringBatch, MorphDeltaAuthoring, MorphDeltaPayloadAuthoring,
-    MorphTargetDefinitionAuthoring, MorphTargetIdentity, NodeAuthoringBatch,
-    ObservedResourceAuthoring, OwnerProvenanceAuthoring, Presence, PrimitiveDeformationAuthoring,
-    PrimitiveMorphTargetAuthoring, ProfileAuthoringBatch, ProfileOwner, ProvenanceLocalId,
-    ProvenanceNodeAuthoring, ResourceIdentity, ResourceIdentityLocalId, ResourceSnapshotAuthoring,
-    SceneAuthoringBatch, SceneSpace, SessionOpaqueReason, SourceIdentityAuthoring,
-    SourceIdentityLocalId, SourceObjectKind, SourceObjectLocator, SpatialAuthoringBatch,
-    StaticSceneBuilder, TangentBasisConvention, TangentConventions, TangentHandednessEncoding,
+    GeometryTopologyAuthoring, LogicalMorphAuthoring, MetadataAuthoringBatch, MorphDeltaAuthoring,
+    MorphDeltaPayloadAuthoring, MorphTargetDefinitionAuthoring, MorphTargetIdentity,
+    NodeAuthoringBatch, ObservedResourceAuthoring, Presence, PrimitiveDeformationAuthoring,
+    PrimitiveMorphTargetAuthoring, ProfileAuthoringBatch, ProfileOwner, ResourceIdentity,
+    ResourceIdentityLocalId, ResourceSnapshotAuthoring, SceneAuthoringBatch, SceneSpace,
+    SessionOpaqueReason, SourceIdentityAuthoring, SourceIdentityLocalId, SourceObjectKind,
+    SourceObjectLocator, SourceOriginAuthoring, SpatialAuthoringBatch, StaticSceneBuilder,
+    TangentBasisConvention, TangentConventions, TangentHandednessEncoding,
 };
 use baozi_import::{
     CapabilityStatus, CompiledOptions, DetectionOutcome, DetectionResult, DetectionScope, Format,
@@ -399,9 +397,13 @@ fn generation_preserves_all_other_fields_and_an_unselected_primitive() {
 }
 
 #[test]
-fn generated_attribute_provenance_still_reaches_the_imported_obj_source() {
+fn generated_tangents_have_no_origin_and_retain_the_imported_obj_sources() {
     let mut scene = common::import_obj(TRIANGLE).into_parts().0;
     let old = primitive(&scene).id();
+    let old_owner = primitive(&scene).metadata_owner();
+    let source_index = scene.source_origin(old_owner).unwrap().unwrap().index();
+    let source_count = scene.source_identity_count();
+    let resource_count = scene.profile_resource_count();
     let _ = generate_tangents(
         &mut scene,
         old,
@@ -413,33 +415,34 @@ fn generated_attribute_provenance_still_reaches_the_imported_obj_source() {
         scene.primitive(old),
         Err(SceneLookupError::GenerationMismatch { .. })
     ));
+    assert_eq!(
+        scene.source_origin(old_owner).unwrap_err(),
+        SourceOriginLookupError::GenerationMismatch {
+            expected: scene.generation(),
+            actual: old.generation(),
+        }
+    );
     let tangent = primitive(&scene)
         .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Corner)
         .unwrap();
-    let attachments = scene.owner_provenance(tangent.metadata_owner()).unwrap();
-    assert!(attachments.len() > 0);
-    let mut pending: Vec<_> = attachments.collect();
-    let mut visits = 0;
-    let mut generated = false;
-    let mut source = false;
-    while let Some(node) = pending.pop() {
-        visits += 1;
-        assert!(visits <= 128, "fixture ancestry must remain bounded");
-        match node.kind() {
-            ProvenanceKindRef::Source(identity) => {
-                assert_eq!(identity.generation(), scene.generation());
-                if identity.resource().identity() == "postprocess.obj" {
-                    source = true;
-                }
-            }
-            ProvenanceKindRef::Operation(operation) => {
-                generated |= operation.kind() == ProvenanceOperationKindRef::Generated;
-                pending.extend(node.parents());
-            }
-        }
+    assert!(
+        scene
+            .source_origin(tangent.metadata_owner())
+            .unwrap()
+            .is_none()
+    );
+    let source = scene
+        .source_origin(primitive(&scene).metadata_owner())
+        .unwrap()
+        .expect("the existing primitive retains its direct source declaration");
+    assert_eq!(source.index(), source_index);
+    assert_eq!(source.generation(), scene.generation());
+    assert_eq!(source.resource().identity(), "postprocess.obj");
+    assert_eq!(scene.source_identity_count(), source_count);
+    assert_eq!(scene.profile_resource_count(), resource_count);
+    for tangent in generated_tangents(primitive(&scene)) {
+        assert_tangent(tangent, [1.0, 0.0, 0.0, 1.0]);
     }
-    assert!(generated);
-    assert!(source);
 }
 
 #[test]
@@ -1034,25 +1037,10 @@ impl Format for FieldImporter {
                         0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad,
                     ])),
             ];
-        let provenance = [ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(
-            0,
-        ))];
-        let attachment = [ProvenanceLocalId::new(0)];
-        let mut owners = vec![
+        let origins = [SourceOriginAuthoring::new(
             ProfileOwner::Scene,
-            ProfileOwner::SyntheticRoot,
-            ProfileOwner::LogicalMesh(0),
-            ProfileOwner::Primitive(0),
-            ProfileOwner::MorphDefinition(0),
-        ];
-        owners.extend((0..attributes.len() as u32).map(ProfileOwner::Attribute));
-        if semantic.is_some() {
-            owners.push(ProfileOwner::MorphDelta(0));
-        }
-        let owners: Vec<_> = owners
-            .into_iter()
-            .map(|owner| OwnerProvenanceAuthoring::new(owner, &attachment))
-            .collect();
+            SourceIdentityLocalId::new(0),
+        )];
         let snapshots = [ResourceSnapshotAuthoring::snapshotted(
             context.primary_bytes(),
         )];
@@ -1063,11 +1051,9 @@ impl Format for FieldImporter {
             GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
             DeformationAuthoringBatch::new(&[], &definitions, &logical_morphs, &deformation, &[]),
             AnimationAuthoringBatch::empty(),
-            ProfileAuthoringBatch::new(
-                LineageAuthoringBatch::new(&resources, &sources, &provenance, &owners),
-                MetadataAuthoringBatch::empty(),
-            )
-            .with_resource_snapshots(&snapshots),
+            ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::empty())
+                .with_source_origins(&origins)
+                .with_resource_snapshots(&snapshots),
         ))
     }
 }
@@ -1176,7 +1162,6 @@ fn selected_sparse_uv_defaults_and_explicit_values_match_dense_generation() {
 
 #[test]
 fn simultaneous_fields_use_the_exact_requested_normal_and_uv_domains() {
-    let mut options_digests = Vec::with_capacity(2);
     for (options, expected) in [
         (vertex_options(), [1.0, 0.0, 0.0, 1.0]),
         (corner_options(), [-0.8, 0.0, 0.6, -1.0]),
@@ -1193,22 +1178,13 @@ fn simultaneous_fields_use_the_exact_requested_normal_and_uv_domains() {
         let tangent = primitive(&scene)
             .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Corner)
             .unwrap();
-        let (algorithm, digest) = scene
-            .owner_provenance(tangent.metadata_owner())
-            .unwrap()
-            .find_map(|node| match node.kind() {
-                ProvenanceKindRef::Operation(operation)
-                    if operation.kind() == ProvenanceOperationKindRef::Generated =>
-                {
-                    Some(operation.options_digest())
-                }
-                _ => None,
-            })
-            .expect("the generated Tangent owner must retain its operation options");
-        options_digests.push((algorithm, digest.to_vec()));
+        assert!(
+            scene
+                .source_origin(tangent.metadata_owner())
+                .unwrap()
+                .is_none()
+        );
     }
-    assert_eq!(options_digests[0].0, options_digests[1].0);
-    assert_ne!(options_digests[0].1, options_digests[1].1);
 }
 
 #[test]

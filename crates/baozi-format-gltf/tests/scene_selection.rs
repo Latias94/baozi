@@ -1,8 +1,6 @@
 mod common;
 
-use baozi_core::{
-    DigestAlgorithm, ProvenanceKindRef, ProvenanceOperationKindRef, ProvenanceRef, SourceObjectKind,
-};
+use baozi_core::SourceObjectKind;
 use baozi_format_gltf::{
     FORMAT_ID, GltfFailureCode, GltfImportOptions, GltfImporter, GltfSceneSelection,
 };
@@ -11,8 +9,7 @@ use baozi_import::{
     AnimationTarget, FormatFailureDetailValue, FormatSelection, ImportCause, ImportConfigOverlay,
     ImportDimension, ImportFailure, ImportLossDisposition, ImportLossKind, ImportLossSubject,
     ImportOperationControl, ImportReport, ImportRequest, ImportRequestLayer, ImportResult,
-    LossPolicy, OptionCompileLimits, RegistryBuildLimits, RegistryBuilder, ResourceLimits,
-    ResourceLimitsOverlay, ScopeAbortCause, SourceScopeDetailState, SourceScopeDisposition,
+    LossPolicy, OptionCompileLimits, RegistryBuildLimits, RegistryBuilder, ScopeAbortCause,
     SourceScopeEntityKind, SourceScopeSelectionOutcome, SourceScopeSelectionRequest,
 };
 use baozi_io::{AssetPath, MemoryAssetIo};
@@ -95,19 +92,6 @@ fn assert_scope_counts(report: &ImportReport, expected: &[(SourceScopeEntityKind
     }
 }
 
-fn scope_details(
-    report: &ImportReport,
-    kind: SourceScopeEntityKind,
-) -> Vec<(SourceScopeDisposition, &str)> {
-    report
-        .source_scope_record()
-        .expect("selection evidence")
-        .details()
-        .filter(|detail| detail.kind() == kind)
-        .map(|detail| (detail.disposition(), detail.identity()))
-        .collect()
-}
-
 fn assert_before_dependency_io(failure: &ImportFailure) {
     assert!(failure.source_scope_record().is_none());
     for dimension in [
@@ -150,16 +134,6 @@ fn assert_invalid_scene(failure: &ImportFailure, index: u32) -> TestResult<()> {
     Ok(())
 }
 
-fn generated_root(report: &ImportReport) -> ProvenanceRef<'_> {
-    let mut roots = report.scene().provenance_nodes().filter(|node| {
-        matches!(node.kind(), ProvenanceKindRef::Operation(operation)
-            if operation.kind() == ProvenanceOperationKindRef::Generated)
-    });
-    let root = roots.next().expect("synthetic root operation");
-    assert!(roots.next().is_none());
-    root
-}
-
 #[test]
 fn explicit_nonzero_scene_overrides_the_declared_default() -> TestResult<()> {
     let document = json!({
@@ -188,15 +162,6 @@ fn explicit_nonzero_scene_overrides_the_declared_default() -> TestResult<()> {
     assert_eq!(
         root.children().map(|node| node.name()).collect::<Vec<_>>(),
         [Some("ChosenChild")],
-    );
-    assert_eq!(
-        scope_details(&report, SourceScopeEntityKind::Node),
-        [
-            (SourceScopeDisposition::Omitted, "n0"),
-            (SourceScopeDisposition::Omitted, "n1"),
-            (SourceScopeDisposition::Selected, "n2"),
-            (SourceScopeDisposition::Selected, "n3"),
-        ],
     );
     Ok(())
 }
@@ -351,13 +316,14 @@ fn explicit_empty_scene_keeps_a_synthetic_root_without_importing_other_nodes() -
     );
     assert_eq!(report.scene().node_count(), 0);
     assert_eq!(report.scene().root_count(), 0);
-    let root = generated_root(&report);
-    assert_eq!(root.parents().len(), 2);
-    assert!(root.parents().any(|parent| {
-        matches!(parent.kind(), ProvenanceKindRef::Source(source)
-            if structural_locator(source.locator()).map(source_coordinates)
-                == Some((SourceObjectKind::Scene, None, 1)))
-    }));
+    let source = report
+        .scene()
+        .source_origin(report.scene().metadata_owner())?
+        .unwrap();
+    assert_eq!(
+        structural_locator(source.locator()).map(source_coordinates),
+        Some((SourceObjectKind::Scene, None, 1))
+    );
     Ok(())
 }
 
@@ -412,17 +378,6 @@ fn shared_roots_are_imported_once_in_the_explicit_scenes_authored_order() -> Tes
             1,
         );
     }
-    assert_eq!(
-        scope_details(&report, SourceScopeEntityKind::Node),
-        [
-            (SourceScopeDisposition::Selected, "n0"),
-            (SourceScopeDisposition::Selected, "n1"),
-            (SourceScopeDisposition::Selected, "n2"),
-            (SourceScopeDisposition::Selected, "n3"),
-            (SourceScopeDisposition::Selected, "n4"),
-            (SourceScopeDisposition::Omitted, "n5"),
-        ],
-    );
     Ok(())
 }
 
@@ -504,25 +459,18 @@ fn explicit_scene_acquires_only_its_mesh_material_texture_and_buffer_closure() -
     assert!(report.diagnostics().is_empty());
     assert!(report.loss_evidence().is_empty());
     assert_selection(&report, GltfSceneSelection::SceneIndex(1), 1);
-    for (kind, omitted, selected) in [
-        (SourceScopeEntityKind::Scene, "s0", "s1"),
-        (SourceScopeEntityKind::Node, "n0", "n1"),
-        (SourceScopeEntityKind::Mesh, "m0", "m1"),
-        (SourceScopeEntityKind::Primitive, "m0p0", "m1p0"),
-        (SourceScopeEntityKind::Material, "mat0", "mat1"),
-        (SourceScopeEntityKind::Texture, "t0", "t1"),
-        (SourceScopeEntityKind::Image, "i0", "i1"),
-        (SourceScopeEntityKind::Sampler, "ts0", "ts1"),
-        (SourceScopeEntityKind::Buffer, "b0", "b1"),
+    for kind in [
+        SourceScopeEntityKind::Scene,
+        SourceScopeEntityKind::Node,
+        SourceScopeEntityKind::Mesh,
+        SourceScopeEntityKind::Primitive,
+        SourceScopeEntityKind::Material,
+        SourceScopeEntityKind::Texture,
+        SourceScopeEntityKind::Image,
+        SourceScopeEntityKind::Sampler,
+        SourceScopeEntityKind::Buffer,
     ] {
         assert_scope_counts(&report, &[(kind, 1, 1)]);
-        assert_eq!(
-            scope_details(&report, kind),
-            [
-                (SourceScopeDisposition::Omitted, omitted),
-                (SourceScopeDisposition::Selected, selected),
-            ]
-        );
     }
     assert_scope_counts(
         &report,
@@ -530,15 +478,6 @@ fn explicit_scene_acquires_only_its_mesh_material_texture_and_buffer_closure() -
             (SourceScopeEntityKind::BufferView, 2, 2),
             (SourceScopeEntityKind::Accessor, 2, 2),
         ],
-    );
-    assert_eq!(
-        scope_details(&report, SourceScopeEntityKind::Accessor),
-        [
-            (SourceScopeDisposition::Omitted, "acc0"),
-            (SourceScopeDisposition::Omitted, "acc1"),
-            (SourceScopeDisposition::Selected, "acc2"),
-            (SourceScopeDisposition::Selected, "acc3"),
-        ]
     );
     let scene = report.scene();
     assert_eq!(scene.node_count(), 1);
@@ -575,84 +514,42 @@ fn explicit_scene_acquires_only_its_mesh_material_texture_and_buffer_closure() -
 }
 
 #[test]
-fn selection_request_survives_dependency_failure_and_detail_collapse() -> TestResult<()> {
-    let mut digests = Vec::new();
-    for collapse in [false, true] {
-        let mut limits = ResourceLimits::default();
-        limits.max_source_scope_detail_count = if collapse { 0 } else { 100 };
-        let config = ImportConfigOverlay::default()
-            .with_resource_limits(ResourceLimitsOverlay::from_limits(limits))
-            .with_loss_policy(
-                LossPolicy::preserve_or_fail().allow(ImportLossKind::ProvenanceEvidenceLoss),
-            );
-        let failure = expected_error(import_with_config(
-            &resource_document(),
-            GltfSceneSelection::SceneIndex(1),
-            [],
-            config,
-        )?)?;
-        assert!(matches!(failure.cause(), ImportCause::Scope(abort)
-            if matches!(abort.cause(), ScopeAbortCause::AssetOpen(_))));
-        let scope = failure
-            .source_scope_record()
-            .expect("validated selection precedes dependency IO");
+fn selection_request_and_counts_survive_dependency_failure() -> TestResult<()> {
+    let failure = expected_error(import_with_config(
+        &resource_document(),
+        GltfSceneSelection::SceneIndex(1),
+        [],
+        ImportConfigOverlay::default(),
+    )?)?;
+    assert!(matches!(failure.cause(), ImportCause::Scope(abort)
+        if matches!(abort.cause(), ScopeAbortCause::AssetOpen(_))));
+    let scope = failure
+        .source_scope_record()
+        .expect("validated selection precedes dependency IO");
+    assert_eq!(
+        scope.selection_request(),
+        &SourceScopeSelectionRequest::ExplicitScene { scene_index: 1 }
+    );
+    assert_eq!(
+        scope.selection_outcome(),
+        &SourceScopeSelectionOutcome::declared_scene(AssetPath::new(SOURCE)?, 1)
+    );
+    for kind in [SourceScopeEntityKind::Scene, SourceScopeEntityKind::Buffer] {
         assert_eq!(
-            scope.selection_request(),
-            &SourceScopeSelectionRequest::ExplicitScene { scene_index: 1 },
+            (scope.counts(kind).selected(), scope.counts(kind).omitted()),
+            (1, 1)
         );
-        assert_eq!(
-            scope.selection_outcome(),
-            &SourceScopeSelectionOutcome::declared_scene(AssetPath::new(SOURCE)?, 1),
-        );
-        assert_eq!(scope.counts(SourceScopeEntityKind::Scene).selected(), 1);
-        assert_eq!(scope.counts(SourceScopeEntityKind::Scene).omitted(), 1);
-        assert_eq!(scope.counts(SourceScopeEntityKind::Buffer).selected(), 1);
-        assert_eq!(scope.counts(SourceScopeEntityKind::Buffer).omitted(), 1);
-        assert_eq!(
-            scope.detail_state(),
-            if collapse {
-                SourceScopeDetailState::Collapsed
-            } else {
-                SourceScopeDetailState::Detailed
-            },
-        );
-        // All 26 source declarations contribute to the digest even if no details survive.
-        assert_eq!(scope.details().count(), if collapse { 0 } else { 26 });
-        assert_eq!(
-            scope.collapsed_detail_count(),
-            if collapse { 26 } else { 0 }
-        );
-        assert_eq!(failure.diagnostics().len(), usize::from(collapse));
-        assert_eq!(failure.loss_evidence().len(), usize::from(collapse));
-        if collapse {
-            assert_eq!(
-                failure.diagnostics()[0].code().as_str(),
-                "baozi.source_scope_details_collapsed",
-            );
-            assert_eq!(
-                failure.loss_evidence()[0].kind(),
-                ImportLossKind::ProvenanceEvidenceLoss,
-            );
-            assert_eq!(
-                failure.loss_evidence()[0].subject(),
-                ImportLossSubject::SourceScopeDetails,
-            );
-            assert_eq!(
-                failure.loss_evidence()[0].disposition(),
-                ImportLossDisposition::Applied,
-            );
-        }
-        assert!(
-            failure
-                .ledger()
-                .dimension(ImportDimension::DependencyReference)
-                .unwrap()
-                .attempted()
-                > 0
-        );
-        digests.push(scope.digest());
     }
-    assert_eq!(digests[0], digests[1]);
+    assert!(failure.diagnostics().is_empty());
+    assert!(failure.loss_evidence().is_empty());
+    assert!(
+        failure
+            .ledger()
+            .dimension(ImportDimension::DependencyReference)
+            .unwrap()
+            .attempted()
+            > 0
+    );
     Ok(())
 }
 
@@ -718,13 +615,6 @@ fn explicit_skin_closure_keeps_original_skin_and_node_ordinals() -> TestResult<(
             (SourceScopeEntityKind::Buffer, 1, 0),
             (SourceScopeEntityKind::BufferView, 5, 0),
             (SourceScopeEntityKind::Accessor, 5, 0),
-        ],
-    );
-    assert_eq!(
-        scope_details(&report, SourceScopeEntityKind::Skin),
-        [
-            (SourceScopeDisposition::Omitted, "k0"),
-            (SourceScopeDisposition::Selected, "k1"),
         ],
     );
     assert_eq!(report.scene().mesh_instance_count(), 1);
@@ -862,18 +752,14 @@ fn allowed_mixed_animation_preserves_duration_order_and_source_identities() -> T
             (SourceScopeEntityKind::Accessor, 3, 3),
         ],
     );
-    assert_eq!(
-        scope_details(&report, SourceScopeEntityKind::AnimationChannel),
-        [
-            (SourceScopeDisposition::Omitted, "a0c0"),
-            (SourceScopeDisposition::Omitted, "a1c0"),
-            (SourceScopeDisposition::Selected, "a1c1"),
-            (SourceScopeDisposition::Selected, "a1c2"),
-        ]
-    );
     let scene = report.scene();
     assert_eq!(scene.animation_clip_count(), 1);
     let clip = scene.animation_clips().next().unwrap();
+    let source = scene.source_origin(clip.metadata_owner())?.unwrap();
+    assert_eq!(
+        structural_locator(source.locator()).map(source_coordinates),
+        Some((SourceObjectKind::Animation, None, 1))
+    );
     assert_eq!(clip.name(), Some("Mixed"));
     assert_eq!(clip.duration(), 4.0);
     assert_eq!(clip.channel_count(), 2);
@@ -889,14 +775,14 @@ fn allowed_mixed_animation_preserves_duration_order_and_source_identities() -> T
         assert_eq!(channel.target(), expected_target);
         assert_eq!(channel.key_times(), &[0.0, 1.0]);
         assert_eq!(channel.values(), &[0.0, 0.0, 0.0, 1.0, 2.0, 3.0]);
-        assert!(
-            scene
-                .owner_provenance(channel.metadata_owner())?
-                .any(|node| {
-                    matches!(node.kind(), ProvenanceKindRef::Source(source)
-                        if structural_locator(source.locator()).map(source_coordinates)
-                            == Some((SourceObjectKind::AnimationChannel, Some(1), index as u64 + 1)))
-                })
+        let source = scene.source_origin(channel.metadata_owner())?.unwrap();
+        assert_eq!(
+            structural_locator(source.locator()).map(source_coordinates),
+            Some((
+                SourceObjectKind::AnimationChannel,
+                Some(1),
+                index as u64 + 1
+            ))
         );
     }
     let mut resources = report
@@ -935,17 +821,11 @@ fn channel_owners_use_global_rows_when_source_ordinals_repeat_across_clips() -> 
     assert_eq!(scene.animation_clip_count(), 2);
     for (index, clip) in scene.animation_clips().enumerate() {
         for channel in [clip.channel(0).unwrap(), clip.channels().next().unwrap()] {
-            let locators = scene
-                .owner_provenance(channel.metadata_owner())?
-                .filter_map(|node| match node.kind() {
-                    ProvenanceKindRef::Source(source) => structural_locator(source.locator())
-                        .filter(|locator| locator.kind() == SourceObjectKind::AnimationChannel),
-                    ProvenanceKindRef::Operation(_) => None,
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(locators.len(), 1);
-            assert_eq!(locators[0].parent_index(), Some(index as u64));
-            assert_eq!(locators[0].index(), 0);
+            let source = scene.source_origin(channel.metadata_owner())?.unwrap();
+            let locator = structural_locator(source.locator()).unwrap();
+            assert_eq!(locator.kind(), SourceObjectKind::AnimationChannel);
+            assert_eq!(locator.parent_index(), Some(index as u64));
+            assert_eq!(locator.index(), 0);
         }
     }
     assert!(report.diagnostics().is_empty());
@@ -953,7 +833,7 @@ fn channel_owners_use_global_rows_when_source_ordinals_repeat_across_clips() -> 
 }
 
 #[test]
-fn requested_mode_changes_root_options_digest_but_keeps_actual_source_parents() -> TestResult<()> {
+fn requested_modes_keep_selection_requests_and_the_same_direct_scene_origin() -> TestResult<()> {
     let document = json!({
         "asset": {"version": "2.0"}, "scene": 1,
         "scenes": [{"nodes": [0]}, {"nodes": [1]}],
@@ -971,68 +851,16 @@ fn requested_mode_changes_root_options_digest_but_keeps_actual_source_parents() 
         assert_eq!(report.scene().nodes().next().unwrap().id(), roots[0].id());
     }
     assert_ne!(
-        default.source_scope_record().unwrap().digest(),
-        explicit.source_scope_record().unwrap().digest(),
+        default.source_scope_record().unwrap().selection_request(),
+        explicit.source_scope_record().unwrap().selection_request()
     );
-    let default_root = generated_root(&default);
-    let explicit_root = generated_root(&explicit);
-    let operation = |root: ProvenanceRef<'_>| match root.kind() {
-        ProvenanceKindRef::Operation(operation) => operation.options_digest().1.to_vec(),
-        ProvenanceKindRef::Source(_) => panic!("expected generated root operation"),
-    };
-    assert_ne!(operation(default_root), operation(explicit_root));
-    let mut parent_sets = Vec::new();
-    // Independent SHA-256 of the v1 code (no NUL) and the 18-byte BE64 instruction.
-    for (root, expected) in [
-        (
-            default_root,
-            [
-                0x9b, 0x83, 0x96, 0x59, 0xbb, 0x4e, 0xf2, 0xf3, 0xae, 0xca, 0xa2, 0xe1, 0xdc, 0xa9,
-                0x7b, 0x5e, 0x32, 0xa5, 0x49, 0x19, 0x75, 0x6c, 0x0d, 0x19, 0x8b, 0xd5, 0x18, 0xbf,
-                0xa1, 0x24, 0xc9, 0x74,
-            ],
-        ),
-        (
-            explicit_root,
-            [
-                0x2c, 0xd8, 0x50, 0xec, 0x4c, 0x02, 0x83, 0x5f, 0xcb, 0xd6, 0x74, 0x36, 0x24, 0x43,
-                0x88, 0xc9, 0xa9, 0xf2, 0xa3, 0xa6, 0x43, 0x53, 0xc2, 0x21, 0x9a, 0x4b, 0x08, 0x8a,
-                0x0e, 0xf7, 0xb4, 0x3e,
-            ],
-        ),
-    ] {
-        let parents = root
-            .parents()
-            .map(|parent| match parent.kind() {
-                ProvenanceKindRef::Source(source) => {
-                    (source.resource().identity(), source.locator())
-                }
-                ProvenanceKindRef::Operation(_) => panic!("root parents must be source identities"),
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(parents.len(), 2);
-        assert!(parents.iter().all(|(resource, _)| *resource == SOURCE));
-        assert!(parents.iter().any(|(_, locator)| {
-            structural_locator(*locator).map(source_coordinates)
-                == Some((SourceObjectKind::Scene, None, 1))
-        }));
-        parent_sets.push(parents);
-        let ProvenanceKindRef::Operation(operation) = root.kind() else {
-            unreachable!()
-        };
+    for report in [&default, &explicit] {
+        let scene = report.scene();
+        let source = scene.source_origin(scene.metadata_owner())?.unwrap();
         assert_eq!(
-            operation.options_digest(),
-            (DigestAlgorithm::Sha256, expected.as_slice()),
-        );
-        let evidence = operation.evidence().collect::<Vec<_>>();
-        assert_eq!(evidence.len(), 1);
-        assert_eq!(evidence[0].code(), "org.baozi.gltf:projection-root-v1");
-        assert_eq!(evidence[0].occurrence_count(), 1);
-        assert_eq!(
-            evidence[0].digest(),
-            Some((DigestAlgorithm::Sha256, expected.as_slice())),
+            structural_locator(source.locator()).map(source_coordinates),
+            Some((SourceObjectKind::Scene, None, 1))
         );
     }
-    assert_eq!(parent_sets[0], parent_sets[1]);
     Ok(())
 }

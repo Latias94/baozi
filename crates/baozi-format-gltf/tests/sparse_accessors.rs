@@ -1,12 +1,11 @@
 mod common;
 
-use baozi_core::{AttributeElement, ProvenanceKindRef};
+use baozi_core::AttributeElement;
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::authoring::{AttributeDomain, Mat4, MorphDeltaSemantic, Vec3};
 use baozi_import::{
     AnimationTarget, EntityMetadataOwner, FormatFailureDetailValue, ImportDimension, ImportFailure,
-    ImportReport, SourceIdentityRef, SourceObjectKind, SourceObjectLocatorRef,
-    SourceScopeDisposition, SourceScopeEntityKind,
+    ImportReport, SourceObjectKind, SourceObjectLocatorRef, SourceScopeEntityKind,
 };
 use common::{
     SourceCoordinates, TestResult, assert_gltf_failure, assert_resource_limit, expected_error,
@@ -168,40 +167,18 @@ fn assert_geometry_equivalent(actual: &ImportReport, expected: &ImportReport) {
     }
 }
 
-fn assert_source_ancestry(
+fn assert_source_inventory(
     report: &ImportReport,
     owner: EntityMetadataOwner,
     declarations: &[SourceCoordinates],
 ) -> TestResult<()> {
     let scene = report.scene();
-    let mut pending = scene.owner_provenance(owner)?.collect::<Vec<_>>();
-    assert!(!pending.is_empty());
-    let mut visited = Vec::new();
-    let mut sources = Vec::new();
-    while let Some(node) = pending.pop() {
-        if visited.contains(&node.id()) {
-            continue;
-        }
-        assert_eq!(node.id().generation(), scene.generation());
-        assert_eq!(scene.provenance(node.id())?, node);
-        visited.push(node.id());
-        assert!(visited.len() <= scene.provenance_node_count());
-        if let ProvenanceKindRef::Source(source) = node.kind() {
-            sources.push(source);
-        }
-        pending.extend(node.parents());
-    }
-
-    let assert_reached = |source: SourceIdentityRef<'_>| {
-        assert!(
-            sources.contains(&source),
-            "owner did not reach source {:?} from {}",
-            source.locator(),
-            source.resource().identity()
-        );
-        assert_eq!(source.generation(), scene.generation());
-        assert_eq!(source.resource().generation(), scene.generation());
-    };
+    let origin = scene.source_origin(owner)?.unwrap();
+    assert_eq!(origin.generation(), scene.generation());
+    let coordinates = structural_locator(origin.locator())
+        .map(source_coordinates)
+        .unwrap();
+    assert!(declarations.contains(&coordinates));
     for &coordinates in declarations {
         let source = scene
             .source_identities()
@@ -211,7 +188,7 @@ fn assert_source_ancestry(
             .unwrap_or_else(|| panic!("missing source locator {coordinates:?}"));
         assert_eq!(source.format(), "org.baozi.gltf");
         assert_eq!(source.resource().identity(), SOURCE);
-        assert_reached(source);
+        assert_eq!(source.generation(), scene.generation());
     }
     for (resource, buffer_index) in [
         (SOURCE, None),
@@ -232,7 +209,7 @@ fn assert_source_ancestry(
                 }
             );
         }
-        assert_reached(source);
+        assert_eq!(source.generation(), scene.generation());
     }
     Ok(())
 }
@@ -756,8 +733,7 @@ fn sparse_joint_weight_and_inverse_bind_accessors_match_dense_skin() -> TestResu
 }
 
 #[test]
-fn shared_sparse_attribute_owners_reach_all_three_external_resources_and_declarations()
--> TestResult<()> {
+fn shared_sparse_attributes_keep_direct_origins_and_all_selected_resources() -> TestResult<()> {
     let (mut document, buffers) = sparse_triangle(5125, true)?;
     let shared = document["meshes"][0]["primitives"][0].clone();
     document["meshes"][0]["primitives"]
@@ -787,11 +763,22 @@ fn shared_sparse_attribute_owners_reach_all_three_external_resources_and_declara
             (SourceObjectKind::Buffer, None, 1),
             (SourceObjectKind::Buffer, None, 2),
         ];
-        for owner in [
-            primitive.metadata_owner(),
-            primitive.positions().unwrap().metadata_owner(),
+        for (owner, coordinates) in [
+            (
+                primitive.metadata_owner(),
+                (SourceObjectKind::Primitive, Some(0), index as u64),
+            ),
+            (
+                primitive.positions().unwrap().metadata_owner(),
+                (SourceObjectKind::Accessor, None, 0),
+            ),
         ] {
-            assert_source_ancestry(&report, owner, &declarations)?;
+            assert_source_inventory(&report, owner, &declarations)?;
+            let source = report.scene().source_origin(owner)?.unwrap();
+            assert_eq!(
+                structural_locator(source.locator()).map(source_coordinates),
+                Some(coordinates)
+            );
         }
     }
     Ok(())
@@ -1320,20 +1307,6 @@ fn omitted_sparse_accessor_does_not_acquire_its_indices_or_values() -> TestResul
     ] {
         assert_eq!(scope.counts(kind).selected(), selected, "{kind:?}");
         assert_eq!(scope.counts(kind).omitted(), omitted, "{kind:?}");
-    }
-    for (kind, expected) in [
-        (SourceScopeEntityKind::Accessor, vec!["acc0"]),
-        (SourceScopeEntityKind::BufferView, vec!["bv4", "bv5"]),
-        (SourceScopeEntityKind::Buffer, vec!["b1", "b2"]),
-    ] {
-        let omitted = scope
-            .details()
-            .filter(|detail| {
-                detail.kind() == kind && detail.disposition() == SourceScopeDisposition::Omitted
-            })
-            .map(|detail| detail.identity())
-            .collect::<Vec<_>>();
-        assert_eq!(omitted, expected, "{kind:?}");
     }
     let positions = report
         .scene()

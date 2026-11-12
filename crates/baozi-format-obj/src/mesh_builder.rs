@@ -11,15 +11,14 @@ use baozi_import::authoring::{
     DeformationAuthoringBatch, ExtensionValueRef, FormatId, GeometryAttributeAuthoring,
     GeometryAuthoringBatch, GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring,
     GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, ImageAuthoring, ImageLocalId,
-    LegacyMaterialFactors, LineageAuthoringBatch, LogicalMeshLocalId, MAX_ENTITY_NAME_BYTES,
-    MaterialAuthoring, MaterialBindingAuthoring, MaterialFactors, MaterialLocalId,
-    MetadataAuthoringBatch, MetadataAuthoringEntry, NamespacedName, NodeAuthoringBatch,
-    NodeAuthoringNode, NodeLocalId, OwnerProvenanceAuthoring, Presence, ProfileAuthoringBatch,
-    ProfileOwner, ProvenanceLocalId, ProvenanceNodeAuthoring, ResourceIdentityLocalId,
-    SamplerAuthoring, SamplerLocalId, SceneAuthoringBatch, SceneSpace,
-    ShadingModel as CanonicalShadingModel, SourceIdentityAuthoring, SourceIdentityLocalId,
-    SourceObjectKind, SourceObjectLocator, SpatialAuthoringBatch, TextureAuthoring,
-    TextureBlendOperation, TextureLocalId, Vec3,
+    LegacyMaterialFactors, LogicalMeshLocalId, MAX_ENTITY_NAME_BYTES, MaterialAuthoring,
+    MaterialBindingAuthoring, MaterialFactors, MaterialLocalId, MetadataAuthoringBatch,
+    MetadataAuthoringEntry, NamespacedName, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId,
+    Presence, ProfileAuthoringBatch, ProfileOwner, ResourceIdentityLocalId, SamplerAuthoring,
+    SamplerLocalId, SceneAuthoringBatch, SceneSpace, ShadingModel as CanonicalShadingModel,
+    SourceIdentityAuthoring, SourceIdentityLocalId, SourceObjectKind, SourceObjectLocator,
+    SourceOriginAuthoring, SpatialAuthoringBatch, TextureAuthoring, TextureBlendOperation,
+    TextureLocalId, Vec3,
 };
 use baozi_import::{
     DiagnosticCode, ImportWorkClass, MeteredVec, ParseContext, ParseResult, SourceScopeEntityKind,
@@ -1679,16 +1678,16 @@ fn submit_complete_batch<'session>(
         metadata_entries
     };
 
-    let source_provenance = [ProvenanceLocalId::new(0)];
     let format = FormatId::new(FORMAT_ID)
         .map_err(|_| context.allocation_failure("obj-profile-format-id"))?;
-    let (source_locators, material_provenance, appearance_provenance) = {
+    let (source_locators, source_origins) = {
         let source_count = 1usize
             .checked_add(mesh_count)
             .and_then(|count| count.checked_add(materials.len()))
             .and_then(|count| count.checked_add(texture_count))
             .ok_or_else(|| context.allocation_failure("obj-source-identity-count"))?;
         let mut source_locators = context.vec("obj-complete-batch-source-locators");
+        let mut source_origins = context.vec("obj-complete-batch-source-origins");
         context.reserve(&mut source_locators, source_count)?;
         source_locators.try_push_reserved((
             ResourceIdentityLocalId::new(0),
@@ -1698,205 +1697,117 @@ fn submit_complete_batch<'session>(
             context,
             mesh_count,
             "obj-authoring-object-locators-work",
-            |_, range| {
+            |context, range| {
                 for index in range {
+                    let object = &object_ranges.as_slice()[index];
+                    let source = SourceIdentityLocalId::new(canonical_u32(
+                        context,
+                        source_locators.len(),
+                        "obj-object-source-id",
+                    )?);
                     source_locators.try_push_reserved((
                         ResourceIdentityLocalId::new(0),
-                        SourceObjectLocator::indexed(
-                            SourceObjectKind::Mesh,
-                            object_ranges.as_slice()[index].object as u64,
-                        ),
+                        SourceObjectLocator::indexed(SourceObjectKind::Mesh, object.object as u64),
                     ))?;
+                    let local = canonical_u32(context, index, "obj-profile-object-owner")?;
+                    context.push(
+                        &mut source_origins,
+                        SourceOriginAuthoring::new(ProfileOwner::LogicalMesh(local), source),
+                    )?;
+                    mtl::for_work_chunks(
+                        context,
+                        object.count,
+                        "obj-primitive-source-origins-work",
+                        |context, range| {
+                            for relative in range {
+                                let local = canonical_u32(
+                                    context,
+                                    object.start + relative,
+                                    "obj-profile-primitive-owner",
+                                )?;
+                                context.push(
+                                    &mut source_origins,
+                                    SourceOriginAuthoring::new(
+                                        ProfileOwner::Primitive(local),
+                                        source,
+                                    ),
+                                )?;
+                            }
+                            Ok(())
+                        },
+                    )?;
                 }
                 Ok(())
             },
         )?;
 
-        let mut material_provenance = context.vec("obj-material-definition-provenance");
-        let mut appearance_provenance = context.vec("obj-map-statement-provenance");
-        context.reserve(&mut material_provenance, materials.len())?;
-        context.reserve(&mut appearance_provenance, texture_count)?;
+        let mut texture_index = 0;
         mtl::for_work_chunks(
             context,
             materials.len(),
             "obj-material-source-locators-work",
             |context, range| {
-                for material in &materials.as_slice()[range] {
-                    let source = if let Some(definition) = material.definition {
-                        mtl_source_provenance(
+                for index in range {
+                    let material = &materials.as_slice()[index];
+                    if let Some(definition) = material.definition {
+                        let source = mtl_source_identity(
                             context,
                             &mut source_locators,
                             definition.source,
                             SourceObjectKind::Material,
-                        )?
-                    } else {
-                        source_provenance
-                    };
-                    material_provenance.try_push_reserved(source)?;
+                        )?;
+                        let local = canonical_u32(context, index, "obj-profile-material-owner")?;
+                        context.push(
+                            &mut source_origins,
+                            SourceOriginAuthoring::new(ProfileOwner::Material(local), source),
+                        )?;
+                    }
                     for texture in material.textures.as_slice() {
-                        let source = mtl_source_provenance(
+                        let source = mtl_source_identity(
                             context,
                             &mut source_locators,
                             texture.parsed.source,
                             SourceObjectKind::Statement,
                         )?;
-                        appearance_provenance.try_push_reserved(source)?;
+                        let local =
+                            canonical_u32(context, texture_index, "obj-profile-appearance-owner")?;
+                        for owner in [
+                            ProfileOwner::Sampler(local),
+                            ProfileOwner::Texture(local),
+                            ProfileOwner::TextureBinding(local),
+                        ] {
+                            context.push(
+                                &mut source_origins,
+                                SourceOriginAuthoring::new(owner, source),
+                            )?;
+                        }
+                        texture_index += 1;
                     }
                 }
                 Ok(())
             },
         )?;
-        (source_locators, material_provenance, appearance_provenance)
+        (source_locators, source_origins)
     };
 
-    let (source_identities, provenance_nodes) = {
-        let resource_count = source_locators.len();
+    let source_identities = {
         let mut source_identities = context.vec("obj-complete-batch-source-identities");
-        let mut provenance_nodes = context.vec("obj-complete-batch-provenance-nodes");
-        context.reserve(&mut source_identities, resource_count)?;
-        context.reserve(&mut provenance_nodes, resource_count)?;
+        context.reserve(&mut source_identities, source_locators.len())?;
         mtl::for_work_chunks(
             context,
             source_locators.len(),
             "obj-authoring-source-identities-work",
-            |context, range| {
-                for index in range {
-                    let (resource, locator) = &source_locators.as_slice()[index];
-                    let local = canonical_u32(context, index, "obj-profile-source-identity")?;
+            |_, range| {
+                for (resource, locator) in &source_locators.as_slice()[range] {
                     source_identities.try_push_reserved(SourceIdentityAuthoring::new(
                         *resource, &format, locator,
                     ))?;
-                    provenance_nodes.try_push_reserved(ProvenanceNodeAuthoring::source(
-                        SourceIdentityLocalId::new(local),
-                    ))?;
                 }
                 Ok(())
             },
         )?;
 
-        (source_identities, provenance_nodes)
-    };
-
-    let object_provenance = {
-        let mut values = context.vec("obj-source-object-provenance");
-        context.reserve(&mut values, mesh_count)?;
-        mtl::for_work_chunks(
-            context,
-            mesh_count,
-            "obj-object-provenance-work",
-            |context, range| {
-                for index in range {
-                    values.try_push_reserved([ProvenanceLocalId::new(canonical_u32(
-                        context,
-                        1 + index,
-                        "obj-object-provenance-id",
-                    )?)])?;
-                }
-                Ok(())
-            },
-        )?;
-        values
-    };
-
-    let owner_provenance = {
-        let appearance_owner_count = texture_count
-            .checked_mul(3)
-            .ok_or_else(|| context.allocation_failure("obj-profile-appearance-owner-count"))?;
-        let owner_count = nodes
-            .len()
-            .checked_add(appearance_owner_count)
-            .and_then(|count| count.checked_add(material_authoring.len()))
-            .and_then(|count| count.checked_add(logical_meshes.len()))
-            .and_then(|count| count.checked_add(primitives.len()))
-            .and_then(|count| count.checked_add(attributes.len()))
-            .and_then(|count| count.checked_add(mesh_instances.len()))
-            .ok_or_else(|| context.allocation_failure("obj-profile-owner-count"))?;
-        let mut owner_provenance = context.vec("obj-complete-batch-owner-provenance");
-        context.reserve(&mut owner_provenance, owner_count)?;
-        let mut attribute_index = 0;
-        for (index, source) in object_ranges.as_slice().iter().enumerate() {
-            context.poll()?;
-            let local = canonical_u32(context, index, "obj-profile-object-owner")?;
-            let provenance = &object_provenance.as_slice()[index];
-            for owner in [
-                ProfileOwner::Node(NodeLocalId::new(local)),
-                ProfileOwner::LogicalMesh(local),
-                ProfileOwner::MeshInstance(local),
-            ] {
-                owner_provenance
-                    .try_push_reserved(OwnerProvenanceAuthoring::new(owner, provenance))?;
-            }
-            mtl::for_work_chunks(
-                context,
-                source.count,
-                "obj-primitive-provenance-work",
-                |context, range| {
-                    for relative in range {
-                        let index = source.start + relative;
-                        owner_provenance.try_push_reserved(OwnerProvenanceAuthoring::new(
-                            ProfileOwner::Primitive(canonical_u32(
-                                context,
-                                index,
-                                "obj-profile-primitive-owner",
-                            )?),
-                            provenance,
-                        ))?;
-                        for _ in 0..segments.as_slice()[index].attribute_stream_count {
-                            owner_provenance.try_push_reserved(OwnerProvenanceAuthoring::new(
-                                ProfileOwner::Attribute(canonical_u32(
-                                    context,
-                                    attribute_index,
-                                    "obj-profile-attribute-owner",
-                                )?),
-                                provenance,
-                            ))?;
-                            attribute_index += 1;
-                        }
-                    }
-                    Ok(())
-                },
-            )?;
-        }
-        mtl::for_work_chunks(
-            context,
-            texture_count,
-            "obj-authoring-texture-provenance-work",
-            |context, range| {
-                for index in range {
-                    let local = canonical_u32(context, index, "obj-profile-appearance-owner")?;
-                    let provenance = &appearance_provenance.as_slice()[index];
-                    for owner in [
-                        ProfileOwner::Sampler(local),
-                        ProfileOwner::Texture(local),
-                        ProfileOwner::TextureBinding(local),
-                    ] {
-                        owner_provenance
-                            .try_push_reserved(OwnerProvenanceAuthoring::new(owner, provenance))?;
-                    }
-                }
-                Ok(())
-            },
-        )?;
-        mtl::for_work_chunks(
-            context,
-            material_authoring.len(),
-            "obj-profile-material-owner",
-            |context, range| {
-                for index in range {
-                    owner_provenance.try_push_reserved(OwnerProvenanceAuthoring::new(
-                        ProfileOwner::Material(canonical_u32(
-                            context,
-                            index,
-                            "obj-profile-material-owner",
-                        )?),
-                        &material_provenance.as_slice()[index],
-                    ))?;
-                }
-                Ok(())
-            },
-        )?;
-
-        owner_provenance
+        source_identities
     };
 
     let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
@@ -1917,14 +1828,11 @@ fn submit_complete_batch<'session>(
     let deformation = DeformationAuthoringBatch::empty();
     let animations = AnimationAuthoringBatch::empty();
     let profile = ProfileAuthoringBatch::new(
-        LineageAuthoringBatch::new(
-            &[],
-            source_identities.as_slice(),
-            provenance_nodes.as_slice(),
-            owner_provenance.as_slice(),
-        ),
+        &[],
+        source_identities.as_slice(),
         MetadataAuthoringBatch::new(metadata_entries.as_slice()),
-    );
+    )
+    .with_source_origins(source_origins.as_slice());
     let input = SceneAuthoringBatch::new(
         spatial,
         node_batch,
@@ -2020,18 +1928,18 @@ fn push_metadata<'session, 'input>(
     context.push(output, PendingMetadata { owner, key, value })
 }
 
-fn mtl_source_provenance<'session>(
+fn mtl_source_identity<'session>(
     context: &mut ParseContext<'session, '_>,
     output: &mut MeteredVec<'session, (ResourceIdentityLocalId, SourceObjectLocator)>,
     source: MaterialSource,
     kind: SourceObjectKind,
-) -> ParseResult<[ProvenanceLocalId; 1]> {
-    let id = ProvenanceLocalId::new(canonical_u32(context, output.len(), "obj-mtl-source-id")?);
+) -> ParseResult<SourceIdentityLocalId> {
+    let id = SourceIdentityLocalId::new(canonical_u32(context, output.len(), "obj-mtl-source-id")?);
     output.try_push_reserved((
         source.resource,
         SourceObjectLocator::indexed(kind, u64::from(source.line)),
     ))?;
-    Ok([id])
+    Ok(id)
 }
 
 fn canonical_u32(

@@ -4,8 +4,7 @@ use baozi_format_gltf::GltfFailureCode;
 use baozi_import::authoring::{AttributeDomain, MorphDeltaSemantic, Vec3};
 use baozi_import::{
     ImportCause, ImportDimension, ImportFailure, ImportReport, LedgerCause, MetadataOwnerRef,
-    MetadataValueRef, ScopeAbortCause, SourceObjectKind, SourceScopeDisposition,
-    SourceScopeEntityKind,
+    MetadataValueRef, ScopeAbortCause, SourceObjectKind, SourceScopeEntityKind,
 };
 use common::{
     GltfTestOptions, TestResult, assert_gltf_failure, assert_resource_limit, expected_error,
@@ -555,18 +554,6 @@ fn mixed_modes_keep_order_shared_accessors_deformation_and_source_owned_extras()
             assert_eq!(scope.counts(kind).selected(), selected);
             assert_eq!(scope.counts(kind).omitted(), omitted);
         }
-        let selected_primitives: Vec<_> = scope
-            .details()
-            .filter(|detail| {
-                detail.kind() == SourceScopeEntityKind::Primitive
-                    && detail.disposition() == SourceScopeDisposition::Selected
-            })
-            .map(|detail| detail.identity())
-            .collect();
-        assert_eq!(
-            selected_primitives,
-            ["m1p0", "m1p1", "m1p2", "m1p3", "m1p4", "m1p5", "m1p6"]
-        );
         let position_source = scene
             .source_identities()
             .find(|source| {
@@ -582,10 +569,26 @@ fn mixed_modes_keep_order_shared_accessors_deformation_and_source_owned_extras()
             })
             .unwrap();
         let mesh = scene.meshes().next().unwrap();
+        let source = scene.source_origin(mesh.metadata_owner())?.unwrap();
+        assert_eq!(
+            structural_locator(source.locator()).map(source_coordinates),
+            Some((SourceObjectKind::Mesh, None, 1))
+        );
         assert_eq!(mesh.name(), Some("mixed"));
         assert_eq!(mesh.default_morph_weights(), &[0.25]);
         let definition = mesh.morph_target_definitions().next().unwrap();
+        assert_eq!(
+            scene.source_origin(definition.metadata_owner())?,
+            Some(source)
+        );
         let instances: Vec<_> = scene.mesh_instances().collect();
+        for (index, instance) in instances.iter().enumerate() {
+            let source = scene.source_origin(instance.metadata_owner())?.unwrap();
+            assert_eq!(
+                structural_locator(source.locator()).map(source_coordinates),
+                Some((SourceObjectKind::Node, None, index as u64))
+            );
+        }
         assert!(
             instances
                 .iter()
@@ -597,16 +600,6 @@ fn mixed_modes_keep_order_shared_accessors_deformation_and_source_owned_extras()
             instances[0].skin().unwrap().id(),
             instances[1].skin().unwrap().id()
         );
-        let first = mesh.primitives().next().unwrap();
-        let first_positions =
-            common::source_ancestors(scene, first.positions().unwrap().metadata_owner())?;
-        let first_delta = first
-            .morph_target(definition.id())
-            .unwrap()
-            .delta(MorphDeltaSemantic::Position)
-            .unwrap();
-        let first_deltas = common::source_ancestors(scene, first_delta.metadata_owner())?;
-
         for (slot, primitive) in mesh.primitives().enumerate() {
             let (_, topology, faces) = MODES[order[slot] as usize];
             assert_eq!(format!("{:?}", primitive.topology()), topology);
@@ -624,28 +617,10 @@ fn mixed_modes_keep_order_shared_accessors_deformation_and_source_owned_extras()
                 Some(if slot % 2 == 0 { "first" } else { "second" })
             );
             let position = primitive.positions().unwrap();
-            let primitive_sources = common::source_ancestors(scene, primitive.metadata_owner())?;
-            let position_sources = common::source_ancestors(scene, position.metadata_owner())?;
-            assert_eq!(position_sources.len(), 6);
-            assert!(
-                position_sources
-                    .iter()
-                    .all(|node| primitive_sources.contains(node))
-            );
-            // Only the primitive declaration differs; effective ancestry still includes
-            // the shared Accessor, View, Buffer and resource sources.
             assert_eq!(
-                position_sources
-                    .iter()
-                    .filter(|node| first_positions.contains(node))
-                    .count(),
-                if slot == 0 { 6 } else { 5 }
+                scene.source_origin(position.metadata_owner())?,
+                Some(position_source)
             );
-            for node in scene.owner_provenance(primitive.metadata_owner())? {
-                let id = node.id();
-                assert_eq!(id.generation(), scene.generation());
-                assert_eq!(scene.provenance(id)?.id(), id);
-            }
             let coordinates = (SourceObjectKind::Primitive, Some(1), slot as u64);
             let source = scene
                 .source_identities()
@@ -654,6 +629,10 @@ fn mixed_modes_keep_order_shared_accessors_deformation_and_source_owned_extras()
                         == Some(coordinates)
                 })
                 .unwrap();
+            assert_eq!(
+                scene.source_origin(primitive.metadata_owner())?,
+                Some(source)
+            );
             assert_eq!(source.generation(), scene.generation());
             assert_eq!(source.format(), "org.baozi.gltf");
             assert_eq!(source.resource().identity(), "modes.gltf");
@@ -695,14 +674,9 @@ fn mixed_modes_keep_order_shared_accessors_deformation_and_source_owned_extras()
                 .delta(MorphDeltaSemantic::Position)
                 .unwrap();
             assert_eq!(delta.len(), 6);
-            let delta_sources = common::source_ancestors(scene, delta.metadata_owner())?;
-            assert_eq!(delta_sources.len(), 6);
             assert_eq!(
-                delta_sources
-                    .iter()
-                    .filter(|node| first_deltas.contains(node))
-                    .count(),
-                if slot == 0 { 6 } else { 5 }
+                scene.source_origin(delta.metadata_owner())?,
+                Some(delta_source)
             );
             for vertex in 0..6 {
                 let value = delta.data().value(vertex).unwrap();
