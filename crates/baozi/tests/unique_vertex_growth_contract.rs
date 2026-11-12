@@ -26,16 +26,6 @@ fn unique_triangles_obj(triangle_count: usize) -> String {
     document
 }
 
-fn position_sort_work_bound(vertex_count: usize) -> u64 {
-    let count = vertex_count as u64;
-    // mesh_builder::materialize_admitted_geometry sorts one position reference per corner.
-    // MeteredVec::try_sort_unstable_by uses heap sort: heap construction needs at most
-    // 2*m comparisons (sum of subtree heights < m), and extraction at most
-    // 2*m*floor(log2(m)). mtl::ComparisonWork rounds the one sort up to 64 work units.
-    let comparisons = 2 * count * (u64::from(vertex_count.ilog2()) + 1);
-    comparisons.div_ceil(64) * 64
-}
-
 #[test]
 fn obj_unique_vertices_preserve_typed_geometry_and_bound_metered_work_growth() {
     let importer = Importer::new().expect("default format registry should freeze");
@@ -125,10 +115,10 @@ fn obj_unique_vertices_preserve_typed_geometry_and_bound_metered_work_growth() {
         );
         let work = evidence.attempted();
         assert_eq!(evidence.current_live_bytes(), 0);
-        // Source hashing charges every byte. In addition, the OBJ normalizer has six complete
-        // corner passes: reference copy, first-occurrence initialization, grouping, index
-        // initialization, position materialization, and remapping. Core work adds to this.
-        assert!(work >= document.len() as u64 + 6 * vertex_count as u64);
+        // Source hashing charges every byte. The dense normalizer also charges its source-map
+        // initialization, corner discovery, and position writes once per vertex in this input.
+        // Canonical construction and relation work are additional to these three walks.
+        assert!(work >= document.len() as u64 + 3 * vertex_count as u64);
         eprintln!(
             "Unique vertices: triangles={triangle_count}, vertices={vertex_count}, \
              input_bytes={}, attempted_work={work}, peak_declared_bytes={}",
@@ -138,21 +128,17 @@ fn obj_unique_vertices_preserve_typed_geometry_and_bound_metered_work_growth() {
 
         if let Some(previous) = previous_work {
             // Bytes, faces, vertices, and indices grow fourfold; the single primitive and
-            // profile stay fixed. Their scans, construction, and validation are affine.
-            // Position-reference heap sort is the sole superlinear pass for this input.
-            // Allow its entire proven upper bound at the larger size, without assuming a
-            // minimum comparison count at the smaller size or using a measured tolerance.
-            let sort_allowance = position_sort_work_bound(vertex_count);
+            // profile stay fixed. The dense source map avoids sorting for this input, and
+            // every bounded row/scalar count is divisible by its batch size in these cases.
+            // Scans, construction, and validation therefore have affine work growth.
             let maximum = previous
                 .checked_mul(4)
-                .and_then(|scaled| scaled.checked_add(sort_allowance))
                 .expect("bounded pipeline work envelope should fit u64");
             assert!(work > previous, "unique-vertex pipeline work must increase");
             assert!(
                 work <= maximum,
                 "{triangle_count} triangles: attempted {work} work units exceeds \
-                 fourfold previous work {previous} plus heap-sort allowance {sort_allowance} \
-                 (maximum {maximum})"
+                fourfold previous work {previous} (maximum {maximum})"
             );
         }
         previous_work = Some(work);

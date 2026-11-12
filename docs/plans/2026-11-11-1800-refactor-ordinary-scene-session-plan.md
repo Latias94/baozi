@@ -693,3 +693,20 @@ affected 55 lanes before any full run. This is a measured writer cut, not a new 
 an async/thread-pool design. If it does not improve absolute medians, keep the correctness-only
 change only if its interface simplification is justified; otherwise revert that unit without
 touching the field ownership result.
+
+That bounded-copy variant is now measured and rejected. Its corrected workspace run passes
+2,934 tests with six skips, but both affected 55-lane rounds have zero repeated separated gains and
+zero repeated separated losses. Large OBJ import medians change from 3470.417/3361.417 us to
+3336.875/3346.855us, with deltas smaller than the paired IQRs in each round. The candidate is
+37/36 paths above 1.2x and 14/14 above 3x. The extra integer-copy helper and changed scheduling
+do not justify retention on those results, so their inspected owned production/test patch is
+removed; no rejected runtime is qualified as current. The source-accurate existing OBJ growth
+test removes its obsolete six-pass/heap-sort assumptions and retains a stricter affine bound.
+The [experiment record](../reviews/2026-11-12-bounded-geometry-copy.md) and 110-row affected export
+preserve all evidence. The latest accepted runtime remains field-owned geometry.
+
+Next use eight coarse spans on the current accepted OBJ runtime, covering primary text, record
+parsing, scene assembly, segment geometry, OBJ authoring/submission, common submission, actual
+Core tables and relations. Derive residuals per child before summarizing. These diagnostic clocks
+and TLS are explicitly ineligible for ordinary speed claims; no per-line/token/scalar timers or
+product controls are added. Attribute large OBJ imports before changing another loop or storage interface.

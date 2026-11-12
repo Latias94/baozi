@@ -113,6 +113,8 @@ microseconds; each pair is Baozi / Assimp for rounds one and two.
 | STL one facet import | 121.166 / 16.521 | 103.979 / 16.709 | -13.1 / -40.1 |
 | PLY F64 neighbors pipeline | 171.562 / 150.625 | 185.063 / 150.521 | -40.3 / +10.1 |
 
+The displayed deltas compare the two complete campaigns and do not establish causal gains;
+the matched affected A/B campaign above is the change-isolation evidence.
 The 220-row export contains all 110 lanes from each complete round:
 [field-owned-geometry-final-lanes.csv](2026-11-12-field-owned-geometry-final-lanes.csv);
 machine-local summaries are `field-owned-geometry-final-summary.json` and the two ordinary reports.
@@ -121,9 +123,9 @@ The five separate Darwin whole-child RSS medians are: OBJ 16,384 16,777,216 / 26
 (1.828x), PLY F64 4,128,768 / 4,440,064 (0.930x), and STL 1,024 4,374,528 / 2,818,048
 (1.552x), Baozi / Assimp. The separate 3x memory criterion passes.
 
-The measurement answers the language question directly. Rust is not losing because it lacks
-threads or async: the local Assimp path is synchronous and sequential for these cases. Baozi's
-remaining cost is work on the same CPU path: source decoding and extraction, typed table writes,
+These measurements compare execution paths, rather than language limits. The local Assimp path
+is synchronous and sequential for these cases; missing threads or async do not explain its lead.
+Baozi's remaining cost is work on the same CPU path: source decoding and extraction, typed table writes,
 central relation checks, retained owner admission and final public extraction allocations.
 Independent field ownership removes whole-geometry relocation, but it adds real field headers,
 physical leases and sharing actions; it cannot remove parser or public-reader work. Tiny lanes are
