@@ -3163,22 +3163,35 @@ impl<'session, T> MeteredVec<'session, T> {
     /// Runs a fallible heap sort without exposing the backing vector or changing its capacity.
     pub fn try_sort_unstable_by<E>(
         &mut self,
+        compare: impl FnMut(&T, &T) -> Result<std::cmp::Ordering, E>,
+    ) -> Result<(), E> {
+        self.try_sort_range_unstable_by(0..self.values.len(), compare)
+    }
+
+    /// Sorts an admitted range without allocating or changing any element outside it.
+    ///
+    /// An invalid range panics as with ordinary slice indexing. The caller supplies bounded work
+    /// admission and cancellation through the fallible comparison.
+    pub fn try_sort_range_unstable_by<E>(
+        &mut self,
+        range: std::ops::Range<usize>,
         mut compare: impl FnMut(&T, &T) -> Result<std::cmp::Ordering, E>,
     ) -> Result<(), E> {
-        if self.values.len() <= 1 {
+        let values = &mut self.values[range];
+        if values.len() <= 1 {
             return Ok(());
         }
-        let len = self.values.len();
+        let len = values.len();
         let mut start = len / 2;
         while start > 0 {
             start -= 1;
-            sift_down_fallible(&mut self.values, start, len, &mut compare)?;
+            sift_down_fallible(values, start, len, &mut compare)?;
         }
         let mut end = len;
         while end > 1 {
             end -= 1;
-            self.values.swap(0, end);
-            sift_down_fallible(&mut self.values, 0, end, &mut compare)?;
+            values.swap(0, end);
+            sift_down_fallible(values, 0, end, &mut compare)?;
         }
         Ok(())
     }

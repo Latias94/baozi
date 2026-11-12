@@ -328,9 +328,14 @@ fn duplicate_keys_fail_before_document_decode() -> TestResult<()> {
             .is_some_and(|reason| reason.contains("duplicate"))
     );
 
-    assert!(
-        dimension_attempted(failure.ledger(), ImportDimension::Tokens) > 0,
-        "the complete syntax map must publish its attempted token count"
+    assert_eq!(
+        dimension_attempted(failure.ledger(), ImportDimension::Tokens),
+        20,
+        "syntax accounting stops at the duplicate object's closing brace"
+    );
+    assert_eq!(
+        dimension_attempted(failure.ledger(), ImportDimension::Records),
+        3
     );
 
     assert!(

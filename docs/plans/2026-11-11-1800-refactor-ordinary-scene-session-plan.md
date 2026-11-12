@@ -973,3 +973,14 @@ normalization 32.701/33.598 us. The [stage report and 300 rows](../reviews/2026-
 are diagnostic only; nested spans are not additive savings. The next algorithmic source cut must
 target repeated owner/accessor closure construction rather than another generic counter-sharing
 variant. Keep exact identities/ranges, owner coverage, extras and actual budget/cancellation.
+
+
+JSON duplicate keys now use only the current object's active suffix and reuse parent-prefix scratch.
+Remove global object IDs and document-wide sorting. Import's fallible sort gains a native admitted
+range operation; existing whole-vector sort reuses it. All 1,033 Import/glTF tests, strict lint and
+fmt pass. Fixed 55-path comparisons establish zero repeated gains/losses; a separate valid GLB object-
+count comparison establishes a repeated 4,096-object import gain: 1592.104/1586.375 becomes
+1031.104/1042.292 us, about 35%, with no repeated loss. Retain that demonstrated scaling benefit
+without claiming a fixed GLB32 win. The [report and 336 rows](../reviews/2026-11-12-object-key-stack.md)
+include new complete 110-path rounds (68/69 above 1.2x, 68 repeated) and five same-method RSS passes.
+Keep this unit frozen while the separate source-ordered final-parent draft is prepared and tested.

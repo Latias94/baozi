@@ -37,24 +37,22 @@ pub(crate) fn admit<'scope>(
 
     let JsonScanner {
         frames,
-        mut keys,
+        keys,
         stats,
         mut source_map,
         index,
         ..
     } = scanner;
     debug_assert!(frames.is_empty());
+    debug_assert!(keys.is_empty());
     debug_assert!(stats.strings <= stats.tokens);
     debug_assert!(stats.numbers <= stats.tokens);
     drop(frames);
 
-    {
-        ctx.charge_batch([
-            (ImportWorkClass::Tokens, stats.tokens),
-            (ImportWorkClass::Records, stats.containers),
-        ])?;
-        validate_duplicate_keys(ctx, bytes, raw_base, &mut keys)
-    }?;
+    ctx.charge_batch([
+        (ImportWorkClass::Tokens, stats.tokens),
+        (ImportWorkClass::Records, stats.containers),
+    ])?;
     debug_assert_eq!(stats.containers, stats.objects + stats.arrays);
     drop(keys);
     source_map.finish(ctx)?;
@@ -127,7 +125,6 @@ impl JsonStats {
 
 #[derive(Clone, Copy)]
 struct JsonKey {
-    object_id: u64,
     raw_start: usize,
     raw_end: usize,
     content_start: usize,
@@ -140,7 +137,7 @@ struct JsonKey {
 struct JsonFrame {
     value_id: ValueId,
     state: FrameState,
-    object_id: u64,
+    key_start: usize,
     raw_start: usize,
     next_ordinal: usize,
     member: SourceMember,
@@ -408,7 +405,6 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                 ctx.push(
                     &mut self.keys,
                     JsonKey {
-                        object_id: frame.object_id,
                         raw_start: key.raw_start,
                         raw_end: key.raw_end,
                         content_start: key.content_start,
@@ -953,15 +949,13 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
         )?;
         self.count_token(ctx)?;
 
-        let object_id = if state == FrameState::ObjectKeyOrEnd {
-            let objects = self.increment_counter(self.stats.objects, "gltf-json-objects", ctx)?;
-            self.stats.objects = objects;
-            objects
+        if state == FrameState::ObjectKeyOrEnd {
+            self.stats.objects =
+                self.increment_counter(self.stats.objects, "gltf-json-objects", ctx)?;
         } else {
             self.stats.arrays =
                 self.increment_counter(self.stats.arrays, "gltf-json-arrays", ctx)?;
-            0
-        };
+        }
         let containers =
             self.increment_counter(self.stats.containers, "gltf-json-containers", ctx)?;
         let record_limit = to_u64(ctx.limits().max_records);
@@ -977,7 +971,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
             JsonFrame {
                 value_id,
                 state,
-                object_id,
+                key_start: self.keys.len(),
                 raw_start: self.cursor,
                 next_ordinal: 0,
                 member: SourceMember::Other,
@@ -1014,6 +1008,17 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                 "glTF JSON container stack underflowed",
             )));
         };
+        if expected == b'}' {
+            validate_duplicate_keys(
+                ctx,
+                self.bytes,
+                self.raw_base,
+                &mut self.keys,
+                closed.key_start,
+                self.stats,
+            )?;
+            self.keys.truncate(closed.key_start);
+        }
         self.finish_source_range(closed.source, closed.raw_start, ctx)?;
         self.index.values.as_mut_slice()[closed.value_id].end = self.cursor;
         if self.frames.is_empty() {
@@ -1844,31 +1849,32 @@ fn validate_duplicate_keys(
     bytes: &[u8],
     raw_base: u64,
     keys: &mut MeteredVec<'_, JsonKey>,
+    start: usize,
+    stats: JsonStats,
 ) -> ParseResult<()> {
-    if keys.len() > 1 {
-        {
-            let mut comparisons = 0_u64;
-            keys.try_sort_unstable_by(|left, right| -> Result<Ordering, ParseFailure> {
+    let end = keys.len();
+    if end - start > 1 {
+        let mut comparisons = 0_u64;
+        keys.try_sort_range_unstable_by(
+            start..end,
+            |left, right| -> Result<Ordering, ParseFailure> {
                 if comparisons.is_multiple_of(DUPLICATE_POLL_COMPARISONS) {
                     ctx.poll()?;
                 }
 
                 let ordering = {
                     ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-                    {
-                        left.object_id
-                            .cmp(&right.object_id)
-                            .then_with(|| left.digest.cmp(&right.digest))
-                            .then_with(|| left.raw_start.cmp(&right.raw_start))
-                    }
+                    left.digest
+                        .cmp(&right.digest)
+                        .then_with(|| left.raw_start.cmp(&right.raw_start))
                 };
                 comparisons += 1;
                 Ok(ordering)
-            })?;
-        };
+            },
+        )?;
     }
 
-    let keys = keys.as_slice();
+    let keys = &keys.as_slice()[start..];
     let mut group_start = 0usize;
     while group_start < keys.len() {
         ctx.poll()?;
@@ -1883,10 +1889,7 @@ fn validate_duplicate_keys(
 
                 let same = {
                     ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-                    {
-                        keys[end].object_id == keys[group_start].object_id
-                            && keys[end].digest == keys[group_start].digest
-                    }
+                    keys[end].digest == keys[group_start].digest
                 };
                 if !same {
                     break;
@@ -1908,6 +1911,11 @@ fn validate_duplicate_keys(
                         .checked_sub(duplicate.raw_start)
                         .map(to_u64)
                         .ok_or_else(|| ctx.allocation_failure("gltf-json-key-range"))?;
+                    // Rejection during scanning precedes admit's publication of syntax counters.
+                    ctx.charge_batch([
+                        (ImportWorkClass::Tokens, stats.tokens),
+                        (ImportWorkClass::Records, stats.containers),
+                    ])?;
                     return Err(ctx.format_failure(GltfFailure::invalid_json(
                         "json-object-key",
                         byte_offset,

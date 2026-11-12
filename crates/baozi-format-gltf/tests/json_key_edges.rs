@@ -204,6 +204,73 @@ fn raw_json_transitions_reject_at_the_original_byte_range_in_json_and_glb() -> T
 }
 
 #[test]
+fn duplicate_keys_survive_nested_values_in_every_object_scope() -> TestResult<()> {
+    let duplicate = br#""a""#;
+    for json in [
+        r#"{"asset":{"version":"2.0"},"a":{"a":0},"vendor":[{"a":0},[],{}],"a":2}"#,
+        r#"{"asset":{"version":"2.0"},"extras":{"a":[{"a":0},[{},[]]],"a":2}}"#,
+        r#"{"asset":{"version":"2.0"},"extensions":{"VENDOR_keys":{"a":{"nested":{"a":0}},"a":2}}}"#,
+    ] {
+        let offset = json
+            .as_bytes()
+            .windows(duplicate.len())
+            .rposition(|bytes| bytes == duplicate)
+            .expect("later duplicate key exists");
+        for (source, bytes, base) in encodings(json.as_bytes()) {
+            let (result, diagnostics) =
+                import_assets_result(source, [(source, bytes)], GltfTestOptions::memory())?;
+            assert!(diagnostics.is_empty());
+            let failure = expected_error(result)?;
+            assert_gltf_failure(
+                &failure,
+                GltfFailureCode::InvalidDocument,
+                Some("duplicate key"),
+            )?;
+            assert_raw_range(
+                &failure,
+                "json-object-key",
+                base + offset..base + offset + duplicate.len(),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn matching_keys_in_parent_child_and_sibling_objects_remain_distinct() -> TestResult<()> {
+    let extras = r#"{
+        "name":"parent",
+        "child":{"name":"child","items":[{"name":"first"},{"name":"second"}]},
+        "items":[[],{},{"name":"third"}],
+        "after":{"name":"last"}
+    }"#;
+    let json =
+        format!(r#"{{"asset":{{"version":"2.0","extras":{{"name":"asset"}}}},"extras":{extras}}}"#);
+    for (source, bytes, _) in encodings(json.as_bytes()) {
+        let (report, diagnostics) =
+            import_assets(source, [(source, bytes)], GltfTestOptions::memory())?;
+        assert!(diagnostics.is_empty());
+        let entry = report
+            .scene()
+            .metadata_entries()
+            .find(|entry| entry.key() == "org.baozi.gltf:extras")
+            .expect("raw document extras");
+        let MetadataValueRef::Bytes {
+            media_type,
+            payload,
+        } = entry.value()
+        else {
+            panic!("extras must remain raw JSON bytes");
+        };
+        assert_eq!(media_type, "application/json");
+        assert_eq!(payload, extras.as_bytes());
+        assert!(report.loss_evidence().is_empty());
+        assert_released_without_dependencies(report.ledger());
+    }
+    Ok(())
+}
+
+#[test]
 fn literal_and_surrogate_pair_keys_have_the_same_supplementary_identity() -> TestResult<()> {
     let literal_key = format!("\"{}\"", '\u{1d11e}');
     let escaped_key = r#""\uD834\uDD1E""#;
@@ -211,9 +278,10 @@ fn literal_and_surrogate_pair_keys_have_the_same_supplementary_identity() -> Tes
         (literal_key.as_str(), escaped_key),
         (escaped_key, literal_key.as_str()),
     ] {
-        let json =
-            format!(r#"{{"asset":{{"version":"2.0"}},"vendor":{{{first}:1,{duplicate}:2}}}}"#)
-                .into_bytes();
+        let json = format!(
+            r#"{{"asset":{{"version":"2.0"}},"vendor":{{{first}:{{"nested":[{{{first}:0}}]}},{duplicate}:2}}}}"#
+        )
+        .into_bytes();
         let offset = json
             .windows(duplicate.len())
             .rposition(|bytes| bytes == duplicate.as_bytes())
