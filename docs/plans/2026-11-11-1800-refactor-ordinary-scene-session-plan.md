@@ -1153,3 +1153,16 @@ preserve all values. All5owned paths are hash-checked and exactly restored;
 accepted runtime remains`b7aa582`. No new full110/RSS on the rejected candidate.
 Continue direct public-import CPU/fault counters, excluding snapshots/output,
 and the independent empty-domain header deletion; the1.2xgoal remains open.
+
+### Empty-domain owner candidate rejected (2026-11-13)
+
+The complete ten-file unit removes two actual empty shared-header allocations,
+zero-capacity construction/admission jobs and empty edit sharing. Core747/4skip,
+Import/postprocess808/2skip,strictCoreClippy/fmt pass. Both55fixed and both8dependency
+rounds find0stablegains/0stablelosses; STL1 changes110.500→101.146us and
+103.626→120.562us. [Decision and126rows](../reviews/2026-11-13-empty-domains.md)
+retain the result. All10owned source paths match frozen hashes before exact
+restoration to accepted`b7aa582`; no empty wrappers, revised byte definitions or
+checkpoint schedule remain. No full110/RSS rerun on rejected source. Next directly
+measure CPU/fault deltas around publicread_bytes on accepted uninstrumented source,
+excluding snapshot/destruction/output. The first-use cause and1.2xgoal remain open.
