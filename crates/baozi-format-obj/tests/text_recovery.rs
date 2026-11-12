@@ -290,7 +290,7 @@ fn all_recovery_gates_apply_ordered_primary_evidence() -> TestResult<()> {
         report
             .ledger()
             .dimension(ImportDimension::LineIndexBytes)
-            .expect("line index dimension is configured")
+            .expect("replacement metadata dimension is configured")
             .peak_live_bytes()
             > 0
     );
@@ -834,7 +834,74 @@ fn text_profile_rejects_undeclared_controls_and_lone_cr() -> TestResult<()> {
 }
 
 #[test]
-fn effective_text_limits_gate_decoder_indexes_tokens_and_canonical_values() -> TestResult<()> {
+fn valid_utf8_keeps_logical_text_limits_in_both_decoding_modes() -> TestResult<()> {
+    let bytes = recovered_obj("caf\u{e9}".as_bytes(), b"");
+    let decoded_bytes = u64::try_from(bytes.len())?;
+    let line_bytes = bytes
+        .split(|&byte| byte == b'\n')
+        .map(|line| line.len())
+        .max()
+        .expect("the OBJ fixture has content");
+
+    for options in [None, Some(replacement_options())] {
+        let mut limits = ResourceLimits::default();
+        limits.max_decoded_utf8_bytes = decoded_bytes;
+        limits.max_line_bytes = line_bytes;
+        limits.max_line_index_bytes = 0;
+        let report = expected_success(import_bytes_result_with_text_policy(
+            "valid-text-limits.obj",
+            &bytes,
+            limits.clone(),
+            options,
+            ConformancePolicy::Strict,
+            false,
+        )?);
+        assert_eq!(report.scene().mesh_count(), 1);
+        assert!(report.diagnostics().is_empty());
+        assert!(report.loss_evidence().is_empty());
+        assert_eq!(report.ledger().current_live_bytes(), 0);
+
+        for (resource, limit, below) in [
+            ("obj-decoded-utf8-bytes", decoded_bytes - 1, {
+                let mut below = limits.clone();
+                below.max_decoded_utf8_bytes -= 1;
+                below
+            }),
+            ("line-bytes", u64::try_from(line_bytes - 1)?, {
+                let mut below = limits.clone();
+                below.max_line_bytes -= 1;
+                below
+            }),
+        ] {
+            let failure = expected_failure(import_bytes_result_with_text_policy(
+                "valid-text-limit.obj",
+                &bytes,
+                below,
+                options,
+                ConformancePolicy::Strict,
+                false,
+            )?);
+            assert!(matches!(
+                failure.cause(),
+                ImportCause::Scope(abort)
+                    if matches!(
+                        abort.cause(),
+                        ScopeAbortCause::ResourceLimit {
+                            resource: actual_resource,
+                            limit: actual_limit,
+                        } if *actual_resource == resource && *actual_limit == limit
+                    )
+            ));
+            assert_eq!(failure.ledger().current_live_bytes(), 0);
+            assert_eq!(failure.ledger().active_reservations(), 0);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn effective_text_limits_gate_decoding_replacement_metadata_tokens_and_canonical_values()
+-> TestResult<()> {
     let bytes = recovered_obj(&[0xff], b"");
 
     let mut decoded_limit = ResourceLimits::default();
@@ -859,25 +926,27 @@ fn effective_text_limits_gate_decoder_indexes_tokens_and_canonical_values() -> T
             )
     ));
 
-    let mut index_limit = ResourceLimits::default();
-    index_limit.max_line_index_bytes = 1;
-    let index_failure = expected_failure(import_bytes_result_with_text_policy(
-        "index-limit.obj",
+    let mut metadata_limit = ResourceLimits::default();
+    metadata_limit.max_line_index_bytes = 1;
+    let metadata_failure = expected_failure(import_bytes_result_with_text_policy(
+        "replacement-metadata-limit.obj",
         &bytes,
-        index_limit,
+        metadata_limit,
         Some(replacement_options()),
         ConformancePolicy::AllowDeclaredRecovery,
         true,
     )?);
     assert!(matches!(
-        index_failure.cause(),
+        metadata_failure.cause(),
         ImportCause::Scope(abort)
             if matches!(
                 abort.cause(),
-                ScopeAbortCause::ResourceLimit {
-                    resource: "obj-line-index-bytes",
+                ScopeAbortCause::Ledger(baozi_import::LedgerCause::LimitExceeded {
+                    dimension: ImportDimension::LineIndexBytes,
+                    class: baozi_operation::CounterClass::Live,
+                    value,
                     limit: 1,
-                }
+                }) if *value > 1
             )
     ));
 

@@ -135,19 +135,19 @@ another complete solid block is accepted, so trailing garbage fails.
 
 ## Resource Accounting and Cancellation
 
-- The complete ASCII STL input is the decoded text surface. Its exact byte length is admitted against
-  `max_decoded_utf8_bytes`, materialized into an owned `String`, and retained under a live
-  `DecodedText` reservation while the ASCII parser uses it. Allocator slack is reserved separately.
-- ASCII STL line starts are retained through the import-owned text-input line index. Line limits count
-  content bytes only, so neither LF nor the CRLF terminator reduces the admitted content budget.
+- The complete ASCII STL input is the decoded text surface. Its exact logical byte length is bounded
+  by `max_decoded_utf8_bytes`, while its unchanged source bytes remain borrowed. No decoded `String`
+  or full line directory is acquired. Line limits count content bytes only, so neither LF nor the
+  CRLF terminator reduces the admitted content budget.
 - Solid-name words on both opening and closing lines remain individually tokenized and charged
   against token count and per-token byte limits. The complete trimmed opening name is admitted
   against the string-byte limit before copying; closing-name comparison borrows the decoded text.
 - Binary STL has no decoded text surface or line index and consumes zero corresponding attempted,
   consumed, or live evidence, including when the binary header begins with `solid`.
-- ASCII text-input planning and decoded-text construction each poll operation control for every
-  at-most-4-KiB chunk. Owned solid-name and other string copies use UTF-8-boundary-safe chunks with
-  the same bound. Matching solid names are compared in at-most-4-KiB chunks with control checks.
+- ASCII qualification and forward boundary scanning poll control for every at-most4-KiB block.
+  Checked UTF-8 conversion of an individual returned line has before/after checkpoints and the
+  configured line-length bound. Owned solid-name copies use UTF-8-boundary-safe4-KiB chunks.
+  Matching solid names are compared in at-most4-KiB chunks with control checks.
 - Binary facet parsing and optional Face color composition admit batches of at most 256 facets
   before processing or growing their storage, with control checks between batches.
 - Parser `ParseContext::charge` admissions increase `attempted` work and enforce the input caps.
@@ -155,7 +155,7 @@ another complete solid block is accepted, so trailing garbage fails.
   operations retain their own observed consumption. Cancellation bounds are checked against actual
   writes in `crates/baozi-format-stl/src/control_tests.rs`.
 
-Exact decoded-text and line-index admission, one-byte-under rejection, binary-zero accounting, CRLF
+Exact logical decoded-length admission without duplicate storage, one-byte-under rejection, binary-zero accounting, CRLF
 content limits, multiword name string/token limits, distant profile failure cancellation, long
 solid-name copying and comparison, facet admission, and Face color-composition bounds are covered
 by `crates/baozi-format-stl/tests/limits.rs`. Name preservation in node/mesh snapshots, mismatches,

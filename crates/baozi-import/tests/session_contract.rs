@@ -3533,12 +3533,14 @@ impl Format for StructuredDiagnosticImporter {
         context
             .with_conformed_text_input(
                 source,
-                TextInputOptions::new(TextDecodingMode::RejectInvalid, "structured-diagnostic")
-                    .with_line_index_resource("structured-diagnostic-line-index"),
+                TextInputOptions::new(TextDecodingMode::RejectInvalid, "structured-diagnostic"),
                 |children, input, _recoveries| {
-                    let line = input
-                        .lines()
-                        .nth(1)
+                    let mut lines = input.lines();
+                    lines
+                        .next(children)?
+                        .expect("fixture must expose its first line");
+                    let line = lines
+                        .next(children)?
                         .expect("fixture must expose its second line");
                     let location = line
                         .diagnostic_location(baozi_import::DiagnosticByteRange::new(2, 4).unwrap())
@@ -3609,7 +3611,7 @@ fn structured_diagnostic_retains_bounded_location_and_details() {
 }
 
 #[test]
-fn repeated_text_locations_reuse_one_shared_line_index() {
+fn repeated_text_locations_preserve_the_same_source_range() {
     let single = import_structured_diagnostics(1, ResourceLimits::default())
         .expect("single diagnostic import");
     let repeated = import_structured_diagnostics(2, ResourceLimits::default())
@@ -3617,34 +3619,42 @@ fn repeated_text_locations_reuse_one_shared_line_index() {
 
     assert_eq!(single.diagnostics().len(), 1);
     assert_eq!(repeated.diagnostics().len(), 2);
-    let line_index_peak = |report: &ImportReport| {
-        report
-            .ledger()
-            .dimension(ImportDimension::LineIndexBytes)
-            .expect("line-index evidence is configured")
-            .peak_live_bytes()
-    };
-    assert!(line_index_peak(&single) > 0);
-    assert_eq!(line_index_peak(&repeated), line_index_peak(&single));
+    for diagnostic in repeated.diagnostics() {
+        assert_eq!(
+            diagnostic.byte_range(),
+            single.diagnostics()[0].byte_range()
+        );
+        let location = diagnostic
+            .line_column()
+            .expect("every repeated diagnostic must preserve its text location");
+        assert_eq!((location.line(), location.column()), (2, 1));
+    }
+    assert_eq!(single.ledger().current_live_bytes(), 0);
+    assert_eq!(repeated.ledger().current_live_bytes(), 0);
 }
 
 #[test]
-fn text_diagnostic_locations_require_the_shared_line_index_budget() {
+fn text_diagnostic_locations_do_not_require_a_line_directory() {
     let mut limits = ResourceLimits::default();
     limits.max_line_index_bytes = 0;
 
-    let failure = import_structured_diagnostics(1, limits)
-        .expect_err("text locations must not fall back to an arbitrary source scan");
-    let ImportCause::Scope(abort) = failure.cause() else {
-        panic!("shared line-index exhaustion must remain import-owned")
-    };
-    assert!(matches!(
-        abort.cause(),
-        ScopeAbortCause::ResourceLimit {
-            resource: "structured-diagnostic-line-index",
-            limit: 0,
-        }
-    ));
+    let report = import_structured_diagnostics(1, limits)
+        .expect("borrowed line locations must work without a line directory");
+    assert_eq!(report.diagnostics().len(), 1);
+    let diagnostic = &report.diagnostics()[0];
+    assert_eq!(
+        diagnostic.byte_range(),
+        Some(baozi_import::DiagnosticByteRange::new(2, 4).unwrap())
+    );
+    let location = diagnostic
+        .line_column()
+        .expect("the diagnostic must retain its text location");
+    assert_eq!((location.line(), location.column()), (2, 1));
+    if let Some(evidence) = report.ledger().dimension(ImportDimension::LineIndexBytes) {
+        assert_eq!(evidence.peak_live_bytes(), 0);
+        assert_eq!(evidence.current_live_bytes(), 0);
+    }
+    assert_eq!(report.ledger().current_live_bytes(), 0);
 }
 
 #[test]

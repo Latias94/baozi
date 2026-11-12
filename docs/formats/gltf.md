@@ -484,9 +484,9 @@ These rules follow the [Khronos skinned mesh attribute contract](https://github.
 
 This preflight uses document admission because JSON is a document grammar rather than a
 line-record grammar.
-Materializing the complete JSON surface as `ConformedTextInput` would add a decoded copy and line
-index without enforcing duplicate-key, nesting, token, object, array, string, number, GLB chunk, or
-padding limits. The importer uses one borrowed, bounded JSON/GLB admission path that preserves
+The common `ConformedTextInput` handles forward text records and replacement recovery; it does not
+enforce JSON duplicate-key, nesting, token, object, array, string, number, GLB chunk, or padding limits.
+The importer uses one borrowed, bounded JSON/GLB admission path that preserves
 container-relative raw ranges and exposes the validated BIN chunk separately. The private typed
 document borrows these surfaces and the source index; it never materializes an extra GLB BIN copy.
 

@@ -187,8 +187,10 @@ fn record_cursor_checks_its_owner_even_after_exhaustion() {
             assert_eq!(cursor.raw_offset(), offset);
             assert_receiver_stopped(receiver, "parse-storage-foreign-session");
             let result = cursor
-                .with_next_record(sender, |_, input, _| {
-                    assert_eq!(input.text(), "fixture");
+                .with_next_record(sender, |sender, input, _| {
+                    let mut lines = input.lines();
+                    assert_eq!(lines.next(sender)?.unwrap().text(), "fixture");
+                    assert!(lines.next(sender)?.is_none());
                     Ok(())
                 })
                 .unwrap()
@@ -204,6 +206,35 @@ fn record_cursor_checks_its_owner_even_after_exhaustion() {
                     .is_none()
             );
             sender.poll().unwrap();
+        });
+    }
+}
+
+#[test]
+fn conformed_line_cursor_checks_its_owner_before_reading_or_returning_exhaustion() {
+    for exhausted in [false, true] {
+        with_sessions(|sender, receiver| {
+            sender
+                .with_conformed_text_input(
+                    sender.diagnostic_source(),
+                    TextInputOptions::new(TextDecodingMode::RejectInvalid, "session-lines"),
+                    |sender, input, _| {
+                        let mut lines = input.lines();
+                        if exhausted {
+                            assert_eq!(lines.next(sender)?.unwrap().text(), "fixture");
+                            assert!(lines.next(sender)?.is_none());
+                        }
+                        assert!(lines.next(receiver).is_err());
+                        assert_receiver_stopped(receiver, "parse-storage-foreign-session");
+                        if !exhausted {
+                            assert_eq!(lines.next(sender)?.unwrap().text(), "fixture");
+                        }
+                        assert!(lines.next(sender)?.is_none());
+                        Ok(())
+                    },
+                )
+                .unwrap()
+                .unwrap();
         });
     }
 }

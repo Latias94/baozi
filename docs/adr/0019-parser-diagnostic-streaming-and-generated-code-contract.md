@@ -58,7 +58,8 @@ warnings or construct final reports. Each stored diagnostic contains:
 - a stable Baozi-owned code and severity;
 - the import phase and normalized source identity;
 - a raw byte range when the format can identify one;
-- line and column only as a derived view from bounded line-index data;
+- line and column derived from the bounded forward record state or retained original replacement
+  coordinates;
 - an optional canonical object/property path;
 - a bounded, escaped human message; and
 - structured bounded details when callers need machine-readable values.

@@ -135,6 +135,6 @@ pub use source_scope::{
 };
 pub use text_input::{
     ConformedTextInput, TextConformanceResult, TextConformanceViolation,
-    TextConformanceViolationKind, TextInputBom, TextInputLine, TextInputOptions,
+    TextConformanceViolationKind, TextInputBom, TextInputLine, TextInputLines, TextInputOptions,
     TextInputRecordCursor, TextInputRecoveryTracker, TextInputReplacement,
 };

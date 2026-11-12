@@ -15,6 +15,13 @@ actions, acquisition, hashing and delegated Core work. Sharing retained storage 
 handles adds no work units. The original source identity, account health, physical capacity
 admission and lease lifetimes still apply.
 
+Conformed text borrows unchanged source bytes. Only actual UTF-8 replacements acquire decoded
+storage; the logical decoded and line limits apply to both. `ConformedTextInput::lines()` returns
+a fallible cursor advanced by `next(context)?`, with line views borrowed from the input. It owns
+no complete line directory and exposes no whole-text string. Source and session lifetimes are
+independent, including for dependency snapshots. Record scans poll in4096-byte blocks; safe UTF-8
+conversion of each returned line has before/after checkpoints and the configured line-length bound.
+
 See [format onboarding](https://github.com/Latias94/baozi/blob/main/docs/contributing/format-onboarding.md), the
 [API tiers](https://github.com/Latias94/baozi/blob/main/docs/adr/0006-public-api-versioning-and-crate-stability-policy.md),
 [format support matrix](https://github.com/Latias94/baozi/blob/main/docs/formats/support-matrix.md), and

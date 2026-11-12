@@ -153,24 +153,26 @@ fn first_cancelled_admission_at_least(
 }
 
 #[test]
-fn ascii_decoded_text_budget_is_exact() {
+fn ascii_decoded_length_budget_is_exact_without_line_index_storage() {
     let document = ascii_triangle("decoded-budget");
     let decoded_bytes = document.len() as u64;
 
     let mut exact = ResourceLimits::default();
     exact.max_decoded_utf8_bytes = decoded_bytes;
+    exact.max_line_index_bytes = 0;
     let report = import_bytes_forced_with_limits("decoded-exact.stl", document.as_bytes(), exact)
         .expect("the exact decoded-text byte limit must admit ASCII STL");
     let decoded = report
         .ledger()
         .dimension(ImportDimension::DecodedTextBytes)
         .expect("decoded text dimension is configured");
-    assert_eq!(decoded.peak_live_bytes(), decoded_bytes);
     assert_eq!(decoded.current_live_bytes(), 0);
+    assert_eq!(report.ledger().current_live_bytes(), 0);
 
     let limit = decoded_bytes - 1;
     let mut below = ResourceLimits::default();
     below.max_decoded_utf8_bytes = limit;
+    below.max_line_index_bytes = 0;
     let failure =
         import_bytes_forced_with_limits("decoded-over-limit.stl", document.as_bytes(), below)
             .expect_err("one byte below the decoded ASCII length must fail before parsing");
@@ -179,79 +181,20 @@ fn ascii_decoded_text_budget_is_exact() {
 }
 
 #[test]
-fn ascii_text_input_decode_work_budget_is_exact_before_line_work() {
+fn ascii_text_qualification_requires_the_complete_source_work_budget() {
     let document = ascii_triangle("decode-work-budget");
     let input_bytes = document.len() as u64;
-    let required = input_bytes * 2;
-
-    let mut exact = ResourceLimits::default();
-    exact.max_decode_work = required;
-    let exact_failure =
-        import_bytes_forced_with_limits("decode-work-exact.stl", document.as_bytes(), exact)
-            .expect_err("line parsing must require work beyond the two text-input passes");
-    assert_ledger_limit(&exact_failure, ImportDimension::DecodeWork, required);
-    assert!(
-        attempted(&exact_failure, ImportDimension::DecodeWork) > required,
-        "the first line-work admission must occur after both text-input passes"
-    );
-    assert_eq!(attempted(&exact_failure, ImportDimension::Records), 1);
-    assert_eq!(attempted(&exact_failure, ImportDimension::Faces), 0);
-    assert_eq!(exact_failure.ledger().current_live_bytes(), 0);
+    let limit = input_bytes - 1;
 
     let mut below = ResourceLimits::default();
-    below.max_decode_work = required - 1;
+    below.max_decode_work = limit;
     let failure =
         import_bytes_forced_with_limits("decode-work-over-limit.stl", document.as_bytes(), below)
-            .expect_err("one work unit below two complete text-input passes must fail");
-    assert_ledger_limit(&failure, ImportDimension::DecodeWork, required - 1);
-    assert_eq!(attempted(&failure, ImportDimension::DecodeWork), required);
+            .expect_err("the complete source must qualify before parsing its first record");
+    assert_ledger_limit(&failure, ImportDimension::DecodeWork, limit);
+    assert!(attempted(&failure, ImportDimension::DecodeWork) > limit);
     assert_eq!(attempted(&failure, ImportDimension::Records), 0);
     assert_eq!(attempted(&failure, ImportDimension::Faces), 0);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-}
-
-#[test]
-fn ascii_stl_uses_shared_line_index_storage() {
-    let document = ascii_triangle("line-index");
-
-    let report = import_bytes_forced_with_limits(
-        "line-index.stl",
-        document.as_bytes(),
-        ResourceLimits::default(),
-    )
-    .expect("ASCII STL must parse through the shared text-input line index");
-    let line_index = report
-        .ledger()
-        .dimension(ImportDimension::LineIndexBytes)
-        .expect("line-index dimension is configured");
-
-    let required = line_index.peak_live_bytes();
-    assert!(required > 0);
-    assert_eq!(line_index.current_live_bytes(), 0);
-
-    let mut exact_limits = ResourceLimits::default();
-    exact_limits.max_line_index_bytes = required;
-    let exact =
-        import_bytes_forced_with_limits("line-index-exact.stl", document.as_bytes(), exact_limits)
-            .expect("the exact shared line-index budget must admit ASCII STL");
-    assert_eq!(
-        exact
-            .ledger()
-            .dimension(ImportDimension::LineIndexBytes)
-            .expect("line-index dimension is configured")
-            .peak_live_bytes(),
-        required
-    );
-
-    let mut below_limits = ResourceLimits::default();
-    below_limits.max_line_index_bytes = required - 1;
-    let failure = import_bytes_forced_with_limits(
-        "line-index-over-limit.stl",
-        document.as_bytes(),
-        below_limits,
-    )
-    .expect_err("one byte below the shared line-index requirement must fail before allocation");
-    assert_resource_limit(&failure, "stl-line-index-bytes", required - 1);
     assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
@@ -413,20 +356,7 @@ fn ascii_profile_cancellation_is_bounded_by_scan_chunks() {
         SCAN_CHUNK_BYTES as u64
     );
     assert_eq!(attempted(&failure, ImportDimension::Records), 0);
-
-    let (_, build_failure) = first_cancelled_admission_at_least(
-        "profile-build-cancel.stl",
-        &document,
-        total_polls,
-        ImportDimension::DecodeWork,
-        document.len() as u64 + SCAN_CHUNK_BYTES as u64,
-    );
-    assert_eq!(
-        attempted(&build_failure, ImportDimension::DecodeWork),
-        document.len() as u64 + SCAN_CHUNK_BYTES as u64
-    );
-    assert_eq!(attempted(&build_failure, ImportDimension::Records), 0);
-    assert_eq!(build_failure.ledger().current_live_bytes(), 0);
+    assert_eq!(failure.ledger().current_live_bytes(), 0);
 
     let mut malformed = document;
     *malformed

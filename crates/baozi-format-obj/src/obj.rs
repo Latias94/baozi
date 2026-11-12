@@ -130,7 +130,7 @@ impl ParsedObj<'_> {
 
 pub(crate) fn parse<'session>(
     context: &mut ParseContext<'session, '_>,
-    text: &ConformedTextInput<'_>,
+    text: &ConformedTextInput<'session, '_>,
     recoveries: &mut TextInputRecoveryTracker<'_, 'session>,
 ) -> ParseResult<ParsedObj<'session>> {
     let mut parser = ObjParser {
@@ -160,7 +160,8 @@ pub(crate) fn parse<'session>(
             column: 0,
         }; 64],
     };
-    for line in text.lines() {
+    let mut lines = text.lines();
+    while let Some(line) = lines.next(context)? {
         context.charge(ImportWorkClass::Records, 1)?;
         let line_number = u32::try_from(line.number())
             .map_err(|_| context.resource_limit_exceeded("line-count", u64::from(u32::MAX)))?;

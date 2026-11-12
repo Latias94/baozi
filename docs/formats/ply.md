@@ -179,16 +179,17 @@ attributes, and no material interpretation is inferred from a custom scalar name
   UTF-8-profiled nor charged as decoded text.
 - Primary bytes remain borrowed. The import-owned `TextInputRecordCursor` discovers one exact
   source-bound physical record at a time. Reject-invalid ASCII framing stops at the first byte over
-  `max_line_bytes`; otherwise `ConformedTextInput` performs the shared metered decode/newline/span
-  plan and build. LF, CRLF, and horizontal tab are admitted; BOM, bare CR, non-ASCII, invalid UTF-8,
+  `max_line_bytes`; `ConformedTextInput` qualifies the selected record and lends its unchanged source
+  through the shared fallible line cursor. LF, CRLF, and horizontal tab are admitted; BOM, bare CR, non-ASCII, invalid UTF-8,
   and other forbidden controls fail at their first raw input byte.
 - Header parsing stops immediately after the exact `end_header` record range. Its exclusive raw end
   becomes `data_start`, so a binary payload beginning with LF, CR, space, NUL, or a high byte remains
   byte-for-byte owned by the binary cursor. ASCII parsing continues the same text cursor only for the
   declared records; trailing bytes retain the format's existing ignored-tail policy.
-- Decoded record storage and compact line indexes are live-reserved under the shared
-  `DecodedTextBytes` and `LineIndexBytes` dimensions. Because records are processed incrementally,
-  their peak text storage is bounded by the active line rather than the complete ASCII asset.
+- Accepted ASCII records borrow the original source without decoded-record storage or line indexes.
+  Logical decoded length remains bounded even when `DecodedTextBytes` and `LineIndexBytes` have
+  zero peak storage. Boundary scanning polls in4096-byte blocks; the final safe checked line conversion
+  has before/after checkpoints and the configured maximum line length.
 - Token boundary discovery is one forward byte pass over each conformed line. It polls independently
   every 4096 bytes and admits fixed blocks of at most 64 tokens before numeric decoding. The body
   uses a fixed token-reference array without an unmetered split/count prepass.

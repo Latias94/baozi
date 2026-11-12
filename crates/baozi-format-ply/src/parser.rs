@@ -2612,13 +2612,13 @@ fn with_next_ascii_record<'session, 'inv: 'session, 'source, T>(
 ) -> ParseResult<Option<T>> {
     match text.with_next_record(ctx, |ctx, input, _recoveries| {
         let mut lines = input.lines();
-        let Some(line) = lines.next() else {
+        let Some(line) = lines.next(ctx)? else {
             return Err(ctx.format_failure(PlyFailure::new(
                 PlyFailureCode::InternalInvariant,
                 "PLY text record produced no shared line view",
             )));
         };
-        if lines.next().is_some() {
+        if lines.next(ctx)?.is_some() {
             return Err(ctx.format_failure(PlyFailure::new(
                 PlyFailureCode::InternalInvariant,
                 "PLY text record produced multiple shared line views",

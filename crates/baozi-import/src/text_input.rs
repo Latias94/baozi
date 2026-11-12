@@ -8,7 +8,7 @@ use crate::diagnostic::{
     DiagnosticSource, TextDiagnosticLocation,
 };
 use crate::ledger::ImportProgressPhase;
-use crate::metered_storage::{MeteredDecodedText, MeteredVec, metered_vec_replacement_plan};
+use crate::metered_storage::{MeteredDecodedText, MeteredVec};
 use crate::scope::{
     ImportStorageClass, ImportWorkClass, METERED_COPY_POLL_INTERVAL, ParseContext, ParseFailure,
     ParseResult,
@@ -107,52 +107,68 @@ impl TextInputOptions {
     }
 }
 
-pub struct ConformedTextInput<'scope> {
-    text: MeteredDecodedText<'scope>,
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one callback-local input keeps its existing metered owner inline; boxing adds another allocation to actual replacement storage"
+)]
+enum ConformedTextStorage<'scope, 'source> {
+    Borrowed(&'source [u8]),
+    Acquired(MeteredDecodedText<'scope>),
+}
+
+impl ConformedTextStorage<'_, '_> {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Borrowed(bytes) => bytes,
+            Self::Acquired(text) => text.as_str().as_bytes(),
+        }
+    }
+}
+
+/// Qualified source text. Only actual UTF-8 replacement acquires decoded storage.
+pub struct ConformedTextInput<'scope, 'source> {
+    text: ConformedTextStorage<'scope, 'source>,
     bom: Option<TextInputBom>,
     raw_start: u64,
     raw_end: u64,
     line_number_base: u64,
     primary_source: bool,
-    line_starts: MeteredVec<'scope, TextInputLineStart>,
     replacements: MeteredVec<'scope, TextInputReplacement>,
+    issuer: &'scope DependencyOriginIssuer,
 }
 
-impl fmt::Debug for ConformedTextInput<'_> {
+impl fmt::Debug for ConformedTextInput<'_, '_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("ConformedTextInput")
-            .field("text", &self.text.as_str())
+            .field("decoded_bytes", &self.text.bytes().len())
             .field("bom", &self.bom)
             .field("raw_start", &self.raw_start)
             .field("raw_end", &self.raw_end)
             .field("line_number_base", &self.line_number_base)
             .field("primary_source", &self.primary_source)
-            .field("line_starts", &self.line_starts.as_slice())
             .field("replacements", &self.replacements.as_slice())
             .finish()
     }
 }
 
-impl<'scope> ConformedTextInput<'scope> {
-    pub fn text(&self) -> &str {
-        self.text.as_str()
-    }
-
+impl<'scope> ConformedTextInput<'scope, '_> {
     pub const fn bom(&self) -> Option<&TextInputBom> {
         self.bom.as_ref()
     }
 
-    pub fn lines(&self) -> impl Iterator<Item = TextInputLine<'_, 'scope>> + '_ {
+    pub fn lines(&self) -> TextInputLines<'_, 'scope> {
         TextInputLines {
-            text: self.text.as_str(),
+            text: self.text.bytes(),
             raw_end: self.raw_end,
-            line_number_base: self.line_number_base,
+            raw_offset: self.raw_start,
+            line_number: self.line_number_base,
             primary_source: self.primary_source,
-            line_starts: self.line_starts.as_slice(),
             replacements: self.replacements.as_slice(),
-            line_index: 0,
-            scope: PhantomData,
+            decoded_offset: 0,
+            replacement_index: 0,
+            admitted_end: 0,
+            issuer: self.issuer,
         }
     }
 }
@@ -232,7 +248,7 @@ impl<'session, 'source> TextInputRecordCursor<'session, 'source> {
         context: &mut ParseContext<'session, 'inv>,
         action: impl for<'input> FnOnce(
             &mut ParseContext<'session, 'inv>,
-            &'input ConformedTextInput<'session>,
+            &'input ConformedTextInput<'session, 'source>,
             &mut TextInputRecoveryTracker<'input, 'session>,
         ) -> ParseResult<T>,
     ) -> ParseResult<TextConformanceResult<Option<T>>> {
@@ -385,13 +401,6 @@ impl<'session, 'source> TextInputRecordCursor<'session, 'source> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct TextInputLineStart {
-    raw_offset: u64,
-    decoded_offset: usize,
-    replacement_index: usize,
-}
-
 #[derive(Debug)]
 pub struct TextInputLine<'input, 'scope> {
     number: u64,
@@ -474,74 +483,125 @@ impl<'input, 'scope> TextInputLine<'input, 'scope> {
     }
 }
 
-struct TextInputLines<'input, 'scope> {
-    text: &'input str,
+/// Forward source records with admitted boundary scans and checked, line-local UTF-8 views.
+///
+/// Boundary scans poll at most every 4096 bytes. The final safe UTF-8 conversion is atomic and
+/// bounded by the configured maximum line length, with checkpoints before and after conversion.
+pub struct TextInputLines<'input, 'scope> {
+    text: &'input [u8],
     raw_end: u64,
-    line_number_base: u64,
+    raw_offset: u64,
+    line_number: u64,
     primary_source: bool,
-    line_starts: &'input [TextInputLineStart],
     replacements: &'input [TextInputReplacement],
-    line_index: usize,
-    scope: PhantomData<&'scope ()>,
+    decoded_offset: usize,
+    replacement_index: usize,
+    admitted_end: usize,
+    issuer: &'scope DependencyOriginIssuer,
 }
 
-impl<'input, 'scope> Iterator for TextInputLines<'input, 'scope> {
-    type Item = TextInputLine<'input, 'scope>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let start = *self.line_starts.get(self.line_index)?;
-        let next = self.line_starts.get(self.line_index + 1).copied();
-        let terminated_decoded_end = next.map_or(self.text.len(), |line| line.decoded_offset);
-
-        let record = self
-            .text
-            .get(start.decoded_offset..terminated_decoded_end)?;
-        let (text, newline, raw_newline_len) = if let Some(text) = record.strip_suffix("\r\n") {
-            (text, Some(TextNewline::CrLf), 2_u64)
-        } else if let Some(text) = record.strip_suffix('\n') {
-            (text, Some(TextNewline::Lf), 1)
-        } else if let Some(text) = record.strip_suffix('\r') {
-            (text, Some(TextNewline::Cr), 1)
-        } else {
-            (record, None, 0)
+impl<'input, 'scope> TextInputLines<'input, 'scope> {
+    pub fn next(
+        &mut self,
+        context: &mut ParseContext<'scope, '_>,
+    ) -> ParseResult<Option<TextInputLine<'input, 'scope>>> {
+        context.check_session(self.issuer)?;
+        let start = self.decoded_offset;
+        if start == self.text.len() {
+            return Ok(None);
+        }
+        let mut content_end = start;
+        while content_end < self.text.len() {
+            self.admit_through(context, content_end + 1)?;
+            let block = &self.text[content_end..self.admitted_end];
+            if let Some(relative) = block.iter().position(|byte| matches!(byte, b'\r' | b'\n')) {
+                content_end += relative;
+                break;
+            }
+            content_end = self.admitted_end;
+        }
+        let (newline, newline_len) = match self.text.get(content_end) {
+            Some(b'\r') => {
+                if content_end + 1 < self.text.len() {
+                    self.admit_through(context, content_end + 2)?;
+                }
+                if self.text.get(content_end + 1) == Some(&b'\n') {
+                    (Some(TextNewline::CrLf), 2)
+                } else {
+                    (Some(TextNewline::Cr), 1)
+                }
+            }
+            Some(b'\n') => (Some(TextNewline::Lf), 1),
+            _ => (None, 0),
         };
-        let decoded_end = start.decoded_offset.checked_add(text.len())?;
-        let replacement_end = next.map_or(self.replacements.len(), |line| line.replacement_index);
-        let replacements = self
-            .replacements
-            .get(start.replacement_index..replacement_end)?;
-        if replacements.iter().any(|replacement| {
-            replacement.decoded_start < start.decoded_offset
-                || replacement.decoded_end > decoded_end
-        }) {
-            return None;
+        let record_end = content_end + newline_len;
+        let content = &self.text[start..content_end];
+        context.charge(ImportWorkClass::DecodeWork, content.len() as u64)?;
+        let text = std::str::from_utf8(content)
+            .map_err(|_| context.descriptor_contract_failure("text-input-line-utf8-invalid"))?;
+        context.poll()?;
+        let replacement_end = self.replacement_index
+            + self.replacements[self.replacement_index..]
+                .partition_point(|replacement| replacement.decoded_start < content_end);
+        let replacements = &self.replacements[self.replacement_index..replacement_end];
+        let raw_record_end = match replacements.last() {
+            Some(last) => last
+                .raw_range
+                .end()
+                .checked_add((record_end - last.decoded_end) as u64),
+            None => self.raw_offset.checked_add((record_end - start) as u64),
         }
-        let raw_record_end = next.map_or(self.raw_end, |line| line.raw_offset);
-        let raw_content_end = raw_record_end.checked_sub(raw_newline_len)?;
-        if start.raw_offset > raw_content_end
-            || raw_record_end > self.raw_end
-            || (next.is_none() && raw_record_end != self.raw_end)
+        .ok_or_else(|| context.descriptor_contract_failure("text-input-line-range-invalid"))?;
+        if raw_record_end > self.raw_end
+            || (record_end == self.text.len() && raw_record_end != self.raw_end)
         {
-            return None;
+            return Err(context.descriptor_contract_failure("text-input-line-range-invalid"));
         }
-        let raw_content_range = DiagnosticByteRange::new(start.raw_offset, raw_content_end).ok()?;
-        let raw_record_range = DiagnosticByteRange::new(start.raw_offset, raw_record_end).ok()?;
-        let number = self
-            .line_number_base
-            .checked_add(u64::try_from(self.line_index).ok()?)?;
-        self.line_index = self.line_index.checked_add(1)?;
-        Some(TextInputLine {
-            number,
+        let raw_content_end = raw_record_end - newline_len as u64;
+        let line = TextInputLine {
+            number: self.line_number,
             text,
-            raw_content_range,
-            raw_record_range,
-            decoded_content_range: start.decoded_offset..decoded_end,
-            decoded_record_range: start.decoded_offset..terminated_decoded_end,
+            raw_content_range: DiagnosticByteRange::new(self.raw_offset, raw_content_end).map_err(
+                |_| context.descriptor_contract_failure("text-input-line-range-invalid"),
+            )?,
+            raw_record_range: DiagnosticByteRange::new(self.raw_offset, raw_record_end).map_err(
+                |_| context.descriptor_contract_failure("text-input-line-range-invalid"),
+            )?,
+            decoded_content_range: start..content_end,
+            decoded_record_range: start..record_end,
             newline,
             replacements,
             primary_source: self.primary_source,
             scope: PhantomData,
-        })
+        };
+        if record_end < self.text.len() {
+            self.line_number = self.line_number.checked_add(1).ok_or_else(|| {
+                context.resource_limit_exceeded("text-input-line-number", u64::MAX)
+            })?;
+        }
+        self.decoded_offset = record_end;
+        self.raw_offset = raw_record_end;
+        self.replacement_index = replacement_end;
+        Ok(Some(line))
+    }
+
+    fn admit_through(
+        &mut self,
+        context: &mut ParseContext<'scope, '_>,
+        end: usize,
+    ) -> ParseResult<()> {
+        if end > self.admitted_end {
+            let next = self
+                .admitted_end
+                .saturating_add(TEXT_INPUT_WORK_CHUNK_BYTES)
+                .min(self.text.len());
+            context.charge(
+                ImportWorkClass::DecodeWork,
+                (next - self.admitted_end) as u64,
+            )?;
+            self.admitted_end = next;
+        }
+        Ok(())
     }
 }
 
@@ -573,17 +633,10 @@ pub struct TextInputReplacement {
     raw_range: DiagnosticByteRange,
     decoded_start: usize,
     decoded_end: usize,
+    line_column: DiagnosticLineColumn,
 }
 
 impl TextInputReplacement {
-    const fn new(raw_range: DiagnosticByteRange, decoded_start: usize, decoded_end: usize) -> Self {
-        Self {
-            raw_range,
-            decoded_start,
-            decoded_end,
-        }
-    }
-
     pub const fn raw_range(&self) -> DiagnosticByteRange {
         self.raw_range
     }
@@ -608,7 +661,6 @@ pub struct TextInputRecoveryTracker<'input, 'session> {
     issuer: &'session DependencyOriginIssuer,
     source: DiagnosticSource<'input>,
     line_number_base: u64,
-    line_starts: &'input [TextInputLineStart],
     pending_bom_diagnostic: Option<&'input TextInputBom>,
     replacements: &'input [TextInputReplacement],
     next: usize,
@@ -705,9 +757,7 @@ impl<'session> TextInputRecoveryTracker<'_, 'session> {
         message: fmt::Arguments<'_>,
     ) -> ParseResult<()> {
         self.expect_next(context, replacement)?;
-        let line_column = self.line_column(replacement.raw_range()).map_err(|()| {
-            context.descriptor_contract_failure("text-input-recovery-location-invalid")
-        })?;
+        let line_column = replacement.line_column;
         context.record_format_recovery_with_location(
             code,
             self.bound_source(),
@@ -760,25 +810,6 @@ impl<'session> TextInputRecoveryTracker<'_, 'session> {
             self.source.path(),
             self.source.bytes(),
         )
-    }
-
-    fn line_column(&self, range: DiagnosticByteRange) -> Result<DiagnosticLineColumn, ()> {
-        let line_index = self
-            .line_starts
-            .partition_point(|line| line.raw_offset <= range.start())
-            .checked_sub(1)
-            .ok_or(())?;
-        let line = self.line_starts.get(line_index).ok_or(())?;
-        let line_number = self
-            .line_number_base
-            .checked_add(u64::try_from(line_index).map_err(|_| ())?)
-            .ok_or(())?;
-        let column = range
-            .start()
-            .checked_sub(line.raw_offset)
-            .and_then(|offset| offset.checked_add(1))
-            .ok_or(())?;
-        DiagnosticLineColumn::new(line_number, column).map_err(|_| ())
     }
 
     fn finish(self, context: &mut ParseContext<'session, '_>) -> ParseResult<()> {
@@ -841,7 +872,7 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
         options: TextInputOptions,
         action: impl for<'input> FnOnce(
             &mut Self,
-            &'input ConformedTextInput<'session>,
+            &'input ConformedTextInput<'session, 'source>,
             &mut TextInputRecoveryTracker<'input, 'session>,
         ) -> ParseResult<T>,
     ) -> ParseResult<TextConformanceResult<T>> {
@@ -877,7 +908,7 @@ fn with_conformed_text_facts<'session, 'inv: 'session, 'source, T>(
     options: TextInputOptions,
     action: impl for<'input> FnOnce(
         &mut ParseContext<'session, 'inv>,
-        &'input ConformedTextInput<'session>,
+        &'input ConformedTextInput<'session, 'source>,
         &mut TextInputRecoveryTracker<'input, 'session>,
     ) -> ParseResult<T>,
 ) -> ParseResult<TextConformanceResult<T>> {
@@ -891,7 +922,6 @@ fn with_conformed_text_facts<'session, 'inv: 'session, 'source, T>(
         issuer: context.session_issuer(),
         source: DiagnosticSource::new(source.authority().clone(), source.path(), source.bytes()),
         line_number_base: input.line_number_base,
-        line_starts: input.line_starts.as_slice(),
         pending_bom_diagnostic: input.bom().filter(|bom| bom.requires_diagnostic()),
         replacements: input.replacements.as_slice(),
         next: 0,
@@ -903,7 +933,7 @@ fn with_conformed_text_facts<'session, 'inv: 'session, 'source, T>(
 
 fn text_input_bytes<'source>(
     context: &ParseContext<'_, '_>,
-    source: &'source DiagnosticSource<'_>,
+    source: &DiagnosticSource<'source>,
     options: TextInputOptions,
 ) -> ParseResult<&'source [u8]> {
     let range = text_input_range(context, source, options)?;
@@ -932,13 +962,13 @@ fn text_input_range(
     Ok(start..end)
 }
 
-fn conform_text_input<'session>(
+fn conform_text_input<'session, 'source>(
     context: &mut ParseContext<'session, '_>,
     facts: &TextProfileFacts,
-    bytes: &[u8],
+    bytes: &'source [u8],
     options: TextInputOptions,
     primary_source: bool,
-) -> ParseResult<TextConformanceResult<ConformedTextInput<'session>>> {
+) -> ParseResult<TextConformanceResult<ConformedTextInput<'session, 'source>>> {
     let raw_len = usize_to_u64(context, bytes.len(), options.resource)?;
     let raw_limit = options.raw_limit.unwrap_or(TextRawLimit {
         resource: options.resource,
@@ -946,12 +976,12 @@ fn conform_text_input<'session>(
     });
     context.enforce_resource_limit(raw_limit.resource, raw_len, raw_limit.limit)?;
 
-    let plan = match plan_text_input(context, facts, bytes, options) {
-        Ok(plan) => plan,
+    let qualified = match qualify_text_input(context, facts, bytes, options) {
+        Ok(qualified) => qualified,
         Err(TextInputScanError::Scope(failure)) => return Err(failure),
         Err(TextInputScanError::Violation(violation)) => return Ok(Err(violation)),
     };
-    build_text_input(context, facts, bytes, options, plan, primary_source).map(Ok)
+    build_text_input(context, bytes, options, qualified, primary_source).map(Ok)
 }
 
 pub(crate) fn check_text_input_conformance(
@@ -1065,44 +1095,11 @@ impl TextProfileFacts {
     }
 }
 
-#[derive(Debug)]
-struct TextInputPlan {
+struct TextInputQualification<'scope> {
     input_start: usize,
     decoded_len: usize,
-    line_starts: InitialMeteredVecPlan,
-    replacements: InitialMeteredVecPlan,
-    line_index_limit_dirty: bool,
+    replacements: MeteredVec<'scope, TextInputReplacement>,
     bom: Option<TextInputBom>,
-}
-
-#[derive(Debug, Default)]
-struct InitialMeteredVecPlan {
-    len: usize,
-    capacity: usize,
-    envelope_bytes: u64,
-}
-
-impl InitialMeteredVecPlan {
-    fn add<T>(
-        &mut self,
-        context: &ParseContext<'_, '_>,
-        resource: &'static str,
-    ) -> ParseResult<bool> {
-        let len = checked_add_usize(context, self.len, 1, resource)?;
-        if len <= self.capacity {
-            self.len = len;
-            return Ok(false);
-        }
-
-        let replacement_plan = metered_vec_replacement_plan::<T>(0, 0, len)
-            .map_err(|_| context.resource_limit_exceeded(resource, u64::MAX))?;
-        self.len = len;
-        self.capacity = replacement_plan.envelope_capacity();
-        self.envelope_bytes = replacement_plan
-            .envelope_delta_bytes()
-            .map_err(|_| context.resource_limit_exceeded(resource, u64::MAX))?;
-        Ok(true)
-    }
 }
 
 #[derive(Debug)]
@@ -1117,18 +1114,20 @@ impl From<ParseFailure> for TextInputScanError {
     }
 }
 
-struct TextPlanCursor {
+struct TextQualificationCursor {
     offset: usize,
     line_len: usize,
+    raw_line_start: usize,
+    line_number: u64,
 }
 
-fn scan_text_plan_chunk(
-    context: &ParseContext<'_, '_>,
+fn scan_text_chunk<'session>(
+    context: &mut ParseContext<'session, '_>,
     facts: &TextProfileFacts,
     bytes: &[u8],
     options: TextInputOptions,
-    plan: &mut TextInputPlan,
-    cursor: &mut TextPlanCursor,
+    qualified: &mut TextInputQualification<'session>,
+    cursor: &mut TextQualificationCursor,
     chunk_end: usize,
 ) -> ParseResult<TextConformanceResult<()>> {
     while cursor.offset < chunk_end {
@@ -1144,11 +1143,11 @@ fn scan_text_plan_chunk(
         let unit_end = checked_add_usize(context, cursor.offset, unit.raw_len(), options.resource)?;
         match unit {
             TextUnit::Valid { raw_len, newline } => {
-                plan.decoded_len =
-                    checked_add_usize(context, plan.decoded_len, raw_len, options.resource)?;
+                qualified.decoded_len =
+                    checked_add_usize(context, qualified.decoded_len, raw_len, options.resource)?;
                 enforce_usize_limit(
                     context,
-                    plan.decoded_len,
+                    qualified.decoded_len,
                     options.decoded_resource,
                     context.limits().max_decoded_utf8_bytes,
                 )?;
@@ -1159,41 +1158,57 @@ fn scan_text_plan_chunk(
                         options.line_resource,
                         context.limits().max_line_bytes as u64,
                     )?;
-                    if unit_end < bytes.len() {
-                        plan.line_index_limit_dirty |= plan
-                            .line_starts
-                            .add::<TextInputLineStart>(context, options.line_index_resource)?;
-                    }
-                    enforce_line_index_limit(context, plan, options)?;
                     cursor.line_len = 0;
+                    cursor.raw_line_start = unit_end;
+                    if unit_end < bytes.len() {
+                        cursor.line_number =
+                            cursor.line_number.checked_add(1).ok_or_else(|| {
+                                context.resource_limit_exceeded("text-input-line-number", u64::MAX)
+                            })?;
+                    }
                 } else {
                     cursor.line_len =
                         checked_add_usize(context, cursor.line_len, raw_len, options.resource)?;
                 }
             }
             TextUnit::Replacement { .. } => {
-                plan.decoded_len = checked_add_usize(
+                let decoded_start = qualified.decoded_len;
+                qualified.decoded_len = checked_add_usize(
                     context,
-                    plan.decoded_len,
+                    decoded_start,
                     '\u{fffd}'.len_utf8(),
                     options.resource,
                 )?;
                 enforce_usize_limit(
                     context,
-                    plan.decoded_len,
+                    qualified.decoded_len,
                     options.decoded_resource,
                     context.limits().max_decoded_utf8_bytes,
                 )?;
-                plan.line_index_limit_dirty |= plan
-                    .replacements
-                    .add::<TextInputReplacement>(context, options.line_index_resource)?;
+                let line_column = DiagnosticLineColumn::new(
+                    cursor.line_number,
+                    usize_to_u64(
+                        context,
+                        cursor.offset - cursor.raw_line_start,
+                        options.resource,
+                    )? + 1,
+                )
+                .map_err(|_| {
+                    context.descriptor_contract_failure("text-input-recovery-location-invalid")
+                })?;
+                let replacement = TextInputReplacement {
+                    raw_range: raw_range_parse(context, options, cursor.offset, unit_end)?,
+                    decoded_start,
+                    decoded_end: qualified.decoded_len,
+                    line_column,
+                };
+                context.push(&mut qualified.replacements, replacement)?;
                 cursor.line_len = checked_add_usize(
                     context,
                     cursor.line_len,
                     '\u{fffd}'.len_utf8(),
                     options.resource,
                 )?;
-                enforce_line_index_limit(context, plan, options)?;
             }
             TextUnit::Violation { kind, .. } => {
                 return Ok(Err(TextConformanceViolation::at(
@@ -1207,23 +1222,25 @@ fn scan_text_plan_chunk(
     Ok(Ok(()))
 }
 
-fn plan_text_input(
-    context: &mut ParseContext<'_, '_>,
+fn qualify_text_input<'session>(
+    context: &mut ParseContext<'session, '_>,
     facts: &TextProfileFacts,
     bytes: &[u8],
     options: TextInputOptions,
-) -> Result<TextInputPlan, TextInputScanError> {
-    let mut plan = TextInputPlan {
+) -> Result<TextInputQualification<'session>, TextInputScanError> {
+    let mut replacements = context.vec(options.line_index_resource);
+    replacements.class = ImportStorageClass::LineIndex;
+    let mut qualified = TextInputQualification {
         input_start: 0,
         decoded_len: 0,
-        line_starts: InitialMeteredVecPlan::default(),
-        replacements: InitialMeteredVecPlan::default(),
-        line_index_limit_dirty: false,
+        replacements,
         bom: None,
     };
-    let mut cursor = TextPlanCursor {
+    let mut cursor = TextQualificationCursor {
         offset: 0,
         line_len: 0,
+        raw_line_start: 0,
+        line_number: options.line_number_base,
     };
     let mut chunk_start = 0;
     let mut admitted_end = 0;
@@ -1237,34 +1254,28 @@ fn plan_text_input(
         )?;
         admitted_end = next_admitted_end;
         let chunk_end = text_chunk_end(bytes, chunk_start);
-        if chunk_start == 0 {
-            if options.raw_base == 0 && bytes.starts_with(&[0xef, 0xbb, 0xbf]) {
-                let raw_range = raw_range_parse(context, options, 0, 3)?;
-                if facts.bom_policy == TextBomPolicy::Forbidden {
-                    return Err(TextInputScanError::Violation(TextConformanceViolation::at(
-                        TextConformanceViolationKind::ForbiddenBom,
-                        raw_range,
-                    )));
-                }
-                plan.input_start = 3;
-                plan.bom = Some(TextInputBom::new(
+        if chunk_start == 0 && options.raw_base == 0 && bytes.starts_with(&[0xef, 0xbb, 0xbf]) {
+            let raw_range = raw_range_parse(context, options, 0, 3)?;
+            if facts.bom_policy == TextBomPolicy::Forbidden {
+                return Err(TextInputScanError::Violation(TextConformanceViolation::at(
+                    TextConformanceViolationKind::ForbiddenBom,
                     raw_range,
-                    facts.bom_policy == TextBomPolicy::AcceptedWithDiagnostic,
-                ));
-                cursor.offset = 3;
+                )));
             }
-            if plan.input_start < bytes.len() {
-                plan.line_index_limit_dirty = plan
-                    .line_starts
-                    .add::<TextInputLineStart>(context, options.line_index_resource)?;
-            }
+            qualified.input_start = 3;
+            qualified.bom = Some(TextInputBom::new(
+                raw_range,
+                facts.bom_policy == TextBomPolicy::AcceptedWithDiagnostic,
+            ));
+            cursor.offset = 3;
+            cursor.raw_line_start = 3;
         }
-        if let Err(violation) = scan_text_plan_chunk(
+        if let Err(violation) = scan_text_chunk(
             context,
             facts,
             bytes,
             options,
-            &mut plan,
+            &mut qualified,
             &mut cursor,
             chunk_end,
         )? {
@@ -1281,131 +1292,70 @@ fn plan_text_input(
         options.line_resource,
         context.limits().max_line_bytes as u64,
     )?;
-    enforce_line_index_limit(context, &mut plan, options)?;
-    Ok(plan)
+    Ok(qualified)
 }
 
-fn build_text_input<'session>(
+fn build_text_input<'session, 'source>(
     context: &mut ParseContext<'session, '_>,
-    facts: &TextProfileFacts,
-    bytes: &[u8],
+    bytes: &'source [u8],
     options: TextInputOptions,
-    plan: TextInputPlan,
+    qualified: TextInputQualification<'session>,
     primary_source: bool,
-) -> ParseResult<ConformedTextInput<'session>> {
-    let mut line_starts = context.vec(options.line_index_resource);
-    line_starts.class = ImportStorageClass::LineIndex;
-    context.reserve(&mut line_starts, plan.line_starts.len)?;
-    let mut replacements = context.vec(options.line_index_resource);
-    replacements.class = ImportStorageClass::LineIndex;
-    context.reserve(&mut replacements, plan.replacements.len)?;
-    let mut text = context.decoded_text(plan.decoded_len, options.decoded_resource)?;
-    let raw_start = raw_offset(context, options, plan.input_start)?;
+) -> ParseResult<ConformedTextInput<'session, 'source>> {
+    let raw_start = raw_offset(context, options, qualified.input_start)?;
     let raw_end = raw_offset(context, options, bytes.len())?;
-    if plan.line_starts.len != 0 {
-        context.push(
-            &mut line_starts,
-            TextInputLineStart {
-                raw_offset: raw_start,
-                decoded_offset: 0,
-                replacement_index: 0,
-            },
-        )?;
-    }
-    let mut offset = plan.input_start;
-    let mut chunk_start = 0;
-    let mut admitted_end = 0;
-    while chunk_start < bytes.len() {
-        let next_admitted_end = chunk_start
-            .saturating_add(TEXT_INPUT_WORK_CHUNK_BYTES)
-            .min(bytes.len());
-        context.charge(
-            ImportWorkClass::DecodeWork,
-            (next_admitted_end - admitted_end) as u64,
-        )?;
-        admitted_end = next_admitted_end;
-        let chunk_end = text_chunk_end(bytes, chunk_start);
-        let mut valid_run_start = offset;
-        while offset < chunk_end {
-            let ascii_len = ascii_content_len(facts, &bytes[offset..chunk_end]);
-            let unit = if ascii_len == 0 {
-                TextEmission::read(bytes, offset)
-            } else {
-                TextEmission::Valid {
-                    raw_len: ascii_len,
-                    newline: false,
-                }
-            };
-            let unit_end = checked_add_usize(context, offset, unit.raw_len(), options.resource)?;
-            match unit {
-                TextEmission::Valid { newline, .. } => {
-                    if newline {
-                        append_valid_run(context, &mut text, bytes, valid_run_start, unit_end)?;
-                        if unit_end < bytes.len() {
-                            let raw_offset = raw_offset(context, options, unit_end)?;
-                            line_starts.try_push_reserved(TextInputLineStart {
-                                raw_offset,
-                                decoded_offset: text.len(),
-                                replacement_index: replacements.len(),
-                            })?;
-                        }
-                        valid_run_start = unit_end;
-                    }
-                }
-                TextEmission::Replacement { .. } => {
-                    append_valid_run(context, &mut text, bytes, valid_run_start, offset)?;
-                    let raw_range = raw_range_parse(context, options, offset, unit_end)?;
-                    let decoded_start = text.len();
-                    text.try_push_str_reserved("\u{fffd}")?;
-                    let decoded_end = text.len();
-                    replacements.try_push_reserved(TextInputReplacement::new(
-                        raw_range,
-                        decoded_start,
-                        decoded_end,
-                    ))?;
-                    valid_run_start = unit_end;
-                }
-            }
-            offset = unit_end;
+    let text = if qualified.replacements.is_empty() {
+        ConformedTextStorage::Borrowed(&bytes[qualified.input_start..])
+    } else {
+        let mut text = context.decoded_text(qualified.decoded_len, options.decoded_resource)?;
+        let mut offset = qualified.input_start;
+        for replacement in qualified.replacements.as_slice() {
+            let start = usize::try_from(replacement.raw_range.start() - options.raw_base).map_err(
+                |_| context.descriptor_contract_failure("text-input-copy-range-invalid"),
+            )?;
+            copy_valid_text(context, &mut text, bytes, offset, start)?;
+            context.charge(ImportWorkClass::DecodeWork, '\u{fffd}'.len_utf8() as u64)?;
+            text.try_push_str_reserved("\u{fffd}")?;
+            offset =
+                usize::try_from(replacement.raw_range.end() - options.raw_base).map_err(|_| {
+                    context.descriptor_contract_failure("text-input-copy-range-invalid")
+                })?;
         }
-        append_valid_run(context, &mut text, bytes, valid_run_start, offset)?;
-        #[cfg(test)]
-        tests::scanned_chunk(tests::ScanPass::Building, chunk_end);
-        chunk_start = chunk_end;
-    }
-    let text = context.finish_decoded(text)?;
-    if line_starts.len() != plan.line_starts.len || replacements.len() != plan.replacements.len {
-        return Err(context.descriptor_contract_failure("text-input-plan-count-mismatch"));
-    }
+        copy_valid_text(context, &mut text, bytes, offset, bytes.len())?;
+        ConformedTextStorage::Acquired(context.finish_decoded(text)?)
+    };
     Ok(ConformedTextInput {
         text,
-        bom: plan.bom,
+        bom: qualified.bom,
         raw_start,
         raw_end,
         line_number_base: options.line_number_base,
         primary_source,
-        line_starts,
-        replacements,
+        replacements: qualified.replacements,
+        issuer: context.session_issuer(),
     })
 }
 
-fn append_valid_run(
-    context: &ParseContext<'_, '_>,
+fn copy_valid_text(
+    context: &mut ParseContext<'_, '_>,
     text: &mut MeteredDecodedText<'_>,
     bytes: &[u8],
     start: usize,
     end: usize,
 ) -> ParseResult<()> {
-    if start == end {
-        return Ok(());
+    let bytes = &bytes[start..end];
+    let mut offset = 0;
+    while offset < bytes.len() {
+        let chunk_end = text_chunk_end(bytes, offset);
+        context.charge(ImportWorkClass::DecodeWork, (chunk_end - offset) as u64)?;
+        let decoded = std::str::from_utf8(&bytes[offset..chunk_end])
+            .map_err(|_| context.descriptor_contract_failure("text-input-copy-utf8-invalid"))?;
+        text.try_push_str_reserved(decoded)?;
+        offset = chunk_end;
+        #[cfg(test)]
+        tests::scanned_chunk(tests::ScanPass::Building, start + offset);
     }
-    let chunk = bytes
-        .get(start..end)
-        .ok_or_else(|| context.descriptor_contract_failure("text-input-copy-range-invalid"))?;
-    let decoded = std::str::from_utf8(chunk)
-        .map_err(|_| context.descriptor_contract_failure("text-input-copy-utf8-invalid"))?;
-    // The caller has admitted this block and reserved its exact output capacity.
-    text.try_push_str_reserved(decoded)
+    context.poll()
 }
 
 fn ascii_content_len(facts: &TextProfileFacts, bytes: &[u8]) -> usize {
@@ -1415,44 +1365,6 @@ fn ascii_content_len(facts: &TextProfileFacts, bytes: &[u8]) -> usize {
             byte.is_ascii() && (!byte.is_ascii_control() || horizontal_tab_allowed(facts, byte))
         })
         .count()
-}
-
-/// Navigation over the same immutable input already accepted by the private planning pass.
-/// Construction still validates actual output lengths, ranges and capacity separately.
-#[derive(Debug, Clone, Copy)]
-enum TextEmission {
-    Valid { raw_len: usize, newline: bool },
-    Replacement { raw_len: usize },
-}
-
-impl TextEmission {
-    fn read(bytes: &[u8], offset: usize) -> Self {
-        if let Some((_, raw_len)) = newline_at(bytes, offset) {
-            return Self::Valid {
-                raw_len,
-                newline: true,
-            };
-        }
-        if bytes.get(offset).is_some_and(u8::is_ascii) {
-            return Self::Valid {
-                raw_len: 1,
-                newline: false,
-            };
-        }
-        match classify_utf8_unit(bytes, offset) {
-            Utf8Unit::Valid(raw_len) => Self::Valid {
-                raw_len,
-                newline: false,
-            },
-            Utf8Unit::Invalid(raw_len) => Self::Replacement { raw_len },
-        }
-    }
-
-    const fn raw_len(self) -> usize {
-        match self {
-            Self::Valid { raw_len, .. } | Self::Replacement { raw_len } => raw_len,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1676,29 +1588,6 @@ fn enforce_usize_limit(
         return Ok(());
     }
     Err(context.resource_limit_exceeded(resource, limit))
-}
-
-fn enforce_line_index_limit(
-    context: &ParseContext<'_, '_>,
-    plan: &mut TextInputPlan,
-    options: TextInputOptions,
-) -> ParseResult<()> {
-    if !plan.line_index_limit_dirty {
-        return Ok(());
-    }
-    let Some(bytes) = plan
-        .line_starts
-        .envelope_bytes
-        .checked_add(plan.replacements.envelope_bytes)
-    else {
-        return Err(context.resource_limit_exceeded(options.line_index_resource, u64::MAX));
-    };
-    let limit = context.limits().max_line_index_bytes;
-    if bytes > limit {
-        return Err(context.resource_limit_exceeded(options.line_index_resource, limit));
-    }
-    plan.line_index_limit_dirty = false;
-    Ok(())
 }
 
 fn raw_range_parse(
@@ -1947,7 +1836,10 @@ mod tests {
                         context.diagnostic_source(),
                         text_options(TextDecodingMode::ReplaceInvalidUtf8),
                         |context, input, recoveries| {
-                            assert_eq!(input.text(), "a\t\u{1f4a9}\r\nb\u{fffd}z\rc\n");
+                            assert_eq!(
+                                std::str::from_utf8(input.text.bytes()).unwrap(),
+                                "a\t\u{1f4a9}\r\nb\u{fffd}z\rc\n"
+                            );
                             let bom = input.bom().unwrap();
                             assert_eq!(bom.raw_range(), DiagnosticByteRange::new(0, 3).unwrap());
                             assert!(bom.requires_diagnostic());
@@ -1957,7 +1849,7 @@ mod tests {
                                 DiagnosticCode::new("test.text.bom").unwrap(),
                                 format_args!("accepted BOM"),
                             )?;
-                            let lines = input.lines().collect::<Vec<_>>();
+                            let lines = collect_lines(context, input)?;
                             assert_eq!(lines.len(), 3);
                             for (line, (number, text, raw_start, raw_end, record_end, newline)) in
                                 lines.iter().zip([
@@ -1977,7 +1869,8 @@ mod tests {
                                     DiagnosticByteRange::new(raw_start, record_end).unwrap()
                                 );
                                 assert_eq!(line.newline(), Some(newline));
-                                let view = &input.text()[line.decoded_content_range()];
+                                let view = &std::str::from_utf8(input.text.bytes()).unwrap()
+                                    [line.decoded_content_range()];
                                 assert!(std::ptr::eq(line.text(), view));
                                 for replacement in line.replacements() {
                                     assert_eq!(
@@ -2059,10 +1952,10 @@ mod tests {
                         text_options(TextDecodingMode::ReplaceInvalidUtf8),
                         |context, input, recoveries| {
                             assert_eq!(
-                                input.text(),
+                                std::str::from_utf8(input.text.bytes()).unwrap(),
                                 String::from_utf8_lossy(&context.primary_bytes()[3..]),
                             );
-                            let lines = input.lines().collect::<Vec<_>>();
+                            let lines = collect_lines(context, input)?;
                             assert_eq!(lines.len(), 3);
                             for (line, (raw_start, raw_end, decoded_start, decoded_end)) in
                                 lines.iter().zip([
@@ -2123,10 +2016,13 @@ mod tests {
                         text_options(TextDecodingMode::RejectInvalid)
                             .with_raw_base(2)
                             .with_raw_end(7),
-                        |_, input, _| {
+                        |context, input, _| {
                             assert!(input.bom().is_none());
-                            assert_eq!(input.text(), "\u{feff}a\n");
-                            let line = input.lines().next().unwrap();
+                            assert_eq!(
+                                std::str::from_utf8(input.text.bytes()).unwrap(),
+                                "\u{feff}a\n"
+                            );
+                            let line = input.lines().next(context)?.unwrap();
                             assert_eq!(
                                 line.raw_record_range(),
                                 DiagnosticByteRange::new(2, 7).unwrap(),
@@ -2158,8 +2054,8 @@ mod tests {
                         context.diagnostic_source(),
                         text_options(TextDecodingMode::RejectInvalid),
                         |context, input, _| {
-                            assert!(input.text().is_empty());
-                            assert_eq!(input.lines().count(), 0);
+                            assert!(std::str::from_utf8(input.text.bytes()).unwrap().is_empty());
+                            assert_eq!(collect_lines(context, input)?.len(), 0);
                             assert_eq!(input.bom().is_some(), !context.primary_bytes().is_empty());
                             Ok(())
                         },
@@ -2193,8 +2089,8 @@ mod tests {
                     .unwrap();
                 for (number, text, start, record_end) in [(1, "a", 0, 3), (2, "", 3, 4)] {
                     cursor
-                        .with_next_record(context, |_context, input, _recoveries| {
-                            let line = input.lines().next().unwrap();
+                        .with_next_record(context, |context, input, _recoveries| {
+                            let line = input.lines().next(context)?.unwrap();
                             assert_eq!((line.number(), line.text()), (number, text));
                             assert_eq!(
                                 line.raw_record_range(),
@@ -2202,7 +2098,8 @@ mod tests {
                             );
                             assert!(std::ptr::eq(
                                 line.text(),
-                                &input.text()[line.decoded_content_range()]
+                                &std::str::from_utf8(input.text.bytes()).unwrap()
+                                    [line.decoded_content_range()]
                             ));
                             Ok(())
                         })?
@@ -2245,7 +2142,7 @@ mod tests {
                 assert_eq!(cursor.raw_offset(), 0);
                 cursor
                     .with_next_record(context, |_, input, _| {
-                        assert_eq!(input.text(), "a\n");
+                        assert_eq!(std::str::from_utf8(input.text.bytes()).unwrap(), "a\n");
                         Ok(())
                     })?
                     .unwrap()
@@ -2291,8 +2188,8 @@ mod tests {
                     )?
                     .unwrap();
                 cursor
-                    .with_next_record(context, |_, input, _| {
-                        let line = input.lines().next().unwrap();
+                    .with_next_record(context, |context, input, _| {
+                        let line = input.lines().next(context)?.unwrap();
                         assert_eq!(line.text(), "x");
                         assert_eq!(line.newline(), Some(TextNewline::Cr));
                         assert_eq!(
@@ -2363,13 +2260,26 @@ mod tests {
         assert_storage_released(&failure);
     }
 
+    fn collect_lines<'input, 'session>(
+        context: &mut ParseContext<'session, '_>,
+        input: &'input ConformedTextInput<'session, '_>,
+    ) -> ParseResult<Vec<TextInputLine<'input, 'session>>> {
+        let mut cursor = input.lines();
+        let mut lines = Vec::new();
+        while let Some(line) = cursor.next(context)? {
+            lines.push(line);
+        }
+        Ok(lines)
+    }
+
     fn conform_and_discard(context: &mut ParseContext<'_, '_>) -> ParseResult<()> {
         context
             .with_conformed_text_input(
                 context.diagnostic_source(),
                 text_options(TextDecodingMode::ReplaceInvalidUtf8),
                 |context, input, recoveries| {
-                    for line in input.lines() {
+                    let mut lines = input.lines();
+                    while let Some(line) = lines.next(context)? {
                         recoveries.discard_replacements(context, line.replacements())?;
                     }
                     Ok(())
@@ -2391,6 +2301,8 @@ mod tests {
             let mut bytes = vec![b'a'; 3 * TEXT_INPUT_WORK_CHUNK_BYTES + 8];
             bytes[TEXT_INPUT_WORK_CHUNK_BYTES - 1..TEXT_INPUT_WORK_CHUNK_BYTES + 3]
                 .copy_from_slice(b"\xf0\x9f\x92\xa9");
+            // Only an actual replacement invokes the acquired-copy pass.
+            bytes.push(0xff);
             let token = CancellationToken::new();
             let probe = ScanProbeGuard::install(pass, token.clone());
             let failure = plan
@@ -2444,7 +2356,7 @@ mod tests {
     }
 
     #[test]
-    fn text_limits_reject_decoded_growth_lines_and_index_before_allocation() {
+    fn text_limits_reject_decoded_growth_lines_and_replacement_metadata() {
         let cases = [
             (
                 ResourceLimits {
@@ -2467,7 +2379,7 @@ mod tests {
                     max_line_index_bytes: 1,
                     ..ResourceLimits::default()
                 },
-                b"a".as_slice(),
+                b"a\xff".as_slice(),
                 "test-line-index",
             ),
         ];
@@ -2479,11 +2391,26 @@ mod tests {
                 false,
             );
             let failure = read_failure(&plan, bytes);
-            assert!(
-                matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
-                    abort.cause(), ScopeAbortCause::ResourceLimit { resource: actual, .. } if *actual == resource
-                ))
-            );
+            if resource == "test-line-index" {
+                assert!(
+                    matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
+                        abort.cause(), ScopeAbortCause::Ledger(baozi_operation::LedgerCause::LimitExceeded {
+                            dimension: ImportDimension::LineIndexBytes,
+                            class: baozi_operation::CounterClass::Live,
+                            value,
+                            limit: 1,
+                        }) if *value > 1
+                    )),
+                    "{failure:?}"
+                );
+            } else {
+                assert!(
+                    matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
+                        abort.cause(), ScopeAbortCause::ResourceLimit { resource: actual, .. } if *actual == resource
+                    )),
+                    "{failure:?}"
+                );
+            }
             assert_storage_released(&failure);
             assert_eq!(
                 failure
@@ -2526,7 +2453,7 @@ mod tests {
     }
 
     #[test]
-    fn line_index_allocation_failure_releases_all_text_storage() {
+    fn replacement_metadata_allocation_failure_releases_all_text_storage() {
         let plan = request(
             |context| {
                 crate::scope::inject_next_metered_allocation_failure();
@@ -2536,7 +2463,7 @@ mod tests {
             ResourceLimits::default(),
             false,
         );
-        let failure = read_failure(&plan, b"a");
+        let failure = read_failure(&plan, b"a\xff");
         assert!(
             matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
                 abort.cause(), ScopeAbortCause::Allocation { resource: "test-line-index" }
@@ -2594,7 +2521,7 @@ mod tests {
                         context.diagnostic_source(),
                         text_options(TextDecodingMode::ReplaceInvalidUtf8),
                         |context, input, recoveries| {
-                            let line = input.lines().next().unwrap();
+                            let line = input.lines().next(context)?.unwrap();
                             recoveries.record_format_recovery(
                                 context,
                                 &line.replacements()[0],

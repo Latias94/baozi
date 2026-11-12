@@ -25,7 +25,7 @@ pub(crate) fn with_obj_text<'session, 'inv: 'session, 'source, T>(
     resource: &'static str,
     action: impl for<'input> FnOnce(
         &mut ParseContext<'session, 'inv>,
-        &'input ConformedTextInput<'session>,
+        &'input ConformedTextInput<'session, 'source>,
         &mut TextInputRecoveryTracker<'input, 'session>,
     ) -> ParseResult<T>,
 ) -> ParseResult<T> {
@@ -40,7 +40,7 @@ pub(crate) fn with_obj_dependency_text_limit<'session, 'inv: 'session, 'source, 
     effective_raw_limit: u64,
     action: impl for<'input> FnOnce(
         &mut ParseContext<'session, 'inv>,
-        &'input ConformedTextInput<'session>,
+        &'input ConformedTextInput<'session, 'source>,
         &mut TextInputRecoveryTracker<'input, 'session>,
     ) -> ParseResult<T>,
 ) -> ParseResult<T> {
@@ -65,7 +65,7 @@ fn with_obj_text_options<'session, 'inv: 'session, 'source, T>(
     options: TextInputOptions,
     action: impl for<'input> FnOnce(
         &mut ParseContext<'session, 'inv>,
-        &'input ConformedTextInput<'session>,
+        &'input ConformedTextInput<'session, 'source>,
         &mut TextInputRecoveryTracker<'input, 'session>,
     ) -> ParseResult<T>,
 ) -> ParseResult<T> {

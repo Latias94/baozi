@@ -126,10 +126,11 @@ impl<'session> AsciiParser<'session> {
     fn parse(
         mut self,
         context: &mut ParseContext<'session, '_>,
-        input: &ConformedTextInput<'session>,
+        input: &ConformedTextInput<'session, '_>,
     ) -> ParseResult<ParsedStl<'session>> {
         let mut token_buffer = TokenBuffer::new(context);
-        for line in input.lines() {
+        let mut lines = input.lines();
+        while let Some(line) = lines.next(context)? {
             let line_bytes = usize_amount(context, line.text().len(), "stl-line-bytes")?;
             context.charge_batch([
                 (ImportWorkClass::Records, 1),

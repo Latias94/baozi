@@ -182,12 +182,12 @@ impl Format for TextInputImporter {
             let diagnostic_source = context.diagnostic_source();
             match self.behavior {
                 ParserBehavior::ExpectAccepted { options, expected } => {
+                    let source_bytes = diagnostic_source.bytes();
                     context
                         .with_conformed_text_input(
                             diagnostic_source,
                             options,
                             |children, accepted, recoveries| {
-                                assert_eq!(accepted.text(), expected.text);
                                 assert_eq!(
                                     accepted
                                         .bom()
@@ -200,8 +200,21 @@ impl Format for TextInputImporter {
                                         )
                                     })
                                 );
-                                let lines = accepted.lines().collect::<Vec<_>>();
+                                let lines = {
+                                    let mut cursor = accepted.lines();
+                                    let mut lines = Vec::new();
+                                    while let Some(line) = cursor.next(children)? {
+                                        lines.push(line);
+                                    }
+                                    lines
+                                };
                                 assert_eq!(lines.len(), expected.lines.len());
+                                assert_eq!(
+                                    lines
+                                        .last()
+                                        .map_or(0, |line| line.decoded_record_range().end),
+                                    expected.text.len()
+                                );
                                 let mut replacement_index = 0;
                                 for (index, (actual, expected_line)) in
                                     lines.iter().zip(expected.lines).enumerate()
@@ -234,6 +247,36 @@ impl Format for TextInputImporter {
                                             ..expected_line.decoded_record_end
                                     );
                                     assert_eq!(actual.newline(), expected_line.newline);
+                                    assert_eq!(
+                                        actual.text(),
+                                        &expected.text[actual.decoded_content_range()]
+                                    );
+                                    assert_eq!(
+                                        &expected.text[actual.decoded_content_range().end
+                                            ..actual.decoded_record_range().end],
+                                        match actual.newline() {
+                                            Some(TextNewline::Lf) => "\n",
+                                            Some(TextNewline::CrLf) => "\r\n",
+                                            Some(TextNewline::Cr) => "\r",
+                                            Some(newline) => panic!(
+                                                "fixture must use a recognized newline: {newline:?}"
+                                            ),
+                                            None => "",
+                                        }
+                                    );
+                                    if expected.replacements.is_empty() {
+                                        let raw_start = usize::try_from(expected_line.raw_start)
+                                            .expect("fixture raw start must fit usize");
+                                        let raw_end = usize::try_from(expected_line.raw_end)
+                                            .expect("fixture raw end must fit usize");
+                                        assert!(
+                                            std::ptr::eq(
+                                                actual.text().as_bytes(),
+                                                &source_bytes[raw_start..raw_end],
+                                            ),
+                                            "valid UTF-8 lines must borrow the selected source bytes"
+                                        );
+                                    }
                                     assert_eq!(
                                         actual.replacements().len(),
                                         expected_line.replacement_count
@@ -309,9 +352,14 @@ impl Format for TextInputImporter {
                         .with_conformed_text_input(
                             diagnostic_source,
                             options,
-                            |_children, accepted, _recoveries| {
+                            |children, accepted, _recoveries| {
+                                let mut lines = accepted.lines();
+                                let mut found_replacement = false;
+                                while let Some(line) = lines.next(children)? {
+                                    found_replacement |= !line.replacements().is_empty();
+                                }
                                 assert!(
-                                    accepted.lines().any(|line| !line.replacements().is_empty()),
+                                    found_replacement,
                                     "the fixture must expose at least one replacement"
                                 );
                                 Ok::<(), baozi_import::ParseFailure>(())
@@ -344,7 +392,7 @@ impl Format for TextInputImporter {
                             |children, accepted, recoveries| {
                                 let line = accepted
                                     .lines()
-                                    .next()
+                                    .next(children)?
                                     .expect("replacement fixture must have one line");
                                 let replacement = line
                                     .replacements()
@@ -386,10 +434,17 @@ impl Format for TextInputImporter {
                                     .bom()
                                     .filter(|bom| bom.requires_diagnostic())
                                     .expect("the protocol fixture must require a BOM diagnostic");
-                                let line = accepted
-                                    .lines()
-                                    .find(|line| !line.replacements().is_empty())
-                                    .expect("the protocol fixture must expose a replacement");
+                                let line = {
+                                    let mut lines = accepted.lines();
+                                    loop {
+                                        let line = lines.next(children)?.expect(
+                                            "the protocol fixture must expose a replacement",
+                                        );
+                                        if !line.replacements().is_empty() {
+                                            break line;
+                                        }
+                                    }
+                                };
                                 let replacement = line
                                     .replacements()
                                     .first()
@@ -444,7 +499,8 @@ impl Format for TextInputImporter {
                                 let mut actual_lines = 0usize;
                                 let mut actual_replacements = 0usize;
                                 let services = &mut *children;
-                                for line in accepted.lines() {
+                                let mut lines = accepted.lines();
+                                while let Some(line) = lines.next(services)? {
                                     actual_lines += 1;
                                     actual_replacements += line.replacements().len();
                                     recoveries
@@ -472,9 +528,9 @@ impl Format for TextInputImporter {
                             .with_next_record(context, |children, accepted, recoveries| {
                                 let mut lines = accepted.lines();
                                 let line = lines
-                                    .next()
+                                    .next(children)?
                                     .expect("each nonempty raw record must expose one line");
-                                assert!(lines.next().is_none());
+                                assert!(lines.next(children)?.is_none());
                                 assert_eq!(
                                     line.number(),
                                     u64::try_from(record_index)
@@ -536,7 +592,7 @@ impl Format for TextInputImporter {
                         .with_next_record(context, |children, accepted, recoveries| {
                             let line = accepted
                                 .lines()
-                                .next()
+                                .next(children)?
                                 .expect("retry must expose first record");
                             assert_eq!(line.text(), "a");
                             authorize_text_obligations(children, recoveries, accepted)
@@ -600,11 +656,11 @@ impl Format for TextInputImporter {
                     let mut cursor = context
                         .text_input_record_cursor(diagnostic_source, options)?
                         .expect("record cursor profile must be declared");
-                    let _unexpected = cursor
-                        .with_next_record(context, |_children, _accepted, _recoveries| {
-                            Ok::<(), baozi_import::ParseFailure>(())
+                    let _unexpected =
+                        cursor.with_next_record(context, |children, accepted, recoveries| {
+                            authorize_text_obligations(children, recoveries, accepted)
                         })?;
-                    panic!("the record cursor fixture must fail before invoking its callback")
+                    panic!("the record cursor fixture must fail while processing its next record")
                 }
             }
         }?;
@@ -615,7 +671,7 @@ impl Format for TextInputImporter {
 fn authorize_text_obligations<'session>(
     children: &mut ParseContext<'session, '_>,
     recoveries: &mut TextInputRecoveryTracker<'_, 'session>,
-    accepted: &ConformedTextInput<'session>,
+    accepted: &ConformedTextInput<'session, '_>,
 ) -> ParseResult<()> {
     let services = &mut *children;
     if let Some(bom) = accepted.bom().filter(|bom| bom.requires_diagnostic()) {
@@ -630,7 +686,8 @@ fn authorize_text_obligations<'session>(
     }
     let code = DiagnosticCode::new(INVALID_UTF8_REPLACEMENT_CODE)
         .expect("static replacement diagnostic code must be valid");
-    for line in accepted.lines() {
+    let mut lines = accepted.lines();
+    while let Some(line) = lines.next(services)? {
         for replacement in line.replacements() {
             recoveries.record_format_recovery(
                 services,
@@ -815,8 +872,7 @@ fn line_index_peak(report: &ImportReport) -> u64 {
     report
         .ledger()
         .dimension(ImportDimension::LineIndexBytes)
-        .expect("text input must publish line-index evidence")
-        .peak_live_bytes()
+        .map_or(0, |evidence| evidence.peak_live_bytes())
 }
 
 fn assert_replacement_recovery(
@@ -860,14 +916,13 @@ fn assert_replacement_recovery_locations(
     }
 }
 
-fn assert_no_text_storage(failure: &ImportFailure) {
+fn assert_text_storage_released(failure: &ImportFailure) {
     for dimension in [
         ImportDimension::DecodedTextBytes,
         ImportDimension::LineIndexBytes,
     ] {
         if let Some(evidence) = failure.ledger().dimension(dimension) {
-            assert_eq!(evidence.attempted(), 0);
-            assert_eq!(evidence.peak_live_bytes(), 0);
+            assert_eq!(evidence.current_live_bytes(), 0);
         }
     }
     assert_eq!(failure.ledger().current_live_bytes(), 0);
@@ -899,7 +954,7 @@ fn assert_format_violation(failure: &ImportFailure) {
         CauseOwner::Format(format) if format.as_str() == FORMAT_ID
     ));
     assert_eq!(format.code(), FORMAT_FAILURE_CODE);
-    assert_no_text_storage(failure);
+    assert_text_storage_released(failure);
 }
 
 fn assert_replacement_recovery_rejected(
@@ -977,55 +1032,73 @@ fn assert_scope_descriptor_contract(failure: &ImportFailure, expected_code: &'st
 }
 
 #[test]
-fn strict_utf8_text_is_copied_with_raw_line_starts() {
-    let profile = text_profile(
-        TextBomPolicy::Forbidden,
-        [TextNewline::Lf, TextNewline::CrLf],
-        [TextDecodingMode::RejectInvalid],
-        TextControlPolicy::AllowHorizontalTab,
-    );
-    let (importer, parse_calls) = TextInputImporter::new(
-        descriptor(profile),
-        ParserBehavior::ExpectAccepted {
-            options: TextInputOptions::new(TextDecodingMode::RejectInvalid, "test-text"),
-            expected: ExpectedAccepted {
-                text: "v 1\r\n\tcaf\u{e9}\n",
-                bom: None,
-                lines: &[
-                    ExpectedLine {
-                        text: "v 1",
-                        raw_start: 0,
-                        raw_end: 3,
-                        raw_record_end: 5,
-                        decoded_start: 0,
-                        decoded_end: 3,
-                        decoded_record_end: 5,
-                        newline: Some(TextNewline::CrLf),
-                        replacement_count: 0,
-                    },
-                    ExpectedLine {
-                        text: "\tcaf\u{e9}",
-                        raw_start: 5,
-                        raw_end: 11,
-                        raw_record_end: 12,
-                        decoded_start: 5,
-                        decoded_end: 11,
-                        decoded_record_end: 12,
-                        newline: Some(TextNewline::Lf),
-                        replacement_count: 0,
-                    },
-                ],
-                replacements: &[],
+fn valid_utf8_lines_borrow_the_source_in_both_decoding_modes() {
+    for decoding_mode in [
+        TextDecodingMode::RejectInvalid,
+        TextDecodingMode::ReplaceInvalidUtf8,
+    ] {
+        let profile = text_profile(
+            TextBomPolicy::Forbidden,
+            [TextNewline::Lf, TextNewline::CrLf],
+            [
+                TextDecodingMode::RejectInvalid,
+                TextDecodingMode::ReplaceInvalidUtf8,
+            ],
+            TextControlPolicy::AllowHorizontalTab,
+        );
+        let (importer, parse_calls) = TextInputImporter::new(
+            descriptor(profile),
+            ParserBehavior::ExpectAccepted {
+                options: TextInputOptions::new(decoding_mode, "test-text"),
+                expected: ExpectedAccepted {
+                    text: "v 1\r\n\tcaf\u{e9}\n",
+                    bom: None,
+                    lines: &[
+                        ExpectedLine {
+                            text: "v 1",
+                            raw_start: 0,
+                            raw_end: 3,
+                            raw_record_end: 5,
+                            decoded_start: 0,
+                            decoded_end: 3,
+                            decoded_record_end: 5,
+                            newline: Some(TextNewline::CrLf),
+                            replacement_count: 0,
+                        },
+                        ExpectedLine {
+                            text: "\tcaf\u{e9}",
+                            raw_start: 5,
+                            raw_end: 11,
+                            raw_record_end: 12,
+                            decoded_start: 5,
+                            decoded_end: 11,
+                            decoded_record_end: 12,
+                            newline: Some(TextNewline::Lf),
+                            replacement_count: 0,
+                        },
+                    ],
+                    replacements: &[],
+                },
             },
-        },
-    );
-    let request = request_for(importer, ResourceLimits::default());
+        );
+        let mut limits = ResourceLimits::default();
+        limits.max_line_index_bytes = 0;
+        let request = request_for(importer, limits);
 
-    let report = read_bytes(&request, b"v 1\r\n\tcaf\xc3\xa9\n")
-        .expect("valid profiled UTF-8 text must import");
+        let report = read_bytes(&request, b"v 1\r\n\tcaf\xc3\xa9\n")
+            .expect("valid profiled UTF-8 text must borrow the source without a line directory");
 
-    assert_eq!(parse_calls.load(Ordering::Acquire), 1);
-    assert_eq!(report.ledger().current_live_bytes(), 0);
+        assert_eq!(parse_calls.load(Ordering::Acquire), 1);
+        for dimension in [
+            ImportDimension::DecodedTextBytes,
+            ImportDimension::LineIndexBytes,
+        ] {
+            if let Some(evidence) = report.ledger().dimension(dimension) {
+                assert_eq!(evidence.peak_live_bytes(), 0);
+            }
+        }
+        assert_eq!(report.ledger().current_live_bytes(), 0);
+    }
 }
 
 #[test]
@@ -1377,6 +1450,17 @@ fn replace_invalid_utf8_records_raw_and_decoded_spans() {
 
     assert_eq!(parse_calls.load(Ordering::Acquire), 1);
     assert_replacement_recovery(&report, [(1, 2), (3, 5)]);
+    for dimension in [
+        ImportDimension::DecodedTextBytes,
+        ImportDimension::LineIndexBytes,
+    ] {
+        let evidence = report
+            .ledger()
+            .dimension(dimension)
+            .expect("actual replacement must acquire decoded text and replacement metadata");
+        assert!(evidence.peak_live_bytes() > 0);
+        assert_eq!(evidence.current_live_bytes(), 0);
+    }
     assert_eq!(report.ledger().current_live_bytes(), 0);
 }
 
@@ -1599,7 +1683,7 @@ fn text_input_source_range_rejects_invalid_offsets_before_conformance() {
         assert_eq!(parse_calls.load(Ordering::Acquire), 1);
         assert_scope_descriptor_contract(&failure, expected_code);
         assert_no_decode_work(&failure);
-        assert_no_text_storage(&failure);
+        assert_text_storage_released(&failure);
     }
 }
 
@@ -1891,18 +1975,71 @@ fn record_cursor_decode_budget_includes_boundary_discovery() {
         [TextDecodingMode::RejectInvalid],
         TextControlPolicy::RejectAll,
     );
-    let (importer, parse_calls) = TextInputImporter::new(
-        descriptor(profile),
-        ParserBehavior::PropagateRecordCursorFailure {
-            options: TextInputOptions::new(TextDecodingMode::RejectInvalid, "test-text"),
+    let options = TextInputOptions::new(TextDecodingMode::RejectInvalid, "test-text");
+    let (conformed_importer, _) = TextInputImporter::new(
+        descriptor(profile.clone()),
+        ParserBehavior::PropagateScopeFailure { options },
+    );
+    let conformed_request = request_for(conformed_importer, ResourceLimits::default());
+    let conformed = read_bytes(&conformed_request, b"a\n")
+        .expect("direct conformance must establish the work without record boundary discovery");
+    let conformed_work = conformed
+        .ledger()
+        .dimension(ImportDimension::DecodeWork)
+        .expect("direct conformance must publish decode work")
+        .attempted();
+    let (baseline_importer, _) = TextInputImporter::new(
+        descriptor(profile.clone()),
+        ParserBehavior::ExpectRecordCursorRecoveries {
+            options,
+            record_count: 1,
         },
     );
+    let baseline_request = request_for(baseline_importer, ResourceLimits::default());
+    let baseline = read_bytes(&baseline_request, b"a\n")
+        .expect("the baseline must account for boundary discovery and complete record consumption");
+    let required = baseline
+        .ledger()
+        .dimension(ImportDimension::DecodeWork)
+        .expect("record consumption must publish decode work")
+        .attempted();
+    assert!(
+        required >= conformed_work + 2,
+        "boundary discovery must charge the record bytes in addition to conformance and line views"
+    );
+
+    let (exact_importer, _) = TextInputImporter::new(
+        descriptor(profile.clone()),
+        ParserBehavior::ExpectRecordCursorRecoveries {
+            options,
+            record_count: 1,
+        },
+    );
+    let mut exact_limits = ResourceLimits::default();
+    exact_limits.max_decode_work = required;
+    let exact_request = request_for(exact_importer, exact_limits);
+    let exact = read_bytes(&exact_request, b"a\n")
+        .expect("the measured decode-work budget must allow the complete record");
+    assert_eq!(
+        exact
+            .ledger()
+            .dimension(ImportDimension::DecodeWork)
+            .expect("the exact budget must retain decode-work evidence")
+            .attempted(),
+        required
+    );
+    assert_eq!(exact.ledger().current_live_bytes(), 0);
+
+    let (importer, parse_calls) = TextInputImporter::new(
+        descriptor(profile),
+        ParserBehavior::PropagateRecordCursorFailure { options },
+    );
     let mut limits = ResourceLimits::default();
-    limits.max_decode_work = 5;
+    limits.max_decode_work = required - 1;
     let request = request_for(importer, limits);
 
     let failure = read_bytes(&request, b"a\n")
-        .expect_err("one byte below the three-pass record cost must fail");
+        .expect_err("one unit below the measured record work must fail");
 
     assert_eq!(parse_calls.load(Ordering::Acquire), 1);
     assert!(matches!(
@@ -1912,18 +2049,19 @@ fn record_cursor_decode_budget_includes_boundary_discovery() {
                 abort.cause(),
                 ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
                     dimension: ImportDimension::DecodeWork,
-                    limit: 5,
+                    limit,
                     ..
-                })
+                }) if *limit == required - 1
             )
     ));
     let decode = failure
         .ledger()
         .dimension(ImportDimension::DecodeWork)
-        .expect("failed boundary discovery must publish decode work");
-    assert_eq!(decode.attempted(), 6);
+        .expect("failed record processing must publish decode work");
+    assert!(decode.attempted() >= required);
+    assert!(decode.consumed() < required);
     assert!(decode.consumed() <= decode.attempted());
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
+    assert_text_storage_released(&failure);
 }
 
 #[test]
@@ -2004,7 +2142,7 @@ fn record_cursor_enforces_the_complete_selected_raw_range_before_iteration() {
             )
     ));
     assert_no_decode_work(&failure);
-    assert_no_text_storage(&failure);
+    assert_text_storage_released(&failure);
 }
 
 #[test]
@@ -2055,7 +2193,7 @@ fn record_cursor_stops_an_overlong_ascii_record_at_the_shared_line_limit() {
     assert_eq!(parse_calls.load(Ordering::Acquire), 1);
     assert_scope_resource_limit(&failure, 4);
     assert_bounded_decode_work(&failure, 5);
-    assert_no_text_storage(&failure);
+    assert_text_storage_released(&failure);
 }
 
 #[test]
@@ -2083,7 +2221,7 @@ fn record_cursor_line_probe_does_not_reclassify_split_utf8() {
     assert_eq!(parse_calls.load(Ordering::Acquire), 1);
     assert_scope_resource_limit(&failure, 1);
     assert_bounded_decode_work(&failure, 3);
-    assert_no_text_storage(&failure);
+    assert_text_storage_released(&failure);
 }
 
 #[test]
@@ -2333,11 +2471,11 @@ fn text_raw_limit_fails_before_decoded_storage_is_exposed() {
 
     assert_eq!(parse_calls.load(Ordering::Acquire), 1);
     assert_scope_resource_limit(&failure, 5);
-    assert_no_text_storage(&failure);
+    assert_text_storage_released(&failure);
 }
 
 #[test]
-fn decoded_limit_fails_after_budgeted_scan_without_partial_text_storage() {
+fn borrowed_text_enforces_the_logical_decoded_limit_at_one_byte_over() {
     let profile = text_profile(
         TextBomPolicy::Forbidden,
         [TextNewline::Lf],
@@ -2352,6 +2490,18 @@ fn decoded_limit_fails_after_budgeted_scan_without_partial_text_storage() {
     );
     let mut limits = ResourceLimits::default();
     limits.max_decoded_utf8_bytes = 4;
+    let exact = import_text_shape(
+        b"abcd",
+        TextDecodingMode::RejectInvalid,
+        1,
+        0,
+        limits.clone(),
+    )
+    .expect("borrowed text must accept the exact logical decoded limit");
+    if let Some(evidence) = exact.ledger().dimension(ImportDimension::DecodedTextBytes) {
+        assert_eq!(evidence.peak_live_bytes(), 0);
+    }
+    assert_eq!(exact.ledger().current_live_bytes(), 0);
     let request = request_for(importer, limits);
 
     let failure =
@@ -2359,12 +2509,8 @@ fn decoded_limit_fails_after_budgeted_scan_without_partial_text_storage() {
 
     assert_eq!(parse_calls.load(Ordering::Acquire), 1);
     assert_scope_resource_limit(&failure, 4);
-    let decode_work = failure
-        .ledger()
-        .dimension(ImportDimension::DecodeWork)
-        .expect("decode work must be accounted for the failed scan");
-    assert_eq!(decode_work.attempted(), 5);
-    assert_no_text_storage(&failure);
+    assert_bounded_decode_work(&failure, 5);
+    assert_text_storage_released(&failure);
 }
 
 #[test]
@@ -2391,43 +2537,56 @@ fn line_byte_limit_fails_after_budgeted_scan_without_partial_text_storage() {
     assert_eq!(parse_calls.load(Ordering::Acquire), 1);
     assert_scope_resource_limit(&failure, 3);
     assert_bounded_decode_work(&failure, 5);
-    assert_no_text_storage(&failure);
+    assert_text_storage_released(&failure);
 }
 
 #[test]
-fn text_profile_violations_are_structured_before_storage_allocation() {
-    for (bytes, expected_kind, expected_range) in [
+fn text_profile_violations_are_structured_and_release_text_storage() {
+    for (bytes, decoding_mode, expected_kind, expected_range) in [
         (
             b"\xef\xbb\xbfa".as_slice(),
+            TextDecodingMode::RejectInvalid,
             TextConformanceViolationKind::ForbiddenBom,
             Some((0, 3)),
         ),
         (
             b"a\rb".as_slice(),
+            TextDecodingMode::RejectInvalid,
             TextConformanceViolationKind::UnsupportedNewline,
             Some((1, 2)),
         ),
         (
             b"a\0b".as_slice(),
+            TextDecodingMode::RejectInvalid,
             TextConformanceViolationKind::ForbiddenControl,
             Some((1, 2)),
         ),
         (
             b"a\xffb".as_slice(),
+            TextDecodingMode::RejectInvalid,
             TextConformanceViolationKind::InvalidUtf8,
             Some((1, 2)),
+        ),
+        (
+            b"\xff\n\0".as_slice(),
+            TextDecodingMode::ReplaceInvalidUtf8,
+            TextConformanceViolationKind::ForbiddenControl,
+            Some((2, 3)),
         ),
     ] {
         let profile = text_profile(
             TextBomPolicy::Forbidden,
             [TextNewline::Lf],
-            [TextDecodingMode::RejectInvalid],
+            [
+                TextDecodingMode::RejectInvalid,
+                TextDecodingMode::ReplaceInvalidUtf8,
+            ],
             TextControlPolicy::RejectAll,
         );
         let (importer, parse_calls) = TextInputImporter::new(
             descriptor(profile),
             ParserBehavior::ExpectRejected {
-                options: TextInputOptions::new(TextDecodingMode::RejectInvalid, "test-text"),
+                options: TextInputOptions::new(decoding_mode, "test-text"),
                 expected_kind,
                 expected_range,
             },
@@ -2440,6 +2599,14 @@ fn text_profile_violations_are_structured_before_storage_allocation() {
         assert_eq!(parse_calls.load(Ordering::Acquire), 1);
         assert_format_violation(&failure);
         assert_bounded_decode_work(&failure, bytes.len() as u64);
+        if decoding_mode == TextDecodingMode::ReplaceInvalidUtf8 {
+            let metadata = failure
+                .ledger()
+                .dimension(ImportDimension::LineIndexBytes)
+                .expect("the replacement must acquire metadata before the later violation");
+            assert!(metadata.peak_live_bytes() > 0);
+            assert_eq!(metadata.current_live_bytes(), 0);
+        }
     }
 }
 
@@ -2501,82 +2668,53 @@ fn ascii_only_reports_invalid_utf8_before_non_ascii_classification() {
 }
 
 #[test]
-fn line_index_limit_fails_after_newline_scan_without_partial_text_storage() {
-    let profile = text_profile(
-        TextBomPolicy::Forbidden,
-        [TextNewline::Lf],
-        [TextDecodingMode::RejectInvalid],
-        TextControlPolicy::RejectAll,
-    );
-    let one_line = import_text_shape(
-        b"a",
+fn valid_text_lines_do_not_consume_the_replacement_metadata_budget() {
+    for decoding_mode in [
         TextDecodingMode::RejectInvalid,
-        1,
-        0,
-        ResourceLimits::default(),
-    )
-    .expect("one line must establish the first line-index capacity");
-    let first_line_index_bytes = line_index_peak(&one_line);
-    let (importer, parse_calls) = TextInputImporter::new(
-        descriptor(profile),
-        ParserBehavior::PropagateScopeFailure {
-            options: TextInputOptions::new(TextDecodingMode::RejectInvalid, "test-text"),
-        },
-    );
-    let mut limits = ResourceLimits::default();
-    limits.max_line_index_bytes = first_line_index_bytes;
-    let request = request_for(importer, limits);
+        TextDecodingMode::ReplaceInvalidUtf8,
+    ] {
+        let mut limits = ResourceLimits::default();
+        limits.max_line_index_bytes = 0;
+        let report = import_text_shape(b"a\nb\nc\nd\ne", decoding_mode, 5, 0, limits)
+            .expect("valid lines must not require replacement metadata or a line directory");
 
-    let failure = read_bytes(&request, b"a\nb\nc\nd\ne")
-        .expect_err("line-index cap must reject the first capacity growth");
-
-    assert_eq!(parse_calls.load(Ordering::Acquire), 1);
-    assert_scope_resource_limit(&failure, first_line_index_bytes);
-    assert_bounded_decode_work(&failure, 9);
-    assert_no_text_storage(&failure);
+        assert_eq!(line_index_peak(&report), 0);
+        assert_eq!(report.ledger().current_live_bytes(), 0);
+    }
 }
 
 #[test]
-fn line_index_growth_boundary_is_exact_for_lines_and_replacements() {
-    for (label, bytes, decoding_mode, line_count, replacement_count) in [
-        (
-            "five-lines",
-            b"a\nb\nc\nd\ne".as_slice(),
-            TextDecodingMode::RejectInvalid,
-            5,
-            0,
-        ),
+fn replacement_metadata_growth_budget_is_exact() {
+    for (label, bytes, line_count, replacement_count) in [
         (
             "five-replacements",
             b"\xff\xff\xff\xff\xff".as_slice(),
-            TextDecodingMode::ReplaceInvalidUtf8,
             1,
             5,
         ),
         (
             "five-lines-and-replacements",
             b"\xff\n\xff\n\xff\n\xff\n\xff".as_slice(),
-            TextDecodingMode::ReplaceInvalidUtf8,
             5,
             5,
         ),
     ] {
         let baseline = import_text_shape(
             bytes,
-            decoding_mode,
+            TextDecodingMode::ReplaceInvalidUtf8,
             line_count,
             replacement_count,
             ResourceLimits::default(),
         )
         .unwrap_or_else(|failure| panic!("{label} baseline failed: {failure:?}"));
         let required = line_index_peak(&baseline);
-        assert!(required > 0, "{label} must allocate a line index");
+        assert!(required > 0, "{label} must allocate replacement metadata");
 
         let mut exact_limits = ResourceLimits::default();
         exact_limits.max_line_index_bytes = required;
         let exact = import_text_shape(
             bytes,
-            decoding_mode,
+            TextDecodingMode::ReplaceInvalidUtf8,
             line_count,
             replacement_count,
             exact_limits,
@@ -2588,13 +2726,23 @@ fn line_index_growth_boundary_is_exact_for_lines_and_replacements() {
         insufficient_limits.max_line_index_bytes = required - 1;
         let failure = import_text_shape(
             bytes,
-            decoding_mode,
+            TextDecodingMode::ReplaceInvalidUtf8,
             line_count,
             replacement_count,
             insufficient_limits,
         )
-        .expect_err("one byte below the exact line-index budget must fail");
-        assert_scope_resource_limit(&failure, required - 1);
-        assert_no_text_storage(&failure);
+        .expect_err("one byte below the exact replacement metadata budget must fail");
+        assert!(
+            matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
+                abort.cause(), ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
+                    dimension: ImportDimension::LineIndexBytes,
+                    class: baozi_operation::CounterClass::Live,
+                    value,
+                    limit,
+                }) if *value == required && *limit == required - 1
+            )),
+            "{failure:?}"
+        );
+        assert_text_storage_released(&failure);
     }
 }

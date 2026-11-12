@@ -43,6 +43,13 @@ Use this checklist before adding or promoting a `baozi-format-*` crate.
 - Scratch containers and text/source cursors may retain session input, values and storage
   reservations. Pass the current context when they grow or advance. Their session identity is
   checked even when capacity already fits or a cursor is exhausted; they retain no mutable host.
+- For line grammars, use `with_conformed_text_input` and advance `input.lines()` with
+  `next(context)?`. Valid UTF-8 borrows the original source; actual replacements acquire decoded
+  storage. The input has independent session/source lifetimes and exposes line views without a
+  full line directory or whole-text string. Logical decoded/line limits still apply. Record boundary
+  scans poll in4096-byte blocks; safe checked conversion of one returned line has before/after
+  checkpoints and the configured line-length bound. Use `text_input_record_cursor` for mixed
+  text/binary formats that must stop at an exact physical-record boundary.
 - Convert backend errors into crate-private synchronous evidence producers admitted through the
   selected context, or bounded diagnostics/loss facts. It must copy every code, detail
   key, string value, and scalar into Baozi-owned evidence and destroy the producer before returning.
@@ -117,7 +124,7 @@ Use this checklist before adding or promoting a `baozi-format-*` crate.
   unchanged and returned errors preserve the original root and generation. Selected remaps use
   admitted typed target/Corner/Face buffers, while Space facts are inline. Resource evidence projects
   the original snapshot scalars and releases its backing; nonempty buffers alone count as evidence
-  members. Use the current `typed-scene-preparation-actions/v15` contract.
+  members. Use the current `typed-scene-preparation-actions/v17` contract.
   Invocation errors retain their typed vocabulary/limits/runtime/finalization source chain, original
   domain when created, available detailed control and any real preparation prefix.
   Record executed qualification and measurements separately;

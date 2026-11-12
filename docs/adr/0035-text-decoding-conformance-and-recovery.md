@@ -24,8 +24,8 @@ from locale-dependent tools. Using the platform locale or `from_utf8_lossy` impl
 host-dependent, loses exact source locations, and hides semantic loss.
 
 Decoding also expands data: a small invalid byte sequence can produce more UTF-8 output bytes. Raw
-input, decoded text, line indexes, diagnostics, and canonical strings therefore need separate bounded
-accounting.
+input, logical decoded length, acquired text/replacement metadata, diagnostics, and canonical strings
+need bounds appropriate to their actual owners. Unchanged text needs no second storage owner.
 
 ## Decision
 
@@ -117,8 +117,25 @@ the stored source or canonical value merely to compute line numbers.
 ### Accounting and Diagnostics
 
 Raw bytes are charged when consumed. Before allocating decoded storage, the parser reserves a checked
-worst-case or exact output size. Decoded UTF-8 bytes, line-index storage, replacement diagnostics, and
-canonical retained strings are separate live/committed dimensions under ADR 0047.
+worst-case or exact output size. Acquired decoded UTF-8 bytes, replacement metadata, diagnostics, and
+canonical retained strings use their actual storage dimensions under ADR 0047. The effective logical
+decoded-length limit applies equally to borrowed and acquired text; borrowed bytes are not attributed
+as a second allocation.
+
+`ConformedTextInput<'session, 'source>` borrows unchanged source bytes and acquires decoded storage
+only for actual invalid-UTF8 replacements. The complete selected surface is qualified before its
+callback. A fallible forward line cursor discovers records without a full line directory. Each
+replacement retains original raw line/column and raw/decoded spans, so recovery classification does
+not depend on cursor progress. Source and session lifetimes remain distinct for short-lived dependency
+snapshots. The original source remains the authority for diagnostics.
+
+Qualification, acquired copying and forward boundary scanning poll in at-most4096-byte blocks.
+Safe `from_utf8` constructs each returned line view with before/after checkpoints; that final atomic
+conversion is bounded by the configured line length, not an internal4096-byte checkpoint. There is no
+whole-source poll-free string conversion. The API exposes line views rather than a whole decoded
+string. Fixed two-pass work totals, full line-index capacity, and allocation-free failure ordering
+are not contracts. Replacement metadata may be acquired before a later semantic rejection, and all
+actual acquired storage remains bounded and released on that exit.
 
 The reservation/ledger mechanism is owned by `baozi-operation`; `baozi-import` owns the effective
 limits and import dimension/phase interpretation. The decoder cannot consult the descriptor cap,

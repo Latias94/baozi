@@ -36,11 +36,11 @@ impl<'source> DiagnosticSource<'source> {
         }
     }
 
-    pub fn path(&self) -> &AssetPath {
+    pub fn path(&self) -> &'source AssetPath {
         self.path
     }
 
-    pub fn bytes(&self) -> &[u8] {
+    pub fn bytes(&self) -> &'source [u8] {
         self.bytes
     }
 

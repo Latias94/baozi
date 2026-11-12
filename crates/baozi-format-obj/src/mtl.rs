@@ -371,7 +371,7 @@ impl<'session> MaterialLibrary<'session> {
 fn parse_mtl<'session>(
     context: &mut ParseContext<'session, '_>,
     snapshot: &DependencySnapshot<'_>,
-    text: &ConformedTextInput<'_>,
+    text: &ConformedTextInput<'session, '_>,
     recoveries: &mut baozi_import::TextInputRecoveryTracker<'_, 'session>,
     origin: usize,
     library: &mut MaterialLibrary<'session>,
@@ -382,7 +382,8 @@ fn parse_mtl<'session>(
         values: context.vec("obj-mtl-tokens"),
         comment_start: None,
     };
-    for decoded_line in text.lines() {
+    let mut lines = text.lines();
+    while let Some(decoded_line) = lines.next(context)? {
         let line_number = u32::try_from(decoded_line.number())
             .map_err(|_| context.resource_limit_exceeded("line-count", u64::from(u32::MAX)))?;
         context.charge(ImportWorkClass::Records, 1)?;

@@ -36,6 +36,10 @@ Status values: `Supported`, `Partial`, `ParsedLossy`, `IgnoredWithDiagnostic`, `
 
 - Detection: `.obj` extension gives a positive signal, and lightweight content probes recognize common `v`, `vt`, `vn`, `p`, `l`, `f`, `o`, `g`, `s`, `mtllib`, and `usemtl` records. Valid point-only and line-only content can be detected without an OBJ extension.
 - Text encoding: OBJ and MTL use UTF-8. `ObjTextDecodingMode::RejectInvalid` is the default; UTF-8 BOM and CRLF line endings are accepted.
+- Text ownership: complete selected OBJ/MTL surfaces are qualified before parsing. Unchanged UTF-8
+  borrows the original source, including when replacement mode is enabled; only actual replacement
+  acquires decoded text and original recovery coordinates. Forward fallible line views require no
+  complete line directory. Logical decoded/line bounds apply independently of acquired storage.
 - Raw coordinate behavior: Cartesian positions, normals, and texture coordinates retain their source values; four-component homogeneous positions are converted to Cartesian XYZ by dividing by their weight, as detailed below.
 - Unit handling: OBJ is treated as unitless; Baozi does not infer meters, centimeters, or inches.
 - Winding handling: face order is preserved as-authored.

@@ -784,3 +784,42 @@ polls and the existing configured line-length bound (default1MiB); it must not c
 of cursor progress. Only actual replacements require acquired decoded storage. Selected-source
 conformance and logical decoded/line limits remain; fixed preflight/allocation/two-pass schedules
 are deliberately retired. No unsafe exception or whole-source poll-free str conversion is added.
+
+
+The source-borrowed text unit is now implemented across Import and OBJ/MTL/ASCII STL/PLY. It deletes
+full decoded copying on valid input, full line starts, metadata capacity-count replay and the emission
+classifier. Actual replacements retain acquired text and original raw line/column. The all-target
+workspace check passes; the affected850 run passes848 and exposes only two obsolete metadata-error
+projections, both corrected to exact live Ledger limits and verified by targeted tests. The bounded
+source review finds one extra linear replacement walk, now deleted in favor of its final absolute
+raw coordinate. Final integrated gates and same-path performance qualification are still pending;
+this cut has no measured speed result yet. See the [current implementation record](../reviews/2026-11-12-source-borrowed-text.md).
+
+
+Final text-cut checks now pass:2,924 workspace/6skip,30 doctests, strict workspace and consumer
+Clippy, assets142/1skip, scene9, fuzz16/allbins, formatting and offline archive consumers. A narrow
+inline-owner size allowance and test-only Copy cleanup close lint findings without runtime changes.
+The normal same-path release is building; no text-cut latency/RSS result exists yet. The next
+bounded candidate is ordinary canonical payload destruction: actual retained Scene types are
+private numeric/string/host-owned containers, while user control/reader/error-producer destructors
+have separate boundaries. Withdraw arbitrary-owning-T quarantine from hidden integration before
+removing its payload-only catch/forget/outcome protocol. Keep real shared accounts, byte/allocation
+caps, final-owner storage-before-refund and remaining counter/construction/terminal errors. This
+next cut is not implemented and has no timing claim.
+
+
+The qualified borrowed-text binary is6642e11f... . Both affected55 rounds pass all semantic/precision
+checks, with zero repeated separated gains/losses. Grid import changes14416.041/14293.854us to
+14291.979/14258.854us, within paired IQRs. Final full110 rounds have67/68 paths above1.2x and66
+repeated; goal remains open. Same-method whole-child grid RSS changes28,655,616→25,378,816bytes;
+large repeated OBJ changes16,809,984→16,269,312bytes. These are independent three-child RSS medians,
+not two-round matched memory attribution. Keep the native representation and removed duplicate
+owners without claiming a latency win. The [final report and330 exported rows](../reviews/2026-11-12-source-borrowed-text.md)
+retain exact absolute values, deltas, IQRs and ratios.
+
+Before the separate canonical payload release cut, test the concrete short-line overhead introduced
+by the fallible cursor: one extra DecodeWork admission and poll per line. Admit boundary discovery
+and checked-record work together at the existing4096-byte frontiers, retaining explicit polls for
+long atomic checked conversions and final control. No new frame/role/policy or unmetered scan is
+needed. This narrower source-backed candidate remains unimplemented and requires its own ordinary
+same-path comparison against the just-qualified borrowed-text executable.
