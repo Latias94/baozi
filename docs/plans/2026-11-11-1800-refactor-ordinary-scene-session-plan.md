@@ -411,6 +411,49 @@ using the measured locations and existing negative experiments. Smaller read-onl
 extraction need their own current endpoint attribution. Do not repeat broad profile/getter/inline
 experiments or adopt concurrency without a real independent kernel and measured crossover.
 
+The [complete Selected qualification](../reviews/2026-11-12-selected-construction-full-qualification.md)
+now has 35/34 timing breaches, 33 repeated, and five passing RSS cases. The
+[parser/extraction attribution](../reviews/2026-11-12-parser-and-extraction-costs.md) measures actual
+STL decode, authoring, profile, submission and table construction separately. Service-loan
+entry/close totals about two microseconds for small STL, and direct parser admissions already avoid
+those frames. Do not rebuild the entire parser owner for that envelope. Reuse an existing exact
+document identity and borrow the unchanged resource table during completion as a separate bounded
+source unit; retain real fallback identities, snapshots, fine provenance and original-ID rejection.
+
+### S6 continuation: remove the remaining dynamic edit vocabulary
+
+Postprocess is the sole remaining production user of the Store catalog/domain identities. Its
+accounting schema is fixed: Planning, Validation and Publication; Work, ScratchBytes, SceneOutput
+and OutcomeEvidence. Use those concrete enums through the existing operation's P/D seam, as Import
+already does. Finish and measure the preceding resource-completion unit before editing this slice.
+
+Propagate P/D through Core edit execution, mapping reservations and terminal snapshots, and D
+through the original runtime/work/ledger errors. Keep geometry/profile plans, actual Scene tables,
+source lineage, candidates and evidence readers independent of accounting labels. Core must not
+depend on Postprocess. Expose the fixed Postprocess dimension in its public typed errors so callers
+can inspect a work/storage rejection directly.
+
+Delete RuntimeKeys, the Postprocess catalog, domain ownership, vocabulary-creation failures and
+dimension-resolution accessors. Then remove the unused Store semantic catalog/domain/key types,
+their canonical-encoding tests and dynamic generic defaults from Operation/Core. Migrate real
+ledger/source/owner rejection tests to fixed labels; do not retain a dead production vocabulary
+for fixtures. Keep the generic RetainedStoreSharePlan and its two real work roles.
+
+This changes labels and diagnostics, not the underlying operation or algorithms. Preserve Planning
+staging scratch, Validation output scratch, Publication evidence/snapshot, exact work/storage
+ceilings, source-bound sharing, physical release order, original typed errors, callback containment,
+control precedence, generation and consuming finish. Operation identity and branded layouts still
+reject foreign candidates and reservations; a catalog brand is not their replacement. Update the
+assets consumer's actual typed error downcasts and the fuzz/public consumers with the new labels.
+Do not add a compatibility facade, second ledger, replacement count plan or new validator.
+
+Qualify the integrated Core/Postprocess/Operation slice with the existing changed/unchanged/Space,
+exact/one-short budget, source/owner, cancellation, late poison and lifetime regressions; then run
+workspace/docs/strict lint/maintained consumers and archive qualification. Compare the normal
+same-path release in two affected 55-path rounds. Current policy/start/planning spans are only
+upper envelopes; no speed gain is promised. Final two-round 110-path and five-RSS acceptance still
+belongs to the final integrated source, and unmet timing paths require further attribution.
+
 ## Concurrency decision
 
 Do not add async or an internal thread pool in this replacement. Multiple independent files can
@@ -436,4 +479,4 @@ layout corruption matrices do not require reconstructing removed protocols.
 
 The parent goal remains active until its original behavioral, package and absolute performance
 criteria are met. This plan records a chosen replacement and a bounded first delivery; it does not
-declare the remaining 41 performance breaches solved.
+declare the remaining timing breaches solved.
