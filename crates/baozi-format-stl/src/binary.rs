@@ -58,7 +58,6 @@ pub(crate) fn parse<'session>(
     let materialise = object_color.is_some();
     let mut positions = context.vec("stl-binary-positions");
     let mut normals = context.vec("stl-binary-normals");
-    let mut facet_colors = context.vec("stl-binary-facet-colors");
     let mut has_facet_colors = false;
     let mut has_fallback_facets = false;
     // Exact input size establishes complete 50-byte records; each batch is admitted before growth.
@@ -91,20 +90,19 @@ pub(crate) fn parse<'session>(
         ])?;
         context.reserve(&mut positions, vertices)?;
         context.reserve(&mut normals, faces)?;
-        context.reserve(&mut facet_colors, faces)?;
         for record in batch.chunks_exact(FACET_BYTES) {
             let record: &[u8; FACET_BYTES] =
                 record.try_into().expect("exact binary STL record size");
-            let facet = decode_facet(record, materialise);
+            let facet = decode_facet(record);
             positions.try_extend_from_slice_reserved(&facet.positions)?;
             normals.try_push_reserved(facet.normal)?;
-            has_facet_colors |= facet.color.is_some();
-            has_fallback_facets |= facet.color.is_none();
-            facet_colors.try_push_reserved(facet.color)?;
+            let has_color = u16::from_le_bytes([record[48], record[49]]) & 0x8000 != 0;
+            has_facet_colors |= has_color;
+            has_fallback_facets |= !has_color;
             #[cfg(test)]
             crate::control_tests::facet_written(
                 crate::control_tests::WriteSite::BinaryFacet,
-                facet_colors.len(),
+                normals.len(),
                 positions.as_slice(),
                 normals.as_slice(),
             );
@@ -115,17 +113,18 @@ pub(crate) fn parse<'session>(
     let colors = if has_facet_colors {
         let fallback = object_color.unwrap_or(Color::WHITE);
         let mut colors = context.vec("stl-binary-colors");
-        for batch in facet_colors
-            .as_slice()
-            .chunks(MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS)
+        for batch in
+            bytes[BINARY_PREAMBLE_BYTES..].chunks(FACET_BYTES * MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS)
         {
-            let faces = usize_amount(context, batch.len(), "stl-binary-color-composition")?;
+            let faces = batch.len() / FACET_BYTES;
+            let face_work = usize_amount(context, faces, "stl-binary-color-composition")?;
             context.charge_batch([
-                (ImportWorkClass::AttributeCells, faces),
-                (ImportWorkClass::WorkUnits, faces),
+                (ImportWorkClass::AttributeCells, face_work),
+                (ImportWorkClass::WorkUnits, face_work),
             ])?;
-            context.reserve(&mut colors, batch.len())?;
-            for color in batch.iter().copied() {
+            context.reserve(&mut colors, faces)?;
+            for record in batch.chunks_exact(FACET_BYTES) {
+                let color = facet_color(u16::from_le_bytes([record[48], record[49]]), materialise);
                 colors.try_push_reserved(color_components(color.unwrap_or(fallback)))?;
                 #[cfg(test)]
                 crate::control_tests::color_row_written(colors.as_slice());
@@ -166,10 +165,9 @@ pub(crate) fn parse<'session>(
 struct DecodedFacet {
     normal: [f32; 3],
     positions: [[f32; 3]; 3],
-    color: Option<Color>,
 }
 
-fn decode_facet(record: &[u8; FACET_BYTES], materialise: bool) -> DecodedFacet {
+fn decode_facet(record: &[u8; FACET_BYTES]) -> DecodedFacet {
     DecodedFacet {
         normal: vec3_at(record, 0),
         positions: [
@@ -177,7 +175,6 @@ fn decode_facet(record: &[u8; FACET_BYTES], materialise: bool) -> DecodedFacet {
             vec3_at(record, 24),
             vec3_at(record, 36),
         ],
-        color: facet_color(u16::from_le_bytes([record[48], record[49]]), materialise),
     }
 }
 fn vec3_at(record: &[u8; FACET_BYTES], offset: usize) -> [f32; 3] {

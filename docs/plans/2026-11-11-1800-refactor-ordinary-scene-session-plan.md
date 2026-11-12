@@ -611,3 +611,10 @@ pass. Two final ordinary55 rounds have zero repeated gains/regressions and14/13 
 The initial measurements remain recorded. This closes the responsibility cleanup without an
 overall speedup claim. No new complete110/RSS result is inferred. Proceed to the separately
 scoped STL transport and default deformation representation cuts above; the goal remains active.
+
+Binary STL's color transport table is removed and qualified in the
+[STL staging review](../reviews/2026-11-12-stl-color-staging.md). Existing79 STL tests, strict lint
+and formatting pass; the one-file source freeze and same-path two ordinary55 rounds retain all
+semantic/precision checks. There are zero repeated gains/regressions and12/13 remaining breaches.
+The removed backing has no claimed elapsed-time gain. Continue implicit default deformation;
+the complete110/RSS acceptance still belongs to the final current source.
