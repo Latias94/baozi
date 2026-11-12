@@ -1127,3 +1127,16 @@ by providing borrowed defaults to the final Core writer. A separate singleton
 candidate removes general forest scratch/traversal for the exact trivial shape.
 Neither has passed compilation or ordinary timing yet. Accepted runtime remains
 `b7aa582`, with full110 58/57 above1.2x and five separate RSS passes; goal open.
+
+### Owner-default writer candidate rejected (2026-11-13)
+
+The complete fourteen-file Core/Import unit removes copied/sorted/completed owner
+authoring tables and passes2941 workspace tests/6existing skips,30docs,strict
+alltarget Clippy andfmt. Both normal55fixed rounds and both8dependency rounds
+find0stablegains/0stablelosses. STL1 changes104.625→100.645us and102.708→102.416us,
+versus16.355/15.208us Assimp. The [decision and126pairedrows](../reviews/2026-11-13-profile-owner-defaults.md)
+record the result. All14owned source files match their frozen treatment hashes
+before exact restoration to accepted`b7aa582`; no defaults API remains. No new
+full110/RSS campaign on the rejected unit. Next measure the separate singleton
+compiler, then empty-domain owners; continue attribution rather than retaining
+an unearned public metadata/validation interface. The1.2xgoal remains open.
