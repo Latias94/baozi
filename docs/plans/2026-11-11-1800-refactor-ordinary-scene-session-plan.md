@@ -1076,3 +1076,15 @@ include two complete 110-path rounds with 59 / 62 paths above 1.2x, 59 repeated,
 Retain this demonstrated scaling benefit while keeping the fixed small-GLB limitation explicit.
 The independent OBJ streaming cursor passes its 203 format tests and strict format lint/fmt;
 combined workspace validation is running. No OBJ cursor timing is available yet.
+
+The direct OBJ cursor is now rejected after three measured variants. Its initial implementation
+passes 203 OBJ tests and the combined workspace 2,943 tests/6 skips, 30 doctests, strict lint/fmt,
+but has six repeated OBJ regressions. Matching CPU samples locate 28.18% / 29.15% in three new
+per-byte helper functions. Extracting chunk admission and ordinary inline hints leaves the calls;
+requiring the four tiny helpers inline removes their actual reference-loop calls, yet Grid128 import
+still changes from 12,833.792 / 12,854.542 to 14,084.083 / 14,093.083 us, a repeated regression.
+All seven owned paths are hash-checked and restored to `1c62f1b`; no fallback remains. The
+[decision and 378 rows](../reviews/2026-11-12-obj-record-cursor.md) preserve the failed variants,
+verified behavior and exact CPU/assembly limits. Return to accepted-source text/line processing
+and qualify a concrete native change there. No direct-cursor speedup, full matrix rerun or 1.2x
+completion is claimed.
