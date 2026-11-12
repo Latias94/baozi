@@ -153,6 +153,6 @@ fn direct_action_executor_with_empty_actions_preserves_exact_work_snapshot() {
     drop(source_evidence);
     drop(scene);
     println!(
-        "{{\"schema\":\"baozi-observed-unit-diagnostic/v4\",\"actions\":{ACTIONS},\"action_count_basis\":\"historical-pre-P3-control-sites\",\"work_action_contract\":\"typed-scene-preparation-actions/v18\",\"warmups\":3,\"samples_ns\":{samples:?},\"scope\":\"actual direct action executor with empty actions; startup, entry, final checkpoint and no-output completion outside timer; not geometric work or a replacement benchmark\"}}"
+        "{{\"schema\":\"baozi-observed-unit-diagnostic/v4\",\"actions\":{ACTIONS},\"action_count_basis\":\"historical-pre-P3-control-sites\",\"work_action_contract\":\"typed-scene-preparation-actions/v19\",\"warmups\":3,\"samples_ns\":{samples:?},\"scope\":\"actual direct action executor with empty actions; startup, entry, final checkpoint and no-output completion outside timer; not geometric work or a replacement benchmark\"}}"
     );
 }

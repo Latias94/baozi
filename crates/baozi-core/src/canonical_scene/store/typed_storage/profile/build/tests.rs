@@ -43,6 +43,7 @@ struct Control {
     completed: u64,
     strings: u64,
     deny_before: Option<u64>,
+    bounded_costs: Vec<u16>,
 }
 
 impl TypedStorageBuildControl for Control {
@@ -61,6 +62,15 @@ impl TypedStorageBuildControl for Control {
         let value = self.run_unit(action)?;
         self.strings += 1;
         Ok(value)
+    }
+
+    fn run_bounded_unit<R>(
+        &mut self,
+        max_cost: u16,
+        action: impl FnOnce() -> R,
+    ) -> Result<R, Self::Error> {
+        self.bounded_costs.push(max_cost);
+        self.run_unit(action)
     }
 }
 
@@ -207,4 +217,199 @@ fn finite_metadata_checks_complete_the_attempt_and_denial_preserves_the_control_
         ))
     ));
     assert_eq!(control.completed, 8);
+}
+
+#[test]
+fn bounded_heap_repairs_sort_descriptors_with_exact_action_counts() {
+    for (length, actions) in [
+        (0_usize, 0_u64),
+        (1, 0),
+        (2, 2),
+        (3, 3),
+        (4, 5),
+        (5, 6),
+        (7, 9),
+        (8, 11),
+        (9, 12),
+        (15, 21),
+        (16, 23),
+        (17, 24),
+        (31, 45),
+        (32, 47),
+        (33, 48),
+    ] {
+        let ascending: Vec<_> = (0..length).collect();
+        let inputs = [
+            ascending.clone(),
+            ascending.into_iter().rev().collect(),
+            (0..length)
+                .step_by(2)
+                .chain((1..length).step_by(2))
+                .collect(),
+            (0..length).map(|index| index % 3).collect(),
+            vec![0; length],
+        ];
+        let maximum_cost = length
+            .checked_ilog2()
+            .map_or(0, |height| 3 * height as u16 + 1);
+        for input in inputs {
+            let mut origins: Vec<_> = input
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(source, value)| StoredSourceOrigin {
+                    owner: match value {
+                        0 => CanonicalProfileOwner::Scene,
+                        1 => CanonicalProfileOwner::SyntheticRoot,
+                        _ => CanonicalProfileOwner::Node(value as u32 - 1),
+                    },
+                    source: source as u32,
+                })
+                .collect();
+            let mut expected: Vec<_> = origins.iter().map(|row| (row.owner, row.source)).collect();
+            expected.sort_unstable();
+            let mut control = Control::default();
+            sort_rows(&mut origins, |row| row.owner, &mut control).unwrap();
+            assert!(
+                origins
+                    .windows(2)
+                    .all(|pair| pair[0].owner <= pair[1].owner)
+            );
+            let mut actual: Vec<_> = origins.iter().map(|row| (row.owner, row.source)).collect();
+            actual.sort_unstable();
+            assert_eq!(actual, expected);
+            assert_eq!(control.completed, actions);
+            assert_eq!(control.bounded_costs.len() as u64, actions);
+            assert!(
+                control
+                    .bounded_costs
+                    .iter()
+                    .all(|&cost| cost > 0 && cost <= maximum_cost)
+            );
+
+            let mut entries: Vec<_> = input
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(index, value)| StoredMetadataEntry {
+                    owner: match value / 4 {
+                        0 => CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Scene),
+                        1 => CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Node(1)),
+                        source => CanonicalMetadataOwner::SourceObject(source as u32 - 2),
+                    },
+                    key: TextRange(TableRange::new((value % 4) * 3, 3)),
+                    value: StoredMetadataValue::U64(TableRange::new(index, index % 3 + 1)),
+                })
+                .collect();
+            let identity = |row: &StoredMetadataEntry| {
+                let StoredMetadataValue::U64(value) = row.value else {
+                    panic!("metadata descriptor tag changed")
+                };
+                (
+                    row.owner,
+                    row.key.0.start(),
+                    row.key.0.len(),
+                    value.start(),
+                    value.len(),
+                )
+            };
+            let mut expected: Vec<_> = entries.iter().map(identity).collect();
+            expected.sort_unstable();
+            let mut control = Control::default();
+            sort_rows(
+                &mut entries,
+                |row| (row.owner, row.key.0.start()),
+                &mut control,
+            )
+            .unwrap();
+            assert!(entries.windows(2).all(|pair| {
+                (pair[0].owner, pair[0].key.0.start()) <= (pair[1].owner, pair[1].key.0.start())
+            }));
+            let mut actual: Vec<_> = entries.iter().map(identity).collect();
+            actual.sort_unstable();
+            assert_eq!(actual, expected);
+            assert_eq!(control.completed, actions);
+            assert_eq!(control.bounded_costs.len() as u64, actions);
+            assert!(
+                control
+                    .bounded_costs
+                    .iter()
+                    .all(|&cost| cost > 0 && cost <= maximum_cost)
+            );
+        }
+        let plan = ProfileStatePlan::for_output(length as u64, length as u64).unwrap();
+        assert_eq!(plan.work().unwrap(), 2 * length as u64 + 2 * actions);
+        assert_eq!(plan.fresh_work().unwrap(), 10 * length as u64 + 2 * actions);
+    }
+}
+
+#[test]
+fn denied_heap_repairs_preserve_the_literal_completed_descriptor_prefix() {
+    for (completed, expected) in [
+        (0_u64, [1, 2, 3, 4, 5, 6, 7]),
+        (3, [7, 5, 6, 4, 2, 1, 3]),
+        (4, [6, 5, 3, 4, 2, 1, 7]),
+    ] {
+        let mut origins: Vec<_> = (1..=7)
+            .map(|value| StoredSourceOrigin {
+                owner: CanonicalProfileOwner::Node(value),
+                source: 100 + value,
+            })
+            .collect();
+        let mut control = Control {
+            deny_before: Some(completed),
+            ..Control::default()
+        };
+        assert!(matches!(
+            sort_rows(&mut origins, |row| row.owner, &mut control),
+            Err(TypedStorageBuildError::Control(prefix)) if prefix == completed
+        ));
+        assert_eq!(control.completed, completed);
+        assert_eq!(control.bounded_costs, vec![7; completed as usize + 1]);
+        assert_eq!(
+            origins
+                .iter()
+                .map(|row| (row.owner, row.source))
+                .collect::<Vec<_>>(),
+            expected.map(|value| (CanonicalProfileOwner::Node(value), 100 + value))
+        );
+
+        let owner = CanonicalMetadataOwner::SourceObject(0);
+        let mut entries: Vec<_> = (1..=7)
+            .map(|value| StoredMetadataEntry {
+                owner,
+                key: TextRange(TableRange::new(value as usize, 1)),
+                value: StoredMetadataValue::U64(TableRange::new(100 + value as usize, 2)),
+            })
+            .collect();
+        let mut control = Control {
+            deny_before: Some(completed),
+            ..Control::default()
+        };
+        assert!(matches!(
+            sort_rows(&mut entries, |row| (row.owner, row.key.0.start()), &mut control),
+            Err(TypedStorageBuildError::Control(prefix)) if prefix == completed
+        ));
+        assert_eq!(control.completed, completed);
+        assert_eq!(control.bounded_costs, vec![7; completed as usize + 1]);
+        let actual: Vec<_> = entries
+            .iter()
+            .map(|row| {
+                let StoredMetadataValue::U64(value) = row.value else {
+                    panic!("metadata descriptor tag changed")
+                };
+                (
+                    row.owner,
+                    row.key.0.start(),
+                    row.key.0.len(),
+                    value.start(),
+                    value.len(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            expected.map(|value| (owner, value as usize, 1, 100 + value as usize, 2))
+        );
+    }
 }

@@ -312,6 +312,54 @@ fn retained_copy_actions_count_batches_and_poll_at_the_weighted_source_frontier(
 }
 
 #[test]
+fn output_bounded_actions_forward_captured_cost_and_preserve_the_completed_prefix() {
+    for (max_cost, expected_writes) in [(94_u16, &[0, 1, 2][..]), (0, &[0][..]), (257, &[0][..])] {
+        let cancellation = crate::CancellationToken::new();
+        let (factory, mut operation, _, work) =
+            operation(OperationControl::default().with_cancellation(cancellation.clone()));
+        let initial = operation.dimension_state(work).unwrap();
+        let mut writes = Vec::new();
+        let result =
+            operation.with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
+                execution.run_unit(|| writes.push(0))?;
+                for index in 1..=3 {
+                    execution.run_bounded(max_cost, || {
+                        writes.push(index);
+                        cancellation.cancel();
+                    })?;
+                }
+                Ok(())
+            });
+        let control_cause = (max_cost == 94).then_some(crate::ControlCause::Cancelled {
+            origin: crate::CancellationOrigin::Signal,
+        });
+        let expected_cause = control_cause.clone().map_or(
+            StoreRuntimeError::ExecutionStopped,
+            StoreRuntimeError::Control,
+        );
+        assert_eq!(result, Err(expected_cause));
+        assert_eq!(writes.as_slice(), expected_writes);
+        let completed = expected_writes.len() as u64;
+        let state = operation.dimension_state(work).unwrap();
+        // The required poll or invalid cost rejects the body before another ledger admission.
+        assert_eq!(state.attempted(), initial.attempted() + completed);
+        assert_eq!(state.consumed(), initial.consumed() + completed);
+        let finished = operation
+            .finish_output::<(), ()>(None, Some(17), progress(), || {
+                panic!("rejected preparation cannot reserve a generation")
+            })
+            .unwrap();
+        assert!(finished.output.is_none());
+        assert_eq!(finished.control_cause, control_cause);
+        let state = finished.snapshot.as_ref().dimension(work).unwrap();
+        assert_eq!(state.attempted(), initial.attempted() + completed);
+        assert_eq!(state.consumed(), initial.consumed() + completed);
+        drop(finished);
+        assert_eq!(factory.snapshot().live_accounts(), 0);
+    }
+}
+
+#[test]
 fn direct_execution_observes_cancellation_before_the_action() {
     let cancellation = crate::CancellationToken::new();
     let (_factory, mut operation, _, work) =

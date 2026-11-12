@@ -1325,3 +1325,25 @@ retain the remaining gap: final full rounds leave 55 / 54 paths above 1.2 times,
 with 51 repeated; all five separate RSS lanes pass. The overall latency goal
 remains open. An isolated bounded numeric heap-repair candidate is next; it has
 no accepted performance result.
+
+### Bound numeric source-origin heap repairs (2026-11-13)
+
+Each fixed numeric heap repair now runs as one bounded action through the
+existing executor. Its actual successful action count is zero for at most one
+row, otherwise `floor(n/2)+n-1`; the control bound covers a complete repair.
+String and payload comparisons retain their original boundaries. The original
+prepared-storage and failure-index paths remain, and the real work contract
+advances to v19. No new factory, error protocol or prepaid consumed work is added.
+
+All 14 maintained checks pass, including 2,856 workspace tests, 29 doctests,
+strict lint, independent consumers and package archives. Two contemporary
+paired rounds establish two Shared1024 gains and no repeated regressions:
+import falls from 3992.563 / 4014.688 to 3747.834 / 3764.771 us, while Assimp
+is 778.854 / 779.438 us. The 55 fixed memory paths have no repeated gain.
+[Absolute results and residual CPU attribution](../reviews/2026-11-13-source-origin-repairs.md)
+retain the remaining 4.8120 / 4.8301 ratio on that scaling case. Final complete
+110-path rounds leave 59 / 60 paths above 1.2 times, with 58 repeated; the five
+separate RSS cases pass. This cut is retained, but the overall latency goal
+remains open. Current-source sorting ancestry is about 3.5–3.9% on Shared1024;
+the next representation experiment addresses per-primitive temporary attribute
+descriptors, followed by the separately located JSON consume call boundary.

@@ -195,55 +195,62 @@ fn input_index<C: TypedStorageBuildControl>(
 }
 
 fn sort_work(length: usize) -> Result<u64, StorePlanError> {
+    if length <= 1 {
+        return Ok(0);
+    }
     let length = u64::try_from(length).map_err(|_| StorePlanError::SizeOverflow)?;
-    length
-        .checked_mul(2 * u64::from(u64::BITS - length.leading_zeros()) + 2)
+    // One whole repair per build root, then one swap and repair per extraction.
+    (length / 2)
+        .checked_add(length - 1)
         .ok_or(StorePlanError::SizeOverflow)
 }
 
 /// In-place heapsort keeps sparse normalization fallible, cancellable and allocation-free.
+/// Only fixed-size origin/metadata descriptors with numeric owner/range keys may use this helper.
+/// Key extraction must not read source text or metadata payloads.
 pub(in crate::canonical_scene::store) fn sort_rows<T, K: Ord, C: TypedStorageBuildControl>(
     rows: &mut [T],
     key: impl Fn(&T) -> K,
     control: &mut C,
 ) -> BuildResult<(), C::Error> {
-    fn sift<T, K: Ord, C: TypedStorageBuildControl>(
-        rows: &mut [T],
-        mut root: usize,
-        end: usize,
-        key: &impl Fn(&T) -> K,
-        control: &mut C,
-    ) -> BuildResult<(), C::Error> {
+    fn repair_cost(end: usize) -> u16 {
+        // A nonempty usize-sized heap has at most 31/63 edges on 32/64-bit targets.
+        // Charge two numeric comparisons and one descriptor swap per level, plus the
+        // extraction swap: 3 * floor(log2(end)) + 1, at most 190 credits on 64-bit.
+        3 * (usize::BITS - end.leading_zeros() - 1) as u16 + 1
+    }
+
+    fn sift<T, K: Ord>(rows: &mut [T], mut root: usize, end: usize, key: &impl Fn(&T) -> K) {
         while root < end / 2 {
-            let next = control
-                .run_unit(|| {
-                    let mut child = root * 2 + 1;
-                    if child + 1 < end && key(&rows[child]) < key(&rows[child + 1]) {
-                        child += 1;
-                    }
-                    if key(&rows[root]) >= key(&rows[child]) {
-                        return None;
-                    }
-                    rows.swap(root, child);
-                    Some(child)
-                })
-                .map_err(TypedStorageBuildError::Control)?;
-            let Some(next) = next else {
+            let mut child = root * 2 + 1;
+            if child + 1 < end && key(&rows[child]) < key(&rows[child + 1]) {
+                child += 1;
+            }
+            if key(&rows[root]) >= key(&rows[child]) {
                 break;
-            };
-            root = next;
+            }
+            rows.swap(root, child);
+            root = child;
         }
-        Ok(())
     }
+
     let length = rows.len();
-    for start in (0..length / 2).rev() {
-        sift(rows, start, length, &key, control)?;
+    if length <= 1 {
+        return Ok(());
     }
-    for end in (1..rows.len()).rev() {
+    let max_cost = repair_cost(length);
+    for start in (0..length / 2).rev() {
         control
-            .run_unit(|| rows.swap(0, end))
+            .run_bounded_unit(max_cost, || sift(rows, start, length, &key))
             .map_err(TypedStorageBuildError::Control)?;
-        sift(rows, 0, end, &key, control)?;
+    }
+    for end in (1..length).rev() {
+        control
+            .run_bounded_unit(repair_cost(end), || {
+                rows.swap(0, end);
+                sift(rows, 0, end, &key);
+            })
+            .map_err(TypedStorageBuildError::Control)?;
     }
     Ok(())
 }

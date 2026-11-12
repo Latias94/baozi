@@ -479,6 +479,13 @@ where
     fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
         StoreOutputExecution::run_string_unit(self, action).map_err(StoreRuntimeError::from)
     }
+    fn run_bounded_unit<R>(
+        &mut self,
+        max_cost: u16,
+        action: impl FnOnce() -> R,
+    ) -> Result<R, Self::Error> {
+        StoreOutputExecution::run_bounded(self, max_cost, action).map_err(StoreRuntimeError::from)
+    }
 }
 
 impl<D> SceneEditRejection<D> {

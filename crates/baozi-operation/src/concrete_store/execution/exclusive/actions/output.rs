@@ -176,6 +176,15 @@ impl<
         self.run_action(1, action)
     }
 
+    /// One returned action consumes one work unit and its captured control cost.
+    pub fn run_bounded<R>(
+        &mut self,
+        max_cost: u16,
+        action: impl FnOnce() -> R,
+    ) -> Result<R, StoreWorkError<D>> {
+        self.run_action(max_cost, action)
+    }
+
     fn run_action<R>(
         &mut self,
         cost: u16,
