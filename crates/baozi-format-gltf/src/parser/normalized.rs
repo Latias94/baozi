@@ -200,7 +200,15 @@ pub(super) fn submit<'session>(
                                             attribute.semantic.clone(),
                                             AttributeDomain::Vertex,
                                             attribute.lanes,
-                                            values.as_slice(),
+                                            geometry_storage
+                                                .f32_values
+                                                .as_slice()
+                                                .get(values.clone())
+                                                .ok_or_else(|| {
+                                                    gltf_parse_error(
+                                                        "glTF F32 attribute range is out of bounds",
+                                                    )
+                                                })?,
                                             Presence::Absent,
                                         )
                                     }
@@ -209,7 +217,15 @@ pub(super) fn submit<'session>(
                                             attribute.semantic.clone(),
                                             AttributeDomain::Vertex,
                                             attribute.lanes,
-                                            values.as_slice(),
+                                            geometry_storage
+                                                .u32_values
+                                                .as_slice()
+                                                .get(values.clone())
+                                                .ok_or_else(|| {
+                                                    gltf_parse_error(
+                                                        "glTF U32 attribute range is out of bounds",
+                                                    )
+                                                })?,
                                         )
                                     }
                                 };
@@ -226,7 +242,15 @@ pub(super) fn submit<'session>(
                             }
                         }
                         let indices = if primitive.has_indices {
-                            Presence::Present(primitive.indices.as_slice())
+                            Presence::Present(
+                                geometry_storage
+                                    .u32_values
+                                    .as_slice()
+                                    .get(primitive.indices.clone())
+                                    .ok_or_else(|| {
+                                        gltf_parse_error("glTF index range is out of bounds")
+                                    })?,
+                            )
                         } else {
                             Presence::Absent
                         };

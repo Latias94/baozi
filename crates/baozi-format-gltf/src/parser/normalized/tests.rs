@@ -125,18 +125,21 @@ fn build_fixture<'scope>(
     if matches!(fault, FixtureFault::Light) {
         sources.declare_origin(scope, 1, ProfileOwner::Light(0), light_source)?;
     }
+    // Unused neighbors make the fixture exercise exact, nonzero pool ranges.
+    let f32_values = values(
+        scope,
+        &[42.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0, 0.0, 43.0],
+    )?;
+    let u32_values = values(scope, &[u32::MAX, 2, 0, 1, u32::MAX])?;
     let positions = AttributeStorage {
         semantic: AttributeSemantic::Position,
         lanes: 3,
-        values: AttributeValues::F32(values(
-            scope,
-            &[0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0, 0.0],
-        )?),
+        values: AttributeValues::F32(1..10),
     };
     let primitive = PrimitiveStorage {
         topology: GeometryTopologyAuthoring::TriangleList,
         has_indices: true,
-        indices: values(scope, &[2, 0, 1])?,
+        indices: 1..4,
         material_assignment: MaterialAssignment::Unspecified,
         attributes: one(scope, positions)?,
         influence_offsets: values(scope, &[])?,
@@ -167,6 +170,8 @@ fn build_fixture<'scope>(
     let geometry = GeometryStorage {
         logical_meshes: one(scope, mesh)?,
         logical_mesh_ids: values(scope, &[Some(LogicalMeshLocalId::new(0))])?,
+        f32_values,
+        u32_values,
     };
     let nodes = NodeStorage {
         roots: values(scope, &[node_id])?,
@@ -394,6 +399,163 @@ fn canonical_authoring_accepts_a_hand_built_model_without_a_decoder()
     )?)?;
     assert_eq!(snapshot.profile_resource_count(), 1);
     assert_eq!(snapshot.profile_source_count(), 6);
+    Ok(())
+}
+
+#[test]
+fn decoded_geometry_pools_preserve_mixed_streams_across_primitives()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    use baozi_core::{AttributeDomain, AttributeElement, AttributeSemanticRef};
+    use serde_json::json;
+
+    const FLOAT_BITS: [u32; 3] = [0x8000_0000, 0x3eaa_aaab, 0xbf80_0001];
+    const INTEGER_VALUES: [[u32; 2]; 3] = [[65535, 7], [1, 60000], [32769, 42]];
+    const NORMALIZED_VALUES: [[f32; 2]; 3] = [[0.0, 1.0], [1.0, 0.0], [1.0, 1.0]];
+    const COLOR_VALUES: [[f32; 4]; 3] = [
+        [1.0, 0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0, 1.0],
+    ];
+    let mut binary = [-0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect::<Vec<_>>();
+    binary.extend(FLOAT_BITS.into_iter().flat_map(u32::to_le_bytes));
+    binary.extend(
+        [65535_u16, 7, 1, 60000, 32769, 42]
+            .into_iter()
+            .flat_map(u16::to_le_bytes),
+    );
+    binary.extend_from_slice(&[255, 0, 0, 177, 0, 255, 0, 178, 0, 0, 255, 179]);
+    binary.extend_from_slice(&[0, 255, 177, 178, 255, 0, 179, 180, 255, 255, 181, 182]);
+    binary.extend([2_u16, 0, 1].into_iter().flat_map(u16::to_le_bytes));
+    let attributes = json!({
+        "POSITION": 0, "_FLOAT": 1, "_ID": 2, "COLOR_0": 3,
+        "_NORMALIZED": 4, "TEXCOORD_0": 6,
+    });
+    let document = serde_json::to_vec(&json!({
+        "asset": {"version": "2.0"}, "scene": 0,
+        "scenes": [{"nodes": [0, 1]}], "nodes": [{"mesh": 0}, {"mesh": 1}],
+        "meshes": [
+            {"primitives": [
+                {"attributes": attributes.clone(), "indices": 5},
+                {"attributes": attributes.clone()},
+            ]},
+            {"primitives": [{"attributes": attributes, "indices": 5}]},
+        ],
+        "buffers": [{"uri": "pooled.bin", "byteLength": binary.len()}],
+        "bufferViews": [
+            {"buffer": 0, "byteLength": 36},
+            {"buffer": 0, "byteOffset": 36, "byteLength": 12},
+            {"buffer": 0, "byteOffset": 48, "byteLength": 12, "byteStride": 4},
+            {"buffer": 0, "byteOffset": 60, "byteLength": 12, "byteStride": 4},
+            {"buffer": 0, "byteOffset": 72, "byteLength": 12, "byteStride": 4},
+            {"buffer": 0, "byteOffset": 84, "byteLength": 6},
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                "min": [0, 0, 0], "max": [1, 1, 0]},
+            {"bufferView": 1, "componentType": 5126, "count": 3, "type": "SCALAR"},
+            {"bufferView": 2, "componentType": 5123, "count": 3, "type": "VEC2"},
+            {"bufferView": 3, "componentType": 5121, "count": 3, "type": "VEC3",
+                "normalized": true},
+            {"bufferView": 4, "componentType": 5121, "count": 3, "type": "VEC2",
+                "normalized": true},
+            {"bufferView": 5, "componentType": 5123, "count": 3, "type": "SCALAR"},
+            {"componentType": 5126, "count": 3, "type": "VEC2"},
+        ],
+    }))?;
+    let io = MemoryAssetIo::new();
+    for (path, bytes) in [
+        ("pooled.gltf", document.as_slice()),
+        ("pooled.bin", binary.as_slice()),
+    ] {
+        io.try_insert(AssetPath::new(path)?, Arc::<[u8]>::from(bytes))?;
+    }
+    let mut registry = RegistryBuilder::new();
+    registry.register(crate::GltfImporter)?;
+    let request = registry
+        .freeze(RegistryBuildLimits::default())?
+        .plan(&ImportRequest::new(), OptionCompileLimits::default())?;
+    let report = request.read_asset(
+        &io,
+        AssetPath::new("pooled.gltf")?,
+        ImportOperationControl::default(),
+    )?;
+    let (scene, evidence) = report.into_parts();
+    drop((evidence, io, document, binary));
+    assert_eq!(scene.meshes().count(), 2);
+    let mut ordinal = 0;
+    for mesh in scene.meshes() {
+        for primitive in mesh.primitives() {
+            assert_eq!(primitive.vertex_count(), 3);
+            assert_eq!(primitive.attributes().len(), 6);
+            assert_eq!(
+                primitive.indices(),
+                if ordinal == 1 {
+                    None
+                } else {
+                    Some([2, 0, 1].as_slice())
+                },
+            );
+            for attribute in primitive.attributes() {
+                assert_eq!(attribute.domain(), AttributeDomain::Vertex);
+                assert_eq!(attribute.element(3), None);
+            }
+            let floats = primitive
+                .attribute(
+                    AttributeSemanticRef::Custom("gltf:_FLOAT"),
+                    AttributeDomain::Vertex,
+                )
+                .unwrap();
+            let integers = primitive
+                .attribute(
+                    AttributeSemanticRef::Custom("gltf:_ID"),
+                    AttributeDomain::Vertex,
+                )
+                .unwrap();
+            let normalized = primitive
+                .attribute(
+                    AttributeSemanticRef::Custom("gltf:_NORMALIZED"),
+                    AttributeDomain::Vertex,
+                )
+                .unwrap();
+            let colors = primitive
+                .attribute(AttributeSemanticRef::Color(0), AttributeDomain::Vertex)
+                .unwrap();
+            let texcoords = primitive.texcoords(0, AttributeDomain::Vertex).unwrap();
+            let Some(AttributeElement::F32(position)) = primitive.positions().unwrap().element(0)
+            else {
+                panic!("expected F32 positions");
+            };
+            assert_eq!(position[0].to_bits(), (-0.0_f32).to_bits());
+            for (vertex, bits) in FLOAT_BITS.into_iter().enumerate() {
+                let Some(AttributeElement::F32(value)) = floats.element(vertex) else {
+                    panic!("expected F32 custom values");
+                };
+                assert_eq!(value.len(), 1);
+                assert_eq!(value[0].to_bits(), bits);
+                assert_eq!(
+                    integers.element(vertex),
+                    Some(AttributeElement::U32(&INTEGER_VALUES[vertex])),
+                );
+                assert_eq!(
+                    normalized.element(vertex),
+                    Some(AttributeElement::F32(&NORMALIZED_VALUES[vertex])),
+                );
+                assert_eq!(
+                    colors.element(vertex),
+                    Some(AttributeElement::F32(&COLOR_VALUES[vertex])),
+                );
+                assert_eq!(
+                    texcoords.element(vertex),
+                    Some(AttributeElement::F32(&[0.0, 0.0])),
+                );
+            }
+            ordinal += 1;
+        }
+    }
+    assert_eq!(ordinal, 3);
     Ok(())
 }
 

@@ -1309,3 +1309,19 @@ it, with 52 repeated. Five separate RSS lanes pass. The source-facts cut is
 complete; the overall performance goal remains open. Current-source attribution
 prioritizes origin sorting and format geometry staging. An isolated geometry
 value-pool draft is ready for main-thread validation, without an accepted gain.
+
+
+### Pool actual decoded glTF geometry values (2026-11-13)
+
+The private normalized model now owns one F32 and one U32 value pool. Existing
+selected preflight counts actual decodes, and attributes/indices borrow typed
+ranges for the unchanged Core authoring route. This removes per-stream temporary
+value allocations without a cache, shared-payload protocol or public interface.
+All 529 glTF tests, 145 assets tests, 16 fuzz tests, affected strict lint and
+format checks pass. Two paired rounds establish four dependency-lane gains and
+no repeated regressions across 55 fixed plus eight dependency lanes.
+[Absolute before/after and final results](../reviews/2026-11-13-gltf-flat-values.md)
+retain the remaining gap: final full rounds leave 55 / 54 paths above 1.2 times,
+with 51 repeated; all five separate RSS lanes pass. The overall latency goal
+remains open. An isolated bounded numeric heap-repair candidate is next; it has
+no accepted performance result.

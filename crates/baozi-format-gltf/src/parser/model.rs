@@ -7,6 +7,7 @@
 use super::{animation, lights, morph, source_profile, uri};
 use baozi_import::authoring::*;
 use baozi_import::{DependencySnapshot, MeteredString, MeteredVec};
+use std::ops::Range;
 
 #[allow(
     clippy::large_enum_variant,
@@ -186,23 +187,23 @@ pub(super) struct AppearanceStorage<'scope> {
     pub(super) material_ids: MeteredVec<'scope, Option<MaterialLocalId>>,
 }
 
-pub(super) enum AttributeValues<'scope> {
-    F32(MeteredVec<'scope, f32>),
-    U32(MeteredVec<'scope, u32>),
+pub(super) enum AttributeValues {
+    F32(Range<usize>),
+    U32(Range<usize>),
 }
 
-pub(super) struct AttributeStorage<'scope> {
+pub(super) struct AttributeStorage {
     pub(super) semantic: AttributeSemantic,
     pub(super) lanes: u8,
-    pub(super) values: AttributeValues<'scope>,
+    pub(super) values: AttributeValues,
 }
 
 pub(super) struct PrimitiveStorage<'scope> {
     pub(super) topology: GeometryTopologyAuthoring<'static>,
     pub(super) has_indices: bool,
-    pub(super) indices: MeteredVec<'scope, u32>,
+    pub(super) indices: Range<usize>,
     pub(super) material_assignment: MaterialAssignment<MaterialLocalId>,
-    pub(super) attributes: MeteredVec<'scope, AttributeStorage<'scope>>,
+    pub(super) attributes: MeteredVec<'scope, AttributeStorage>,
     pub(super) influence_offsets: MeteredVec<'scope, u32>,
     pub(super) influences: MeteredVec<'scope, InfluenceAuthoring>,
 }
@@ -215,6 +216,8 @@ pub(super) struct LogicalMeshStorage<'scope> {
 pub(super) struct GeometryStorage<'scope> {
     pub(super) logical_meshes: MeteredVec<'scope, LogicalMeshStorage<'scope>>,
     pub(super) logical_mesh_ids: MeteredVec<'scope, Option<LogicalMeshLocalId>>,
+    pub(super) f32_values: MeteredVec<'scope, f32>,
+    pub(super) u32_values: MeteredVec<'scope, u32>,
 }
 
 pub(super) struct MeshInstanceStorage {

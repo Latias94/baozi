@@ -287,14 +287,14 @@ impl<const N: usize> MeshAccessorBounds<N> {
     }
 }
 
-pub(super) fn collect_mesh_attribute<'session, const N: usize>(
+pub(super) fn append_mesh_attribute<'session, const N: usize>(
     ctx: &mut ParseContext<'session, '_>,
     accessor: crate::document::Accessor<'_>,
     buffers: &[Option<BufferData<'_>>],
     semantic: Semantic,
     expected: usize,
-    allocation: &'static str,
-) -> Result<MeteredVec<'session, f32>> {
+    output: &mut MeteredVec<'session, f32>,
+) -> Result<std::ops::Range<usize>> {
     let invalid = |reason| GltfFailure::invalid_accessor(Some(accessor.index()), reason);
     let mut bounds = MeshAccessorBounds::<N>::new(
         accessor.row(),
@@ -314,11 +314,9 @@ pub(super) fn collect_mesh_attribute<'session, const N: usize>(
         _ => None,
     };
     let pad_alpha = matches!(semantic, Semantic::Colors(_)) && N == 3;
-    let scalar_count = expected
-        .checked_mul(N + usize::from(pad_alpha))
-        .ok_or_else(|| ctx.allocation_failure(allocation))?;
     ctx.charge(ImportWorkClass::AttributeStreams, 1)?;
-    let mut output = try_vec_capacity(ctx, scalar_count, allocation)?;
+    ctx.poll()?;
+    let value_start = output.len();
     for start in (0..expected).step_by(GEOMETRY_POLL_INTERVAL) {
         let count = (expected - start).min(GEOMETRY_POLL_INTERVAL);
         ctx.charge_batch([
@@ -367,16 +365,18 @@ pub(super) fn collect_mesh_attribute<'session, const N: usize>(
     }
     bounds.finish()?;
     ctx.poll()?;
-    Ok(output)
+    Ok(value_start..output.len())
 }
 
-pub(super) fn collect_custom_attribute<'session>(
+pub(super) fn append_custom_attribute<'session>(
     ctx: &mut ParseContext<'session, '_>,
     accessor: crate::document::Accessor<'_>,
     buffers: &[Option<BufferData<'_>>],
     semantic: Semantic,
     expected: usize,
-) -> Result<(u8, AttributeValues<'session>)> {
+    f32_values: &mut MeteredVec<'session, f32>,
+    u32_values: &mut MeteredVec<'session, u32>,
+) -> Result<(u8, AttributeValues)> {
     use json::accessor::Type;
     let lanes = match accessor.row().type_ {
         Type::Scalar => 1,
@@ -392,27 +392,36 @@ pub(super) fn collect_custom_attribute<'session>(
         }
     };
     let values = match lanes {
-        1 => collect_custom_values::<1>(ctx, accessor, buffers, semantic, expected),
-        2 => collect_custom_values::<2>(ctx, accessor, buffers, semantic, expected),
-        3 => collect_custom_values::<3>(ctx, accessor, buffers, semantic, expected),
-        4 => collect_custom_values::<4>(ctx, accessor, buffers, semantic, expected),
+        1 => append_custom_values::<1>(
+            ctx, accessor, buffers, semantic, expected, f32_values, u32_values,
+        ),
+        2 => append_custom_values::<2>(
+            ctx, accessor, buffers, semantic, expected, f32_values, u32_values,
+        ),
+        3 => append_custom_values::<3>(
+            ctx, accessor, buffers, semantic, expected, f32_values, u32_values,
+        ),
+        4 => append_custom_values::<4>(
+            ctx, accessor, buffers, semantic, expected, f32_values, u32_values,
+        ),
         _ => unreachable!("checked custom attribute lane count"),
     }?;
     Ok((lanes, values))
 }
 
-fn collect_custom_values<'session, const N: usize>(
+fn append_custom_values<'session, const N: usize>(
     ctx: &mut ParseContext<'session, '_>,
     accessor: crate::document::Accessor<'_>,
     buffers: &[Option<BufferData<'_>>],
     semantic: Semantic,
     expected: usize,
-) -> Result<AttributeValues<'session>> {
-    const ALLOCATION: &str = "gltf-custom-attribute-values";
+    f32_values: &mut MeteredVec<'session, f32>,
+    u32_values: &mut MeteredVec<'session, u32>,
+) -> Result<AttributeValues> {
     if accessor.row().component_type == json::accessor::ComponentType::F32
         || accessor.row().normalized
     {
-        return collect_mesh_attribute::<N>(ctx, accessor, buffers, semantic, expected, ALLOCATION)
+        return append_mesh_attribute::<N>(ctx, accessor, buffers, semantic, expected, f32_values)
             .map(AttributeValues::F32);
     }
     let invalid = |reason| GltfFailure::invalid_accessor(Some(accessor.index()), reason);
@@ -420,11 +429,9 @@ fn collect_custom_values<'session, const N: usize>(
     let mut values = bind(ctx, accessor, buffers)?
         .unsigned::<N>()
         .ok_or_else(|| invalid("custom integer accessor differs from its checked contract"))?;
-    let scalar_count = expected
-        .checked_mul(N)
-        .ok_or_else(|| ctx.allocation_failure(ALLOCATION))?;
     ctx.charge(ImportWorkClass::AttributeStreams, 1)?;
-    let mut output = try_vec_capacity(ctx, scalar_count, ALLOCATION)?;
+    ctx.poll()?;
+    let value_start = u32_values.len();
     for start in (0..expected).step_by(GEOMETRY_POLL_INTERVAL) {
         let count = (expected - start).min(GEOMETRY_POLL_INTERVAL);
         ctx.charge_batch([
@@ -437,7 +444,7 @@ fn collect_custom_values<'session, const N: usize>(
             })?;
             // U8/U16 bounds are exact in F32; retained payloads stay in the integer domain.
             bounds.observe_stored(value.map(|lane| lane as f32))?;
-            output.try_extend_from_slice_reserved(&value)?;
+            u32_values.try_extend_from_slice_reserved(&value)?;
         }
     }
     if values.next().is_some() {
@@ -445,7 +452,7 @@ fn collect_custom_values<'session, const N: usize>(
     }
     bounds.finish()?;
     ctx.poll()?;
-    Ok(AttributeValues::U32(output))
+    Ok(AttributeValues::U32(value_start..u32_values.len()))
 }
 
 /// Track distinct selected vertex accessors per view without comparing accessor pairs.
