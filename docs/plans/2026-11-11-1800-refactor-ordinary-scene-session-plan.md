@@ -894,3 +894,23 @@ Accepted runtime remains `bd392e9`; no complete 110/RSS campaign runs on this re
 Before another parser change, locate the cost of per-record nonempty admissions and empty poll
 services using a diagnostic-only same-binary intervention with original output/precision checks.
 Disabling those services is an attribution control, not an allowed production implementation.
+
+
+The same-binary record-service intervention is complete: all 414 original output/precision checks
+pass. Skipping nonempty admissions and empty polls reduces grid128 import from 14663.584/14572.438
+to 13127.021/13146.938 us. These modes intentionally violate production budget/control obligations
+and remain diagnostic only. The [attribution and 54 rows](../reviews/2026-11-12-obj-record-services-attribution.md)
+show that this service layer cannot explain the remaining several-millisecond Assimp gap. Next use
+current-source native CPU sampling and compare Assimp's actual scanner/numeric/index algorithms.
+Do not prioritize more small allocation/account changes without a measured cost share.
+
+
+Current-source native sampling locates slash character search/comparisons at 8.25%/8.72% of grid
+import CPU, versus 3.92%/4.13% for float conversion. The native one-element delimiter-set pattern
+now passes 196 OBJ tests, strict lint/format and two ordinary 55-path rounds. Grid128 import
+14245.021/14270.021 becomes 13442.959/13325.729 us, compared with Assimp 7524.229/7527.333 us
+(1.787x/1.770x). Both import and pipeline gains exceed both IQRs in both rounds; no repeated
+regression is found. Retain the two-line change; no additional parser state or changed grammar/work
+contract. The [report and 110 exported rows](../reviews/2026-11-12-obj-reference-delimiter.md)
+record actual medians. Continue with concrete text conformance/line traversal duplication, which
+occupies 18.64%/19.33% in the previous CPU sample. Rejected short-line work batching stays rejected.

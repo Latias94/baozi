@@ -32,7 +32,7 @@ impl<'session> ObjParser<'session> {
             context.poll()?;
             for token in chunk {
                 enforce_vertex_reference(context, token.text)?;
-                let mut parts = token.text.split('/');
+                let mut parts = token.text.split(['/']);
                 let position = parts.next().unwrap_or_default();
                 let texcoord = parts.next();
                 if position.is_empty()

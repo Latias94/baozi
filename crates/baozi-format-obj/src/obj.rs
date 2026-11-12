@@ -552,7 +552,7 @@ fn parse_face_vertex(
     line_number: u32,
 ) -> ParseResult<VertexReference> {
     enforce_vertex_reference(exec, token.text)?;
-    let mut parts = token.text.split('/');
+    let mut parts = token.text.split(['/']);
     let position = parts.next().unwrap_or_default();
     let texcoord = parts.next();
     let normal = parts.next();
