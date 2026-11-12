@@ -872,3 +872,13 @@ registry view, and repeated document-default provenance as a separate native sto
 Neither is a measured speedup. First locate current startup, parser/authoring and concrete domain
 writer costs on the qualified ordinary-account source. Do not reopen rejected short-line batching,
 geometry-copy chunks, full LTO or the already priced empty-domain header representation.
+
+The current-source 32-span capture now passes all 92 original output/precision observations.
+Grid128 spends about 9.09 ms in record parsing, 1.28 ms in concrete tables, 15.5 us in profile
+construction and 5 us in remaining relations. The
+[attribution and 154 exported rows](../reviews/2026-11-12-ordinary-account-cost-attribution.md)
+include per-child residuals and explicitly exclude ordinary timing claims. Do not prioritize a
+profile-default representation rewrite for this several-millisecond gap. First test whether the
+existing document-owned 64-token batch can directly serve short records, spilling only actual longer
+records into the existing token vector. Keep token/decode admissions, grammar, original coordinates,
+recovery and bounded long-record behavior; ordinary paired qualification decides retention.
