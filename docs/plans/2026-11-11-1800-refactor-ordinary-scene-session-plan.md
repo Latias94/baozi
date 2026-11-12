@@ -1375,3 +1375,16 @@ no forced attribute remains, and no larger campaign is justified for it.
 Next apply and measure the separate consumer-free opaque descendant index cut
 when its isolated draft is ready, preserving the existing grammar and real
 control/limit duties. The accepted runtime remains 217c5a1; the goal stays open.
+
+### Locate current OBJ residual cost (2026-11-13)
+
+Four prebuilt current-source native observations complete successfully, with
+reverse order in round two. [The report and four rows](../reviews/2026-11-13-current-obj-cpu.md)
+locate Grid128's visible OBJ ancestry at 82.50% / 81.96%, with a separately
+classified Core region of 11.07% / 11.54%. Parse-body leaves are 18.51% / 18.09%,
+line cursor 8.08% / 7.57%, index resolution 6.35% / 6.21%. These are warmed CPU
+observations, not cold latency or removable-time estimates. They do not nominate
+central Scene tables as this case's dominant residual. The bounded next audit
+checks actual token/record consumers against Assimp and the rejected cursor,
+newline and line-mask receipts; no new parser change is accepted. The ordinary
+Grid128 1.5637 / 1.5793 ratio and overall 1.2-times goal remain open.
