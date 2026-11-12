@@ -710,3 +710,20 @@ parsing, scene assembly, segment geometry, OBJ authoring/submission, common subm
 Core tables and relations. Derive residuals per child before summarizing. These diagnostic clocks
 and TLS are explicitly ineligible for ordinary speed claims; no per-line/token/scalar timers or
 product controls are added. Attribute large OBJ imports before changing another loop or storage interface.
+
+The [current large-OBJ attribution](../reviews/2026-11-12-current-obj-import-attribution.md)
+locates grid128 record parsing at 9.68 ms, paired text preparation at 3.20 ms, actual Core tables
+at 1.27 ms and actual remaining relations at 5.85 us. It also confirms release stores that
+initialize all sixty-four temporary token descriptors after every document line. The existing
+token Vec is document-owned; this separate scan batch was still local to each tokenize call.
+Move the same batch to that document owner, with unchanged refill/admission/grammar/control.
+No new allocation, representation or backend is needed.
+
+That one-file lifetime correction passes OBJ 195, strict lint/format, integrated workspace 2,932,
+assets142 and scene9. Two affected55 comparisons establish five repeated separated gains and no
+repeated regression. Large OBJ import changes from 3463.167/3454.313 us to 2955.271/2972.583 us
+against Assimp 2533.167/2555.229 us (1.167x/1.163x). Grid128 import changes from
+16.688/16.322 ms to 14.706/14.806 ms. Final full110 rounds have 68/65 paths above1.2x,64 repeated;
+five same-method RSS cases all pass their separate3x limit. The
+[current qualification](../reviews/2026-11-12-obj-document-scan-batch.md) includes actual medians,
+before/after deltas and all330 affected/complete round/lane rows. The goal remains open.

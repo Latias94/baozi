@@ -155,6 +155,12 @@ pub(crate) fn parse<'session>(
     let mut tokens = TokenBuffer {
         values: context.vec("obj-tokens"),
         comment_start: None,
+        batch: [Token {
+            text: "",
+            column: 0,
+            start: 0,
+            end: 0,
+        }; 64],
     };
     for line in text.lines() {
         context.charge(ImportWorkClass::Records, 1)?;
@@ -188,6 +194,7 @@ struct Token<'input> {
 struct TokenBuffer<'session, 'input> {
     values: MeteredVec<'session, Token<'input>>,
     comment_start: Option<usize>,
+    batch: [Token<'input>; 64],
 }
 
 impl<'session> ObjParser<'session> {
@@ -464,16 +471,15 @@ fn tokenize<'session, 'input>(
     decoded_line: &TextInputLine<'input, '_>,
     tokens: &mut TokenBuffer<'session, 'input>,
 ) -> ParseResult<()> {
-    tokens.values.truncate(0);
+    let TokenBuffer {
+        values,
+        comment_start,
+        batch,
+    } = tokens;
+    values.truncate(0);
     let line = decoded_line.text();
-    let mut batch = [Token {
-        text: "",
-        column: 0,
-        start: 0,
-        end: 0,
-    }; 64];
     let mut length = 0;
-    tokens.comment_start = parser::scan_token_ranges(
+    *comment_start = parser::scan_token_ranges(
         context,
         decoded_line,
         "obj-token-scan-work",
@@ -488,13 +494,13 @@ fn tokenize<'session, 'input>(
             };
             length += 1;
             if length == batch.len() {
-                append_token_batch(context, &mut tokens.values, &batch)?;
+                append_token_batch(context, values, batch)?;
                 length = 0;
             }
             Ok(())
         },
     )?;
-    append_token_batch(context, &mut tokens.values, &batch[..length])
+    append_token_batch(context, values, &batch[..length])
 }
 
 fn append_token_batch<'session, 'input>(
