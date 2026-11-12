@@ -626,6 +626,11 @@ impl fmt::Debug for MeshInstanceRef<'_> {
 }
 
 impl ValidatedScene {
+    /// Returns the actual topology kinds without traversing the Scene's primitives.
+    pub fn topologies(&self) -> crate::PrimitiveTopologies {
+        self.as_node_scene().read_geometry().primitives.topologies()
+    }
+
     pub fn mesh_count(&self) -> usize {
         self.as_node_scene().read_geometry().logical_meshes.len()
     }

@@ -103,7 +103,7 @@ fn attribute(
 fn geometry(normal: bool, tangent: bool) -> GeometryStorage {
     let mut storage = GeometryStorage {
         logical_meshes: Vec::new(),
-        primitives: Vec::new(),
+        primitives: Vec::new().into(),
         attributes: Vec::new(),
         mesh_instances: vec![
             StoredMeshInstance {
@@ -341,7 +341,8 @@ fn geometry(normal: bool, tangent: bool) -> GeometryStorage {
             attributes: TableRange::new(target_end, storage.attributes.len() - target_end),
         }
         .into(),
-    ];
+    ]
+    .into();
     let mesh_name = name(&mut storage, "shared mesh");
     storage.logical_meshes.push(StoredLogicalMesh {
         primitives: TableRange::new(0, 3),

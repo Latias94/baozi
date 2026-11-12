@@ -18,7 +18,8 @@ use baozi_io::AssetPath;
 use baozi_postprocess::{
     ExistingNormals, NormalMode, NormalOptions, NormalOrientation, PostProcessBudgets,
     PostProcessControl, TangentOptions, TangentPolicy, TrianglePreparationOptions,
-    generate_normals, list_vertices, prepare_triangles, triangulate_primitive,
+    generate_normals, list_vertices, prepare_scene_triangles, prepare_triangles,
+    triangulate_primitive,
 };
 
 const FORMAT: &str = "dev.baozi.test.selected-geometry";
@@ -37,6 +38,7 @@ struct Fixture {
     winding: FrontFaceWinding,
     outer_lists: bool,
     zero_faces: bool,
+    mixed: bool,
 }
 impl Fixture {
     fn lists(count: usize) -> Self {
@@ -51,6 +53,7 @@ impl Fixture {
             winding: FrontFaceWinding::CounterClockwise,
             outer_lists: false,
             zero_faces: false,
+            mixed: false,
         }
     }
 }
@@ -86,12 +89,10 @@ impl Format for Importer {
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
         let f = self.0;
-        let ids = if f.topology == TopologyKind::TriangleList {
-            vec![0, 1, 2]
-        } else if f.degenerate {
-            vec![0, 1, 1, 3]
+        let ids = if f.degenerate && f.topology != TopologyKind::TriangleList {
+            [0, 1, 1, 3]
         } else {
-            vec![0, 1, 2, 3]
+            [0, 1, 2, 3]
         };
         let corner_indices = [0, 2];
         let corner_values = [-0.0_f64, f64::from_bits(1.0_f64.to_bits() + 1)];
@@ -100,17 +101,37 @@ impl Format for Importer {
         } else {
             corner_indices.len()
         };
-        let face_values = [f64::from_bits(1), -0.0];
+        let face_values = [
+            f64::from_bits(1),
+            -0.0,
+            1.0,
+            f64::from_bits(1.0_f64.to_bits() + 1),
+        ];
+        let authored_normals = [
+            0.0, -0.0, 1.0, 0.0, -0.0, 1.0, 0.0, -0.0, 1.0, 0.0, -0.0, 1.0,
+        ];
+        let authored_tangents = [
+            1.0, -0.0, 0.0, -1.0, 1.0, -0.0, 0.0, -1.0, 1.0, -0.0, 0.0, -1.0, 1.0, -0.0, 0.0, -1.0,
+        ];
         let mut attributes = Vec::new();
         let mut primitives = Vec::new();
         let bad_uvs = [0.0_f64; 8];
         for i in 0..f.count {
-            let source_topology = if f.outer_lists && (i == 0 || i + 1 == f.count) {
+            let source_topology = if f.mixed {
+                match i % 6 {
+                    0 => TopologyKind::Points,
+                    1 => TopologyKind::LineList,
+                    2 => f.topology,
+                    3 => TopologyKind::TriangleList,
+                    4 => TopologyKind::LineStrip,
+                    _ => TopologyKind::LineLoop,
+                }
+            } else if f.outer_lists && (i == 0 || i + 1 == f.count) {
                 TopologyKind::TriangleList
             } else {
                 f.topology
             };
-            let corners = if f.zero_faces {
+            let corners: usize = if f.zero_faces {
                 0
             } else if source_topology == TopologyKind::TriangleList {
                 3
@@ -119,13 +140,14 @@ impl Format for Importer {
             };
             let faces = if f.zero_faces {
                 0
-            } else if matches!(
-                source_topology,
-                TopologyKind::TriangleList | TopologyKind::Polygons
-            ) {
-                1
             } else {
-                2
+                match source_topology {
+                    TopologyKind::Points | TopologyKind::LineLoop => corners,
+                    TopologyKind::LineList => corners / 2,
+                    TopologyKind::LineStrip => corners.saturating_sub(1),
+                    TopologyKind::TriangleList | TopologyKind::Polygons => 1,
+                    _ => 2,
+                }
             };
             let first = attributes.len();
             attributes.push(GeometryAttributeAuthoring::f64(
@@ -134,6 +156,26 @@ impl Format for Importer {
                 3,
                 &POSITIONS[..corners * 3],
             ));
+            if matches!(
+                source_topology,
+                TopologyKind::Points
+                    | TopologyKind::LineList
+                    | TopologyKind::LineStrip
+                    | TopologyKind::LineLoop
+            ) {
+                attributes.push(GeometryAttributeAuthoring::f64(
+                    AttributeSemantic::Normal,
+                    AttributeDomain::Vertex,
+                    3,
+                    &authored_normals[..corners * 3],
+                ));
+                attributes.push(GeometryAttributeAuthoring::f64(
+                    AttributeSemantic::Tangent,
+                    AttributeDomain::Vertex,
+                    4,
+                    &authored_tangents[..corners * 4],
+                ));
+            }
             attributes.push(GeometryAttributeAuthoring::f64(
                 AttributeSemantic::Texcoord(0),
                 AttributeDomain::Vertex,
@@ -162,7 +204,10 @@ impl Format for Importer {
                 ));
             }
             let topology = match source_topology {
+                TopologyKind::Points => GeometryTopologyAuthoring::Points,
                 TopologyKind::LineList => GeometryTopologyAuthoring::LineList,
+                TopologyKind::LineStrip => GeometryTopologyAuthoring::LineStrip,
+                TopologyKind::LineLoop => GeometryTopologyAuthoring::LineLoop,
                 TopologyKind::TriangleStrip => GeometryTopologyAuthoring::TriangleStrip,
                 TopologyKind::TriangleFan => GeometryTopologyAuthoring::TriangleFan,
                 TopologyKind::Polygons => {
@@ -894,6 +939,274 @@ fn mixed_selection_reports_complete_source_order_and_final_unchanged_identities(
     );
     assert_eq!(changed.output_target().generation(), output_generation);
     assert_eq!(changed.source_corner_origins().unwrap(), [0, 1, 2, 1, 3, 2]);
+}
+
+#[test]
+fn scene_selection_matches_explicit_surfaces_and_retains_mixed_f64_targets() {
+    for options in [
+        TrianglePreparationOptions::default(),
+        recipe(),
+        TrianglePreparationOptions {
+            tangents: TangentPolicy::Remove,
+            ..recipe()
+        },
+    ] {
+        let fixture = Fixture {
+            topology: TopologyKind::TriangleStrip,
+            mixed: true,
+            primitives_per_mesh: Some(2),
+            ..Fixture::lists(7)
+        };
+        let (mut scene, _) = import(fixture).into_parts();
+        let (mut explicit, _) = import(fixture).into_parts();
+        let ids = targets(&scene);
+        let before = field_bits(&scene);
+        let surface_ids: Vec<_> = targets(&explicit)[2..4].iter().rev().copied().collect();
+        let expected = prepare_triangles(
+            &mut explicit,
+            &surface_ids,
+            options,
+            PostProcessControl::default(),
+        )
+        .unwrap();
+        let report =
+            prepare_scene_triangles(&mut scene, options, PostProcessControl::default()).unwrap();
+        assert_ne!(scene.generation(), ids[0].generation());
+        assert!(report.matches_scene(&scene));
+        assert_eq!(scene.mesh_count(), 4);
+        let after = field_bits(&scene);
+        assert_eq!(after, field_bits(&explicit));
+        for (actual, expected) in scene
+            .meshes()
+            .flat_map(|mesh| mesh.primitives())
+            .zip(explicit.meshes().flat_map(|mesh| mesh.primitives()))
+        {
+            assert_eq!(actual.topology(), expected.topology());
+            assert_eq!(actual.indices(), expected.indices());
+            assert!(actual.attributes().all(|attribute| matches!(
+                attribute.data(),
+                AttributeData::DenseF64 { .. } | AttributeData::SparseF64 { .. }
+            )));
+        }
+        let effects = report.geometry_preparation().unwrap();
+        let expected = expected.geometry_preparation().unwrap();
+        assert_eq!(effects.len(), ids.len());
+        assert_eq!(expected.len(), 2);
+        assert_eq!(effects.geometry_reconstruction_count(), 1);
+        let output_ids = targets(&scene);
+        for (index, target) in effects.targets().enumerate() {
+            assert_eq!(target.input_target(), ids[index]);
+            assert_eq!(target.output_target(), output_ids[index]);
+            assert_eq!(target.output_target().generation(), scene.generation());
+            if matches!(index, 2 | 3) {
+                let expected = expected.target(index - 2).unwrap();
+                assert_eq!(target.disposition(), expected.disposition());
+                assert_eq!(
+                    target.source_corner_origins(),
+                    expected.source_corner_origins()
+                );
+                assert_eq!(
+                    target.source_face_triangle_offsets(),
+                    expected.source_face_triangle_offsets()
+                );
+                assert_eq!(
+                    target.output_normal_attribute_index(),
+                    expected.output_normal_attribute_index()
+                );
+                assert_eq!(
+                    target.output_tangent_attribute_index(),
+                    expected.output_tangent_attribute_index()
+                );
+                assert_eq!(target.removed_tangents(), expected.removed_tangents());
+            } else {
+                assert_eq!(after[index], before[index]);
+                assert_eq!(
+                    target.disposition(),
+                    baozi_postprocess::PostProcessRunDisposition::Unchanged
+                );
+                assert!(target.source_corner_origins().is_none());
+                assert!(target.source_face_triangle_offsets().is_none());
+                assert!(target.output_normal_attribute_index().is_none());
+                assert!(target.output_tangent_attribute_index().is_none());
+                assert!(!target.removed_tangents());
+                let primitive = scene.primitive(target.output_target()).unwrap();
+                assert!(primitive.normals(AttributeDomain::Vertex).is_some());
+                assert!(
+                    primitive
+                        .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Vertex)
+                        .is_some()
+                );
+            }
+        }
+        assert_eq!(report.resources().committed_scene_outputs(), 1);
+        assert_eq!(report.resources().current_live_bytes(), 0);
+        assert_eq!(report.resources().active_reservations(), 0);
+    }
+}
+
+#[test]
+fn scene_selection_empty_and_non_surfaces_preserve_authored_fields_without_storage() {
+    for (count, topology) in [
+        (0, TopologyKind::TriangleList),
+        (3, TopologyKind::Points),
+        (3, TopologyKind::LineList),
+        (3, TopologyKind::LineStrip),
+        (3, TopologyKind::LineLoop),
+    ] {
+        let (mut scene, evidence) = import(Fixture {
+            topology,
+            winding: FrontFaceWinding::Unknown,
+            ..Fixture::lists(count)
+        })
+        .into_parts();
+        let generation = scene.generation();
+        let original_ids = targets(&scene);
+        let original = field_bits(&scene);
+        let report = prepare_scene_triangles(
+            &mut scene,
+            TrianglePreparationOptions {
+                lowering: baozi_postprocess::TriangleLowering::Preserve,
+                tangents: TangentPolicy::Remove,
+                orientation: NormalOrientation::SceneFrontFace {
+                    assume_unknown: None,
+                },
+                budgets: PostProcessBudgets {
+                    storage_bytes: 0,
+                    max_work_actions: 0,
+                },
+                ..recipe()
+            },
+            PostProcessControl::default(),
+        )
+        .unwrap();
+        assert_eq!(scene.generation(), generation);
+        assert!(evidence.matches_scene(&scene));
+        assert_eq!(targets(&scene), original_ids);
+        assert_eq!(field_bits(&scene), original);
+        assert_eq!(
+            report.disposition(),
+            baozi_postprocess::PostProcessRunDisposition::Unchanged
+        );
+        assert!(report.geometry_preparation().is_none());
+        let resources = report.resources();
+        assert_eq!(resources.attempted_work_actions(), 0);
+        assert_eq!(resources.consumed_work_actions(), 0);
+        assert_eq!(resources.current_live_bytes(), 0);
+        assert_eq!(resources.active_reservations(), 0);
+        assert_eq!(resources.peak_staging_bytes(), 0);
+        assert_eq!(resources.committed_scene_outputs(), 0);
+        assert_eq!(resources.published_outcome_evidence_members(), 0);
+        let token = baozi_postprocess::PostProcessCancellationToken::new();
+        token.cancel();
+        let error = prepare_scene_triangles(
+            &mut scene,
+            recipe(),
+            PostProcessControl::default().with_cancellation(token),
+        )
+        .unwrap_err();
+        assert_eq!(scene.generation(), generation);
+        let baozi_postprocess::PostProcessRunError::Preparation { failure } = error else {
+            panic!("empty and non-surface Scenes still observe immediate cancellation")
+        };
+        assert!(matches!(
+            failure.cause(),
+            baozi_postprocess::PreparationCause::Control(_)
+        ));
+        assert_eq!(failure.resources().unwrap().attempted_work_actions(), 0);
+    }
+}
+
+#[test]
+fn scene_selection_exact_real_work_and_one_short_budgets_keep_atomicity() {
+    for changed in [false, true] {
+        let fixture = Fixture {
+            topology: if changed {
+                TopologyKind::TriangleStrip
+            } else {
+                TopologyKind::TriangleList
+            },
+            mixed: true,
+            primitives_per_mesh: Some(2),
+            ..Fixture::lists(7)
+        };
+        let (mut baseline, _) = import(fixture).into_parts();
+        let report = prepare_scene_triangles(
+            &mut baseline,
+            TrianglePreparationOptions::default(),
+            PostProcessControl::default(),
+        )
+        .unwrap();
+        let required = report.resources().consumed_work_actions();
+        assert_eq!(report.resources().attempted_work_actions(), required);
+        assert!(required > 0);
+        for maximum in [required, required - 1] {
+            let (mut scene, evidence) = import(fixture).into_parts();
+            let generation = scene.generation();
+            let original = field_bits(&scene);
+            let result = prepare_scene_triangles(
+                &mut scene,
+                TrianglePreparationOptions {
+                    budgets: PostProcessBudgets {
+                        max_work_actions: maximum,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                PostProcessControl::default(),
+            );
+            if maximum == required {
+                let report = result.expect("the exact total of real work actions fits");
+                assert_eq!(scene.generation() != generation, changed);
+                assert_eq!(report.resources().attempted_work_actions(), required);
+                assert_eq!(report.resources().consumed_work_actions(), required);
+                assert_eq!(
+                    report.resources().committed_scene_outputs(),
+                    u64::from(changed)
+                );
+            } else {
+                let error = result.expect_err("one fewer actual work action must reject");
+                assert_eq!(scene.generation(), generation);
+                assert!(evidence.matches_scene(&scene));
+                assert_eq!(field_bits(&scene), original);
+                let baozi_postprocess::PostProcessRunError::Preparation { failure } = error else {
+                    panic!("a denied work action retains its typed preparation failure")
+                };
+                match (changed, failure.cause()) {
+                    (
+                        true,
+                        baozi_postprocess::PreparationCause::Runtime(
+                            baozi_postprocess::StoreRuntimeError::Ledger(
+                                baozi_postprocess::LedgerCause::LimitExceeded {
+                                    dimension: baozi_postprocess::PostProcessDimension::Work,
+                                    class: baozi_postprocess::CounterClass::Attempted,
+                                    value,
+                                    limit,
+                                },
+                            ),
+                        ),
+                    ) => assert_eq!(*value, *limit + 1),
+                    (
+                        false,
+                        baozi_postprocess::PreparationCause::Limit {
+                            actual,
+                            maximum: cap,
+                            ..
+                        },
+                    ) => {
+                        assert_eq!((*actual, *cap), (maximum + 1, maximum));
+                    }
+                    _ => panic!("the real denied action retains its numerical cause: {failure:?}"),
+                }
+                let resources = failure.resources().unwrap();
+                assert_eq!(resources.attempted_work_actions(), maximum + 1);
+                assert_eq!(resources.consumed_work_actions(), maximum);
+                assert_eq!(resources.current_live_bytes(), 0);
+                assert_eq!(resources.active_reservations(), 0);
+                assert_eq!(resources.committed_scene_outputs(), 0);
+                assert_eq!(resources.published_outcome_evidence_members(), 0);
+            }
+        }
+    }
 }
 
 #[test]

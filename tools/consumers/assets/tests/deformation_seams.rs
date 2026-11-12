@@ -799,12 +799,7 @@ fn selected_gltf_depth_survives_topology_only_preparation_and_detached_buffers()
             .consumed(),
         4
     );
-    assert_eq!(
-        evidence
-            .resources()
-            .acquired().len(),
-        4
-    );
+    assert_eq!(evidence.resources().acquired().len(), 4);
     drop(evidence);
     assert_eq!(
         (

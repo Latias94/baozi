@@ -19,7 +19,8 @@ use baozi::{
     OptionCompileLimits, ProvenanceKindRef, ResourceLimitsOverlay, TargetSpace, ValidatedScene,
     postprocess::{
         NormalOrientation, PostProcessBudgets, PostProcessControl, PostProcessReport,
-        SpaceConversionOptions, TrianglePreparationOptions, convert_scene_space, prepare_triangles,
+        SpaceConversionOptions, TrianglePreparationOptions, convert_scene_space,
+        prepare_scene_triangles,
     },
 };
 use baozi_native_io_candidate::{FileSystemAssetIo, NativeDirectoryCapability};
@@ -117,18 +118,14 @@ pub fn process(io: &dyn AssetIo, source: AssetPath, options: Options) -> Result<
         ..Metrics::default()
     };
     let started = Instant::now();
-    let normal_policy::PreparationPlan {
-        targets,
-        normals,
-        tangents,
-    } = match normal_policy::plan(&report, options.normal_intent) {
-        Ok(plan) => plan,
-        Err(cause) => return Err(Box::new(NormalPolicyFailure::new(report, cause))),
-    };
+    let normal_policy::PreparationPlan { normals, tangents } =
+        match normal_policy::plan(&report, options.normal_intent) {
+            Ok(plan) => plan,
+            Err(cause) => return Err(Box::new(NormalPolicyFailure::new(report, cause))),
+        };
     let (mut scene, import_evidence) = report.into_parts();
-    let report = prepare_triangles(
+    let report = prepare_scene_triangles(
         &mut scene,
-        &targets,
         TrianglePreparationOptions {
             normals,
             tangents,
@@ -147,7 +144,6 @@ pub fn process(io: &dyn AssetIo, source: AssetPath, options: Options) -> Result<
         .geometry_preparation()
         .map_or(0, |report| report.geometry_reconstruction_count());
     drop(report);
-    drop(targets);
     let report = convert_scene_space(
         &mut scene,
         SpaceConversionOptions {

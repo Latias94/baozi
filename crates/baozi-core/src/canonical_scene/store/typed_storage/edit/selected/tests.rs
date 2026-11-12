@@ -37,7 +37,7 @@ fn source(count: usize, topology: TopologyKind) -> GeometryStorage {
             primitives: TableRange::new(0, count),
             name: None,
         }],
-        primitives: Vec::new(),
+        primitives: Vec::new().into(),
         attributes: Vec::new(),
         mesh_instances: Vec::new(),
         names: Vec::new(),
@@ -231,6 +231,14 @@ fn lowering_checks_exact_strip_parity_and_fan_origin_rotation() {
         )
         .unwrap();
         let output = plan.materialize(&mut Control::default()).unwrap().0;
+        assert!(source.primitives.topologies().contains(topology));
+        assert!(
+            output
+                .primitives
+                .topologies()
+                .contains(TopologyKind::TriangleList)
+        );
+        assert!(!output.primitives.topologies().contains(topology));
         assert_eq!(
             output.primitives[0]
                 .indices

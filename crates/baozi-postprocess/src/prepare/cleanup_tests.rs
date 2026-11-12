@@ -156,7 +156,7 @@ pub(super) fn before_prepared_output(
         .unwrap();
         trace.live_capacity_bytes = trace.startup_scratch_bytes + payload_capacity_bytes;
         trace.output_reservation_bytes =
-            CapacityPlan::for_type::<input::PreparedPrimitive>(0, 0, selected.as_slice().len())
+            CapacityPlan::for_type::<input::PreparedPrimitive>(0, 0, selected.len())
                 .unwrap()
                 .envelope_delta_bytes()
                 .unwrap();

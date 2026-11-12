@@ -329,6 +329,12 @@ columns at its writer and shares their immutable targets. Other domains likewise
 values at their actual writers. Generated unit normals, tangent signs, exact
 bit correspondence and spatial overflow/underflow remain separate obligations.
 
+The append-only primitive table maintains `PrimitiveTopologies` as each actual row is written.
+Its immutable reader supplies `ValidatedScene::topologies()` without traversing geometry. The
+set includes empty primitives and contains no counts, source identity or validation authority.
+Fresh, Selected and Space writers use the same table insertion boundary, so lowering reflects
+the actual destination topology. No mutable primitive rows escape the production table.
+
 Appearance construction binds the original immutable appearance input and resource snapshot table.
 It measures descriptor lengths and factor presence without a resolved-image directory or semantic
 prepass, then writes the two real row/payload owners. Image lengths, material factors, binding

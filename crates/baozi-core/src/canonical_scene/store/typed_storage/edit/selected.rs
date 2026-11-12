@@ -256,7 +256,7 @@ impl<'a> GeometrySelectionPlan<'a> {
         let p = self.capacities;
         let mut output = GeometryStorage {
             logical_meshes: allocate(p[0])?,
-            primitives: allocate(p[1])?,
+            primitives: super::super::geometry::PrimitiveTable::allocate(p[1])?,
             attributes: allocate(p[2])?,
             mesh_instances: allocate(p[3])?,
             names: allocate(p[4])?,

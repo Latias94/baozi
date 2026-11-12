@@ -402,7 +402,7 @@ fn invalid_cli_policy_still_returns_one_failure_object() {
 
 #[test]
 fn stl_ply_and_points_have_full_analytic_detached_payloads() {
-    use baozi_asset_consumer::comparison::{Options, Stage, measure_file};
+    use baozi_asset_consumer::comparison::{IoMode, Options, Stage, failure, measure_file};
     let corpus = Corpus::new();
     for name in ["stl-repeated-1.stl", "ply-triangle-1.ply"] {
         let result = measure_file(
@@ -425,18 +425,36 @@ fn stl_ply_and_points_have_full_analytic_detached_payloads() {
         assert_eq!(output.placements.len(), 1);
         assert_eq!(output.placements[0].draw, 0);
     }
-    let result = measure_file(
-        &corpus.0,
-        "ply-points-1024.ply",
-        Options {
-            stage: Stage::Pipeline,
-            ..Options::default()
-        },
-    )
-    .unwrap();
-    let output = result.output.unwrap();
-    assert_eq!(output.draws.len(), 1);
-    assert_eq!(output.draws[0].topology, baozi::TopologyKind::Points);
     let expected: Vec<_> = (0..1024).map(|x| [f64::from(x), 0.0, 0.0]).collect();
-    assert_eq!(output.draws[0].positions, expected);
+    for io_mode in [IoMode::Memory, IoMode::File] {
+        let options = Options {
+            stage: Stage::Prepare,
+            io_mode,
+            ..Options::default()
+        };
+        let error = measure_file(&corpus.0, "ply-points-1024.ply", options).unwrap_err();
+        let rejected = failure(error.as_ref(), options);
+        assert_eq!(rejected["status"], "unsupported");
+        assert_eq!(rejected["failure_stage"], "prepare");
+        assert!(rejected["stage_ns"].is_null());
+        assert!(rejected["output"].is_null());
+
+        let result = measure_file(
+            &corpus.0,
+            "ply-points-1024.ply",
+            Options {
+                stage: Stage::Pipeline,
+                ..options
+            },
+        )
+        .unwrap();
+        assert_eq!(result.summary["status"], "success");
+        assert_eq!(result.summary["scalar_bytes"], 4);
+        let output = result.output.unwrap();
+        assert_eq!(output.draws.len(), 1);
+        assert_eq!(output.draws[0].topology, baozi::TopologyKind::Points);
+        assert_eq!(output.draws[0].positions, expected);
+        assert!(output.draws[0].normals.is_none());
+        assert!(output.draws[0].uv0.is_none());
+    }
 }

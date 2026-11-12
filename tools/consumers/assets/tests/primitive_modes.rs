@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
 use baozi::{
-    AssetPath, Importer, Mat4, MaterialAssignment, MemoryAssetIo, MorphDeltaSemantic, TopologyKind,
-    ValidatedScene, postprocess::list_vertices,
+    AssetPath, Axis, FrontFaceWinding, Handedness, Importer, Mat4, MaterialAssignment,
+    MemoryAssetIo, MorphDeltaSemantic, TargetSpace, TopologyKind, postprocess::list_vertices,
 };
-use baozi_asset_consumer::{ApplicationAsset, Result};
+use baozi_asset_consumer::{Options, Result, process};
 use serde_json::{Value, json};
 
 const POSITIONS: [[f32; 3]; 6] = [
@@ -53,18 +53,15 @@ const WEIGHTS: [[f32; 4]; 6] = [
 // triangle must still use odd parity. Source vertex 5 is deliberately unreferenced.
 const INDICES: [u32; 6] = [4, 4, 1, 3, 0, 2];
 
-fn read_gltf(document: Value, payload: Vec<u8>) -> Result<ValidatedScene> {
+fn gltf_io(document: Value, payload: Vec<u8>) -> Result<MemoryAssetIo> {
     let source = AssetPath::new("primitive-modes.gltf")?;
     let io = MemoryAssetIo::new();
-    io.try_insert(source.clone(), Arc::from(serde_json::to_vec(&document)?))?;
+    io.try_insert(source, Arc::from(serde_json::to_vec(&document)?))?;
     io.try_insert(AssetPath::new("primitive-modes.bin")?, Arc::from(payload))?;
-    let report = Importer::new()?.read_asset(&io, source)?;
-    assert!(report.diagnostics().is_empty());
-    assert!(report.loss_evidence().is_empty());
-    Ok(report.into_parts().0)
+    Ok(io)
 }
 
-fn mixed_modes_scene() -> Result<ValidatedScene> {
+fn mixed_modes_io() -> Result<MemoryAssetIo> {
     // One independently authored buffer and one shared mesh; every glTF mode has both an
     // implicit stream and a reordered indexed stream. All fields are authored, without edits.
     let mut payload = Vec::new();
@@ -102,7 +99,7 @@ fn mixed_modes_scene() -> Result<ValidatedScene> {
             })
         })
         .collect();
-    read_gltf(
+    gltf_io(
         json!({
             "asset": {"version": "2.0"},
             "scene": 0,
@@ -145,7 +142,7 @@ fn mixed_modes_scene() -> Result<ValidatedScene> {
 }
 
 #[test]
-fn seven_modes_preserve_source_order_and_owned_deformation_tuples() -> Result<()> {
+fn seven_modes_survive_real_preparation_and_owned_deformation_tuples() -> Result<()> {
     use TopologyKind::{
         LineList, LineLoop, LineStrip, Points, TriangleFan, TriangleList, TriangleStrip,
     };
@@ -171,7 +168,11 @@ fn seven_modes_preserve_source_order_and_owned_deformation_tuples() -> Result<()
             &[1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5, 0],
         ),
     ];
-    let scene = mixed_modes_scene()?;
+    let io = mixed_modes_io()?;
+    let report = Importer::new()?.read_asset(&io, AssetPath::new("primitive-modes.gltf")?)?;
+    assert!(report.diagnostics().is_empty());
+    assert!(report.loss_evidence().is_empty());
+    let scene = report.into_parts().0;
     assert_eq!((scene.mesh_count(), scene.mesh_instance_count()), (1, 2));
     assert_eq!((scene.primitive_count(), scene.skin_count()), (14, 1));
     let generation = scene.generation();
@@ -231,8 +232,7 @@ fn seven_modes_preserve_source_order_and_owned_deformation_tuples() -> Result<()
             expected_draws.push((topology, sources));
         }
     }
-    let asset = ApplicationAsset::from_scene(&scene)?;
-    // Expansion preserves the original Scene generation, topology, and index streams.
+    // Reader traversal preserves the original Scene generation, topology, and index streams.
     assert_eq!(scene.generation(), generation);
     for (index, primitive) in mesh.primitives().enumerate() {
         assert_eq!(primitive.topology(), cases[index / 2].0);
@@ -244,6 +244,28 @@ fn seven_modes_preserve_source_order_and_owned_deformation_tuples() -> Result<()
         );
     }
     drop(scene);
+
+    let output = process(
+        &io,
+        AssetPath::new("primitive-modes.gltf")?,
+        Options {
+            target: TargetSpace::try_new(
+                Handedness::Right,
+                Axis::PositiveY,
+                Axis::PositiveZ,
+                1.0,
+                FrontFaceWinding::CounterClockwise,
+            )?,
+            ..Options::default()
+        },
+    )?;
+    assert_eq!(output.metrics.selected_geometry_reconstructions, 1);
+    assert_eq!(output.metrics.changed_operations, 1);
+    assert!(output.import_evidence.loss_evidence().is_empty());
+    assert_eq!(output.import_evidence.ledger().current_live_bytes(), 0);
+    assert_eq!(output.import_evidence.ledger().active_reservations(), 0);
+    let asset = output.asset;
+    drop(io);
 
     assert_eq!(
         (asset.mesh_count, asset.draws.len(), asset.instances.len()),
@@ -352,7 +374,7 @@ fn seven_modes_preserve_source_order_and_owned_deformation_tuples() -> Result<()
 }
 
 #[test]
-fn two_point_loops_retain_both_directed_edges_after_scene_drop() -> Result<()> {
+fn two_point_loops_survive_real_preparation_without_a_surface() -> Result<()> {
     let mut payload = Vec::new();
     for value in POSITIONS[..2].iter().flatten() {
         payload.extend_from_slice(&value.to_le_bytes());
@@ -360,7 +382,7 @@ fn two_point_loops_retain_both_directed_edges_after_scene_drop() -> Result<()> {
     for index in [1_u16, 0] {
         payload.extend_from_slice(&index.to_le_bytes());
     }
-    let scene = read_gltf(
+    let io = gltf_io(
         json!({
             "asset": {"version": "2.0"},
             "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
@@ -381,8 +403,24 @@ fn two_point_loops_retain_both_directed_edges_after_scene_drop() -> Result<()> {
         }),
         payload,
     )?;
-    let asset = ApplicationAsset::from_scene(&scene)?;
-    drop(scene);
+    let output = process(
+        &io,
+        AssetPath::new("primitive-modes.gltf")?,
+        Options {
+            target: TargetSpace::try_new(
+                Handedness::Right,
+                Axis::PositiveY,
+                Axis::PositiveZ,
+                1.0,
+                FrontFaceWinding::CounterClockwise,
+            )?,
+            ..Options::default()
+        },
+    )?;
+    assert_eq!(output.metrics.selected_geometry_reconstructions, 0);
+    assert_eq!(output.metrics.changed_operations, 0);
+    let asset = output.asset;
+    drop(io);
     assert_eq!(asset.draws.len(), 2);
     for (draw, sources) in asset.draws.iter().zip([[0, 1, 1, 0], [1, 0, 0, 1]]) {
         assert_eq!(draw.topology, TopologyKind::LineList);

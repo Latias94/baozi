@@ -492,3 +492,56 @@ smaller overlapping deltas and does not resolve the nominal increase. The curren
 complete rounds have 33/34 timing breaches, 32 repeated; all five RSS cases pass. This closes the
 vocabulary cleanup, not the timing goal. Continue from actual remaining responsibilities and
 current evidence without reviving rejected array/header/reader/code-layout variants.
+
+
+### S6 continuation: native whole-scene surface preparation
+
+The whole-scene follow-up identified real caller gating/ID collection but deferred its product
+semantics. Settle them for the existing assets application: add `prepare_scene_triangles`, which
+walks canonical source primitives directly, prepares surfaces under the original options and
+preserves points/lines. Explicit ID selection keeps its current lookup/error/duplicate contract.
+Both selections share the existing effect discovery, preparation and one source-bound transaction;
+there is no whole-scene backend or trusted validation route. A mixed changed report retains actual
+selected targets and final-generation remaps; empty/non-surface-only input closes control unchanged.
+
+Store the actual topology-kind set as compact reader metadata in the immutable geometry owner,
+computed at actual primitive writes without a second scan. Expose it through
+`ValidatedScene::topologies()` so callers need no preliminary Scene walk. Selected and Space outputs
+must keep it consistent by construction. This is not an author-supplied proof or count-plan product.
+Remove the assets normal policy's all-ID Vec while retaining its actual format/morph/skin/tangent
+rules. The comparison keeps its complete clocks/output/precision and point-only endpoint rule,
+using the actual topology set for the old gate. Qualify the feature and same-method performance;
+the earlier locating span does not establish a speedup.
+
+After that coherent unit, evaluate the separate current fixed-ledger inventory: only the fixed
+Import/Postprocess schemas remain, but eight backing Vecs still carry duplicated labels/maps.
+Remove open schema and independently transferable layout responsibilities end to end while keeping
+the same numeric owner, real work/storage state, terminal backing and physical lifetimes.
+This differs from the rejected array-layout experiment; do not recreate a directory, key trait,
+proof product or second ledger. Scope/measure it separately before claiming a latency result.
+
+
+The independent phase-necessity audit changes the next numerical cut's responsibility decision:
+remove the complete numerical phase-byte axis as well. No product configures a phase-specific
+byte ceiling or exposes a normal phase-byte query. Production does maintain/check that partition,
+and Import Debug/equality and tests observe it; delete those projections and their checks together
+rather than calling them unreachable. Preserve aggregate/dimension current/peak/retained totals,
+reservation counts, atomic resize/rollback and original source/account/ledger identity. Keep
+observer progress, session `DraftBuilt/Validated`, actual leases and payload-before-release.
+Remove accounting P/LP, both LedgerPhase enums, all phase maps/counters/snapshot backing and
+phase-only API/error branches. Do not replace them with one dummy phase, extra dimensions or a
+cache. This deliberately supersedes the earlier requirement to retain numerical phase attribution;
+its lost diagnostics and changed real metadata/limit boundaries are accepted breaking changes.
+The dense owner can retain three genuine numeric Vecs, without a schema/key trait or second ledger.
+
+
+The native Scene preparation unit is implemented, cleaned and qualified in the
+[Scene surface preparation review](../reviews/2026-11-12-scene-surface-preparation.md). It uses
+actual topology reader metadata and canonical primitive enumeration, with no caller ID directory.
+The final cleanup removes unnecessary empty-mesh marker steps under the real nonempty-range
+construction invariant. Integrated workspace2,991/six skips and all maintained gates pass before
+that two-file simplification; final Postprocess330/assets142 and strict lint/format pass afterward.
+Two ordinary55 comparisons establish ten repeated unchanged-preparation gains and no repeated
+regressions; those preparation paths all fall below3x. Across all affected paths14/15 breaches
+remain. No current full110/RSS is inferred from the affected subset. Continue the separately
+scoped dense numerical owner and full numerical-phase deletion; the goal remains active.

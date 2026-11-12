@@ -4,8 +4,7 @@
 )]
 
 use super::{
-    NormalOrientation, PreparationCause, TangentPolicy, TriangleLowering,
-    TrianglePreparationOptions,
+    NormalOrientation, PreparationCause, Selection, TangentPolicy, TrianglePreparationOptions,
 };
 use crate::operation::runtime::{ActiveRuntime, ScratchVec, run_unit};
 use crate::{ExistingNormals, ExistingTangents, NormalCause, NormalMode, TangentCause};
@@ -23,14 +22,24 @@ pub(super) enum SelectedPrimitives<'scene> {
     Empty,
     One([PrimitiveRef<'scene>; 1]),
     Many(ScratchVec<PrimitiveRef<'scene>>),
+    Scene(&'scene ValidatedScene),
+}
+
+// Validated logical meshes own nonempty primitive ranges, so each next() is bounded.
+pub(super) fn scene_primitives(scene: &ValidatedScene) -> impl Iterator<Item = PrimitiveRef<'_>> {
+    scene.meshes().flat_map(|mesh| mesh.primitives())
 }
 
 impl<'scene> SelectedPrimitives<'scene> {
     fn resolve(
         scene: &'scene ValidatedScene,
-        targets: &[PrimitiveId],
+        selection: Selection<'_>,
         operation: &mut ActiveRuntime<'_>,
     ) -> Result<Self, PreparationCause> {
+        let targets = match selection {
+            Selection::Scene => return Ok(Self::Scene(scene)),
+            Selection::Explicit(targets) => targets,
+        };
         match targets {
             [] => Ok(Self::Empty),
             [target] => {
@@ -84,11 +93,37 @@ impl<'scene> SelectedPrimitives<'scene> {
         }
     }
 
-    pub(super) fn as_slice(&self) -> &[PrimitiveRef<'scene>] {
+    pub(super) fn len(&self) -> usize {
         match self {
-            Self::Empty => &[],
-            Self::One(selected) => selected,
-            Self::Many(selected) => selected.values(),
+            Self::Empty => 0,
+            Self::One(_) => 1,
+            Self::Many(selected) => selected.values().len(),
+            Self::Scene(scene) => scene.primitive_count(),
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = PrimitiveRef<'scene>> {
+        let (values, scene): (&[PrimitiveRef<'scene>], Option<&'scene ValidatedScene>) = match self
+        {
+            Self::Empty => (&[], None),
+            Self::One(selected) => (selected, None),
+            Self::Many(selected) => (selected.values(), None),
+            Self::Scene(scene) => (&[], Some(*scene)),
+        };
+        values
+            .iter()
+            .copied()
+            .chain(scene.into_iter().flat_map(scene_primitives))
+    }
+
+    fn next<I: Iterator>(
+        &self,
+        primitives: &mut I,
+        operation: &mut ActiveRuntime<'_>,
+    ) -> Result<Option<I::Item>, PreparationCause> {
+        match self {
+            Self::Scene(_) => Ok(run_unit(operation, || primitives.next())?),
+            _ => Ok(primitives.next()),
         }
     }
 
@@ -96,7 +131,7 @@ impl<'scene> SelectedPrimitives<'scene> {
     pub(super) fn scratch_values(&self) -> Option<&Vec<PrimitiveRef<'scene>>> {
         match self {
             Self::Many(selected) => Some(selected.values()),
-            Self::Empty | Self::One(_) => None,
+            Self::Empty | Self::One(_) | Self::Scene(_) => None,
         }
     }
 }
@@ -136,15 +171,16 @@ impl PreparedPrimitive {
 
 pub(super) fn prepare(
     scene: &ValidatedScene,
-    targets: &[PrimitiveId],
+    selection: Selection<'_>,
     options: TrianglePreparationOptions,
     operation: &mut ActiveRuntime<'_>,
 ) -> Result<PreparedSelection, PreparationCause> {
-    let selected = SelectedPrimitives::resolve(scene, targets, operation)?;
+    let selected = SelectedPrimitives::resolve(scene, selection, operation)?;
     #[cfg(test)]
     selection_tests::validation_started();
     let mut output: Option<ScratchVec<PreparedPrimitive>> = None;
-    for (index, &primitive) in selected.as_slice().iter().enumerate() {
+    let mut primitives = selected.iter().enumerate();
+    while let Some((index, primitive)) = selected.next(&mut primitives, operation)? {
         let target = run_unit(operation, || primitive.id())?;
         let (topology, corners, faces, indices, sizes, mut attributes) =
             run_unit(operation, || {
@@ -157,18 +193,7 @@ pub(super) fn prepare(
                     primitive.attributes(),
                 )
             })?;
-        if !matches!(
-            topology,
-            TopologyKind::TriangleList
-                | TopologyKind::TriangleStrip
-                | TopologyKind::TriangleFan
-                | TopologyKind::Polygons
-        ) || options.lowering == TriangleLowering::Preserve
-            && topology != TopologyKind::TriangleList
-        {
-            return Err(PreparationCause::UnsupportedTopology(topology));
-        }
-        if faces == 0 {
+        if !selection.prepares(topology, options.lowering)? || faces == 0 {
             if let Some(output) = &mut output {
                 run_unit(operation, || {
                     output
@@ -447,8 +472,9 @@ pub(super) fn prepare(
             empty => {
                 #[cfg(test)]
                 super::cleanup_tests::before_prepared_output(operation, &prepared, &selected)?;
-                let mut output = ScratchVec::new(operation, targets.len())?;
-                for previous in &selected.as_slice()[..index] {
+                let mut output = ScratchVec::new(operation, selected.len())?;
+                let mut previous = selected.iter().take(index);
+                while let Some(previous) = selected.next(&mut previous, operation)? {
                     let target = run_unit(operation, || previous.id())?;
                     run_unit(operation, || {
                         output

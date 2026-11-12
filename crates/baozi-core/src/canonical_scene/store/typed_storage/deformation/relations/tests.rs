@@ -346,7 +346,7 @@ fn empty_storage() -> DeformationStorage {
 fn empty_geometry() -> GeometryStorage {
     GeometryStorage {
         logical_meshes: Vec::new(),
-        primitives: Vec::new(),
+        primitives: Vec::new().into(),
         attributes: Vec::new(),
         mesh_instances: Vec::new(),
         names: Vec::new(),

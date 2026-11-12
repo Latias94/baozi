@@ -56,7 +56,8 @@ fn geometry() -> GeometryStorage {
                 attributes: TableRange::new(0, 4),
             }
             .into(),
-        ],
+        ]
+        .into(),
         attributes: vec![
             StoredAttribute {
                 tangent_conventions: None,
@@ -128,7 +129,8 @@ fn f64_geometry() -> GeometryStorage {
                 attributes: TableRange::new(0, 4),
             }
             .into(),
-        ],
+        ]
+        .into(),
         attributes: vec![
             StoredAttribute {
                 semantic: StoredAttributeSemantic::Position,

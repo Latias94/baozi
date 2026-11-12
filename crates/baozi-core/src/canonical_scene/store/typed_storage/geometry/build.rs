@@ -252,7 +252,7 @@ impl<'input> GeometryConstruction<'input> {
             .map_err(|_| TypedStorageBuildError::Invariant)?;
         let mut storage = GeometryStorage {
             logical_meshes: allocate(plans[MESHES])?,
-            primitives: allocate(plans[PRIMITIVES])?,
+            primitives: super::PrimitiveTable::allocate(plans[PRIMITIVES])?,
             attributes: allocate(plans[ATTRIBUTES])?,
             mesh_instances: allocate(plans[INSTANCES])?,
             names: allocate(plans[NAMES])?,

@@ -5,13 +5,13 @@
     reason = "resource failures propagate inline without rejection-path allocation"
 )]
 
-use super::{PreparationCause, TangentPolicy, TriangleLowering, TrianglePreparationOptions};
+use super::{PreparationCause, Selection, TangentPolicy, TrianglePreparationOptions};
 use crate::operation::RuntimePostProcessControl;
 use crate::{
     ExistingNormals, ExistingTangents, PostProcessDimension, PostProcessResourceEvidence,
     SceneEditLimitUnit,
 };
-use baozi_core::{AttributeSemanticRef, PrimitiveId, PrimitiveRef, TopologyKind, ValidatedScene};
+use baozi_core::{AttributeSemanticRef, PrimitiveRef, TopologyKind, ValidatedScene};
 use baozi_operation::{CapacityPlan, MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS, StoreRuntimeError};
 
 pub(super) struct Host {
@@ -23,11 +23,11 @@ pub(super) struct Host {
     debt: u16,
 }
 
-struct Selection<'scene> {
+struct SelectionStorage<'scene> {
     values: Vec<PrimitiveRef<'scene>>,
 }
 
-impl Drop for Selection<'_> {
+impl Drop for SelectionStorage<'_> {
     fn drop(&mut self) {
         let values = std::mem::take(&mut self.values);
         #[cfg(test)]
@@ -86,19 +86,34 @@ impl Host {
     pub(super) fn inspect(
         &mut self,
         scene: &ValidatedScene,
-        targets: &[PrimitiveId],
+        selection: Selection<'_>,
         options: TrianglePreparationOptions,
     ) -> Result<bool, PreparationCause> {
         self.control
             .checkpoint()
             .map_err(StoreRuntimeError::<PostProcessDimension>::Control)?;
+        let targets = match selection {
+            Selection::Scene => {
+                if !scene.topologies().has_surfaces() {
+                    return Ok(false);
+                }
+                let mut primitives = super::input::scene_primitives(scene);
+                while let Some(primitive) = self.unit(|| primitives.next())? {
+                    if self.needs_edit(primitive, selection, options)? {
+                        return Ok(true);
+                    }
+                }
+                return Ok(false);
+            }
+            Selection::Explicit(targets) => targets,
+        };
         match targets {
             [] => Ok(false),
             [target] => {
                 let primitive = self
                     .unit(|| scene.primitive(*target))?
                     .map_err(PreparationCause::Target)?;
-                self.needs_edit(primitive, options)
+                self.needs_edit(primitive, selection, options)
             }
             _ => {
                 let mut previous = None;
@@ -120,7 +135,7 @@ impl Host {
                         let primitive = self
                             .unit(|| scene.primitive(target))?
                             .map_err(PreparationCause::Target)?;
-                        if self.needs_edit(primitive, options)? {
+                        if self.needs_edit(primitive, selection, options)? {
                             return Ok(true);
                         }
                     }
@@ -144,7 +159,7 @@ impl Host {
                 self.control
                     .checkpoint()
                     .map_err(StoreRuntimeError::<PostProcessDimension>::Control)?;
-                let mut selected = Selection { values: Vec::new() };
+                let mut selected = SelectionStorage { values: Vec::new() };
                 self.unit(|| {
                     selected
                         .values
@@ -177,7 +192,7 @@ impl Host {
                     }
                 }
                 for &primitive in &selected.values {
-                    if self.needs_edit(primitive, options)? {
+                    if self.needs_edit(primitive, selection, options)? {
                         return Ok(true);
                     }
                 }
@@ -190,6 +205,7 @@ impl Host {
     fn needs_edit(
         &mut self,
         primitive: PrimitiveRef<'_>,
+        selection: Selection<'_>,
         options: TrianglePreparationOptions,
     ) -> Result<bool, PreparationCause> {
         let (topology, empty) = self.unit(|| {
@@ -199,18 +215,7 @@ impl Host {
                 || options.tangents != TangentPolicy::Preserve;
             (topology, check_faces && primitive.face_count() == 0)
         })?;
-        if !matches!(
-            topology,
-            TopologyKind::TriangleList
-                | TopologyKind::TriangleStrip
-                | TopologyKind::TriangleFan
-                | TopologyKind::Polygons
-        ) || options.lowering == TriangleLowering::Preserve
-            && topology != TopologyKind::TriangleList
-        {
-            return Err(PreparationCause::UnsupportedTopology(topology));
-        }
-        if empty {
+        if !selection.prepares(topology, options.lowering)? || empty {
             return Ok(false);
         }
         if topology != TopologyKind::TriangleList {

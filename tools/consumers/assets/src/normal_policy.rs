@@ -7,7 +7,7 @@ use std::{
 };
 
 use baozi::{
-    AttributeSemanticRef, FormatId, ImportReport, PrimitiveId, TopologyKind,
+    AttributeSemanticRef, FormatId, ImportReport, TopologyKind,
     postprocess::{ExistingNormals, NormalMode, NormalOptions, TangentPolicy},
 };
 
@@ -120,7 +120,6 @@ impl Error for NormalPolicyFailure {
 }
 
 pub(super) struct PreparationPlan {
-    pub targets: Vec<PrimitiveId>,
     pub normals: Option<NormalOptions>,
     pub tangents: TangentPolicy,
 }
@@ -144,17 +143,17 @@ pub(super) fn plan(
         ),
         NormalIntent::GeometryEdit { normals, tangents } => (Some(normals), tangents),
     };
+    let preparation = PreparationPlan { normals, tangents };
+    if intent != NormalIntent::SourceFormat {
+        return Ok(preparation);
+    }
     let scene = report.scene();
-    let mut targets = Vec::new();
-    targets.try_reserve_exact(scene.primitive_count())?;
     // Built at most once and only for actual missing-field completion. Influence rows by
     // themselves and unused skins do not establish a bound-skin use of a logical mesh.
     let mut skinned_meshes = None;
     for (mesh, source_mesh) in scene.meshes().enumerate() {
         for (primitive, source) in source_mesh.primitives().enumerate() {
-            targets.push(source.id());
-            if intent != NormalIntent::SourceFormat
-                || source.face_count() == 0
+            if source.face_count() == 0
                 || !matches!(
                     source.topology(),
                     TopologyKind::TriangleList
@@ -206,11 +205,7 @@ pub(super) fn plan(
             }
         }
     }
-    Ok(PreparationPlan {
-        targets,
-        normals,
-        tangents,
-    })
+    Ok(preparation)
 }
 
 #[cfg(test)]
@@ -273,13 +268,20 @@ mod tests {
     }
 
     #[test]
-    fn empty_selection_does_not_require_a_missing_field_rule() -> crate::Result<()> {
+    fn empty_scene_does_not_require_a_missing_field_rule() -> crate::Result<()> {
         let report = Importer::new()?.read_bytes(
             "empty.payload",
             br#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{}]}"#,
         )?;
         let plan = plan(&report, NormalIntent::SourceFormat)?;
-        assert!(plan.targets.is_empty());
+        assert_eq!(
+            plan.normals,
+            Some(NormalOptions {
+                mode: NormalMode::Flat,
+                existing: ExistingNormals::Preserve,
+            })
+        );
+        assert_eq!(plan.tangents, TangentPolicy::Preserve);
         assert_eq!(report.scene().primitive_count(), 0);
         assert!(report.evidence().matches_scene(report.scene()));
         Ok(())

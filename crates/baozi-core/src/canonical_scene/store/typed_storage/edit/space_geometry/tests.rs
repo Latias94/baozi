@@ -59,7 +59,7 @@ fn float_values<T: FiniteScalar>(pool: &mut FiniteScalarPool<T>, values: &[T]) -
 fn empty() -> GeometryStorage {
     GeometryStorage {
         logical_meshes: Vec::new(),
-        primitives: Vec::new(),
+        primitives: Vec::new().into(),
         attributes: Vec::new(),
         mesh_instances: Vec::new(),
         names: Vec::new(),
@@ -974,7 +974,7 @@ fn mixed_primitive_packing_places_synthesized_indices_before_later_primitive_str
     );
     let later_indices = values(&mut source.u32_values, &[2, 1, 0]);
     let empty_indices = values(&mut source.u32_values, &[]);
-    source.primitives.extend::<[StoredPrimitive; 3]>([
+    for primitive in [
         crate::canonical_scene::store::typed_storage::StoredPrimitiveView {
             topology: TopologyKind::TriangleList,
             vertex_count: 3,
@@ -1008,7 +1008,9 @@ fn mixed_primitive_packing_places_synthesized_indices_before_later_primitive_str
             attributes: TableRange::new(4, 0),
         }
         .into(),
-    ]);
+    ] {
+        source.primitives.push(primitive);
+    }
     let name = TextRange(values(&mut source.names, b"mixed"));
     source.logical_meshes.push(StoredLogicalMesh {
         primitives: TableRange::new(0, 3),
@@ -1184,6 +1186,14 @@ fn no_flip_preserves_strip_fan_polygon_and_linear_topologies_with_their_payloads
             GeometrySpacePlan::try_new(&source, conversion, &mut Control::default()).unwrap();
         let output = plan.materialize(&mut Control::default()).unwrap().0;
         assert_eq!(output.primitives[0].topology, topology);
+        assert!(output.primitives.topologies().contains(topology));
+        assert_eq!(
+            output.primitives.topologies().has_surfaces(),
+            matches!(
+                topology,
+                TopologyKind::TriangleStrip | TopologyKind::TriangleFan | TopologyKind::Polygons
+            )
+        );
         assert_eq!(
             output.primitives[0].polygon_boundaries,
             source.primitives[0].polygon_boundaries

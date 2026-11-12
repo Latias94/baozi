@@ -31,7 +31,7 @@ pub fn generate_tangents(
     let _span = tracing::info_span!("baozi.postprocess.tangents").entered();
     crate::prepare::run(
         input,
-        &[target],
+        crate::prepare::Selection::Explicit(&[target]),
         crate::TrianglePreparationOptions {
             lowering: crate::TriangleLowering::Preserve,
             tangents: crate::TangentPolicy::Generate(options),

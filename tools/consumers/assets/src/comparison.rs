@@ -9,7 +9,7 @@ use baozi::{
     ValidatedScene,
     postprocess::{
         ListAttribute, ListVertices, NormalOptions, PostProcessControl, TriangleLowering,
-        TrianglePreparationOptions, list_vertices, prepare_triangles,
+        TrianglePreparationOptions, list_vertices, prepare_scene_triangles,
     },
 };
 use baozi_native_io_candidate::{FileSystemAssetIo, NativeDirectoryCapability};
@@ -219,11 +219,7 @@ fn measure_inner(
     if options.stage != Stage::Import {
         *phase = "prepare";
         let started = Instant::now();
-        if scene
-            .meshes()
-            .flat_map(|mesh| mesh.primitives())
-            .any(|primitive| primitive.topology() != TopologyKind::Points)
-        {
+        if scene.topologies().has_surfaces() {
             prepare_scene(&mut scene, options.generate_missing_normals)?;
         } else if options.stage == Stage::Prepare {
             return Err(Unsupported("point cases have no preparation endpoint").into());
@@ -295,14 +291,8 @@ fn measure_inner(
 
 // Keep the public preparation result local to this endpoint phase.
 fn prepare_scene(scene: &mut ValidatedScene, generate_missing_normals: bool) -> Result<()> {
-    let targets: Vec<_> = scene
-        .meshes()
-        .flat_map(|mesh| mesh.primitives())
-        .map(|primitive| primitive.id())
-        .collect();
-    let report = prepare_triangles(
+    let report = prepare_scene_triangles(
         scene,
-        &targets,
         TrianglePreparationOptions {
             lowering: TriangleLowering::Preserve,
             normals: generate_missing_normals.then(NormalOptions::default),
@@ -311,7 +301,6 @@ fn prepare_scene(scene: &mut ValidatedScene, generate_missing_normals: bool) -> 
         PostProcessControl::default(),
     )?;
     drop(report);
-    drop(targets);
     Ok(())
 }
 

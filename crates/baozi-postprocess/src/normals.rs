@@ -33,7 +33,7 @@ pub fn generate_normals(
     let _span = tracing::info_span!("baozi.postprocess.normals").entered();
     crate::prepare::run(
         input,
-        &[target],
+        crate::prepare::Selection::Explicit(&[target]),
         crate::TrianglePreparationOptions {
             lowering: crate::TriangleLowering::Preserve,
             normals: Some(options),

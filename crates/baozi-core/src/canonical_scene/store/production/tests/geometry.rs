@@ -561,6 +561,8 @@ fn empty_geometry_uses_its_actual_header_and_no_measurement_scratch() {
     let (storage, backing, allocations) = construction.build(&[], BuildControl::default()).unwrap();
     assert!(storage.logical_meshes.is_empty());
     assert!(storage.primitives.is_empty());
+    assert!(storage.primitives.topologies().is_empty());
+    assert!(!storage.primitives.topologies().has_surfaces());
     assert!(storage.attributes.is_empty());
     assert!(storage.mesh_instances.is_empty());
     assert_eq!((backing, allocations), (0, 0));
@@ -675,6 +677,19 @@ fn obj_projection_retains_shared_vertices_exact_corner_tuples_and_pool_order() {
         &[3, 1, 2],
     );
     let primitive = &storage.primitives[0];
+    assert!(
+        storage
+            .primitives
+            .topologies()
+            .contains(TopologyKind::TriangleList)
+    );
+    assert!(storage.primitives.topologies().has_surfaces());
+    assert!(
+        !storage
+            .primitives
+            .topologies()
+            .contains(TopologyKind::Points)
+    );
     assert_eq!(
         (
             primitive.vertex_count,

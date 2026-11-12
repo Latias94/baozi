@@ -49,10 +49,10 @@ pub use baozi_core::{
     AuthoredTransformKind, Axis, CameraId, CameraProjection, CameraRef, CustomAttributeSemantic,
     FrontFaceWinding, Handedness, ImageId, ImageRef, LightId, LightKind, LightRef, LogicalMeshId,
     LogicalMeshRef, MaterialBindingRef, MaterialId, MaterialRef, MeshInstanceId, MeshInstanceRef,
-    MipmapFilter, NodeChildren, NodeId, NodeRef, PrimitiveId, PrimitiveRef, SamplerId, SamplerRef,
-    SamplerState, SceneEntityKind, SceneLookupError, SceneSpaceRef, TangentBasisRef,
-    TangentConventionsRef, TangentEncodingRef, TexelFilter, TextureAddressMode, TextureId,
-    TextureRef, TopologyKind, TrsTransform, UvOrigin,
+    MipmapFilter, NodeChildren, NodeId, NodeRef, PrimitiveId, PrimitiveRef, PrimitiveTopologies,
+    SamplerId, SamplerRef, SamplerState, SceneEntityKind, SceneLookupError, SceneSpaceRef,
+    TangentBasisRef, TangentConventionsRef, TangentEncodingRef, TexelFilter, TextureAddressMode,
+    TextureId, TextureRef, TopologyKind, TrsTransform, UvOrigin,
 };
 pub use baozi_core::{
     BasePoseWorldTransforms, SpatialQueryError, SpatialQueryLimit, SpatialQueryLimits,

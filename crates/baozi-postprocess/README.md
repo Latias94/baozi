@@ -9,9 +9,14 @@ original root and generation in the caller's variable. Reports and errors own th
 independently of the Scene. The complete owning report exists before the public entry swaps the
 Scene root once.
 
-`prepare_triangles` accepts an explicit primitive selection, lowers polygons/strips/fans,
-optionally generates flat or smooth Corner normals, and applies one explicit Tangent policy.
-It plans and reconstructs geometry once and publishes at most one generation. Work/storage
+`prepare_scene_triangles` walks every primitive in canonical Scene order, lowers
+polygons/strips/fans, optionally generates flat or smooth Corner normals, and applies one
+explicit Tangent policy to surfaces. Points and lines retain all authored fields, including
+normals and tangents. It collects no target IDs and uses no selection staging or target lookups.
+`prepare_triangles` accepts an explicit primitive ID selection and rejects selected points and
+lines. It resolves handles in caller order, reports the first lookup failure before duplicate or
+topology errors, and executes valid selections in canonical Scene order.
+Both entries plan and reconstruct geometry once and publish at most one generation. Work/storage
 budgets and normal orientation are caller choices. Preparation borrows the original generation
 until publication, so a failure requires no Scene recovery or replacement value.
 Single-target triangulation/normal/tangent functions use this same engine. Polygon triangulation
@@ -23,17 +28,12 @@ separate operation.
 use baozi_core::ValidatedScene;
 use baozi_postprocess::{
     PostProcessControl, PostProcessReport, PostProcessRunError, TrianglePreparationOptions,
-    prepare_triangles,
+    prepare_scene_triangles,
 };
 
 fn prepare(scene: &mut ValidatedScene) -> Result<PostProcessReport, PostProcessRunError> {
-    let targets: Vec<_> = scene
-        .meshes()
-        .flat_map(|mesh| mesh.primitives().map(|primitive| primitive.id()))
-        .collect();
-    let report = prepare_triangles(
+    let report = prepare_scene_triangles(
         scene,
-        &targets,
         TrianglePreparationOptions::default(),
         PostProcessControl::default(),
     )?;
@@ -44,6 +44,10 @@ fn prepare(scene: &mut ValidatedScene) -> Result<PostProcessReport, PostProcessR
 
 After a changed success, use the report's output target IDs with the updated Scene.
 All selected targets receive the final generation, including targets whose geometry was unchanged.
+For whole-Scene preparation, a changed report includes retained points and lines as unchanged
+targets in that final generation. The constant-time `scene.topologies().has_surfaces()` query
+lets empty and point/line-only Scenes return unchanged between initial and final control,
+with zero work actions, allocation or canonical publication.
 On error, the original target IDs remain valid for the preserved Scene. Selected evidence owns typed
 target rows, Corner origins and Face offsets independently of both Scene lifetimes. Resource
 evidence copies scalar facts from the original admitted ledger snapshot, then releases its physical
@@ -78,8 +82,7 @@ The fixed dimensions appear directly in typed diagnostics.
 (`LedgerLimitsError<PostProcessDimension>`), runtime (`StoreRuntimeError<PostProcessDimension>`)
 or finalization (`StorePrepareError`). Typed source chains, available detailed `control_cause()`
 and any real `preparation_resources()` prefix survive source/runtime drop. Startup and fatal
-containment do not fabricate a terminal resource snapshot. The current direct source still requires
-integrated compilation and runtime qualification; no performance improvement is claimed here.
+containment do not fabricate a terminal resource snapshot. No performance improvement is claimed here.
 
 Tangent generation explicitly selects the Normal domain and Texcoord set/domain, preserving
 authored Tangents by default. The allocation-free Triangle UV Derivative v1 kernel generates

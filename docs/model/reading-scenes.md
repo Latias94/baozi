@@ -10,6 +10,12 @@ Start with `scene.meshes()` for reusable geometry or `scene.mesh_instances()` fo
 instance follows directly to its `mesh()` and `node()`. A logical mesh owns an ordered primitive
 range; it can contain different topologies and material bindings.
 
+`scene.topologies()` returns a `PrimitiveTopologies` set of the kinds present in actual primitive
+rows, including empty primitives. `contains(TopologyKind)` checks one kind, `has_surfaces()` checks
+for triangle lists, strips, fans or polygons, and `is_empty()` means there are no primitive rows.
+These queries are constant-time and allocate nothing. They describe topology presence rather than
+nonempty draw counts; an empty TriangleList still contributes TriangleList to the set.
+
 `primitive.topology()` describes the retained stream. Import does not silently triangulate polygons,
 strips, or fans. `polygon_face_sizes()` gives each polygon's number of corners. `indices()` returns
 `Option<&[u32]>`: absence denotes the validated implicit stream, and `Some(&[])` preserves an
@@ -56,25 +62,32 @@ to `TangentConventions::UNKNOWN`; conventions belong to that descriptor rather t
 default. The selected glTF profile declares an unknown construction algorithm and `SignInW` on each
 imported base Tangent attribute.
 
-## Selected triangle preparation
+## Triangle preparation
+
+`baozi::postprocess::prepare_scene_triangles` prepares an entire Scene in canonical order without
+collecting primitive IDs. It lowers surface topologies and applies the requested Normal/Tangent
+policies to surfaces. Points and lines retain their topology and authored fields. A Scene with no
+surfaces returns unchanged after control closure. Mixed Scenes use one atomic transaction, and
+unchanged selected primitives receive the final generation when another primitive changes.
 
 `baozi::postprocess::prepare_triangles` accepts a slice of current-generation primitive IDs and
 one finite request. `TriangleLowering::Lists` lowers polygons, strips and fans; optional
 `NormalOptions` and `TangentPolicy` then generate or preserve the requested fields. One admitted
-geometry reconstruction and central validation publish at most one new generation. Work and
+geometry reconstruction and its checked constructor publish at most one new generation. Work and
 storage caps come from `PostProcessBudgets::max_work_actions` and `storage_bytes`. Resource
 evidence exposes attempted/consumed work actions with its explicit `work_action_contract`;
-normal operations and bounded Copy chunks use `bounded-preparation-actions/v7`, with delegated
+normal operations and bounded Copy chunks use `typed-scene-preparation-actions/v15`, with delegated
 core/share/terminal units on the same ledger. Generated normal/tangent qualification and writes
 process at most eight vectors per action.
 Unchanged primitive indices copy at most 32 values per action from their sealed source span.
 New or remapped indices still qualify each value against its primitive-local vertex domain.
 The private constructor copies or projects immutable source values at their original width, then
-moves the output into immutable retained storage. Selected edits perform no second value replay;
-central validation still checks topology, descriptor shape and cross-table relations.
-Strictly ascending target IDs need no temporary selection table. Other multi-target requests
-use admitted sorting storage. Every target lookup runs in caller order before duplicate or
-topology checks; work evidence includes the actual discovery and inspection passes.
+moves the output into immutable retained storage. The Selected constructor owns changed geometry,
+profile and morph dependencies and shares unchanged domains. Read-only discovery can inspect
+strictly ascending target IDs without selection storage; changed explicit selections retain their
+actual sorting/mapping storage. Every explicit target lookup runs in caller order before duplicate
+or topology checks. Explicit point/line targets retain their unsupported-topology rejection;
+work evidence includes the actual discovery and inspection passes.
 Control-cost credits are separate from consumed actions. Duplicate/stale targets, unsupported
 dependencies, a later target's numerical failure or cancellation return the original immutable Scene.
 Consumed work never exceeds the supplied cap. Attempted-work evidence also retains the final

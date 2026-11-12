@@ -18,7 +18,7 @@ pub fn triangulate_primitive(
     let _span = tracing::info_span!("baozi.postprocess.triangulate").entered();
     crate::prepare::run(
         input,
-        &[target],
+        crate::prepare::Selection::Explicit(&[target]),
         crate::TrianglePreparationOptions::default(),
         control,
         crate::prepare::Invocation::Triangulation(target),

@@ -99,7 +99,7 @@ fn fixture() -> Fixture {
                 name: None,
             },
         ],
-        primitives: Vec::new(),
+        primitives: Vec::new().into(),
         attributes: Vec::new(),
         mesh_instances: vec![
             StoredMeshInstance {

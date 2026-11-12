@@ -398,7 +398,11 @@ fn denied_many_reader_storage_precedes_the_first_invalid_lookup() {
                     PostProcessDimension::ScratchBytes,
                     DimensionPolicy::reservable_bytes(0, 0, live),
                 )?;
-                let result = SelectedPrimitives::resolve(&scene, &[invalid, valid], active);
+                let result = SelectedPrimitives::resolve(
+                    &scene,
+                    Selection::Explicit(&[invalid, valid]),
+                    active,
+                );
                 assert!(matches!(
                     &result,
                     Err(PreparationCause::Runtime(StoreRuntimeError::Ledger(
@@ -522,11 +526,12 @@ pub(in crate::prepare) fn canonical_selection_failure(
     super::super::cleanup_tests::record(CleanupEvent::StartupScratch {
         bytes: startup.live_bytes(),
     });
-    let cause =
-        match operation.with_action_execution(|active| prepare(scene, targets, options, active)) {
-            Err(cause) => cause,
-            Ok(_) => panic!("the designated canonical preparation leaf must reject"),
-        };
+    let cause = match operation.with_action_execution(|active| {
+        prepare(scene, Selection::Explicit(targets), options, active)
+    }) {
+        Err(cause) => cause,
+        Ok(_) => panic!("the designated canonical preparation leaf must reject"),
+    };
     let mut invocation_error = None;
     let result = crate::scene_edit::finish_read_only(
         operation,
@@ -723,7 +728,8 @@ fn actual_many_semantic_lookup_error_completes_before_projection_without_cleanup
             let mut completed = (0, 0, 0);
             let mut polls_at_error = 0;
             let result = operation.with_action_execution(|active| {
-                let result = SelectedPrimitives::resolve(&scene, &targets, active);
+                let result =
+                    SelectedPrimitives::resolve(&scene, Selection::Explicit(&targets), active);
                 assert!(matches!(
                     &result,
                     Err(PreparationCause::Target(cause)) if *cause == expected_error

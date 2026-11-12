@@ -1,4 +1,4 @@
-//! Selected triangle preparation: lowering, normals, tangents, and one direct completion.
+//! Triangle preparation: lowering, normals, tangents, and one direct completion.
 
 #[cfg(test)]
 mod cancellation_tests;
@@ -28,7 +28,7 @@ use crate::{
 use baozi_core::__scene_integration::integration::{
     SceneEditEvidence, SceneGeometryReplacement, SceneTriangleOrigins,
 };
-use baozi_core::{PrimitiveId, ValidatedScene};
+use baozi_core::{PrimitiveId, TopologyKind, ValidatedScene};
 
 /// Prepare a generation-qualified selection atomically with explicit policies and limits.
 /// Source positions and all retained attributes remain borrowed until the one final transaction.
@@ -47,7 +47,76 @@ pub fn prepare_triangles(
 ) -> Result<PostProcessReport, PostProcessRunError> {
     #[cfg(feature = "tracing")]
     let _span = tracing::info_span!("baozi.postprocess.prepare_triangles").entered();
-    run(input, targets, options, control, Invocation::Preparation)
+    run(
+        input,
+        Selection::Explicit(targets),
+        options,
+        control,
+        Invocation::Preparation,
+    )
+}
+
+/// Prepare every surface primitive atomically in canonical Scene mesh/primitive order.
+/// Points and lines retain their topology and all authored fields, including normals and tangents.
+/// No target IDs are collected or resolved. Surfaces use the same policies and single transaction
+/// as [`prepare_triangles`]. A changed report includes every primitive's final-generation ID,
+/// including retained points and lines. Empty and non-surface Scenes finish unchanged.
+/// Their topology summary is checked in constant time between initial and final control,
+/// without data-sized work or allocation.
+/// Any returned error preserves the caller's original Scene and generation.
+#[allow(clippy::result_large_err)]
+#[inline(always)]
+pub fn prepare_scene_triangles(
+    input: &mut ValidatedScene,
+    options: TrianglePreparationOptions,
+    control: PostProcessControl,
+) -> Result<PostProcessReport, PostProcessRunError> {
+    #[cfg(feature = "tracing")]
+    let _span = tracing::info_span!("baozi.postprocess.prepare_scene_triangles").entered();
+    run(
+        input,
+        Selection::Scene,
+        options,
+        control,
+        Invocation::Preparation,
+    )
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Selection<'targets> {
+    Explicit(&'targets [PrimitiveId]),
+    Scene,
+}
+
+impl Selection<'_> {
+    fn prepares(
+        self,
+        topology: TopologyKind,
+        lowering: TriangleLowering,
+    ) -> Result<bool, PreparationCause> {
+        if matches!(self, Self::Scene)
+            && matches!(
+                topology,
+                TopologyKind::Points
+                    | TopologyKind::LineList
+                    | TopologyKind::LineStrip
+                    | TopologyKind::LineLoop
+            )
+        {
+            return Ok(false);
+        }
+        if !matches!(
+            topology,
+            TopologyKind::TriangleList
+                | TopologyKind::TriangleStrip
+                | TopologyKind::TriangleFan
+                | TopologyKind::Polygons
+        ) || lowering == TriangleLowering::Preserve && topology != TopologyKind::TriangleList
+        {
+            return Err(PreparationCause::UnsupportedTopology(topology));
+        }
+        Ok(true)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -207,13 +276,13 @@ impl From<crate::scene_edit::EditSemanticFailure> for PreparationFailure {
 #[inline(always)]
 pub(crate) fn run(
     input: &mut ValidatedScene,
-    targets: &[PrimitiveId],
+    selection: Selection<'_>,
     options: TrianglePreparationOptions,
     control: PostProcessControl,
     invocation: Invocation,
 ) -> Result<PostProcessReport, PostProcessRunError> {
     let mut host = lean::Host::new(control.into_runtime(), options.budgets.max_work_actions);
-    let inspected = host.inspect(&*input, targets, options);
+    let inspected = host.inspect(&*input, selection, options);
     let (control, prefix) = host.into_parts();
     #[cfg(test)]
     cleanup_tests::record(cleanup_tests::Event::PreparationPrefix {
@@ -221,7 +290,7 @@ pub(crate) fn run(
         consumed: prefix.consumed_work_actions(),
     });
     match inspected {
-        Ok(true) => run_canonical(input, targets, options, control, invocation, prefix),
+        Ok(true) => run_canonical(input, selection, options, control, invocation, prefix),
         result => {
             #[cfg(test)]
             if result.is_ok() {
@@ -268,7 +337,7 @@ pub(crate) fn run(
 #[allow(clippy::result_large_err)]
 fn run_canonical(
     input: &mut ValidatedScene,
-    targets: &[PrimitiveId],
+    selection: Selection<'_>,
     mut options: TrianglePreparationOptions,
     control: crate::operation::RuntimePostProcessControl,
     invocation: Invocation,
@@ -292,7 +361,7 @@ fn run_canonical(
         let mut body_cause = None;
         let mut result = execute_selected(
             input,
-            targets,
+            selection,
             options,
             control,
             plan,
@@ -333,7 +402,7 @@ fn run_canonical(
 #[allow(clippy::too_many_arguments, clippy::result_large_err)]
 fn execute_selected(
     source: &ValidatedScene,
-    targets: &[PrimitiveId],
+    selection: Selection<'_>,
     options: TrianglePreparationOptions,
     control: crate::operation::RuntimePostProcessControl,
     plan: crate::operation::runtime::RuntimePlan,
@@ -345,7 +414,7 @@ fn execute_selected(
         Err(cause) => return Err(EditFailure::invocation(cause, invocation_error)),
     };
     let prepared = operation.with_action_execution(|runtime| {
-        let prepared = input::prepare(source, targets, options, runtime)?;
+        let prepared = input::prepare(source, selection, options, runtime)?;
         #[cfg(test)]
         cleanup_tests::preparation_returned(&prepared);
         Ok::<_, PreparationCause>(prepared)
@@ -728,37 +797,48 @@ mod work_budget_tests {
 
     #[test]
     fn default_work_and_storage_budgets_publish_the_actual_quad_evidence() {
-        let mut scene = crate::test_fixtures::canonical_quad_scene();
-        let target = scene
-            .meshes()
-            .next()
-            .unwrap()
-            .primitives()
-            .next()
-            .unwrap()
-            .id();
-        let generation = scene.generation();
-        let result = prepare_triangles(
-            &mut scene,
-            &[target],
-            TrianglePreparationOptions::default(),
-            PostProcessControl::default(),
-        )
-        .unwrap();
-        assert_ne!(scene.generation(), generation);
-        assert_eq!(
-            result.disposition(),
-            crate::PostProcessRunDisposition::Changed
-        );
-        assert_eq!(result.geometry_preparation().unwrap().len(), 1);
-        let resources = result.resources();
-        assert_eq!(resources.current_live_bytes(), 0);
-        assert_eq!(resources.active_reservations(), 0);
-        assert!(
-            resources.attempted_work_actions() <= PostProcessBudgets::default().max_work_actions
-        );
-        assert!(resources.consumed_work_actions() <= resources.attempted_work_actions());
-        assert!(resources.published_outcome_evidence_members() > 0);
+        for whole_scene in [false, true] {
+            let mut scene = crate::test_fixtures::canonical_quad_scene();
+            let target = scene
+                .meshes()
+                .next()
+                .unwrap()
+                .primitives()
+                .next()
+                .unwrap()
+                .id();
+            let generation = scene.generation();
+            let result = if whole_scene {
+                prepare_scene_triangles(
+                    &mut scene,
+                    TrianglePreparationOptions::default(),
+                    PostProcessControl::default(),
+                )
+            } else {
+                prepare_triangles(
+                    &mut scene,
+                    &[target],
+                    TrianglePreparationOptions::default(),
+                    PostProcessControl::default(),
+                )
+            }
+            .unwrap();
+            assert_ne!(scene.generation(), generation);
+            assert_eq!(
+                result.disposition(),
+                crate::PostProcessRunDisposition::Changed
+            );
+            assert_eq!(result.geometry_preparation().unwrap().len(), 1);
+            let resources = result.resources();
+            assert_eq!(resources.current_live_bytes(), 0);
+            assert_eq!(resources.active_reservations(), 0);
+            assert!(
+                resources.attempted_work_actions()
+                    <= PostProcessBudgets::default().max_work_actions
+            );
+            assert!(resources.consumed_work_actions() <= resources.attempted_work_actions());
+            assert!(resources.published_outcome_evidence_members() > 0);
+        }
     }
 
     #[test]

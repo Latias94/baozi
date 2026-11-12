@@ -245,7 +245,8 @@ mod tests {
                     attributes: TableRange::new(6, 1),
                 }
                 .into(),
-            ],
+            ]
+            .into(),
             attributes: vec![
                 StoredAttribute {
                     tangent_conventions: None,
@@ -674,7 +675,8 @@ mod tests {
                     attributes: TableRange::new(0, 2),
                 }
                 .into(),
-            ],
+            ]
+            .into(),
             attributes: vec![
                 StoredAttribute {
                     semantic: StoredAttributeSemantic::Position,

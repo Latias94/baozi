@@ -150,7 +150,7 @@ pub use entity::{
 };
 pub use extension::{ExtensionSchemaId, ExtensionSchemaIdError};
 pub use format_id::{FormatId, FormatIdError, MAX_FORMAT_ID_LEN};
-pub use geometry::TopologyKind;
+pub use geometry::{PrimitiveTopologies, TopologyKind};
 pub use identity::AnimationClipId;
 pub use identity::SceneGenerationId;
 pub use identity::{

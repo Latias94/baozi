@@ -238,7 +238,7 @@ impl<'a> GeometrySpacePlan<'a> {
         let c = self.capacities;
         let mut output = GeometryStorage {
             logical_meshes: allocate(c[0])?,
-            primitives: allocate(c[1])?,
+            primitives: super::super::geometry::PrimitiveTable::allocate(c[1])?,
             attributes: allocate(c[2])?,
             mesh_instances: allocate(c[3])?,
             names: allocate(c[4])?,

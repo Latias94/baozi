@@ -190,7 +190,7 @@ fn complete_projection_source_qualification_is_cancellable_before_observing_disc
     let plans = geometry_capacities([0, 0, 0, 0, 0, 3, 0, 0, 0]).unwrap();
     let mut storage = GeometryStorage {
         logical_meshes: allocate::<_, u64>(plans[MESHES]).unwrap(),
-        primitives: allocate::<_, u64>(plans[PRIMITIVES]).unwrap(),
+        primitives: allocate::<_, u64>(plans[PRIMITIVES]).unwrap().into(),
         attributes: allocate::<_, u64>(plans[ATTRIBUTES]).unwrap(),
         mesh_instances: allocate::<_, u64>(plans[INSTANCES]).unwrap(),
         names: allocate::<_, u64>(plans[NAMES]).unwrap(),

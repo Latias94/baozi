@@ -6,6 +6,8 @@ deformation and animation data, math, coordinate conventions, and validation.
 Bounded snapshots support test and debug evidence.
 Explicit base-pose world-transform tables and instance/Scene bounds queries provide read-only
 spatial results with generation checks, work/allocation limits, and cancellation.
+`scene.topologies()` returns the actual topology kinds, including empty primitives, in constant
+time. Its `contains` and `has_surfaces` queries need no traversal or allocation.
 
 This is the canonical-model layer. Applications normally use its types through
 the [baozi facade](https://github.com/Latias94/baozi/blob/main/crates/baozi/README.md). Scene construction, validation proofs, and

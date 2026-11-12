@@ -114,7 +114,7 @@ fn external_conventions(source: &mut GeometryStorage, basis: &str) -> StoredTang
 fn geometry(tangent: bool) -> GeometryStorage {
     let mut source = GeometryStorage {
         logical_meshes: Vec::new(),
-        primitives: Vec::new(),
+        primitives: Vec::new().into(),
         attributes: Vec::new(),
         mesh_instances: vec![StoredMeshInstance {
             owner_node: StoredNodeIndex(1),
@@ -298,7 +298,8 @@ fn geometry(tangent: bool) -> GeometryStorage {
             attributes: TableRange::new(target_end, source.attributes.len() - target_end),
         }
         .into(),
-    ];
+    ]
+    .into();
     let mesh_name = name(&mut source, "mesh α");
     source.logical_meshes.push(StoredLogicalMesh {
         primitives: TableRange::new(0, 3),

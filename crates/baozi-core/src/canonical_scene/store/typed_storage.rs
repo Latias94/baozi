@@ -311,7 +311,7 @@ pub(super) struct StoredMeshInstance {
 /// One immutable geometry owner; every scalar lane remains contiguous and directly borrowable.
 pub(super) struct GeometryStorage {
     pub(super) logical_meshes: Vec<StoredLogicalMesh>,
-    pub(super) primitives: Vec<StoredPrimitive>,
+    pub(super) primitives: geometry::PrimitiveTable,
     pub(super) attributes: Vec<StoredAttribute>,
     pub(super) mesh_instances: Vec<StoredMeshInstance>,
     pub(super) names: Vec<u8>,
