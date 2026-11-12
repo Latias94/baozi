@@ -227,6 +227,7 @@ impl DeformationConstruction<'_, '_> {
                 .map_err(|_| TypedStorageBuildError::Invariant)?,
         };
         let mut storage = builder.allocate()?;
+        let rows = self.shape.row_counts();
         for (index, &skin) in self.input.skins().iter().enumerate() {
             builder.write_skin(
                 &mut storage,
@@ -237,7 +238,7 @@ impl DeformationConstruction<'_, '_> {
             )?;
         }
         let definition_count = self.input.morph_target_definitions().len() as u32;
-        for logical_mesh in 0..self.geometry.logical_meshes.len() {
+        for logical_mesh in 0..rows[LOGICAL_MORPHS] as usize {
             let authored = self.input.logical_meshes().get(logical_mesh).copied();
             let expected_offset = storage.morph_definitions.len() as u32;
             let weights_start = storage.morph_weights.len();
@@ -373,7 +374,7 @@ impl DeformationConstruction<'_, '_> {
                 })
                 .map_err(TypedStorageBuildError::Control)?;
         }
-        for primitive in 0..self.geometry.primitives.len() {
+        for primitive in 0..rows[PRIMITIVES] as usize {
             builder.write_primitive(
                 &mut storage,
                 primitive,
@@ -381,7 +382,7 @@ impl DeformationConstruction<'_, '_> {
                 &mut control,
             )?;
         }
-        for instance in 0..self.geometry.mesh_instances.len() {
+        for instance in 0..rows[MESH_INSTANCES] as usize {
             let authored = self.input.mesh_instances().get(instance).copied();
             let weight_start = storage.morph_weights.len();
             write(

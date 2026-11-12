@@ -58,6 +58,7 @@ enum Table {
 #[derive(Debug, Clone, Copy)]
 enum Input {
     Omitted,
+    ExplicitDefaults,
     StaticOmitted,
     Mixed(u8),
     SkinOnly,
@@ -233,6 +234,11 @@ impl Format for IndependentFormat {
         let mut primitive_count = 0;
         let mut instance_count = 0;
         match self.0 {
+            Input::ExplicitDefaults => {
+                logical_count = 2;
+                primitive_count = 3;
+                instance_count = 3;
+            }
             Input::Mixed(mask) => {
                 logical_count = if mask & 1 != 0 { 2 } else { 0 };
                 primitive_count = if mask & 2 != 0 { 3 } else { 0 };
@@ -431,7 +437,8 @@ fn assert_semantic_rejection(input: Input, detail: SceneValidationError, phase: 
 }
 
 #[test]
-fn omitted_tables_write_every_final_geometry_aligned_row_through_both_submission_entries() {
+fn omitted_tables_keep_logical_defaults_through_both_submission_entries() {
+    let explicit = snapshot(&import(Input::ExplicitDefaults));
     for input in [Input::Omitted, Input::StaticOmitted] {
         let report = import(input);
         let scene = report.scene();
@@ -467,6 +474,8 @@ fn omitted_tables_write_every_final_geometry_aligned_row_through_both_submission
             assert_document_source(scene, instance.metadata_owner());
         }
         let snapshot = snapshot(&report);
+        assert_eq!(snapshot.digest(), explicit.digest());
+        assert_eq!(snapshot.preview(), explicit.preview());
         for (prefix, count) in [
             ("logical_morph[", 2),
             ("primitive_deformation[", 3),

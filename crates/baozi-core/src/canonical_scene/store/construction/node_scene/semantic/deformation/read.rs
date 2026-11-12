@@ -40,8 +40,7 @@ impl<'scene> NodeSceneDeformationTables<'scene> {
     ) -> NodeSceneSemanticResult<NodeSceneDeformationLogicalMorph<'scene>> {
         let logical = self
             .storage
-            .logical_morphs
-            .get(row)
+            .logical_morph(self.geometry, row)
             .ok_or_else(|| invariant("logical-morph row is outside its actual table"))?;
         record_row_read();
         let definitions = borrow_range(logical.definitions, &self.storage.morph_definitions)?;
@@ -77,10 +76,10 @@ impl<'scene> NodeSceneDeformationTables<'scene> {
         self,
         row: usize,
     ) -> NodeSceneSemanticResult<NodeSceneDeformationPrimitive<'scene>> {
-        let primitive =
-            self.storage.primitives.get(row).ok_or_else(|| {
-                invariant("deformation primitive row is outside its actual table")
-            })?;
+        let primitive = self
+            .storage
+            .primitive(self.geometry, row)
+            .ok_or_else(|| invariant("deformation primitive row is outside its actual table"))?;
         record_row_read();
         let targets = borrow_range(primitive.morph_targets, &self.storage.morph_targets)?;
         let influences = primitive
@@ -186,8 +185,7 @@ impl<'scene> NodeSceneDeformationTables<'scene> {
     ) -> NodeSceneSemanticResult<NodeSceneDeformationMeshInstance<'scene>> {
         let instance = self
             .storage
-            .mesh_instances
-            .get(row)
+            .mesh_instance(self.geometry, row)
             .ok_or_else(|| invariant("deformation instance row is outside its actual table"))?;
         record_row_read();
         Ok(NodeSceneDeformationMeshInstance {

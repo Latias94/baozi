@@ -155,6 +155,7 @@ impl<'scene> NodeSceneSemanticView<'scene> {
         let geometry = geometry::NodeSceneGeometryTables::new(scene.read_geometry());
         let deformation = deformation::NodeSceneDeformationTables::new(
             scene.read_deformation(),
+            scene.read_geometry(),
             nodes.authored_node_count(),
         );
         let animation = animation::NodeSceneAnimationTables::new(
@@ -257,7 +258,7 @@ impl<'scene> NodeSceneSemanticView<'scene> {
     }
 
     pub(in crate::canonical_scene::store) fn logical_morph_count(&self) -> usize {
-        self.deformation.storage.logical_morphs.len()
+        self.deformation.logical_morph_count()
     }
 
     pub(in crate::canonical_scene::store) fn morph_definition_count(&self) -> usize {
@@ -265,7 +266,7 @@ impl<'scene> NodeSceneSemanticView<'scene> {
     }
 
     pub(in crate::canonical_scene::store) fn primitive_deformation_count(&self) -> usize {
-        self.deformation.storage.primitives.len()
+        self.deformation.primitive_count()
     }
 
     pub(in crate::canonical_scene::store) fn morph_target_count(&self) -> usize {

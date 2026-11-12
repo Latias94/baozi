@@ -239,6 +239,17 @@ tuple. An explicit empty sparse stream or weight override retains its presence. 
 payload ranges are independent of Scene generations; public lookup qualifies identities at the
 Scene boundary. No deformation directory, scalar codec, or record rewrite is retained.
 
+When all five deformation authoring collections are empty, all seventeen stored columns remain
+empty. This is the existing owner's implicit default value, with no stored flag, geometry count
+mirror or additional owner. Concrete lookups bind the same Scene's actual geometry and return
+default logical-morph, primitive and instance views only for valid geometry indices. The three
+geometry-sized default row backings and their writer/relation actions are absent. Logical readers,
+cursors and snapshots retain their original geometry-sized rows, zero ranges and presence values.
+Every other storage value retains explicit alignment; independently omitted collections in a
+nonempty authoring batch still produce their complete defaults. Animation target-width errors
+and Selected dependencies use the same geometry-bound lookup. Full destination closure, actual
+profile owner addresses, independent physical sharing and payload-first release remain.
+
 Animation uses one retained owner for clip/channel rows, f64 key times, f32 values and cubic
 derivatives, and UTF-8 names. A closed target identifies a logical node or mesh instance; no
 separate scalar tag, target-context reference, or cached key/width field duplicates those facts.
@@ -617,9 +628,10 @@ revalidate their Matrix/TRS payloads. Space still qualifies actual converted res
 source/destination correspondence.
 
 Deformation measurements bind original input, actual geometry and the original node map. Empty
-logical/primitive/instance slices independently omit their tables; the one writer emits aligned
-final default rows, while nonempty wrong cardinalities reject. Import and OBJ no longer allocate
-three temporary default descriptor tables. Local name/matrix/weight/CSR/sparse checks belong to
+logical/primitive/instance slices independently omit their tables. A globally empty batch retains
+implicit defaults as described above; a nonempty batch's writer emits aligned final defaults for
+its omitted collections. Nonempty wrong cardinalities reject. Import and OBJ allocate no temporary
+default descriptor tables. Local name/matrix/weight/CSR/sparse checks belong to
 actual writes; destination relations retain real permutation marks and per-logical-mesh palette
 maxima, including original error locations. Every instance checks its selected skin. Missing morph
 base attributes, including empty sparse deltas, retain a typed public failure.

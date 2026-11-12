@@ -1528,6 +1528,107 @@ fn nonfinite_morph_coordinates_use_actual_definitions_and_invalid_shape_stays_ty
 }
 
 #[test]
+fn nonfinite_implicit_morph_samples_keep_target_errors_before_shape_and_scalar_errors() {
+    with_fixture(|_, mapping, geometry, _| {
+        let deformation = DeformationConstruction::measure(
+            DeformationAuthoringBatch::empty(),
+            geometry,
+            mapping,
+            SceneValidationLimits::default(),
+            &mut AuthoringControl,
+        )
+        .unwrap()
+        .build(&mut Control::default())
+        .unwrap()
+        .0;
+        assert!(deformation.logical_morphs.is_empty());
+        assert!(deformation.primitives.is_empty());
+        assert!(deformation.mesh_instances.is_empty());
+        assert_eq!(geometry.mesh_instances.len(), 2);
+        let clips = [clip(7, 0, 1), clip(11, 1, 2)];
+        let finite = [-0.0, 1.0];
+        for mesh_instance in [1, 2] {
+            for part in [
+                AnimationSamplePart::Values,
+                AnimationSamplePart::InTangents,
+                AnimationSamplePart::OutTangents,
+            ] {
+                for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                    let nonfinite = [-0.0, value];
+                    let channels = [
+                        channel(
+                            3,
+                            AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(0)),
+                            &[0.0],
+                            &[0.0; 3],
+                        ),
+                        channel(
+                            17,
+                            AnimationTargetAuthoring::NodeScale(NodeLocalId::new(2)),
+                            &[0.0],
+                            &[1.0; 3],
+                        ),
+                        AnimationChannelAuthoring::new(
+                            29,
+                            AnimationTargetAuthoring::MeshInstanceMorphWeights(mesh_instance),
+                            AnimationInterpolation::CubicSpline,
+                            AnimationExtrapolation::Repeat,
+                            AnimationExtrapolation::Linear,
+                            &[0.0, 1.0],
+                            if part == AnimationSamplePart::Values {
+                                &nonfinite
+                            } else {
+                                &finite
+                            },
+                            Presence::Present(if part == AnimationSamplePart::InTangents {
+                                &nonfinite
+                            } else {
+                                &finite
+                            }),
+                            Presence::Present(if part == AnimationSamplePart::OutTangents {
+                                &nonfinite
+                            } else {
+                                &finite
+                            }),
+                        ),
+                    ];
+                    let result = measure(AnimationAuthoringBatch::new(&clips, &channels)).build(
+                        mapping,
+                        geometry,
+                        &deformation,
+                        &mut Control::default(),
+                    );
+                    if mesh_instance == 1 {
+                        assert!(matches!(
+                            result,
+                            Err(AnimationStorageBuildError::Semantic(
+                                AnimationAuthoringSemanticError::MorphTargetWidthZero {
+                                    clip: 1,
+                                    channel: 1,
+                                    mesh_instance: 1,
+                                }
+                            ))
+                        ));
+                    } else {
+                        assert!(matches!(
+                            result,
+                            Err(AnimationStorageBuildError::Semantic(
+                                AnimationAuthoringSemanticError::MeshInstanceTargetOutOfRange {
+                                    clip: 1,
+                                    channel: 1,
+                                    mesh_instance: 2,
+                                    mesh_instance_count: 2,
+                                }
+                            ))
+                        ));
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[test]
 fn scalar_denial_precedes_observation_and_semantic_failure_completes_its_action() {
     let source = [1.0, f32::NAN, 3.0];
     let input = channel(

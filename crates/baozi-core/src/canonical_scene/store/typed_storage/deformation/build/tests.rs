@@ -655,33 +655,41 @@ fn empty_deformation_has_seventeen_empty_capacities_and_only_its_initialized_hea
             .build(&node_map, &mut Control::default())
             .unwrap()
             .0;
-    let construction = DeformationConstruction::measure(
-        DeformationAuthoringBatch::empty(),
-        &geometry,
-        &node_map,
-        limits,
-        &mut authoring,
-    )
-    .unwrap();
-    let plan = construction.shape;
-    assert_eq!(
-        plan.capacities()
-            .unwrap()
-            .map(|capacity| capacity.desired_capacity()),
-        [0; 17]
-    );
-    assert_eq!(plan.work().unwrap(), 0);
-    assert_eq!(
-        plan.canonical_bytes().unwrap(),
-        std::mem::size_of::<DeformationStorage>() as u64
-    );
-    let mut control = Control::default();
-    let storage = construction.build(&mut control).unwrap().0;
-    assert_eq!(control.completed, 0);
-    assert_eq!(
-        DeformationStorageShape::for_storage(&storage).unwrap(),
-        plan
-    );
+    fn check(geometry: &GeometryStorage, node_map: &[u32]) {
+        let limits = SceneValidationLimits::default();
+        let mut authoring = AuthoringControl::default();
+        let construction = DeformationConstruction::measure(
+            DeformationAuthoringBatch::empty(),
+            geometry,
+            node_map,
+            limits,
+            &mut authoring,
+        )
+        .unwrap();
+        let plan = construction.shape;
+        assert_eq!(
+            plan.capacities()
+                .unwrap()
+                .map(|capacity| capacity.desired_capacity()),
+            [0; 17]
+        );
+        assert_eq!(plan.work().unwrap(), 0);
+        assert_eq!(
+            plan.canonical_bytes().unwrap(),
+            std::mem::size_of::<DeformationStorage>() as u64
+        );
+        let mut control = Control::default();
+        let (storage, backing, allocations) = construction.build(&mut control).unwrap();
+        assert!(storage.is_implicit_default());
+        assert_eq!((backing, allocations), (0, 0));
+        assert_eq!(control.completed, 0);
+        assert_eq!(
+            DeformationStorageShape::for_storage(&storage).unwrap(),
+            plan
+        );
+    }
+    check(&geometry, &node_map);
+    with_fixture(|geometry, node_map, _| check(geometry, node_map));
 }
 
 #[test]

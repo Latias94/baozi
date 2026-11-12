@@ -67,18 +67,23 @@ impl<'input, 'tables> DeformationConstruction<'input, 'tables> {
             geometry.mesh_instances.len(),
             input.mesh_instances().len(),
         )?;
+        let implicit_default = input.skins().is_empty()
+            && input.morph_target_definitions().is_empty()
+            && input.logical_meshes().is_empty()
+            && input.primitives().is_empty()
+            && input.mesh_instances().is_empty();
         let mut facts = Measurement {
             rows: [
                 count(input.skins().len(), "skins")?,
-                logical_count,
+                if implicit_default { 0 } else { logical_count },
                 count(
                     input.morph_target_definitions().len(),
                     "morph target definitions",
                 )?,
-                primitive_count,
+                if implicit_default { 0 } else { primitive_count },
                 0,
                 0,
-                instance_count,
+                if implicit_default { 0 } else { instance_count },
             ],
             payloads: [0; 10],
             correction_count: 0,

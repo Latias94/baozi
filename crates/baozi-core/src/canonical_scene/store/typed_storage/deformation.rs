@@ -7,7 +7,7 @@ use crate::canonical_scene::store::production::input::deformation::MorphTargetId
 use crate::deform::{MorphDeltaSemantic, SkinMatrixSpaces};
 use crate::math::Mat4;
 
-use super::{StoredLogicalMeshIndex, StoredNodeIndex, TableRange, TextRange};
+use super::{GeometryStorage, StoredLogicalMeshIndex, StoredNodeIndex, TableRange, TextRange};
 
 pub(in crate::canonical_scene::store) mod build;
 pub(in crate::canonical_scene::store) mod construction;
@@ -39,7 +39,7 @@ pub(in crate::canonical_scene::store) struct StoredSkin {
     pub(in crate::canonical_scene::store) matrix_spaces: SkinMatrixSpaces,
 }
 
-/// Row order is exactly the geometry logical-mesh order, including empty morph domains.
+/// Explicit row order is geometry logical-mesh order, including empty morph domains.
 #[derive(Debug, Clone, Copy)]
 pub(in crate::canonical_scene::store) struct StoredLogicalMorph {
     pub(in crate::canonical_scene::store) definitions: TableRange<StoredMorphDefinition>,
@@ -62,7 +62,7 @@ pub(in crate::canonical_scene::store) struct StoredInfluenceRows {
     pub(in crate::canonical_scene::store) influences: TableRange<u32>,
 }
 
-/// Row order is exactly the geometry primitive order. Some(empty) is distinct from None.
+/// Explicit row order is geometry primitive order. Some(empty) is distinct from None.
 #[derive(Debug, Clone, Copy)]
 pub(in crate::canonical_scene::store) struct StoredPrimitiveDeformation {
     pub(in crate::canonical_scene::store) influences: Option<StoredInfluenceRows>,
@@ -95,7 +95,7 @@ pub(in crate::canonical_scene::store) struct StoredMorphDelta {
     pub(in crate::canonical_scene::store) payload: StoredMorphDeltaPayload,
 }
 
-/// Row order is exactly the geometry mesh-instance order. An authored empty override is
+/// Explicit row order is geometry mesh-instance order. An authored empty override is
 /// Some(empty), independently of whether a skin is selected.
 #[derive(Debug, Clone, Copy)]
 pub(in crate::canonical_scene::store) struct StoredMeshInstanceDeformation {
@@ -105,6 +105,7 @@ pub(in crate::canonical_scene::store) struct StoredMeshInstanceDeformation {
 
 /// Seven row tables and ten compact payload buffers, admitted and retained together.
 /// Storage drops before the enclosing retained-storage reservation; there is no nested owner.
+/// All seventeen columns empty represent default deformation for the Scene's actual geometry.
 pub(in crate::canonical_scene::store) struct DeformationStorage {
     pub(in crate::canonical_scene::store) skins: Vec<StoredSkin>,
     pub(in crate::canonical_scene::store) logical_morphs: Vec<StoredLogicalMorph>,
@@ -125,4 +126,74 @@ pub(in crate::canonical_scene::store) struct DeformationStorage {
     pub(in crate::canonical_scene::store) morph_weights: Vec<f32>,
     pub(in crate::canonical_scene::store) morph_values: Vec<f32>,
     pub(in crate::canonical_scene::store) morph_sparse_indices: Vec<u32>,
+}
+
+impl DeformationStorage {
+    pub(in crate::canonical_scene::store) fn is_implicit_default(&self) -> bool {
+        self.skins.is_empty()
+            && self.logical_morphs.is_empty()
+            && self.morph_definitions.is_empty()
+            && self.primitives.is_empty()
+            && self.morph_targets.is_empty()
+            && self.morph_deltas.is_empty()
+            && self.mesh_instances.is_empty()
+            && self.joints.is_empty()
+            && self.inverse_bind_matrices.is_empty()
+            && self.names.is_empty()
+            && self.influence_vertex_offsets.is_empty()
+            && self.influence_joints.is_empty()
+            && self.influence_weights.is_empty()
+            && self.influence_source_orders.is_empty()
+            && self.morph_weights.is_empty()
+            && self.morph_values.is_empty()
+            && self.morph_sparse_indices.is_empty()
+    }
+
+    pub(in crate::canonical_scene::store) fn logical_morph(
+        &self,
+        geometry: &GeometryStorage,
+        index: usize,
+    ) -> Option<StoredLogicalMorph> {
+        geometry.logical_meshes.get(index)?;
+        if self.is_implicit_default() {
+            Some(StoredLogicalMorph {
+                definitions: TableRange::new(0, 0),
+                default_weights: TableRange::new(0, 0),
+            })
+        } else {
+            self.logical_morphs.get(index).copied()
+        }
+    }
+
+    pub(in crate::canonical_scene::store) fn primitive(
+        &self,
+        geometry: &GeometryStorage,
+        index: usize,
+    ) -> Option<StoredPrimitiveDeformation> {
+        geometry.primitives.get(index)?;
+        if self.is_implicit_default() {
+            Some(StoredPrimitiveDeformation {
+                influences: None,
+                morph_targets: TableRange::new(0, 0),
+            })
+        } else {
+            self.primitives.get(index).copied()
+        }
+    }
+
+    pub(in crate::canonical_scene::store) fn mesh_instance(
+        &self,
+        geometry: &GeometryStorage,
+        index: usize,
+    ) -> Option<StoredMeshInstanceDeformation> {
+        geometry.mesh_instances.get(index)?;
+        if self.is_implicit_default() {
+            Some(StoredMeshInstanceDeformation {
+                skin: None,
+                morph_weights: None,
+            })
+        } else {
+            self.mesh_instances.get(index).copied()
+        }
+    }
 }

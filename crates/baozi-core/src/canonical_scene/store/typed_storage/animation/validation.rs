@@ -355,8 +355,7 @@ fn target_shape(
                 mesh_instance_count: geometry.mesh_instances.len(),
             })?;
     deformation
-        .mesh_instances
-        .get(index)
+        .mesh_instance(geometry, index)
         .ok_or(Kind::Invariant)?;
     let logical_mesh = usize::try_from(instance_row.logical_mesh.0).map_err(|_| Kind::Invariant)?;
     geometry
@@ -364,8 +363,7 @@ fn target_shape(
         .get(logical_mesh)
         .ok_or(Kind::Invariant)?;
     let logical = deformation
-        .logical_morphs
-        .get(logical_mesh)
+        .logical_morph(geometry, logical_mesh)
         .ok_or(Kind::Invariant)?;
     let definitions = logical
         .definitions

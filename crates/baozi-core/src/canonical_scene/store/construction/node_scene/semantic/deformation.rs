@@ -1,12 +1,14 @@
 //! Direct semantic views over the accepted typed deformation owner.
 //!
-//! Random reads borrow one row and its checked ranges. Exhaustive traversal additionally
-//! checks phase ordering and row exhaustion; payload cursors project one item at a time.
+//! Random reads resolve one row and borrow its checked payload ranges. Exhaustive traversal
+//! checks phase ordering and logical row exhaustion; payload cursors project one item at a time.
 
 use crate::canonical_scene::store::typed_storage::deformation::{
     DeformationStorage, StoredMorphDeltaPayload, StoredSkin,
 };
-use crate::canonical_scene::store::typed_storage::{StoredNodeIndex, TableRange, TextRange};
+use crate::canonical_scene::store::typed_storage::{
+    GeometryStorage, StoredNodeIndex, TableRange, TextRange,
+};
 use crate::deform::{MorphDeltaSemantic, SkinMatrixSpaces};
 use crate::math::{Mat4, Vec3};
 
@@ -42,22 +44,37 @@ fn record_row_read() {
     ROWS_READ.with(|count| count.set(count.get() + 1));
 }
 
-/// The actual deformation owner and the public node bound derived from the same Scene.
+/// The actual deformation and geometry owners and public node bound from the same Scene.
 #[derive(Clone, Copy)]
 pub(in crate::canonical_scene::store) struct NodeSceneDeformationTables<'scene> {
     pub(super) storage: &'scene DeformationStorage,
+    geometry: &'scene GeometryStorage,
     source_node_count: usize,
 }
 
 impl<'scene> NodeSceneDeformationTables<'scene> {
     pub(in crate::canonical_scene::store) const fn new(
         storage: &'scene DeformationStorage,
+        geometry: &'scene GeometryStorage,
         source_node_count: usize,
     ) -> Self {
         Self {
             storage,
+            geometry,
             source_node_count,
         }
+    }
+
+    pub(in crate::canonical_scene::store) fn logical_morph_count(self) -> usize {
+        self.geometry.logical_meshes.len()
+    }
+
+    pub(in crate::canonical_scene::store) fn primitive_count(self) -> usize {
+        self.geometry.primitives.len()
+    }
+
+    pub(in crate::canonical_scene::store) fn mesh_instance_count(self) -> usize {
+        self.geometry.mesh_instances.len()
     }
 
     pub(super) fn into_cursor(self) -> NodeSceneDeformationCursor<'scene> {

@@ -20,6 +20,13 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or declare performance completion from instruction counts alone. A failed performance criterion remains unfinished work; it is not silently converted into a passing average.
 
+**Performance target update, 2026-11-12:** The user tightens the latency objective to
+Baozi/Assimp **at most 1.2** for every existing timed lane, replacing the previous 3x engineering
+checkpoint. Retain two complete same-host 14-case/110-lane rounds, the pinned 6.0.6 controls,
+precision, fields, output and timing boundaries. Report absolute medians and before/after changes,
+not threshold counts alone. The separate same-method whole-child RSS limit remains 3x; the user
+has not changed that memory criterion. Historical 3x results below keep their original meaning.
+
 **Active architectural follow-up, 2026-11-11:** The user delegates deciding which ordinary session,
 account, record, preflight, validation and terminal-evidence responsibilities should remain, including
 breaking replacement. The [ordinary Scene session plan](2026-11-11-1800-refactor-ordinary-scene-session-plan.md)
@@ -98,7 +105,7 @@ See `docs/reviews/2026-11-10-depth-assimp-606-baseline.md` for source identities
 
 - Every accepted format slice has literal source-to-reader expectations plus the relevant explicit-operation handoff; the old general `Unverified` maturity label is not substituted for this finite evidence.
 - One external format crate parses real bytes, exercises a scalar typed option and nested host IO, and produces usable owned output against both local public dependencies and extracted package artifacts.
-- Adopt the previous 3x engineering checkpoint for the **new same-host 6.0.6 comparison**: every admitted import/preparation/extraction/pipeline lane has a Baozi median at most 3x its control, independently checked in two completed rounds. This is a development target, not a user-promised ratio or release authorization.
+- Following the user's 2026-11-12 refinement, every admitted import/preparation/extraction/pipeline lane in the **same-host 6.0.6 comparison** has a Baozi median at most **1.2x** its control, independently checked in two completed rounds. Report each engine's absolute median and the remaining difference. This is a development target, not release authorization.
 - Every selected memory/pipeline case in the final same-method Darwin whole-child observation has a median ratio at most 3x. Heap attribution is required only to explain a remaining breach or an otherwise unexplained increase; it is not another mandatory campaign.
 - A runtime refactor is retained only when its targeted ordinary import/pipeline improvement exceeds observed dispersion in both rounds and affected lanes show no unexplained time or memory regression. Report absolute times and IQRs for short endpoints; unresolved noise remains unresolved.
 - The full existing 14-case/110-lane comparison is run for the final source, including the separately built F64 PLY control. Intermediate changes use affected subsets. Historical Windows/GNU gaps and platform release qualification remain distinct work.
@@ -248,7 +255,7 @@ The current machine is available for normal parallel builds and tests, as direct
 That does not justify concurrent retained measurements; isolated timing prevents interference from changing the result being optimized.
 Rust 1.95.0 remains the qualification toolchain while the default local toolchain is newer.
 
-The 3x checkpoint is retained as an engineering target, not interpreted as exact parity.
+The 1.2x latency target supersedes the earlier 3x checkpoint; the RSS criterion remains separate.
 If the target is not met after the named refactors, U9 remains incomplete and attribution continues within the same four-format scope.
 No fallback target is created by averaging lanes or dropping work.
 

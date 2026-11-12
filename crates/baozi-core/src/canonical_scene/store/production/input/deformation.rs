@@ -304,9 +304,9 @@ impl<'a> SkinAuthoring<'a> {
 
 /// Borrowed deformation-domain input aligned with geometry table order.
 ///
-/// `logical_meshes`, `primitives`, and `mesh_instances` have exact one-to-one
-/// cardinality with the corresponding validated geometry tables. Skins are a
-/// separate scene-level table addressed by [`SkinLocalId`].
+/// Each of `logical_meshes`, `primitives`, and `mesh_instances` is either omitted or has exact
+/// one-to-one cardinality with the corresponding geometry table. Omitted collections supply
+/// defaults. Skins are a separate Scene-level table addressed by [`SkinLocalId`].
 #[derive(Debug, Clone, Copy)]
 pub struct DeformationAuthoringBatch<'a> {
     skins: &'a [SkinAuthoring<'a>],
@@ -317,11 +317,8 @@ pub struct DeformationAuthoringBatch<'a> {
 }
 
 impl<'a> DeformationAuthoringBatch<'a> {
-    /// Creates a batch for a Scene whose geometry-aligned tables are also empty.
-    ///
-    /// Geometry with logical meshes, primitives, or mesh instances still requires
-    /// one explicit deformation row per corresponding geometry row, even when
-    /// every deformation payload is absent.
+    /// Supplies default deformation for the Scene's geometry without storing aligned default rows.
+    /// When any collection is authored, independently omitted collections retain their defaults.
     pub const fn empty() -> Self {
         Self::new(&[], &[], &[], &[], &[])
     }

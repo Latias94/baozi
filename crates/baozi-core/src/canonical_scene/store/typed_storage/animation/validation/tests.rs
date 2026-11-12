@@ -513,6 +513,68 @@ fn morph_width_comes_from_the_target_instances_actual_logical_mesh_definitions()
 }
 
 #[test]
+fn implicit_deformation_keeps_finite_morph_target_errors_and_node_relations() {
+    let mut fixture = fixture();
+    fixture.deformation.logical_morphs.clear();
+    fixture.deformation.morph_definitions.clear();
+    fixture.deformation.mesh_instances.clear();
+    fixture.deformation.morph_weights.clear();
+    for mesh_instance in [0, 1, 2] {
+        fixture.storage.channels[2].target =
+            StoredAnimationTarget::MeshInstanceMorphWeights(StoredMeshInstanceIndex(mesh_instance));
+        let error = fixture
+            .validate(&mut Control::default())
+            .unwrap()
+            .unwrap_err();
+        let kind = if mesh_instance < 2 {
+            AnimationRelationErrorKind::MorphTargetWidthZero { mesh_instance }
+        } else {
+            AnimationRelationErrorKind::MeshInstanceTargetOutOfRange {
+                mesh_instance,
+                mesh_instance_count: 2,
+            }
+        };
+        assert_eq!(
+            error,
+            AnimationRelationError {
+                clip: 0,
+                channel: 2,
+                kind,
+            }
+        );
+        let clips = authored_clips(&fixture.storage);
+        let channels = authored_channels(&fixture.storage);
+        let error = error
+            .into_authoring(AnimationAuthoringBatch::new(&clips, &channels))
+            .unwrap();
+        if mesh_instance < 2 {
+            assert!(matches!(
+                error,
+                AnimationAuthoringSemanticError::MorphTargetWidthZero {
+                    clip: 0,
+                    channel: 2,
+                    mesh_instance: actual,
+                } if actual == mesh_instance
+            ));
+        } else {
+            assert!(matches!(
+                error,
+                AnimationAuthoringSemanticError::MeshInstanceTargetOutOfRange {
+                    clip: 0,
+                    channel: 2,
+                    mesh_instance: 2,
+                    mesh_instance_count: 2,
+                }
+            ));
+        }
+    }
+    fixture.storage.clips.truncate(1);
+    fixture.storage.clips[0].channels = TableRange::new(0, 2);
+    fixture.storage.channels.truncate(2);
+    assert_eq!(fixture.validate(&mut Control::default()), Ok(Ok(true)));
+}
+
+#[test]
 fn trs_value_shape_uses_the_target_width_and_retains_typed_scalar_counts() {
     let mut fixture = fixture();
     fixture.storage = empty();

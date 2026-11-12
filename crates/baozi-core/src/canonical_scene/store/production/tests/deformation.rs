@@ -945,15 +945,23 @@ fn omitted_tables_write_independent_final_defaults_and_nonempty_wrong_lengths_fa
             ),
             &geometry,
         );
-        assert_eq!(storage.logical_morphs.len(), 1);
-        assert_eq!(storage.primitives.len(), 1);
-        assert_eq!(storage.mesh_instances.len(), 1);
-        assert!(storage.logical_morphs[0].definitions.is_empty());
-        assert!(storage.logical_morphs[0].default_weights.is_empty());
-        assert!(storage.primitives[0].influences.is_none());
-        assert!(storage.primitives[0].morph_targets.is_empty());
-        assert!(storage.mesh_instances[0].skin.is_none());
-        assert!(storage.mesh_instances[0].morph_weights.is_none());
+        let physical_count = usize::from(explicit != 0);
+        assert_eq!(storage.logical_morphs.len(), physical_count);
+        assert_eq!(storage.primitives.len(), physical_count);
+        assert_eq!(storage.mesh_instances.len(), physical_count);
+        assert_eq!(storage.is_implicit_default(), explicit == 0);
+        let logical = storage.logical_morph(&geometry, 0).unwrap();
+        assert!(logical.definitions.is_empty());
+        assert!(logical.default_weights.is_empty());
+        let primitive = storage.primitive(&geometry, 0).unwrap();
+        assert!(primitive.influences.is_none());
+        assert!(primitive.morph_targets.is_empty());
+        let instance = storage.mesh_instance(&geometry, 0).unwrap();
+        assert!(instance.skin.is_none());
+        assert!(instance.morph_weights.is_none());
+        assert!(storage.logical_morph(&geometry, 1).is_none());
+        assert!(storage.primitive(&geometry, 1).is_none());
+        assert!(storage.mesh_instance(&geometry, 1).is_none());
     }
     for input in [
         DeformationAuthoringBatch::new(&[], &[], &logical, &[], &[]),

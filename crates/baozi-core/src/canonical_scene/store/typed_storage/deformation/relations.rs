@@ -222,6 +222,7 @@ impl DeformationStorage {
         geometry: &GeometryStorage,
         scratch: &mut DeformationRelationScratch<'_>,
     ) -> Result<Result<bool, DeformationRelationError>, C::Error> {
+        let implicit_default = self.is_implicit_default();
         for (table, expected, actual_count) in [
             (
                 "logical morphs",
@@ -239,7 +240,7 @@ impl DeformationStorage {
                 self.mesh_instances.len(),
             ),
         ] {
-            if expected != actual_count {
+            if !implicit_default && expected != actual_count {
                 let Ok(expected) = u32::try_from(expected) else {
                     return Ok(Err(DeformationRelationError::Invariant));
                 };

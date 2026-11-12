@@ -51,6 +51,7 @@ pub(super) fn plan<'a, D, C: TypedStorageBuildControl<Error = StoreRuntimeError<
         }
         check_morph_dependencies(
             source.read_deformation(),
+            source.read_geometry(),
             target,
             |semantic| match semantic {
                 crate::deform::MorphDeltaSemantic::Position => false,

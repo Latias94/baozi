@@ -521,14 +521,14 @@ fn map_plan<D>(cause: NodeSceneEditPlanError<D>) -> SceneEditRejection<D> {
 
 fn check_morph_dependencies<D, C: TypedStorageBuildControl<Error = StoreRuntimeError<D>>>(
     deformation: &crate::canonical_scene::store::typed_storage::deformation::DeformationStorage,
+    geometry: &crate::canonical_scene::store::typed_storage::GeometryStorage,
     target: usize,
     invalidates: impl Fn(crate::deform::MorphDeltaSemantic) -> bool,
     control: &mut C,
 ) -> Result<(), SceneEditRejection<D>> {
     let targets = control.run_unit(|| {
         deformation
-            .primitives
-            .get(target)
+            .primitive(geometry, target)
             .and_then(|primitive| primitive.morph_targets.get(&deformation.morph_targets))
             .ok_or(SceneEditCompileError::InvalidSource)
     })??;

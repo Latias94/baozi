@@ -20,6 +20,7 @@ fn tables(scene: &ValidatedScene) -> NodeSceneDeformationTables<'_> {
     let owner = scene.as_node_scene();
     NodeSceneDeformationTables::new(
         owner.read_deformation(),
+        owner.read_geometry(),
         owner.read_nodes().authored_node_count(),
     )
 }

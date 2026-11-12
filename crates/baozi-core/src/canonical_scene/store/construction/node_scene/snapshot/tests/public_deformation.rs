@@ -576,6 +576,7 @@ fn public_deformation_random_reads_decode_only_the_selected_row() {
     let tables = || {
         NodeSceneDeformationTables::new(
             owner.read_deformation(),
+            owner.read_geometry(),
             owner.read_nodes().authored_node_count(),
         )
     };

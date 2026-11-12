@@ -195,6 +195,12 @@ weights still come from the mesh instance, so sharing a layout does not select o
 or override vector. The original morph target/delta readers remain available for source presence
 and representation.
 
+A Scene with no authored deformation returns empty mesh default weights, absent primitive
+influences and absent instance skin/weight overrides. Those logical rows follow the actual
+geometry without allocating per-row defaults. An explicitly present empty influence group or
+instance override still retains its presence. Snapshot traversal includes every logical default
+row and produces the same semantic content as equivalent explicit defaults.
+
 Constructing and reading this layout allocates no heap storage, changes no Scene, and starts no
 operation invocation or account/resource report. Tuple element slices borrow the Scene, so they
 can outlive a temporary layout/iterator but cannot outlive that Scene. Application-owned buffers

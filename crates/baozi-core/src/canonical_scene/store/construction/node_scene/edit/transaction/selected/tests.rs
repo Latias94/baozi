@@ -578,6 +578,152 @@ fn common_normal_change_refuses_preserved_tangent_and_its_morph_before_publicati
 }
 
 #[test]
+fn implicit_defaults_are_shared_and_read_after_selected_normal_edits_release_the_source() {
+    let factory = test_factory();
+    let account = test_account(&factory, 2048);
+    let positions = [0.0_f64, -0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    let attributes = [GeometryAttributeAuthoring::f64(
+        AttributeSemantic::Position,
+        AttributeDomain::Vertex,
+        3,
+        &positions,
+    )];
+    let primitives = [GeometryPrimitiveAuthoring::new(
+        GeometryTopologyAuthoring::TriangleList,
+        Presence::Absent,
+        crate::MaterialAssignment::Unspecified,
+        AuthoringRange::new(0, 1),
+    )];
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+    let instances = [GeometryMeshInstanceAuthoring::new(
+        NodeLocalId::new(0),
+        LogicalMeshLocalId::new(0),
+    )];
+    let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances);
+    let deformation = DeformationAuthoringBatch::empty();
+    let spatial = SpatialAuthoringBatch::new(&crate::SceneSpace::STANDARD_TARGET, &[], &[]);
+    let appearance = AppearanceAuthoringBatch::empty();
+    let animation = AnimationAuthoringBatch::empty();
+    let profile = profile_fixture(
+        spatial,
+        single_trs_batch(),
+        appearance,
+        geometry,
+        deformation,
+        animation,
+    );
+    let input = SceneAuthoringBatch::new(
+        spatial,
+        single_trs_batch(),
+        appearance,
+        geometry,
+        deformation,
+        animation,
+        profile.batch(),
+    );
+    let source = successful_parts(
+        NodeSceneTestTransaction::with_account(
+            account,
+            test_limits(),
+            input,
+            SceneValidationLimits::default(),
+        )
+        .unwrap()
+        .finish_draft()
+        .unwrap()
+        .complete_with_generation_source_for_test(SceneGenerationId::reserve)
+        .unwrap(),
+    );
+    let scene = ValidatedScene::from_node_scene(source.scene);
+    let stored = scene.as_node_scene().read_deformation();
+    assert!(stored.logical_morphs.is_empty());
+    assert!(stored.primitives.is_empty());
+    assert!(stored.mesh_instances.is_empty());
+    let target = scene
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .next()
+        .unwrap()
+        .id();
+    let source_instance = scene.mesh_instances().next().unwrap().id();
+    let generation = scene.generation();
+    let normals = [[0.0_f64, -0.0, 1.0]; 3];
+    let edits = [SceneGeometryReplacement {
+        normals: Some(VectorValues::F64(&normals)),
+        ..SceneGeometryReplacement::new(target)
+    }];
+    let (output, evidence) = run(&scene, &edits, false, None).unwrap();
+    assert_eq!(scene.generation(), generation);
+    assert_ne!(output.generation(), generation);
+    assert!(std::ptr::eq(
+        stored,
+        output.as_node_scene().read_deformation(),
+    ));
+    assert!(!std::ptr::eq(
+        scene.as_node_scene().read_geometry(),
+        output.as_node_scene().read_geometry(),
+    ));
+    let SceneEditEvidence::Selection(evidence) = evidence else {
+        panic!("selected evidence")
+    };
+    let row = evidence.target(0).unwrap();
+    assert!(row.changed());
+    assert_eq!(row.input_target(), target);
+    let output_target = row.output_target();
+    assert_eq!(output_target.generation(), output.generation());
+    drop(scene);
+    drop(source.report);
+    assert_eq!(factory.snapshot().live_accounts(), 1);
+
+    let mesh = output.meshes().next().unwrap();
+    assert_eq!(mesh.morph_target_count(), 0);
+    assert_eq!(mesh.morph_target_definitions().len(), 0);
+    assert!(mesh.default_morph_weights().is_empty());
+    let primitive = output.primitive(output_target).unwrap();
+    assert!(primitive.influences().is_none());
+    assert_eq!(primitive.morph_target_count(), 0);
+    assert_eq!(primitive.morph_targets().len(), 0);
+    let crate::AttributeData::DenseF64 { values, .. } =
+        primitive.normals(AttributeDomain::Corner).unwrap().data()
+    else {
+        panic!("the generated normal must retain f64 precision")
+    };
+    assert_eq!(
+        values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        normals
+            .as_flattened()
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>(),
+    );
+    let crate::AttributeData::DenseF64 { values, .. } = primitive.positions().unwrap().data()
+    else {
+        panic!("the source position must retain f64 precision")
+    };
+    assert_eq!(
+        values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        positions.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+    );
+    let instance = output.mesh_instances().next().unwrap();
+    assert!(instance.skin().is_none());
+    assert!(instance.morph_weights().is_none());
+    assert_eq!(instance.mesh().id(), mesh.id());
+    assert!(matches!(
+        output.primitive(target),
+        Err(crate::SceneLookupError::GenerationMismatch { .. })
+    ));
+    assert!(matches!(
+        output.mesh_instance(source_instance),
+        Err(crate::SceneLookupError::GenerationMismatch { .. })
+    ));
+    drop(evidence);
+    drop(output);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
+}
+
+#[test]
 fn selected_unchanged_fan_and_empty_list_keep_source_lineage_and_final_identity() {
     let factory = test_factory();
     let account = test_account(&factory, 2048);

@@ -1,11 +1,15 @@
 use crate::canonical_scene::store::production::input::deformation::MorphTargetIdentity;
-use crate::canonical_scene::store::typed_storage::StoredLogicalMeshIndex;
 use crate::canonical_scene::store::typed_storage::deformation::{
     StoredInfluenceRows, StoredLogicalMorph, StoredMeshInstanceDeformation, StoredMorphDefinition,
     StoredMorphDelta, StoredMorphTarget, StoredMorphTargetIndex, StoredPrimitiveDeformation,
     StoredSkinIndex,
 };
+use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
+use crate::canonical_scene::store::typed_storage::{
+    StoredLogicalMesh, StoredLogicalMeshIndex, StoredMeshInstance, StoredPrimitiveView,
+};
 use crate::deform::{SkinMatrixCorrection, SkinMatrixSpace};
+use crate::geometry::TopologyKind;
 
 use super::*;
 
@@ -31,7 +35,65 @@ fn empty_storage() -> DeformationStorage {
     }
 }
 
-fn fixture() -> DeformationStorage {
+fn empty_geometry() -> GeometryStorage {
+    GeometryStorage {
+        logical_meshes: Vec::new(),
+        primitives: Vec::new().into(),
+        attributes: Vec::new(),
+        mesh_instances: Vec::new(),
+        names: Vec::new(),
+        f32_values: FiniteScalarPool::fixture(&[]),
+        f64_values: FiniteScalarPool::fixture(&[]),
+        u32_values: Vec::new().into(),
+        i32_values: Vec::new(),
+    }
+}
+
+fn geometry_fixture() -> GeometryStorage {
+    let mut geometry = empty_geometry();
+    geometry.logical_meshes = vec![
+        StoredLogicalMesh {
+            primitives: TableRange::new(0, 1),
+            name: None,
+        },
+        StoredLogicalMesh {
+            primitives: TableRange::new(1, 2),
+            name: None,
+        },
+    ];
+    for vertex_count in [3, 0, 3] {
+        geometry.primitives.push(
+            StoredPrimitiveView {
+                topology: TopologyKind::Points,
+                vertex_count,
+                corner_count: vertex_count,
+                face_count: vertex_count,
+                polygon_boundaries: None,
+                indices: None,
+                material: crate::MaterialAssignment::Unspecified,
+                attributes: TableRange::new(0, 0),
+            }
+            .into(),
+        );
+    }
+    geometry.mesh_instances = vec![
+        StoredMeshInstance {
+            owner_node: StoredNodeIndex(1),
+            logical_mesh: StoredLogicalMeshIndex(0),
+        },
+        StoredMeshInstance {
+            owner_node: StoredNodeIndex(2),
+            logical_mesh: StoredLogicalMeshIndex(1),
+        },
+        StoredMeshInstance {
+            owner_node: StoredNodeIndex(3),
+            logical_mesh: StoredLogicalMeshIndex(0),
+        },
+    ];
+    geometry
+}
+
+fn fixture() -> (DeformationStorage, GeometryStorage) {
     let mut storage = empty_storage();
     let mut reflection_shear = Mat4::IDENTITY;
     reflection_shear.cols[0][0] = -1.0;
@@ -174,25 +236,196 @@ fn fixture() -> DeformationStorage {
         },
     ];
     storage.morph_weights = vec![-0.0, 0.75, 0.5, -0.0];
-    storage
+    (storage, geometry_fixture())
 }
 
 // Fixtures isolate checked reads and transcript projection from actual writer validation.
-fn tables(storage: &DeformationStorage) -> NodeSceneDeformationTables<'_> {
-    NodeSceneDeformationTables::new(storage, 3)
+fn tables<'scene>(
+    storage: &'scene DeformationStorage,
+    geometry: &'scene GeometryStorage,
+) -> NodeSceneDeformationTables<'scene> {
+    NodeSceneDeformationTables::new(storage, geometry, 3)
+}
+
+fn explicit_defaults(geometry: &GeometryStorage) -> DeformationStorage {
+    let mut storage = empty_storage();
+    storage.logical_morphs = vec![
+        StoredLogicalMorph {
+            definitions: TableRange::new(0, 0),
+            default_weights: TableRange::new(0, 0),
+        };
+        geometry.logical_meshes.len()
+    ];
+    storage.primitives = vec![
+        StoredPrimitiveDeformation {
+            influences: None,
+            morph_targets: TableRange::new(0, 0),
+        };
+        geometry.primitives.len()
+    ];
+    storage.mesh_instances = vec![
+        StoredMeshInstanceDeformation {
+            skin: None,
+            morph_weights: None,
+        };
+        geometry.mesh_instances.len()
+    ];
+    storage
+}
+
+#[test]
+fn implicit_and_explicit_defaults_have_the_same_logical_reads_without_allocation() {
+    let geometry = geometry_fixture();
+    let implicit = empty_storage();
+    let explicit = explicit_defaults(&geometry);
+    let empty_geometry = empty_geometry();
+    tables(&implicit, &empty_geometry)
+        .into_cursor()
+        .finish()
+        .unwrap();
+
+    let allocations = allocation_counter::measure(|| {
+        for storage in [&implicit, &explicit] {
+            let view = tables(storage, &geometry);
+            assert_eq!(view.logical_morph_count(), 2);
+            assert_eq!(view.primitive_count(), 3);
+            assert_eq!(view.mesh_instance_count(), 3);
+            for row in 0..2 {
+                let mut logical = view.logical_morph_at(row).unwrap();
+                assert_eq!(logical.source_index(), row);
+                assert_eq!(logical.definition_offset(), 0);
+                assert_eq!(logical.definition_count(), 0);
+                let weights = logical.take_default_weights().unwrap().into_slice();
+                assert!(weights.is_empty());
+                assert!(std::ptr::eq(weights, storage.morph_weights.as_slice()));
+            }
+            for row in 0..3 {
+                let mut primitive = view.primitive_at(row).unwrap();
+                assert_eq!(primitive.source_index(), row);
+                assert!(!primitive.influences_present());
+                assert!(primitive.take_influences().is_none());
+                assert_eq!(primitive.morph_target_offset(), 0);
+                assert_eq!(primitive.morph_target_count(), 0);
+                let mut instance = view.mesh_instance_at(row).unwrap();
+                assert_eq!(instance.source_index(), row);
+                assert_eq!(instance.skin(), None);
+                assert!(!instance.morph_weights_present());
+                assert!(instance.take_morph_weights().is_none());
+            }
+            assert!(view.logical_morph_at(2).is_err());
+            assert!(view.primitive_at(3).is_err());
+            assert!(view.mesh_instance_at(3).is_err());
+            assert!(view.logical_morph_at(usize::MAX).is_err());
+            assert!(view.primitive_at(usize::MAX).is_err());
+            assert!(view.mesh_instance_at(usize::MAX).is_err());
+            assert!(view.skin_at(0).is_err());
+            assert!(view.morph_definition_at(0).is_err());
+            assert!(view.morph_target_at(0).is_err());
+            assert!(view.morph_delta_at(0).is_err());
+        }
+    });
+    assert_eq!(allocations.count_total, 0);
+    assert_eq!(allocations.bytes_total, 0);
+}
+
+#[test]
+fn default_cursors_keep_logical_counts_phase_order_and_exhaustion() {
+    let geometry = geometry_fixture();
+    let implicit = empty_storage();
+    let explicit = explicit_defaults(&geometry);
+    for storage in [&implicit, &explicit] {
+        let view = tables(storage, &geometry);
+        assert!(view.into_cursor().finish().is_err());
+        let mut cursor = view.into_cursor();
+        assert_eq!(cursor.skin_count(), 0);
+        assert_eq!(cursor.logical_morph_count(), 2);
+        assert_eq!(cursor.morph_definition_count(), 0);
+        assert_eq!(cursor.primitive_count(), 3);
+        assert_eq!(cursor.morph_target_count(), 0);
+        assert_eq!(cursor.morph_delta_count(), 0);
+        assert_eq!(cursor.mesh_instance_count(), 3);
+        assert!(cursor.next_primitive().is_err());
+        assert!(cursor.next_skin().unwrap().is_none());
+        for row in 0..2 {
+            let mut logical = cursor.next_logical_morph().unwrap().unwrap();
+            assert_eq!(logical.source_index(), row);
+            assert_eq!(logical.definition_offset(), 0);
+            assert_eq!(logical.definition_count(), 0);
+            let mut weights = logical.take_default_weights().unwrap();
+            assert_eq!(weights.declared_count(), 0);
+            assert_eq!(weights.next().unwrap(), None);
+            weights.finish().unwrap();
+        }
+        assert!(cursor.next_logical_morph().unwrap().is_none());
+        assert!(cursor.next_morph_definition().unwrap().is_none());
+        assert!(cursor.next_logical_morph().is_err());
+        assert!(cursor.next_mesh_instance().is_err());
+        for row in 0..3 {
+            let mut primitive = cursor.next_primitive().unwrap().unwrap();
+            assert_eq!(primitive.source_index(), row);
+            assert!(primitive.take_influences().is_none());
+            assert_eq!(primitive.morph_target_offset(), 0);
+            assert_eq!(primitive.morph_target_count(), 0);
+        }
+        assert!(cursor.next_primitive().unwrap().is_none());
+        assert!(cursor.next_morph_target().unwrap().is_none());
+        assert!(cursor.next_morph_delta().unwrap().is_none());
+        for row in 0..3 {
+            let mut instance = cursor.next_mesh_instance().unwrap().unwrap();
+            assert_eq!(instance.source_index(), row);
+            assert_eq!(instance.skin(), None);
+            assert!(instance.take_morph_weights().is_none());
+        }
+        assert!(cursor.next_mesh_instance().unwrap().is_none());
+        cursor.finish().unwrap();
+    }
+}
+
+#[test]
+fn aligned_reads_obey_geometry_bounds_and_reject_missing_explicit_rows() {
+    let geometry = geometry_fixture();
+    let mut storage = explicit_defaults(&geometry);
+    storage.logical_morphs.push(storage.logical_morphs[0]);
+    storage.primitives.push(storage.primitives[0]);
+    storage.mesh_instances.push(storage.mesh_instances[0]);
+    let view = tables(&storage, &geometry);
+    assert!(view.logical_morph_at(2).is_err());
+    assert!(view.primitive_at(3).is_err());
+    assert!(view.mesh_instance_at(3).is_err());
+
+    storage.logical_morphs.truncate(1);
+    storage.primitives.truncate(2);
+    storage.mesh_instances.truncate(2);
+    let view = tables(&storage, &geometry);
+    assert_eq!(view.logical_morph_count(), 2);
+    assert_eq!(view.primitive_count(), 3);
+    assert_eq!(view.mesh_instance_count(), 3);
+    assert!(view.logical_morph_at(0).is_ok());
+    assert!(view.primitive_at(0).is_ok());
+    assert!(view.mesh_instance_at(0).is_ok());
+    assert!(view.logical_morph_at(1).is_err());
+    assert!(view.primitive_at(2).is_err());
+    assert!(view.mesh_instance_at(2).is_err());
+    let mut cursor = view.into_cursor();
+    assert!(cursor.next_logical_morph().unwrap().is_some());
+    assert!(cursor.next_logical_morph().is_err());
+    assert!(cursor.finish().is_err());
 }
 
 #[test]
 fn direct_reads_select_one_row_without_reading_a_broken_prefix() {
-    let mut storage = fixture();
+    let (mut storage, geometry) = fixture();
     storage.skins[0].joints = TableRange::new(usize::MAX, 2);
     storage.morph_deltas[0].payload =
         StoredMorphDeltaPayload::Dense(TableRange::new(usize::MAX, 9));
     take_row_read_count_for_test();
-    assert_eq!(tables(&storage).skin_at(1).unwrap().name(), Some(""));
+    assert_eq!(
+        tables(&storage, &geometry).skin_at(1).unwrap().name(),
+        Some("")
+    );
     assert_eq!(take_row_read_count_for_test(), 1);
     assert_eq!(
-        tables(&storage)
+        tables(&storage, &geometry)
             .morph_delta_at(2)
             .unwrap()
             .into_payload()
@@ -200,16 +433,20 @@ fn direct_reads_select_one_row_without_reading_a_broken_prefix() {
         0
     );
     assert_eq!(take_row_read_count_for_test(), 1);
-    assert!(tables(&storage).skin_at(usize::MAX).is_err());
-    assert!(tables(&storage).logical_morph_at(2).is_err());
-    assert!(tables(&storage).morph_definition_at(2).is_err());
-    assert!(tables(&storage).primitive_at(3).is_err());
-    assert!(tables(&storage).morph_target_at(2).is_err());
-    assert!(tables(&storage).morph_delta_at(usize::MAX).is_err());
-    assert!(tables(&storage).mesh_instance_at(3).is_err());
+    assert!(tables(&storage, &geometry).skin_at(usize::MAX).is_err());
+    assert!(tables(&storage, &geometry).logical_morph_at(2).is_err());
+    assert!(tables(&storage, &geometry).morph_definition_at(2).is_err());
+    assert!(tables(&storage, &geometry).primitive_at(3).is_err());
+    assert!(tables(&storage, &geometry).morph_target_at(2).is_err());
+    assert!(
+        tables(&storage, &geometry)
+            .morph_delta_at(usize::MAX)
+            .is_err()
+    );
+    assert!(tables(&storage, &geometry).mesh_instance_at(3).is_err());
     assert_eq!(take_row_read_count_for_test(), 0);
-    assert!(tables(&storage).skin_at(0).is_err());
-    assert!(tables(&storage).morph_delta_at(0).is_err());
+    assert!(tables(&storage, &geometry).skin_at(0).is_err());
+    assert!(tables(&storage, &geometry).morph_delta_at(0).is_err());
     assert_eq!(take_row_read_count_for_test(), 2);
 }
 
@@ -223,39 +460,39 @@ fn selected_rows_reject_unavailable_ranges_invalid_utf8_and_outside_source_nodes
         |s| s.skins[0].skeleton_root = Some(StoredNodeIndex(4)),
     ];
     for corrupt in skin_corruptions {
-        let mut storage = fixture();
+        let (mut storage, geometry) = fixture();
         corrupt(&mut storage);
-        assert!(tables(&storage).skin_at(0).is_err());
+        assert!(tables(&storage, &geometry).skin_at(0).is_err());
     }
-    let mut storage = fixture();
+    let (mut storage, geometry) = fixture();
     storage.logical_morphs[0].default_weights = TableRange::new(usize::MAX, 2);
-    assert!(tables(&storage).logical_morph_at(0).is_err());
+    assert!(tables(&storage, &geometry).logical_morph_at(0).is_err());
     storage.logical_morphs[1].definitions = TableRange::new(usize::MAX, 0);
-    assert!(tables(&storage).logical_morph_at(1).is_err());
+    assert!(tables(&storage, &geometry).logical_morph_at(1).is_err());
     storage.morph_definitions[1].name = Some(TextRange(TableRange::new(2, 1)));
-    assert!(tables(&storage).morph_definition_at(1).is_err());
+    assert!(tables(&storage, &geometry).morph_definition_at(1).is_err());
     storage.primitives[0]
         .influences
         .as_mut()
         .unwrap()
         .vertex_offsets = TableRange::new(usize::MAX, 4);
-    assert!(tables(&storage).primitive_at(0).is_err());
+    assert!(tables(&storage, &geometry).primitive_at(0).is_err());
     storage.morph_targets[0].deltas = TableRange::new(usize::MAX, 1);
-    assert!(tables(&storage).morph_target_at(0).is_err());
+    assert!(tables(&storage, &geometry).morph_target_at(0).is_err());
     storage.morph_deltas[1].payload = StoredMorphDeltaPayload::Sparse {
         logical_count: 3,
         indices: TableRange::new(usize::MAX, 1),
         values: TableRange::new(9, 3),
     };
-    assert!(tables(&storage).morph_delta_at(1).is_err());
+    assert!(tables(&storage, &geometry).morph_delta_at(1).is_err());
     storage.mesh_instances[2].morph_weights = Some(TableRange::new(usize::MAX, 2));
-    assert!(tables(&storage).mesh_instance_at(2).is_err());
+    assert!(tables(&storage, &geometry).mesh_instance_at(2).is_err());
 }
 
 #[test]
 fn typed_joints_and_affine_matrices_preserve_source_indices_and_bits() {
-    let storage = fixture();
-    let mut skin = tables(&storage).skin_at(0).unwrap();
+    let (storage, geometry) = fixture();
+    let mut skin = tables(&storage, &geometry).skin_at(0).unwrap();
     assert_eq!(skin.name(), Some("sα"));
     assert_eq!(skin.skeleton_root(), Some(0));
     let mut joints = skin.take_joints().unwrap();
@@ -263,7 +500,7 @@ fn typed_joints_and_affine_matrices_preserve_source_indices_and_bits() {
     assert_eq!(joints.next().unwrap(), Some(2));
     assert_eq!(joints.next().unwrap(), None);
     joints.finish().unwrap();
-    let borrowed = tables(&storage)
+    let borrowed = tables(&storage, &geometry)
         .skin_at(0)
         .unwrap()
         .take_joints()
@@ -285,7 +522,7 @@ fn typed_joints_and_affine_matrices_preserve_source_indices_and_bits() {
     assert_eq!(second.cols[2][2], 0.0);
     assert_eq!(second.cols[2][1].to_bits(), (-0.0_f32).to_bits());
     matrices.finish().unwrap();
-    let mut iter = tables(&storage)
+    let mut iter = tables(&storage, &geometry)
         .skin_at(0)
         .unwrap()
         .take_inverse_bind_matrices()
@@ -299,7 +536,7 @@ fn typed_joints_and_affine_matrices_preserve_source_indices_and_bits() {
         skin.matrix_spaces().correction().unwrap().matrix().cols[0][3].to_bits(),
         (-0.0_f32).to_bits()
     );
-    let singular_correction = tables(&storage)
+    let singular_correction = tables(&storage, &geometry)
         .skin_at(1)
         .unwrap()
         .matrix_spaces()
@@ -322,9 +559,9 @@ fn typed_joints_and_affine_matrices_preserve_source_indices_and_bits() {
 
 #[test]
 fn borrowed_payloads_preserve_parallel_columns_optional_empties_and_morph_identity() {
-    let storage = fixture();
+    let (storage, geometry) = fixture();
     let allocations = allocation_counter::measure(|| {
-        let (offsets, joints, weights, orders) = tables(&storage)
+        let (offsets, joints, weights, orders) = tables(&storage, &geometry)
             .primitive_at(0)
             .unwrap()
             .take_influences()
@@ -341,7 +578,7 @@ fn borrowed_payloads_preserve_parallel_columns_optional_empties_and_morph_identi
             storage.influence_source_orders.as_slice()
         ));
         assert_eq!(weights[1].to_bits(), (-0.0_f32).to_bits());
-        let mut rows = tables(&storage)
+        let mut rows = tables(&storage, &geometry)
             .primitive_at(0)
             .unwrap()
             .take_influences()
@@ -369,7 +606,7 @@ fn borrowed_payloads_preserve_parallel_columns_optional_empties_and_morph_identi
         assert!(rows.next_row().unwrap().is_none());
         rows.finish().unwrap();
         assert_eq!(
-            tables(&storage)
+            tables(&storage, &geometry)
                 .primitive_at(1)
                 .unwrap()
                 .take_influences()
@@ -378,13 +615,16 @@ fn borrowed_payloads_preserve_parallel_columns_optional_empties_and_morph_identi
             0
         );
         assert!(
-            !tables(&storage)
+            !tables(&storage, &geometry)
                 .primitive_at(2)
                 .unwrap()
                 .influences_present()
         );
 
-        let dense = tables(&storage).morph_delta_at(0).unwrap().into_payload();
+        let dense = tables(&storage, &geometry)
+            .morph_delta_at(0)
+            .unwrap()
+            .into_payload();
         assert_eq!(dense.logical_count(), 3);
         let NodeSceneDeformationMorphPayload::Dense { values, .. } = dense else {
             panic!("dense representation changed")
@@ -393,7 +633,10 @@ fn borrowed_payloads_preserve_parallel_columns_optional_empties_and_morph_identi
             values.into_slice(),
             &storage.morph_values[..9]
         ));
-        let sparse = tables(&storage).morph_delta_at(1).unwrap().into_payload();
+        let sparse = tables(&storage, &geometry)
+            .morph_delta_at(1)
+            .unwrap()
+            .into_payload();
         assert_eq!(sparse.explicit_count(), 1);
         let NodeSceneDeformationMorphPayload::Sparse { values, .. } = sparse else {
             panic!("sparse representation changed")
@@ -408,7 +651,10 @@ fn borrowed_payloads_preserve_parallel_columns_optional_empties_and_morph_identi
         let NodeSceneDeformationMorphPayload::Sparse {
             logical_count,
             values,
-        } = tables(&storage).morph_delta_at(2).unwrap().into_payload()
+        } = tables(&storage, &geometry)
+            .morph_delta_at(2)
+            .unwrap()
+            .into_payload()
         else {
             panic!("empty sparse representation changed")
         };
@@ -416,8 +662,8 @@ fn borrowed_payloads_preserve_parallel_columns_optional_empties_and_morph_identi
         assert_eq!(values.declared_count(), 0);
         values.finish().unwrap();
 
-        let first = tables(&storage).morph_definition_at(0).unwrap();
-        let second = tables(&storage).morph_definition_at(1).unwrap();
+        let first = tables(&storage, &geometry).morph_definition_at(0).unwrap();
+        let second = tables(&storage, &geometry).morph_definition_at(1).unwrap();
         assert_eq!(
             (
                 first.target_ordinal(),
@@ -434,7 +680,7 @@ fn borrowed_payloads_preserve_parallel_columns_optional_empties_and_morph_identi
             ),
             (1, 0, Some(""))
         );
-        let defaults = tables(&storage)
+        let defaults = tables(&storage, &geometry)
             .logical_morph_at(0)
             .unwrap()
             .take_default_weights()
@@ -443,7 +689,7 @@ fn borrowed_payloads_preserve_parallel_columns_optional_empties_and_morph_identi
         assert!(std::ptr::eq(defaults, &storage.morph_weights[..2]));
         assert_eq!(defaults[0].to_bits(), (-0.0_f32).to_bits());
         assert!(
-            tables(&storage)
+            tables(&storage, &geometry)
                 .logical_morph_at(1)
                 .unwrap()
                 .take_default_weights()
@@ -452,15 +698,15 @@ fn borrowed_payloads_preserve_parallel_columns_optional_empties_and_morph_identi
                 .is_empty()
         );
         assert!(
-            !tables(&storage)
+            !tables(&storage, &geometry)
                 .mesh_instance_at(0)
                 .unwrap()
                 .morph_weights_present()
         );
-        let mut empty = tables(&storage).mesh_instance_at(1).unwrap();
+        let mut empty = tables(&storage, &geometry).mesh_instance_at(1).unwrap();
         assert_eq!(empty.skin(), None);
         assert_eq!(empty.take_morph_weights().unwrap().into_slice(), &[]);
-        let weights = tables(&storage)
+        let weights = tables(&storage, &geometry)
             .mesh_instance_at(2)
             .unwrap()
             .take_morph_weights()
@@ -474,8 +720,8 @@ fn borrowed_payloads_preserve_parallel_columns_optional_empties_and_morph_identi
 
 #[test]
 fn exhaustive_traversal_consumes_every_table_and_borrowed_payload() {
-    let storage = fixture();
-    let mut cursor = tables(&storage).into_cursor();
+    let (storage, geometry) = fixture();
+    let mut cursor = tables(&storage, &geometry).into_cursor();
     take_row_read_count_for_test();
     while let Some(mut skin) = cursor.next_skin().unwrap() {
         let mut joints = skin.take_joints().unwrap();
@@ -526,9 +772,9 @@ fn exhaustive_traversal_consumes_every_table_and_borrowed_payload() {
 
 #[test]
 fn finish_rejects_each_unexhausted_phase_and_cannot_return_to_an_earlier_phase() {
-    let storage = fixture();
+    let (storage, geometry) = fixture();
     for phase in 0..7 {
-        let mut cursor = tables(&storage).into_cursor();
+        let mut cursor = tables(&storage, &geometry).into_cursor();
         if phase > 0 {
             while cursor.next_skin().unwrap().is_some() {}
         }
@@ -549,7 +795,7 @@ fn finish_rejects_each_unexhausted_phase_and_cannot_return_to_an_earlier_phase()
         }
         assert!(cursor.finish().is_err(), "phase {phase} was not exhausted");
     }
-    let mut cursor = tables(&storage).into_cursor();
+    let mut cursor = tables(&storage, &geometry).into_cursor();
     assert!(cursor.next_logical_morph().is_err());
     while cursor.next_skin().unwrap().is_some() {}
     assert!(cursor.next_logical_morph().unwrap().is_some());
@@ -558,7 +804,10 @@ fn finish_rejects_each_unexhausted_phase_and_cannot_return_to_an_earlier_phase()
 
 #[test]
 fn empty_storage_finishes_without_inventing_payloads() {
-    tables(&empty_storage()).into_cursor().finish().unwrap();
+    tables(&empty_storage(), &empty_geometry())
+        .into_cursor()
+        .finish()
+        .unwrap();
 }
 
 #[test]

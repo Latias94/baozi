@@ -767,16 +767,14 @@ fn non_finite_sample<E>(
                 );
             };
             deformation
-                .mesh_instances
-                .get(mesh_instance as usize)
+                .mesh_instance(geometry, mesh_instance as usize)
                 .ok_or(TypedStorageBuildError::Invariant)?;
             geometry
                 .logical_meshes
                 .get(instance.logical_mesh.0 as usize)
                 .ok_or(TypedStorageBuildError::Invariant)?;
             let logical = deformation
-                .logical_morphs
-                .get(instance.logical_mesh.0 as usize)
+                .logical_morph(geometry, instance.logical_mesh.0 as usize)
                 .ok_or(TypedStorageBuildError::Invariant)?;
             let definitions = logical
                 .definitions

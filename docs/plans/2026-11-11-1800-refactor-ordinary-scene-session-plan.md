@@ -29,6 +29,12 @@ performance goal. It replaces the previous policy of considering only small chan
 all internal Store protocols and failure schedules. Historical experiments retain their results;
 their scope restrictions do not prohibit this newly authorized replacement.
 
+On 2026-11-12 the user tightens the existing latency target to Baozi/Assimp at most **1.2x**.
+This supersedes the former 3x timing checkpoint in the parent plan, without changing the corpus,
+precision, outputs, clocks or two-round evidence requirement. Report absolute engine medians and
+before/after changes. The separate prescribed Darwin whole-child RSS limit remains 3x.
+Historical 3x observations in this execution record are not relabeled as 1.2x qualification.
+
 S1 is committed as `9058646`: ordinary import consumes one direct session, and its affected
 55-memory-lane comparison records 32 repeated gains and one repeated regression. S4 replaces
 resource/replay products with observations and migrates detection results; its
@@ -371,7 +377,7 @@ no push, package publication or PR is authorized.
 
 Use the maintained collector, corpus and pinned Assimp 6.0.6. The final source still requires two
 complete 14-case/110-lane rounds and the same five Darwin whole-process RSS cases. Every specified
-timing/RSS median must be at most 3x. Intermediate attribution is diagnostic; no prewarming, moved
+timing median must be at most 1.2x; prescribed RSS medians must be at most 3x. Intermediate attribution is diagnostic; no prewarming, moved
 clock, output omission, scalar-width change or throughput substitution can satisfy this criterion.
 
 Run one Cargo/test/measurement activity at a time; use normal Rust build and nextest parallelism,
@@ -477,7 +483,7 @@ samples, insufficient skin palettes, true Validate cancellation, post-submit par
 last-owner release are the distinguishing regression cases. Historical micro-counts and internal
 layout corruption matrices do not require reconstructing removed protocols.
 
-The parent goal remains active until its original behavioral, package and absolute performance
+The parent goal remains active until its behavioral, package and updated absolute performance
 criteria are met. This plan records a chosen replacement and a bounded first delivery; it does not
 declare the remaining timing breaches solved.
 
@@ -618,3 +624,25 @@ and formatting pass; the one-file source freeze and same-path two ordinary55 rou
 semantic/precision checks. There are zero repeated gains/regressions and12/13 remaining breaches.
 The removed backing has no claimed elapsed-time gain. Continue implicit default deformation;
 the complete110/RSS acceptance still belongs to the final current source.
+
+Implicit default deformation is implemented across the writer, actual relations, concrete
+geometry-bound reads, semantic cursor/public API, animation diagnostics and Selected dependency
+checks. No physical default rows are written for a globally empty source, while logical snapshot
+digests/previews and profile2/3/3geometry/16owner/16attachment observations match equivalent
+explicit defaults. Full workspace2,928/six existing skips, thirty doctests, strict lint/format,
+maintained consumers/fuzz and ten actual archives all pass. The independent source review
+finds zero confirmed reachable regression. Its [actual ordinary comparison](../reviews/2026-11-12-implicit-default-deformation.md)
+has zero repeated gains/regressions; small-STL import is119.751/116.062us versus16.125/17.666us
+for Assimp in the affected campaign. Two further complete110 rounds pass every semantic check
+but72/68 paths exceed the updated1.2x target; five same-method RSS cases retain their actual
+whole-child results and pass the separate memory limit. The new Selected fixture's initial
+Vertex-normal assumption was corrected to the existing Corner generator without changing
+production validation or precision obligations. Default-row deletion has no measured speedup.
+
+The user additionally directs referencing mature Assimp implementation patterns rather than
+independently designing every ownership mechanism. For the next geometry cut, start with
+`repo-ref/assimp/code/PostProcessing/GenVertexNormalsProcess.cpp`: its smooth-normal path reads
+existing vertices/faces and replaces only its normal array. Baozi should remove pooled-storage
+coupling that forces unchanged-field copies. Decide move/exclusive replacement versus immutable
+field sharing from actual current consumers, physical leases and original-Scene error behavior.
+A generic sharing framework or universal copy-on-write mechanism is not a prerequisite.

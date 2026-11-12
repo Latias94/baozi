@@ -1,4 +1,4 @@
-//! Ordered traversal of each actual retained deformation table.
+//! Ordered traversal of logical deformation rows and their actual retained payloads.
 
 use super::*;
 
@@ -46,7 +46,7 @@ impl<'scene> NodeSceneDeformationCursor<'scene> {
     }
 
     pub(in crate::canonical_scene::store) fn logical_morph_count(&self) -> usize {
-        self.tables.storage.logical_morphs.len()
+        self.tables.logical_morph_count()
     }
 
     pub(in crate::canonical_scene::store) fn morph_definition_count(&self) -> usize {
@@ -54,7 +54,7 @@ impl<'scene> NodeSceneDeformationCursor<'scene> {
     }
 
     pub(in crate::canonical_scene::store) fn primitive_count(&self) -> usize {
-        self.tables.storage.primitives.len()
+        self.tables.primitive_count()
     }
 
     pub(in crate::canonical_scene::store) fn morph_target_count(&self) -> usize {
@@ -66,7 +66,7 @@ impl<'scene> NodeSceneDeformationCursor<'scene> {
     }
 
     pub(in crate::canonical_scene::store) fn mesh_instance_count(&self) -> usize {
-        self.tables.storage.mesh_instances.len()
+        self.tables.mesh_instance_count()
     }
 
     pub(in crate::canonical_scene::store) fn next_skin(

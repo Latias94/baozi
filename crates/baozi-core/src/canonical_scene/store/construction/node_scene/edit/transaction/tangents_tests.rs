@@ -1,10 +1,13 @@
 use super::*;
 use crate::attribute::AttributeDomain;
 use crate::canonical_scene::store::construction::TestDimension;
-use crate::canonical_scene::store::typed_storage::TableRange;
 use crate::canonical_scene::store::typed_storage::deformation::{
     DeformationStorage, StoredMorphDelta, StoredMorphDeltaPayload, StoredMorphTarget,
     StoredMorphTargetIndex, StoredPrimitiveDeformation,
+};
+use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
+use crate::canonical_scene::store::typed_storage::{
+    GeometryStorage, StoredLogicalMesh, StoredPrimitive, StoredPrimitiveView, TableRange,
 };
 use crate::deform::MorphDeltaSemantic;
 
@@ -40,8 +43,33 @@ impl crate::canonical_scene::store::typed_storage::validation::TypedStorageValid
     }
 }
 
-fn source() -> DeformationStorage {
-    DeformationStorage {
+fn source() -> (GeometryStorage, DeformationStorage) {
+    let primitive: StoredPrimitive = StoredPrimitiveView {
+        topology: crate::geometry::TopologyKind::TriangleList,
+        vertex_count: 3,
+        corner_count: 3,
+        face_count: 1,
+        polygon_boundaries: None,
+        indices: None,
+        material: crate::MaterialAssignment::Unspecified,
+        attributes: TableRange::new(0, 0),
+    }
+    .into();
+    let geometry = GeometryStorage {
+        logical_meshes: vec![StoredLogicalMesh {
+            primitives: TableRange::new(0, 2),
+            name: None,
+        }],
+        primitives: vec![primitive; 2].into(),
+        attributes: Vec::new(),
+        mesh_instances: Vec::new(),
+        names: Vec::new(),
+        f32_values: FiniteScalarPool::fixture(&[]),
+        f64_values: FiniteScalarPool::fixture(&[]),
+        u32_values: Vec::new().into(),
+        i32_values: Vec::new(),
+    };
+    let deformation = DeformationStorage {
         skins: Vec::new(),
         logical_morphs: Vec::new(),
         morph_definitions: Vec::new(),
@@ -80,21 +108,25 @@ fn source() -> DeformationStorage {
         morph_weights: Vec::new(),
         morph_values: Vec::new(),
         morph_sparse_indices: Vec::new(),
-    }
+    };
+    (geometry, deformation)
 }
 
 #[test]
 fn tangent_preflight_rejects_every_geometric_morph_delta_only_on_the_selected_target() {
-    let mut source = source();
+    let (geometry, mut source) = source();
     for semantic in [
         MorphDeltaSemantic::Position,
         MorphDeltaSemantic::Normal,
         MorphDeltaSemantic::Tangent,
     ] {
         source.morph_deltas[0].semantic = semantic;
-        assert!(check_morph_dependencies(&source, 0, |_| true, &mut Control::default()).is_ok());
+        assert!(
+            check_morph_dependencies(&source, &geometry, 0, |_| true, &mut Control::default())
+                .is_ok()
+        );
         assert!(matches!(
-            check_morph_dependencies(&source, 1, |_| true, &mut Control::default()),
+            check_morph_dependencies(&source, &geometry, 1, |_| true, &mut Control::default()),
             Err(SceneEditRejection::MorphDependency { semantic: actual }) if actual == semantic
         ));
         assert_eq!(source.morph_deltas.len(), 1);
@@ -102,14 +134,51 @@ fn tangent_preflight_rejects_every_geometric_morph_delta_only_on_the_selected_ta
     }
     source.morph_targets[0].deltas = TableRange::new(0, 0);
     let mut control = Control::default();
-    assert!(check_morph_dependencies(&source, 1, |_| true, &mut control).is_ok());
+    assert!(check_morph_dependencies(&source, &geometry, 1, |_| true, &mut control).is_ok());
     assert_eq!(control.completed, 2);
     let mut control = Control {
         reject: true,
         ..Control::default()
     };
     assert!(matches!(
-        check_morph_dependencies(&source, 1, |_| true, &mut control),
+        check_morph_dependencies(&source, &geometry, 1, |_| true, &mut control),
+        Err(SceneEditRejection::Runtime(_))
+    ));
+    assert_eq!(control.completed, 0);
+}
+
+#[test]
+fn implicit_morph_dependencies_keep_geometry_bounds_and_controlled_inspection() {
+    let (geometry, mut deformation) = source();
+    deformation.primitives.clear();
+    deformation.morph_targets.clear();
+    deformation.morph_deltas.clear();
+    for target in 0..geometry.primitives.len() {
+        let mut control = Control::default();
+        assert!(
+            check_morph_dependencies(&deformation, &geometry, target, |_| true, &mut control)
+                .is_ok()
+        );
+        assert_eq!(control.completed, 1);
+    }
+    assert!(matches!(
+        check_morph_dependencies(
+            &deformation,
+            &geometry,
+            geometry.primitives.len(),
+            |_| true,
+            &mut Control::default(),
+        ),
+        Err(SceneEditRejection::Compile(
+            SceneEditCompileError::InvalidSource
+        ))
+    ));
+    let mut control = Control {
+        reject: true,
+        ..Control::default()
+    };
+    assert!(matches!(
+        check_morph_dependencies(&deformation, &geometry, 0, |_| true, &mut control),
         Err(SceneEditRejection::Runtime(_))
     ));
     assert_eq!(control.completed, 0);
