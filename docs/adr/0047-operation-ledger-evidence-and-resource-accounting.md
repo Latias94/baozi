@@ -316,25 +316,24 @@ frozen rejection-time statistics; a later explicit account snapshot cannot recov
 Retained-charge disposition, the independent finalization reason and original typed source chains
 remain intact.
 
-### Runtime Keys and Stable Semantics
+### Fixed Semantic Resource Rows
 
-Postprocess keeps a small runtime vocabulary for its public diagnostic keys. Ordinary import
-uses fixed enums. Common execution validates phase/dimension membership against original ledger
-rows before effects, without borrowing a second catalog. Missing or foreign labels return Unknown;
-physical reservations and candidates additionally retain their actual operation identity.
+Import and Postprocess supply their closed phase/dimension enums to the same numerical operation.
+Import uses `ImportLedgerPhase` and `ImportDimension`. Edits use
+`PostProcessLedgerPhase::{Planning,Validation,Publication}` and
+`PostProcessDimension::{Work,ScratchBytes,SceneOutput,OutcomeEvidence}`. Common execution validates
+membership against the original ledger rows before effects. A missing label returns Unknown;
+reservations, branded layouts and candidates additionally retain their actual operation identity.
+Equal semantic labels in separate operations do not grant authority over one another's resources.
 
-`StorePhaseKey` and `StoreDimensionKey` contain a private process-local domain brand and nonzero
-local ID. Equality, hashing and ordering identify those runtime keys. The original `StoreKeyDomain`
-admits complete semantic IDs and resolves only its own keys. Foreign keys resolve to `None` even
-when their stable semantic IDs match. Local IDs may be sparse; they are not ledger ordinals.
-
-Postprocess moves that original domain into its scalar observations or startup/fatal failure.
-`PostProcessResourceEvidence::resolve_dimension` continues interpreting numeric error keys after
-source and runtime destruction. Preparation-only observations carry no domain. Vocabulary creation
-failure legitimately has no domain; a later policy failure keeps the original domain and the actual
-`LedgerLimitsError`. `PostProcessInvocationCause` distinguishes Vocabulary, Limits, Runtime and
-Finalization without retaining a root solely for a residue boolean. No registry, cloned authority,
-full catalog projection or separate evidence product supplies this resolution.
+Runtime errors carry their original typed dimension. Postprocess public diagnostics can inspect
+that dimension directly after source/runtime destruction. Scalar resource observations own their
+actual counters and release the admitted snapshot backing; they need no key-domain anchor or
+resolution directory. `PostProcessInvocationCause` distinguishes Limits, Runtime and Finalization,
+preserving original error sources, cleanup control and preparation counters. There is no catalog
+creation failure, process-local Store key brand, canonical key encoding or generic default tied to
+that removed vocabulary. Core remains generic over accounting labels; its immutable Scene tables,
+source lineage, construction plans, candidates and evidence readers carry no accounting labels.
 
 ## Alternatives Considered
 
@@ -365,8 +364,9 @@ Import and edits consume the same direct mechanism and original numerical invoca
 The candidate's actual operation identity, work/storage quiescence, final control and account
 eligibility remain mandatory. Removing generic evidence records removes only their construction
 and validation work; actual sharing and typed evidence copying remain. Import uses fixed enum
-rows and no Store accounting catalog or terminal-only dimensions. The
-preparation action contract is `typed-scene-preparation-actions/v15`, semantic catalog revision 2.
+rows and no Store accounting catalog or terminal-only dimensions. Edits use fixed enum rows too.
+The preparation action contract remains `typed-scene-preparation-actions/v15`; removing label
+translation does not change the real work actions or limits.
 Fresh construction and Space geometry final validation charge actual material/instance relations,
 and animation charges target/width/uniqueness relations plus their scratch initialization.
 Appearance charges actual texture targets, material binding

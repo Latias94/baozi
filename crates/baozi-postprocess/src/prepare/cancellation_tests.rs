@@ -104,15 +104,11 @@ fn cancellation_during_later_preparation_validation_and_publication_returns_orig
                         baozi_operation::StoreRuntimeError::Control(_)
                     )
                 ));
-                assert_eq!(
-                    failure
-                        .domain()
-                        .expect("runtime failure retains its domain")
-                        .catalog(),
-                    crate::operation::runtime::dimension_semantic(
-                        crate::operation::runtime::RuntimeDimension::Work
-                    )
-                    .catalog()
+                assert!(
+                    std::error::Error::source(failure.cause())
+                        .unwrap()
+                        .downcast_ref::<baozi_operation::StoreRuntimeError<crate::PostProcessDimension>>()
+                        .is_some()
                 );
                 continue;
             }

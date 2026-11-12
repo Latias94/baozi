@@ -98,7 +98,6 @@ fn execute_conversion(
     invocation_error: &mut Option<EditInvocationError>,
     body_cause: &mut Option<SpaceConversionCause>,
 ) -> Result<EditTerminal, EditFailure> {
-    let keys = plan.keys();
     let mut operation = match plan.start(source, control.into_runtime()) {
         Ok(operation) => operation,
         Err(cause) => return Err(EditFailure::invocation(cause, invocation_error)),
@@ -125,12 +124,7 @@ fn execute_conversion(
             return crate::scene_edit::finish_read_only(operation, requested, invocation_error);
         }
     };
-    let candidate = build_changed(
-        source,
-        &mut operation,
-        keys,
-        PreparedEdit::Space { resolved },
-    );
+    let candidate = build_changed(source, &mut operation, PreparedEdit::Space { resolved });
     finish_changed(candidate, operation, invocation_error)
 }
 

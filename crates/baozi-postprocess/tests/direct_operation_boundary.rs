@@ -4,9 +4,10 @@ use baozi_core::{PrimitiveId, TopologyKind, ValidatedScene};
 use baozi_operation::{LedgerEvidenceError, LedgerEvidencePurpose, LedgerLimitsError};
 use baozi_postprocess::{
     PostProcessCancellationOrigin, PostProcessCancellationToken, PostProcessControl,
-    PostProcessControlCause, PostProcessInvocationCause, PostProcessOperation, PostProcessReport,
-    PostProcessResourceEvidence, PostProcessRunDisposition, PostProcessRunError,
-    TriangulationCause, TriangulationFailure, TriangulationRemap, triangulate_primitive,
+    PostProcessControlCause, PostProcessDimension, PostProcessInvocationCause,
+    PostProcessOperation, PostProcessReport, PostProcessResourceEvidence,
+    PostProcessRunDisposition, PostProcessRunError, TriangulationCause, TriangulationFailure,
+    TriangulationRemap, triangulate_primitive,
 };
 use common::{canonical_quad_import, canonical_triangle_import};
 use std::error::Error;
@@ -143,7 +144,7 @@ fn changed_budget_rejection_keeps_actual_work_after_input_is_released() {
     let original_limits = original
         .source()
         .unwrap()
-        .downcast_ref::<LedgerLimitsError<baozi_postprocess::StoreDimensionKey>>()
+        .downcast_ref::<LedgerLimitsError<PostProcessDimension>>()
         .expect("the invocation cause keeps the original ledger limits error");
     assert!(std::ptr::eq(limits, original_limits));
     let LedgerLimitsError::Evidence { cause } = original_limits else {
@@ -165,11 +166,6 @@ fn changed_budget_rejection_keeps_actual_work_after_input_is_released() {
         } if *value > 0
     ));
     assert!(evidence_cause.source().is_none());
-    let domain = failure
-        .domain()
-        .expect("limits failures retain their original domain");
-    assert_eq!(domain.catalog().namespace(), *b"baozi-postproc-3");
-    assert_eq!(domain.catalog().revision().get(), 2);
     assert!(failure.control_cause().is_none());
     let resources = failure
         .preparation_resources()
@@ -218,10 +214,11 @@ fn public_direct_operation_types_preserve_thread_transfer_contracts() {
     fn assert_send_sync<T: Send + Sync>() {}
 
     assert_send_sync::<baozi_postprocess::CounterClass>();
-    assert_send_sync::<baozi_postprocess::LedgerCause<baozi_postprocess::StoreDimensionKey>>();
+    assert_send_sync::<PostProcessDimension>();
+    assert_send_sync::<baozi_postprocess::LedgerCause<PostProcessDimension>>();
     assert_send_sync::<baozi_postprocess::SceneEditLimitUnit>();
     assert_send_sync::<baozi_postprocess::StorePreparationFailureClass>();
-    assert_send_sync::<baozi_postprocess::StoreRuntimeError>();
+    assert_send_sync::<baozi_postprocess::StoreRuntimeError<PostProcessDimension>>();
     assert_send_sync::<PostProcessOperation>();
     assert_send_sync::<PostProcessCancellationToken>();
     assert_send_sync::<PostProcessControlCause>();

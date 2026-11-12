@@ -13,9 +13,10 @@ use baozi_operation::{
 use std::convert::Infallible;
 
 use super::{Arc, AtomicUsize, Ordering, StopAtPoll, common};
-use crate::PostProcessControl;
 use crate::normals::{NormalMode, input, kernel};
+use crate::operation::PostProcessLedgerPhase;
 use crate::operation::runtime;
+use crate::{PostProcessControl, PostProcessDimension};
 
 // Direct startup shares the source account and the actual terminal snapshot lease.
 // Each owner completes one reference clone and one typed handle on the original work role.
@@ -24,30 +25,32 @@ const ENTRY_WORK: u64 = 4;
 fn with_operation<T>(
     scene: &ValidatedScene,
     control: PostProcessControl,
-    body: impl FnOnce(&mut runtime::EditOperation, runtime::RuntimeKeys) -> T,
-) -> (DirectStoreFinished<Infallible, Infallible>, T) {
-    runtime::with_test_operation(scene, control, move |operation, keys| {
-        assert!(!operation.direct.account().snapshot().poisoned());
-        body(operation, keys)
+    body: impl FnOnce(&mut runtime::DirectEditOperation) -> T,
+) -> (
+    DirectStoreFinished<Infallible, Infallible, PostProcessLedgerPhase, PostProcessDimension>,
+    T,
+) {
+    runtime::with_test_operation(scene, control, move |operation| {
+        assert!(!operation.account().snapshot().poisoned());
+        body(operation)
     })
 }
 
-fn with_initial_work<R, E: From<StoreRuntimeError>>(
-    operation: &mut runtime::EditOperation,
-    keys: runtime::RuntimeKeys,
+fn with_initial_work<R, E: From<StoreRuntimeError<PostProcessDimension>>>(
+    operation: &mut runtime::DirectEditOperation,
     body: impl FnOnce(&mut runtime::ActiveRuntime<'_>) -> Result<R, E>,
 ) -> Result<R, E> {
     operation.with_action_execution(|active| {
         assert_eq!(
-            active.work_counters(keys.work).unwrap(),
+            active.work_counters(PostProcessDimension::Work).unwrap(),
             (ENTRY_WORK, ENTRY_WORK, 0)
         );
         body(active)
     })
 }
 
-fn live_storage(operation: &mut runtime::EditOperation) -> (u64, u64, bool) {
-    let physical = operation.direct.account().snapshot();
+fn live_storage(operation: &mut runtime::DirectEditOperation) -> (u64, u64, bool) {
+    let physical = operation.account().snapshot();
     (
         physical.live_retained_bytes(),
         physical.live_retained_allocations(),
@@ -56,8 +59,12 @@ fn live_storage(operation: &mut runtime::EditOperation) -> (u64, u64, bool) {
 }
 
 fn finish(
-    operation: DirectStoreFinished<Infallible, Infallible>,
-    keys: runtime::RuntimeKeys,
+    operation: DirectStoreFinished<
+        Infallible,
+        Infallible,
+        PostProcessLedgerPhase,
+        PostProcessDimension,
+    >,
     failure: Option<StorePreparationFailureClass>,
     attempted: u64,
     consumed: u64,
@@ -79,14 +86,14 @@ fn finish(
         assert_eq!(operation.control_cause, None);
     }
     let facts = operation.snapshot.as_ref();
-    let work = facts.dimension(keys.work).unwrap();
+    let work = facts.dimension(PostProcessDimension::Work).unwrap();
     assert_eq!((work.attempted(), work.consumed()), (attempted, consumed));
     assert_eq!(facts.current_live_bytes(), 0);
     assert_eq!(facts.active_reservations(), 0);
-    let scratch = facts.dimension(keys.scratch).unwrap();
+    let scratch = facts.dimension(PostProcessDimension::ScratchBytes).unwrap();
     assert_eq!(scratch.current_live_bytes(), 0);
 
-    let output = facts.dimension(keys.scene_output).unwrap();
+    let output = facts.dimension(PostProcessDimension::SceneOutput).unwrap();
     assert_eq!(output.current_live_bytes(), 0);
 }
 
@@ -106,7 +113,6 @@ fn assert_cancelled(result: Result<(), input::InputError>) {
 
 fn assert_budget_rejection(
     result: Result<(), input::InputError>,
-    keys: runtime::RuntimeKeys,
     class: CounterClass,
     allowed: u64,
 ) {
@@ -121,24 +127,22 @@ fn assert_budget_rejection(
     else {
         panic!("the next kernel leaf must be rejected before physical work: {result:?}");
     };
-    assert_eq!(dimension, keys.work);
+    assert_eq!(dimension, PostProcessDimension::Work);
     assert_eq!(actual, class);
     assert_eq!((value, limit), (allowed + 1, allowed));
 }
 
-fn restrict_work(
-    active: &mut runtime::ActiveRuntime<'_>,
-    keys: runtime::RuntimeKeys,
-    class: CounterClass,
-    allowed: u64,
-) {
+fn restrict_work(active: &mut runtime::ActiveRuntime<'_>, class: CounterClass, allowed: u64) {
     let attempted = if class == CounterClass::Attempted {
         allowed
     } else {
         runtime::MAX_WORK
     };
     active
-        .tighten_dimension_policy(keys.work, DimensionPolicy::counter(attempted, allowed))
+        .tighten_dimension_policy(
+            PostProcessDimension::Work,
+            DimensionPolicy::counter(attempted, allowed),
+        )
         .unwrap();
 }
 
@@ -182,18 +186,18 @@ fn projected_flat_cancellation_keeps_periodic_and_final_short_region_prefixes() 
         (usize::MAX, COMPLETE),
     ] {
         let polls = Arc::new(AtomicUsize::new(0));
-        let (operation, (keys, failure)) = with_operation(
+        let (operation, failure) = with_operation(
             &scene,
             PostProcessControl::default().with_cancellation_signal(StopAtPoll {
                 polls: polls.clone(),
                 stop,
                 panic: false,
             }),
-            |operation, keys| {
+            |operation| {
                 polls.store(0, Ordering::Relaxed);
                 let physical = live_storage(operation);
                 let mut returned_output = false;
-                let result = with_initial_work(operation, keys, |active| {
+                let result = with_initial_work(operation, |active| {
                     let generated = input::generate(
                         input::NormalInput::projected(
                             positions,
@@ -204,7 +208,6 @@ fn projected_flat_cancellation_keeps_periodic_and_final_short_region_prefixes() 
                             false,
                         ),
                         active,
-                        keys,
                     )?;
                     let SceneVectorValues::F32(values) = generated.values() else {
                         panic!("F32 positions must keep F32 normal output");
@@ -227,10 +230,10 @@ fn projected_flat_cancellation_keeps_periodic_and_final_short_region_prefixes() 
                     Some(StorePreparationFailureClass::Control)
                 };
                 assert_eq!(live_storage(operation), physical);
-                (keys, failure)
+                failure
             },
         );
-        finish(operation, keys, failure, completed, completed);
+        finish(operation, failure, completed, completed);
         assert_eq!(scene.generation(), generation);
         assert!(import.matches_scene(&scene));
         let original = scene.primitive(target).unwrap();
@@ -283,18 +286,18 @@ fn projected_smooth_cancellation_keeps_ordering_and_final_short_prefixes() {
         (usize::MAX, COMPLETE),
     ] {
         let polls = Arc::new(AtomicUsize::new(0));
-        let (operation, (keys, failure)) = with_operation(
+        let (operation, failure) = with_operation(
             &scene,
             PostProcessControl::default().with_cancellation_signal(StopAtPoll {
                 polls: polls.clone(),
                 stop,
                 panic: false,
             }),
-            |operation, keys| {
+            |operation| {
                 polls.store(0, Ordering::Relaxed);
                 let physical = live_storage(operation);
                 let mut returned_output = false;
-                let result = with_initial_work(operation, keys, |active| {
+                let result = with_initial_work(operation, |active| {
                     let generated = input::generate(
                         input::NormalInput::projected(
                             positions,
@@ -305,7 +308,6 @@ fn projected_smooth_cancellation_keeps_ordering_and_final_short_prefixes() {
                             false,
                         ),
                         active,
-                        keys,
                     )?;
                     let SceneVectorValues::F32(values) = generated.values() else {
                         panic!("F32 positions must keep F32 normal output");
@@ -328,10 +330,10 @@ fn projected_smooth_cancellation_keeps_ordering_and_final_short_prefixes() {
                     Some(StorePreparationFailureClass::Control)
                 };
                 assert_eq!(live_storage(operation), physical);
-                (keys, failure)
+                failure
             },
         );
-        finish(operation, keys, failure, completed, completed);
+        finish(operation, failure, completed, completed);
         assert_eq!(scene.generation(), generation);
         assert!(import.matches_scene(&scene));
         assert!(primitive.normals(AttributeDomain::Corner).is_none());
@@ -349,42 +351,39 @@ fn enlarged_order_admission_rejects_without_retrying_the_general_algorithm() {
     // C+V=9 now requires sixteen. Even the smallest output backing rejects the latter.
     let workspace_limit =
         8 * std::mem::size_of::<[f32; 3]>() as u64 + 8 * std::mem::size_of::<usize>() as u64;
-    let (operation, (keys, completed)) =
-        with_operation(&scene, PostProcessControl::default(), |operation, keys| {
+    let (operation, completed) =
+        with_operation(&scene, PostProcessControl::default(), |operation| {
             let physical = live_storage(operation);
             // The terminal snapshot already occupies this invocation's scratch role.
             let snapshot_bytes = operation
-                .direct
-                .with_exclusive_execution::<_, StoreRuntimeError>(|active| {
-                    active.dimension_state(keys.scratch)
+                .with_exclusive_execution::<_, StoreRuntimeError<PostProcessDimension>>(|active| {
+                    active.dimension_state(PostProcessDimension::ScratchBytes)
                 })
                 .unwrap()
                 .live_bytes();
             let limit = snapshot_bytes + workspace_limit;
             let mut returned_output = false;
-            let result: Result<(), input::InputError> =
-                with_initial_work(operation, keys, |active| {
-                    active
-                        .tighten_dimension_policy(
-                            keys.scratch,
-                            DimensionPolicy::reservable_bytes(0, 0, limit),
-                        )
-                        .unwrap();
-                    input::generate(
-                        input::NormalInput::projected(
-                            positions,
-                            Some(&ids),
-                            None,
-                            6,
-                            NormalMode::Smooth,
-                            false,
-                        ),
-                        active,
-                        keys,
-                    )?;
-                    returned_output = true;
-                    Ok(())
-                });
+            let result: Result<(), input::InputError> = with_initial_work(operation, |active| {
+                active
+                    .tighten_dimension_policy(
+                        PostProcessDimension::ScratchBytes,
+                        DimensionPolicy::reservable_bytes(0, 0, limit),
+                    )
+                    .unwrap();
+                input::generate(
+                    input::NormalInput::projected(
+                        positions,
+                        Some(&ids),
+                        None,
+                        6,
+                        NormalMode::Smooth,
+                        false,
+                    ),
+                    active,
+                )?;
+                returned_output = true;
+                Ok(())
+            });
             assert!(
                 !returned_output,
                 "storage rejection must not retry the general workspace"
@@ -400,18 +399,16 @@ fn enlarged_order_admission_rejects_without_retrying_the_general_algorithm() {
             else {
                 panic!("expected the enlarged scratch admission error, got {result:?}");
             };
-            assert_eq!(dimension, keys.scratch);
+            assert_eq!(dimension, PostProcessDimension::ScratchBytes);
             assert_eq!(class, CounterClass::Live);
             assert_eq!(actual_limit, limit);
             assert!(value > limit);
             assert_eq!(live_storage(operation), physical);
             // Only output storage's two share units and its one six-row chunk completed.
-            let completed = ENTRY_WORK + 3;
-            (keys, completed)
+            ENTRY_WORK + 3
         });
     finish(
         operation,
-        keys,
         Some(StorePreparationFailureClass::Ledger),
         completed,
         completed,
@@ -478,19 +475,19 @@ fn projected_dense_action_denial_keeps_sort_and_output_prefixes() {
     ] {
         for class in [CounterClass::Attempted, CounterClass::Consumed] {
             let polls = Arc::new(AtomicUsize::new(0));
-            let (operation, (keys, failure)) = with_operation(
+            let (operation, failure) = with_operation(
                 &scene,
                 PostProcessControl::default().with_cancellation_signal(StopAtPoll {
                     polls: polls.clone(),
                     stop: usize::MAX,
                     panic: false,
                 }),
-                |operation, keys| {
+                |operation| {
                     polls.store(0, Ordering::Relaxed);
                     let physical = live_storage(operation);
                     let mut returned_output = false;
-                    let result = with_initial_work(operation, keys, |active| {
-                        restrict_work(active, keys, class, allowed);
+                    let result = with_initial_work(operation, |active| {
+                        restrict_work(active, class, allowed);
                         let generated = input::generate(
                             input::NormalInput::projected(
                                 positions,
@@ -501,7 +498,6 @@ fn projected_dense_action_denial_keeps_sort_and_output_prefixes() {
                                 false,
                             ),
                             active,
-                            keys,
                         )?;
                         let SceneVectorValues::F32(values) = generated.values() else {
                             panic!("F32 positions must keep F32 output");
@@ -515,16 +511,15 @@ fn projected_dense_action_denial_keeps_sort_and_output_prefixes() {
                         result.unwrap();
                         None
                     } else {
-                        assert_budget_rejection(result, keys, class, allowed);
+                        assert_budget_rejection(result, class, allowed);
                         Some(StorePreparationFailureClass::Ledger)
                     };
                     assert_eq!(live_storage(operation), physical);
-                    (keys, failure)
+                    failure
                 },
             );
             finish(
                 operation,
-                keys,
                 failure,
                 allowed + u64::from(failure.is_some()),
                 allowed,
@@ -553,14 +548,14 @@ fn real_runtime_kernel_output_rejection_preserves_the_written_prefix() {
     let ids = [0, 1, 2].repeat(43);
     let generation = scene.generation();
     for (chunks, written) in [(0, 0), (1, 63), (2, 126), (3, 129)] {
-        let (operation, (keys, failure, allowed)) =
-            with_operation(&scene, PostProcessControl::default(), |operation, keys| {
+        let (operation, (failure, allowed)) =
+            with_operation(&scene, PostProcessControl::default(), |operation| {
                 let physical = live_storage(operation);
                 let allowed = ENTRY_WORK + 1 + chunks;
                 let mut output = [[73.0; 3]; 129];
-                let result = with_initial_work(operation, keys, |active| {
+                let result = with_initial_work(operation, |active| {
                     if chunks < 3 {
-                        restrict_work(active, keys, CounterClass::Attempted, allowed);
+                        restrict_work(active, CounterClass::Attempted, allowed);
                     }
                     kernel::generate_into(
                         kernel::Input {
@@ -593,16 +588,15 @@ fn real_runtime_kernel_output_rejection_preserves_the_written_prefix() {
                 assert!(output[written..].iter().all(|value| *value == [73.0; 3]));
                 assert_eq!(live_storage(operation), physical);
                 if chunks < 3 {
-                    assert_budget_rejection(result, keys, CounterClass::Attempted, allowed);
-                    (keys, Some(StorePreparationFailureClass::Ledger), allowed)
+                    assert_budget_rejection(result, CounterClass::Attempted, allowed);
+                    (Some(StorePreparationFailureClass::Ledger), allowed)
                 } else {
                     result.unwrap();
-                    (keys, None, allowed)
+                    (None, allowed)
                 }
             });
         finish(
             operation,
-            keys,
             failure,
             allowed + u64::from(failure.is_some()),
             allowed,
@@ -726,19 +720,19 @@ fn projected_sparse_action_denial_keeps_logical_read_face_and_output_prefixes() 
     ] {
         for class in [CounterClass::Attempted, CounterClass::Consumed] {
             let polls = Arc::new(AtomicUsize::new(0));
-            let (operation, (keys, failure)) = with_operation(
+            let (operation, failure) = with_operation(
                 &scene,
                 PostProcessControl::default().with_cancellation_signal(StopAtPoll {
                     polls: polls.clone(),
                     stop: usize::MAX,
                     panic: false,
                 }),
-                |operation, keys| {
+                |operation| {
                     polls.store(0, Ordering::Relaxed);
                     let physical = live_storage(operation);
                     let mut returned_output = false;
-                    let result = with_initial_work(operation, keys, |active| {
-                        restrict_work(active, keys, class, allowed);
+                    let result = with_initial_work(operation, |active| {
+                        restrict_work(active, class, allowed);
                         let generated = input::generate(
                             input::NormalInput::projected(
                                 positions,
@@ -749,7 +743,6 @@ fn projected_sparse_action_denial_keeps_logical_read_face_and_output_prefixes() 
                                 false,
                             ),
                             active,
-                            keys,
                         )?;
                         let SceneVectorValues::F32(values) = generated.values() else {
                             panic!("sparse F32 positions must keep F32 output");
@@ -763,16 +756,15 @@ fn projected_sparse_action_denial_keeps_logical_read_face_and_output_prefixes() 
                         result.unwrap();
                         None
                     } else {
-                        assert_budget_rejection(result, keys, class, allowed);
+                        assert_budget_rejection(result, class, allowed);
                         Some(StorePreparationFailureClass::Ledger)
                     };
                     assert_eq!(live_storage(operation), physical);
-                    (keys, failure)
+                    failure
                 },
             );
             finish(
                 operation,
-                keys,
                 failure,
                 allowed + u64::from(failure.is_some()),
                 allowed,

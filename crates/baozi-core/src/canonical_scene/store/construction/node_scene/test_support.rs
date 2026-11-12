@@ -1,14 +1,11 @@
 //! Core fixtures use the same direct operation and owned terminal snapshot as import.
 
-use std::num::{NonZeroU32, NonZeroU64};
-
 use baozi_operation::__retained_store_integration::authority::{
     RetainedStorage, RetainedStoreSharePlan, StoreExecutionPolicy,
 };
 use baozi_operation::{
     DimensionPolicy, LedgerLimits, LedgerSnapshot, OperationControl, PhysicalStorageAccount,
-    StoreDimensionSemanticId, StoreKeyDomain, StorePhaseSemanticId, StoreSemanticCatalogId,
-    StoreTerminalCause,
+    StoreRuntimeError, StoreTerminalCause,
 };
 
 use crate::SceneValidationLimits;
@@ -17,7 +14,8 @@ use crate::identity::{ReservedSceneGeneration, SceneGenerationError, SceneGenera
 use super::super::super::production::SceneAuthoringBatch;
 use super::super::{
     SceneConstructionError, SceneConstructionLimits, SceneConstructionPhase,
-    SceneConstructionStartError, SceneConstructionUnit, SceneDirectOperation, final_progress,
+    SceneConstructionStartError, SceneConstructionUnit, SceneDirectOperation, TestDimension,
+    TestPhase, final_progress,
 };
 use super::{
     NodeSceneBuildFaults, NodeSceneConstruction, NodeSceneConstructionRejection, SceneCandidate,
@@ -28,19 +26,13 @@ fn execution_plan(
     limits: SceneConstructionLimits,
 ) -> Result<
     (
-        LedgerLimits<baozi_operation::StoreDimensionKey>,
-        StoreExecutionPolicy<baozi_operation::StorePhaseKey, baozi_operation::StoreDimensionKey>,
+        LedgerLimits<TestDimension>,
+        StoreExecutionPolicy<TestPhase, TestDimension>,
     ),
     SceneConstructionStartError,
 > {
-    let catalog = StoreSemanticCatalogId::new(*b"baozi-core-scene", NonZeroU32::MIN);
-    let domain = StoreKeyDomain::try_new(catalog)?;
-    let phase = domain
-        .try_admit_phase(StorePhaseSemanticId::new(catalog, NonZeroU64::MIN))
-        .expect("fixture phase belongs to its new domain");
-    let dimension = domain
-        .try_admit_dimension(StoreDimensionSemanticId::new(catalog, NonZeroU64::MIN))
-        .expect("fixture dimension belongs to its new domain");
+    let phase = TestPhase::Validation;
+    let dimension = TestDimension::SceneOutput;
     let ledger = LedgerLimits::new(
         limits.operation_live_bytes,
         [(
@@ -170,7 +162,10 @@ impl<'input> NodeSceneTestTransaction<'input> {
                     SceneConstructionUnit::WorkUnits,
                 ),
             }?;
-            Ok::<_, super::SceneConstructionRejection>((candidate, execution.origin()))
+            Ok::<_, super::SceneConstructionRejection<TestDimension>>((
+                candidate,
+                execution.origin(),
+            ))
         });
         before_preflight(operation.account());
         match result {
@@ -199,8 +194,8 @@ impl<'input> NodeSceneTestTransaction<'input> {
 }
 
 fn semantic_rejection(
-    rejection: NodeSceneConstructionRejection,
-) -> Option<NodeSceneConstructionRejection> {
+    rejection: NodeSceneConstructionRejection<StoreRuntimeError<TestDimension>>,
+) -> Option<NodeSceneConstructionRejection<StoreRuntimeError<TestDimension>>> {
     use super::super::super::production::{
         AnimationAuthoringFailure, AppearanceAuthoringFailure, DeformationAuthoringFailure,
         GeometryAuthoringFailure, NodeAuthoringFailure, ProfileAuthoringFailure,
@@ -239,8 +234,9 @@ pub(in crate::canonical_scene::store) enum NodeSceneDraftBuild {
         owner: PendingNodeSceneDraft,
     },
     Failure {
-        authoring_rejection: Option<NodeSceneConstructionRejection>,
-        completed: SceneDirectCompletion,
+        authoring_rejection:
+            Option<NodeSceneConstructionRejection<StoreRuntimeError<TestDimension>>>,
+        completed: SceneDirectCompletion<TestPhase, TestDimension>,
     },
 }
 
@@ -283,9 +279,8 @@ impl NodeSceneDraftBuild {
 }
 
 pub(in crate::canonical_scene::store) struct NodeSceneSuccessReport {
-    pub(in crate::canonical_scene::store) snapshot: RetainedStorage<
-        LedgerSnapshot<baozi_operation::StorePhaseKey, baozi_operation::StoreDimensionKey>,
-    >,
+    pub(in crate::canonical_scene::store) snapshot:
+        RetainedStorage<LedgerSnapshot<TestPhase, TestDimension>>,
     pub(in crate::canonical_scene::store) terminal_cause: StoreTerminalCause,
 }
 
@@ -300,11 +295,13 @@ pub(in crate::canonical_scene::store) struct NodeSceneSuccessParts {
 )]
 pub(in crate::canonical_scene::store) enum NodeSceneConstructionTerminal {
     Success(NodeSceneSuccessParts),
-    Rejected(SceneDirectCompletion),
+    Rejected(SceneDirectCompletion<TestPhase, TestDimension>),
 }
 
 impl NodeSceneConstructionTerminal {
-    pub(super) fn from_completion(completed: SceneDirectCompletion) -> Self {
+    pub(super) fn from_completion(
+        completed: SceneDirectCompletion<TestPhase, TestDimension>,
+    ) -> Self {
         let SceneDirectCompletion {
             scene,
             snapshot,
@@ -335,11 +332,10 @@ pub(in crate::canonical_scene::store) struct SceneSpaceEditTestParts {
 }
 
 pub(in crate::canonical_scene::store) struct SceneSpaceEditTestReport {
-    pub(in crate::canonical_scene::store) snapshot: RetainedStorage<
-        LedgerSnapshot<baozi_operation::StorePhaseKey, baozi_operation::StoreDimensionKey>,
-    >,
+    pub(in crate::canonical_scene::store) snapshot:
+        RetainedStorage<LedgerSnapshot<TestPhase, TestDimension>>,
     pub(in crate::canonical_scene::store) terminal_cause: StoreTerminalCause,
-    pub(in crate::canonical_scene::store) work_dimension: baozi_operation::StoreDimensionKey,
+    pub(in crate::canonical_scene::store) work_dimension: TestDimension,
     pub(in crate::canonical_scene::store) evidence: super::edit::transaction::SceneEditEvidence,
 }
 

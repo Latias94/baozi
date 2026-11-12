@@ -1,9 +1,9 @@
 //! One source-bound edit, complete evidence and a consuming direct finish.
 
-use crate::operation::PostProcessOwner;
 use crate::operation::runtime::{
-    EditInvocationError, EditOperation, REJECTION_CODE, RuntimeKeys, final_progress,
+    DirectEditOperation, EditInvocationError, REJECTION_CODE, final_progress,
 };
+use crate::operation::{PostProcessDimension, PostProcessLedgerPhase, PostProcessOwner};
 #[cfg(test)]
 use crate::prepare::cleanup_tests::{self, Branch, Event};
 use crate::{PostProcessControlCause, PostProcessResourceEvidence};
@@ -25,6 +25,8 @@ pub(crate) enum PreparedEdit<'a> {
             &'a [baozi_core::__scene_integration::integration::SceneGeometryReplacement<'a>],
         mappings: baozi_core::__scene_integration::integration::SceneGeometryPlanStorage<
             PostProcessOwner,
+            PostProcessLedgerPhase,
+            PostProcessDimension,
         >,
         digest: baozi_core::__scene_integration::authoring::OptionsDigest,
         limits: SceneValidationLimits,
@@ -62,7 +64,7 @@ impl PreparedEdit<'_> {
 #[derive(Debug)]
 pub(crate) enum EditCause {
     Runtime {
-        source: StoreRuntimeError,
+        source: StoreRuntimeError<PostProcessDimension>,
     },
     Control {
         cause: PostProcessControlCause,
@@ -105,8 +107,8 @@ impl EditCause {
         }
     }
 }
-impl From<StoreRuntimeError> for EditCause {
-    fn from(source: StoreRuntimeError) -> Self {
+impl From<StoreRuntimeError<PostProcessDimension>> for EditCause {
+    fn from(source: StoreRuntimeError<PostProcessDimension>) -> Self {
         match source {
             StoreRuntimeError::Control(cause) => Self::control(cause),
             source => Self::Runtime { source },
@@ -172,17 +174,16 @@ type EditResult = Result<EditTerminal, EditFailure>;
 )]
 pub(crate) fn build_changed(
     input: &ValidatedScene,
-    operation: &mut EditOperation,
-    keys: RuntimeKeys,
+    operation: &mut DirectEditOperation,
     mut data: PreparedEdit<'_>,
-) -> Result<SceneEditCandidate, SceneEditRejection> {
+) -> Result<SceneEditCandidate, SceneEditRejection<PostProcessDimension>> {
     #[cfg(test)]
     cleanup_tests::record(Event::BuildStarted);
     let candidate = build_direct_scene_edit(
         data.transaction(input),
-        &mut operation.direct,
-        keys.publication,
-        keys.evidence,
+        operation,
+        PostProcessLedgerPhase::Publication,
+        PostProcessDimension::OutcomeEvidence,
     );
     drop(data);
     #[cfg(test)]
@@ -195,8 +196,8 @@ pub(crate) fn build_changed(
     reason = "completion moves original bounded causes and resources without allocating wrappers"
 )]
 pub(crate) fn finish_changed(
-    candidate: Result<SceneEditCandidate, SceneEditRejection>,
-    operation: EditOperation,
+    candidate: Result<SceneEditCandidate, SceneEditRejection<PostProcessDimension>>,
+    operation: DirectEditOperation,
     invocation_error: &mut Option<EditInvocationError>,
 ) -> EditResult {
     let candidate = match candidate {
@@ -211,16 +212,12 @@ pub(crate) fn finish_changed(
     };
     #[cfg(test)]
     cleanup_tests::record(Event::Preparing(Branch::Candidate));
-    let EditOperation {
-        direct,
-        domain,
-        keys,
-    } = operation;
+    let direct = operation;
     let completed = match candidate.complete_direct(direct, final_progress()) {
         Ok(completed) => completed,
         Err(cause) => {
             return Err(EditFailure::invocation(
-                EditInvocationError::finalization(cause, domain),
+                EditInvocationError::finalization(cause),
                 invocation_error,
             ));
         }
@@ -233,8 +230,6 @@ pub(crate) fn finish_changed(
         .map_or(0, |(_, evidence)| evidence.retained_members());
     let resources = PostProcessResourceEvidence::from_snapshot(
         completed.snapshot,
-        domain,
-        keys,
         u64::from(completed.output.is_some()),
         members,
     );
@@ -266,7 +261,7 @@ pub(crate) fn finish_changed(
     reason = "completion moves original bounded causes and resources without allocating wrappers"
 )]
 pub(crate) fn finish_read_only(
-    operation: EditOperation,
+    operation: DirectEditOperation,
     requested: Option<u32>,
     invocation_error: &mut Option<EditInvocationError>,
 ) -> EditResult {
@@ -278,29 +273,24 @@ pub(crate) fn finish_read_only(
     reason = "completion moves original bounded causes and resources without allocating wrappers"
 )]
 fn finish_no_output(
-    operation: EditOperation,
+    operation: DirectEditOperation,
     requested: Option<u32>,
     original: Option<EditCause>,
     invocation_error: &mut Option<EditInvocationError>,
 ) -> EditResult {
-    let EditOperation {
-        direct,
-        domain,
-        keys,
-    } = operation;
+    let direct = operation;
     let finished = match direct.finish_without_output(requested, final_progress()) {
         Ok(finished) => finished,
         Err(cause) => {
             return Err(EditFailure::invocation(
-                EditInvocationError::finalization(cause, domain),
+                EditInvocationError::finalization(cause),
                 invocation_error,
             ));
         }
     };
     #[cfg(test)]
     cleanup_tests::record(Event::Frozen(finished.terminal_cause));
-    let resources =
-        PostProcessResourceEvidence::from_snapshot(finished.snapshot, domain, keys, 0, 0);
+    let resources = PostProcessResourceEvidence::from_snapshot(finished.snapshot, 0, 0);
     match finished.terminal_cause {
         StoreTerminalCause::Success => Ok(EditTerminal::Unchanged { resources }),
         cause @ StoreTerminalCause::Failure(_) => Err(EditFailure::terminal(
@@ -319,13 +309,13 @@ fn finish_no_output(
     reason = "completion moves original bounded causes and resources without allocating wrappers"
 )]
 pub(crate) fn reject_operation(
-    operation: EditOperation,
+    operation: DirectEditOperation,
     invocation_error: &mut Option<EditInvocationError>,
 ) -> EditResult {
     finish_no_output(operation, Some(REJECTION_CODE), None, invocation_error)
 }
 
-fn core_requested(cause: &SceneEditRejection) -> EditCause {
+fn core_requested(cause: &SceneEditRejection<PostProcessDimension>) -> EditCause {
     match cause {
         SceneEditRejection::TangentDependency => EditCause::TangentDependency,
         SceneEditRejection::Limit {
@@ -389,7 +379,7 @@ mod error_tests {
     use super::*;
     use baozi_core::__scene_integration::integration::SceneEditCompileError;
 
-    fn semantic(rejection: &SceneEditRejection) -> EditSemanticFailure {
+    fn semantic(rejection: &SceneEditRejection<PostProcessDimension>) -> EditSemanticFailure {
         EditSemanticFailure {
             cause: core_requested(rejection),
             resources: None,

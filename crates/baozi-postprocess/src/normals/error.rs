@@ -1,5 +1,5 @@
 use crate::error::project_control_cause;
-use crate::{PostProcessControlCause, PostProcessResourceEvidence};
+use crate::{PostProcessControlCause, PostProcessDimension, PostProcessResourceEvidence};
 use baozi_core::SceneLookupError;
 use baozi_operation::{ControlCause, StoreRuntimeError};
 use std::fmt;
@@ -95,7 +95,7 @@ pub enum NormalCause {
     #[error("normal generation storage or work admission failed: {source}")]
     Runtime {
         #[source]
-        source: StoreRuntimeError,
+        source: StoreRuntimeError<PostProcessDimension>,
     },
     #[error("the core rejected the geometry edit; detail unavailable")]
     CoreRejected,
@@ -134,8 +134,8 @@ pub enum NormalCause {
     GenerationExhausted { code: u32 },
 }
 
-impl From<StoreRuntimeError> for NormalCause {
-    fn from(source: StoreRuntimeError) -> Self {
+impl From<StoreRuntimeError<PostProcessDimension>> for NormalCause {
+    fn from(source: StoreRuntimeError<PostProcessDimension>) -> Self {
         match source {
             StoreRuntimeError::Control(cause) => Self::control(cause),
             source => Self::Runtime { source },

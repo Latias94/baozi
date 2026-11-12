@@ -67,15 +67,11 @@ fn cancellation_during_work_and_publication_returns_an_usable_original_scene() {
                         failure.control_cause(),
                         Some(baozi_operation::ControlCause::Cancelled { .. })
                     ));
-                    assert_eq!(
-                        failure
-                            .domain()
-                            .expect("runtime failure retains its domain")
-                            .catalog(),
-                        crate::operation::runtime::dimension_semantic(
-                            crate::operation::runtime::RuntimeDimension::Work
-                        )
-                        .catalog()
+                    assert!(
+                        std::error::Error::source(failure.cause())
+                            .unwrap()
+                            .downcast_ref::<baozi_operation::StoreRuntimeError<crate::PostProcessDimension>>()
+                            .is_some()
                     );
                     return polls.load(Ordering::Relaxed);
                 }

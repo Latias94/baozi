@@ -324,7 +324,7 @@ fn space_conversion_shares_exact_source_json_and_keeps_source_rows_independent_o
     let options = resolve_scene_space_conversion(&input, target, None)
         .unwrap()
         .options_digest();
-    let plan = BoundPendingNodeSceneEdit::try_space_conversion(
+    let plan = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
         input.as_node_scene(),
         space,
         options,

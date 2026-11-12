@@ -12,7 +12,7 @@ use baozi_operation::__retained_store_integration::authority::{
 };
 use baozi_operation::{
     ControlCause, FinalProgress, LedgerSnapshot, OperationOwner, ProgressPhase, ProgressUnit,
-    StoreDimensionKey, StorePhaseKey, StorePrepareError, StoreTerminalCause,
+    StorePrepareError, StoreTerminalCause,
 };
 
 use crate::canonical_scene::store::api::scene::ValidatedScene;
@@ -79,7 +79,7 @@ impl SceneCandidate {
 
 /// The direct session's optional Scene and its original terminal facts, without a fallback owner.
 #[must_use = "the completed Scene and its terminal evidence must be transferred together"]
-pub struct SceneDirectCompletion<P = StorePhaseKey, D = StoreDimensionKey> {
+pub struct SceneDirectCompletion<P, D> {
     pub scene: Option<ValidatedScene>,
     pub snapshot: RetainedStorage<LedgerSnapshot<P, D>>,
     pub terminal_cause: StoreTerminalCause,

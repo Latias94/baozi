@@ -6,7 +6,6 @@ use super::super::production::{
 use super::super::typed_storage::SceneTables;
 use crate::identity::SceneGenerationId;
 use baozi_operation::__retained_store_integration::authority::StoreOutputLineage;
-use baozi_operation::StoreRuntimeError;
 use thiserror::Error;
 
 pub(in crate::canonical_scene::store) mod appearance;
@@ -67,7 +66,7 @@ impl NodeSceneBuildFaults {
 }
 
 #[derive(Debug, Error)]
-pub(in crate::canonical_scene::store) enum NodeSceneConstructionRejection<E = StoreRuntimeError>
+pub(in crate::canonical_scene::store) enum NodeSceneConstructionRejection<E>
 where
     E: std::error::Error + Send + Sync + 'static,
 {

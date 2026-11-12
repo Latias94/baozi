@@ -9,10 +9,7 @@ use std::fmt::Debug;
 use baozi_operation::__retained_store_integration::authority::{
     RetainedStoreReservation, StoreOutputExecution,
 };
-use baozi_operation::{
-    OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey, StorePhaseKey,
-    StoreRuntimeError,
-};
+use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 
 use crate::SceneValidationWork;
 
@@ -59,15 +56,8 @@ pub(in crate::canonical_scene::store) trait CanonicalAuthoringControl {
 /// their scheduling shape without introducing a second work counter or permitting scratch work to
 /// cross a pending cancellation checkpoint. The execution borrow stays inside the authoring
 /// callback while reservations remain owned by the resulting private plans.
-pub(in crate::canonical_scene::store) struct ScopedAuthoringControl<
-    'borrow,
-    'op,
-    O,
-    PP,
-    U,
-    P = StorePhaseKey,
-    D = StoreDimensionKey,
-> where
+pub(in crate::canonical_scene::store) struct ScopedAuthoringControl<'borrow, 'op, O, PP, U, P, D>
+where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,

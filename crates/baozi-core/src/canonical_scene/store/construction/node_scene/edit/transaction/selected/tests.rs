@@ -3,7 +3,6 @@
 use super::super::{SceneEditEvidence, build_direct_scene_edit};
 use super::*;
 use crate::attribute::{AttributeDomain, AttributeSemantic};
-use crate::canonical_scene::store::construction::final_progress;
 use crate::canonical_scene::store::construction::node_scene::edit::tests::direct_scene_edit_operation;
 use crate::canonical_scene::store::construction::node_scene::tests::{
     profile_fixture, single_trs_batch, successful_parts, test_account, test_factory, test_limits,
@@ -11,6 +10,7 @@ use crate::canonical_scene::store::construction::node_scene::tests::{
 use crate::canonical_scene::store::construction::node_scene::{
     NodeSceneSuccessParts, NodeSceneTestTransaction,
 };
+use crate::canonical_scene::store::construction::{TestDimension, final_progress};
 use crate::canonical_scene::store::production::*;
 use crate::deform::MorphDeltaSemantic;
 use crate::geometry::TopologyKind;
@@ -159,7 +159,7 @@ fn source(
 
 struct FailAfter(u64);
 impl TypedStorageBuildControl for FailAfter {
-    type Error = StoreRuntimeError;
+    type Error = StoreRuntimeError<TestDimension>;
     fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
         if self.0 == 0 {
             return Err(StoreRuntimeError::ConstructionInvariantUnverified);
@@ -273,7 +273,7 @@ fn run(
                     )
                     .is_err()
                 );
-                Ok::<_, StoreRuntimeError>(())
+                Ok::<_, StoreRuntimeError<TestDimension>>(())
             })
             .unwrap();
     }
@@ -370,7 +370,7 @@ fn evidence_writer_charges_actual_typed_rows_and_preserves_cancelled_copy_prefix
             })
             .unwrap();
         let before_work = operation
-            .with_action_execution::<_, StoreRuntimeError>(|execution| {
+            .with_action_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
                 execution.work_counters(policy.work_dimension)
             })
             .unwrap();
@@ -675,7 +675,7 @@ fn selected_plan_rejects_an_equal_shape_foreign_geometry_before_profile_work() {
     .unwrap();
     let retained = input.as_node_scene().lineage().account().snapshot();
     let mut profile_polls = 0;
-    let result = BoundPendingNodeSceneEdit::try_selected_geometry(
+    let result = BoundPendingNodeSceneEdit::try_selected_geometry::<TestDimension>(
         foreign.as_node_scene(),
         geometry,
         OptionsDigest::sha256([91; 32]),
@@ -874,7 +874,7 @@ fn selected_construction_and_new_profile_share_the_exact_core_work_ceiling() {
                 .build(execution)?;
                 let work = execution.consumed_work()?.checked_sub(before).unwrap();
                 drop(built);
-                Ok::<_, SceneEditRejection>(work)
+                Ok::<_, SceneEditRejection<TestDimension>>(work)
             });
         drop(mappings);
         drop(

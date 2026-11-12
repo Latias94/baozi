@@ -95,7 +95,8 @@ fn sample<P: PositionSource>(label: &str, positions: P, indices: &[u32], groups:
     reason = "the diagnostic measures the real host with its inline accounting and control causes"
 )]
 fn direct_action_executor_with_empty_actions_preserves_exact_work_snapshot() {
-    use baozi_operation::StoreTerminalCause;
+    use crate::PostProcessDimension;
+    use baozi_operation::{StoreRuntimeError, StoreTerminalCause};
 
     use crate::operation::runtime;
 
@@ -104,15 +105,15 @@ fn direct_action_executor_with_empty_actions_preserves_exact_work_snapshot() {
     let (scene, source_evidence) = crate::test_fixtures::canonical_triangle_import().into_parts();
     let mut samples = Vec::with_capacity(20);
     for iteration in 0..23 {
-        let (finished, (keys, state, elapsed)) = runtime::with_test_operation(
+        let (finished, (state, elapsed)) = runtime::with_test_operation(
             &scene,
             crate::PostProcessControl::default(),
-            |operation, keys| {
-                let (state, elapsed) = {
-                    operation
-                        .with_action_execution::<_, baozi_operation::StoreRuntimeError>(|actions| {
+            |operation| {
+                operation
+                    .with_action_execution::<_, StoreRuntimeError<PostProcessDimension>>(
+                        |actions| {
                             let initial = actions
-                                .work_counters(keys.work)
+                                .work_counters(PostProcessDimension::Work)
                                 .expect("initial work state");
                             let start = Instant::now();
                             for _ in 0..ACTIONS {
@@ -123,16 +124,15 @@ fn direct_action_executor_with_empty_actions_preserves_exact_work_snapshot() {
                             let elapsed = start.elapsed().as_nanos();
                             actions.checkpoint()?;
                             let state = actions
-                                .work_counters(keys.work)
+                                .work_counters(PostProcessDimension::Work)
                                 .expect("completed work state");
                             assert_eq!(state.0, initial.0 + ACTIONS);
                             assert_eq!(state.1, initial.1 + ACTIONS);
                             assert_eq!(state.2, 0);
                             Ok((state, elapsed))
-                        })
-                        .expect("every actual empty-action prefix resolves")
-                };
-                (keys, state, elapsed)
+                        },
+                    )
+                    .expect("every actual empty-action prefix resolves")
             },
         );
         assert!(finished.output.is_none());
@@ -141,7 +141,9 @@ fn direct_action_executor_with_empty_actions_preserves_exact_work_snapshot() {
         let facts = finished.snapshot.as_ref();
         assert_eq!(facts.current_live_bytes(), 0);
         assert_eq!(facts.active_reservations(), 0);
-        let terminal = facts.dimension(keys.work).expect("final ordinary work");
+        let terminal = facts
+            .dimension(PostProcessDimension::Work)
+            .expect("final ordinary work");
         assert_eq!(terminal.attempted(), state.0);
         assert_eq!(terminal.consumed(), state.1);
         if iteration >= 3 {

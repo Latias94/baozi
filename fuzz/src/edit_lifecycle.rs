@@ -290,8 +290,7 @@ fn finish_edit(
             // regressions still require actual token cancellation under healthy resource admission.
             let startup_failure = match &failure {
                 PostProcessRunError::Invocation { failure } => match failure.cause() {
-                    baozi::postprocess::PostProcessInvocationCause::Vocabulary(_)
-                    | baozi::postprocess::PostProcessInvocationCause::Limits(_) => true,
+                    baozi::postprocess::PostProcessInvocationCause::Limits(_) => true,
                     baozi::postprocess::PostProcessInvocationCause::Runtime(cause) => matches!(
                         cause,
                         baozi::postprocess::StoreRuntimeError::AllocationFailed
@@ -326,7 +325,6 @@ pub fn assert_token_cancellation(error: &PostProcessRunError) {
             ),
             "expected startup token cancellation, found {failure:?}"
         );
-        assert!(failure.domain().is_some());
         return;
     }
     let cause = match error {

@@ -9,16 +9,17 @@ use baozi_operation::{StorePlanError, StoreRuntimeError};
 
 use super::kernel;
 use super::options::NormalMode;
-use crate::operation::runtime::{ActiveRuntime, RuntimeKeys, ScratchVec};
+use crate::PostProcessDimension;
+use crate::operation::runtime::{ActiveRuntime, ScratchVec};
 
 #[derive(Debug)]
 pub(crate) enum InputError {
-    Kernel(kernel::Error<StoreRuntimeError>),
-    Runtime(StoreRuntimeError),
+    Kernel(kernel::Error<StoreRuntimeError<PostProcessDimension>>),
+    Runtime(StoreRuntimeError<PostProcessDimension>),
 }
 
-impl From<StoreRuntimeError> for InputError {
-    fn from(cause: StoreRuntimeError) -> Self {
+impl From<StoreRuntimeError<PostProcessDimension>> for InputError {
+    fn from(cause: StoreRuntimeError<PostProcessDimension>) -> Self {
         Self::Runtime(cause)
     }
 }
@@ -91,7 +92,6 @@ impl GeneratedNormals {
 pub(crate) fn generate(
     source: NormalInput<'_>,
     operation: &mut ActiveRuntime<'_>,
-    keys: RuntimeKeys,
 ) -> Result<GeneratedNormals, InputError> {
     let corners = source.corner_count;
     let faces = corners / 3;
@@ -107,7 +107,7 @@ pub(crate) fn generate(
         NormalMode::Smooth => kernel::Mode::Smooth,
     };
     let mut normals = if source.wide_output {
-        let mut values = ScratchVec::new(operation, keys, corners as usize)?;
+        let mut values = ScratchVec::new(operation, corners as usize)?;
         for start in (0..corners).step_by(32) {
             let count = (corners - start).min(32);
             run_copy_action(operation, kernel::Action::ScratchChunk, || {
@@ -118,7 +118,7 @@ pub(crate) fn generate(
         }
         NormalValues::F64(values)
     } else {
-        let mut values = ScratchVec::new(operation, keys, corners as usize)?;
+        let mut values = ScratchVec::new(operation, corners as usize)?;
         for start in (0..corners).step_by(32) {
             let count = (corners - start).min(32);
             run_copy_action(operation, kernel::Action::ScratchChunk, || {
@@ -134,12 +134,12 @@ pub(crate) fn generate(
         .checked_add(cursor_count)
         .ok_or(StoreRuntimeError::Plan(StorePlanError::SizeOverflow))?;
     let mut order = if source.mode == NormalMode::Smooth {
-        Some(ScratchVec::new(operation, keys, order_count)?)
+        Some(ScratchVec::new(operation, order_count)?)
     } else {
         None
     };
     let mut crosses = if source.mode == NormalMode::Smooth {
-        Some(ScratchVec::new(operation, keys, faces as usize)?)
+        Some(ScratchVec::new(operation, faces as usize)?)
     } else {
         None
     };
@@ -219,7 +219,7 @@ impl<'a> NormalInput<'a> {
 fn observe(
     operation: &mut ActiveRuntime<'_>,
     event: kernel::WorkEvent,
-) -> Result<(), StoreRuntimeError> {
+) -> Result<(), StoreRuntimeError<PostProcessDimension>> {
     match event {
         kernel::WorkEvent::Begin(kind) => operation.begin_action(kind.control_cost()),
         kernel::WorkEvent::Complete => operation.complete_action(),

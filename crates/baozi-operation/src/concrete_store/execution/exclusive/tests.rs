@@ -1,8 +1,8 @@
 //! Host-boundary probes borrow the actual Direct operation and its original ledger.
 use super::*;
 use crate::concrete_store::tests::{
-    TestOperation, direct_operation, test_account, test_factory, test_final_progress,
-    test_vocabulary,
+    TestDimension, TestOperation, TestPhase, direct_operation, test_account, test_factory,
+    test_final_progress,
 };
 use crate::{CancellationSignal, CancellationToken, OperationControl};
 use std::sync::Arc;
@@ -19,22 +19,22 @@ impl CancellationSignal for HostPolls {
 
 #[derive(Clone, Copy)]
 struct HostStorageKeys {
-    phase: StorePhaseKey,
-    dimension: StoreDimensionKey,
-    share_dimension: StoreDimensionKey,
-    missing_phase: StorePhaseKey,
-    missing_dimension: StoreDimensionKey,
+    phase: TestPhase,
+    dimension: TestDimension,
+    share_dimension: TestDimension,
+    missing_phase: TestPhase,
+    missing_dimension: TestDimension,
 }
 
 fn with_operation(
-    body: impl FnOnce(&mut TestOperation, StoreDimensionKey, &AtomicUsize, HostStorageKeys),
+    body: impl FnOnce(&mut TestOperation, TestDimension, &AtomicUsize, HostStorageKeys),
 ) {
     with_cancellable_operation(CancellationToken::new(), body);
 }
 
 fn with_cancellable_operation(
     cancellation: CancellationToken,
-    body: impl FnOnce(&mut TestOperation, StoreDimensionKey, &AtomicUsize, HostStorageKeys),
+    body: impl FnOnce(&mut TestOperation, TestDimension, &AtomicUsize, HostStorageKeys),
 ) {
     let factory = test_factory();
     let polls = Arc::new(AtomicUsize::new(0));
@@ -285,7 +285,7 @@ fn fallible_chunks_and_normally_returned_io_errors_keep_distinct_real_completion
         let cause = Rc::new(17_u8);
         let mut calls = 0;
         operation
-            .with_exclusive_execution::<_, StoreInvocationError>(|context| {
+            .with_exclusive_execution::<_, StoreInvocationError<TestDimension>>(|context| {
                 let layout = context.bind_group([key])?;
                 let failure = context
                     .run_fallible_action(layout, [1], 1, || {
@@ -325,32 +325,34 @@ fn a_fallible_chunk_panic_reaches_the_actual_caller_catch_and_blocks_reuse() {
     with_operation(|operation, key, _polls, _storage| {
         let mut calls = 0;
         let mut following = false;
-        let result = operation.with_exclusive_execution::<_, StoreInvocationError>(|context| {
-            let layout = context.bind_group([key])?;
-            context
-                .run_fallible_action(layout, [1], 1, || Ok::<_, ()>(()))?
-                .unwrap();
-            let panic = catch_unwind(AssertUnwindSafe(|| {
-                context.run_fallible_action(layout, [1], 1, || -> Result<(), ()> {
-                    calls += 1;
-                    panic!("the actual detector callback panicked");
-                })
-            }));
-            assert!(panic.is_err());
-            assert_eq!(context.work_counters(key)?, (2, 1, 0));
-            context.parts.work.check_quiescent().unwrap();
-            assert_eq!(
-                context.parts.ordinary.failure.get(),
-                Some(PreparationFailureCode::product_graph(ABANDONED))
-            );
-            let result = context.run_fallible_action(layout, [1], 1, || {
-                following = true;
-                Ok::<_, ()>(())
-            });
-            assert!(result.is_err());
-            assert_eq!(context.work_counters(key)?, (2, 1, 0));
-            result.map(|_| ())
-        });
+        let result = operation.with_exclusive_execution::<_, StoreInvocationError<TestDimension>>(
+            |context| {
+                let layout = context.bind_group([key])?;
+                context
+                    .run_fallible_action(layout, [1], 1, || Ok::<_, ()>(()))?
+                    .unwrap();
+                let panic = catch_unwind(AssertUnwindSafe(|| {
+                    context.run_fallible_action(layout, [1], 1, || -> Result<(), ()> {
+                        calls += 1;
+                        panic!("the actual detector callback panicked");
+                    })
+                }));
+                assert!(panic.is_err());
+                assert_eq!(context.work_counters(key)?, (2, 1, 0));
+                context.parts.work.check_quiescent().unwrap();
+                assert_eq!(
+                    context.parts.ordinary.failure.get(),
+                    Some(PreparationFailureCode::product_graph(ABANDONED))
+                );
+                let result = context.run_fallible_action(layout, [1], 1, || {
+                    following = true;
+                    Ok::<_, ()>(())
+                });
+                assert!(result.is_err());
+                assert_eq!(context.work_counters(key)?, (2, 1, 0));
+                result.map(|_| ())
+            },
+        );
         assert!(result.is_err());
         assert_eq!(calls, 1);
         assert!(!following);
@@ -362,7 +364,7 @@ fn observed_root_calls_preserve_their_explicit_poll_policy_and_bound_numeric_pre
     with_operation(|operation, key, polls, _storage| {
         let mut calls = 0;
         operation
-            .with_exclusive_execution::<_, StoreInvocationError>(|context| {
+            .with_exclusive_execution::<_, StoreInvocationError<TestDimension>>(|context| {
                 let layout = context.bind_group([key])?;
                 context.run_action(layout, [1], 7, || ())?;
                 let debt = context.parts.ordinary.debt.get();
@@ -400,7 +402,7 @@ fn ordinary_root_loans_preserve_entry_and_explicit_control_frontiers() {
     with_operation(|operation, key, polls, _storage| {
         let boundary = StoreImporterBoundary::default();
         operation
-            .with_root_execution::<_, StoreInvocationError>(&boundary, |context| {
+            .with_root_execution::<_, StoreInvocationError<TestDimension>>(&boundary, |context| {
                 let layout = context.bind_group([key])?;
                 context.run_action(layout, [1], 7, || ())?;
                 assert_eq!(context.parts.ordinary.debt.get(), 7);
@@ -410,7 +412,7 @@ fn ordinary_root_loans_preserve_entry_and_explicit_control_frontiers() {
             .unwrap();
         assert_eq!(polls.load(Ordering::SeqCst), 1);
         operation
-            .with_root_execution::<_, StoreInvocationError>(&boundary, |context| {
+            .with_root_execution::<_, StoreInvocationError<TestDimension>>(&boundary, |context| {
                 assert_eq!(context.parts.ordinary.debt.get(), 0);
                 context.checkpoint()?;
                 assert_eq!(context.parts.ordinary.debt.get(), 0);
@@ -420,7 +422,10 @@ fn ordinary_root_loans_preserve_entry_and_explicit_control_frontiers() {
             .unwrap();
         assert_eq!(polls.load(Ordering::SeqCst), 3);
         operation
-            .with_service_execution::<_, StoreInvocationError>(&boundary, |_context| Ok(()))
+            .with_service_execution::<_, StoreInvocationError<TestDimension>>(
+                &boundary,
+                |_context| Ok(()),
+            )
             .unwrap();
         assert_eq!(polls.load(Ordering::SeqCst), 3);
     });
@@ -430,11 +435,13 @@ fn ordinary_root_loans_preserve_entry_and_explicit_control_frontiers() {
 fn ordinary_root_denial_returns_the_original_ledger_error_without_an_exit_poll() {
     with_operation(|operation, key, polls, _storage| {
         let boundary = StoreImporterBoundary::default();
-        let denied =
-            operation.with_root_execution::<_, StoreInvocationError>(&boundary, |context| {
+        let denied = operation.with_root_execution::<_, StoreInvocationError<TestDimension>>(
+            &boundary,
+            |context| {
                 let layout = context.bind_group([key])?;
                 context.charge_attempted_bound(layout, [513])
-            });
+            },
+        );
         assert!(matches!(
             denied,
             Err(StoreRuntimeError::Ledger(
@@ -450,10 +457,13 @@ fn ordinary_root_denial_returns_the_original_ledger_error_without_an_exit_poll()
         let mut following = false;
         assert!(
             operation
-                .with_root_execution::<_, StoreInvocationError>(&boundary, |_context| {
-                    following = true;
-                    Ok(())
-                })
+                .with_root_execution::<_, StoreInvocationError<TestDimension>>(
+                    &boundary,
+                    |_context| {
+                        following = true;
+                        Ok(())
+                    }
+                )
                 .is_err()
         );
         assert!(!following);
@@ -466,7 +476,7 @@ fn ordinary_root_preserves_a_caught_extension_result_until_the_next_real_frontie
     with_operation(|operation, key, polls, _storage| {
         let boundary = StoreImporterBoundary::default();
         let result = operation
-            .with_root_execution::<_, StoreInvocationError>(&boundary, |context| {
+            .with_root_execution::<_, StoreInvocationError<TestDimension>>(&boundary, |context| {
                 let layout = context.bind_group([key])?;
                 let panic = catch_unwind(AssertUnwindSafe(|| {
                     context.run_observed_fallible_action(layout, [2], || -> Result<(), ()> {
@@ -484,7 +494,7 @@ fn ordinary_root_preserves_a_caught_extension_result_until_the_next_real_frontie
         let mut following = false;
         assert!(
             operation
-                .with_root_execution::<_, StoreInvocationError>(&boundary, |_| {
+                .with_root_execution::<_, StoreInvocationError<TestDimension>>(&boundary, |_| {
                     following = true;
                     Ok(())
                 })
@@ -510,9 +520,9 @@ fn importer_return_settles_the_original_caught_unwind_without_polling() {
     operation.check_execution_running().unwrap();
     assert_eq!(polls.load(Ordering::SeqCst), 0);
     let panic = catch_unwind(AssertUnwindSafe(|| {
-        operation.with_root_execution::<_, StoreInvocationError>(
+        operation.with_root_execution::<_, StoreInvocationError<TestDimension>>(
             &boundary,
-            |context| -> Result<(), StoreInvocationError> {
+            |context| -> Result<(), StoreInvocationError<TestDimension>> {
                 let layout = context.bind_group([keys.work_dimension])?;
                 context.run_observed_action(layout, [1], || {
                     panic!("the importer catches the original numeric leaf unwind")
@@ -552,7 +562,7 @@ fn borrowed_storage_observations_follow_atomic_transitions_and_actual_token_rele
         let phase = keys.phase;
         let storage_key = keys.dimension;
         operation
-            .with_exclusive_execution::<_, StoreInvocationError>(|context| {
+            .with_exclusive_execution::<_, StoreInvocationError<TestDimension>>(|context| {
                 let observation = context.storage_observation(storage_key)?;
                 let baseline = observation.live_bytes(context);
                 let mut reservation = context.ordinary_storage().reserve(phase, storage_key, 8)?;
@@ -577,27 +587,29 @@ fn borrowed_storage_transition_keeps_the_original_retained_output_rejection() {
     with_operation(|operation, _key, _polls, keys| {
         let phase = keys.phase;
         let storage_key = keys.dimension;
-        let result = operation.with_exclusive_execution::<_, StoreInvocationError>(|context| {
-            let observation = context.storage_observation(storage_key)?;
-            let baseline = observation.live_bytes(context);
-            let mut retained = context
-                .services()
-                .reserve_retained(phase, storage_key, 8, 1)?;
-            let before = observation.live_bytes(context);
-            let result = context
-                .services()
-                .transition(&mut retained, phase, storage_key, 4);
-            assert!(matches!(
-                &result,
-                Err(StoreRuntimeError::Ledger(LedgerCause::OwnerMismatch))
-            ));
-            assert_eq!(retained.raw.bytes(), 8);
-            assert_eq!(retained.physical.as_ref().unwrap().admitted_bytes(), 8);
-            assert_eq!(observation.live_bytes(context), before);
-            retained.release_storage([0_u8; 8]);
-            assert_eq!(observation.live_bytes(context), baseline);
-            result
-        });
+        let result = operation.with_exclusive_execution::<_, StoreInvocationError<TestDimension>>(
+            |context| {
+                let observation = context.storage_observation(storage_key)?;
+                let baseline = observation.live_bytes(context);
+                let mut retained = context
+                    .services()
+                    .reserve_retained(phase, storage_key, 8, 1)?;
+                let before = observation.live_bytes(context);
+                let result = context
+                    .services()
+                    .transition(&mut retained, phase, storage_key, 4);
+                assert!(matches!(
+                    &result,
+                    Err(StoreRuntimeError::Ledger(LedgerCause::OwnerMismatch))
+                ));
+                assert_eq!(retained.raw.bytes(), 8);
+                assert_eq!(retained.physical.as_ref().unwrap().admitted_bytes(), 8);
+                assert_eq!(observation.live_bytes(context), before);
+                retained.release_storage([0_u8; 8]);
+                assert_eq!(observation.live_bytes(context), baseline);
+                result
+            },
+        );
         assert!(matches!(
             result,
             Err(StoreRuntimeError::Ledger(LedgerCause::OwnerMismatch))
@@ -606,22 +618,11 @@ fn borrowed_storage_transition_keeps_the_original_retained_output_rejection() {
 }
 
 #[test]
-fn missing_and_foreign_service_storage_labels_fail_before_side_effects() {
-    let (_foreign_domain, foreign_keys) = test_vocabulary();
-    let foreign_phase = foreign_keys.phase;
-    let foreign_dimension = foreign_keys.dimension;
-    for (reject_phase, foreign) in [(false, false), (true, false), (false, true), (true, true)] {
+fn missing_service_storage_labels_fail_before_side_effects() {
+    for reject_phase in [false, true] {
         with_operation(|operation, key, polls, keys| {
-            let rejected_phase = if foreign {
-                foreign_phase
-            } else {
-                keys.missing_phase
-            };
-            let rejected_dimension = if foreign {
-                foreign_dimension
-            } else {
-                keys.missing_dimension
-            };
+            let rejected_phase = keys.missing_phase;
+            let rejected_dimension = keys.missing_dimension;
             let expected = StoreRuntimeError::Ledger(if reject_phase {
                 LedgerCause::UnknownPhase
             } else {
@@ -629,70 +630,66 @@ fn missing_and_foreign_service_storage_labels_fail_before_side_effects() {
                     dimension: rejected_dimension,
                 }
             });
-            let result = operation.with_exclusive_execution::<_, StoreInvocationError>(|context| {
-                let observation = context.storage_observation(keys.dimension)?;
-                let before_live = observation.live_bytes(context);
-                let before_work = context.work_counters(key)?;
-                let before_share_work = context.work_counters(keys.share_dimension)?;
-                let before_account = context.parts.account.snapshot();
-                let before_debt = context.parts.ordinary.debt.get();
-                let before_polls = polls.load(Ordering::SeqCst);
-                let result = context.services().reserve_retained(
-                    if reject_phase {
-                        rejected_phase
-                    } else {
-                        keys.phase
-                    },
-                    rejected_dimension,
-                    8,
-                    1,
-                );
-                assert_eq!(result.as_ref().err(), Some(&expected));
-                assert_eq!(observation.live_bytes(context), before_live);
-                assert_eq!(context.work_counters(key)?, before_work);
-                assert_eq!(
-                    context.work_counters(keys.share_dimension)?,
-                    before_share_work
-                );
-                assert_eq!(context.parts.account.snapshot(), before_account);
-                assert_eq!(context.parts.ordinary.debt.get(), before_debt);
-                assert_eq!(polls.load(Ordering::SeqCst), before_polls);
-                result.map(|reservation| reservation.release_storage(()))
-            });
+            let result = operation
+                .with_exclusive_execution::<_, StoreInvocationError<TestDimension>>(|context| {
+                    let observation = context.storage_observation(keys.dimension)?;
+                    let before_live = observation.live_bytes(context);
+                    let before_work = context.work_counters(key)?;
+                    let before_share_work = context.work_counters(keys.share_dimension)?;
+                    let before_account = context.parts.account.snapshot();
+                    let before_debt = context.parts.ordinary.debt.get();
+                    let before_polls = polls.load(Ordering::SeqCst);
+                    let result = context.services().reserve_retained(
+                        if reject_phase {
+                            rejected_phase
+                        } else {
+                            keys.phase
+                        },
+                        rejected_dimension,
+                        8,
+                        1,
+                    );
+                    assert_eq!(result.as_ref().err(), Some(&expected));
+                    assert_eq!(observation.live_bytes(context), before_live);
+                    assert_eq!(context.work_counters(key)?, before_work);
+                    assert_eq!(
+                        context.work_counters(keys.share_dimension)?,
+                        before_share_work
+                    );
+                    assert_eq!(context.parts.account.snapshot(), before_account);
+                    assert_eq!(context.parts.ordinary.debt.get(), before_debt);
+                    assert_eq!(polls.load(Ordering::SeqCst), before_polls);
+                    result.map(|reservation| reservation.release_storage(()))
+                });
             assert_eq!(result, Err(expected));
         });
     }
 }
 
 #[test]
-fn missing_and_foreign_work_labels_never_run_the_action_callback() {
-    let (_foreign_domain, foreign_keys) = test_vocabulary();
-    for foreign in [false, true] {
-        with_operation(|operation, key, polls, keys| {
-            let dimension = if foreign {
-                foreign_keys.work_dimension
-            } else {
-                keys.missing_dimension
-            };
-            let before = operation.account().snapshot();
-            let mut called = false;
-            let result = operation.with_exclusive_execution::<_, StoreInvocationError>(|context| {
+fn missing_work_labels_never_run_the_action_callback() {
+    with_operation(|operation, key, polls, keys| {
+        let dimension = keys.missing_dimension;
+        let before = operation.account().snapshot();
+        let mut called = false;
+        let result = operation.with_exclusive_execution::<_, StoreInvocationError<TestDimension>>(
+            |context| {
                 let layout = context.bind_group([dimension])?;
                 context.run_action(layout, [1], 1, || called = true)
-            });
-            assert_eq!(
-                result,
-                Err(StoreRuntimeError::Ledger(LedgerCause::UnknownDimension {
-                    dimension
-                }))
-            );
-            assert!(!called);
-            assert_eq!(operation.account().snapshot(), before);
-            let work = operation.raw.as_ref().unwrap().dimension(key).unwrap();
-            assert_eq!((work.attempted(), work.consumed()), (0, 0));
-            assert_eq!(polls.load(Ordering::SeqCst), 1);
-        });
-    }
+            },
+        );
+        assert_eq!(
+            result,
+            Err(StoreRuntimeError::Ledger(LedgerCause::UnknownDimension {
+                dimension
+            }))
+        );
+        assert!(!called);
+        assert_eq!(operation.account().snapshot(), before);
+        let work = operation.raw.as_ref().unwrap().dimension(key).unwrap();
+        assert_eq!((work.attempted(), work.consumed()), (0, 0));
+        assert_eq!(polls.load(Ordering::SeqCst), 1);
+    });
 }
 
 #[test]
@@ -710,9 +707,10 @@ fn live_owner_rejection_preserves_the_original_storage_and_physical_account() {
     let before_source = source.account().snapshot();
     with_operation(|target, _key, _polls, _keys| {
         let before_target = target.account().snapshot();
-        let result = target.with_exclusive_execution::<_, StoreInvocationError>(|context| {
-            context.services().validate_live_owner(&reservation)
-        });
+        let result =
+            target.with_exclusive_execution::<_, StoreInvocationError<TestDimension>>(|context| {
+                context.services().validate_live_owner(&reservation)
+            });
         assert_eq!(
             result,
             Err(StoreRuntimeError::Ledger(LedgerCause::OwnerMismatch))
@@ -721,7 +719,7 @@ fn live_owner_rejection_preserves_the_original_storage_and_physical_account() {
     });
     assert_eq!(source.account().snapshot(), before_source);
     source
-        .with_exclusive_execution::<_, StoreInvocationError>(|context| {
+        .with_exclusive_execution::<_, StoreInvocationError<TestDimension>>(|context| {
             context.services().validate_live_owner(&reservation)
         })
         .unwrap();
@@ -742,23 +740,26 @@ fn service_regions_poll_only_at_actual_service_frontiers() {
         assert!(boundary.begin());
         token.cancel();
         let value = operation
-            .with_service_execution::<_, StoreInvocationError>(&boundary, |context| {
-                assert_eq!(context.work_counters(key)?, (0, 0, 0));
-                Ok(17)
-            })
+            .with_service_execution::<_, StoreInvocationError<TestDimension>>(
+                &boundary,
+                |context| {
+                    assert_eq!(context.work_counters(key)?, (0, 0, 0));
+                    Ok(17)
+                },
+            )
             .unwrap();
         assert_eq!(value, 17);
         assert_eq!(polls.load(Ordering::SeqCst), 0);
-        let denied = operation
-            .with_service_execution::<_, StoreInvocationError>(&boundary, |context| {
-                context.services().checkpoint()
-            });
+        let denied = operation.with_service_execution::<_, StoreInvocationError<TestDimension>>(
+            &boundary,
+            |context| context.services().checkpoint(),
+        );
         assert!(matches!(denied, Err(StoreRuntimeError::Control(_))));
         assert_eq!(polls.load(Ordering::SeqCst), 1);
         let mut entered = false;
         assert!(
             operation
-                .with_service_execution::<_, StoreInvocationError>(&boundary, |_| {
+                .with_service_execution::<_, StoreInvocationError<TestDimension>>(&boundary, |_| {
                     entered = true;
                     Ok(())
                 })
@@ -834,7 +835,7 @@ fn service_return_does_not_classify_unwind_owned_by_the_registry() {
             assert!(panic.is_err());
             assert_eq!(state.get(), StoreExecutionState::UnwindPending);
             assert_eq!(failure.get(), None);
-            Ok::<_, StoreInvocationError>(())
+            Ok::<_, StoreInvocationError<TestDimension>>(())
         });
         assert!(matches!(result, Err(StoreRuntimeError::ExecutionStopped)));
         assert_eq!(state.get(), StoreExecutionState::UnwindPending);
@@ -847,11 +848,11 @@ fn service_return_does_not_classify_unwind_owned_by_the_registry() {
 fn service_semantic_error_keeps_its_owner_and_stops_later_borrows_without_polling() {
     #[derive(Debug)]
     enum Error {
-        Runtime(StoreInvocationError),
+        Runtime(StoreInvocationError<TestDimension>),
         Semantic(std::rc::Rc<()>),
     }
-    impl From<StoreInvocationError> for Error {
-        fn from(cause: StoreInvocationError) -> Self {
+    impl From<StoreInvocationError<TestDimension>> for Error {
+        fn from(cause: StoreInvocationError<TestDimension>) -> Self {
             Self::Runtime(cause)
         }
     }
@@ -870,10 +871,13 @@ fn service_semantic_error_keeps_its_owner_and_stops_later_borrows_without_pollin
             Ok(()) => panic!("the service returned an error"),
         }
         let mut entered = false;
-        let denied = operation.with_service_execution::<_, StoreInvocationError>(&boundary, |_| {
-            entered = true;
-            Ok(())
-        });
+        let denied = operation.with_service_execution::<_, StoreInvocationError<TestDimension>>(
+            &boundary,
+            |_| {
+                entered = true;
+                Ok(())
+            },
+        );
         assert!(matches!(denied, Err(StoreRuntimeError::ExecutionStopped)));
         assert!(!entered);
         assert_eq!(polls.load(Ordering::SeqCst), 0);
@@ -895,7 +899,7 @@ fn service_region_guard_records_unwind_before_any_action_without_classifying_it(
             execute_invocation_region(
                 context,
                 RegionPolicy::Service,
-                |_| -> Result<(), StoreInvocationError> {
+                |_| -> Result<(), StoreInvocationError<TestDimension>> {
                     panic!("the service body unwinds before admitting work")
                 },
             )

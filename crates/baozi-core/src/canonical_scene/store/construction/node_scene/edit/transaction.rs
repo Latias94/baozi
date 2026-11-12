@@ -16,6 +16,8 @@ pub use space::{
     ResolvedSceneSpaceConversion, SceneSpaceConversionIssue, resolve_scene_space_conversion,
 };
 
+use std::fmt::Debug;
+
 use super::SceneEditCompileError;
 use super::plan::{BoundPendingNodeSceneEdit, NodeSceneEditPlanError};
 use crate::SceneValidationLimits;
@@ -42,8 +44,7 @@ use baozi_operation::__retained_store_integration::authority::{
     DirectStoreOperation, StoreOutputExecution, StoreOutputOrigin,
 };
 use baozi_operation::{
-    OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey, StorePhaseKey,
-    StoreRuntimeError, StoreWorkError,
+    OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError, StoreWorkError,
 };
 use thiserror::Error;
 
@@ -123,7 +124,7 @@ impl EditStoragePlan<'_> {
     }
 }
 
-fn map_space(error: SceneSpacePlanError<StoreRuntimeError>) -> SceneEditRejection {
+fn map_space<D>(error: SceneSpacePlanError<StoreRuntimeError<D>>) -> SceneEditRejection<D> {
     match error {
         SceneSpacePlanError::Nodes(error) => map_node_space(error),
         SceneSpacePlanError::Geometry(error) => map_geometry_space(error),
@@ -135,7 +136,9 @@ fn map_space(error: SceneSpacePlanError<StoreRuntimeError>) -> SceneEditRejectio
     }
 }
 
-fn map_appearance_space(error: AppearanceSpacePlanError<StoreRuntimeError>) -> SceneEditRejection {
+fn map_appearance_space<D>(
+    error: AppearanceSpacePlanError<StoreRuntimeError<D>>,
+) -> SceneEditRejection<D> {
     match error {
         AppearanceSpacePlanError::Control(error) => error.into(),
         AppearanceSpacePlanError::NumericMaterial { material, source } => {
@@ -149,7 +152,9 @@ fn map_appearance_space(error: AppearanceSpacePlanError<StoreRuntimeError>) -> S
     }
 }
 
-fn map_spatial_space(error: SpatialSpacePlanError<StoreRuntimeError>) -> SceneEditRejection {
+fn map_spatial_space<D>(
+    error: SpatialSpacePlanError<StoreRuntimeError<D>>,
+) -> SceneEditRejection<D> {
     match error {
         SpatialSpacePlanError::Control(error) => error.into(),
         SpatialSpacePlanError::NumericCamera { camera, source } => {
@@ -166,7 +171,7 @@ fn map_spatial_space(error: SpatialSpacePlanError<StoreRuntimeError>) -> SceneEd
     }
 }
 
-fn map_node_space(error: NodeSpacePlanError<StoreRuntimeError>) -> SceneEditRejection {
+fn map_node_space<D>(error: NodeSpacePlanError<StoreRuntimeError<D>>) -> SceneEditRejection<D> {
     match error {
         NodeSpacePlanError::Control(error) => error.into(),
         NodeSpacePlanError::Numeric { node, source } => {
@@ -177,7 +182,9 @@ fn map_node_space(error: NodeSpacePlanError<StoreRuntimeError>) -> SceneEditReje
     }
 }
 
-fn map_geometry_space(error: GeometrySpacePlanError<StoreRuntimeError>) -> SceneEditRejection {
+fn map_geometry_space<D>(
+    error: GeometrySpacePlanError<StoreRuntimeError<D>>,
+) -> SceneEditRejection<D> {
     match error {
         GeometrySpacePlanError::Control(error) => error.into(),
         GeometrySpacePlanError::Numeric { attribute, source } => {
@@ -199,9 +206,9 @@ fn map_geometry_space(error: GeometrySpacePlanError<StoreRuntimeError>) -> Scene
     }
 }
 
-fn map_deformation_space(
-    error: DeformationSpacePlanError<StoreRuntimeError>,
-) -> SceneEditRejection {
+fn map_deformation_space<D>(
+    error: DeformationSpacePlanError<StoreRuntimeError<D>>,
+) -> SceneEditRejection<D> {
     match error {
         DeformationSpacePlanError::Control(error) => error.into(),
         DeformationSpacePlanError::Numeric { location, source } => match location {
@@ -225,7 +232,9 @@ fn map_deformation_space(
     }
 }
 
-fn map_animation_space(error: AnimationSpacePlanError<StoreRuntimeError>) -> SceneEditRejection {
+fn map_animation_space<D>(
+    error: AnimationSpacePlanError<StoreRuntimeError<D>>,
+) -> SceneEditRejection<D> {
     match error {
         AnimationSpacePlanError::Control(error) => error.into(),
         AnimationSpacePlanError::Numeric {
@@ -245,9 +254,9 @@ fn map_animation_space(error: AnimationSpacePlanError<StoreRuntimeError>) -> Sce
     }
 }
 
-pub(super) fn map_relation_failure(
-    failure: SceneRelationFailure<StoreRuntimeError>,
-) -> SceneEditRejection {
+pub(super) fn map_relation_failure<D>(
+    failure: SceneRelationFailure<StoreRuntimeError<D>>,
+) -> SceneEditRejection<D> {
     match failure {
         SceneRelationFailure::Runtime(cause) => cause.into(),
         SceneRelationFailure::Work { actual, maximum } => SceneEditRejection::Limit {
@@ -288,7 +297,7 @@ impl std::fmt::Display for SceneEditLimitUnit {
 }
 
 #[derive(Debug, Error)]
-pub enum SceneEditRejection {
+pub enum SceneEditRejection<D> {
     #[error("normal replacement requires explicit replacement or removal of the dependent tangent")]
     TangentDependency,
     #[error("the generated field would narrow its {semantic:?} precision dependency")]
@@ -304,7 +313,7 @@ pub enum SceneEditRejection {
     #[error("the Scene-edit target or origin relation is invalid")]
     Compile(#[from] SceneEditCompileError),
     #[error("Scene-edit planning or storage admission failed")]
-    Runtime(#[from] StoreRuntimeError),
+    Runtime(#[from] StoreRuntimeError<D>),
     #[error("Scene-edit {resource} value {actual} exceeds limit {maximum} ({unit})")]
     Limit {
         resource: &'static str,
@@ -369,10 +378,17 @@ impl<'a> SceneEditTransaction<'a> {
         }
     }
 
-    fn build<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>(
+    fn build<O, PP, U, P, D>(
         mut self,
-        semantic: &mut StoreOutputExecution<'_, O, PP, U>,
-    ) -> Result<BuiltSceneEdit<'a>, SceneEditRejection> {
+        semantic: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
+    ) -> Result<BuiltSceneEdit<'a>, SceneEditRejection<D>>
+    where
+        O: OperationOwner,
+        PP: ProgressPhase,
+        U: ProgressUnit,
+        P: Copy + Ord + Debug + Send + Sync + 'static,
+        D: Copy + Ord + Debug + Send + Sync + 'static,
+    {
         let input = self.input;
         semantic.tighten_remaining_work(self.limits.max_work())?;
         let work_started = semantic.consumed_work()?;
@@ -428,12 +444,19 @@ impl<'a> SceneEditTransaction<'a> {
 }
 
 /// Builds the actual tables and retained evidence on the original source-bound operation.
-pub fn build_direct_scene_edit<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>(
+pub fn build_direct_scene_edit<O, PP, U, P, D>(
     transaction: SceneEditTransaction<'_>,
-    operation: &mut DirectStoreOperation<O, PP, U>,
-    evidence_phase: StorePhaseKey,
-    evidence_dimension: StoreDimensionKey,
-) -> Result<SceneEditCandidate, SceneEditRejection> {
+    operation: &mut DirectStoreOperation<O, PP, U, P, D>,
+    evidence_phase: P,
+    evidence_dimension: D,
+) -> Result<SceneEditCandidate, SceneEditRejection<D>>
+where
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    P: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Ord + Debug + Send + Sync + 'static,
+{
     let source = transaction.input.as_node_scene().lineage();
     let built =
         operation.with_output_execution_from(source, |execution| transaction.build(execution))?;
@@ -454,16 +477,21 @@ pub fn build_direct_scene_edit<O: OperationOwner, PP: ProgressPhase, U: Progress
     })
 }
 
-impl From<StoreWorkError> for SceneEditRejection {
-    fn from(cause: StoreWorkError) -> Self {
+impl<D> From<StoreWorkError<D>> for SceneEditRejection<D> {
+    fn from(cause: StoreWorkError<D>) -> Self {
         Self::Runtime(cause.into())
     }
 }
 
-impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> TypedStorageBuildControl
-    for StoreOutputExecution<'_, O, PP, U>
+impl<O, PP, U, P, D> TypedStorageBuildControl for StoreOutputExecution<'_, O, PP, U, P, D>
+where
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    P: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Ord + Debug + Send + Sync + 'static,
 {
-    type Error = StoreRuntimeError;
+    type Error = StoreRuntimeError<D>;
     fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
         StoreOutputExecution::run_unit(self, action).map_err(StoreRuntimeError::from)
     }
@@ -472,7 +500,7 @@ impl<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit> TypedStorageBuildCon
     }
 }
 
-impl SceneEditRejection {
+impl<D> SceneEditRejection<D> {
     pub const fn stable_code(&self) -> u32 {
         0x5343_1201
     }
@@ -487,7 +515,7 @@ impl SceneEditRejection {
     }
 }
 
-fn map_plan(cause: NodeSceneEditPlanError) -> SceneEditRejection {
+fn map_plan<D>(cause: NodeSceneEditPlanError<D>) -> SceneEditRejection<D> {
     match cause {
         NodeSceneEditPlanError::Runtime(cause) => cause.into(),
         NodeSceneEditPlanError::ValidationPlan(cause) => StoreRuntimeError::Plan(cause).into(),
@@ -496,12 +524,12 @@ fn map_plan(cause: NodeSceneEditPlanError) -> SceneEditRejection {
     }
 }
 
-fn check_morph_dependencies<C: TypedStorageBuildControl<Error = StoreRuntimeError>>(
+fn check_morph_dependencies<D, C: TypedStorageBuildControl<Error = StoreRuntimeError<D>>>(
     deformation: &crate::canonical_scene::store::typed_storage::deformation::DeformationStorage,
     target: usize,
     invalidates: impl Fn(crate::deform::MorphDeltaSemantic) -> bool,
     control: &mut C,
-) -> Result<(), SceneEditRejection> {
+) -> Result<(), SceneEditRejection<D>> {
     let targets = control.run_unit(|| {
         deformation
             .primitives
@@ -532,6 +560,7 @@ mod tests {
     use super::super::super::tests::{test_account, test_factory};
     use super::super::tests::{build_populated_spatial_scene, build_single_trs_scene};
     use super::*;
+    use crate::canonical_scene::store::construction::TestDimension;
     use crate::scene_space::{Axis, FrontFaceWinding, Handedness, SceneSpaceField};
     use crate::space_conversion::{SourceSpaceError, TargetSpace};
     use std::sync::atomic::AtomicU64;
@@ -540,7 +569,7 @@ mod tests {
     struct Control(u64);
 
     impl TypedStorageBuildControl for Control {
-        type Error = StoreRuntimeError;
+        type Error = StoreRuntimeError<TestDimension>;
         fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
             self.0 += 1;
             Ok(action())
@@ -553,7 +582,7 @@ mod tests {
     impl crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl
         for Control
     {
-        type Error = StoreRuntimeError;
+        type Error = StoreRuntimeError<TestDimension>;
         fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<Option<R>, Self::Error> {
             TypedStorageBuildControl::run_unit(self, action).map(Some)
         }

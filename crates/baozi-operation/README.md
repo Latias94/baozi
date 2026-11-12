@@ -17,6 +17,12 @@ output, and checks account eligibility during numerical commit. No-output comple
 same terminal checks without creating a generation or lineage. There is no bind/attach assembly,
 fallback publication, encoded record directory or detached proof product.
 
+Each owning layer supplies its fixed accounting phases and dimensions to the same generic
+operation. Runtime/work/ledger errors preserve the original dimension type. There is no dynamic
+Store catalog, key-domain authority, label-resolution directory or implicit generic key default.
+Ledger identity, invariant execution layouts, source-bound output origins and physical-account
+ownership still prevent resources or candidates from being exchanged between invocations.
+
 The admitted terminal snapshot moves with its physical owner. Postprocess projects its scalar facts
 and releases that backing immediately; retained tables and edit buffers stay charged until their
 last real owner releases storage. Physical release destroys storage before refunding its charge,

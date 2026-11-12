@@ -180,7 +180,7 @@ fn run() -> Result<()> {
 
 fn processing_result<T>(result: Result<T>, options: Options) -> Result<T> {
     use baozi::postprocess::{
-        LedgerCause, PostProcessRunError, PreparationCause, StoreDimensionKey, StoreRuntimeError,
+        LedgerCause, PostProcessDimension, PostProcessRunError, PreparationCause, StoreRuntimeError,
     };
     if let Err(error) = &result
         && error.downcast_ref::<PostProcessRunError>().is_some()
@@ -199,10 +199,10 @@ fn processing_result<T>(result: Result<T>, options: Options) -> Result<T> {
                     ..
                 })
             );
-            if let Some(cause) = cause.downcast_ref::<LedgerCause<StoreDimensionKey>>() {
+            if let Some(cause) = cause.downcast_ref::<LedgerCause<PostProcessDimension>>() {
                 budget_denied |= matches!(cause, LedgerCause::LimitExceeded { .. });
             }
-            if let Some(cause) = cause.downcast_ref::<StoreRuntimeError>() {
+            if let Some(cause) = cause.downcast_ref::<StoreRuntimeError<PostProcessDimension>>() {
                 budget_denied |= matches!(
                     cause,
                     StoreRuntimeError::PhysicalByteLimit { .. }

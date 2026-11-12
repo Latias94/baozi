@@ -3,9 +3,7 @@ use std::fmt;
 use baozi_operation::__retained_store_integration::authority::{
     StoreOutputExecution, StoreOutputStorageBuildError,
 };
-use baozi_operation::{
-    OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey, StoreRuntimeError,
-};
+use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 
 use crate::SceneValidationLimits;
 use crate::canonical_scene::store::production::{
@@ -118,9 +116,7 @@ pub(super) fn test_scene_authoring_batch<'input>(
 
 /// Semantic or physical rejection of the concrete Scene construction.
 #[derive(Debug)]
-pub struct SceneConstructionRejection<D = StoreDimensionKey>(
-    NodeSceneConstructionRejection<StoreRuntimeError<D>>,
-)
+pub struct SceneConstructionRejection<D>(NodeSceneConstructionRejection<StoreRuntimeError<D>>)
 where
     D: fmt::Debug + Send + Sync + 'static;
 

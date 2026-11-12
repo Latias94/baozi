@@ -1,6 +1,5 @@
 //! Source-bound measurement, actual writers, and destination appearance relations.
 
-use std::num::{NonZeroU32, NonZeroU64};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use baozi_operation::__retained_store_integration::authority::{
@@ -9,8 +8,7 @@ use baozi_operation::__retained_store_integration::authority::{
 use baozi_operation::{
     DimensionPolicy, FinalProgress, LedgerLimits, OperationControl, PhysicalStorageAccount,
     PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
-    PhysicalStorageAccountLimits, StoreDimensionSemanticId, StoreKeyDomain, StorePhaseSemanticId,
-    StoreSemanticCatalogId, StoreTerminalCause,
+    PhysicalStorageAccountLimits, StoreTerminalCause,
 };
 
 use crate::SCENE_VALIDATION_POLL_INTERVAL;
@@ -25,7 +23,7 @@ use crate::appearance::{
 use crate::canonical_scene::store::construction::node_scene::SceneConstructionRejection;
 use crate::canonical_scene::store::construction::node_scene::appearance::retain_appearance;
 use crate::canonical_scene::store::construction::{
-    SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit,
+    SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit, TestDimension, TestPhase,
 };
 use crate::canonical_scene::store::typed_storage::appearance::build::{
     AppearanceStorageBuildError, AppearanceStoragePlan, validate_encoded_payload_limit,
@@ -141,8 +139,13 @@ fn relation_error(rows: &AppearanceRows) -> AppearanceAuthoringSemanticError {
         .into_authoring()
 }
 
-type AppearanceOperation =
-    DirectStoreOperation<SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit>;
+type AppearanceOperation = DirectStoreOperation<
+    SceneConstructionOwner,
+    SceneConstructionPhase,
+    SceneConstructionUnit,
+    TestPhase,
+    TestDimension,
+>;
 
 #[allow(
     clippy::result_large_err,
@@ -151,16 +154,12 @@ type AppearanceOperation =
 fn with_direct_execution<R>(
     factory: &PhysicalStorageAccountFactory,
     maximum: u64,
-    action: impl FnOnce(&mut AppearanceOperation) -> Result<R, SceneConstructionRejection>,
-) -> Result<R, SceneConstructionRejection> {
-    let catalog = StoreSemanticCatalogId::new(*b"appearance-tests", NonZeroU32::MIN);
-    let domain = StoreKeyDomain::try_new(catalog).unwrap();
-    let dimension = domain
-        .try_admit_dimension(StoreDimensionSemanticId::new(catalog, NonZeroU64::MIN))
-        .unwrap();
-    let phase = domain
-        .try_admit_phase(StorePhaseSemanticId::new(catalog, NonZeroU64::MIN))
-        .unwrap();
+    action: impl FnOnce(
+        &mut AppearanceOperation,
+    ) -> Result<R, SceneConstructionRejection<TestDimension>>,
+) -> Result<R, SceneConstructionRejection<TestDimension>> {
+    let dimension = TestDimension::SceneOutput;
+    let phase = TestPhase::Validation;
     let limits = LedgerLimits::new(
         u64::MAX,
         [(

@@ -3,7 +3,7 @@ use crate::LedgerLimits;
 use std::convert::Infallible;
 
 /// One coordinator and physical account, consumed by its domain's eventual completion.
-pub struct DirectStoreOperation<O, PP, U, P = StorePhaseKey, D = StoreDimensionKey>
+pub struct DirectStoreOperation<O, PP, U, P, D>
 where
     O: OperationOwner,
     PP: ProgressPhase,
@@ -16,7 +16,7 @@ where
     terminal_storage: Option<RetainedStoreReservation<O, P, D>>,
 }
 
-pub struct DirectStoreFinished<T, G, P = StorePhaseKey, D = StoreDimensionKey> {
+pub struct DirectStoreFinished<T, G, P, D> {
     pub output: Option<(T, G, crate::retained::StoreOutputLineage)>,
     pub snapshot: crate::retained::RetainedStorage<crate::LedgerSnapshot<P, D>>,
     pub terminal_cause: StoreTerminalCause,

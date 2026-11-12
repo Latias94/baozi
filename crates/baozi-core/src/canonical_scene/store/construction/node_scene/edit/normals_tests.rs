@@ -22,7 +22,7 @@ use crate::canonical_scene::store::construction::node_scene::{
     NodeSceneSuccessParts, NodeSceneTestTransaction, SceneDirectCompletion, SceneStorage,
 };
 use crate::canonical_scene::store::construction::{
-    SceneConstructionPhase, SceneConstructionUnit, SceneDirectOperation,
+    SceneConstructionPhase, SceneConstructionUnit, SceneDirectOperation, TestDimension, TestPhase,
 };
 use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, AuthoringRange, CanonicalProfileOwner,
@@ -360,15 +360,20 @@ fn selected_profile_plan<'a>(
         &mut Control::default(),
     )
     .unwrap();
-    BoundPendingNodeSceneEdit::try_selected_geometry(input, geometry, options, &mut || Ok(()))
-        .unwrap()
-        .profile
+    BoundPendingNodeSceneEdit::try_selected_geometry::<TestDimension>(
+        input,
+        geometry,
+        options,
+        &mut || Ok(()),
+    )
+    .unwrap()
+    .profile
 }
 
 /// Owns the actual direct completion and its original construction rejection, if any.
 struct RetainedEdit {
-    completed: SceneDirectCompletion,
-    rejection: Option<StoreRuntimeError>,
+    completed: SceneDirectCompletion<TestPhase, TestDimension>,
+    rejection: Option<StoreRuntimeError<TestDimension>>,
 }
 impl RetainedEdit {
     fn output(&self) -> &SceneTables {
@@ -413,20 +418,10 @@ fn retain_controlled_edit(
     use baozi_operation::__retained_store_integration::authority::{
         RetainedStoreSharePlan, StoreExecutionPolicy,
     };
-    use baozi_operation::{
-        DimensionPolicy, LedgerLimits, StoreDimensionSemanticId, StoreKeyDomain,
-        StorePhaseSemanticId, StoreSemanticCatalogId,
-    };
-    use std::num::{NonZeroU32, NonZeroU64};
+    use baozi_operation::{DimensionPolicy, LedgerLimits};
 
-    let catalog = StoreSemanticCatalogId::new(*b"baozi-leaf-edit-", NonZeroU32::MIN);
-    let domain = StoreKeyDomain::try_new(catalog).unwrap();
-    let phase = domain
-        .try_admit_phase(StorePhaseSemanticId::new(catalog, NonZeroU64::MIN))
-        .unwrap();
-    let dimension = domain
-        .try_admit_dimension(StoreDimensionSemanticId::new(catalog, NonZeroU64::MIN))
-        .unwrap();
+    let phase = TestPhase::Validation;
+    let dimension = TestDimension::SceneOutput;
     let limits = test_limits();
     let ledger = LedgerLimits::new(
         limits.operation_live_bytes,
@@ -470,7 +465,7 @@ fn retain_controlled_edit(
             SceneEditRejection::Runtime(cause) => cause,
             _ => StoreRuntimeError::ConstructionInvariantUnverified,
         })?;
-        Ok::<_, StoreRuntimeError>(SceneCandidate {
+        Ok::<_, StoreRuntimeError<TestDimension>>(SceneCandidate {
             candidate,
             origin: execution.origin(),
         })
@@ -1167,7 +1162,7 @@ fn winding_conversion_keeps_owner_indices_and_unions_each_owners_scene_parents()
         resolve_scene_space_conversion(&input, conversion.target(), Some(conversion.source()))
             .unwrap()
             .options_digest();
-    let pending = BoundPendingNodeSceneEdit::try_space_conversion(
+    let pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
         input.as_node_scene(),
         space,
         options,
@@ -1268,7 +1263,7 @@ fn declaration_only_conversion_shares_node_geometry_and_metadata_owners() {
         &mut Control::default(),
     )
     .unwrap();
-    let pending = BoundPendingNodeSceneEdit::try_space_conversion(
+    let pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
         input.as_node_scene(),
         space,
         resolve_scene_space_conversion(&input, conversion.target(), Some(conversion.source()))
@@ -1356,7 +1351,7 @@ fn space_conversion_rebinds_changed_deformation_and_curve_owners_with_exact_sele
         resolve_scene_space_conversion(&input, conversion.target(), Some(conversion.source()))
             .unwrap()
             .options_digest();
-    let pending = BoundPendingNodeSceneEdit::try_space_conversion(
+    let pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
         input.as_node_scene(),
         space,
         options,
@@ -1480,7 +1475,7 @@ fn winding_and_declaration_edits_share_populated_deformation_and_animation_witho
         .unwrap();
         assert!(!space.deformation().changes_storage());
         assert!(!space.animation().changes_storage());
-        let pending = BoundPendingNodeSceneEdit::try_space_conversion(
+        let pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
             input.as_node_scene(),
             space,
             resolve_scene_space_conversion(&input, conversion.target(), Some(conversion.source()))
@@ -1540,7 +1535,7 @@ fn complete_space_plan_rejects_a_same_generation_sibling_before_profile_work() {
     .unwrap();
     let sibling_plan =
         SceneSpacePlan::try_new(&source.scene.tables, conversion, &mut Control::default()).unwrap();
-    let sibling_pending = BoundPendingNodeSceneEdit::try_space_conversion(
+    let sibling_pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
         &source.scene,
         sibling_plan,
         OptionsDigest::sha256([47; 32]),
@@ -1575,7 +1570,7 @@ fn complete_space_plan_rejects_a_same_generation_sibling_before_profile_work() {
     let space =
         SceneSpacePlan::try_new(&source.scene.tables, conversion, &mut Control::default()).unwrap();
     let mut polls = 0;
-    let result = BoundPendingNodeSceneEdit::try_space_conversion(
+    let result = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
         sibling_scene.as_node_scene(),
         space,
         OptionsDigest::sha256([48; 32]),
@@ -1638,7 +1633,7 @@ fn interrupted_space_graph_releases_rebuilt_owners_and_preserves_the_source_acco
         let plan =
             SceneSpacePlan::try_new(&source.scene.tables, conversion, &mut Control::default())
                 .unwrap();
-        let pending = BoundPendingNodeSceneEdit::try_space_conversion(
+        let pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
             &source.scene,
             plan,
             OptionsDigest::sha256([49; 32]),
@@ -1744,7 +1739,7 @@ fn spatial_conversion_rebinds_camera_and_light_provenance_without_changing_node_
         &mut Control::default(),
     )
     .unwrap();
-    let pending = BoundPendingNodeSceneEdit::try_space_conversion(
+    let pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
         input.as_node_scene(),
         space,
         resolve_scene_space_conversion(&input, conversion.target(), Some(conversion.source()))

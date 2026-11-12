@@ -14,11 +14,11 @@ pub use output::{StoreOutputExecution, StoreOutputStorageBuildControl};
 ///
 /// Owned results can leave the execution region:
 /// ```
-/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey, StoreRuntimeError};
+/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 /// use baozi_operation::__retained_store_integration::authority::DirectStoreOperation;
 /// fn owned<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-///     operation: &mut DirectStoreOperation<O, P, U>, key: StoreDimensionKey,
-/// ) -> Result<u64, StoreRuntimeError> {
+///     operation: &mut DirectStoreOperation<O, P, U, u8, u8>, key: u8,
+/// ) -> Result<u64, StoreRuntimeError<u8>> {
 ///     operation.with_action_execution( |execution| {
 ///         execution.begin_action(1)?;
 ///         let value = 7;
@@ -30,12 +30,12 @@ pub use output::{StoreOutputExecution, StoreOutputStorageBuildControl};
 ///
 /// The host's mutable loan cannot escape the region:
 /// ```compile_fail
-/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey, StoreRuntimeError};
+/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 /// use baozi_operation::__retained_store_integration::authority::DirectStoreOperation;
 /// fn escape<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-///     operation: &mut DirectStoreOperation<O, P, U>, key: StoreDimensionKey,
+///     operation: &mut DirectStoreOperation<O, P, U, u8, u8>, key: u8,
 /// ) {
-///     let _ = operation.with_action_execution::<_, StoreRuntimeError>( |execution| Ok(execution));
+///     let _ = operation.with_action_execution::<_, StoreRuntimeError<u8>>( |execution| Ok(execution));
 /// }
 /// ```
 pub struct StoreActionExecution<
@@ -43,8 +43,8 @@ pub struct StoreActionExecution<
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    P: Copy + Ord + fmt::Debug + Send + Sync + 'static = StorePhaseKey,
-    D: Copy + Ord + fmt::Debug + Send + Sync + 'static = StoreDimensionKey,
+    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
 > {
     context: StoreInvocation<'op, O, PP, U, P, D>,
     layout: WorkLayout<1>,

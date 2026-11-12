@@ -10,6 +10,8 @@ mod lifecycle_tests;
 #[cfg(test)]
 mod tests;
 
+use std::fmt::Debug;
+
 use super::SceneEditCandidate;
 use super::evidence::{SceneEditEvidenceDraft, SelectionEvidenceBuffers};
 use super::selected::SceneGeometryTargetRow;
@@ -24,35 +26,39 @@ use baozi_operation::__retained_store_integration::authority::{
 };
 use baozi_operation::{
     ControlCause, FinalProgress, LedgerSnapshot, OperationOwner, ProgressPhase, ProgressUnit,
-    StoreDimensionKey, StorePhaseKey, StorePrepareError, StoreTerminalCause,
+    StorePrepareError, StoreTerminalCause,
 };
 use thiserror::Error;
 
 impl SceneEditCandidate {
     /// Consumes the operation that built this candidate after all preparation scratch is gone.
-    pub fn complete_direct<O, PP, U>(
+    pub fn complete_direct<O, PP, U, P, D>(
         self,
-        operation: DirectStoreOperation<O, PP, U>,
+        operation: DirectStoreOperation<O, PP, U, P, D>,
         progress: FinalProgress<PP, U>,
-    ) -> Result<SceneEditDirectCompletion, StorePrepareError>
+    ) -> Result<SceneEditDirectCompletion<P, D>, StorePrepareError>
     where
         O: OperationOwner,
         PP: ProgressPhase,
         U: ProgressUnit,
+        P: Copy + Ord + Debug + Send + Sync + 'static,
+        D: Copy + Ord + Debug + Send + Sync + 'static,
     {
         self.complete_direct_with_generation_source(operation, progress, SceneGenerationId::reserve)
     }
 
-    fn complete_direct_with_generation_source<O, PP, U>(
+    fn complete_direct_with_generation_source<O, PP, U, P, D>(
         self,
-        operation: DirectStoreOperation<O, PP, U>,
+        operation: DirectStoreOperation<O, PP, U, P, D>,
         progress: FinalProgress<PP, U>,
         reserve: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
-    ) -> Result<SceneEditDirectCompletion, StorePrepareError>
+    ) -> Result<SceneEditDirectCompletion<P, D>, StorePrepareError>
     where
         O: OperationOwner,
         PP: ProgressPhase,
         U: ProgressUnit,
+        P: Copy + Ord + Debug + Send + Sync + 'static,
+        D: Copy + Ord + Debug + Send + Sync + 'static,
     {
         let Self {
             scene,
@@ -83,9 +89,9 @@ impl SceneEditCandidate {
 
 /// The accepted Scene/evidence pair and the same operation's admitted terminal snapshot.
 #[must_use = "the direct completion owns its actual output and terminal storage"]
-pub struct SceneEditDirectCompletion {
+pub struct SceneEditDirectCompletion<P, D> {
     pub output: Option<(ValidatedScene, SceneEditEvidence)>,
-    pub snapshot: RetainedStorage<LedgerSnapshot<StorePhaseKey, StoreDimensionKey>>,
+    pub snapshot: RetainedStorage<LedgerSnapshot<P, D>>,
     pub terminal_cause: StoreTerminalCause,
     pub control_cause: Option<ControlCause>,
 }

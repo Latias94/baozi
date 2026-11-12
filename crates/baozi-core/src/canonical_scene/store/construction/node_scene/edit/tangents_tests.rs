@@ -3,6 +3,7 @@
 use super::*;
 use crate::ValidatedScene;
 use crate::attribute::AttributeSemantic;
+use crate::canonical_scene::store::construction::TestDimension;
 use crate::canonical_scene::store::construction::node_scene::edit::plan::BoundPendingNodeSceneEdit;
 use crate::canonical_scene::store::construction::node_scene::edit::tests::publish_selected_edit;
 use crate::canonical_scene::store::construction::node_scene::edit::transaction::{
@@ -233,7 +234,7 @@ fn retained_tangent_ancestry_uses_only_the_selected_domains_and_maps_all_owners(
         )
         .unwrap();
         let options = OptionsDigest::sha256([73; 32]);
-        let pending = BoundPendingNodeSceneEdit::try_selected_geometry(
+        let pending = BoundPendingNodeSceneEdit::try_selected_geometry::<TestDimension>(
             input.as_node_scene(),
             geometry,
             options,

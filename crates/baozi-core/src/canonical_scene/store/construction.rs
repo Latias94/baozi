@@ -59,11 +59,30 @@ pub(in crate::canonical_scene::store) struct SceneConstructionOwner;
 impl OperationOwner for SceneConstructionOwner {}
 
 #[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::canonical_scene::store) enum TestPhase {
+    Validation,
+    Publication,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::canonical_scene::store) enum TestDimension {
+    ScratchBytes,
+    SceneOutput,
+    Work,
+    OutcomeEvidence,
+    SharedHandles,
+}
+
+#[cfg(test)]
 pub(in crate::canonical_scene::store) type SceneDirectOperation =
     baozi_operation::__retained_store_integration::authority::DirectStoreOperation<
         SceneConstructionOwner,
         SceneConstructionPhase,
         SceneConstructionUnit,
+        TestPhase,
+        TestDimension,
     >;
 
 #[cfg(test)]
@@ -80,14 +99,11 @@ pub(crate) enum SceneConstructionStartError {
     #[error("canonical Scene input envelope could not be admitted before operation start")]
     InputEnvelope(#[from] SceneInputEnvelopeError),
     #[cfg(test)]
-    #[error("the canonical Scene store key domain could not be created")]
-    KeyDomain(#[from] baozi_operation::StoreKeyDomainCreateError),
-    #[cfg(test)]
     #[error("canonical Scene ledger limits are invalid")]
-    LedgerLimits(#[from] baozi_operation::LedgerLimitsError<baozi_operation::StoreDimensionKey>),
+    LedgerLimits(#[from] baozi_operation::LedgerLimitsError<TestDimension>),
     #[cfg(test)]
     #[error("the canonical Scene direct operation could not start")]
-    Runtime(#[from] baozi_operation::StoreRuntimeError),
+    Runtime(#[from] baozi_operation::StoreRuntimeError<TestDimension>),
 }
 
 #[cfg(test)]
@@ -96,7 +112,7 @@ pub(crate) enum SceneConstructionError {
     #[error("canonical Scene operation startup failed")]
     Start(#[from] SceneConstructionStartError),
     #[error("canonical Scene direct construction failed")]
-    Store(#[from] baozi_operation::StoreRuntimeError),
+    Store(#[from] baozi_operation::StoreRuntimeError<TestDimension>),
     #[error("canonical Scene terminal completion failed closed")]
     Prepare(#[from] baozi_operation::StorePrepareError),
 }

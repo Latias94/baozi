@@ -1,6 +1,6 @@
 //! Original typed work, storage and control failures.
 
-use super::{StoreDimensionKey, StorePlanError};
+use super::StorePlanError;
 use crate::control::ControlCause;
 use crate::ledger::LedgerCause;
 use crate::retained::{AccountPoisoned, RetainedAllocationError, RetainedWriterError};
@@ -13,7 +13,7 @@ use std::fmt;
 /// cause captured from another operation from being replayed as current cancellation or budget
 /// evidence.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StoreWorkError<D = StoreDimensionKey> {
+pub struct StoreWorkError<D> {
     cause: StoreRuntimeError<D>,
 }
 
@@ -83,12 +83,12 @@ impl<D> From<StoreWorkError<D>> for StoreRuntimeError<D> {
 /// Public failure vocabulary for the concrete retained store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum StoreRuntimeError<D = StoreDimensionKey> {
+pub enum StoreRuntimeError<D> {
     Plan(StorePlanError),
     BatchAllocationFailed,
     Control(ControlCause),
     Ledger(LedgerCause<D>),
-    /// The physical account is permanently quarantined; the snapshot retains its first evidence.
+    /// The physical account is permanently quarantined; the error retains its first evidence.
     AccountPoisoned(AccountPoisoned),
     /// The account was quarantined after this action's physical admission. The retained charge
     /// remains coupled fail-closed and must not be reported as an ordinary poison-first rejection.

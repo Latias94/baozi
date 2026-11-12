@@ -1,6 +1,7 @@
 use super::*;
 use crate::concrete_store::tests::{
-    TestOwner, TestProgress, TestUnit, direct_operation, test_account, test_factory,
+    TestDimension, TestOwner, TestPhase, TestProgress, TestUnit, direct_operation, test_account,
+    test_factory,
 };
 use crate::{CancellationSignal, CancellationToken, OperationControl, PhysicalStorageAccount};
 use std::convert::Infallible;
@@ -9,13 +10,20 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-type Execution<'a> = StoreOutputExecution<'a, TestOwner, TestProgress, TestUnit>;
+type Execution<'a> =
+    StoreOutputExecution<'a, TestOwner, TestProgress, TestUnit, TestPhase, TestDimension>;
 
 fn run_factory_case(
     work_limit: u64,
     control: OperationControl<TestProgress, TestUnit>,
-    body: impl FnOnce(&mut Execution<'_>, &PhysicalStorageAccount) -> Result<(), StoreRuntimeError>,
-) -> (Result<(), StoreRuntimeError>, (u64, u64, u64)) {
+    body: impl FnOnce(
+        &mut Execution<'_>,
+        &PhysicalStorageAccount,
+    ) -> Result<(), StoreRuntimeError<TestDimension>>,
+) -> (
+    Result<(), StoreRuntimeError<TestDimension>>,
+    (u64, u64, u64),
+) {
     let factory = test_factory();
     let (mut operation, keys) = direct_operation(control, test_account(&factory), work_limit);
     let mut counters = (0, 0, 0);
@@ -305,52 +313,53 @@ fn factory_panics_release_pending_without_completing_the_panicking_action() {
         let baseline = operation.account().snapshot();
         let mut completed = 0;
         let mut counters = (0, 0, 0);
-        let result = operation.with_output_execution::<(), StoreRuntimeError>(|execution| {
-            let built = execution.try_retain_storage_prepared::<(), (), Infallible, 0>(
-                [],
-                5,
-                0,
-                |execution| {
-                    if prior_cancellation {
-                        execution.run_copy(256, || token.cancel())?;
-                    }
-                    if in_preparation {
-                        execution.run_unit(|| ())?;
-                        execution.run_unit::<()>(|| panic!("prepare action panic"))?;
-                    }
-                    Ok(())
-                },
-                |(), control| {
-                    if prior_cancellation {
-                        let cause = control.run_unit(|| completed += 1).unwrap_err();
-                        assert!(cause.control_cause().is_some());
-                        panic!("factory panic after its original control rejection");
-                    }
-                    for _ in 0..2 {
-                        control.run_unit(|| completed += 1)?;
-                    }
-                    control.run_unit::<()>(|| panic!("factory action panic"))?;
-                    unreachable!()
-                },
-            );
-            execution
-                .actions
-                .context
-                .parts
-                .work
-                .check_quiescent()
-                .expect("caught panic must release the original pending work");
-            counters = execution
-                .actions
-                .context
-                .parts
-                .work
-                .counters(keys.work_dimension)
-                .unwrap();
-            built
-                .map(drop)
-                .map_err(StoreOutputStorageBuildError::into_runtime)
-        });
+        let result =
+            operation.with_output_execution::<(), StoreRuntimeError<TestDimension>>(|execution| {
+                let built = execution.try_retain_storage_prepared::<(), (), Infallible, 0>(
+                    [],
+                    5,
+                    0,
+                    |execution| {
+                        if prior_cancellation {
+                            execution.run_copy(256, || token.cancel())?;
+                        }
+                        if in_preparation {
+                            execution.run_unit(|| ())?;
+                            execution.run_unit::<()>(|| panic!("prepare action panic"))?;
+                        }
+                        Ok(())
+                    },
+                    |(), control| {
+                        if prior_cancellation {
+                            let cause = control.run_unit(|| completed += 1).unwrap_err();
+                            assert!(cause.control_cause().is_some());
+                            panic!("factory panic after its original control rejection");
+                        }
+                        for _ in 0..2 {
+                            control.run_unit(|| completed += 1)?;
+                        }
+                        control.run_unit::<()>(|| panic!("factory action panic"))?;
+                        unreachable!()
+                    },
+                );
+                execution
+                    .actions
+                    .context
+                    .parts
+                    .work
+                    .check_quiescent()
+                    .expect("caught panic must release the original pending work");
+                counters = execution
+                    .actions
+                    .context
+                    .parts
+                    .work
+                    .counters(keys.work_dimension)
+                    .unwrap();
+                built
+                    .map(drop)
+                    .map_err(StoreOutputStorageBuildError::into_runtime)
+            });
         if prior_cancellation {
             assert!(matches!(result, Err(StoreRuntimeError::Control(_))));
             assert_eq!(completed, 0);

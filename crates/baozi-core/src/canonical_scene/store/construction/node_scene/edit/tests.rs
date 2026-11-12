@@ -156,48 +156,40 @@ pub(super) fn build_populated_spatial_scene(
 }
 
 use crate::canonical_scene::store::construction::{
-    SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit, final_progress,
+    SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit, TestDimension,
+    TestPhase, final_progress,
 };
 use baozi_operation::__retained_store_integration::authority::{
     DirectStoreOperation, RetainedStorage, RetainedStoreSharePlan, StoreExecutionPolicy,
 };
 use baozi_operation::{
-    DimensionPolicy, LedgerLimits, LedgerSnapshot, OperationControl, StoreDimensionKey,
-    StoreDimensionSemanticId, StoreKeyDomain, StorePhaseKey, StorePhaseSemanticId,
-    StoreSemanticCatalogId, StoreTerminalCause,
+    DimensionPolicy, LedgerLimits, LedgerSnapshot, OperationControl, StoreTerminalCause,
 };
 
-pub(super) type EditOperation =
-    DirectStoreOperation<SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit>;
+pub(super) type EditOperation = DirectStoreOperation<
+    SceneConstructionOwner,
+    SceneConstructionPhase,
+    SceneConstructionUnit,
+    TestPhase,
+    TestDimension,
+>;
 
 pub(super) fn direct_scene_edit_operation(
     input: &crate::ValidatedScene,
     control: OperationControl<SceneConstructionPhase, SceneConstructionUnit>,
 ) -> (
     EditOperation,
-    StoreExecutionPolicy<StorePhaseKey, StoreDimensionKey>,
-    StoreDimensionKey,
+    StoreExecutionPolicy<TestPhase, TestDimension>,
+    TestDimension,
 ) {
-    use std::num::{NonZeroU32, NonZeroU64};
-
-    let catalog = StoreSemanticCatalogId::new(*b"baozi-unit-edit-", NonZeroU32::MIN);
-    let domain = StoreKeyDomain::try_new(catalog).unwrap();
-    let dimensions = [1, 2, 3, 4, 5].map(|local| {
-        domain
-            .try_admit_dimension(StoreDimensionSemanticId::new(
-                catalog,
-                NonZeroU64::new(local).unwrap(),
-            ))
-            .unwrap()
-    });
-    let phases = [1, 2].map(|local| {
-        domain
-            .try_admit_phase(StorePhaseSemanticId::new(
-                catalog,
-                NonZeroU64::new(local).unwrap(),
-            ))
-            .unwrap()
-    });
+    let dimensions = [
+        TestDimension::ScratchBytes,
+        TestDimension::SceneOutput,
+        TestDimension::Work,
+        TestDimension::OutcomeEvidence,
+        TestDimension::SharedHandles,
+    ];
+    let phases = [TestPhase::Validation, TestPhase::Publication];
     let limits = LedgerLimits::new(
         8 << 20,
         dimensions.map(|dimension| {
@@ -231,7 +223,7 @@ pub(super) fn direct_scene_edit_operation(
 pub(super) struct PublishedEdit {
     pub(super) scene: crate::ValidatedScene,
     pub(super) evidence: super::transaction::SceneEditEvidence,
-    pub(super) snapshot: RetainedStorage<LedgerSnapshot<StorePhaseKey, StoreDimensionKey>>,
+    pub(super) snapshot: RetainedStorage<LedgerSnapshot<TestPhase, TestDimension>>,
 }
 
 impl PublishedEdit {
@@ -252,7 +244,7 @@ pub(super) fn try_publish_selected_edit(
     input: &crate::ValidatedScene,
     replacements: &[super::transaction::SceneGeometryReplacement<'_>],
     digest: crate::provenance::OptionsDigest,
-) -> Result<PublishedEdit, super::transaction::SceneEditRejection> {
+) -> Result<PublishedEdit, super::transaction::SceneEditRejection<TestDimension>> {
     use super::transaction::{
         SceneEditTransaction, SceneGeometryPlanStorage, build_direct_scene_edit,
     };

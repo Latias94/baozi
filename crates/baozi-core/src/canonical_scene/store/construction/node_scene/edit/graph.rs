@@ -1,3 +1,5 @@
+use std::fmt::Debug;
+
 use baozi_operation::__retained_store_integration::authority::{
     StoreOutputExecution, StoreOutputStorageBuildError,
 };
@@ -16,16 +18,18 @@ use crate::canonical_scene::store::typed_storage::profile::relations::profile_re
 use crate::canonical_scene::store::validation::validate_scene_relations;
 
 /// Closes the destination owned by the actual source-bound edit program.
-pub(super) fn construct_scene_edit<O, PP, U>(
-    execution: &mut StoreOutputExecution<'_, O, PP, U>,
+pub(super) fn construct_scene_edit<O, PP, U, P, D>(
+    execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
     pending: &BoundPendingNodeSceneEdit<'_>,
     limits: SceneValidationLimits,
     work_started: u64,
-) -> Result<NodeSceneCandidate, SceneEditRejection>
+) -> Result<NodeSceneCandidate, SceneEditRejection<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
+    P: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Ord + Debug + Send + Sync + 'static,
 {
     if u64::from(pending.profile.maximum_depth) > limits.max_provenance_depth() {
         return Err(SceneEditRejection::Limit {
@@ -53,7 +57,7 @@ where
                         .ok_or(StoreRuntimeError::Plan(StorePlanError::SizeOverflow))?,
                 )
                 .ok_or(StoreRuntimeError::Plan(StorePlanError::SizeOverflow))?;
-            require_work(work, limits)?;
+            require_work::<D>(work, limits)?;
             let valid = tables
                 .profile
                 .validate_relations(execution, layout)
@@ -69,7 +73,7 @@ where
                 .checked_sub(work_started)
                 .and_then(|work| work.checked_add(plan.correspondence_work()))
                 .ok_or(super::SceneEditCompileError::SizeOverflow)?;
-            require_work(work, limits)?;
+            require_work::<D>(work, limits)?;
             if !plan.validate_correspondence(&tables, execution)? {
                 return Err(SceneEditRejection::construction_invariant());
             }
@@ -84,7 +88,10 @@ where
     Ok(NodeSceneCandidate::from_tables(tables))
 }
 
-fn require_work(actual: u64, limits: SceneValidationLimits) -> Result<(), SceneEditRejection> {
+fn require_work<D>(
+    actual: u64,
+    limits: SceneValidationLimits,
+) -> Result<(), SceneEditRejection<D>> {
     if actual > limits.max_work() {
         return Err(SceneEditRejection::Limit {
             resource: "Scene work",
@@ -96,14 +103,16 @@ fn require_work(actual: u64, limits: SceneValidationLimits) -> Result<(), SceneE
     Ok(())
 }
 
-fn rewrite_tables<'scene, O, PP, U>(
-    execution: &mut StoreOutputExecution<'_, O, PP, U>,
+fn rewrite_tables<'scene, O, PP, U, P, D>(
+    execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
     pending: &BoundPendingNodeSceneEdit<'scene>,
-) -> Result<SceneTables, StoreRuntimeError>
+) -> Result<SceneTables, StoreRuntimeError<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
+    P: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Ord + Debug + Send + Sync + 'static,
 {
     let (nodes, geometry) = match &pending.program {
         NodeSceneEditProgram::SelectedGeometry(plan) => {

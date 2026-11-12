@@ -89,7 +89,7 @@ fn mark_unwind(
 }
 
 /// Trusted error construction can reserve/reconcile storage, but cannot admit body work.
-pub struct StoreFailureStorage<'borrow, 'op, O, PP, U, P = StorePhaseKey, D = StoreDimensionKey> {
+pub struct StoreFailureStorage<'borrow, 'op, O, PP, U, P, D> {
     context: &'borrow mut StoreInvocation<'op, O, PP, U, P, D>,
 }
 impl<
@@ -137,8 +137,8 @@ pub struct StoreInvocationLayout<'op, const N: usize> {
 ///     StoreInvocation, StoreInvocationError, StoreInvocationLayout,
 /// };
 /// fn valid<'op, O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-///     context: &mut StoreInvocation<'op, O, P, U>, layout: StoreInvocationLayout<'op, 1>,
-/// ) -> Result<(), StoreInvocationError> {
+///     context: &mut StoreInvocation<'op, O, P, U, u8, u8>, layout: StoreInvocationLayout<'op, 1>,
+/// ) -> Result<(), StoreInvocationError<u8>> {
 ///     let mut output = 0;
 ///     context.run_action(layout, [1], 3, || output = 7)?;
 ///     context.checkpoint()?;
@@ -153,8 +153,8 @@ pub struct StoreInvocationLayout<'op, const N: usize> {
 ///     StoreInvocation, StoreInvocationError, StoreInvocationLayout,
 /// };
 /// fn reenter<'op, O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-///     context: &mut StoreInvocation<'op, O, P, U>, layout: StoreInvocationLayout<'op, 1>,
-/// ) -> Result<(), StoreInvocationError> {
+///     context: &mut StoreInvocation<'op, O, P, U, u8, u8>, layout: StoreInvocationLayout<'op, 1>,
+/// ) -> Result<(), StoreInvocationError<u8>> {
 ///     let action_context = &mut *context;
 ///     context.run_action(layout, [1], 3, || action_context.checkpoint())?;
 ///     Ok(())
@@ -164,13 +164,13 @@ pub struct StoreInvocationLayout<'op, const N: usize> {
 /// Layouts cannot escape the generative region, while an owned scalar result can:
 ///
 /// ```
-/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey};
+/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
 /// use baozi_operation::__retained_store_integration::authority::DirectStoreOperation;
 /// use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
 /// fn owned<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-///     operation: &mut DirectStoreOperation<O, P, U>, key: StoreDimensionKey,
-/// ) -> Result<u64, StoreInvocationError> {
-///     operation.with_exclusive_execution::<_, StoreInvocationError>(|context| {
+///     operation: &mut DirectStoreOperation<O, P, U, u8, u8>, key: u8,
+/// ) -> Result<u64, StoreInvocationError<u8>> {
+///     operation.with_exclusive_execution::<_, StoreInvocationError<u8>>(|context| {
 ///         let layout = context.bind_group([key])?;
 ///         context.run_action(layout, [1], 2, || 9)
 ///     })
@@ -178,29 +178,29 @@ pub struct StoreInvocationLayout<'op, const N: usize> {
 /// ```
 ///
 /// ```compile_fail
-/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey};
+/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
 /// use baozi_operation::__retained_store_integration::authority::DirectStoreOperation;
 /// use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
 /// fn escape<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-///     operation: &mut DirectStoreOperation<O, P, U>, key: StoreDimensionKey,
+///     operation: &mut DirectStoreOperation<O, P, U, u8, u8>, key: u8,
 /// ) {
-///     let _escaped = operation.with_exclusive_execution::<_, StoreInvocationError>(|context| context.bind_group([key]));
+///     let _escaped = operation.with_exclusive_execution::<_, StoreInvocationError<u8>>(|context| context.bind_group([key]));
 /// }
 /// ```
 ///
 /// Two invocations cannot exchange invariant layouts, even when both operations are live:
 ///
 /// ```compile_fail
-/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey};
+/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
 /// use baozi_operation::__retained_store_integration::authority::DirectStoreOperation;
 /// use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
 /// fn mix<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-///     first: &mut DirectStoreOperation<O, P, U>, second: &mut DirectStoreOperation<O, P, U>,
-///     key: StoreDimensionKey,
+///     first: &mut DirectStoreOperation<O, P, U, u8, u8>, second: &mut DirectStoreOperation<O, P, U, u8, u8>,
+///     key: u8,
 /// ) {
-///     first.with_exclusive_execution::<_, StoreInvocationError>(|outer| {
+///     first.with_exclusive_execution::<_, StoreInvocationError<u8>>(|outer| {
 ///         let layout = outer.bind_group([key])?;
-///         second.with_exclusive_execution::<_, StoreInvocationError>(|inner| inner.run_action(layout, [1], 1, || ()))
+///         second.with_exclusive_execution::<_, StoreInvocationError<u8>>(|inner| inner.run_action(layout, [1], 1, || ()))
 ///     }).unwrap();
 /// }
 /// ```
@@ -213,9 +213,9 @@ pub struct StoreInvocationLayout<'op, const N: usize> {
 /// use baozi_operation::__retained_store_integration::authority::DirectStoreOperation;
 /// use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
 /// fn context_escape<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-///     operation: &mut DirectStoreOperation<O, P, U>,
+///     operation: &mut DirectStoreOperation<O, P, U, u8, u8>,
 /// ) {
-///     let _escaped = operation.with_exclusive_execution::<_, StoreInvocationError>(|context| Ok(context));
+///     let _escaped = operation.with_exclusive_execution::<_, StoreInvocationError<u8>>(|context| Ok(context));
 /// }
 /// ```
 ///
@@ -224,10 +224,10 @@ pub struct StoreInvocationLayout<'op, const N: usize> {
 /// use baozi_operation::__retained_store_integration::authority::DirectStoreOperation;
 /// use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
 /// fn context_swap<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-///     first: &mut DirectStoreOperation<O, P, U>, second: &mut DirectStoreOperation<O, P, U>,
+///     first: &mut DirectStoreOperation<O, P, U, u8, u8>, second: &mut DirectStoreOperation<O, P, U, u8, u8>,
 /// ) {
-///     first.with_exclusive_execution::<_, StoreInvocationError>(|outer| {
-///         second.with_exclusive_execution::<_, StoreInvocationError>(|inner| {
+///     first.with_exclusive_execution::<_, StoreInvocationError<u8>>(|outer| {
+///         second.with_exclusive_execution::<_, StoreInvocationError<u8>>(|inner| {
 ///             std::mem::swap(outer, inner);
 ///             Ok(())
 ///         })
@@ -236,18 +236,18 @@ pub struct StoreInvocationLayout<'op, const N: usize> {
 /// ```
 ///
 /// ```
-/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey};
+/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
 /// use baozi_operation::__retained_store_integration::authority::DirectStoreOperation;
 /// use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
 /// fn separate<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-///     first: &mut DirectStoreOperation<O, P, U>, second: &mut DirectStoreOperation<O, P, U>,
-///     first_key: StoreDimensionKey, second_key: StoreDimensionKey,
-/// ) -> Result<(u64, u64), StoreInvocationError> {
-///     let left = first.with_exclusive_execution::<_, StoreInvocationError>(|context| {
+///     first: &mut DirectStoreOperation<O, P, U, u8, u8>, second: &mut DirectStoreOperation<O, P, U, u8, u8>,
+///     first_key: u8, second_key: u8,
+/// ) -> Result<(u64, u64), StoreInvocationError<u8>> {
+///     let left = first.with_exclusive_execution::<_, StoreInvocationError<u8>>(|context| {
 ///         let layout = context.bind_group([first_key])?;
 ///         context.run_action(layout, [1], 2, || 7)
 ///     })?;
-///     let right = second.with_exclusive_execution::<_, StoreInvocationError>(|context| {
+///     let right = second.with_exclusive_execution::<_, StoreInvocationError<u8>>(|context| {
 ///         let layout = context.bind_group([second_key])?;
 ///         context.run_action(layout, [1], 3, || 9)
 ///     })?;
@@ -258,13 +258,13 @@ pub struct StoreInvocationLayout<'op, const N: usize> {
 /// Scoped threads exercise the local authority requirement without relying on `'static`:
 ///
 /// ```
-/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey};
+/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
 /// use baozi_operation::__retained_store_integration::authority::DirectStoreOperation;
 /// use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
 /// fn send_owned<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-///     operation: &mut DirectStoreOperation<O, P, U>, key: StoreDimensionKey,
-/// ) -> Result<u64, StoreInvocationError> {
-///     let owned_fact = operation.with_exclusive_execution::<_, StoreInvocationError>(|context| {
+///     operation: &mut DirectStoreOperation<O, P, U, u8, u8>, key: u8,
+/// ) -> Result<u64, StoreInvocationError<u8>> {
+///     let owned_fact = operation.with_exclusive_execution::<_, StoreInvocationError<u8>>(|context| {
 ///         let layout = context.bind_group([key])?;
 ///         context.run_action(layout, [1], 2, || 9_u64)
 ///     })?;
@@ -276,12 +276,12 @@ pub struct StoreInvocationLayout<'op, const N: usize> {
 /// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
 /// use baozi_operation::__retained_store_integration::authority::StoreInvocation;
 /// fn send<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-///     context: &mut StoreInvocation<'_, O, P, U>,
+///     context: &mut StoreInvocation<'_, O, P, U, u8, u8>,
 /// ) {
 ///     std::thread::scope(|threads| { threads.spawn(move || context.checkpoint()); });
 /// }
 /// ```
-pub struct StoreInvocation<'op, O, PP, U, P = StorePhaseKey, D = StoreDimensionKey> {
+pub struct StoreInvocation<'op, O, PP, U, P, D> {
     parts: ExclusiveOperationParts<'op, O, P, PP, U, D>,
     share_layout: Option<WorkLayout<2>>,
     boundary: Option<&'op StoreImporterBoundary>,

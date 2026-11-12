@@ -3,7 +3,7 @@ use super::*;
 
 /// Restricted service authority over the same invocation's progress, evidence and storage.
 /// Retained storage uses real Internal work; this is not an ordinary-storage-only view.
-pub struct StoreInvocationServices<'loan, 'op, O, PP, U, P = StorePhaseKey, D = StoreDimensionKey> {
+pub struct StoreInvocationServices<'loan, 'op, O, PP, U, P, D> {
     context: &'loan mut StoreInvocation<'op, O, PP, U, P, D>,
 }
 

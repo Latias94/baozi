@@ -15,7 +15,6 @@ mod execution;
 mod output;
 mod terminal;
 mod validation;
-mod vocabulary;
 
 pub use direct::{DirectStoreFinished, DirectStoreOperation};
 pub use execution::{
@@ -27,10 +26,30 @@ pub use output::{StoreExecutionPolicy, StoreOutputOrigin, StoreOutputStorageBuil
 pub use terminal::{StorePreparationFailure, StorePreparationFailureClass, StoreTerminalCause};
 use validation::map_writer_error;
 pub use validation::{StoreRuntimeError, StoreWorkError};
-pub use vocabulary::{
-    RetainedStoreSharePlan, StoreDimensionKey, StoreDimensionSemanticId, StoreKeyDomain,
-    StoreKeyDomainCreateError, StorePhaseKey, StorePhaseSemanticId, StoreSemanticCatalogId,
-};
+
+/// Actual work roles for sharing a retained account or typed allocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetainedStoreSharePlan<D> {
+    clone_dimension: D,
+    retained_handle_dimension: D,
+}
+
+impl<D: Copy + PartialEq> RetainedStoreSharePlan<D> {
+    /// Selects the original ledger dimensions charged by actual handle sharing.
+    pub const fn new(clone_dimension: D, retained_handle_dimension: D) -> Self {
+        Self {
+            clone_dimension,
+            retained_handle_dimension,
+        }
+    }
+
+    const fn into_raw(self) -> crate::retained::RetainedHandleSharePlan<D> {
+        crate::retained::RetainedHandleSharePlan::new(
+            self.clone_dimension,
+            self.retained_handle_dimension,
+        )
+    }
+}
 
 /// A concrete store plan is invalid before accounting or allocator entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,7 +92,7 @@ impl From<CapacityPlanError> for StorePlanError {
 /// The raw ledger token remains private. Producers can only return this capability to the
 /// checkpoint that created it for owner validation, resizing, transition, or RAII release.
 #[must_use = "dropping a retained-store reservation releases its live-byte accounting"]
-pub struct RetainedStoreReservation<O, P = StorePhaseKey, D = StoreDimensionKey>
+pub struct RetainedStoreReservation<O, P, D>
 where
     O: OperationOwner,
     P: Copy + Ord,
@@ -89,12 +108,12 @@ where
 /// invocation, cannot cross threads and owns no `Arc` or `Weak` allocation header.
 ///
 /// ```
-/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey};
+/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
 /// use baozi_operation::__retained_store_integration::authority::DirectStoreOperation;
 /// use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
 /// fn observe<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-///     operation: &mut DirectStoreOperation<O, P, U>, dimension: StoreDimensionKey,
-/// ) -> Result<u64, StoreInvocationError> {
+///     operation: &mut DirectStoreOperation<O, P, U, u8, u8>, dimension: u8,
+/// ) -> Result<u64, StoreInvocationError<u8>> {
 ///     operation.with_exclusive_execution(|context| {
 ///         let observation = context.storage_observation(dimension)?;
 ///         Ok(observation.live_bytes(&context))
@@ -103,13 +122,13 @@ where
 /// ```
 ///
 /// ```compile_fail
-/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey};
+/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
 /// use baozi_operation::__retained_store_integration::authority::DirectStoreOperation;
 /// use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
 /// fn outlive<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-///     operation: &mut DirectStoreOperation<O, P, U>, dimension: StoreDimensionKey,
+///     operation: &mut DirectStoreOperation<O, P, U, u8, u8>, dimension: u8,
 /// ) {
-///     let _ = operation.with_exclusive_execution::<_, StoreInvocationError>(|context| {
+///     let _ = operation.with_exclusive_execution::<_, StoreInvocationError<u8>>(|context| {
 ///         context.storage_observation(dimension)
 ///     });
 /// }
@@ -117,7 +136,7 @@ where
 ///
 /// ```compile_fail,E0277
 /// use baozi_operation::__retained_store_integration::authority::StoreStorageObservation;
-/// fn cross_thread(observation: StoreStorageObservation<'_>) {
+/// fn cross_thread(observation: StoreStorageObservation<'_, u8, u8>) {
 ///     std::thread::scope(|threads| {
 ///         threads.spawn(move || std::hint::black_box(observation));
 ///     });
@@ -127,20 +146,20 @@ where
 /// ```compile_fail,E0277
 /// use baozi_operation::__retained_store_integration::authority::StoreStorageObservation;
 /// fn require_sync<T: Sync>() {}
-/// require_sync::<StoreStorageObservation<'static>>();
+/// require_sync::<StoreStorageObservation<'static, u8, u8>>();
 /// ```
 ///
 /// An observation cannot read another invocation's current storage:
 ///
 /// ```compile_fail
-/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey};
+/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
 /// use baozi_operation::__retained_store_integration::authority::DirectStoreOperation;
 /// use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
 /// fn foreign_context<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-///     first: &mut DirectStoreOperation<O, P, U>,
-///     second: &mut DirectStoreOperation<O, P, U>,
-///     dimension: StoreDimensionKey,
-/// ) -> Result<u64, StoreInvocationError> {
+///     first: &mut DirectStoreOperation<O, P, U, u8, u8>,
+///     second: &mut DirectStoreOperation<O, P, U, u8, u8>,
+///     dimension: u8,
+/// ) -> Result<u64, StoreInvocationError<u8>> {
 ///     first.with_exclusive_execution(|context| {
 ///         let observation = context.storage_observation(dimension)?;
 ///         second.with_exclusive_execution(|other| Ok(observation.live_bytes(&other)))
@@ -148,7 +167,7 @@ where
 /// }
 /// ```
 #[derive(Clone, Copy)]
-pub struct StoreStorageObservation<'op, P = StorePhaseKey, D = StoreDimensionKey> {
+pub struct StoreStorageObservation<'op, P, D> {
     raw: crate::ledger::LedgerStorageObservation<'op, P, D>,
 }
 

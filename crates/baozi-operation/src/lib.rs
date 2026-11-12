@@ -15,10 +15,8 @@ pub use capacity::{
     ReplacementCapacityPlan,
 };
 pub use concrete_store::{
-    StoreDimensionKey, StoreDimensionSemanticId, StoreKeyDomain, StoreKeyDomainCreateError,
-    StorePhaseKey, StorePhaseSemanticId, StorePlanError, StorePreparationFailure,
-    StorePreparationFailureClass, StorePrepareError, StoreRuntimeError, StoreSemanticCatalogId,
-    StoreTerminalCause, StoreWorkError,
+    StorePlanError, StorePreparationFailure, StorePreparationFailureClass, StorePrepareError,
+    StoreRuntimeError, StoreTerminalCause, StoreWorkError,
 };
 
 /// Internal authority over the original numeric invocation and typed output owners.

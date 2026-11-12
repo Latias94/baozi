@@ -8,7 +8,8 @@ use baozi_core::{AttributeData, AttributeDomain, AttributeRef, AttributeSemantic
 use baozi_operation::StoreRuntimeError;
 
 use super::{TangentIssue, kernel};
-use crate::operation::runtime::{ActiveRuntime, RuntimeKeys, ScratchVec, run_unit};
+use crate::PostProcessDimension;
+use crate::operation::runtime::{ActiveRuntime, ScratchVec, run_unit};
 
 #[derive(Debug)]
 pub(crate) enum InputError {
@@ -17,11 +18,11 @@ pub(crate) enum InputError {
     UvField,
     UnsupportedDomain,
     Issue(TangentIssue),
-    Runtime(StoreRuntimeError),
+    Runtime(StoreRuntimeError<PostProcessDimension>),
 }
 
-impl From<StoreRuntimeError> for InputError {
-    fn from(error: StoreRuntimeError) -> Self {
+impl From<StoreRuntimeError<PostProcessDimension>> for InputError {
+    fn from(error: StoreRuntimeError<PostProcessDimension>) -> Self {
         Self::Runtime(error)
     }
 }
@@ -58,7 +59,6 @@ impl GeneratedTangents {
 pub(crate) fn generate(
     source: TangentInput<'_>,
     operation: &mut ActiveRuntime<'_>,
-    keys: RuntimeKeys,
 ) -> Result<GeneratedTangents, InputError> {
     enum PendingTangents {
         F32(Option<ScratchVec<[f32; 4]>>),
@@ -122,7 +122,7 @@ pub(crate) fn generate(
                     )
                 })?
                 .map_err(InputError::Issue)?;
-                append_triangle(values, generated, source.corners as usize, operation, keys)?;
+                append_triangle(values, generated, source.corners as usize, operation)?;
             }
             PendingTangents::F64(values) => {
                 let generated = run_unit(operation, || {
@@ -135,18 +135,18 @@ pub(crate) fn generate(
                     )
                 })?
                 .map_err(InputError::Issue)?;
-                append_triangle(values, generated, source.corners as usize, operation, keys)?;
+                append_triangle(values, generated, source.corners as usize, operation)?;
             }
         }
     }
     let values = match values {
         PendingTangents::F32(values) => TangentValues::F32(match values {
             Some(values) => values,
-            None => ScratchVec::new(operation, keys, source.corners as usize)?,
+            None => ScratchVec::new(operation, source.corners as usize)?,
         }),
         PendingTangents::F64(values) => TangentValues::F64(match values {
             Some(values) => values,
-            None => ScratchVec::new(operation, keys, source.corners as usize)?,
+            None => ScratchVec::new(operation, source.corners as usize)?,
         }),
     };
     Ok(GeneratedTangents { values })
@@ -157,11 +157,10 @@ fn append_triangle<T>(
     generated: [T; 3],
     count: usize,
     operation: &mut ActiveRuntime<'_>,
-    keys: RuntimeKeys,
 ) -> Result<(), InputError> {
     let values = match values {
         Some(values) => values,
-        None => values.insert(ScratchVec::new(operation, keys, count)?),
+        None => values.insert(ScratchVec::new(operation, count)?),
     };
     for tangent in generated {
         run_unit(operation, || values.values_mut().push(tangent))?;

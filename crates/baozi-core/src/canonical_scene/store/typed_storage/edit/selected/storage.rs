@@ -1,19 +1,20 @@
 //! Unique metered storage for one selection's immutable mapping rows.
 
+use std::fmt::Debug;
+
 use super::{EditResult, LocalMapping, TypedStorageBuildControl, TypedStorageBuildError};
 use baozi_operation::__retained_store_integration::authority::{
     RetainedStoreReservation, StoreActionExecution,
 };
 use baozi_operation::{
-    CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey, StorePhaseKey,
-    StoreRuntimeError,
+    CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError,
 };
 
 /// One invocation owns this scratch through construction and central validation of edit evidence.
 /// Destroy it before terminal preparation. Shared replacements never contain plan state.
-pub struct SceneGeometryPlanStorage<O: OperationOwner> {
+pub struct SceneGeometryPlanStorage<O: OperationOwner, P: Copy + Ord, D: Copy + Ord> {
     mappings: Option<Vec<LocalMapping>>,
-    reservation: Option<RetainedStoreReservation<O>>,
+    reservation: Option<RetainedStoreReservation<O, P, D>>,
 }
 
 /// Exclusive initialization capability. A sealed plan borrows this owner's rows immutably,
@@ -60,7 +61,7 @@ impl<'a> SceneGeometryPlanScratch<'a> {
     }
 }
 
-impl<O: OperationOwner> SceneGeometryPlanStorage<O> {
+impl<O: OperationOwner, P: Copy + Ord, D: Copy + Ord> SceneGeometryPlanStorage<O, P, D> {
     #[allow(
         clippy::result_large_err,
         reason = "rejection retains the existing inline operation failure"
@@ -68,11 +69,15 @@ impl<O: OperationOwner> SceneGeometryPlanStorage<O> {
     /// Uses the ordinary action region's entry, reservation and successful-exit checkpoints.
     /// Cancellation can reject even an empty mapping before allocation or a competing plan error.
     pub fn try_new<PP: ProgressPhase, U: ProgressUnit>(
-        operation: &mut StoreActionExecution<'_, O, PP, U>,
-        phase: StorePhaseKey,
-        scratch_dimension: StoreDimensionKey,
+        operation: &mut StoreActionExecution<'_, O, PP, U, P, D>,
+        phase: P,
+        scratch_dimension: D,
         count: usize,
-    ) -> Result<Self, StoreRuntimeError> {
+    ) -> Result<Self, StoreRuntimeError<D>>
+    where
+        P: Debug + Send + Sync + 'static,
+        D: Debug + Send + Sync + 'static,
+    {
         let plan = CapacityPlan::for_type::<LocalMapping>(0, 0, count)
             .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
         let bytes = plan
@@ -116,7 +121,7 @@ impl<O: OperationOwner> SceneGeometryPlanStorage<O> {
     }
 }
 
-impl<O: OperationOwner> Drop for SceneGeometryPlanStorage<O> {
+impl<O: OperationOwner, P: Copy + Ord, D: Copy + Ord> Drop for SceneGeometryPlanStorage<O, P, D> {
     fn drop(&mut self) {
         if let Some(reservation) = self.reservation.take() {
             reservation.release_storage(self.mappings.take());

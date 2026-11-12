@@ -702,7 +702,7 @@ fn tight_selected_work_budget_rejects_indexed_generation_before_output_allocatio
         .expect("preparation retains the original tangent cause");
     let runtime = std::error::Error::source(tangent)
         .unwrap()
-        .downcast_ref::<baozi_operation::StoreRuntimeError>()
+        .downcast_ref::<baozi_operation::StoreRuntimeError<baozi_postprocess::PostProcessDimension>>()
         .expect("the real work denial remains in the error source chain");
     assert!(matches!(
         runtime,
@@ -714,7 +714,7 @@ fn tight_selected_work_budget_rejects_indexed_generation_before_output_allocatio
         }) if original_dimension == dimension && original_value == value && original_limit == limit
     ));
     let resources = preparation.resources().unwrap();
-    assert!(resources.resolve_dimension(*dimension).is_some());
+    assert_eq!(*dimension, baozi_postprocess::PostProcessDimension::Work);
     assert_eq!(resources.attempted_work_actions(), DISCOVERY_WORK + *value);
     assert_eq!(resources.attempted_work_actions(), work_limit + 1);
     assert_eq!(resources.consumed_work_actions(), work_limit);

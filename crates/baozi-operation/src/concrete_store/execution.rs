@@ -11,12 +11,12 @@ pub use exclusive::{
 };
 
 /// Ordinary storage and real poll authority, borrowing no numeric work or progress state.
-pub struct StoreOrdinaryStorage<'b, 'op: 'b, O, PP, U, P = StorePhaseKey, D = StoreDimensionKey> {
+pub struct StoreOrdinaryStorage<'b, 'op: 'b, O, PP, U, P, D> {
     raw: &'b mut ExecutionOrdinaryStorage<'op, O, P, PP, U, D>,
 }
 
 /// Runtime failures used by host service and action boundaries.
-pub type StoreInvocationError<D = StoreDimensionKey> = StoreRuntimeError<D>;
+pub type StoreInvocationError<D> = StoreRuntimeError<D>;
 
 pub(super) fn map_execution_error<D>(cause: ExecutionError<D>) -> StoreRuntimeError<D> {
     match cause {

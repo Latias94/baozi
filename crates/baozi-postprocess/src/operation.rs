@@ -1,7 +1,6 @@
 use baozi_operation::{
     CancellationToken, ControlCause, LedgerLimitsError, OperationControl, OperationOwner,
-    ProgressPhase, ProgressUnit, StoreDimensionKey, StoreKeyDomain, StoreKeyDomainCreateError,
-    StorePrepareError, StoreRuntimeError,
+    ProgressPhase, ProgressUnit, StorePrepareError, StoreRuntimeError,
 };
 use std::fmt;
 use std::time::Instant;
@@ -11,64 +10,70 @@ pub(crate) mod runtime;
 
 pub use resource::PostProcessResourceEvidence;
 
+/// Accounting phases for direct post-process operations, independent of progress reporting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum PostProcessLedgerPhase {
+    /// Temporary input staging and geometry mappings.
+    Planning,
+    /// Output construction scratch and retained Scene storage.
+    Validation,
+    /// Retained outcome evidence and the terminal ledger snapshot.
+    Publication,
+}
+
+/// Resource dimensions carried directly by post-process policies and typed failures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PostProcessDimension {
+    /// Attempted and consumed work actions.
+    Work,
+    /// Temporary staging, execution and snapshot capacity in bytes.
+    ScratchBytes,
+    /// Retained Scene output capacity in bytes.
+    SceneOutput,
+    /// Retained outcome evidence capacity in bytes.
+    OutcomeEvidence,
+}
+
 /// The original startup or physical finalization failure of a direct Scene edit.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum PostProcessInvocationCause {
-    #[error("Scene edit vocabulary could not be created: {0}")]
-    Vocabulary(#[source] StoreKeyDomainCreateError),
     #[error("Scene edit resource policy could not be admitted: {0}")]
-    Limits(#[source] LedgerLimitsError<StoreDimensionKey>),
+    Limits(#[source] LedgerLimitsError<PostProcessDimension>),
     #[error("Scene edit startup failed: {0}")]
-    Runtime(#[source] StoreRuntimeError),
+    Runtime(#[source] StoreRuntimeError<PostProcessDimension>),
     #[error("Scene edit finalization was contained: {0}")]
     Finalization(#[source] StorePrepareError),
 }
 
-/// Owns the original cause and vocabulary when no qualified terminal snapshot is available.
+/// Owns the original cause when no qualified terminal snapshot is available.
 #[derive(Debug)]
 pub struct PostProcessInvocationFailure {
     cause: PostProcessInvocationCause,
-    domain: Option<StoreKeyDomain>,
     cleanup_control: Option<ControlCause>,
     preparation_resources: Option<PostProcessResourceEvidence>,
 }
 
 impl PostProcessInvocationFailure {
-    pub(crate) fn vocabulary(cause: StoreKeyDomainCreateError) -> Self {
-        Self {
-            cause: PostProcessInvocationCause::Vocabulary(cause),
-            domain: None,
-            cleanup_control: None,
-            preparation_resources: None,
-        }
-    }
-
-    pub(crate) fn limits(
-        cause: LedgerLimitsError<StoreDimensionKey>,
-        domain: StoreKeyDomain,
-    ) -> Self {
+    pub(crate) fn limits(cause: LedgerLimitsError<PostProcessDimension>) -> Self {
         Self {
             cause: PostProcessInvocationCause::Limits(cause),
-            domain: Some(domain),
             cleanup_control: None,
             preparation_resources: None,
         }
     }
 
-    pub(crate) fn runtime(cause: StoreRuntimeError, domain: StoreKeyDomain) -> Self {
+    pub(crate) fn runtime(cause: StoreRuntimeError<PostProcessDimension>) -> Self {
         Self {
             cause: PostProcessInvocationCause::Runtime(cause),
-            domain: Some(domain),
             cleanup_control: None,
             preparation_resources: None,
         }
     }
 
-    pub(crate) fn finalization(cause: StorePrepareError, domain: StoreKeyDomain) -> Self {
+    pub(crate) fn finalization(cause: StorePrepareError) -> Self {
         Self {
             cause: PostProcessInvocationCause::Finalization(cause),
-            domain: Some(domain),
             cleanup_control: None,
             preparation_resources: None,
         }
@@ -95,11 +100,6 @@ impl PostProcessInvocationFailure {
     /// Borrows the original startup or finalization cause, with its detailed source chain.
     pub const fn cause(&self) -> &PostProcessInvocationCause {
         &self.cause
-    }
-
-    /// Borrows the original vocabulary, if its creation completed before failure.
-    pub const fn domain(&self) -> Option<&StoreKeyDomain> {
-        self.domain.as_ref()
     }
 
     /// Borrows detailed control rejection when startup observed it.

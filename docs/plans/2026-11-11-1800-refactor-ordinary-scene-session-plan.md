@@ -480,3 +480,15 @@ layout corruption matrices do not require reconstructing removed protocols.
 The parent goal remains active until its original behavioral, package and absolute performance
 criteria are met. This plan records a chosen replacement and a bounded first delivery; it does not
 declare the remaining timing breaches solved.
+
+
+The fixed edit roles are now implemented and qualified in the
+[fixed-role review](../reviews/2026-11-12-fixed-edit-roles.md). The final dynamic Store vocabulary,
+its defaults and thin wrapper are deleted; actual ledger/source/account/layout identity and typed
+causes remain. The integrated source passes 2,986 workspace tests, 51 doctests, strict lint/format,
+maintained consumers/fuzz and the ten extracted archives. Two affected comparisons establish no
+repeated gain and one initial large-OBJ preparation regression; its one bounded confirmation has
+smaller overlapping deltas and does not resolve the nominal increase. The current source's two
+complete rounds have 33/34 timing breaches, 32 repeated; all five RSS cases pass. This closes the
+vocabulary cleanup, not the timing goal. Continue from actual remaining responsibilities and
+current evidence without reviving rejected array/header/reader/code-layout variants.

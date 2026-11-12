@@ -4,7 +4,8 @@
 )]
 
 use super::*;
-use crate::operation::runtime::{ActiveRuntime, RuntimeKeys};
+use crate::PostProcessDimension;
+use crate::operation::runtime::ActiveRuntime;
 use crate::operation::{PostProcessProgressPhase, PostProcessProgressUnit};
 use baozi_core::__scene_integration::integration::SceneVectorValues;
 use baozi_core::{AttributeData, AttributeDomain};
@@ -74,7 +75,6 @@ struct Trace {
     face_offsets: Vec<u32>,
     normal_bits: Vec<u64>,
     frontier: Option<Frontier>,
-    keys: Option<RuntimeKeys>,
     work_before: Option<(u64, u64, u64)>,
     work_after_tightening: Option<(u64, u64, u64)>,
     live_capacity_bytes: u64,
@@ -111,10 +111,9 @@ pub(crate) fn record(event: Event) {
 
 pub(super) fn before_prepared_output(
     operation: &mut ActiveRuntime<'_>,
-    keys: RuntimeKeys,
     prepared: &input::PreparedPrimitive,
     selected: &input::SelectedPrimitives<'_>,
-) -> Result<(), StoreRuntimeError> {
+) -> Result<(), StoreRuntimeError<PostProcessDimension>> {
     TRACE.with_borrow_mut(|trace| {
         let Some(trace) = trace.as_mut().filter(|trace| trace.frontier.is_some()) else {
             return Ok(());
@@ -122,7 +121,6 @@ pub(super) fn before_prepared_output(
         assert!(trace.buffers.is_empty());
         trace.events.clear();
         trace.events.push(Event::BeforePreparedOutput);
-        trace.keys = Some(keys);
         trace.pending_target = Some(prepared.target);
         if let Some(values) = selected.scratch_values() {
             trace.buffers.push(Buffer {
@@ -163,14 +161,15 @@ pub(super) fn before_prepared_output(
                 .envelope_delta_bytes()
                 .unwrap();
         if trace.frontier == Some(Frontier::OutputStorage) {
-            trace.work_before = Some(operation.work_counters(keys.work)?);
+            trace.work_before = Some(operation.work_counters(PostProcessDimension::Work)?);
             operation
                 .tighten_dimension_policy(
-                    keys.scratch,
+                    PostProcessDimension::ScratchBytes,
                     DimensionPolicy::reservable_bytes(0, 0, trace.live_capacity_bytes),
                 )
                 .expect("the actual currently live capacities must fit before output admission");
-            trace.work_after_tightening = Some(operation.work_counters(keys.work)?);
+            trace.work_after_tightening =
+                Some(operation.work_counters(PostProcessDimension::Work)?);
             assert_eq!(trace.work_before, trace.work_after_tightening);
         }
         Ok(())
@@ -179,10 +178,9 @@ pub(super) fn before_prepared_output(
 
 pub(super) fn prepared_prefix_ready(
     operation: &mut ActiveRuntime<'_>,
-    keys: RuntimeKeys,
     prepared: &input::PreparedPrimitive,
     output: &ScratchVec<input::PreparedPrimitive>,
-) -> Result<(), StoreRuntimeError> {
+) -> Result<(), StoreRuntimeError<PostProcessDimension>> {
     TRACE.with_borrow_mut(|trace| {
         let Some(trace) = trace.as_mut().filter(|trace| trace.frontier.is_some()) else {
             return Ok(());
@@ -206,16 +204,17 @@ pub(super) fn prepared_prefix_ready(
             trace
                 .prefix_targets
                 .extend(prefix.iter().map(|row| row.target));
-            let before = operation.work_counters(keys.work)?;
+            let before = operation.work_counters(PostProcessDimension::Work)?;
             assert_eq!(before.2, 0);
             trace.work_before = Some(before);
             operation
                 .tighten_dimension_policy(
-                    keys.work,
+                    PostProcessDimension::Work,
                     DimensionPolicy::counter(before.0 + 2, before.1 + 1),
                 )
                 .expect("tightening must retain the literal completed prefix");
-            trace.work_after_tightening = Some(operation.work_counters(keys.work)?);
+            trace.work_after_tightening =
+                Some(operation.work_counters(PostProcessDimension::Work)?);
             assert_eq!(trace.work_after_tightening, Some(before));
         }
         Ok(())
@@ -847,7 +846,7 @@ fn first_lowered_payload_drops_when_actual_delayed_output_storage_is_denied() {
     else {
         panic!("the real output storage admission must fail: {failure:?}");
     };
-    assert_eq!(*dimension, trace.keys.unwrap().scratch);
+    assert_eq!(*dimension, PostProcessDimension::ScratchBytes);
     assert_eq!(*class, CounterClass::Live);
     assert_eq!(*limit, trace.live_capacity_bytes);
     assert_eq!(*value, *limit + trace.output_reservation_bytes);
@@ -901,7 +900,7 @@ fn denied_second_backfill_append_drops_real_initialized_prefix_and_pending_lower
     let before = trace.work_before.unwrap();
     assert_eq!(before.2, 0);
     assert_eq!(trace.work_after_tightening, Some(before));
-    assert_eq!(*dimension, trace.keys.unwrap().work);
+    assert_eq!(*dimension, PostProcessDimension::Work);
     assert_eq!(*class, CounterClass::Consumed);
     assert_eq!((*value, *limit), (before.1 + 2, before.1 + 1));
     let resources = failure.resources().unwrap();

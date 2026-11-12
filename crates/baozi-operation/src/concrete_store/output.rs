@@ -15,7 +15,7 @@ pub struct StoreExecutionPolicy<P, D> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StoreOutputStorageBuildError<R: Copy, D = StoreDimensionKey> {
+pub enum StoreOutputStorageBuildError<R: Copy, D> {
     Runtime(StoreRuntimeError<D>),
     Rejected(R),
 }

@@ -15,6 +15,7 @@ use crate::appearance::{
     ThicknessFactors, TransmissionFactors,
 };
 use crate::attribute::{AttributeDomain, AttributeSemantic};
+use crate::canonical_scene::store::construction::TestDimension;
 use crate::canonical_scene::store::construction::node_scene::semantic::{
     NodeSceneAnimationTarget, NodeSceneDeformationF32Cursor, NodeSceneDeformationMorphPayload,
     NodeSceneGeometryAttributePayload, NodeSceneGeometryAttributeSemantic,
@@ -3259,7 +3260,7 @@ fn gltf_mixed_image_media_preserves_cumulative_offsets() {
 fn reject_gltf_mutation(
     account: PhysicalStorageAccount,
     mutation: GltfCapabilityMutation,
-    inspect: impl FnOnce(&NodeSceneConstructionRejection<StoreRuntimeError>),
+    inspect: impl FnOnce(&NodeSceneConstructionRejection<StoreRuntimeError<TestDimension>>),
 ) {
     let (completed, rejection) =
         with_gltf_scene_input(GltfCapabilityScope::All, mutation, |input| {

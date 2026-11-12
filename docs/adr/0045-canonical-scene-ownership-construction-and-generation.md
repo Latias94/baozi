@@ -369,7 +369,7 @@ their historical counts. Fresh and Space geometry, appearance and animation fina
 derived from actual output rows per invocation instead of inherited scalar/layout schedules. Selected
 charges its actual writes, sharing and new profile relation closure; removed relation loops, sizing
 and scratch initialization contribute no attempted or consumed actions. The selected-edit
-`typed-scene-preparation-actions/v15` contract (catalog revision 2) describes the concrete
+`typed-scene-preparation-actions/v15` contract describes the concrete
 construction, relation, sharing and typed evidence actions.
 
 A node-transform edit replaces its node table and shares the unchanged geometry, spatial,

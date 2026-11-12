@@ -117,7 +117,7 @@ Use this checklist before adding or promoting a `baozi-format-*` crate.
   unchanged and returned errors preserve the original root and generation. Selected remaps use
   admitted typed target/Corner/Face buffers, while Space facts are inline. Resource evidence projects
   the original snapshot scalars and releases its backing; nonempty buffers alone count as evidence
-  members. Use the current `typed-scene-preparation-actions/v15` contract (catalog revision 2).
+  members. Use the current `typed-scene-preparation-actions/v15` contract.
   Invocation errors retain their typed vocabulary/limits/runtime/finalization source chain, original
   domain when created, available detailed control and any real preparation prefix.
   Record executed qualification and measurements separately;

@@ -28,15 +28,15 @@ mod test_fixtures;
 
 pub use baozi_core::{SceneEditLimitUnit, SceneGenerationId};
 pub use baozi_operation::{
-    CounterClass, LedgerCause, StoreDimensionKey, StorePreparationFailureClass, StoreRuntimeError,
+    CounterClass, LedgerCause, StorePreparationFailureClass, StoreRuntimeError,
 };
 pub use precision::GeometryNumericIssue;
 
 pub use direct_error::{TriangulationCause, TriangulationFailure};
 pub use error::{PostProcessCancellationOrigin, PostProcessControlCause, PostProcessRunError};
 pub use operation::{
-    PostProcessCancellationToken, PostProcessControl, PostProcessInvocationCause,
-    PostProcessInvocationFailure, PostProcessResourceEvidence,
+    PostProcessCancellationToken, PostProcessControl, PostProcessDimension,
+    PostProcessInvocationCause, PostProcessInvocationFailure, PostProcessResourceEvidence,
 };
 pub use remap::{
     PrimitiveCorner, PrimitiveFace, PrimitiveVertex, TriangulationRemap, TriangulationRemapError,

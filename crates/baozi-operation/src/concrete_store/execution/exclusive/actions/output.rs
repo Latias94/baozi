@@ -31,8 +31,8 @@ pub struct StoreOutputExecution<
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    P: Copy + Ord + fmt::Debug + Send + Sync + 'static = StorePhaseKey,
-    D: Copy + Ord + fmt::Debug + Send + Sync + 'static = StoreDimensionKey,
+    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
 > {
     actions: StoreActionExecution<'op, O, PP, U, P, D>,
     policy: StoreExecutionPolicy<P, D>,
@@ -48,8 +48,8 @@ pub struct StoreOutputStorageBuildControl<
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    P: Copy + Ord + fmt::Debug + Send + Sync + 'static = StorePhaseKey,
-    D: Copy + Ord + fmt::Debug + Send + Sync + 'static = StoreDimensionKey,
+    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
 > {
     row: Option<ReservedProducerRow<'borrow, D>>,
     ordinary: &'borrow mut ExecutionOrdinaryStorage<'op, O, P, PP, U, D>,

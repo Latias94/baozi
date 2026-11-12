@@ -226,7 +226,7 @@ fn changed_lengths_retain_only_rows_and_rebind_exact_owners_to_own_and_scene_par
             .validate_correspondence(&source.scene.tables.appearance, &mut Control::default())
             .unwrap()
     );
-    let pending = BoundPendingNodeSceneEdit::try_space_conversion(
+    let pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
         &source.scene,
         space,
         OptionsDigest::sha256([51; 32]),
@@ -367,7 +367,7 @@ fn unchanged_lengths_share_both_owners_and_equal_bytes_cannot_substitute_payload
         control.0, 0,
         "a different actual payload owner fails in constant work"
     );
-    let pending = BoundPendingNodeSceneEdit::try_space_conversion(
+    let pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
         &source.scene,
         space,
         OptionsDigest::sha256([52; 32]),
@@ -426,7 +426,7 @@ fn selected_edit_shares_both_appearance_owners_and_closes_relations_after_source
         &mut Control::default(),
     )
     .unwrap();
-    let pending = BoundPendingNodeSceneEdit::try_selected_geometry(
+    let pending = BoundPendingNodeSceneEdit::try_selected_geometry::<TestDimension>(
         &source.scene,
         geometry,
         OptionsDigest::sha256([54; 32]),
@@ -497,7 +497,7 @@ fn interrupted_appearance_retention_releases_new_rows_and_preserves_both_source_
             &mut Control::default(),
         )
         .unwrap();
-        let pending = BoundPendingNodeSceneEdit::try_space_conversion(
+        let pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
             &source.scene,
             space,
             OptionsDigest::sha256([53; 32]),

@@ -7,7 +7,10 @@
 
 use super::{PreparationCause, TangentPolicy, TriangleLowering, TrianglePreparationOptions};
 use crate::operation::RuntimePostProcessControl;
-use crate::{ExistingNormals, ExistingTangents, PostProcessResourceEvidence, SceneEditLimitUnit};
+use crate::{
+    ExistingNormals, ExistingTangents, PostProcessDimension, PostProcessResourceEvidence,
+    SceneEditLimitUnit,
+};
 use baozi_core::{AttributeSemanticRef, PrimitiveId, PrimitiveRef, TopologyKind, ValidatedScene};
 use baozi_operation::{CapacityPlan, MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS, StoreRuntimeError};
 
@@ -57,15 +60,14 @@ impl Host {
         if usize::from(self.debt) == MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS {
             self.control
                 .checkpoint()
-                .map_err(StoreRuntimeError::Control)?;
+                .map_err(StoreRuntimeError::<PostProcessDimension>::Control)?;
             self.debt = 0;
         }
-        self.attempted = self
-            .attempted
-            .checked_add(1)
-            .ok_or(StoreRuntimeError::Plan(
-                baozi_operation::StorePlanError::SizeOverflow,
-            ))?;
+        self.attempted = self.attempted.checked_add(1).ok_or(StoreRuntimeError::<
+            PostProcessDimension,
+        >::Plan(
+            baozi_operation::StorePlanError::SizeOverflow,
+        ))?;
         if self.attempted > self.maximum {
             return Err(PreparationCause::Limit {
                 resource: "preparation work",
@@ -89,7 +91,7 @@ impl Host {
     ) -> Result<bool, PreparationCause> {
         self.control
             .checkpoint()
-            .map_err(StoreRuntimeError::Control)?;
+            .map_err(StoreRuntimeError::<PostProcessDimension>::Control)?;
         match targets {
             [] => Ok(false),
             [target] => {
@@ -125,10 +127,12 @@ impl Host {
                     return Ok(false);
                 }
                 let plan = CapacityPlan::for_type::<PrimitiveRef<'_>>(0, 0, targets.len())
-                    .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
-                let bytes = plan
-                    .envelope_delta_bytes()
-                    .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
+                    .map_err(|cause| {
+                        StoreRuntimeError::<PostProcessDimension>::Plan(cause.into())
+                    })?;
+                let bytes = plan.envelope_delta_bytes().map_err(|cause| {
+                    StoreRuntimeError::<PostProcessDimension>::Plan(cause.into())
+                })?;
                 if bytes > options.budgets.storage_bytes {
                     return Err(PreparationCause::Limit {
                         resource: "preparation selection",
@@ -139,17 +143,19 @@ impl Host {
                 }
                 self.control
                     .checkpoint()
-                    .map_err(StoreRuntimeError::Control)?;
+                    .map_err(StoreRuntimeError::<PostProcessDimension>::Control)?;
                 let mut selected = Selection { values: Vec::new() };
                 self.unit(|| {
                     selected
                         .values
                         .try_reserve_exact(plan.allocator_additional())
                 })?
-                .map_err(|_| StoreRuntimeError::AllocationFailed)?;
-                self.peak_staging = plan
-                    .finish(0, selected.values.capacity())
-                    .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
+                .map_err(|_| StoreRuntimeError::<PostProcessDimension>::AllocationFailed)?;
+                self.peak_staging =
+                    plan.finish(0, selected.values.capacity())
+                        .map_err(|cause| {
+                            StoreRuntimeError::<PostProcessDimension>::Plan(cause.into())
+                        })?;
                 if self.peak_staging > options.budgets.storage_bytes {
                     return Err(PreparationCause::Limit {
                         resource: "preparation selection",

@@ -4,7 +4,6 @@ use std::sync::atomic::AtomicU64;
 use baozi_operation::{PhysicalStorageAccount, PhysicalStorageAccountSnapshot, StoreRuntimeError};
 
 use crate::attribute::{AttributeDomain, AttributeSemantic};
-use crate::canonical_scene::store::construction::SceneConstructionError;
 use crate::canonical_scene::store::construction::node_scene::semantic::geometry::{
     NodeSceneGeometryAttributePayload, NodeSceneGeometryAttributeSemantic,
     NodeSceneGeometryTangentBasis, NodeSceneGeometryTangentEncoding,
@@ -19,6 +18,9 @@ use crate::canonical_scene::store::construction::node_scene::snapshot::{
 use crate::canonical_scene::store::construction::node_scene::{
     NodeSceneConstructionRejection, NodeSceneConstructionTerminal, NodeSceneDraftBuild,
     NodeSceneSuccessParts, NodeSceneTestTransaction, SceneDirectCompletion, SceneStorage,
+};
+use crate::canonical_scene::store::construction::{
+    SceneConstructionError, TestDimension, TestPhase,
 };
 use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, AuthoringRange, CameraLocalId,
@@ -133,9 +135,9 @@ pub(in crate::canonical_scene::store) struct ProfileClosurePreflightStorageObser
 
 enum ProfileClosureAuthoringPreflightDisposition {
     Rejected {
-        rejection: NodeSceneConstructionRejection<StoreRuntimeError>,
+        rejection: NodeSceneConstructionRejection<StoreRuntimeError<TestDimension>>,
         // Keep the physical failure owner last so it remains the final containment boundary.
-        completed: SceneDirectCompletion,
+        completed: SceneDirectCompletion<TestPhase, TestDimension>,
     },
 }
 
@@ -184,7 +186,7 @@ impl ProfileClosureAuthoringPreflightDisposition {
         }
     }
 
-    fn rejection(&self) -> &NodeSceneConstructionRejection<StoreRuntimeError> {
+    fn rejection(&self) -> &NodeSceneConstructionRejection<StoreRuntimeError<TestDimension>> {
         match self {
             Self::Rejected { rejection, .. } => rejection,
         }
@@ -1063,7 +1065,7 @@ fn observe_profile_closure_negative_case(
 
 fn classify_profile_closure_rejection(
     case: ProfileClosureNegativeCase,
-    rejection: &NodeSceneConstructionRejection<StoreRuntimeError>,
+    rejection: &NodeSceneConstructionRejection<StoreRuntimeError<TestDimension>>,
 ) -> (&'static str, &'static str) {
     match (case, rejection) {
         (

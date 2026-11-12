@@ -9,9 +9,11 @@ use baozi_operation::{
 use crate::FormatId;
 use crate::SceneValidationLimits;
 use crate::attribute::{AttributeDomain, AttributeSemantic};
-use crate::canonical_scene::store::construction::SceneConstructionLimits;
 use crate::canonical_scene::store::construction::node_scene::semantic::{
     NodeSceneProfileCursor, NodeSceneProfileStep,
+};
+use crate::canonical_scene::store::construction::{
+    SceneConstructionLimits, TestDimension, TestPhase,
 };
 use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, AuthoringRange, DeformationAuthoringBatch,
@@ -401,7 +403,9 @@ pub(super) fn successful_parts(
     }
 }
 
-fn rejected_scene(terminal: NodeSceneConstructionTerminal) -> SceneDirectCompletion {
+fn rejected_scene(
+    terminal: NodeSceneConstructionTerminal,
+) -> SceneDirectCompletion<TestPhase, TestDimension> {
     match terminal {
         NodeSceneConstructionTerminal::Success(_) => {
             panic!("rejected node Scene must not publish typed storage")
@@ -410,7 +414,10 @@ fn rejected_scene(terminal: NodeSceneConstructionTerminal) -> SceneDirectComplet
     }
 }
 
-fn assert_released(failure: SceneDirectCompletion, factory: &PhysicalStorageAccountFactory) {
+fn assert_released(
+    failure: SceneDirectCompletion<TestPhase, TestDimension>,
+    factory: &PhysicalStorageAccountFactory,
+) {
     assert!(failure.scene.is_none());
     assert_eq!(failure.snapshot.as_ref().active_reservations(), 0);
     assert_eq!(failure.snapshot.as_ref().current_live_bytes(), 0);

@@ -5,7 +5,9 @@ use baozi_operation::{ControlCause, StoreRuntimeError};
 use thiserror::Error;
 
 use crate::error::project_control_cause;
-use crate::{PostProcessControlCause, PostProcessResourceEvidence, TriangulationIssue};
+use crate::{
+    PostProcessControlCause, PostProcessDimension, PostProcessResourceEvidence, TriangulationIssue,
+};
 
 /// Why one direct triangulation could not publish an output.
 #[derive(Debug, Error)]
@@ -37,7 +39,7 @@ pub enum TriangulationCause {
     #[error("triangulation storage or work admission failed: {source}")]
     Runtime {
         #[source]
-        source: StoreRuntimeError,
+        source: StoreRuntimeError<PostProcessDimension>,
     },
     #[error("the core rejected the geometry edit; detail unavailable")]
     CoreRejected,
@@ -82,8 +84,8 @@ pub enum TriangulationCause {
     GenerationExhausted { code: u32 },
 }
 
-impl From<StoreRuntimeError> for TriangulationCause {
-    fn from(source: StoreRuntimeError) -> Self {
+impl From<StoreRuntimeError<PostProcessDimension>> for TriangulationCause {
+    fn from(source: StoreRuntimeError<PostProcessDimension>) -> Self {
         match source {
             StoreRuntimeError::Control(cause) => Self::control(cause),
             source => Self::Runtime { source },

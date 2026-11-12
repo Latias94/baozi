@@ -1,11 +1,12 @@
 //! Concrete facts and admitted buffers copied from the source-bound selection plan.
 
+use std::fmt::Debug;
+
 use baozi_operation::__retained_store_integration::authority::{
     RetainedStorage, StoreActionExecution,
 };
 use baozi_operation::{
-    CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StoreDimensionKey, StorePhaseKey,
-    StorePlanError, StoreRuntimeError,
+    CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StorePlanError, StoreRuntimeError,
 };
 
 use crate::identity::SceneGenerationId;
@@ -73,18 +74,20 @@ pub(super) enum SceneEditEvidenceDraft {
     },
 }
 
-pub(super) fn build_evidence<O, PP, U>(
-    execution: &mut StoreActionExecution<'_, O, PP, U>,
+pub(super) fn build_evidence<O, PP, U, P, D>(
+    execution: &mut StoreActionExecution<'_, O, PP, U, P, D>,
     storage: EditStoragePlan<'_>,
     facts: SceneEditFacts,
     input_generation: SceneGenerationId,
-    phase: StorePhaseKey,
-    dimension: StoreDimensionKey,
-) -> Result<SceneEditEvidenceDraft, SceneEditRejection>
+    phase: P,
+    dimension: D,
+) -> Result<SceneEditEvidenceDraft, SceneEditRejection<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
+    P: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Ord + Debug + Send + Sync + 'static,
 {
     match (storage, facts) {
         (EditStoragePlan::ConvertSpace(_), SceneEditFacts::SpaceConversion(facts)) => {

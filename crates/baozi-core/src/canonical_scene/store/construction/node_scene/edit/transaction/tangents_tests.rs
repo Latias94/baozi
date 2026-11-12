@@ -1,5 +1,6 @@
 use super::*;
 use crate::attribute::AttributeDomain;
+use crate::canonical_scene::store::construction::TestDimension;
 use crate::canonical_scene::store::typed_storage::TableRange;
 use crate::canonical_scene::store::typed_storage::deformation::{
     DeformationStorage, StoredMorphDelta, StoredMorphDeltaPayload, StoredMorphTarget,
@@ -14,7 +15,7 @@ struct Control {
 }
 
 impl TypedStorageBuildControl for Control {
-    type Error = StoreRuntimeError;
+    type Error = StoreRuntimeError<TestDimension>;
 
     fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
         if self.reject {
@@ -32,7 +33,7 @@ impl TypedStorageBuildControl for Control {
 impl crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl
     for Control
 {
-    type Error = StoreRuntimeError;
+    type Error = StoreRuntimeError<TestDimension>;
 
     fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<Option<R>, Self::Error> {
         TypedStorageBuildControl::run_unit(self, action).map(Some)

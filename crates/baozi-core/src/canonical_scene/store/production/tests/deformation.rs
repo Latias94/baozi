@@ -1,6 +1,5 @@
 //! Source-bound measurement, checked writes, and relations over actual deformation tables.
 
-use std::num::{NonZeroU32, NonZeroU64};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use baozi_operation::__retained_store_integration::authority::{
@@ -9,15 +8,14 @@ use baozi_operation::__retained_store_integration::authority::{
 use baozi_operation::{
     DimensionPolicy, FinalProgress, LedgerLimits, OperationControl, PhysicalStorageAccount,
     PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
-    PhysicalStorageAccountLimits, StoreDimensionSemanticId, StoreKeyDomain, StorePhaseSemanticId,
-    StoreSemanticCatalogId, StoreTerminalCause,
+    PhysicalStorageAccountLimits, StoreTerminalCause,
 };
 
 use crate::attribute::{AttributeDomain, AttributeSemantic};
 use crate::canonical_scene::store::construction::node_scene::SceneConstructionRejection;
 use crate::canonical_scene::store::construction::node_scene::deformation::retain_deformation;
 use crate::canonical_scene::store::construction::{
-    SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit,
+    SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit, TestDimension, TestPhase,
 };
 use crate::canonical_scene::store::typed_storage::build::{
     TypedStorageBuildControl, TypedStorageBuildError,
@@ -1140,8 +1138,13 @@ fn unselected_definitions_and_overrides_keep_their_writer_and_relation_obligatio
     ));
 }
 
-type DeformationOperation =
-    DirectStoreOperation<SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit>;
+type DeformationOperation = DirectStoreOperation<
+    SceneConstructionOwner,
+    SceneConstructionPhase,
+    SceneConstructionUnit,
+    TestPhase,
+    TestDimension,
+>;
 
 #[allow(
     clippy::result_large_err,
@@ -1150,16 +1153,12 @@ type DeformationOperation =
 fn with_direct_execution<R>(
     factory: &PhysicalStorageAccountFactory,
     maximum: u64,
-    action: impl FnOnce(&mut DeformationOperation) -> Result<R, SceneConstructionRejection>,
-) -> Result<R, SceneConstructionRejection> {
-    let catalog = StoreSemanticCatalogId::new(*b"deformation-test", NonZeroU32::MIN);
-    let domain = StoreKeyDomain::try_new(catalog).unwrap();
-    let dimension = domain
-        .try_admit_dimension(StoreDimensionSemanticId::new(catalog, NonZeroU64::MIN))
-        .unwrap();
-    let phase = domain
-        .try_admit_phase(StorePhaseSemanticId::new(catalog, NonZeroU64::MIN))
-        .unwrap();
+    action: impl FnOnce(
+        &mut DeformationOperation,
+    ) -> Result<R, SceneConstructionRejection<TestDimension>>,
+) -> Result<R, SceneConstructionRejection<TestDimension>> {
+    let dimension = TestDimension::SceneOutput;
+    let phase = TestPhase::Validation;
     let limits = LedgerLimits::new(
         u64::MAX,
         [(

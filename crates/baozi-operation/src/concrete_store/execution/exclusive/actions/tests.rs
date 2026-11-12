@@ -1,7 +1,7 @@
 use super::*;
 use crate::concrete_store::tests::{
-    TestOwner, TestProgress, TestUnit, direct_operation, test_account, test_factory,
-    test_final_progress,
+    TestDimension, TestOwner, TestPhase, TestProgress, TestUnit, direct_operation, test_account,
+    test_factory, test_final_progress,
 };
 use crate::{OperationControl, StorePreparationFailureClass, StoreTerminalCause};
 use std::sync::{
@@ -19,8 +19,8 @@ impl crate::CancellationSignal for CountPolls {
 
 fn with_actual_host<R>(
     action: impl FnOnce(
-        &mut StoreActionExecution<'_, TestOwner, TestProgress, TestUnit>,
-        StoreDimensionKey,
+        &mut StoreActionExecution<'_, TestOwner, TestProgress, TestUnit, TestPhase, TestDimension>,
+        TestDimension,
         &Arc<AtomicUsize>,
     ) -> R,
 ) -> (R, StoreTerminalCause, (u64, u64), usize) {
@@ -32,7 +32,7 @@ fn with_actual_host<R>(
         32,
     );
     let mut result = None;
-    let _ = operation.with_action_execution::<_, StoreRuntimeError>(|host| {
+    let _ = operation.with_action_execution::<_, StoreRuntimeError<TestDimension>>(|host| {
         result = Some(action(host, keys.work_dimension, &polls));
         Ok(())
     });

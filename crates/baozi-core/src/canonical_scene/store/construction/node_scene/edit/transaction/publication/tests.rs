@@ -9,8 +9,8 @@ use super::super::{
 };
 use super::*;
 use crate::SceneValidationLimits;
-use crate::canonical_scene::store::construction::final_progress;
 use crate::canonical_scene::store::construction::node_scene::tests::{test_account, test_factory};
+use crate::canonical_scene::store::construction::{TestDimension, TestPhase, final_progress};
 use baozi_operation::__retained_store_integration::authority::StoreExecutionPolicy;
 use baozi_operation::{
     CancellationOrigin, CancellationSignal, OperationControl, StorePreparationFailureClass,
@@ -25,8 +25,8 @@ use std::sync::{
 fn build(
     input: &ValidatedScene,
     operation: &mut EditOperation,
-    policy: StoreExecutionPolicy<StorePhaseKey, StoreDimensionKey>,
-    evidence_dimension: StoreDimensionKey,
+    policy: StoreExecutionPolicy<TestPhase, TestDimension>,
+    evidence_dimension: TestDimension,
 ) -> SceneEditCandidate {
     let resolved =
         resolve_scene_space_conversion(input, TargetSpace::STANDARD, Some(TargetSpace::STANDARD))

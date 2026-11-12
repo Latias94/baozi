@@ -7,7 +7,7 @@ use super::{
     NormalOrientation, PreparationCause, TangentPolicy, TriangleLowering,
     TrianglePreparationOptions,
 };
-use crate::operation::runtime::{ActiveRuntime, RuntimeKeys, ScratchVec, run_unit};
+use crate::operation::runtime::{ActiveRuntime, ScratchVec, run_unit};
 use crate::{ExistingNormals, ExistingTangents, NormalCause, NormalMode, TangentCause};
 use baozi_core::{
     AttributeData, AttributeDomain, AttributeRef, AttributeSemanticRef, FrontFaceWinding,
@@ -30,7 +30,6 @@ impl<'scene> SelectedPrimitives<'scene> {
         scene: &'scene ValidatedScene,
         targets: &[PrimitiveId],
         operation: &mut ActiveRuntime<'_>,
-        keys: RuntimeKeys,
     ) -> Result<Self, PreparationCause> {
         match targets {
             [] => Ok(Self::Empty),
@@ -40,9 +39,9 @@ impl<'scene> SelectedPrimitives<'scene> {
                 Ok(Self::One([primitive]))
             }
             _ => {
-                let mut selected = ScratchVec::new(operation, keys, targets.len())?;
+                let mut selected = ScratchVec::new(operation, targets.len())?;
                 #[cfg(test)]
-                selection_tests::storage_ready(operation, keys, selected.values());
+                selection_tests::storage_ready(operation, selected.values());
                 for &target in targets {
                     #[cfg(test)]
                     before_leaf(operation, Leaf::Lookup, selected.values());
@@ -140,9 +139,8 @@ pub(super) fn prepare(
     targets: &[PrimitiveId],
     options: TrianglePreparationOptions,
     operation: &mut ActiveRuntime<'_>,
-    keys: RuntimeKeys,
 ) -> Result<PreparedSelection, PreparationCause> {
-    let selected = SelectedPrimitives::resolve(scene, targets, operation, keys)?;
+    let selected = SelectedPrimitives::resolve(scene, targets, operation)?;
     #[cfg(test)]
     selection_tests::validation_started();
     let mut output: Option<ScratchVec<PreparedPrimitive>> = None;
@@ -257,12 +255,12 @@ pub(super) fn prepare(
             )
             .map_err(PreparationCause::Triangulation)?;
             Some(
-                crate::triangulate::input::build_origins(polygon, operation, keys)
+                crate::triangulate::input::build_origins(polygon, operation)
                     .map_err(PreparationCause::Triangulation)?,
             )
         } else {
-            let mut triangles = ScratchVec::new(operation, keys, faces as usize)?;
-            let mut face_offsets = ScratchVec::new(operation, keys, faces as usize + 1)?;
+            let mut triangles = ScratchVec::new(operation, faces as usize)?;
+            let mut face_offsets = ScratchVec::new(operation, faces as usize + 1)?;
             for f in 0..faces {
                 run_unit(operation, || {
                     triangles.values_mut().push(match topology {
@@ -296,7 +294,7 @@ pub(super) fn prepare(
             PreparationCause::Triangulation(crate::TriangulationCause::SizeOverflow)
         })?;
         let projected_indices = if let Some(origins) = &origins {
-            let mut projected = ScratchVec::new(operation, keys, count)?;
+            let mut projected = ScratchVec::new(operation, count)?;
             for triangle in origins.triangles.values() {
                 for &corner in triangle {
                     let vertex = run_unit(operation, || {
@@ -328,7 +326,7 @@ pub(super) fn prepare(
                         return Err(PreparationCause::Normal(NormalCause::SmoothingGroups));
                     };
                     if let Some(origins) = &origins {
-                        let mut projected = ScratchVec::new(operation, keys, count / 3)?;
+                        let mut projected = ScratchVec::new(operation, count / 3)?;
                         for (face, interval) in origins.face_offsets.values().windows(2).enumerate()
                         {
                             for _ in interval[0]..interval[1] {
@@ -356,7 +354,7 @@ pub(super) fn prepare(
                 normal_wide || is_wide(positions),
             );
             Some(
-                crate::normals::input::generate(source, operation, keys)
+                crate::normals::input::generate(source, operation)
                     .map_err(|e| PreparationCause::Normal(e.into()))?,
             )
         } else {
@@ -426,7 +424,7 @@ pub(super) fn prepare(
             )
             .map_err(|e| PreparationCause::Tangent(e.into()))?;
             Some(
-                crate::tangents::input::generate(source, operation, keys)
+                crate::tangents::input::generate(source, operation)
                     .map_err(|e| PreparationCause::Tangent(e.into()))?,
             )
         } else {
@@ -448,10 +446,8 @@ pub(super) fn prepare(
             Some(output) => output,
             empty => {
                 #[cfg(test)]
-                super::cleanup_tests::before_prepared_output(
-                    operation, keys, &prepared, &selected,
-                )?;
-                let mut output = ScratchVec::new(operation, keys, targets.len())?;
+                super::cleanup_tests::before_prepared_output(operation, &prepared, &selected)?;
+                let mut output = ScratchVec::new(operation, targets.len())?;
                 for previous in &selected.as_slice()[..index] {
                     let target = run_unit(operation, || previous.id())?;
                     run_unit(operation, || {
@@ -460,9 +456,7 @@ pub(super) fn prepare(
                             .push(PreparedPrimitive::unchanged(target))
                     })?;
                     #[cfg(test)]
-                    super::cleanup_tests::prepared_prefix_ready(
-                        operation, keys, &prepared, &output,
-                    )?;
+                    super::cleanup_tests::prepared_prefix_ready(operation, &prepared, &output)?;
                 }
                 empty.insert(output)
             }

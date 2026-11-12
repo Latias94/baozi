@@ -8,6 +8,8 @@ mod normals_tests;
 #[path = "tangents_tests.rs"]
 mod tangents_tests;
 
+use std::fmt::Debug;
+
 use baozi_operation::__retained_store_integration::authority::{
     StoreOutputExecution, StoreOutputStorageBuildError,
 };
@@ -239,10 +241,10 @@ impl ProfileEditTargets<'_> {
 
 struct ProfilePlanningControl<'a, F>(&'a mut F);
 
-impl<F: FnMut() -> Result<(), NodeSceneEditPlanError>> TypedStorageBuildControl
+impl<D, F: FnMut() -> Result<(), NodeSceneEditPlanError<D>>> TypedStorageBuildControl
     for ProfilePlanningControl<'_, F>
 {
-    type Error = NodeSceneEditPlanError;
+    type Error = NodeSceneEditPlanError<D>;
 
     fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
         (self.0)()?;
@@ -372,12 +374,12 @@ pub(super) struct NodeSceneEditProfilePlan<'scene> {
 }
 
 impl<'scene> NodeSceneEditProfilePlan<'scene> {
-    pub(super) fn try_new(
+    pub(super) fn try_new<D>(
         input: &SceneStorage,
         targets: ProfileEditTargets<'scene>,
         output: SceneEvidenceCounts,
-        poll: &mut impl FnMut() -> Result<(), NodeSceneEditPlanError>,
-    ) -> Result<Self, NodeSceneEditPlanError> {
+        poll: &mut impl FnMut() -> Result<(), NodeSceneEditPlanError<D>>,
+    ) -> Result<Self, NodeSceneEditPlanError<D>> {
         let invalid = || NodeSceneEditPlanError::InvalidSource {
             reason: "profile owners disagree with the final Scene layout",
         };
@@ -441,7 +443,7 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
             return Err(invalid());
         }
         let source_segment_count =
-            CheckedCount::try_from_usize(source.segments.len(), "source segments")?;
+            CheckedCount::try_from_usize::<D>(source.segments.len(), "source segments")?;
         let output_segments = source_segment_count
             .as_u32()
             .checked_add(1)
@@ -479,9 +481,9 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
                 u64::from(metadata.output_entries()),
             )?,
             source_segment_count,
-            target_count: CheckedCount::try_from_u32(targets_count, "changed profile owners")?,
+            target_count: CheckedCount::try_from_u32::<D>(targets_count, "changed profile owners")?,
             #[cfg(test)]
-            target_attachment_count: CheckedCount::try_from_u32(
+            target_attachment_count: CheckedCount::try_from_u32::<D>(
                 parents,
                 "changed owners' parents",
             )?,
@@ -738,16 +740,18 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
     }
 }
 
-pub(super) fn retain_edited_profile<O, PP, U>(
-    execution: &mut StoreOutputExecution<'_, O, PP, U>,
+pub(super) fn retain_edited_profile<O, PP, U, P, D>(
+    execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
     input: &SceneStorage,
     plan: NodeSceneEditProfilePlan<'_>,
     operation: &OperationIdentity,
-) -> Result<ProfileStorage, StoreRuntimeError>
+) -> Result<ProfileStorage, StoreRuntimeError<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
+    P: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Ord + Debug + Send + Sync + 'static,
 {
     let nonce =
         issue_profile_segment_nonce().map_err(|_| StoreRuntimeError::MembershipExhausted)?;

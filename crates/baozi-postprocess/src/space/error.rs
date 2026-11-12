@@ -5,7 +5,7 @@ use baozi_operation::StoreRuntimeError;
 use thiserror::Error;
 
 use super::SpaceConversionIssue;
-use crate::{PostProcessControlCause, PostProcessResourceEvidence};
+use crate::{PostProcessControlCause, PostProcessDimension, PostProcessResourceEvidence};
 
 /// Why a complete Scene conversion could not publish.
 #[derive(Debug, Error)]
@@ -24,7 +24,7 @@ pub enum SpaceConversionCause {
     #[error("scene conversion storage or work admission failed: {source}")]
     Runtime {
         #[source]
-        source: StoreRuntimeError,
+        source: StoreRuntimeError<PostProcessDimension>,
     },
     #[error("scene conversion stopped: {cause}")]
     Control {
@@ -71,8 +71,8 @@ pub enum SpaceConversionCause {
     GenerationExhausted { code: u32 },
 }
 
-impl From<StoreRuntimeError> for SpaceConversionCause {
-    fn from(source: StoreRuntimeError) -> Self {
+impl From<StoreRuntimeError<PostProcessDimension>> for SpaceConversionCause {
+    fn from(source: StoreRuntimeError<PostProcessDimension>) -> Self {
         match source {
             StoreRuntimeError::Control(cause) => Self::Control {
                 cause: crate::error::project_control_cause(cause),

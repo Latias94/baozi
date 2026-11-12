@@ -15,13 +15,15 @@ pub use options::{
 };
 pub use report::{GeometryPreparationReport, PreparedPrimitiveReport};
 
+use crate::operation::PostProcessLedgerPhase;
 use crate::operation::runtime::{REJECTION_CODE, ScratchVec};
 use crate::scene_edit::{
     EditCause, EditFailure, EditTerminal, PreparedEdit, build_changed, finish_changed,
     reject_operation,
 };
 use crate::{
-    PostProcessControl, PostProcessReport, PostProcessResourceEvidence, PostProcessRunError,
+    PostProcessControl, PostProcessDimension, PostProcessReport, PostProcessResourceEvidence,
+    PostProcessRunError,
 };
 use baozi_core::__scene_integration::integration::{
     SceneEditEvidence, SceneGeometryReplacement, SceneTriangleOrigins,
@@ -110,7 +112,7 @@ pub enum PreparationCause {
     #[error("preparation would narrow the {0:?} dependency")]
     PrecisionLoss(baozi_core::AttributeSemanticKind),
     #[error("preparation was interrupted: {0}")]
-    Runtime(#[source] baozi_operation::StoreRuntimeError),
+    Runtime(#[source] baozi_operation::StoreRuntimeError<PostProcessDimension>),
     #[error("preparation stopped: {0}")]
     Control(#[source] crate::PostProcessControlCause),
 }
@@ -151,8 +153,8 @@ impl std::error::Error for PreparationFailure {
         Some(&self.cause)
     }
 }
-impl From<baozi_operation::StoreRuntimeError> for PreparationCause {
-    fn from(e: baozi_operation::StoreRuntimeError) -> Self {
+impl From<baozi_operation::StoreRuntimeError<PostProcessDimension>> for PreparationCause {
+    fn from(e: baozi_operation::StoreRuntimeError<PostProcessDimension>) -> Self {
         match e {
             baozi_operation::StoreRuntimeError::Control(c) => {
                 Self::Control(crate::error::project_control_cause(c))
@@ -338,13 +340,12 @@ fn execute_selected(
     invocation_error: &mut Option<crate::operation::runtime::EditInvocationError>,
     body_cause: &mut Option<PreparationCause>,
 ) -> Result<EditTerminal, EditFailure> {
-    let keys = plan.keys();
     let mut operation = match plan.start(source, control) {
         Ok(operation) => operation,
         Err(cause) => return Err(EditFailure::invocation(cause, invocation_error)),
     };
     let prepared = operation.with_action_execution(|runtime| {
-        let prepared = input::prepare(source, targets, options, runtime, keys)?;
+        let prepared = input::prepare(source, targets, options, runtime)?;
         #[cfg(test)]
         cleanup_tests::preparation_returned(&prepared);
         Ok::<_, PreparationCause>(prepared)
@@ -364,7 +365,7 @@ fn execute_selected(
         }
     };
     let mut replacements = match operation
-        .with_action_execution(|runtime| ScratchVec::new(runtime, keys, prepared.values().len()))
+        .with_action_execution(|runtime| ScratchVec::new(runtime, prepared.values().len()))
     {
         Ok(replacements) => replacements,
         Err(cause) => {
@@ -391,7 +392,7 @@ fn execute_selected(
                 replacements.values_mut().push(edit);
             })?;
         }
-        Ok::<_, baozi_operation::StoreRuntimeError>(())
+        Ok::<_, baozi_operation::StoreRuntimeError<PostProcessDimension>>(())
     });
     if let Err(cause) = append_result {
         drop(replacements);
@@ -402,8 +403,8 @@ fn execute_selected(
     let mappings = match operation.with_action_execution(|runtime| {
         baozi_core::__scene_integration::integration::SceneGeometryPlanStorage::try_new(
             runtime,
-            keys.planning,
-            keys.scratch,
+            PostProcessLedgerPhase::Planning,
+            PostProcessDimension::ScratchBytes,
             replacements.values().len(),
         )
     }) {
@@ -420,7 +421,6 @@ fn execute_selected(
     let candidate = build_changed(
         source,
         &mut operation,
-        keys,
         PreparedEdit::Selection {
             replacements: replacements.values(),
             mappings,
@@ -846,13 +846,7 @@ mod work_budget_tests {
                 };
                 assert_eq!(*value, limit + 1);
                 let resources = failure.resources().unwrap();
-                assert_eq!(
-                    resources.resolve_dimension(*dimension),
-                    Some(crate::operation::runtime::dimension_semantic(
-                        crate::operation::runtime::RuntimeDimension::Work,
-                    ))
-                );
-                assert_eq!(report.resources().resolve_dimension(*dimension), None);
+                assert_eq!(*dimension, PostProcessDimension::Work);
                 assert_eq!(resources.committed_scene_outputs(), 0);
                 assert_eq!(resources.published_outcome_evidence_members(), 0);
                 assert_eq!(resources.current_live_bytes(), 0);
@@ -912,12 +906,7 @@ mod work_budget_tests {
         let resources = failure
             .resources()
             .expect("startup admitted the actual terminal snapshot");
-        assert_eq!(
-            resources.resolve_dimension(*dimension),
-            Some(crate::operation::runtime::dimension_semantic(
-                crate::operation::runtime::RuntimeDimension::Work,
-            ))
-        );
+        assert_eq!(*dimension, PostProcessDimension::Work);
         assert!(std::error::Error::source(failure.cause()).is_some());
         assert_eq!(resources.attempted_work_actions(), 11);
         assert_eq!(resources.consumed_work_actions(), 10);

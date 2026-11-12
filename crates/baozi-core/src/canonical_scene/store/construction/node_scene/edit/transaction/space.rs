@@ -178,13 +178,14 @@ fn axis_word(axis: Axis) -> u32 {
 }
 
 pub(super) fn check_capabilities<
+    D,
     C: crate::canonical_scene::store::typed_storage::build::TypedStorageBuildControl<
-            Error = baozi_operation::StoreRuntimeError,
+            Error = baozi_operation::StoreRuntimeError<D>,
         >,
 >(
     resolved: ResolvedSceneSpaceConversion<'_>,
     control: &mut C,
-) -> Result<(), super::SceneEditRejection> {
+) -> Result<(), super::SceneEditRejection<D>> {
     let input = resolved.input;
     let conversion = resolved.conversion;
     if conversion.determinant_sign() < 0 {

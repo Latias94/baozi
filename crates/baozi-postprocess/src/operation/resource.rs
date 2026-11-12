@@ -1,20 +1,16 @@
 use std::fmt;
 
-use baozi_operation::{
-    LedgerSnapshot, StoreDimensionKey, StoreDimensionSemanticId, StoreKeyDomain, StorePhaseKey,
-};
+use baozi_operation::LedgerSnapshot;
 
 use baozi_operation::__retained_store_integration::authority::RetainedStorage;
 
-use super::runtime::RuntimeKeys;
+use super::{PostProcessDimension, PostProcessLedgerPhase};
 
 /// Bounded resource facts owned independently of the invocation and its local runtime.
 ///
 /// Frozen scalar facts remain usable after the original runtime and source are released.
-/// Direct terminal observations retain the original domain to resolve runtime keys.
 pub struct PostProcessResourceEvidence {
     counters: [u64; 10],
-    domain: Option<StoreKeyDomain>,
 }
 
 impl PostProcessResourceEvidence {
@@ -24,18 +20,16 @@ impl PostProcessResourceEvidence {
     }
 
     pub(crate) fn from_snapshot(
-        snapshot: RetainedStorage<LedgerSnapshot<StorePhaseKey, StoreDimensionKey>>,
-        domain: StoreKeyDomain,
-        keys: RuntimeKeys,
+        snapshot: RetainedStorage<LedgerSnapshot<PostProcessLedgerPhase, PostProcessDimension>>,
         scene_outputs: u64,
         evidence_members: u64,
     ) -> Self {
         let facts = snapshot.as_ref();
         let work = facts
-            .dimension(keys.work)
+            .dimension(PostProcessDimension::Work)
             .expect("the original work role exists");
         let scratch = facts
-            .dimension(keys.scratch)
+            .dimension(PostProcessDimension::ScratchBytes)
             .expect("the original scratch role exists");
         let counters = [
             facts.current_live_bytes(),
@@ -52,16 +46,7 @@ impl PostProcessResourceEvidence {
         // These are terminal-boundary observations. Release the actual snapshot backing now;
         // its copied scalars never claim ownership of the original allocation.
         drop(snapshot);
-        Self {
-            counters,
-            domain: Some(domain),
-        }
-    }
-
-    /// Returns the full stable identity for a key from this evidence's original domain.
-    /// Preparation-only evidence and foreign runtime keys resolve to `None`.
-    pub fn resolve_dimension(&self, key: StoreDimensionKey) -> Option<StoreDimensionSemanticId> {
-        self.domain.as_ref()?.resolve_dimension(key)
+        Self { counters }
     }
 
     pub(crate) fn preparation(attempted: u64, consumed: u64, peak_staging: u64) -> Self {
@@ -78,7 +63,6 @@ impl PostProcessResourceEvidence {
                 0,
                 0,
             ],
-            domain: None,
         }
     }
 

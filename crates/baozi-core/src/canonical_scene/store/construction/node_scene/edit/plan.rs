@@ -15,10 +15,10 @@ pub(super) struct CheckedCount {
 }
 
 impl CheckedCount {
-    pub(super) fn try_from_usize(
+    pub(super) fn try_from_usize<D>(
         value: usize,
         quantity: &'static str,
-    ) -> Result<Self, NodeSceneEditPlanError> {
+    ) -> Result<Self, NodeSceneEditPlanError<D>> {
         let u32_value =
             u32::try_from(value).map_err(|_| NodeSceneEditPlanError::SizeOverflow { quantity })?;
         Ok(Self {
@@ -27,10 +27,10 @@ impl CheckedCount {
         })
     }
 
-    pub(super) fn try_from_u32(
+    pub(super) fn try_from_u32<D>(
         value: u32,
         quantity: &'static str,
-    ) -> Result<Self, NodeSceneEditPlanError> {
+    ) -> Result<Self, NodeSceneEditPlanError<D>> {
         let usize_value = usize::try_from(value)
             .map_err(|_| NodeSceneEditPlanError::SizeOverflow { quantity })?;
         Ok(Self {
@@ -66,11 +66,11 @@ pub(super) enum NodeSceneEditProgram<'scene> {
 
 /// Every immutable cardinality needed to plan later operation-owned materialization.
 ///
-fn profile_plan<'scene>(
+fn profile_plan<'scene, D>(
     input: &SceneStorage,
     program: &NodeSceneEditProgram<'scene>,
-    poll: &mut impl FnMut() -> Result<(), NodeSceneEditPlanError>,
-) -> Result<NodeSceneEditProfilePlan<'scene>, NodeSceneEditPlanError> {
+    poll: &mut impl FnMut() -> Result<(), NodeSceneEditPlanError<D>>,
+) -> Result<NodeSceneEditProfilePlan<'scene>, NodeSceneEditPlanError<D>> {
     let targets = match program {
         NodeSceneEditProgram::SelectedGeometry(plan) => ProfileEditTargets::Selection(*plan),
         NodeSceneEditProgram::ConvertSpace(plan) => ProfileEditTargets::Space(plan.conversion()),
@@ -98,12 +98,12 @@ pub(super) struct BoundPendingNodeSceneEdit<'scene> {
 struct BoundSourceSeal;
 
 impl<'scene> BoundPendingNodeSceneEdit<'scene> {
-    pub(super) fn try_selected_geometry(
+    pub(super) fn try_selected_geometry<D>(
         input: &'scene SceneStorage,
         geometry: crate::canonical_scene::store::typed_storage::edit::selected::GeometrySelectionPlan<'scene>,
         options: crate::provenance::OptionsDigest,
-        poll: &mut impl FnMut() -> Result<(), NodeSceneEditPlanError>,
-    ) -> Result<Self, NodeSceneEditPlanError> {
+        poll: &mut impl FnMut() -> Result<(), NodeSceneEditPlanError<D>>,
+    ) -> Result<Self, NodeSceneEditPlanError<D>> {
         if !std::ptr::eq(geometry.source_geometry(), input.read_geometry()) {
             return Err(NodeSceneEditPlanError::InvalidSource {
                 reason: "selected geometry plan belongs to another Scene publication",
@@ -125,12 +125,12 @@ impl<'scene> BoundPendingNodeSceneEdit<'scene> {
         })
     }
 
-    pub(super) fn try_space_conversion(
+    pub(super) fn try_space_conversion<D>(
         input: &'scene SceneStorage,
         plan: SceneSpacePlan<'scene>,
         options: crate::provenance::OptionsDigest,
-        poll: &mut impl FnMut() -> Result<(), NodeSceneEditPlanError>,
-    ) -> Result<Self, NodeSceneEditPlanError> {
+        poll: &mut impl FnMut() -> Result<(), NodeSceneEditPlanError<D>>,
+    ) -> Result<Self, NodeSceneEditPlanError<D>> {
         if !plan.matches_source(&input.tables) {
             return Err(NodeSceneEditPlanError::InvalidSource {
                 reason: "space conversion plan belongs to another Scene publication",
@@ -149,7 +149,7 @@ impl<'scene> BoundPendingNodeSceneEdit<'scene> {
 }
 
 #[derive(Debug, Error)]
-pub(in crate::canonical_scene::store) enum NodeSceneEditPlanError {
+pub(in crate::canonical_scene::store) enum NodeSceneEditPlanError<D> {
     #[error("validated node Scene cannot support the requested edit: {reason}")]
     InvalidSource { reason: &'static str },
     #[error("node Scene edit size overflowed while computing {quantity}")]
@@ -157,5 +157,5 @@ pub(in crate::canonical_scene::store) enum NodeSceneEditPlanError {
     #[error("node Scene edit could not seal its output validation plan")]
     ValidationPlan(#[from] StorePlanError),
     #[error("Scene edit semantic planning was interrupted")]
-    Runtime(#[from] baozi_operation::StoreRuntimeError),
+    Runtime(#[from] baozi_operation::StoreRuntimeError<D>),
 }

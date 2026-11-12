@@ -5,12 +5,12 @@
 
 use baozi_core::{AttributeData, AttributeRef};
 
-use crate::TriangulationCause;
-use crate::operation::runtime::{ActiveRuntime, RuntimeKeys, ScratchVec, run_unit};
+use crate::operation::runtime::{ActiveRuntime, ScratchVec, run_unit};
 use crate::triangulation::{
     CornerScratch, TriangulationError, WorkEvent, triangulate_polygon,
     validate_polygon_triangulation,
 };
+use crate::{PostProcessDimension, TriangulationCause};
 
 const MAX_SPARSE_COMPARISONS: u64 = 33;
 
@@ -60,19 +60,18 @@ pub(crate) fn projected<'a>(
 pub(crate) fn build_origins(
     source: PolygonInput<'_>,
     operation: &mut ActiveRuntime<'_>,
-    keys: RuntimeKeys,
 ) -> Result<Origins, TriangulationCause> {
-    let mut triangles = ScratchVec::new(operation, keys, source.triangles)?;
+    let mut triangles = ScratchVec::new(operation, source.triangles)?;
     let prefixes = source
         .face_sizes
         .len()
         .checked_add(1)
         .ok_or(TriangulationCause::SizeOverflow)?;
-    let mut face_offsets = ScratchVec::new(operation, keys, prefixes)?;
-    let mut positions = ScratchVec::new(operation, keys, source.max_corners)?;
-    let mut corners = ScratchVec::new(operation, keys, source.max_corners)?;
-    let mut scratch = ScratchVec::new(operation, keys, source.max_corners)?;
-    let mut output = ScratchVec::new(operation, keys, source.max_corners - 2)?;
+    let mut face_offsets = ScratchVec::new(operation, prefixes)?;
+    let mut positions = ScratchVec::new(operation, source.max_corners)?;
+    let mut corners = ScratchVec::new(operation, source.max_corners)?;
+    let mut scratch = ScratchVec::new(operation, source.max_corners)?;
+    let mut output = ScratchVec::new(operation, source.max_corners - 2)?;
     run_unit(operation, || face_offsets.values_mut().push(0))?;
 
     let mut first_corner = 0_usize;
@@ -242,7 +241,7 @@ fn sparse_index(
 
 fn polygon_cause(
     face: u32,
-    cause: TriangulationError<baozi_operation::StoreRuntimeError>,
+    cause: TriangulationError<baozi_operation::StoreRuntimeError<PostProcessDimension>>,
 ) -> TriangulationCause {
     match cause {
         TriangulationError::Polygon(issue) => TriangulationCause::Polygon { face, issue },

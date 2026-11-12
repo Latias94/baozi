@@ -1,7 +1,5 @@
 //! One direct, same-account Scene edit and its actual resource roles.
 
-use std::num::{NonZeroU32, NonZeroU64};
-
 use baozi_core::__scene_integration::integration::scene_output_lineage;
 use baozi_core::ValidatedScene;
 #[cfg(test)]
@@ -11,63 +9,33 @@ use baozi_operation::__retained_store_integration::authority::{
     StoreExecutionPolicy,
 };
 use baozi_operation::{
-    CapacityPlan, DimensionPolicy, FinalProgress, LedgerLimits, StoreDimensionKey,
-    StoreDimensionSemanticId, StoreKeyDomain, StorePhaseKey, StorePhaseSemanticId,
-    StoreRuntimeError, StoreSemanticCatalogId,
+    CapacityPlan, DimensionPolicy, FinalProgress, LedgerLimits, StoreRuntimeError,
 };
 
 use super::{
-    PostProcessInvocationFailure, PostProcessOwner, PostProcessProgressPhase,
-    PostProcessProgressUnit, RuntimePostProcessControl,
+    PostProcessDimension, PostProcessInvocationFailure, PostProcessLedgerPhase, PostProcessOwner,
+    PostProcessProgressPhase, PostProcessProgressUnit, RuntimePostProcessControl,
 };
 
 pub(crate) const MAX_WORK: u64 = 100_000_000;
 pub(crate) const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 pub(crate) const REJECTION_CODE: u32 = 0x5050_0001;
-const CATALOG: StoreSemanticCatalogId =
-    StoreSemanticCatalogId::new(*b"baozi-postproc-3", NonZeroU32::new(2).unwrap());
-
 pub(crate) const WORK_ACTION_CONTRACT: &str = "typed-scene-preparation-actions/v15";
 
-#[derive(Clone, Copy)]
-pub(crate) enum RuntimeDimension {
-    Work = 1,
-    ScratchBytes = 2,
-    SceneOutput = 3,
-    OutcomeEvidence = 4,
-}
-
-pub(crate) type DirectEditOperation =
-    DirectStoreOperation<PostProcessOwner, PostProcessProgressPhase, PostProcessProgressUnit>;
+pub(crate) type DirectEditOperation = DirectStoreOperation<
+    PostProcessOwner,
+    PostProcessProgressPhase,
+    PostProcessProgressUnit,
+    PostProcessLedgerPhase,
+    PostProcessDimension,
+>;
 pub(crate) type EditInvocationError = PostProcessInvocationFailure;
 
-/// The original operation and the vocabulary needed by owned diagnostics.
-pub(crate) struct EditOperation {
-    pub(crate) direct: DirectEditOperation,
-    pub(crate) domain: StoreKeyDomain,
-    pub(crate) keys: RuntimeKeys,
-}
-
-impl EditOperation {
-    pub(crate) fn with_action_execution<R, E: From<StoreRuntimeError>>(
-        &mut self,
-        body: impl FnOnce(&mut ActiveRuntime<'_>) -> Result<R, E>,
-    ) -> Result<R, E> {
-        self.direct.with_action_execution(body)
-    }
-}
-
 pub(crate) struct RuntimePlan {
-    keys: RuntimeKeys,
-    domain: StoreKeyDomain,
-    limits: LedgerLimits<StoreDimensionKey>,
+    limits: LedgerLimits<PostProcessDimension>,
 }
 
 impl RuntimePlan {
-    pub(crate) const fn keys(&self) -> RuntimeKeys {
-        self.keys
-    }
-
     #[allow(
         clippy::result_large_err,
         reason = "startup failures preserve original inline cause and resources without allocating"
@@ -76,28 +44,28 @@ impl RuntimePlan {
         self,
         source: &ValidatedScene,
         control: RuntimePostProcessControl,
-    ) -> Result<EditOperation, EditInvocationError> {
-        let Self {
-            keys,
-            domain,
-            limits,
-        } = self;
-        match DirectEditOperation::try_new_derived(
+    ) -> Result<DirectEditOperation, EditInvocationError> {
+        let Self { limits } = self;
+        DirectEditOperation::try_new_derived(
             control,
             limits,
-            &[keys.planning, keys.validation, keys.publication],
+            &[
+                PostProcessLedgerPhase::Planning,
+                PostProcessLedgerPhase::Validation,
+                PostProcessLedgerPhase::Publication,
+            ],
             scene_output_lineage(source),
-            RetainedStoreSharePlan::new(keys.work, keys.work),
-            keys.execution_policy(),
-            keys.publication,
-        ) {
-            Ok(direct) => Ok(EditOperation {
-                direct,
-                domain,
-                keys,
-            }),
-            Err(cause) => Err(PostProcessInvocationFailure::runtime(cause, domain)),
-        }
+            RetainedStoreSharePlan::new(PostProcessDimension::Work, PostProcessDimension::Work),
+            StoreExecutionPolicy {
+                phase: PostProcessLedgerPhase::Validation,
+                work_dimension: PostProcessDimension::Work,
+                scratch_dimension: PostProcessDimension::ScratchBytes,
+                retained_dimension: PostProcessDimension::SceneOutput,
+                semantic_bytes_dimension: None,
+            },
+            PostProcessLedgerPhase::Publication,
+        )
+        .map_err(PostProcessInvocationFailure::runtime)
     }
 }
 
@@ -105,43 +73,23 @@ impl RuntimePlan {
 pub(crate) fn with_test_operation<T>(
     scene: &ValidatedScene,
     control: crate::PostProcessControl,
-    body: impl FnOnce(&mut EditOperation, RuntimeKeys) -> T,
+    body: impl FnOnce(&mut DirectEditOperation) -> T,
 ) -> (
-    DirectStoreFinished<std::convert::Infallible, std::convert::Infallible>,
+    DirectStoreFinished<
+        std::convert::Infallible,
+        std::convert::Infallible,
+        PostProcessLedgerPhase,
+        PostProcessDimension,
+    >,
     T,
 ) {
     let plan = plan_selected_runtime(crate::PostProcessBudgets::default()).unwrap();
-    let keys = plan.keys();
     let mut operation = plan.start(scene, control.into_runtime()).unwrap();
-    let result = body(&mut operation, keys);
+    let result = body(&mut operation);
     let finished = operation
-        .direct
         .finish_without_output(None, final_progress())
         .unwrap();
     (finished, result)
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct RuntimeKeys {
-    pub(crate) planning: StorePhaseKey,
-    pub(crate) validation: StorePhaseKey,
-    pub(crate) publication: StorePhaseKey,
-    pub(crate) work: StoreDimensionKey,
-    pub(crate) scratch: StoreDimensionKey,
-    pub(crate) scene_output: StoreDimensionKey,
-    pub(crate) evidence: StoreDimensionKey,
-}
-
-impl RuntimeKeys {
-    fn execution_policy(self) -> StoreExecutionPolicy<StorePhaseKey, StoreDimensionKey> {
-        StoreExecutionPolicy {
-            phase: self.validation,
-            work_dimension: self.work,
-            scratch_dimension: self.scratch,
-            retained_dimension: self.scene_output,
-            semantic_bytes_dimension: None,
-        }
-    }
 }
 
 #[allow(
@@ -159,45 +107,21 @@ pub(crate) fn plan_runtime() -> Result<RuntimePlan, EditInvocationError> {
 pub(crate) fn plan_selected_runtime(
     budgets: crate::PostProcessBudgets,
 ) -> Result<RuntimePlan, EditInvocationError> {
-    let domain =
-        StoreKeyDomain::try_new(CATALOG).map_err(PostProcessInvocationFailure::vocabulary)?;
-    let phase = |local| {
-        domain
-            .try_admit_phase(StorePhaseSemanticId::new(
-                CATALOG,
-                NonZeroU64::new(local).expect("fixed phase identifiers are nonzero"),
-            ))
-            .expect("the fixed phase uses its original catalog")
-    };
-    let dimension = |kind| {
-        domain
-            .try_admit_dimension(dimension_semantic(kind))
-            .expect("the fixed dimension uses its original catalog")
-    };
-    let keys = RuntimeKeys {
-        planning: phase(1),
-        validation: phase(2),
-        publication: phase(3),
-        work: dimension(RuntimeDimension::Work),
-        scratch: dimension(RuntimeDimension::ScratchBytes),
-        scene_output: dimension(RuntimeDimension::SceneOutput),
-        evidence: dimension(RuntimeDimension::OutcomeEvidence),
-    };
     let policies = [
         (
-            keys.work,
+            PostProcessDimension::Work,
             DimensionPolicy::counter(budgets.max_work_actions, budgets.max_work_actions),
         ),
         (
-            keys.scratch,
+            PostProcessDimension::ScratchBytes,
             DimensionPolicy::reservable_bytes(0, 0, budgets.storage_bytes),
         ),
         (
-            keys.scene_output,
+            PostProcessDimension::SceneOutput,
             DimensionPolicy::reservable_bytes(0, 0, budgets.storage_bytes),
         ),
         (
-            keys.evidence,
+            PostProcessDimension::OutcomeEvidence,
             DimensionPolicy::reservable_bytes(0, 0, budgets.storage_bytes),
         ),
     ];
@@ -207,20 +131,9 @@ pub(crate) fn plan_selected_runtime(
         policies,
     ) {
         Ok(limits) => limits,
-        Err(cause) => return Err(EditInvocationError::limits(cause, domain)),
+        Err(cause) => return Err(EditInvocationError::limits(cause)),
     };
-    Ok(RuntimePlan {
-        keys,
-        domain,
-        limits,
-    })
-}
-
-pub(crate) const fn dimension_semantic(kind: RuntimeDimension) -> StoreDimensionSemanticId {
-    StoreDimensionSemanticId::new(
-        CATALOG,
-        NonZeroU64::new(kind as u64).expect("the fixed runtime dimension is nonzero"),
-    )
+    Ok(RuntimePlan { limits })
 }
 
 pub(crate) const fn final_progress()
@@ -233,8 +146,14 @@ pub(crate) const fn final_progress()
 }
 
 /// One concrete execution region on the original numeric loan.
-pub(crate) type ActiveRuntime<'op> =
-    StoreActionExecution<'op, PostProcessOwner, PostProcessProgressPhase, PostProcessProgressUnit>;
+pub(crate) type ActiveRuntime<'op> = StoreActionExecution<
+    'op,
+    PostProcessOwner,
+    PostProcessProgressPhase,
+    PostProcessProgressUnit,
+    PostProcessLedgerPhase,
+    PostProcessDimension,
+>;
 
 /// Accounts the actual bounded leaf; control cadence is independent from numeric admission.
 #[allow(
@@ -244,7 +163,7 @@ pub(crate) type ActiveRuntime<'op> =
 pub(crate) fn run_unit<R>(
     operation: &mut ActiveRuntime<'_>,
     action: impl FnOnce() -> R,
-) -> Result<R, StoreRuntimeError> {
+) -> Result<R, StoreRuntimeError<PostProcessDimension>> {
     operation.begin_action(1)?;
     let value = action();
     operation.complete_action()?;
@@ -254,7 +173,9 @@ pub(crate) fn run_unit<R>(
 /// A fixed Vec and its actual capacity charge; storage is always destroyed before its lease.
 pub(crate) struct ScratchVec<T> {
     values: Option<Vec<T>>,
-    reservation: Option<RetainedStoreReservation<PostProcessOwner>>,
+    reservation: Option<
+        RetainedStoreReservation<PostProcessOwner, PostProcessLedgerPhase, PostProcessDimension>,
+    >,
 }
 
 impl<T> ScratchVec<T> {
@@ -264,17 +185,16 @@ impl<T> ScratchVec<T> {
     )]
     pub(crate) fn new(
         operation: &mut ActiveRuntime<'_>,
-        keys: RuntimeKeys,
         count: usize,
-    ) -> Result<Self, StoreRuntimeError> {
+    ) -> Result<Self, StoreRuntimeError<PostProcessDimension>> {
         let plan = CapacityPlan::for_type::<T>(0, 0, count)
             .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
         let bytes = plan
             .envelope_delta_bytes()
             .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
         let mut reservation = operation.reserve_retained(
-            keys.planning,
-            keys.scratch,
+            PostProcessLedgerPhase::Planning,
+            PostProcessDimension::ScratchBytes,
             bytes,
             u64::from(bytes != 0),
         )?;

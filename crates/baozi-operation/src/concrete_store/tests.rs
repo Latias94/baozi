@@ -4,7 +4,6 @@ use crate::{
     DimensionPolicy, LedgerLimits, PhysicalStorageAccountFactory,
     PhysicalStorageAccountFactoryLimits, PhysicalStorageAccountLimits,
 };
-use std::num::{NonZeroU32, NonZeroU64};
 
 mod admission;
 
@@ -53,54 +52,51 @@ pub(super) fn test_account(factory: &PhysicalStorageAccountFactory) -> PhysicalS
         .expect("test account")
 }
 
-pub(super) type TestOperation = DirectStoreOperation<TestOwner, TestProgress, TestUnit>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum TestPhase {
+    Build,
+    Snapshot,
+    Unregistered,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum TestDimension {
+    ScratchBytes,
+    RetainedBytes,
+    Work,
+    ShareWork,
+    Unregistered,
+}
+
+pub(super) type TestOperation =
+    DirectStoreOperation<TestOwner, TestProgress, TestUnit, TestPhase, TestDimension>;
 
 #[derive(Clone, Copy)]
 pub(super) struct TestKeys {
-    pub(super) phase: StorePhaseKey,
-    pub(super) snapshot_phase: StorePhaseKey,
-    pub(super) unregistered_phase: StorePhaseKey,
-    pub(super) dimension: StoreDimensionKey,
-    pub(super) retained_dimension: StoreDimensionKey,
-    pub(super) work_dimension: StoreDimensionKey,
-    pub(super) share_dimension: StoreDimensionKey,
-    pub(super) unregistered_dimension: StoreDimensionKey,
+    pub(super) phase: TestPhase,
+    pub(super) snapshot_phase: TestPhase,
+    pub(super) unregistered_phase: TestPhase,
+    pub(super) dimension: TestDimension,
+    pub(super) retained_dimension: TestDimension,
+    pub(super) work_dimension: TestDimension,
+    pub(super) share_dimension: TestDimension,
+    pub(super) unregistered_dimension: TestDimension,
 }
 
-const fn test_catalog() -> StoreSemanticCatalogId {
-    StoreSemanticCatalogId::new(*b"baozi-unit-store", NonZeroU32::MIN)
+pub(super) const fn test_keys() -> TestKeys {
+    TestKeys {
+        phase: TestPhase::Build,
+        snapshot_phase: TestPhase::Snapshot,
+        unregistered_phase: TestPhase::Unregistered,
+        dimension: TestDimension::ScratchBytes,
+        retained_dimension: TestDimension::RetainedBytes,
+        work_dimension: TestDimension::Work,
+        share_dimension: TestDimension::ShareWork,
+        unregistered_dimension: TestDimension::Unregistered,
+    }
 }
 
-fn test_phase_semantic(local: u64) -> StorePhaseSemanticId {
-    StorePhaseSemanticId::new(test_catalog(), NonZeroU64::new(local).unwrap())
-}
-
-fn test_dimension_semantic(local: u64) -> StoreDimensionSemanticId {
-    StoreDimensionSemanticId::new(test_catalog(), NonZeroU64::new(local).unwrap())
-}
-
-pub(super) fn test_vocabulary() -> (StoreKeyDomain, TestKeys) {
-    let domain = StoreKeyDomain::try_new(test_catalog()).unwrap();
-    let phase = |local| domain.try_admit_phase(test_phase_semantic(local)).unwrap();
-    let dimension = |local| {
-        domain
-            .try_admit_dimension(test_dimension_semantic(local))
-            .unwrap()
-    };
-    let keys = TestKeys {
-        phase: phase(1),
-        snapshot_phase: phase(2),
-        unregistered_phase: phase(3),
-        dimension: dimension(1),
-        retained_dimension: dimension(2),
-        work_dimension: dimension(3),
-        share_dimension: dimension(4),
-        unregistered_dimension: dimension(5),
-    };
-    (domain, keys)
-}
-
-pub(super) fn direct_limits(keys: TestKeys, work_limit: u64) -> LedgerLimits<StoreDimensionKey> {
+pub(super) fn direct_limits(keys: TestKeys, work_limit: u64) -> LedgerLimits<TestDimension> {
     LedgerLimits::new(
         u64::MAX,
         [
@@ -125,9 +121,7 @@ pub(super) fn direct_limits(keys: TestKeys, work_limit: u64) -> LedgerLimits<Sto
     .unwrap()
 }
 
-pub(super) fn execution_policy(
-    keys: TestKeys,
-) -> StoreExecutionPolicy<StorePhaseKey, StoreDimensionKey> {
+pub(super) fn execution_policy(keys: TestKeys) -> StoreExecutionPolicy<TestPhase, TestDimension> {
     StoreExecutionPolicy {
         phase: keys.phase,
         work_dimension: keys.work_dimension,
@@ -142,7 +136,7 @@ pub(super) fn direct_operation(
     account: PhysicalStorageAccount,
     work_limit: u64,
 ) -> (TestOperation, TestKeys) {
-    let (_domain, keys) = test_vocabulary();
+    let keys = test_keys();
     let operation = TestOperation::try_new(
         control,
         direct_limits(keys, work_limit),
@@ -161,60 +155,6 @@ pub(super) fn test_final_progress() -> FinalProgress<TestProgress, TestUnit> {
 }
 
 #[test]
-fn key_domains_resolve_only_their_own_runtime_keys() {
-    let (domain, keys) = test_vocabulary();
-    let (foreign, foreign_keys) = test_vocabulary();
-    assert_eq!(domain.catalog(), test_catalog());
-    assert_ne!(keys.phase, foreign_keys.phase);
-    assert_ne!(keys.dimension, foreign_keys.dimension);
-    assert_eq!(
-        domain.resolve_phase(keys.phase),
-        Some(test_phase_semantic(1))
-    );
-    assert_eq!(
-        domain.resolve_dimension(keys.dimension),
-        Some(test_dimension_semantic(1))
-    );
-    assert_eq!(domain.resolve_phase(foreign_keys.phase), None);
-    assert_eq!(domain.resolve_dimension(foreign_keys.dimension), None);
-    assert_eq!(foreign.resolve_phase(keys.phase), None);
-    assert_eq!(foreign.resolve_dimension(keys.dimension), None);
-}
-
-#[test]
-fn key_admission_rejects_a_different_catalog_or_revision() {
-    let (domain, _) = test_vocabulary();
-    for catalog in [
-        StoreSemanticCatalogId::new(*b"other-unit-store", NonZeroU32::MIN),
-        StoreSemanticCatalogId::new(*b"baozi-unit-store", NonZeroU32::new(2).unwrap()),
-    ] {
-        assert_eq!(
-            domain.try_admit_phase(StorePhaseSemanticId::new(catalog, NonZeroU64::MIN)),
-            None
-        );
-        assert_eq!(
-            domain.try_admit_dimension(StoreDimensionSemanticId::new(catalog, NonZeroU64::MIN)),
-            None
-        );
-    }
-}
-
-#[test]
-fn semantic_encoding_preserves_kind_catalog_revision_and_local_identity() {
-    let catalog = test_catalog().to_canonical_bytes();
-    assert_eq!(&catalog[..16], b"baozi-unit-store");
-    assert_eq!(&catalog[16..], &1_u32.to_be_bytes());
-    let phase = test_phase_semantic(7).to_canonical_bytes();
-    let dimension = test_dimension_semantic(7).to_canonical_bytes();
-    assert_eq!(phase[0], 1);
-    assert_eq!(dimension[0], 2);
-    assert_eq!(&phase[1..21], &catalog);
-    assert_eq!(&dimension[1..21], &catalog);
-    assert_eq!(&phase[21..], &7_u64.to_be_bytes());
-    assert_eq!(&dimension[21..], &7_u64.to_be_bytes());
-}
-
-#[test]
 fn direct_operation_and_finished_snapshot_can_move_between_threads() {
     fn assert_send<T: Send>() {}
     assert_send::<TestOperation>();
@@ -223,7 +163,7 @@ fn direct_operation_and_finished_snapshot_can_move_between_threads() {
         direct_operation(OperationControl::default(), test_account(&factory), 8);
     std::thread::spawn(move || {
         operation
-            .with_exclusive_execution::<_, StoreInvocationError>(|context| {
+            .with_exclusive_execution::<_, StoreInvocationError<TestDimension>>(|context| {
                 let layout = context.bind_group([keys.work_dimension])?;
                 assert_eq!(context.run_action(layout, [2], 1, || 17)?, 17);
                 Ok(())

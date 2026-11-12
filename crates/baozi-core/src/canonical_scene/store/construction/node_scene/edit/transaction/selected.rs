@@ -14,13 +14,13 @@ pub use crate::canonical_scene::store::typed_storage::edit::selected::{
     SceneTriangleOrigins,
 };
 
-pub(super) fn plan<'a, C: TypedStorageBuildControl<Error = StoreRuntimeError>>(
+pub(super) fn plan<'a, D, C: TypedStorageBuildControl<Error = StoreRuntimeError<D>>>(
     input: &'a ValidatedScene,
     replacements: &'a [SceneGeometryReplacement<'a>],
     scratch: SceneGeometryPlanScratch<'a>,
     digest: OptionsDigest,
     control: &mut C,
-) -> Result<(EditStoragePlan<'a>, BoundPendingNodeSceneEdit<'a>), SceneEditRejection> {
+) -> Result<(EditStoragePlan<'a>, BoundPendingNodeSceneEdit<'a>), SceneEditRejection<D>> {
     if replacements.is_empty() {
         return Err(SceneEditCompileError::InvalidTarget.into());
     }
@@ -142,10 +142,10 @@ pub(super) fn plan<'a, C: TypedStorageBuildControl<Error = StoreRuntimeError>>(
     Ok((EditStoragePlan::Selection(geometry), pending))
 }
 
-fn checked_counts<C: TypedStorageBuildControl<Error = StoreRuntimeError>>(
+fn checked_counts<D, C: TypedStorageBuildControl<Error = StoreRuntimeError<D>>>(
     replacements: &[SceneGeometryReplacement<'_>],
     control: &mut C,
-) -> Result<(usize, usize), SceneEditRejection> {
+) -> Result<(usize, usize), SceneEditRejection<D>> {
     let mut counts = (0_usize, 0_usize);
     for replacement in replacements {
         counts = control

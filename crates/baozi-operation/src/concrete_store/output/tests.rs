@@ -1,7 +1,7 @@
 use super::*;
 use crate::concrete_store::tests::{
-    TestOperation, TestOwner, TestProgress, TestUnit, direct_limits, direct_operation,
-    execution_policy, test_account, test_factory, test_final_progress, test_vocabulary,
+    TestDimension, TestOperation, TestOwner, TestPhase, TestProgress, TestUnit, direct_limits,
+    direct_operation, execution_policy, test_account, test_factory, test_final_progress, test_keys,
 };
 use crate::retained::SharedRetainedStorage;
 use crate::{CancellationToken, CapacityPlan};
@@ -29,9 +29,16 @@ impl Drop for Payload {
 }
 
 fn build(
-    execution: &mut StoreOutputExecution<'_, TestOwner, TestProgress, TestUnit>,
+    execution: &mut StoreOutputExecution<
+        '_,
+        TestOwner,
+        TestProgress,
+        TestUnit,
+        TestPhase,
+        TestDimension,
+    >,
     drops: &Arc<AtomicUsize>,
-) -> Result<SharedRetainedStorage<Payload>, StoreRuntimeError> {
+) -> Result<SharedRetainedStorage<Payload>, StoreRuntimeError<TestDimension>> {
     let capacity = CapacityPlan::for_type::<u32>(0, 0, 3).unwrap();
     execution
         .try_retain_storage([capacity], 3, 0, |control| {
@@ -49,7 +56,7 @@ fn build(
                 u64::from(bytes != 0),
             ))
         })
-        .map_err(StoreOutputStorageBuildError::<Infallible>::into_runtime)
+        .map_err(StoreOutputStorageBuildError::<Infallible, TestDimension>::into_runtime)
 }
 
 #[test]
@@ -59,7 +66,7 @@ fn direct_typed_success_retains_the_real_payload_and_literal_work_snapshot() {
     let (mut operation, keys) =
         direct_operation(OperationControl::default(), test_account(&factory), 32);
     let (storage, origin) = operation
-        .with_output_execution::<_, StoreRuntimeError>(|execution| {
+        .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             Ok((build(execution, &drops)?, execution.origin()))
         })
         .unwrap();
@@ -99,7 +106,7 @@ fn returned_typed_build_error_stops_later_work_without_an_exit_poll() {
     );
     let mut before_return = 0;
     let error = operation
-        .with_output_execution::<(), StoreRuntimeError>(|execution| {
+        .with_output_execution::<(), StoreRuntimeError<TestDimension>>(|execution| {
             execution.run_unit(|| ())?;
             before_return = polls.load(Ordering::SeqCst);
             Err(StoreRuntimeError::SuccessOutcomeRejected)
@@ -113,7 +120,7 @@ fn returned_typed_build_error_stops_later_work_without_an_exit_poll() {
     ));
     let mut entered = false;
     assert!(matches!(
-        operation.with_output_execution::<(), StoreRuntimeError>(|_| {
+        operation.with_output_execution::<(), StoreRuntimeError<TestDimension>>(|_| {
             entered = true;
             Ok(())
         }),
@@ -150,7 +157,7 @@ fn final_cancellation_drops_the_real_candidate_before_any_generation_callback() 
         32,
     );
     let (storage, origin) = operation
-        .with_output_execution::<_, StoreRuntimeError>(|execution| {
+        .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             Ok((build(execution, &drops)?, execution.origin()))
         })
         .unwrap();
@@ -190,7 +197,7 @@ fn generation_rejection_releases_the_real_candidate_and_retains_its_work() {
     let (mut operation, keys) =
         direct_operation(OperationControl::default(), test_account(&factory), 32);
     let (storage, origin) = operation
-        .with_output_execution::<_, StoreRuntimeError>(|execution| {
+        .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             Ok((build(execution, &drops)?, execution.origin()))
         })
         .unwrap();
@@ -216,6 +223,76 @@ fn generation_rejection_releases_the_real_candidate_and_retains_its_work() {
 }
 
 #[test]
+fn foreign_candidate_is_rejected_on_the_same_account_with_identical_labels() {
+    let factory = test_factory();
+    let drops = Arc::new(AtomicUsize::new(0));
+    let (mut source, keys) =
+        direct_operation(OperationControl::default(), test_account(&factory), 32);
+    let (storage, origin, foreign_origin) = source
+        .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
+            Ok((
+                build(execution, &drops)?,
+                execution.origin(),
+                execution.origin(),
+            ))
+        })
+        .unwrap();
+    let source = source
+        .finish_output(Some((origin, storage)), None, test_final_progress(), || {
+            Ok(7)
+        })
+        .unwrap();
+    let (storage, _, lineage) = source.output.unwrap();
+    let target = TestOperation::try_new_derived(
+        OperationControl::default(),
+        direct_limits(keys, 32),
+        &[keys.phase, keys.snapshot_phase],
+        &lineage,
+        RetainedStoreSharePlan::new(keys.share_dimension, keys.share_dimension),
+        execution_policy(keys),
+        keys.snapshot_phase,
+    )
+    .unwrap();
+    assert!(target.account().is_same_account(lineage.account()));
+    let generations = AtomicUsize::new(0);
+    let finished = target
+        .finish_output(
+            Some((foreign_origin, storage)),
+            None,
+            test_final_progress(),
+            || {
+                generations.fetch_add(1, Ordering::SeqCst);
+                Ok(8)
+            },
+        )
+        .unwrap();
+    assert!(finished.output.is_none());
+    assert_eq!(generations.load(Ordering::SeqCst), 0);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+    assert_eq!(finished.control_cause, None);
+    assert!(
+        matches!(finished.terminal_cause, StoreTerminalCause::Failure(cause)
+        if cause.class() == StorePreparationFailureClass::ProductGraph)
+    );
+    let source_work = source
+        .snapshot
+        .as_ref()
+        .dimension(keys.work_dimension)
+        .unwrap();
+    let target_work = finished
+        .snapshot
+        .as_ref()
+        .dimension(keys.work_dimension)
+        .unwrap();
+    assert_eq!((source_work.attempted(), source_work.consumed()), (3, 3));
+    assert_eq!((target_work.attempted(), target_work.consumed()), (0, 0));
+    drop((source.snapshot, lineage));
+    assert_eq!(factory.snapshot().live_accounts(), 1);
+    drop(finished);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
+}
+
+#[test]
 fn shared_typed_owner_survives_the_source_result_lineage_and_snapshot() {
     for target_snapshot_first in [false, true] {
         let factory = test_factory();
@@ -223,7 +300,7 @@ fn shared_typed_owner_survives_the_source_result_lineage_and_snapshot() {
         let (mut operation, _) =
             direct_operation(OperationControl::default(), test_account(&factory), 32);
         let (storage, origin) = operation
-            .with_output_execution::<_, StoreRuntimeError>(|execution| {
+            .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
                 Ok((build(execution, &drops)?, execution.origin()))
             })
             .unwrap();
@@ -233,7 +310,7 @@ fn shared_typed_owner_survives_the_source_result_lineage_and_snapshot() {
             })
             .unwrap();
         let (storage, _, lineage) = source.output.unwrap();
-        let (_domain, keys) = test_vocabulary();
+        let keys = test_keys();
         let mut target = TestOperation::try_new_derived(
             OperationControl::default(),
             direct_limits(keys, 32),
@@ -246,9 +323,10 @@ fn shared_typed_owner_survives_the_source_result_lineage_and_snapshot() {
         .unwrap();
         assert!(target.account().is_same_account(lineage.account()));
         let (shared, origin) = target
-            .with_output_execution_from::<_, StoreRuntimeError>(&lineage, |execution| {
-                Ok((execution.try_share_storage(&storage)?, execution.origin()))
-            })
+            .with_output_execution_from::<_, StoreRuntimeError<TestDimension>>(
+                &lineage,
+                |execution| Ok((execution.try_share_storage(&storage)?, execution.origin())),
+            )
             .unwrap();
         let finished = target
             .finish_output(Some((origin, shared)), None, test_final_progress(), || {
@@ -282,7 +360,7 @@ fn conservative_copy_cost_counts_one_action_and_scratch_can_grow() {
         direct_operation(OperationControl::default(), test_account(&factory), 32);
     let baseline = operation.account().snapshot();
     operation
-        .with_output_execution::<_, StoreRuntimeError>(|execution| {
+        .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             for _ in 0..3 {
                 assert_eq!(execution.run_copy(256, || 17)?, 17);
             }
@@ -328,17 +406,18 @@ fn validation_start_progress_preserves_observer_cancellation_without_charging_wo
     );
     let (mut operation, keys) = direct_operation(control, test_account(&factory), 32);
     let mut executed = false;
-    let rejected = operation.with_output_execution::<(), StoreRuntimeError>(|execution| {
-        let cause = execution
-            .report_progress(TestProgress::Build, TestUnit::Items, 0, Some(3))
-            .unwrap_err();
-        assert!(matches!(
-            cause.control_cause(),
-            Some(ControlCause::Cancelled { .. })
-        ));
-        assert_eq!(execution.run_unit(|| executed = true).unwrap_err(), cause);
-        Err(cause.into())
-    });
+    let rejected =
+        operation.with_output_execution::<(), StoreRuntimeError<TestDimension>>(|execution| {
+            let cause = execution
+                .report_progress(TestProgress::Build, TestUnit::Items, 0, Some(3))
+                .unwrap_err();
+            assert!(matches!(
+                cause.control_cause(),
+                Some(ControlCause::Cancelled { .. })
+            ));
+            assert_eq!(execution.run_unit(|| executed = true).unwrap_err(), cause);
+            Err(cause.into())
+        });
     assert!(matches!(rejected, Err(StoreRuntimeError::Control(_))));
     assert!(!executed);
     assert_eq!(events.load(Ordering::SeqCst), 1);
@@ -384,7 +463,7 @@ fn actual_capacity_releases_headroom_before_the_next_physical_admission() {
         .unwrap()
         .current_live_bytes();
     let first = operation
-        .with_output_execution::<_, StoreRuntimeError>(|execution| {
+        .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             let capacity = CapacityPlan::for_type::<u8>(0, 0, 3).unwrap();
             execution
                 .try_retain_storage([capacity], 3, 0, |control| {
@@ -396,7 +475,7 @@ fn actual_capacity_releases_headroom_before_the_next_physical_admission() {
                     let bytes = capacity.finish(0, values.capacity()).unwrap();
                     Ok((values, bytes, u64::from(bytes != 0)))
                 })
-                .map_err(StoreOutputStorageBuildError::<Infallible>::into_runtime)
+                .map_err(StoreOutputStorageBuildError::<Infallible, TestDimension>::into_runtime)
         })
         .unwrap();
     assert_eq!(
@@ -414,7 +493,7 @@ fn actual_capacity_releases_headroom_before_the_next_physical_admission() {
         logical_baseline + header + 3
     );
     let second = operation
-        .with_output_execution::<_, StoreRuntimeError>(|execution| {
+        .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             let capacity = CapacityPlan::for_type::<u8>(0, 0, 1).unwrap();
             execution
                 .try_retain_storage([capacity], 1, 0, |control| {
@@ -422,7 +501,7 @@ fn actual_capacity_releases_headroom_before_the_next_physical_admission() {
                     let bytes = capacity.finish(0, values.capacity()).unwrap();
                     Ok((values, bytes, u64::from(bytes != 0)))
                 })
-                .map_err(StoreOutputStorageBuildError::<Infallible>::into_runtime)
+                .map_err(StoreOutputStorageBuildError::<Infallible, TestDimension>::into_runtime)
         })
         .unwrap();
     assert_eq!(operation.account().snapshot().live_retained_bytes(), limit);
@@ -440,25 +519,28 @@ fn invalid_actual_backing_facts_release_the_original_payload_and_admission() {
         let (mut operation, _) =
             direct_operation(OperationControl::default(), test_account(&factory), 32);
         let before = operation.account().snapshot();
-        let rejected = operation.with_output_execution::<_, StoreRuntimeError>(|execution| {
-            execution
-                .try_retain_storage(
-                    [CapacityPlan::for_type::<u8>(0, 0, 1).unwrap()],
-                    0,
-                    0,
-                    |_| {
-                        Ok((
-                            Payload {
-                                values: Vec::new(),
-                                drops: Arc::clone(&drops),
-                            },
-                            bytes,
-                            allocations,
-                        ))
-                    },
-                )
-                .map_err(StoreOutputStorageBuildError::<Infallible>::into_runtime)
-        });
+        let rejected =
+            operation.with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
+                execution
+                    .try_retain_storage(
+                        [CapacityPlan::for_type::<u8>(0, 0, 1).unwrap()],
+                        0,
+                        0,
+                        |_| {
+                            Ok((
+                                Payload {
+                                    values: Vec::new(),
+                                    drops: Arc::clone(&drops),
+                                },
+                                bytes,
+                                allocations,
+                            ))
+                        },
+                    )
+                    .map_err(
+                        StoreOutputStorageBuildError::<Infallible, TestDimension>::into_runtime,
+                    )
+            });
         assert!(matches!(
             rejected,
             Err(StoreRuntimeError::ConstructionInvariantUnverified)
@@ -481,7 +563,7 @@ fn invalid_actual_backing_facts_release_the_original_payload_and_admission() {
 fn retained_names_charge_semantic_bytes_once_and_unconfigured_dimension_skips() {
     for configured in [false, true] {
         let factory = test_factory();
-        let (_domain, keys) = test_vocabulary();
+        let keys = test_keys();
         let mut policy = execution_policy(keys);
         policy.semantic_bytes_dimension = configured.then_some(keys.work_dimension);
         let mut operation = TestOperation::try_new(
@@ -495,7 +577,7 @@ fn retained_names_charge_semantic_bytes_once_and_unconfigured_dimension_skips() 
         )
         .unwrap();
         let storage = operation
-            .with_output_execution::<_, StoreRuntimeError>(|execution| {
+            .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
                 let capacity = CapacityPlan::for_type::<u8>(0, 0, 4).unwrap();
                 execution
                     .try_retain_storage([capacity], 4, 4, |control| {
@@ -506,7 +588,9 @@ fn retained_names_charge_semantic_bytes_once_and_unconfigured_dimension_skips() 
                         let bytes = capacity.finish(0, name.capacity()).unwrap();
                         Ok((name, bytes, u64::from(bytes != 0)))
                     })
-                    .map_err(StoreOutputStorageBuildError::<Infallible>::into_runtime)
+                    .map_err(
+                        StoreOutputStorageBuildError::<Infallible, TestDimension>::into_runtime,
+                    )
             })
             .unwrap();
         assert_eq!(storage.as_ref(), b"name");
@@ -530,7 +614,7 @@ fn retained_names_charge_semantic_bytes_once_and_unconfigured_dimension_skips() 
 #[test]
 fn retained_names_budget_rejects_before_physical_admission_and_prepare() {
     let factory = test_factory();
-    let (_domain, keys) = test_vocabulary();
+    let keys = test_keys();
     let mut policy = execution_policy(keys);
     policy.semantic_bytes_dimension = Some(keys.work_dimension);
     let mut operation = TestOperation::try_new(
@@ -545,28 +629,29 @@ fn retained_names_budget_rejects_before_physical_admission_and_prepare() {
     .unwrap();
     let before = operation.account().snapshot();
     let mut prepared = false;
-    let rejected = operation.with_output_execution::<_, StoreRuntimeError>(|execution| {
-        let capacity = CapacityPlan::for_type::<u8>(0, 0, 4).unwrap();
-        execution
-            .try_retain_storage_prepared(
-                [capacity],
-                4,
-                4,
-                |_| {
-                    prepared = true;
-                    Ok(())
-                },
-                |(), control| {
-                    let mut name = Vec::with_capacity(capacity.envelope_capacity());
-                    for byte in *b"name" {
-                        control.run_string_unit(|| name.push(byte))?;
-                    }
-                    let bytes = capacity.finish(0, name.capacity()).unwrap();
-                    Ok((name, bytes, u64::from(bytes != 0)))
-                },
-            )
-            .map_err(StoreOutputStorageBuildError::<Infallible>::into_runtime)
-    });
+    let rejected =
+        operation.with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
+            let capacity = CapacityPlan::for_type::<u8>(0, 0, 4).unwrap();
+            execution
+                .try_retain_storage_prepared(
+                    [capacity],
+                    4,
+                    4,
+                    |_| {
+                        prepared = true;
+                        Ok(())
+                    },
+                    |(), control| {
+                        let mut name = Vec::with_capacity(capacity.envelope_capacity());
+                        for byte in *b"name" {
+                            control.run_string_unit(|| name.push(byte))?;
+                        }
+                        let bytes = capacity.finish(0, name.capacity()).unwrap();
+                        Ok((name, bytes, u64::from(bytes != 0)))
+                    },
+                )
+                .map_err(StoreOutputStorageBuildError::<Infallible, TestDimension>::into_runtime)
+        });
     assert!(
         matches!(rejected, Err(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
         class: crate::CounterClass::Attempted, dimension, value: 4, limit: 3,

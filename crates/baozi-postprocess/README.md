@@ -48,7 +48,7 @@ On error, the original target IDs remain valid for the preserved Scene. Selected
 target rows, Corner origins and Face offsets independently of both Scene lifetimes. Resource
 evidence copies scalar facts from the original admitted ledger snapshot, then releases its physical
 backing. `published_outcome_evidence_members()` counts only nonempty real buffers; inline Space facts
-count zero. The current work contract is `typed-scene-preparation-actions/v15`, catalog revision 2.
+count zero. The current work contract is `typed-scene-preparation-actions/v15`.
 
 All multi-target topology, Normal and Tangent preparation uses the same source-bound private
 `graph::construct_scene_edit` constructor. It owns the `GeometrySelectionPlan` writes, shares
@@ -68,10 +68,15 @@ bind/attach assembly, fallback, encoded evidence root or detached publication pr
 cancellation, source precision, first trusted runtime cause and storage-first physical release
 remain part of the same completion contract.
 
-`PostProcessRunError::Invocation` owns the original `PostProcessInvocationCause`: vocabulary creation
-(`StoreKeyDomainCreateError`), limits (`LedgerLimitsError<StoreDimensionKey>`), runtime
-(`StoreRuntimeError`) or finalization (`StorePrepareError`). `domain()` returns the original domain
-when creation succeeded, otherwise `None`. Typed source chains, available detailed `control_cause()`
+Accounting uses the internal `PostProcessLedgerPhase::{Planning, Validation, Publication}` and public
+`PostProcessDimension::{Work, ScratchBytes, SceneOutput, OutcomeEvidence}` on the original operation.
+Planning owns staging and mapping scratch; Validation owns output execution scratch and Scene output;
+Publication owns outcome evidence and the terminal snapshot. Both source-share work roles charge Work.
+The fixed dimensions appear directly in typed diagnostics.
+
+`PostProcessRunError::Invocation` owns the original `PostProcessInvocationCause`: limits
+(`LedgerLimitsError<PostProcessDimension>`), runtime (`StoreRuntimeError<PostProcessDimension>`)
+or finalization (`StorePrepareError`). Typed source chains, available detailed `control_cause()`
 and any real `preparation_resources()` prefix survive source/runtime drop. Startup and fatal
 containment do not fabricate a terminal resource snapshot. The current direct source still requires
 integrated compilation and runtime qualification; no performance improvement is claimed here.
