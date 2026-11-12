@@ -934,3 +934,33 @@ six exact owned source/test/ADR paths after matching candidate hashes; accepted 
 The [rejection report and 110 rows](../reviews/2026-11-12-parser-element-mutation.md) record actual
 medians. No new full campaign runs on the rejected binary. The semantic necessity audit remains
 an opportunity, not an adopted API. Follow the measured GLB charge/poll entry cost next.
+
+
+Aggregate counters now quantify the current GLB callback frequency: three GLB1 and three GLB32
+fresh pipelines pass original geometry/precision checks with deterministic counts. GLB32 performs
+17,847 direct charge/poll calls for its 3,012-byte input: 14,200 WorkUnits charges and 3,477 empty
+polls. The [count report and 34 class rows](../reviews/2026-11-12-gltf-work-admission-counts.md)
+are diagnostic only; no service is skipped and inserted atomics disqualify timing. The next cut
+must distinguish immediate arithmetic/limit refusal from repeated state/layout/poll work without
+introducing another ledger or deferring budgets. Reuse the existing bounded control mechanism.
+
+
+Single-transaction array and native-slice admission variants each pass 732 related tests, strict
+lint/format and two ordinary 55-path comparisons with all outputs/precision. Neither establishes a
+repeated gain; the slice has one repeated OBJ16384 import loss (2857.855/2874.750 becomes
+3030.208/2998.250 us). The [joint rejection and 220 rows](../reviews/2026-11-12-work-admission-variants.md)
+record all values. Reverse only the ten owned source/test paths; accepted `6ad747d` is restored. The bounded
+source review is cancelled after rejection, with no claimed verdict. Do not repeat equivalent
+sharing variants. Next partition actual control-poll and numerical-ledger costs in a diagnostic-only
+accepted-source binary; no service omission is a production implementation.
+
+
+The accepted-source control/ledger partition completes 552 original cold output/precision checks,
+then 72 warmed children execute 18,720 complete pipelines with identical observations/scalar widths/
+output sizes within each child. GLB32 warm import 291.609/299.269 us becomes 264.312/257.015 us
+without numerical validation/update and 252.276/248.639 us without both root services. These are
+intentional diagnostic omissions, not adoptable code or ordinary speedups. Cold differences vary
+substantially, so do not infer additive cold cost. The [partition report and 168 rows](../reviews/2026-11-12-gltf-service-partition.md)
+retain both methods. Callback work outside completion still takes 236.441/242.731 us normally and
+195.979/193.067 us with both services omitted. Next price 18 coarse glTF-native phases to locate
+that residual before another intervention. Main runtime remains `6ad747d`.
