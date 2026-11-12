@@ -425,11 +425,7 @@ impl<'scene> DrawReader<'scene> {
         }
     }
 
-    fn visit(
-        &self,
-        allow_missing: bool,
-        mut visit: impl FnMut([f64; 3], Option<[f64; 3]>, Option<[f64; 2]>) -> Result<()>,
-    ) -> Result<()> {
+    fn check_fields(&self, allow_missing: bool) -> Result<()> {
         if self.ambiguous {
             return Err(Unsupported("ambiguous simultaneous field domains").into());
         }
@@ -439,6 +435,15 @@ impl<'scene> DrawReader<'scene> {
         {
             return Err(Unsupported("requested field is missing").into());
         }
+        Ok(())
+    }
+
+    fn visit(
+        &self,
+        allow_missing: bool,
+        mut visit: impl FnMut([f64; 3], Option<[f64; 3]>, Option<[f64; 2]>) -> Result<()>,
+    ) -> Result<()> {
+        self.check_fields(allow_missing)?;
         for index in 0..self.tuples.len() {
             let position = numeric(
                 self.position
@@ -483,6 +488,69 @@ fn visit_draw(
     DrawReader::new(primitive, fields)?.visit(allow_missing, visit)
 }
 
+fn copy_selected_stream<const N: usize>(
+    stream: &ListAttribute<'_>,
+    output: &mut Vec<[f64; N]>,
+    missing: &'static str,
+) -> Result<()> {
+    if stream.is_empty() {
+        return Ok(());
+    }
+    match stream.attribute().data() {
+        AttributeData::DenseF32 { lanes, values } if usize::from(lanes) == N => {
+            copy_dense_stream(stream, values, output, f64::from);
+        }
+        AttributeData::DenseF64 { lanes, values } if usize::from(lanes) == N => {
+            copy_dense_stream(stream, values, output, |value| value);
+        }
+        _ => {
+            for index in 0..stream.len() {
+                output.push(numeric(stream.element(index).ok_or(Unsupported(missing))?)?);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn copy_dense_stream<T: Copy, const N: usize>(
+    stream: &ListAttribute<'_>,
+    values: &[T],
+    output: &mut Vec<[f64; N]>,
+    convert: impl Fn(T) -> f64,
+) {
+    // Published descriptors guarantee whole tuples and source-domain cardinality.
+    let (values, _) = values.as_chunks::<N>();
+    let convert_tuple = |value: &[T; N]| value.map(&convert);
+    match stream.attribute().domain() {
+        AttributeDomain::Vertex => match stream.layout().primitive().indices() {
+            Some(indices) => {
+                output.extend(
+                    indices
+                        .iter()
+                        .map(|&index| convert_tuple(&values[index as usize])),
+                );
+            }
+            None => output.extend(values.iter().map(convert_tuple)),
+        },
+        AttributeDomain::Corner => output.extend(values.iter().map(convert_tuple)),
+        AttributeDomain::Face => {
+            let corners = match stream.layout().topology() {
+                TopologyKind::TriangleList => 3,
+                TopologyKind::Points => 1,
+                _ => unreachable!("comparison admits only triangle lists and points"),
+            };
+            output.extend(
+                values
+                    .iter()
+                    .flat_map(|value| std::iter::repeat_n(convert_tuple(value), corners)),
+            );
+        }
+        AttributeDomain::Instance => {
+            unreachable!("validated primitive attributes exclude the Instance domain")
+        }
+    }
+}
+
 fn extract(scene: &ValidatedScene, fields: Fields) -> Result<Output> {
     let mut draws = Vec::new();
     draws.try_reserve_exact(scene.primitive_count())?;
@@ -509,16 +577,29 @@ fn extract(scene: &ValidatedScene, fields: Fields) -> Result<Output> {
                     .then(|| reserved(count))
                     .transpose()?,
             };
-            reader.visit(false, |position, normal, uv| {
-                draw.positions.push(position);
-                if let Some(values) = &mut draw.normals {
-                    values.push(normal.ok_or("missing selected normal")?);
-                }
-                if let Some(values) = &mut draw.uv0 {
-                    values.push(uv.ok_or("missing selected UV")?);
-                }
-                Ok(())
-            })?;
+            reader.check_fields(false)?;
+            copy_selected_stream(
+                reader
+                    .position
+                    .as_ref()
+                    .ok_or(Unsupported("position tuple is missing"))?,
+                &mut draw.positions,
+                "position tuple is missing",
+            )?;
+            if let Some(values) = &mut draw.normals {
+                copy_selected_stream(
+                    reader.normal.as_ref().ok_or("missing selected normal")?,
+                    values,
+                    "normal tuple is missing",
+                )?;
+            }
+            if let Some(values) = &mut draw.uv0 {
+                copy_selected_stream(
+                    reader.uv.as_ref().ok_or("missing selected UV")?,
+                    values,
+                    "UV tuple is missing",
+                )?;
+            }
             draws.push(draw);
         }
     }
@@ -716,6 +797,16 @@ mod reader_adoption_tests {
         empty: bool,
         normal_domains: usize,
         uv_lanes: u8,
+        streams: Option<StreamFixture>,
+    }
+
+    #[derive(Clone, Copy)]
+    enum StreamFixture {
+        Dense,
+        Sparse,
+        Defaults,
+        Points,
+        Empty { normal_domains: usize, uv_lanes: u8 },
     }
 
     impl Format for ReaderFixture {
@@ -753,6 +844,9 @@ mod reader_adoption_tests {
         }
 
         fn parse(&self, _: &Self::Options, scope: &mut ParseContext<'_, '_>) -> ParseResult<()> {
+            if let Some(streams) = self.streams {
+                return submit_streams(scope, streams);
+            }
             let positions = [
                 1.0,
                 -0.0,
@@ -820,17 +914,339 @@ mod reader_adoption_tests {
     }
 
     fn scene(empty: bool, normal_domains: usize, uv_lanes: u8) -> Result<ValidatedScene> {
-        let mut builder = Importer::builder();
-        builder.register(ReaderFixture {
+        import_reader(ReaderFixture {
             empty,
             normal_domains,
             uv_lanes,
-        })?;
+            streams: None,
+        })
+    }
+
+    fn import_reader(fixture: ReaderFixture) -> Result<ValidatedScene> {
+        let mut builder = Importer::builder();
+        builder.register(fixture)?;
         Ok(builder
             .build()?
             .read_bytes("fields.reader", b"reader")?
             .into_parts()
             .0)
+    }
+
+    fn submit_streams(scope: &mut ParseContext<'_, '_>, fixture: StreamFixture) -> ParseResult<()> {
+        let wide = f64::from_bits(0x3ff0_0000_0040_0000);
+        let positions = [
+            1.0,
+            -0.0,
+            0.0,
+            wide,
+            0.0,
+            0.0,
+            1.0,
+            1.0,
+            f64::from_bits(1),
+            99.0,
+            99.0,
+            99.0,
+        ];
+        let position_default = [1.0, 1.0, f64::from_bits(1)];
+        let normals = [
+            0.0,
+            -0.0,
+            1.0,
+            0.0,
+            1.0,
+            f64::from_bits(1),
+            1.0,
+            0.0,
+            -0.0,
+            0.0,
+            0.0,
+            -1.0,
+            0.0,
+            -1.0,
+            0.0,
+            -1.0,
+            0.0,
+            0.0,
+        ];
+        let narrow_normals = [0.0, -0.0, 1.0, f32::from_bits(1), 1.0, -0.0];
+        let normal_default = [f32::from_bits(1), -0.0, 1.0];
+        let uvs = [
+            0.0, -0.0, 1.0, 0.0, 0.5, 0.25, wide, 0.5, -0.0, 1.0, 1.0, wide,
+        ];
+        let sparse_uvs = [0.0, -0.0, 0.5, 0.25, wide, 0.5, 1.0, wide];
+        let uv_default = [f64::from_bits(0x3fd0_0000_0000_0001), -0.0];
+        let indices = [2, 0, 2, 1, 2, 0];
+        let mut attributes = Vec::new();
+        match fixture {
+            StreamFixture::Empty {
+                normal_domains,
+                uv_lanes,
+            } => {
+                attributes.push(GeometryAttributeAuthoring::f64(
+                    AttributeSemantic::Position,
+                    AttributeDomain::Vertex,
+                    3,
+                    &[],
+                ));
+                for domain in [AttributeDomain::Vertex, AttributeDomain::Face]
+                    .into_iter()
+                    .take(normal_domains)
+                {
+                    attributes.push(GeometryAttributeAuthoring::f64(
+                        AttributeSemantic::Normal,
+                        domain,
+                        3,
+                        &[],
+                    ));
+                }
+                if uv_lanes != 0 {
+                    attributes.push(GeometryAttributeAuthoring::f64(
+                        AttributeSemantic::Texcoord(0),
+                        AttributeDomain::Corner,
+                        uv_lanes,
+                        &[],
+                    ));
+                }
+            }
+            StreamFixture::Dense | StreamFixture::Points => {
+                attributes.extend([
+                    GeometryAttributeAuthoring::f64(
+                        AttributeSemantic::Position,
+                        AttributeDomain::Vertex,
+                        3,
+                        &positions,
+                    ),
+                    GeometryAttributeAuthoring::f64(
+                        AttributeSemantic::Normal,
+                        AttributeDomain::Face,
+                        3,
+                        if matches!(fixture, StreamFixture::Points) {
+                            &normals
+                        } else {
+                            &normals[..6]
+                        },
+                    ),
+                    GeometryAttributeAuthoring::f64(
+                        AttributeSemantic::Texcoord(0),
+                        AttributeDomain::Corner,
+                        2,
+                        &uvs,
+                    ),
+                ]);
+            }
+            StreamFixture::Sparse => {
+                attributes.extend([
+                    GeometryAttributeAuthoring::sparse_f64(
+                        AttributeSemantic::Position,
+                        AttributeDomain::Vertex,
+                        3,
+                        4,
+                        &[0, 1],
+                        &positions[..6],
+                        &position_default,
+                    ),
+                    GeometryAttributeAuthoring::f32(
+                        AttributeSemantic::Normal,
+                        AttributeDomain::Face,
+                        3,
+                        &narrow_normals,
+                        Presence::Absent,
+                    ),
+                    GeometryAttributeAuthoring::sparse_f64(
+                        AttributeSemantic::Texcoord(0),
+                        AttributeDomain::Corner,
+                        2,
+                        6,
+                        &[0, 2, 3, 5],
+                        &sparse_uvs,
+                        &uv_default,
+                    ),
+                ]);
+            }
+            StreamFixture::Defaults => {
+                attributes.extend([
+                    GeometryAttributeAuthoring::sparse_f64(
+                        AttributeSemantic::Position,
+                        AttributeDomain::Vertex,
+                        3,
+                        4,
+                        &[],
+                        &[],
+                        &positions[..3],
+                    ),
+                    GeometryAttributeAuthoring::sparse_f32(
+                        AttributeSemantic::Normal,
+                        AttributeDomain::Face,
+                        3,
+                        2,
+                        &[],
+                        &[],
+                        &normal_default,
+                    ),
+                    GeometryAttributeAuthoring::sparse_f64(
+                        AttributeSemantic::Texcoord(0),
+                        AttributeDomain::Corner,
+                        2,
+                        6,
+                        &[],
+                        &[],
+                        &uv_default,
+                    ),
+                ]);
+            }
+        }
+        let primitives = [GeometryPrimitiveAuthoring::new(
+            if matches!(fixture, StreamFixture::Points) {
+                GeometryTopologyAuthoring::Points
+            } else {
+                GeometryTopologyAuthoring::TriangleList
+            },
+            Presence::Present(if matches!(fixture, StreamFixture::Empty { .. }) {
+                &[]
+            } else {
+                &indices
+            }),
+            baozi::MaterialAssignment::Unspecified,
+            AuthoringRange::new(0, attributes.len() as u32),
+        )];
+        let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+        scope.submit(
+            StaticSceneBuilder::new(Presence::Present(&[]), &[]).with_geometry(
+                &meshes,
+                &primitives,
+                &attributes,
+                &[],
+            ),
+        )
+    }
+
+    fn stream_scene(streams: StreamFixture) -> Result<ValidatedScene> {
+        import_reader(ReaderFixture {
+            empty: false,
+            normal_domains: 0,
+            uv_lanes: 0,
+            streams: Some(streams),
+        })
+    }
+
+    fn assert_field_bits<const N: usize>(actual: &[[f64; N]], expected: &[[f64; N]]) {
+        assert_eq!(actual.len(), expected.len());
+        for (actual, expected) in actual.iter().zip(expected) {
+            assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits));
+        }
+    }
+
+    #[test]
+    fn mapped_dense_sparse_and_default_fields_keep_every_detached_tuple_bit() -> Result<()> {
+        let wide = f64::from_bits(0x3ff0_0000_0040_0000);
+        let tiny = f64::from_bits(1);
+        let p0 = [1.0, -0.0, 0.0];
+        let p1 = [wide, 0.0, 0.0];
+        let p2 = [1.0, 1.0, tiny];
+        let n0 = [0.0, -0.0, 1.0];
+        let n1 = [0.0, 1.0, tiny];
+        let uv_default = [f64::from_bits(0x3fd0_0000_0000_0001), -0.0];
+        for fixture in [
+            StreamFixture::Dense,
+            StreamFixture::Sparse,
+            StreamFixture::Defaults,
+            StreamFixture::Points,
+        ] {
+            let scene = stream_scene(fixture)?;
+            let output = extract(&scene, Fields::PositionNormalUv0)?;
+            drop(scene);
+            assert_eq!(output.draws.len(), 1);
+            assert!(output.placements.is_empty());
+            let draw = &output.draws[0];
+            assert_eq!(draw.source_scalar_bytes, 8);
+            assert_eq!(
+                draw.topology,
+                if matches!(fixture, StreamFixture::Points) {
+                    TopologyKind::Points
+                } else {
+                    TopologyKind::TriangleList
+                }
+            );
+            assert_field_bits(
+                &draw.positions,
+                &if matches!(fixture, StreamFixture::Defaults) {
+                    [p0; 6]
+                } else {
+                    [p2, p0, p2, p1, p2, p0]
+                },
+            );
+            let normals = match fixture {
+                StreamFixture::Dense => [n0, n0, n0, n1, n1, n1],
+                StreamFixture::Sparse => {
+                    let n1 = [f64::from(f32::from_bits(1)), 1.0, -0.0];
+                    [n0, n0, n0, n1, n1, n1]
+                }
+                StreamFixture::Defaults => [[f64::from(f32::from_bits(1)), -0.0, 1.0]; 6],
+                StreamFixture::Points => [
+                    n0,
+                    n1,
+                    [1.0, 0.0, -0.0],
+                    [0.0, 0.0, -1.0],
+                    [0.0, -1.0, 0.0],
+                    [-1.0, 0.0, 0.0],
+                ],
+                StreamFixture::Empty { .. } => unreachable!(),
+            };
+            let uvs = match fixture {
+                StreamFixture::Sparse => [
+                    [0.0, -0.0],
+                    uv_default,
+                    [0.5, 0.25],
+                    [wide, 0.5],
+                    uv_default,
+                    [1.0, wide],
+                ],
+                StreamFixture::Defaults => [uv_default; 6],
+                _ => [
+                    [0.0, -0.0],
+                    [1.0, 0.0],
+                    [0.5, 0.25],
+                    [wide, 0.5],
+                    [-0.0, 1.0],
+                    [1.0, wide],
+                ],
+            };
+            assert_field_bits(draw.normals.as_deref().unwrap(), &normals);
+            assert_field_bits(draw.uv0.as_deref().unwrap(), &uvs);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn empty_extraction_checks_field_policy_but_defers_numeric_width() -> Result<()> {
+        for (normal_domains, uv_lanes, expected_error) in [
+            (1, 1, None),
+            (2, 0, Some("ambiguous simultaneous field domains")),
+            (0, 0, Some("requested field is missing")),
+        ] {
+            let scene = stream_scene(StreamFixture::Empty {
+                normal_domains,
+                uv_lanes,
+            })?;
+            let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
+            let visit = visit_draw(primitive, Fields::PositionNormalUv0, false, |_, _, _| {
+                panic!("empty draw")
+            });
+            let output = extract(&scene, Fields::PositionNormalUv0);
+            if let Some(expected) = expected_error {
+                assert_eq!(visit.unwrap_err().to_string(), expected);
+                assert_eq!(output.unwrap_err().to_string(), expected);
+            } else {
+                visit?;
+                let output = output?;
+                drop(scene);
+                assert!(output.draws[0].positions.is_empty());
+                assert!(output.draws[0].normals.as_ref().unwrap().is_empty());
+                assert!(output.draws[0].uv0.as_ref().unwrap().is_empty());
+            }
+        }
+        Ok(())
     }
 
     #[test]
@@ -896,6 +1312,13 @@ mod reader_adoption_tests {
             Ok(())
         })?;
         assert_eq!(visits, 3);
+        let error = extract(&scene, Fields::PositionNormalUv0).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "application field requires floating scalars with the expected width"
+        );
+        let output = extract(&scene, Fields::PositionNormal)?;
+        assert!(output.draws[0].uv0.is_none());
         Ok(())
     }
 

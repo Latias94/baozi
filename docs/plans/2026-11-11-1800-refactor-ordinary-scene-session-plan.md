@@ -1026,3 +1026,13 @@ and scalingevidence, breakingsemantics and gridextract's854.250/844.542→915.62
 Retain the truthful model and measured scalinggains; immediately qualify the independentconsumer
 denseF32/F64stream copier to address extraction, then separately assess sameSHAASCIIspaningress.
 Neither draft is timed yet, and no newfull110/RSS or1.2xgoalcompletion is claimed.
+
+The consumer-native dense extraction cut is now validated and measured:144assets tests/1skip,
+strictconsumerlint/fmt pass; two ordinary55rounds confirm8gains/0loss. Grid128extract
+901.626/904.792 becomes93.542/93.188us versus541.084/525.125us Assimp, resolving the Source
+tradeoff through actual typedloops over existingpublicdata. All binding/allocation/copy/transform
+work stays timed; sparse/default paths remain general. The [report and330rows](../reviews/2026-11-12-native-dense-extraction.md)
+include two complete110rounds:60paths above1.2x each,58repeated; five same-methodRSS cases pass.
+Currentgrid128pipeline is12907.334/12950.271us versus8279.938/8416.750us; GLB32import
+482.042/490.896us versus156.312/153.854us. Import/changedprepare costs remain; independently
+qualify sameSHAASCIIspans next. Finaltiminggoal remains open.

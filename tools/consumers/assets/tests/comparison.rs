@@ -173,53 +173,57 @@ fn wide_geometry_is_not_relabelled_from_its_output_width() {
 fn owned_grid_output_matches_every_analytic_tuple_after_native_teardown() {
     use baozi_asset_consumer::comparison::{Fields, Options, Stage, measure_file};
     let corpus = Corpus::new();
-    let result = measure_file(
-        &corpus.0,
-        "obj-grid-2.obj",
-        Options {
-            stage: Stage::Pipeline,
-            fields: Fields::PositionNormalUv0,
-            ..Options::default()
-        },
-    )
-    .unwrap();
-    let output = result.output.unwrap();
-    assert_eq!(output.draws.len(), 1);
-    let draw = &output.draws[0];
-    let expected: Vec<[f64; 3]> = (0..2)
-        .flat_map(|y| {
-            (0..2).flat_map(move |x| {
-                let (x, y) = (f64::from(x), f64::from(y));
-                [
-                    [x, y, 0.0],
-                    [x + 1.0, y, 0.0],
-                    [x + 1.0, y + 1.0, 0.0],
-                    [x, y, 0.0],
-                    [x + 1.0, y + 1.0, 0.0],
-                    [x, y + 1.0, 0.0],
-                ]
+    for size in [2, 128] {
+        let result = measure_file(
+            &corpus.0,
+            &format!("obj-grid-{size}.obj"),
+            Options {
+                stage: Stage::Pipeline,
+                fields: Fields::PositionNormalUv0,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let output = result.output.unwrap();
+        assert_eq!(output.draws.len(), 1);
+        let draw = &output.draws[0];
+        let expected: Vec<[f64; 3]> = (0..size)
+            .flat_map(|y| {
+                (0..size).flat_map(move |x| {
+                    let (x, y) = (f64::from(x), f64::from(y));
+                    [
+                        [x, y, 0.0],
+                        [x + 1.0, y, 0.0],
+                        [x + 1.0, y + 1.0, 0.0],
+                        [x, y, 0.0],
+                        [x + 1.0, y + 1.0, 0.0],
+                        [x, y + 1.0, 0.0],
+                    ]
+                })
             })
-        })
-        .collect();
-    assert_eq!(draw.positions, expected);
-    for (index, position) in expected.iter().enumerate() {
-        assert_eq!(draw.normals.as_ref().unwrap()[index], [0.0, 0.0, 1.0]);
+            .collect();
+        assert_eq!(draw.positions, expected);
+        assert_eq!(draw.normals.as_ref().unwrap().len(), expected.len());
+        assert_eq!(draw.uv0.as_ref().unwrap().len(), expected.len());
+        for (index, position) in expected.iter().enumerate() {
+            assert_eq!(draw.normals.as_ref().unwrap()[index], [0.0, 0.0, 1.0]);
+            assert_eq!(
+                draw.uv0.as_ref().unwrap()[index],
+                [position[0] / f64::from(size), position[1] / f64::from(size)]
+            );
+        }
+        assert_eq!(output.placements.len(), 1);
+        assert_eq!(output.placements[0].draw, 0);
         assert_eq!(
-            draw.uv0.as_ref().unwrap()[index],
-            [position[0] / 2.0, position[1] / 2.0]
+            output.placements[0].world,
+            [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0]
+            ]
         );
     }
-    assert_eq!(output.placements.len(), 1);
-    assert_eq!(output.placements[0].draw, 0);
-    assert_eq!(
-        output.placements[0].world,
-        [
-            [1.0, 0.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-            [0.0, 0.0, 0.0, 1.0]
-        ]
-    );
 }
 
 #[test]
