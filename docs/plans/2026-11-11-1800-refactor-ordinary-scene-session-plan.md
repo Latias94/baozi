@@ -1388,3 +1388,24 @@ central Scene tables as this case's dominant residual. The bounded next audit
 checks actual token/record consumers against Assimp and the rejected cursor,
 newline and line-mask receipts; no new parser change is accepted. The ordinary
 Grid128 1.5637 / 1.5793 ratio and overall 1.2-times goal remain open.
+
+### Retain raw JSON ranges without unused descendant index rows (2026-11-13)
+
+The same scanner now creates no descendant index rows beneath existing opaque
+payloads or unrecognized direct document members. Their root kind/range and
+direct-member links remain. Typed contexts and deferred recognized extensions
+retain full trees; real grammar frames, duplicates, UTF-8, number/depth/token/
+record/work limits, source-map ranges and cancellation remain. This removes
+8,192 source-derived unconsumed rows from Object4096 without another parser.
+
+All 531 glTF tests, strict affected lint/fmt, 145 assets tests, 16 fuzz tests,
+nine independent scene tests, eight conformance tests and all fuzz binary
+checks pass. Bounded review finds zero substantiated P1/P2 issues. Two ordinary
+paired Object4096 imports fall 818.313 / 819.771 to 665.042 / 662.958 us; Assimp
+is 341.688 / 341.438 us. Both fixed55 and dependency8 comparisons have zero
+repeated gains or regressions. [All paired/full results and limits](../reviews/2026-11-13-raw-json-index.md)
+retain the remaining 1.9463 / 1.9417 Object4096 ratio. Complete110 rounds leave
+57 / 59 paths over 1.2 times, with 56 repeated; five separate RSS cases pass.
+Retain this representation cut. The overall goal stays open. Next validate
+the independently located OBJ bounded-chunk slice representation; its isolated
+one-function draft has no executed correctness or performance result yet.

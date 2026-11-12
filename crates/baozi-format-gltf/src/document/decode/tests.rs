@@ -30,7 +30,7 @@ const MEMBER_TAGS: &[u8] = r#"{
     "foo":7,
     "bar":8,
     "byteOffse\u0074":9,
-    "children":[{"name":"child","uri":"asset.bin"},{"Name":false},"tail",[]],
+    "children":[{"name":"child","uri":"asset.bin","scene":0,"attributes":{"POSITION":0,"_CUSTOM":1}},{"Name":false},"tail",[]],
     "bufferViews":[],
     "vendor":{"scene":0}
 }"#
@@ -46,6 +46,16 @@ const PROJECTION_KEYS: &[u8] = br#"{
     "_60":0,"_61":0,"_62":0,"_63":0,"_64":0,
     "byteOffse\u0074":9
 }"#;
+const OPAQUE_RANGES: &[u8] = br#"{
+    "vendorObjects" : [{"value":1},{"value":1},{"value":1}],
+    "extras" : {"nodes":[{}],"text":"\u4e2d"},
+    "extensions" : {"VENDOR_payload":{"nodes":[{}],"extras":[{"value":2}]}},
+    "nodes":[{"translation":[1,2,3],"extras":[{"value":3}]}],
+    "materials":[{
+        "normalTexture":{"index":0,"extensions":{"KHR_texture_transform":{"offset":[1,2],"scale":[2,3]}}},
+        "extensions":{"KHR_materials_sheen":{"sheenColorFactor":[0.25,0.5,0.75],"sheenRoughnessFactor":0.5}}
+    }]
+}"#;
 const INSPECTION_COMPLETED: &str = "repeated field lookup inspection completed";
 
 #[derive(Clone, Copy)]
@@ -53,6 +63,7 @@ enum LookupCase {
     Repeated(usize),
     MemberTags,
     Projection(usize),
+    OpaqueRanges(bool),
 }
 
 #[derive(Default)]
@@ -152,11 +163,27 @@ impl Format for InspectFieldLookups {
                 let uri = decoder.field(object, SourceMember::Uri, context)?.unwrap();
                 assert_eq!(decoder.value(name).member, Some(SourceMember::Name));
                 assert_eq!(decoder.value(uri).member, Some(SourceMember::Uri));
-                let vendor = decoder.children(0).last().unwrap();
                 let scene = decoder
-                    .field(vendor, SourceMember::Scene, context)?
+                    .field(object, SourceMember::Scene, context)?
                     .unwrap();
                 assert_eq!(decoder.value(scene).member, Some(SourceMember::Scene));
+                let attributes = decoder
+                    .field(object, SourceMember::Attributes, context)?
+                    .unwrap();
+                let mut semantics = decoder.children(attributes);
+                assert_eq!(decoder.value(attributes).child_count, 2);
+                assert!(matches!(
+                    decoder.semantic(semantics.next().unwrap(), context)?,
+                    crate::document::schema::mesh::Semantic::Positions
+                ));
+                assert!(matches!(
+                    decoder.semantic(semantics.next().unwrap(), context)?,
+                    crate::document::schema::mesh::Semantic::Custom(_)
+                ));
+                let vendor = decoder.value(decoder.children(0).last().unwrap());
+                assert_eq!(&bytes[vendor.start..vendor.end], br#"{"scene":0}"#);
+                assert_eq!(vendor.first_child, None);
+                assert_eq!(vendor.child_count, 0);
             }
             LookupCase::Projection(queries) => {
                 assert_eq!(bytes, PROJECTION_KEYS);
@@ -178,6 +205,93 @@ impl Format for InspectFieldLookups {
                         .fetch_add(1, Ordering::SeqCst);
                 }
             }
+            LookupCase::OpaqueRanges(_) => {
+                assert!(bytes.starts_with(OPAQUE_RANGES));
+                // The full value tree has 47 rows; only 31 have consumers outside opaque values.
+                assert_eq!(index.values.len(), 31);
+                assert_eq!(decoder.value(0).child_count, 5);
+                assert_eq!(source_map.entities().len(), 3);
+                assert_eq!(source_map.payloads().len(), 8);
+                let vendor = decoder.children(0).next().unwrap();
+                assert_eq!(decoder.value(vendor).member, None);
+                assert_eq!(
+                    &bytes[decoder.value(vendor).key_start..decoder.value(vendor).key_end],
+                    br#""vendorObjects""#,
+                );
+                let extras = decoder.field(0, SourceMember::Extras, context)?.unwrap();
+                assert_eq!(decoder.value(vendor).next_sibling, Some(extras));
+                let extensions = decoder
+                    .field(0, SourceMember::Extensions, context)?
+                    .unwrap();
+                assert_eq!(decoder.value(extensions).child_count, 1);
+                let extension = decoder.children(extensions).next().unwrap();
+                let nodes = decoder.field(0, SourceMember::Nodes, context)?.unwrap();
+                let node = decoder.children(nodes).next().unwrap();
+                let translation = decoder
+                    .field(node, SourceMember::Translation, context)?
+                    .unwrap();
+                assert_eq!(decoder.fixed::<3>(translation, context)?, [1., 2., 3.]);
+                let node_extras = decoder.field(node, SourceMember::Extras, context)?.unwrap();
+                let raw_base = if context.primary_bytes().starts_with(b"glTF") {
+                    20
+                } else {
+                    0
+                };
+                for (id, expected, kind) in [
+                    (
+                        vendor,
+                        br#"[{"value":1},{"value":1},{"value":1}]"#.as_slice(),
+                        crate::json_syntax::ValueKind::Array,
+                    ),
+                    (
+                        extras,
+                        br#"{"nodes":[{}],"text":"\u4e2d"}"#.as_slice(),
+                        crate::json_syntax::ValueKind::Object,
+                    ),
+                    (
+                        extension,
+                        br#"{"nodes":[{}],"extras":[{"value":2}]}"#.as_slice(),
+                        crate::json_syntax::ValueKind::Object,
+                    ),
+                    (
+                        node_extras,
+                        br#"[{"value":3}]"#.as_slice(),
+                        crate::json_syntax::ValueKind::Array,
+                    ),
+                ] {
+                    let value = decoder.value(id);
+                    assert!(value.kind == kind);
+                    assert_eq!(&bytes[value.start..value.end], expected);
+                    assert_eq!(value.first_child, None);
+                    assert_eq!(value.child_count, 0);
+                    assert_eq!(decoder.children(id).count(), 0);
+                    let payload = source_map.payloads().iter().find(|payload| {
+                        payload.value_range.byte_offset == (raw_base + value.start) as u64
+                    });
+                    if id == vendor {
+                        assert!(payload.is_none());
+                    } else {
+                        let range = payload.unwrap().value_range;
+                        assert_eq!(range.byte_length, expected.len() as u64);
+                        let start = range.byte_offset as usize;
+                        assert_eq!(
+                            &context.primary_bytes()[start..start + expected.len()],
+                            expected,
+                        );
+                    }
+                }
+                let materials = decoder.field(0, SourceMember::Materials, context)?.unwrap();
+                let material =
+                    decoder.material(decoder.children(materials).next().unwrap(), context)?;
+                // Exercise the same retained IDs used by deferred extension decoding.
+                let sheen = decoder.sheen(material.sheen.unwrap(), context)?;
+                assert_eq!(sheen.color, [0.25, 0.5, 0.75]);
+                assert_eq!(sheen.roughness, 0.5);
+                let texture = material.normal_texture.unwrap();
+                let transform = decoder.transform(texture.transform.unwrap(), context)?;
+                assert_eq!(transform.offset, [1., 2.]);
+                assert_eq!(transform.scale, [2., 3.]);
+            }
         }
         Err(context.format_failure(GltfFailure::internal(INSPECTION_COMPLETED)))
     }
@@ -192,7 +306,21 @@ fn inspect_field_lookups(
         LookupCase::Repeated(_) => ESCAPED_NAME,
         LookupCase::MemberTags => MEMBER_TAGS,
         LookupCase::Projection(_) => PROJECTION_KEYS,
+        LookupCase::OpaqueRanges(_) => OPAQUE_RANGES,
     };
+    let encoded = matches!(case, LookupCase::OpaqueRanges(true)).then(|| {
+        let json_length = (bytes.len() + 3) & !3;
+        let mut encoded = Vec::new();
+        encoded.extend_from_slice(b"glTF");
+        encoded.extend_from_slice(&2_u32.to_le_bytes());
+        encoded.extend_from_slice(&u32::try_from(20 + json_length).unwrap().to_le_bytes());
+        encoded.extend_from_slice(&u32::try_from(json_length).unwrap().to_le_bytes());
+        encoded.extend_from_slice(b"JSON");
+        encoded.extend_from_slice(bytes);
+        encoded.resize(20 + json_length, b' ');
+        encoded
+    });
+    let document = encoded.as_deref().unwrap_or(bytes);
     let mut registry = RegistryBuilder::new();
     registry.register(InspectFieldLookups { observation, case })?;
     let request = registry.freeze(RegistryBuildLimits::default())?.plan(
@@ -210,8 +338,12 @@ fn inspect_field_lookups(
     )?;
     let failure = request
         .read_bytes(
-            AssetPath::new("repeated-field.gltf")?,
-            bytes,
+            AssetPath::new(if encoded.is_some() {
+                "field-ranges.glb"
+            } else {
+                "repeated-field.gltf"
+            })?,
+            document,
             ImportOperationControl::default(),
         )
         .expect_err("field lookup inspection stops before scene construction")
@@ -316,6 +448,39 @@ fn member_tags_preserve_key_ranges_order_unknowns_and_array_element_absence()
             && matches!(detail.value(), FormatFailureDetailValue::String(reason)
                 if reason.as_str() == INSPECTION_COMPLETED)
     }));
+    Ok(())
+}
+
+#[test]
+fn opaque_values_keep_exact_ranges_without_descendant_index_rows() -> Result<(), Box<dyn Error>> {
+    for is_glb in [false, true] {
+        let failure = inspect_field_lookups(
+            ResourceLimits::default(),
+            Arc::new(LookupObservation::default()),
+            LookupCase::OpaqueRanges(is_glb),
+        )?;
+        assert_eq!(
+            failure
+                .ledger()
+                .dimension(ImportDimension::Records)
+                .unwrap()
+                .attempted(),
+            29,
+            "all raw containers still contribute records despite index elision",
+        );
+        let ImportCause::Format(envelope) = failure.cause() else {
+            panic!(
+                "expected completed opaque-range inspection, got {:?}",
+                failure.cause()
+            );
+        };
+        assert_eq!(envelope.code(), GltfFailureCode::InternalInvariant.as_str());
+        assert!(envelope.details().iter().any(|detail| {
+            detail.key() == "reason"
+                && matches!(detail.value(), FormatFailureDetailValue::String(reason)
+                    if reason.as_str() == INSPECTION_COMPLETED)
+        }));
+    }
     Ok(())
 }
 

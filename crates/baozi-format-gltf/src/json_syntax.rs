@@ -84,7 +84,7 @@ pub(crate) struct IndexedValue {
     pub(crate) child_count: usize,
 }
 
-/// Structural rows retain fixed member tags; unknown values and strings keep borrowed raw ranges.
+/// Typed containers retain complete sibling chains; opaque values retain their raw root range.
 pub(crate) struct JsonIndex<'scope> {
     pub(crate) values: MeteredVec<'scope, IndexedValue>,
 }
@@ -132,8 +132,27 @@ struct JsonKey {
 }
 
 #[derive(Clone, Copy)]
+enum FrameIndex {
+    /// Retain this value and index its children.
+    Tree(ValueId),
+    /// Retain this value while scanning its children without index rows.
+    Range(ValueId),
+    /// Keep the real grammar frame below a range-only value.
+    None,
+}
+
+impl FrameIndex {
+    fn value_id(self) -> Option<ValueId> {
+        match self {
+            Self::Tree(id) | Self::Range(id) => Some(id),
+            Self::None => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct JsonFrame {
-    value_id: ValueId,
+    index: FrameIndex,
     state: FrameState,
     key_start: usize,
     raw_start: usize,
@@ -671,38 +690,65 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
             Some(b'n') => ValueKind::Null,
             _ => ValueKind::Number,
         };
-        let value_id = self.index.values.len();
-        ctx.push(
-            &mut self.index.values,
-            IndexedValue {
-                kind,
-                start: raw_start,
-                end: raw_start,
-                key_start: parent.map_or(0, |frame| frame.member_key_start),
-                key_end: parent.map_or(0, |frame| frame.member_key_end),
-                member: parent.and_then(|frame| frame.member),
-                first_child: None,
-                last_child: None,
-                next_sibling: None,
-                child_count: 0,
-            },
-        )?;
-        if let Some(parent) = parent {
-            let previous = self.index.values.as_slice()[parent.value_id].last_child;
-            if let Some(previous) = previous {
-                self.index.values.as_mut_slice()[previous].next_sibling = Some(value_id);
+        let index = if parent.is_none_or(|frame| matches!(frame.index, FrameIndex::Tree(_))) {
+            let value_id = self.index.values.len();
+            ctx.push(
+                &mut self.index.values,
+                IndexedValue {
+                    kind,
+                    start: raw_start,
+                    end: raw_start,
+                    key_start: parent.map_or(0, |frame| frame.member_key_start),
+                    key_end: parent.map_or(0, |frame| frame.member_key_end),
+                    member: parent.and_then(|frame| frame.member),
+                    first_child: None,
+                    last_child: None,
+                    next_sibling: None,
+                    child_count: 0,
+                },
+            )?;
+            if let Some(JsonFrame {
+                index: FrameIndex::Tree(parent_id),
+                ..
+            }) = parent
+            {
+                let previous = self.index.values.as_slice()[parent_id].last_child;
+                if let Some(previous) = previous {
+                    self.index.values.as_mut_slice()[previous].next_sibling = Some(value_id);
+                }
+                let entry = &mut self.index.values.as_mut_slice()[parent_id];
+                entry.first_child.get_or_insert(value_id);
+                entry.last_child = Some(value_id);
+                entry.child_count += 1;
             }
-            let entry = &mut self.index.values.as_mut_slice()[parent.value_id];
-            entry.first_child.get_or_insert(value_id);
-            entry.last_child = Some(value_id);
-            entry.child_count += 1;
-        }
+            let raw_only = matches!(source, SourceContext::Payload { .. })
+                || parent.is_some_and(|frame| {
+                    frame.member.is_none()
+                        && matches!(
+                            frame.source,
+                            SourceContext::Entity {
+                                id: SourceEntityId {
+                                    kind: SourceEntityKind::Document,
+                                    ..
+                                },
+                                ..
+                            }
+                        )
+                });
+            if raw_only {
+                FrameIndex::Range(value_id)
+            } else {
+                FrameIndex::Tree(value_id)
+            }
+        } else {
+            FrameIndex::None
+        };
         match self.peek() {
             Some(b'{') => {
-                return self.open_container(FrameState::ObjectKeyOrEnd, source, value_id, ctx);
+                return self.open_container(FrameState::ObjectKeyOrEnd, source, index, ctx);
             }
             Some(b'[') => {
-                return self.open_container(FrameState::ArrayValueOrEnd, source, value_id, ctx);
+                return self.open_container(FrameState::ArrayValueOrEnd, source, index, ctx);
             }
             Some(b'"') => self.scan_string(ctx).map(|_| ()),
             Some(b't') => self.scan_literal(b"true", ctx),
@@ -734,7 +780,9 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                 ctx,
             ),
         }?;
-        self.index.values.as_mut_slice()[value_id].end = self.cursor;
+        if let Some(value_id) = index.value_id() {
+            self.index.values.as_mut_slice()[value_id].end = self.cursor;
+        }
         self.finish_source_range(source, raw_start, ctx)
     }
 
@@ -1127,7 +1175,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
         &mut self,
         state: FrameState,
         source: SourceContext,
-        value_id: ValueId,
+        index: FrameIndex,
         ctx: &mut ParseContext<'scope, '_>,
     ) -> ScanResult<()> {
         let depth = self
@@ -1163,7 +1211,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
         ctx.push(
             &mut self.frames,
             JsonFrame {
-                value_id,
+                index,
                 state,
                 key_start: self.keys.len(),
                 raw_start: self.cursor,
@@ -1214,7 +1262,9 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
             self.keys.truncate(closed.key_start);
         }
         self.finish_source_range(closed.source, closed.raw_start, ctx)?;
-        self.index.values.as_mut_slice()[closed.value_id].end = self.cursor;
+        if let Some(value_id) = closed.index.value_id() {
+            self.index.values.as_mut_slice()[value_id].end = self.cursor;
+        }
         if self.frames.is_empty() {
             self.root_end = Some(self.cursor);
         }

@@ -1,6 +1,9 @@
-use super::SCAN_CHUNK_BYTES;
 use super::tests::{admission_plan, glb};
-use baozi_import::{ImportCause, ImportDimension, ImportOperationControl, ScopeAbortCause};
+use super::{MAX_JSON_NESTING_DEPTH, SCAN_CHUNK_BYTES};
+use crate::GltfFailureCode;
+use baozi_import::{
+    FormatFailureDetailValue, ImportCause, ImportDimension, ImportOperationControl, ScopeAbortCause,
+};
 use baozi_io::AssetPath;
 use baozi_operation::{CancellationOrigin, CancellationSignal, ControlCause};
 use std::error::Error;
@@ -30,7 +33,9 @@ impl CancellationSignal for AdmissionCancellation {
 #[test]
 fn long_decoded_keys_cancel_during_real_admission() -> TestResult {
     let prefix = "a".repeat(SCAN_CHUNK_BYTES * 8);
-    let json = format!(r#"{{"{prefix}🦀a":0,"{prefix}\uD83E\uDD80b":{{"{prefix}🦀a":1}}}}"#);
+    let json = format!(
+        r#"{{"vendor":[{{"{prefix}🦀a":0,"{prefix}\uD83E\uDD80b":{{"{prefix}🦀a":1}}}}]}}"#
+    );
     for is_glb in [false, true] {
         let bytes = if is_glb {
             glb(json.as_bytes())
@@ -76,6 +81,7 @@ fn long_decoded_keys_cancel_during_real_admission() -> TestResult {
             assert_eq!(failure.ledger().committed_scene_publications(), 0);
             if let Some(cancel_on) = cancel_on {
                 assert!(!inspected.load(Ordering::SeqCst));
+                assert!(decode.attempted() > SCAN_CHUNK_BYTES as u64);
                 assert_eq!(polls.load(Ordering::SeqCst), cancel_on);
                 assert!(matches!(
                     failure.cause(),
@@ -90,6 +96,97 @@ fn long_decoded_keys_cancel_during_real_admission() -> TestResult {
                 let count = polls.load(Ordering::SeqCst);
                 assert!(count > 2);
                 cancel_on = Some(count / 2);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn opaque_descendants_keep_original_admission_errors() -> TestResult {
+    let depth = format!(
+        r#"{{"vendor":[{}0{}]}}"#,
+        "[".repeat(MAX_JSON_NESTING_DEPTH),
+        "]".repeat(MAX_JSON_NESTING_DEPTH),
+    );
+    for (json, expected) in [
+        (
+            br#"{"vendor":[{"a":1,"\u0061":2}]}"#.to_vec(),
+            Some((
+                GltfFailureCode::InvalidDocument,
+                "json-object-key",
+                br#""\u0061""#.as_slice(),
+            )),
+        ),
+        (
+            b"{\"extras\":[{\"text\":\"\xff\"}]}".to_vec(),
+            Some((
+                GltfFailureCode::InvalidUtf8,
+                "json-document",
+                b"\xff".as_slice(),
+            )),
+        ),
+        (
+            br#"{"extensions":{"VENDOR_data":[{"value":01}]}}"#.to_vec(),
+            Some((
+                GltfFailureCode::InvalidDocument,
+                "json-number",
+                b"1".as_slice(),
+            )),
+        ),
+        (depth.into_bytes(), None),
+    ] {
+        for is_glb in [false, true] {
+            let bytes = if is_glb { glb(&json) } else { json.clone() };
+            let inspected = Arc::new(AtomicBool::new(false));
+            let plan = admission_plan(|_, _| {}, Arc::clone(&inspected))?;
+            let failure = plan
+                .read_bytes(
+                    AssetPath::new(if is_glb {
+                        "opaque-error.glb"
+                    } else {
+                        "opaque-error.gltf"
+                    })?,
+                    &bytes,
+                    ImportOperationControl::default(),
+                )
+                .expect_err("malformed opaque descendants must fail admission")
+                .into_operation_failure()?;
+            assert!(!inspected.load(Ordering::SeqCst));
+            assert_eq!(failure.ledger().current_live_bytes(), 0);
+            assert_eq!(failure.ledger().active_reservations(), 0);
+            assert_eq!(failure.ledger().committed_scene_publications(), 0);
+            if let Some((code, subject, marker)) = expected {
+                let ImportCause::Format(envelope) = failure.cause() else {
+                    panic!("expected an opaque syntax error, got {:?}", failure.cause());
+                };
+                assert_eq!(envelope.code(), code.as_str());
+                assert!(envelope.details().iter().any(|detail| {
+                    detail.key() == "subject"
+                        && matches!(detail.value(), FormatFailureDetailValue::String(value)
+                            if value.as_str() == subject)
+                }));
+                let offset = json
+                    .windows(marker.len())
+                    .rposition(|bytes| bytes == marker)
+                    .unwrap();
+                for (key, expected) in [
+                    ("byte_offset", offset + if is_glb { 20 } else { 0 }),
+                    ("byte_length", marker.len()),
+                ] {
+                    assert!(envelope.details().iter().any(|detail| {
+                        detail.key() == key
+                            && matches!(detail.value(), FormatFailureDetailValue::Unsigned(value)
+                                if value == expected as u64)
+                    }));
+                }
+            } else {
+                assert!(matches!(
+                    failure.cause(),
+                    ImportCause::Scope(abort)
+                        if matches!(abort.cause(), ScopeAbortCause::ResourceLimit { resource, limit }
+                            if *resource == "gltf-json-nesting-depth" && *limit == MAX_JSON_NESTING_DEPTH as u64)
+                ));
             }
         }
     }
