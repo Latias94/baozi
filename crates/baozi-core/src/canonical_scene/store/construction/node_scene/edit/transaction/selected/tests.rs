@@ -184,19 +184,13 @@ fn run(
         direct_scene_edit_operation(scene, OperationControl::default());
     let mut mappings = operation
         .with_action_execution(|execution| {
-            SceneGeometryPlanStorage::try_new(
-                execution,
-                policy.phase,
-                policy.scratch_dimension,
-                edits.len(),
-            )
+            SceneGeometryPlanStorage::try_new(execution, policy.scratch_dimension, edits.len())
         })
         .unwrap();
     let mut secondary = operation
         .with_action_execution(|execution| {
             SceneGeometryPlanStorage::try_new(
                 execution,
-                policy.phase,
                 policy.scratch_dimension,
                 usize::from(replan),
             )
@@ -206,7 +200,6 @@ fn run(
         .with_action_execution(|execution| {
             SceneGeometryPlanStorage::try_new(
                 execution,
-                policy.phase,
                 policy.scratch_dimension,
                 usize::from(replan),
             )
@@ -219,12 +212,7 @@ fn run(
         OptionsDigest::sha256([91; 32]),
         SceneValidationLimits::default(),
     );
-    let candidate = match build_direct_scene_edit(
-        transaction,
-        &mut operation,
-        policy.phase,
-        evidence_dimension,
-    ) {
+    let candidate = match build_direct_scene_edit(transaction, &mut operation, evidence_dimension) {
         Ok(candidate) => {
             assert!(expected_rejection.is_none());
             candidate
@@ -349,12 +337,7 @@ fn evidence_writer_charges_actual_typed_rows_and_preserves_cancelled_copy_prefix
         );
         let mut mappings = operation
             .with_action_execution(|execution| {
-                SceneGeometryPlanStorage::try_new(
-                    execution,
-                    policy.phase,
-                    policy.scratch_dimension,
-                    edits.len(),
-                )
+                SceneGeometryPlanStorage::try_new(execution, policy.scratch_dimension, edits.len())
             })
             .unwrap();
         let built = operation
@@ -384,7 +367,6 @@ fn evidence_writer_charges_actual_typed_rows_and_preserves_cancelled_copy_prefix
                 built.storage,
                 built.facts,
                 built.source_generation,
-                policy.phase,
                 evidence_dimension,
             )
         });
@@ -853,12 +835,7 @@ fn selected_construction_and_new_profile_share_the_exact_core_work_ceiling() {
             direct_scene_edit_operation(&input, OperationControl::default());
         let mut mappings = operation
             .with_action_execution(|execution| {
-                SceneGeometryPlanStorage::try_new(
-                    execution,
-                    policy.phase,
-                    policy.scratch_dimension,
-                    edits.len(),
-                )
+                SceneGeometryPlanStorage::try_new(execution, policy.scratch_dimension, edits.len())
             })
             .unwrap();
         let result =
@@ -938,12 +915,7 @@ fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
                 evidence_dimension,
                 DimensionPolicy::reservable_bytes(8 << 20, 8 << 20, 0),
             )?;
-            SceneGeometryPlanStorage::try_new(
-                execution,
-                policy.phase,
-                policy.scratch_dimension,
-                edits.len(),
-            )
+            SceneGeometryPlanStorage::try_new(execution, policy.scratch_dimension, edits.len())
         })
         .unwrap();
     let result = build_direct_scene_edit(
@@ -955,16 +927,19 @@ fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
             SceneValidationLimits::default(),
         ),
         &mut operation,
-        policy.phase,
         evidence_dimension,
     );
     let cause = match result {
         Ok(_) => panic!("evidence backing must fit its admitted byte role"),
         Err(cause) => cause,
     };
-    assert!(
-        matches!(cause, SceneEditRejection::Runtime(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded { dimension, .. })) if dimension == evidence_dimension)
-    );
+    assert!(matches!(
+        cause,
+        SceneEditRejection::Runtime(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
+            dimension: TestDimension::OutcomeEvidence,
+            ..
+        }))
+    ));
     drop(mappings);
     let completed = operation
         .finish_without_output(Some(cause.stable_code()), final_progress())
@@ -1032,12 +1007,7 @@ fn final_cancellation_drops_retained_remaps_before_the_terminal_snapshot() {
     );
     let mut mappings = operation
         .with_action_execution(|execution| {
-            SceneGeometryPlanStorage::try_new(
-                execution,
-                policy.phase,
-                policy.scratch_dimension,
-                edits.len(),
-            )
+            SceneGeometryPlanStorage::try_new(execution, policy.scratch_dimension, edits.len())
         })
         .unwrap();
     let candidate = build_direct_scene_edit(
@@ -1049,7 +1019,6 @@ fn final_cancellation_drops_retained_remaps_before_the_terminal_snapshot() {
             SceneValidationLimits::default(),
         ),
         &mut operation,
-        policy.phase,
         evidence_dimension,
     )
     .unwrap();

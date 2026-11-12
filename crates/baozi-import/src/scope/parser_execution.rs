@@ -11,7 +11,6 @@ type FailureStorage<'b, 'op> = StoreFailureStorage<
     ImportOperationOwner,
     ImportProgressPhase,
     ImportProgressUnit,
-    ImportLedgerPhase,
     ImportDimension,
 >;
 
@@ -68,7 +67,6 @@ impl<'borrow, 'op, 'session> ParseServices<'borrow, 'op, 'session> {
             ImportOperationOwner,
             ImportProgressPhase,
             ImportProgressUnit,
-            ImportLedgerPhase,
             ImportDimension,
         >,
         views: &'borrow ParseViews<'borrow, 'session>,
@@ -301,10 +299,9 @@ impl<'b, 'op> FormatFailureHost<'b, 'op> {
         bytes: u64,
         allocations: u64,
     ) -> Result<ImportStoreReservation, ScopeAbortCause> {
-        let (phase, dimension) = class.accounting();
+        let dimension = class.dimension();
         ImportStoreReservation::reserve_failure_storage(
             &mut self.storage,
-            phase,
             dimension,
             bytes,
             allocations,

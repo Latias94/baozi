@@ -378,16 +378,15 @@ impl<'a> SceneEditTransaction<'a> {
         }
     }
 
-    fn build<O, PP, U, P, D>(
+    fn build<O, PP, U, D>(
         mut self,
-        semantic: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
+        semantic: &mut StoreOutputExecution<'_, O, PP, U, D>,
     ) -> Result<BuiltSceneEdit<'a>, SceneEditRejection<D>>
     where
         O: OperationOwner,
         PP: ProgressPhase,
         U: ProgressUnit,
-        P: Copy + Ord + Debug + Send + Sync + 'static,
-        D: Copy + Ord + Debug + Send + Sync + 'static,
+        D: Copy + Debug + Send + Sync + 'static,
     {
         let input = self.input;
         semantic.tighten_remaining_work(self.limits.max_work())?;
@@ -444,18 +443,16 @@ impl<'a> SceneEditTransaction<'a> {
 }
 
 /// Builds the actual tables and retained evidence on the original source-bound operation.
-pub fn build_direct_scene_edit<O, PP, U, P, D>(
+pub fn build_direct_scene_edit<O, PP, U, D>(
     transaction: SceneEditTransaction<'_>,
-    operation: &mut DirectStoreOperation<O, PP, U, P, D>,
-    evidence_phase: P,
-    evidence_dimension: D,
+    operation: &mut DirectStoreOperation<O, PP, U, D>,
+    evidence_dimension: usize,
 ) -> Result<SceneEditCandidate, SceneEditRejection<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    P: Copy + Ord + Debug + Send + Sync + 'static,
-    D: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Debug + Send + Sync + 'static,
 {
     let source = transaction.input.as_node_scene().lineage();
     let built =
@@ -466,7 +463,6 @@ where
             built.storage,
             built.facts,
             built.source_generation,
-            evidence_phase,
             evidence_dimension,
         )
     })?;
@@ -483,13 +479,12 @@ impl<D> From<StoreWorkError<D>> for SceneEditRejection<D> {
     }
 }
 
-impl<O, PP, U, P, D> TypedStorageBuildControl for StoreOutputExecution<'_, O, PP, U, P, D>
+impl<O, PP, U, D> TypedStorageBuildControl for StoreOutputExecution<'_, O, PP, U, D>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    P: Copy + Ord + Debug + Send + Sync + 'static,
-    D: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Debug + Send + Sync + 'static,
 {
     type Error = StoreRuntimeError<D>;
     fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {

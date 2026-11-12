@@ -6,56 +6,42 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum TestPhase {
-    Build,
-    Snapshot,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum TestDimension {
     ScratchBytes,
     RetainedBytes,
     Work,
 }
 
-type TestOperation =
-    DirectStoreOperation<TestOwner, TestProgress, TestUnit, TestPhase, TestDimension>;
+type TestOperation = DirectStoreOperation<TestOwner, TestProgress, TestUnit, TestDimension>;
 
 fn operation(
     control: OperationControl<TestProgress, TestUnit>,
 ) -> (
     crate::PhysicalStorageAccountFactory,
     TestOperation,
-    TestPhase,
-    TestDimension,
-    TestDimension,
+    usize,
+    usize,
 ) {
     let factory = test_factory();
-    let (operation, phase, bytes, work) = try_operation(control, &factory, 4096).unwrap();
-    (factory, operation, phase, bytes, work)
+    let (operation, bytes, work) = try_operation(control, &factory, 4096).unwrap();
+    (factory, operation, bytes, work)
 }
 
 fn try_operation(
     control: OperationControl<TestProgress, TestUnit>,
     factory: &crate::PhysicalStorageAccountFactory,
     retained_byte_limit: u64,
-) -> Result<
-    (TestOperation, TestPhase, TestDimension, TestDimension),
-    StoreRuntimeError<TestDimension>,
-> {
-    let phase = TestPhase::Build;
-    let bytes = TestDimension::ScratchBytes;
-    let work = TestDimension::Work;
+) -> Result<(TestOperation, usize, usize), StoreRuntimeError<TestDimension>> {
+    let bytes = TestDimension::ScratchBytes as usize;
+    let work = TestDimension::Work as usize;
     let operation = TestOperation::try_new(
         control,
         limits(retained_byte_limit),
-        &[TestPhase::Build, TestPhase::Snapshot],
         test_account(factory),
         RetainedStoreSharePlan::new(work, work),
         policy(),
-        TestPhase::Snapshot,
     )?;
-    Ok((operation, phase, bytes, work))
+    Ok((operation, bytes, work))
 }
 
 fn limits(retained_byte_limit: u64) -> LedgerLimits<TestDimension> {
@@ -71,17 +57,17 @@ fn limits(retained_byte_limit: u64) -> LedgerLimits<TestDimension> {
                 DimensionPolicy::reservable_bytes(4096, 4096, retained_byte_limit),
             ),
             (TestDimension::Work, DimensionPolicy::counter(128, 128)),
-        ],
+        ]
+        .into_iter(),
     )
     .unwrap()
 }
 
-fn policy() -> StoreExecutionPolicy<TestPhase, TestDimension> {
+fn policy() -> StoreExecutionPolicy {
     StoreExecutionPolicy {
-        phase: TestPhase::Build,
-        work_dimension: TestDimension::Work,
-        scratch_dimension: TestDimension::ScratchBytes,
-        retained_dimension: TestDimension::RetainedBytes,
+        work_dimension: TestDimension::Work as usize,
+        scratch_dimension: TestDimension::ScratchBytes as usize,
+        retained_dimension: TestDimension::RetainedBytes as usize,
         semantic_bytes_dimension: None,
     }
 }
@@ -93,11 +79,9 @@ fn derived_operation(
     TestOperation::try_new_derived(
         control,
         limits(4096),
-        &[TestPhase::Build, TestPhase::Snapshot],
         source,
-        RetainedStoreSharePlan::new(TestDimension::Work, TestDimension::Work),
+        RetainedStoreSharePlan::new(TestDimension::Work as usize, TestDimension::Work as usize),
         policy(),
-        TestPhase::Snapshot,
     )
     .unwrap()
 }
@@ -108,7 +92,7 @@ fn progress() -> crate::FinalProgress<TestProgress, TestUnit> {
 
 #[test]
 fn narrowing_remaining_work_uses_the_original_counter_and_cannot_reopen_it() {
-    let (factory, mut operation, _, _, work) = operation(OperationControl::default());
+    let (factory, mut operation, _, work) = operation(OperationControl::default());
     let started = std::cell::Cell::new(0_u64);
     let actions = std::cell::Cell::new(0_u64);
     let result =
@@ -162,7 +146,7 @@ fn startup_admits_failure_storage_before_polling_cancellation() {
     let polls = Arc::new(AtomicUsize::new(0));
     let control =
         OperationControl::default().with_cancellation(AlreadyCancelled(Arc::clone(&polls)));
-    let (operation, _, bytes, _) = try_operation(control, &factory, 4096).unwrap();
+    let (operation, bytes, _) = try_operation(control, &factory, 4096).unwrap();
     assert_eq!(polls.load(Ordering::Relaxed), 0);
     let finished = operation
         .finish_output::<(), ()>(None, Some(17), progress(), || {
@@ -179,10 +163,11 @@ fn startup_admits_failure_storage_before_polling_cancellation() {
         finished
             .snapshot
             .as_ref()
-            .phase(TestPhase::Snapshot)
-            .is_some()
+            .dimension(bytes)
+            .unwrap()
+            .peak_live_bytes()
+            > 0
     );
-    assert!(finished.snapshot.as_ref().dimension(bytes).is_some());
     drop(finished);
     assert_eq!(factory.snapshot().live_accounts(), 0);
 }
@@ -191,7 +176,7 @@ fn startup_admits_failure_storage_before_polling_cancellation() {
 fn output_denial_precedes_generation_and_preserves_the_ledger_cause() {
     let factory = test_factory();
     let cancellation = crate::CancellationToken::new();
-    let (mut operation, _, _, work) = try_operation(
+    let (mut operation, _, work) = try_operation(
         OperationControl::default().with_cancellation(cancellation.clone()),
         &factory,
         0,
@@ -269,8 +254,7 @@ fn rejected_candidate_destruction_poison_returns_containment() {
     }
 
     let factory = test_factory();
-    let (mut operation, _, _, _) =
-        try_operation(OperationControl::default(), &factory, 4096).unwrap();
+    let (mut operation, _, _) = try_operation(OperationControl::default(), &factory, 4096).unwrap();
     let drops = Arc::new(AtomicUsize::new(0));
     let (candidate, origin) = operation
         .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
@@ -299,15 +283,15 @@ fn rejected_candidate_destruction_poison_returns_containment() {
 
 #[test]
 fn direct_startup_and_execution_need_no_retained_fallback_product() {
-    let (_factory, mut operation, _, _, work) = operation(OperationControl::default());
+    let (_factory, mut operation, _, work) = operation(OperationControl::default());
     let backing = operation.account().snapshot();
     assert!(backing.live_retained_bytes() > 0);
-    assert_eq!(backing.live_retained_allocations(), 2);
+    assert_eq!(backing.live_retained_allocations(), 1);
     let initial = operation.dimension_state(work).unwrap();
     let counters = operation
         .with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
-            let layout = execution.bind_group([work])?;
-            let value = execution.run_action(layout, [3], 3, || 17)?;
+            let positions = [work];
+            let value = execution.run_action(positions, [3], 3, || 17)?;
             assert_eq!(value, 17);
             execution.work_counters(work)
         })
@@ -318,14 +302,14 @@ fn direct_startup_and_execution_need_no_retained_fallback_product() {
     );
     assert_eq!(
         operation.account().snapshot().live_retained_allocations(),
-        2
+        1
     );
 }
 
 #[test]
 fn retained_copy_actions_count_batches_and_poll_at_the_weighted_source_frontier() {
     let cancellation = crate::CancellationToken::new();
-    let (_factory, mut operation, _, _, work) =
+    let (_factory, mut operation, _, work) =
         operation(OperationControl::default().with_cancellation(cancellation.clone()));
     let completed = std::cell::Cell::new(0_u64);
     let before = operation.account().snapshot();
@@ -378,29 +362,29 @@ fn retained_copy_actions_count_batches_and_poll_at_the_weighted_source_frontier(
 #[test]
 fn direct_execution_observes_cancellation_before_the_action() {
     let cancellation = crate::CancellationToken::new();
-    let (_factory, mut operation, _, _, work) =
+    let (_factory, mut operation, _, work) =
         operation(OperationControl::default().with_cancellation(cancellation.clone()));
     cancellation.cancel();
     let mut called = false;
     let result =
         operation.with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
-            let layout = execution.bind_group([work])?;
-            execution.run_action(layout, [1], 1, || called = true)
+            let positions = [work];
+            execution.run_action(positions, [1], 1, || called = true)
         });
     assert!(matches!(result, Err(StoreRuntimeError::Control(_))));
     assert!(!called);
     assert_eq!(
         operation.account().snapshot().live_retained_allocations(),
-        2
+        1
     );
 }
 
 #[test]
 fn direct_storage_uses_the_existing_physical_owner_after_execution_ends() {
-    let (factory, mut operation, phase, bytes, _) = operation(OperationControl::default());
+    let (factory, mut operation, bytes, _) = operation(OperationControl::default());
     let storage = operation
         .with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
-            execution.allocate_bytes(phase, bytes, 4)
+            execution.allocate_bytes(bytes, 4)
         })
         .unwrap();
     assert!(storage.as_ref().is_empty());
@@ -416,7 +400,7 @@ fn direct_storage_uses_the_existing_physical_owner_after_execution_ends() {
 #[test]
 fn direct_output_and_typed_snapshot_keep_the_original_account_until_the_last_owner() {
     for snapshot_first in [false, true] {
-        let (factory, mut operation, _, _, _) = operation(OperationControl::default());
+        let (factory, mut operation, _, _) = operation(OperationControl::default());
         let (candidate, origin) = operation
             .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
                 let candidate = execution
@@ -442,9 +426,7 @@ fn direct_output_and_typed_snapshot_keep_the_original_account_until_the_last_own
         assert_eq!(u64::from(finished.output.is_some()), 1);
         assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
         assert_eq!(finished.control_cause, None);
-        let snapshot: crate::retained::RetainedStorage<
-            crate::LedgerSnapshot<TestPhase, TestDimension>,
-        > = finished.snapshot;
+        let snapshot: crate::retained::RetainedStorage<crate::LedgerSnapshot> = finished.snapshot;
         let (candidate, generation, lineage) = finished.output.unwrap();
         assert_eq!(generation, 29);
         let output = (candidate, lineage);
@@ -471,7 +453,7 @@ fn consuming_failure_releases_terminal_storage_after_escaped_scratch() {
     }
 
     for unwind in [false, true] {
-        let (factory, mut operation, phase, bytes, _) = operation(OperationControl::default());
+        let (factory, mut operation, bytes, _) = operation(OperationControl::default());
         let origin = operation
             .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
                 Ok(execution.origin())
@@ -479,7 +461,7 @@ fn consuming_failure_releases_terminal_storage_after_escaped_scratch() {
             .unwrap();
         let scratch = operation
             .with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
-                execution.allocate_bytes(phase, bytes, 4)
+                execution.allocate_bytes(bytes, 4)
             })
             .unwrap();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -506,7 +488,7 @@ fn consuming_failure_releases_terminal_storage_after_escaped_scratch() {
 
 #[test]
 fn caught_extension_panic_rejects_a_previously_staged_candidate() {
-    let (factory, mut operation, _, _, work) = operation(OperationControl::default());
+    let (factory, mut operation, _, work) = operation(OperationControl::default());
     let origin = operation
         .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             Ok(execution.origin())
@@ -514,9 +496,11 @@ fn caught_extension_panic_rejects_a_previously_staged_candidate() {
         .unwrap();
     let result: Result<(), StoreRuntimeError<TestDimension>> =
         operation.with_exclusive_execution(|execution| {
-            let layout = execution.bind_group([work])?;
-            let caught = execution.run_extension(layout, [1], 1, || panic!("extension failed"))?;
-            assert!(matches!(caught, StoreExtensionResult::Panicked));
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                execution.run_action([work], [1], 1, || panic!("extension failed"))
+            }));
+            assert!(caught.is_err());
+            execution.settle_returned_callback();
             Ok(())
         });
     assert!(result.is_err());
@@ -540,7 +524,7 @@ fn caught_extension_panic_rejects_a_previously_staged_candidate() {
 
 #[test]
 fn derived_output_shares_the_original_storage_and_keeps_its_real_account_alive() {
-    let (factory, mut source, _, _, work) = operation(OperationControl::default());
+    let (factory, mut source, _, work) = operation(OperationControl::default());
     let (storage, origin) = source
         .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             let storage = execution
@@ -588,7 +572,7 @@ fn derived_output_shares_the_original_storage_and_keeps_its_real_account_alive()
 
 #[test]
 fn derived_output_rejects_another_publication_on_the_same_account_before_the_body() {
-    let (factory, mut source, _, _, _) = operation(OperationControl::default());
+    let (factory, mut source, _, _) = operation(OperationControl::default());
     let origin = source
         .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             Ok(execution.origin())
@@ -635,7 +619,7 @@ fn derived_output_rejects_another_publication_on_the_same_account_before_the_bod
 
 #[test]
 fn output_required_completion_still_rejects_a_missing_candidate_without_generation() {
-    let (factory, operation, _, _, _) = operation(OperationControl::default());
+    let (factory, operation, _, _) = operation(OperationControl::default());
     let generations = AtomicUsize::new(0);
     let finished = operation
         .finish_output::<(), ()>(None, None, progress(), || {
@@ -655,7 +639,7 @@ fn output_required_completion_still_rejects_a_missing_candidate_without_generati
 
 #[test]
 fn no_output_success_settles_action_work_and_retains_only_the_admitted_snapshot() {
-    let (factory, mut operation, _, _, work) = operation(OperationControl::default());
+    let (factory, mut operation, _, work) = operation(OperationControl::default());
     let initial = operation.dimension_state(work).unwrap();
     operation
         .with_action_execution::<_, StoreRuntimeError<TestDimension>>(|actions| {
@@ -678,7 +662,7 @@ fn no_output_success_settles_action_work_and_retains_only_the_admitted_snapshot(
 #[test]
 fn no_output_rejects_an_unfinished_action_and_a_swallowed_body_error() {
     for pending in [false, true] {
-        let (factory, mut operation, _, _, _) = operation(OperationControl::default());
+        let (factory, mut operation, _, _) = operation(OperationControl::default());
         let result =
             operation.with_action_execution::<_, StoreRuntimeError<TestDimension>>(|actions| {
                 if pending {
@@ -703,7 +687,7 @@ fn no_output_rejects_an_unfinished_action_and_a_swallowed_body_error() {
 #[test]
 fn no_output_preserves_a_swallowed_ledger_cause_over_requested_and_final_control() {
     let cancellation = crate::CancellationToken::new();
-    let (factory, mut operation, _, _, work) =
+    let (factory, mut operation, _, work) =
         operation(OperationControl::default().with_cancellation(cancellation.clone()));
     let result =
         operation.with_action_execution::<_, StoreRuntimeError<TestDimension>>(|actions| {
@@ -737,7 +721,7 @@ fn no_output_keeps_requested_failure_provisional_until_final_control() {
     for cancelled in [false, true] {
         let observed = Arc::new(AtomicUsize::new(0));
         let observer_calls = Arc::clone(&observed);
-        let (factory, operation, _, _, _) = operation(
+        let (factory, operation, _, _) = operation(
             OperationControl::default().with_progress_observer(move |_| {
                 observer_calls.fetch_add(1, Ordering::Relaxed);
                 if cancelled {

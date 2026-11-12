@@ -81,33 +81,29 @@ pub(crate) fn release_owned_storage<T>(lease: RetainedStorageLease, value: T) ->
 }
 
 /// The logical reservation and its corresponding admitted physical lease.
-type RetainedStorageAdmission<O, P, D> = (
-    crate::ledger::LiveReservation<O, P, D>,
-    RetainedStorageLease,
-);
+type RetainedStorageAdmission<O, D> = (crate::ledger::LiveReservation<O, D>, RetainedStorageLease);
 
 /// The split work owner uses the existing logical/physical admission and share executor.
 /// `admit_share` is a crate-owned numeric transaction, never an extension callback.
-pub(crate) fn reserve_exclusive_backing<O, P, D, W>(
-    storage: &mut crate::ledger::ExclusiveStorage<'_, O, P, D>,
+pub(crate) fn reserve_exclusive_backing<O, D, W>(
+    storage: &mut crate::ledger::ExclusiveStorage<'_, O, D>,
     account: &PhysicalStorageAccount,
-    phase: P,
-    dimension: D,
+
+    dimension: usize,
     bytes: u64,
     allocations: u64,
     admit_share: impl FnOnce() -> Result<W, RetainedWriterError<D>>,
-) -> Result<RetainedStorageAdmission<O, P, D>, RetainedWriterError<D>>
+) -> Result<RetainedStorageAdmission<O, D>, RetainedWriterError<D>>
 where
     O: OperationOwner,
-    P: Copy + Ord,
-    D: Copy + Ord + fmt::Debug,
+    D: Copy + fmt::Debug,
     W: AdmittedShareWork<D>,
 {
     let preflight = account
         .try_begin_account_preflight()
         .map_err(RetainedWriterError::AccountPoisoned)?;
     let reservation = storage
-        .reserve(phase, dimension, bytes)
+        .reserve(dimension, bytes)
         .map_err(RetainedWriterError::Ledger)?;
     let action = preflight
         .admit_action()

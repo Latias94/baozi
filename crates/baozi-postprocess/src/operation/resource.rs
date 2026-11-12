@@ -4,7 +4,7 @@ use baozi_operation::LedgerSnapshot;
 
 use baozi_operation::__retained_store_integration::authority::RetainedStorage;
 
-use super::{PostProcessDimension, PostProcessLedgerPhase};
+use super::PostProcessDimension;
 
 /// Bounded resource facts owned independently of the invocation and its local runtime.
 ///
@@ -20,16 +20,16 @@ impl PostProcessResourceEvidence {
     }
 
     pub(crate) fn from_snapshot(
-        snapshot: RetainedStorage<LedgerSnapshot<PostProcessLedgerPhase, PostProcessDimension>>,
+        snapshot: RetainedStorage<LedgerSnapshot>,
         scene_outputs: u64,
         evidence_members: u64,
     ) -> Self {
         let facts = snapshot.as_ref();
         let work = facts
-            .dimension(PostProcessDimension::Work)
+            .dimension(PostProcessDimension::Work as usize)
             .expect("the original work role exists");
         let scratch = facts
-            .dimension(PostProcessDimension::ScratchBytes)
+            .dimension(PostProcessDimension::ScratchBytes as usize)
             .expect("the original scratch role exists");
         let counters = [
             facts.current_live_bytes(),

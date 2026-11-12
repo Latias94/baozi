@@ -72,11 +72,12 @@ bind/attach assembly, fallback, encoded evidence root or detached publication pr
 cancellation, source precision, first trusted runtime cause and storage-first physical release
 remain part of the same completion contract.
 
-Accounting uses the internal `PostProcessLedgerPhase::{Planning, Validation, Publication}` and public
-`PostProcessDimension::{Work, ScratchBytes, SceneOutput, OutcomeEvidence}` on the original operation.
-Planning owns staging and mapping scratch; Validation owns output execution scratch and Scene output;
-Publication owns outcome evidence and the terminal snapshot. Both source-share work roles charge Work.
-The fixed dimensions appear directly in typed diagnostics.
+Accounting uses four fixed rows on the original operation, in
+`PostProcessDimension::{Work, ScratchBytes, SceneOutput, OutcomeEvidence}` order. Work records attempted
+and consumed actions, including both source-share work roles. ScratchBytes owns staging, mapping,
+execution scratch and the terminal snapshot; SceneOutput owns retained Scene storage; OutcomeEvidence
+owns retained outcome buffers. Internal calls use row positions, and typed diagnostics retain the
+public dimension labels.
 
 `PostProcessRunError::Invocation` owns the original `PostProcessInvocationCause`: limits
 (`LedgerLimitsError<PostProcessDimension>`), runtime (`StoreRuntimeError<PostProcessDimension>`)

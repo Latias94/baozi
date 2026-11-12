@@ -1,13 +1,12 @@
 use baozi_operation::__retained_store_integration::authority::{
-    DirectStoreOperation, RetainedStoreSharePlan, StoreExecutionPolicy,
+    DirectStoreOperation, RetainedStoreReservation, RetainedStoreSharePlan, StoreExecutionPolicy,
 };
 use baozi_operation::{
     CancellationOrigin, CancellationSignal, ControlCause, DimensionPolicy, FinalProgress,
-    LedgerCause, LedgerLimits, LiveReservation, OperationControl, OperationCoordinator,
-    OperationFinishError, OperationOwner, PhysicalStorageAccountFactory,
+    LedgerLimits, OperationControl, OperationOwner, PhysicalStorageAccountFactory,
     PhysicalStorageAccountFactoryLimits, PhysicalStorageAccountLimits, ProgressDecision,
-    ProgressEvent, ProgressObserver, ProgressPhase, ProgressUnit, PublicationCause,
-    StoreRuntimeError, StoreTerminalCause,
+    ProgressEvent, ProgressObserver, ProgressPhase, ProgressUnit, StoreRuntimeError,
+    StoreTerminalCause,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -49,24 +48,8 @@ enum Dimension {
     Work,
 }
 
-type Coordinator = OperationCoordinator<Owner, Phase, Phase, Unit, Dimension>;
-type Reservation = LiveReservation<Owner, Phase, Dimension>;
-type Direct = DirectStoreOperation<Owner, Phase, Unit, Phase, Dimension>;
-
-fn coordinator(control: OperationControl<Phase, Unit>) -> Coordinator {
-    let limits = LedgerLimits::new(
-        1024,
-        [
-            (
-                Dimension::Bytes,
-                DimensionPolicy::reservable_bytes(1024, 1024, 1024),
-            ),
-            (Dimension::Work, DimensionPolicy::counter(64, 64)),
-        ],
-    )
-    .expect("valid disposal test policy");
-    Coordinator::try_new(control, limits, &[Phase::Final]).expect("complete phase catalog")
-}
+type Reservation = RetainedStoreReservation<Owner, Dimension>;
+type Direct = DirectStoreOperation<Owner, Phase, Unit, Dimension>;
 
 fn direct_operation(control: OperationControl<Phase, Unit>) -> Direct {
     let account = PhysicalStorageAccountFactory::try_new(
@@ -85,20 +68,18 @@ fn direct_operation(control: OperationControl<Phase, Unit>) -> Direct {
                     DimensionPolicy::reservable_bytes(0, 0, 4096),
                 ),
                 (Dimension::Work, DimensionPolicy::counter(64, 64)),
-            ],
+            ]
+            .into_iter(),
         )
         .unwrap(),
-        &[Phase::Final],
         account,
-        RetainedStoreSharePlan::new(Dimension::Work, Dimension::Work),
+        RetainedStoreSharePlan::new(Dimension::Work as usize, Dimension::Work as usize),
         StoreExecutionPolicy {
-            phase: Phase::Final,
-            work_dimension: Dimension::Work,
-            scratch_dimension: Dimension::Bytes,
-            retained_dimension: Dimension::Bytes,
+            work_dimension: Dimension::Work as usize,
+            scratch_dimension: Dimension::Bytes as usize,
+            retained_dimension: Dimension::Bytes as usize,
             semantic_bytes_dimension: None,
         },
-        Phase::Final,
     )
     .unwrap()
 }
@@ -165,7 +146,9 @@ impl Drop for ReleasingObserver {
             .lock()
             .expect("callback reservation slot")
             .take();
-        drop(reservation);
+        if let Some(reservation) = reservation {
+            reservation.release_storage([0_u8; 64]);
+        }
         assert!(
             !self.panic_on_drop,
             "observer failed after releasing its storage"
@@ -253,33 +236,20 @@ fn finish_reports_typed_disposal_failure_after_attempting_both_extension_drops()
             drops: Arc::clone(&observer_drops),
         });
 
-    let mut coordinator = coordinator(control);
-    let expected_administrative_bytes = coordinator
-        .try_ledger_snapshot()
-        .expect("evidence before extension disposal")
-        .current_administrative_bytes();
-    let failure: OperationFinishError<Phase, Dimension> = coordinator
-        .finish()
-        .expect_err("finish must return the contained extension disposal failure");
+    let finished = direct_operation(control)
+        .finish_without_output(None, final_progress())
+        .unwrap();
     assert_eq!(
-        failure.cause(),
-        &PublicationCause::Control(ControlCause::CancellationSignalPanicked)
+        finished.control_cause,
+        Some(ControlCause::CancellationSignalPanicked)
     );
     assert_eq!(observer_drops.load(Ordering::SeqCst), 1);
     assert_eq!(cancellation_drops.load(Ordering::SeqCst), 1);
-    assert_eq!(events.load(Ordering::SeqCst), 0);
-    assert_eq!(polls.load(Ordering::SeqCst), 0);
-    let (cause, snapshot) = failure.into_parts();
-    assert_eq!(
-        cause,
-        PublicationCause::Control(ControlCause::CancellationSignalPanicked)
-    );
+    assert_eq!(events.load(Ordering::SeqCst), 1);
+    assert!(polls.load(Ordering::SeqCst) > 0);
+    let snapshot = finished.snapshot.as_ref();
     assert_eq!(snapshot.current_live_bytes(), 0);
     assert_eq!(snapshot.active_reservations(), 0);
-    assert_eq!(
-        snapshot.current_administrative_bytes(),
-        expected_administrative_bytes
-    );
 }
 
 #[test]
@@ -292,79 +262,43 @@ fn callback_owned_storage_is_released_before_success_or_failure_final_evidence()
             drops: Arc::clone(&drops),
             panic_on_drop,
         });
-        let mut coordinator = coordinator(control);
-        *reservation.lock().unwrap() = Some(
-            coordinator
-                .checkpoint()
-                .reserve(Phase::Final, Dimension::Bytes, 64)
-                .expect("callback-owned retained storage"),
-        );
-        let interim = coordinator.try_ledger_snapshot().unwrap();
-        assert_eq!(interim.current_live_bytes(), 64);
-
-        let snapshot = match coordinator.finish() {
-            Ok(snapshot) => {
-                assert!(!panic_on_drop);
-                snapshot
-            }
-            Err(failure) => {
-                assert!(panic_on_drop);
-                let (cause, snapshot) = failure.into_parts();
+        let mut operation = direct_operation(control);
+        let baseline = operation
+            .with_exclusive_execution::<_, StoreRuntimeError<Dimension>>(|context| {
+                let before = context
+                    .dimension_state(Dimension::Bytes as usize)?
+                    .live_bytes();
+                *reservation.lock().unwrap() = Some(context.services().reserve_retained(
+                    Dimension::Bytes as usize,
+                    64,
+                    1,
+                )?);
                 assert_eq!(
-                    cause,
-                    PublicationCause::Control(ControlCause::ObserverPanicked)
+                    context
+                        .dimension_state(Dimension::Bytes as usize)?
+                        .live_bytes(),
+                    before + 64
                 );
-                snapshot
-            }
-        };
+                Ok(before)
+            })
+            .unwrap();
+        let finished = operation
+            .finish_without_output(None, final_progress())
+            .unwrap();
+        assert_eq!(
+            finished.control_cause,
+            panic_on_drop.then_some(ControlCause::ObserverPanicked)
+        );
         assert_eq!(drops.load(Ordering::SeqCst), 1);
         assert!(reservation.lock().unwrap().is_none());
+        let snapshot = finished.snapshot.as_ref();
         assert_eq!(snapshot.current_live_bytes(), 0);
-        assert_eq!(snapshot.peak_live_bytes(), 64);
         assert_eq!(snapshot.active_reservations(), 0);
-        assert_eq!(
-            snapshot.current_administrative_bytes(),
-            interim.current_administrative_bytes()
-        );
-        assert_eq!(
-            snapshot
-                .dimension(Dimension::Bytes)
-                .unwrap()
-                .current_live_bytes(),
-            0
-        );
-        assert_eq!(
-            snapshot
-                .dimension(Dimension::Bytes)
-                .unwrap()
-                .peak_live_bytes(),
-            64
-        );
-        assert_eq!(
-            snapshot.phase(Phase::Final).unwrap().current_live_bytes(),
-            0
-        );
-    }
-}
 
-#[test]
-fn finish_preserves_ledger_failure_and_its_non_normalized_snapshot() {
-    let mut coordinator = coordinator(OperationControl::default());
-    let reservation = coordinator
-        .checkpoint()
-        .reserve(Phase::Final, Dimension::Bytes, 64)
-        .expect("independently retained live storage");
-    let failure: OperationFinishError<Phase, Dimension> = coordinator
-        .finish()
-        .expect_err("live storage cannot become a clean final snapshot");
-    assert_eq!(
-        failure.cause(),
-        &PublicationCause::Ledger(LedgerCause::LiveReservationsRemain { bytes: 64 })
-    );
-    assert_eq!(failure.snapshot().current_live_bytes(), 64);
-    assert_eq!(failure.snapshot().active_reservations(), 1);
-    drop(reservation);
-    assert_eq!(failure.snapshot().current_live_bytes(), 64);
+        let bytes = snapshot.dimension(Dimension::Bytes as usize).unwrap();
+        assert_eq!(bytes.current_live_bytes(), 0);
+        assert!(bytes.peak_live_bytes() >= baseline + 64);
+    }
 }
 
 #[test]
@@ -379,7 +313,7 @@ fn final_cancellation_preserves_the_ordinary_completed_prefix_without_output() {
     let mut operation = direct_operation(control);
     let initial = operation
         .with_action_execution::<_, StoreRuntimeError<Dimension>>(|actions| {
-            actions.work_counters(Dimension::Work)
+            actions.work_counters(Dimension::Work as usize)
         })
         .unwrap();
     operation
@@ -408,7 +342,7 @@ fn final_cancellation_preserves_the_ordinary_completed_prefix_without_output() {
     let work = finished
         .snapshot
         .as_ref()
-        .dimension(Dimension::Work)
+        .dimension(Dimension::Work as usize)
         .unwrap();
     assert_eq!(
         (work.attempted(), work.consumed()),

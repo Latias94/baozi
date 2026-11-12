@@ -116,11 +116,9 @@ pub(crate) fn open_asset(
         .get();
 
     // Admission polls control again after the pure bound query, before any opaque backend IO.
-    let layout = exec
-        .bind_group([ImportDimension::WorkUnits])
-        .map_err(|cause| cause.into_scope_abort_cause())?;
+    let group = [ImportDimension::WorkUnits];
     let opened = exec
-        .run_fallible_action(&layout, [bound], || {
+        .run_fallible_action(group, [bound], || {
             // Install cleanup ownership before work completion or any later fallible check.
             let opened = catch_unwind(AssertUnwindSafe(|| {
                 io.open(path).map(OpenedAssetOwner::new)

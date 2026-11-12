@@ -23,92 +23,66 @@ impl LedgerIdentity {
     }
 }
 
-pub(super) type SharedStorage<P, D> = Arc<Mutex<Option<LedgerState<P, D>>>>;
-pub(super) type WeakStorage<P, D> = std::sync::Weak<Mutex<Option<LedgerState<P, D>>>>;
-
-pub(super) fn phase_positions_are_valid<P>(
-    phases: &[PhaseEntry<P>],
-    phase_state_count: usize,
-    phase_staging_count: usize,
-) -> bool {
-    let phase_count = phases.len();
-    phase_count == phase_state_count
-        && phase_count == phase_staging_count
-        && (0..phase_count).all(|state_position| {
-            phases
-                .iter()
-                .filter(|entry| entry.state_position == state_position)
-                .count()
-                == 1
-        })
-}
+pub(super) type SharedStorage<D> = Arc<Mutex<Option<LedgerState<D>>>>;
+pub(super) type WeakStorage<D> = std::sync::Weak<Mutex<Option<LedgerState<D>>>>;
 
 #[derive(Debug)]
-pub(super) enum DynamicStorage<P, D> {
-    Inline(Option<LedgerState<P, D>>),
-    Shared(SharedStorage<P, D>),
+pub(super) enum DynamicStorage<D> {
+    Inline(Option<LedgerState<D>>),
+    Shared(SharedStorage<D>),
 }
 
-pub(super) enum StorageRead<'storage, P, D> {
-    Inline(&'storage LedgerState<P, D>),
-    Shared(StorageGuard<'storage, P, D>),
+pub(super) enum StorageRead<'storage, D> {
+    Inline(&'storage LedgerState<D>),
+    Shared(StorageGuard<'storage, D>),
 }
 
-pub(super) enum StorageWrite<'storage, P, D> {
-    Inline(&'storage mut LedgerState<P, D>),
-    Shared(StorageGuard<'storage, P, D>),
+pub(super) enum StorageWrite<'storage, D> {
+    Inline(&'storage mut LedgerState<D>),
+    Shared(StorageGuard<'storage, D>),
 }
 
-pub(super) struct StorageOwner<'storage, P, D>(pub(super) &'storage mut DynamicStorage<P, D>);
-pub(super) struct StorageRef<'storage, P, D>(pub(super) &'storage DynamicStorage<P, D>);
+pub(super) struct StorageOwner<'storage, D>(pub(super) &'storage mut DynamicStorage<D>);
+pub(super) struct StorageRef<'storage, D>(pub(super) &'storage DynamicStorage<D>);
 
-impl<P, D> StorageRef<'_, P, D> {
-    pub(super) fn read(&self) -> SelectedStorageRead<'_, P, D> {
+impl<D> StorageRef<'_, D> {
+    pub(super) fn read(&self) -> SelectedStorageRead<'_, D> {
         SelectedStorageRead(self.0.read())
     }
 }
 
-pub(super) struct SelectedStorageRead<'storage, P, D>(StorageRead<'storage, P, D>);
-pub(super) struct SelectedStorageWrite<'storage, P, D>(StorageWrite<'storage, P, D>);
+pub(super) struct SelectedStorageRead<'storage, D>(StorageRead<'storage, D>);
+pub(super) struct SelectedStorageWrite<'storage, D>(StorageWrite<'storage, D>);
 
-impl<P, D> StorageOwner<'_, P, D> {
-    #[cfg(test)]
-    pub(super) fn as_read(&self) -> StorageRef<'_, P, D> {
-        StorageRef(self.0)
-    }
-    pub(super) fn reborrow(&mut self) -> StorageOwner<'_, P, D> {
+impl<D> StorageOwner<'_, D> {
+    pub(super) fn reborrow(&mut self) -> StorageOwner<'_, D> {
         StorageOwner(self.0)
     }
-    pub(super) fn read(&self) -> SelectedStorageRead<'_, P, D> {
+    pub(super) fn read(&self) -> SelectedStorageRead<'_, D> {
         SelectedStorageRead(self.0.read())
     }
-    pub(super) fn write(&mut self) -> SelectedStorageWrite<'_, P, D> {
+    pub(super) fn write(&mut self) -> SelectedStorageWrite<'_, D> {
         SelectedStorageWrite(self.0.write())
     }
-    pub(super) fn shared(&self) -> Option<&SharedStorage<P, D>> {
+    pub(super) fn shared(&self) -> Option<&SharedStorage<D>> {
         self.0.shared()
     }
-    pub(super) fn ensure_shared(&mut self) -> Result<&SharedStorage<P, D>, LedgerEvidenceError> {
+    pub(super) fn ensure_shared(&mut self) -> Result<&SharedStorage<D>, LedgerEvidenceError> {
         self.0.ensure_shared()
     }
 }
 
-impl<P, D> SelectedStorageRead<'_, P, D> {
-    pub(super) fn phases(&self) -> &[PhaseEntry<P>] {
-        &self.0.phases
+impl<D> SelectedStorageRead<'_, D> {
+    pub(super) fn snapshot_staging_len(&self) -> usize {
+        self.0.dimension_snapshot_staging.len()
     }
-    pub(super) fn snapshot_staging_lengths(&self) -> (usize, usize) {
-        (
-            self.0.dimension_snapshot_staging.len(),
-            self.0.phase_snapshot_staging.len(),
-        )
-    }
+
     pub(super) fn view(&self) -> StorageView<'_, D> {
         self.0.view()
     }
 }
 
-impl<P, D> SelectedStorageWrite<'_, P, D> {
+impl<D> SelectedStorageWrite<'_, D> {
     pub(super) fn view(&self) -> StorageView<'_, D> {
         self.0.view()
     }
@@ -117,7 +91,7 @@ impl<P, D> SelectedStorageWrite<'_, P, D> {
     }
 }
 
-impl<P, D> Deref for SelectedStorageRead<'_, P, D> {
+impl<D> Deref for SelectedStorageRead<'_, D> {
     type Target = LedgerHeader;
 
     fn deref(&self) -> &Self::Target {
@@ -125,7 +99,7 @@ impl<P, D> Deref for SelectedStorageRead<'_, P, D> {
     }
 }
 
-impl<P, D> Deref for SelectedStorageWrite<'_, P, D> {
+impl<D> Deref for SelectedStorageWrite<'_, D> {
     type Target = LedgerHeader;
 
     fn deref(&self) -> &Self::Target {
@@ -133,20 +107,20 @@ impl<P, D> Deref for SelectedStorageWrite<'_, P, D> {
     }
 }
 
-impl<P, D> DerefMut for SelectedStorageWrite<'_, P, D> {
+impl<D> DerefMut for SelectedStorageWrite<'_, D> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.view_mut().header
     }
 }
 
-pub(super) struct StorageGuard<'storage, P, D>(MutexGuard<'storage, Option<LedgerState<P, D>>>);
+pub(super) struct StorageGuard<'storage, D>(MutexGuard<'storage, Option<LedgerState<D>>>);
 
-struct PromotionAdmission<'storage, P, D> {
-    source: &'storage mut Option<LedgerState<P, D>>,
+struct PromotionAdmission<'storage, D> {
+    source: &'storage mut Option<LedgerState<D>>,
     bytes: u64,
 }
 
-impl<P, D> Drop for PromotionAdmission<'_, P, D> {
+impl<D> Drop for PromotionAdmission<'_, D> {
     fn drop(&mut self) {
         if self.bytes != 0
             && let Some(state) = self.source.as_mut()
@@ -156,8 +130,8 @@ impl<P, D> Drop for PromotionAdmission<'_, P, D> {
     }
 }
 
-impl<P, D> Deref for StorageGuard<'_, P, D> {
-    type Target = LedgerState<P, D>;
+impl<D> Deref for StorageGuard<'_, D> {
+    type Target = LedgerState<D>;
 
     fn deref(&self) -> &Self::Target {
         self.0
@@ -166,7 +140,7 @@ impl<P, D> Deref for StorageGuard<'_, P, D> {
     }
 }
 
-impl<P, D> DerefMut for StorageGuard<'_, P, D> {
+impl<D> DerefMut for StorageGuard<'_, D> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.0
             .as_mut()
@@ -174,8 +148,8 @@ impl<P, D> DerefMut for StorageGuard<'_, P, D> {
     }
 }
 
-impl<P, D> Deref for StorageRead<'_, P, D> {
-    type Target = LedgerState<P, D>;
+impl<D> Deref for StorageRead<'_, D> {
+    type Target = LedgerState<D>;
 
     fn deref(&self) -> &Self::Target {
         match self {
@@ -185,8 +159,8 @@ impl<P, D> Deref for StorageRead<'_, P, D> {
     }
 }
 
-impl<P, D> Deref for StorageWrite<'_, P, D> {
-    type Target = LedgerState<P, D>;
+impl<D> Deref for StorageWrite<'_, D> {
+    type Target = LedgerState<D>;
 
     fn deref(&self) -> &Self::Target {
         match self {
@@ -196,7 +170,7 @@ impl<P, D> Deref for StorageWrite<'_, P, D> {
     }
 }
 
-impl<P, D> DerefMut for StorageWrite<'_, P, D> {
+impl<D> DerefMut for StorageWrite<'_, D> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         match self {
             Self::Inline(state) => state,
@@ -205,8 +179,8 @@ impl<P, D> DerefMut for StorageWrite<'_, P, D> {
     }
 }
 
-impl<P, D> DynamicStorage<P, D> {
-    pub(super) fn read(&self) -> StorageRead<'_, P, D> {
+impl<D> DynamicStorage<D> {
+    pub(super) fn read(&self) -> StorageRead<'_, D> {
         match self {
             Self::Inline(state) => StorageRead::Inline(
                 state
@@ -217,7 +191,7 @@ impl<P, D> DynamicStorage<P, D> {
         }
     }
 
-    pub(super) fn write(&mut self) -> StorageWrite<'_, P, D> {
+    pub(super) fn write(&mut self) -> StorageWrite<'_, D> {
         match self {
             Self::Inline(state) => StorageWrite::Inline(
                 state
@@ -228,25 +202,23 @@ impl<P, D> DynamicStorage<P, D> {
         }
     }
 
-    pub(super) fn shared(&self) -> Option<&SharedStorage<P, D>> {
+    pub(super) fn shared(&self) -> Option<&SharedStorage<D>> {
         match self {
             Self::Inline(_) => None,
             Self::Shared(state) => Some(state),
         }
     }
 
-    pub(super) fn ensure_shared(&mut self) -> Result<&SharedStorage<P, D>, LedgerEvidenceError> {
+    pub(super) fn ensure_shared(&mut self) -> Result<&SharedStorage<D>, LedgerEvidenceError> {
         if let Self::Inline(source) = self {
             let state = source
                 .as_ref()
                 .ok_or(LedgerEvidenceError::SnapshotShapeMismatch)?;
-            if !phase_catalog_shape_is_valid(state)
-                || state.dimensions.len() != state.dimension_snapshot_staging.len()
-            {
+            if state.dimensions.len() != state.dimension_snapshot_staging.len() {
                 return Err(LedgerEvidenceError::SnapshotShapeMismatch);
             }
             let bytes =
-                u64::try_from(size_of::<Mutex<Option<LedgerState<P, D>>>>()).map_err(|_| {
+                u64::try_from(size_of::<Mutex<Option<LedgerState<D>>>>()).map_err(|_| {
                     LedgerEvidenceError::Capacity {
                         purpose: LedgerEvidencePurpose::SharedStorage,
                         cause: CapacityPlanError::CapacityOverflow,
@@ -295,13 +267,11 @@ impl<P, D> DynamicStorage<P, D> {
 
 pub(super) struct StorageView<'storage, D> {
     pub(super) dimensions: &'storage [DimensionEntry<D>],
-    pub(super) phase_states: &'storage [PhaseState],
     pub(super) header: &'storage LedgerHeader,
 }
 
 pub(super) struct StorageViewMut<'storage, D> {
     pub(super) dimensions: &'storage mut [DimensionEntry<D>],
-    pub(super) phase_states: &'storage mut [PhaseState],
     pub(super) header: &'storage mut LedgerHeader,
 }
 
@@ -327,11 +297,10 @@ impl<D> DerefMut for StorageViewMut<'_, D> {
     }
 }
 
-impl<P, D> LedgerState<P, D> {
+impl<D> LedgerState<D> {
     pub(super) fn view(&self) -> StorageView<'_, D> {
         StorageView {
             dimensions: &self.dimensions,
-            phase_states: &self.phase_states,
             header: &self.header,
         }
     }
@@ -339,13 +308,12 @@ impl<P, D> LedgerState<P, D> {
     pub(super) fn view_mut(&mut self) -> StorageViewMut<'_, D> {
         StorageViewMut {
             dimensions: &mut self.dimensions,
-            phase_states: &mut self.phase_states,
             header: &mut self.header,
         }
     }
 }
 
-impl<P, D> Deref for LedgerState<P, D> {
+impl<D> Deref for LedgerState<D> {
     type Target = LedgerHeader;
 
     fn deref(&self) -> &Self::Target {
@@ -353,15 +321,13 @@ impl<P, D> Deref for LedgerState<P, D> {
     }
 }
 
-impl<P, D> DerefMut for LedgerState<P, D> {
+impl<D> DerefMut for LedgerState<D> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.header
     }
 }
 
-pub(super) fn lock_storage<P, D>(
-    state: &Mutex<Option<LedgerState<P, D>>>,
-) -> StorageGuard<'_, P, D> {
+pub(super) fn lock_storage<D>(state: &Mutex<Option<LedgerState<D>>>) -> StorageGuard<'_, D> {
     StorageGuard(
         state
             .lock()

@@ -1,7 +1,6 @@
 use super::*;
 use crate::concrete_store::tests::{
-    TestDimension, TestOwner, TestPhase, TestProgress, TestUnit, direct_operation, test_account,
-    test_factory,
+    TestDimension, TestOwner, TestProgress, TestUnit, direct_operation, test_account, test_factory,
 };
 use crate::{CancellationSignal, CancellationToken, OperationControl, PhysicalStorageAccount};
 use std::convert::Infallible;
@@ -10,8 +9,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-type Execution<'a> =
-    StoreOutputExecution<'a, TestOwner, TestProgress, TestUnit, TestPhase, TestDimension>;
+type Execution<'a> = StoreOutputExecution<'a, TestOwner, TestProgress, TestUnit, TestDimension>;
 
 fn run_factory_case(
     work_limit: u64,

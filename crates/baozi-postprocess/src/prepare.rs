@@ -15,7 +15,6 @@ pub use options::{
 };
 pub use report::{GeometryPreparationReport, PreparedPrimitiveReport};
 
-use crate::operation::PostProcessLedgerPhase;
 use crate::operation::runtime::{REJECTION_CODE, ScratchVec};
 use crate::scene_edit::{
     EditCause, EditFailure, EditTerminal, PreparedEdit, build_changed, finish_changed,
@@ -472,8 +471,7 @@ fn execute_selected(
     let mappings = match operation.with_action_execution(|runtime| {
         baozi_core::__scene_integration::integration::SceneGeometryPlanStorage::try_new(
             runtime,
-            PostProcessLedgerPhase::Planning,
-            PostProcessDimension::ScratchBytes,
+            PostProcessDimension::ScratchBytes as usize,
             replacements.values().len(),
         )
     }) {

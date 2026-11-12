@@ -189,13 +189,20 @@ is a typed rejection. No fallback baseline, assembly or detached publication per
 Direct completion retires numerical retained attribution without releasing physical backing that
 still has an owner. It destroys the common ledger before returned owners can drop their weak
 attribution edges, and moves the originally admitted terminal snapshot backing into
-`RetainedStorage<LedgerSnapshot<...>>`. Postprocess copies its scalar observations into
-`PostProcessResourceEvidence`, retains the original key domain, and drops the snapshot owner
-immediately. Administrative byte values describe capture before release. An import report that retains its
-snapshot backing keeps that backing charged. Scene tables and selected target/Corner/Face evidence
-remain charged through their real owners independently of either resource projection. Inline Space
-facts allocate no evidence buffer. Final storage release precedes the corresponding physical refund
-regardless of Scene/report drop order.
+`RetainedStorage<LedgerSnapshot>`. The nongeneric snapshot owns the original dense dimension
+staging. Postprocess copies its ten scalar observations into `PostProcessResourceEvidence` and
+drops the snapshot owner immediately. Administrative byte values describe capture before release.
+An import report that retains its snapshot backing keeps that backing charged. Scene tables and
+selected target/Corner/Face evidence remain charged through their real owners independently of
+either resource projection. Inline Space facts allocate no evidence buffer. Final storage release
+precedes the corresponding physical refund regardless of Scene/report drop order.
+
+Logical attribution retains the original ledger identity, dimension position, byte envelope and
+retained status, without a numerical phase coordinate. Aggregate/dimension live and retained totals,
+including zero-byte reservation counts, still gate completion and rollback. This removes no
+physical owner, account/source eligibility check or payload-before-attribution destruction rule.
+Admission covers actual remaining metadata and the terminal dimension backing; removed phase
+capacity is not charged. Exact-limit acceptance follows the actual metadata sizes.
 
 Trusted integration adapters derive admission from the same existing `CapacityPlan` values consumed
 by allocation. Already-owned caller storage is admitted when ownership transfers into the library.

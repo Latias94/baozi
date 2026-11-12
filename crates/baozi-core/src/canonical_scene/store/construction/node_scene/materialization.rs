@@ -265,9 +265,9 @@ impl<'input> NodeSceneConstruction<'input> {
         Ok(Self { input, limits })
     }
 
-    pub(in crate::canonical_scene::store) fn materialize<O, PP, U, P, D>(
+    pub(in crate::canonical_scene::store) fn materialize<O, PP, U, D>(
         self,
-        execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
+        execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
         validation_phase: PP,
         validation_unit: U,
     ) -> Result<NodeSceneCandidate, SceneConstructionRejection<D>>
@@ -275,8 +275,7 @@ impl<'input> NodeSceneConstruction<'input> {
         O: OperationOwner,
         PP: ProgressPhase,
         U: ProgressUnit,
-        P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
-        D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+        D: Copy + fmt::Debug + Send + Sync + 'static,
     {
         self.materialize_inner(
             execution,
@@ -287,9 +286,9 @@ impl<'input> NodeSceneConstruction<'input> {
         )
     }
 
-    pub(super) fn materialize_inner<O, PP, U, P, D>(
+    pub(super) fn materialize_inner<O, PP, U, D>(
         self,
-        execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
+        execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
         validation_phase: PP,
         validation_unit: U,
         #[cfg(test)] faults: NodeSceneBuildFaults,
@@ -298,8 +297,7 @@ impl<'input> NodeSceneConstruction<'input> {
         O: OperationOwner,
         PP: ProgressPhase,
         U: ProgressUnit,
-        P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
-        D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+        D: Copy + fmt::Debug + Send + Sync + 'static,
     {
         let (tables, construction_work) = build_scene_tables(self.input, self.limits, execution)?;
         execution
@@ -378,17 +376,16 @@ where
 
 /// Each bound construction is consumed into its actual owner before the next dependent domain.
 /// Only the real forest compiler remains alive through its final source-map consumer.
-pub(super) fn build_scene_tables<O, PP, U, P, D>(
+pub(super) fn build_scene_tables<O, PP, U, D>(
     input: SceneAuthoringBatch<'_>,
     limits: SceneValidationLimits,
-    execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
+    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
 ) -> Result<(SceneTables, u64), SceneConstructionRejection<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
-    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+    D: Copy + fmt::Debug + Send + Sync + 'static,
 {
     let compiled = NodeConstruction::compile(
         input.nodes(),

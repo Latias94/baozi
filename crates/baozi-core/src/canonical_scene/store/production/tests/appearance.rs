@@ -23,7 +23,7 @@ use crate::appearance::{
 use crate::canonical_scene::store::construction::node_scene::SceneConstructionRejection;
 use crate::canonical_scene::store::construction::node_scene::appearance::retain_appearance;
 use crate::canonical_scene::store::construction::{
-    SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit, TestDimension, TestPhase,
+    SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit, TestDimension,
 };
 use crate::canonical_scene::store::typed_storage::appearance::build::{
     AppearanceStorageBuildError, AppearanceStoragePlan, validate_encoded_payload_limit,
@@ -143,7 +143,6 @@ type AppearanceOperation = DirectStoreOperation<
     SceneConstructionOwner,
     SceneConstructionPhase,
     SceneConstructionUnit,
-    TestPhase,
     TestDimension,
 >;
 
@@ -158,18 +157,17 @@ fn with_direct_execution<R>(
         &mut AppearanceOperation,
     ) -> Result<R, SceneConstructionRejection<TestDimension>>,
 ) -> Result<R, SceneConstructionRejection<TestDimension>> {
-    let dimension = TestDimension::SceneOutput;
-    let phase = TestPhase::Validation;
+    let dimension: usize = 0;
     let limits = LedgerLimits::new(
         u64::MAX,
         [(
-            dimension,
+            TestDimension::SceneOutput,
             DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX),
-        )],
+        )]
+        .into_iter(),
     )
     .unwrap();
     let policy = StoreExecutionPolicy {
-        phase,
         work_dimension: dimension,
         scratch_dimension: dimension,
         retained_dimension: dimension,
@@ -178,11 +176,9 @@ fn with_direct_execution<R>(
     let mut operation = AppearanceOperation::try_new(
         OperationControl::default(),
         limits,
-        &[phase],
         physical_account(factory, maximum),
         RetainedStoreSharePlan::new(dimension, dimension),
         policy,
-        phase,
     )
     .unwrap();
     let baseline = operation.account().snapshot();

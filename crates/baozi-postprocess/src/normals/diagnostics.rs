@@ -113,7 +113,7 @@ fn direct_action_executor_with_empty_actions_preserves_exact_work_snapshot() {
                     .with_action_execution::<_, StoreRuntimeError<PostProcessDimension>>(
                         |actions| {
                             let initial = actions
-                                .work_counters(PostProcessDimension::Work)
+                                .work_counters(PostProcessDimension::Work as usize)
                                 .expect("initial work state");
                             let start = Instant::now();
                             for _ in 0..ACTIONS {
@@ -124,7 +124,7 @@ fn direct_action_executor_with_empty_actions_preserves_exact_work_snapshot() {
                             let elapsed = start.elapsed().as_nanos();
                             actions.checkpoint()?;
                             let state = actions
-                                .work_counters(PostProcessDimension::Work)
+                                .work_counters(PostProcessDimension::Work as usize)
                                 .expect("completed work state");
                             assert_eq!(state.0, initial.0 + ACTIONS);
                             assert_eq!(state.1, initial.1 + ACTIONS);
@@ -142,7 +142,7 @@ fn direct_action_executor_with_empty_actions_preserves_exact_work_snapshot() {
         assert_eq!(facts.current_live_bytes(), 0);
         assert_eq!(facts.active_reservations(), 0);
         let terminal = facts
-            .dimension(PostProcessDimension::Work)
+            .dimension(PostProcessDimension::Work as usize)
             .expect("final ordinary work");
         assert_eq!(terminal.attempted(), state.0);
         assert_eq!(terminal.consumed(), state.1);

@@ -1,43 +1,41 @@
 use super::*;
 
-pub(crate) struct DirectOperation<O, P, PP, U, D>
+pub(crate) struct DirectOperation<O, PP, U, D>
 where
     O: OperationOwner,
-    P: Copy + Ord,
     PP: ProgressPhase,
     U: ProgressUnit,
-    D: Copy + Ord + fmt::Debug,
+    D: Copy + fmt::Debug,
 {
-    common: OperationInvocation<O, P, PP, U, D>,
+    common: OperationInvocation<O, PP, U, D>,
     account: PhysicalStorageAccount,
-    share_work: RetainedHandleSharePlan<D>,
+    share_work: RetainedHandleSharePlan,
 }
 
-pub(crate) struct DirectOperationFinished<T, G, P, D> {
+pub(crate) struct DirectOperationFinished<T, G> {
     pub(crate) output: Option<(T, G, super::super::StoreOutputLineage)>,
-    pub(crate) snapshot: crate::LedgerSnapshot<P, D>,
+    pub(crate) snapshot: crate::LedgerSnapshot,
     pub(crate) cause: Option<PreparationFailureCode>,
     pub(crate) control_cause: Option<ControlCause>,
 }
 
-impl<O, P, PP, U, D> DirectOperation<O, P, PP, U, D>
+impl<O, PP, U, D> DirectOperation<O, PP, U, D>
 where
     O: OperationOwner,
-    P: Copy + Ord,
     PP: ProgressPhase,
     U: ProgressUnit,
-    D: Copy + Ord + fmt::Debug,
+    D: Copy + fmt::Debug,
 {
     pub(crate) fn try_new(
         control: OperationControl<PP, U>,
         limits: LedgerLimits<D>,
-        phases: &[P],
+
         account: PhysicalStorageAccount,
-        share_work: RetainedHandleSharePlan<D>,
+        share_work: RetainedHandleSharePlan,
     ) -> Result<Self, LedgerCause<D>> {
         Ok(Self {
             common: OperationInvocation {
-                coordinator: OperationCoordinator::try_new(control, limits, phases)?,
+                coordinator: OperationCoordinator::try_new(control, limits)?,
                 lifecycle: InvocationLifecycle::new(CanonicalLineageAuthority::fresh()),
             },
             account,
@@ -48,12 +46,12 @@ where
     pub(crate) fn try_new_derived(
         control: OperationControl<PP, U>,
         limits: LedgerLimits<D>,
-        phases: &[P],
+
         source: &super::super::StoreOutputLineage,
-        share_work: RetainedHandleSharePlan<D>,
+        share_work: RetainedHandleSharePlan,
     ) -> Result<Self, RetainedWriterError<D>> {
         let mut common = OperationInvocation {
-            coordinator: OperationCoordinator::try_new(control, limits, phases)
+            coordinator: OperationCoordinator::try_new(control, limits)
                 .map_err(RetainedWriterError::Ledger)?,
             lifecycle: InvocationLifecycle::new(CanonicalLineageAuthority::fresh()),
         };
@@ -100,7 +98,7 @@ where
     }
 
     #[cfg(test)]
-    pub(crate) fn dimension(&self, dimension: D) -> Option<DimensionSnapshot> {
+    pub(crate) fn dimension(&self, dimension: usize) -> Option<DimensionSnapshot> {
         self.common
             .coordinator
             .retained_ledger()
@@ -165,7 +163,7 @@ where
 
     pub(crate) fn exclusive_parts(
         &mut self,
-    ) -> Result<ExclusiveOperationParts<'_, O, P, PP, U, D>, ExecutionError<D>> {
+    ) -> Result<ExclusiveOperationParts<'_, O, PP, U, D>, ExecutionError<D>> {
         self.common.preflight_exclusive()?;
         self.common
             .borrow_exclusive_parts(&self.account, self.share_work)
@@ -173,7 +171,7 @@ where
 
     pub(crate) fn service_parts(
         &mut self,
-    ) -> Result<ExclusiveOperationParts<'_, O, P, PP, U, D>, ExecutionError<D>> {
+    ) -> Result<ExclusiveOperationParts<'_, O, PP, U, D>, ExecutionError<D>> {
         check_service_state(
             &self.common.lifecycle.sticky_terminal_cause,
             &self.common.lifecycle.execution_state,
@@ -186,13 +184,10 @@ where
 
     pub(crate) fn admit_service_work<const N: usize>(
         &mut self,
-        dimensions: [D; N],
+        positions: [usize; N],
         amounts: [u64; N],
-        hints: [usize; N],
     ) -> Result<(), ExecutionError<D>> {
-        self.common
-            .view()
-            .admit_service_work(dimensions, amounts, hints)
+        self.common.view().admit_service_work(positions, amounts)
     }
 
     pub(crate) fn finish<T, G>(
@@ -201,7 +196,7 @@ where
         requested: Option<u32>,
         progress: FinalProgress<PP, U>,
         reserve_generation: Option<impl FnOnce() -> Result<G, u32>>,
-    ) -> Result<DirectOperationFinished<T, G, P, D>, FinalizationContainmentError> {
+    ) -> Result<DirectOperationFinished<T, G>, FinalizationContainmentError> {
         let mut guarded = scopeguard::guard(self, |mut owner| owner.discard_snapshot_backing());
         let owner = &mut *guarded;
         if let Some(code) = requested {
@@ -396,15 +391,15 @@ mod tests {
         let account = factory
             .try_create_account(crate::PhysicalStorageAccountLimits::new(u64::MAX, 128).unwrap())
             .unwrap();
-        let limits =
-            || LedgerLimits::new(4096, [(1_u8, DimensionPolicy::counter(16, 16))]).unwrap();
+        let limits = || {
+            LedgerLimits::new(4096, [(1_u8, DimensionPolicy::counter(16, 16))].into_iter()).unwrap()
+        };
         let progress = || FinalProgress::new(Progress, Progress, 1);
-        let source = DirectOperation::<Owner, _, Progress, Progress, _>::try_new(
+        let source = DirectOperation::<Owner, Progress, Progress, _>::try_new(
             OperationControl::default(),
             limits(),
-            &[1_u8],
             account,
-            RetainedHandleSharePlan::new(1, 1),
+            RetainedHandleSharePlan::new(0, 0),
         )
         .unwrap()
         .finish(Some(()), None, progress(), Some(|| Ok(7)))
@@ -413,12 +408,11 @@ mod tests {
         drop(source.snapshot);
         let requests = super::super::super::test_retained_set_id_requests();
         let shares = lineage.account().share_call_count();
-        let denied = DirectOperation::<Owner, _, Progress, Progress, _>::try_new_derived(
+        let denied = DirectOperation::<Owner, Progress, Progress, _>::try_new_derived(
             OperationControl::default(),
-            LedgerLimits::new(4096, [(1_u8, DimensionPolicy::counter(1, 1))]).unwrap(),
-            &[1_u8],
+            LedgerLimits::new(4096, [(1_u8, DimensionPolicy::counter(1, 1))].into_iter()).unwrap(),
             &lineage,
-            RetainedHandleSharePlan::new(1, 1),
+            RetainedHandleSharePlan::new(0, 0),
         );
         assert!(matches!(
             denied,
@@ -435,27 +429,25 @@ mod tests {
         );
         for _ in 0..2 {
             let mut derived =
-                DirectStoreOperation::<Owner, Progress, Progress, u8, u8>::try_new_derived(
+                DirectStoreOperation::<Owner, Progress, Progress, u8>::try_new_derived(
                     OperationControl::default(),
                     LedgerLimits::new(
                         4096,
                         [
                             (1, DimensionPolicy::counter(16, 16)),
                             (2, DimensionPolicy::reservable_bytes(16, 16, 4096)),
-                        ],
+                        ]
+                        .into_iter(),
                     )
                     .unwrap(),
-                    &[1_u8],
                     &lineage,
-                    RetainedStoreSharePlan::new(1, 1),
+                    RetainedStoreSharePlan::new(0, 0),
                     StoreExecutionPolicy {
-                        phase: 1,
-                        work_dimension: 1,
-                        scratch_dimension: 2,
-                        retained_dimension: 2,
+                        work_dimension: 0,
+                        scratch_dimension: 1,
+                        retained_dimension: 1,
                         semantic_bytes_dimension: None,
                     },
-                    1,
                 )
                 .unwrap();
             assert!(derived.account().is_same_account(lineage.account()));
@@ -465,7 +457,7 @@ mod tests {
             );
             let initial = derived
                 .with_action_execution::<_, StoreRuntimeError<u8>>(|actions| {
-                    actions.work_counters(1)
+                    actions.work_counters(0)
                 })
                 .unwrap();
             assert!(initial.0 >= 2);
@@ -474,7 +466,7 @@ mod tests {
             let finished = derived.finish_without_output(None, progress()).unwrap();
             assert!(finished.output.is_none());
             assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
-            let work = finished.snapshot.as_ref().dimension(1).unwrap();
+            let work = finished.snapshot.as_ref().dimension(0).unwrap();
             assert_eq!((work.attempted(), work.consumed()), (initial.0, initial.1));
             assert_eq!(
                 super::super::super::test_retained_set_id_requests(),
@@ -497,27 +489,25 @@ mod tests {
                     crate::PhysicalStorageAccountLimits::new(u64::MAX, 128).unwrap(),
                 )
                 .unwrap();
-            let mut operation = DirectStoreOperation::<Owner, Progress, Progress, u8, u8>::try_new(
+            let mut operation = DirectStoreOperation::<Owner, Progress, Progress, u8>::try_new(
                 OperationControl::default(),
                 LedgerLimits::new(
                     4096,
                     [
                         (1, DimensionPolicy::reservable_bytes(128, 128, 4096)),
                         (2, DimensionPolicy::counter(128, 128)),
-                    ],
+                    ]
+                    .into_iter(),
                 )
                 .unwrap(),
-                &[1],
                 account,
-                RetainedStoreSharePlan::new(2, 2),
+                RetainedStoreSharePlan::new(1, 1),
                 StoreExecutionPolicy {
-                    phase: 1,
-                    work_dimension: 2,
-                    scratch_dimension: 1,
-                    retained_dimension: 1,
+                    work_dimension: 1,
+                    scratch_dimension: 0,
+                    retained_dimension: 0,
                     semantic_bytes_dimension: None,
                 },
-                1,
             )
             .unwrap();
             let result = operation.with_action_execution::<_, StoreRuntimeError<u8>>(|actions| {
@@ -586,27 +576,25 @@ mod tests {
             account: account.share_after_test_admission().unwrap(),
             drops: Arc::clone(&drops),
         });
-        let operation = DirectStoreOperation::<Owner, Progress, Progress, u8, u8>::try_new(
+        let operation = DirectStoreOperation::<Owner, Progress, Progress, u8>::try_new(
             control,
             LedgerLimits::new(
                 4096,
                 [
                     (1, DimensionPolicy::reservable_bytes(128, 128, 4096)),
                     (2, DimensionPolicy::counter(128, 128)),
-                ],
+                ]
+                .into_iter(),
             )
             .unwrap(),
-            &[1],
             account,
-            RetainedStoreSharePlan::new(2, 2),
+            RetainedStoreSharePlan::new(1, 1),
             StoreExecutionPolicy {
-                phase: 1,
-                work_dimension: 2,
-                scratch_dimension: 1,
-                retained_dimension: 1,
+                work_dimension: 1,
+                scratch_dimension: 0,
+                retained_dimension: 0,
                 semantic_bytes_dimension: None,
             },
-            1,
         )
         .unwrap();
         let result =
@@ -636,19 +624,18 @@ mod tests {
             .unwrap();
             let limits = LedgerLimits::new(
                 4096,
-                [(1_u8, DimensionPolicy::reservable_bytes(8, 8, 4096))],
+                [(1_u8, DimensionPolicy::reservable_bytes(8, 8, 4096))].into_iter(),
             )
             .unwrap();
-            let mut owner = DirectOperation::<Owner, _, Progress, Progress, _>::try_new(
+            let mut owner = DirectOperation::<Owner, Progress, Progress, _>::try_new(
                 OperationControl::default(),
                 limits,
-                &[1_u8],
                 account,
-                RetainedHandleSharePlan::new(1, 1),
+                RetainedHandleSharePlan::new(0, 0),
             )
             .unwrap();
             let ledger = owner.common.coordinator.retained_ledger_mut();
-            let scratch = ledger.reserve(1, 1, 7).unwrap();
+            let scratch = ledger.reserve(0, 7).unwrap();
             let probe = ledger.test_shared_probe();
             assert!(probe.terminal_backing_capacity() > 0);
             let result = catch_unwind(AssertUnwindSafe(|| {

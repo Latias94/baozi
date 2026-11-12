@@ -364,12 +364,7 @@ fn ambiguous_candidate_handle_retains_its_actual_storage_after_terminal_drop() {
         identities
             .try_reserve(2, "test-ambiguous-identities", |bytes| {
                 store.with_root_execution(|exec| {
-                    reserve_retained_bytes(
-                        exec,
-                        ImportLedgerPhase::Detection,
-                        ImportDimension::ScratchBytes,
-                        bytes,
-                    )
+                    reserve_retained_bytes(exec, ImportDimension::ScratchBytes, bytes)
                 })
             })
             .unwrap();

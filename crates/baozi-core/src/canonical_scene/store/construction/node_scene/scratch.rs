@@ -73,14 +73,13 @@ pub(in crate::canonical_scene::store) struct SceneRelationScratch<'scratch> {
     pub(in crate::canonical_scene::store) animation: AnimationValidationScratch<'scratch>,
 }
 
-impl<O, P, D> ScopedSceneRelationScratch<RetainedStoreReservation<O, P, D>>
+impl<O, D> ScopedSceneRelationScratch<RetainedStoreReservation<O, D>>
 where
     O: OperationOwner,
-    P: Copy + Ord + Debug + Send + Sync + 'static,
-    D: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Debug + Send + Sync + 'static,
 {
     pub(in crate::canonical_scene::store) fn try_allocate<PP, U>(
-        execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
+        execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
         capacities: [CapacityPlan; 5],
     ) -> Result<Self, StoreRuntimeError<D>>
     where

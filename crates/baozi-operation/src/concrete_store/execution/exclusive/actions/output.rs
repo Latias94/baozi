@@ -31,11 +31,10 @@ pub struct StoreOutputExecution<
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
-    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+    D: Copy + fmt::Debug + Send + Sync + 'static,
 > {
-    actions: StoreActionExecution<'op, O, PP, U, P, D>,
-    policy: StoreExecutionPolicy<P, D>,
+    actions: StoreActionExecution<'op, O, PP, U, D>,
+    policy: StoreExecutionPolicy,
     source: Option<&'op StoreOutputLineage>,
     sticky: Option<StoreRuntimeError<D>>,
     origin: StoreOutputOrigin,
@@ -48,11 +47,10 @@ pub struct StoreOutputStorageBuildControl<
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
-    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+    D: Copy + fmt::Debug + Send + Sync + 'static,
 > {
     row: Option<ReservedProducerRow<'borrow, D>>,
-    ordinary: &'borrow mut ExecutionOrdinaryStorage<'op, O, P, PP, U, D>,
+    ordinary: &'borrow mut ExecutionOrdinaryStorage<'op, O, PP, U, D>,
     sticky: &'borrow mut Option<StoreRuntimeError<D>>,
     strings_remaining: u64,
     action_pending: bool,
@@ -62,9 +60,8 @@ impl<
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
-    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
-> StoreOutputStorageBuildControl<'_, '_, O, PP, U, P, D>
+    D: Copy + fmt::Debug + Send + Sync + 'static,
+> StoreOutputStorageBuildControl<'_, '_, O, PP, U, D>
 {
     fn reject(&mut self, cause: StoreRuntimeError<D>) -> StoreWorkError<D> {
         reject_output_work(self.ordinary.failure, self.sticky, cause)
@@ -130,9 +127,8 @@ impl<
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
-    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
-> StoreOutputExecution<'op, O, PP, U, P, D>
+    D: Copy + fmt::Debug + Send + Sync + 'static,
+> StoreOutputExecution<'op, O, PP, U, D>
 {
     pub fn origin(&self) -> StoreOutputOrigin {
         StoreOutputOrigin {
@@ -204,15 +200,12 @@ impl<
         if let Some(cause) = &self.sticky {
             return Err(StoreWorkError::from_runtime(cause.clone()));
         }
-        let layout = StoreInvocationLayout {
-            raw: self.actions.layout,
-            brand: PhantomData,
-            local: PhantomData,
-        };
-        let result =
-            self.actions
-                .context
-                .run_copy_unit(layout, &mut self.actions.pending, max_cost, action);
+        let result = self.actions.context.run_copy_unit(
+            self.actions.work_position,
+            &mut self.actions.pending,
+            max_cost,
+            action,
+        );
         self.preserve(result)
     }
 
@@ -228,9 +221,7 @@ impl<
         let Some(dimension) = self.policy.semantic_bytes_dimension else {
             return Ok(());
         };
-        let layout = self.actions.context.bind_group([dimension]);
-        let layout = self.preserve(layout)?;
-        let result = self.actions.context.charge_observed_bound(layout, [bytes]);
+        let result = self.actions.context.charge_observed([dimension], [bytes]);
         self.preserve(result)
     }
 
@@ -257,28 +248,24 @@ impl<
         &mut self,
         bytes: u64,
         allocations: u64,
-    ) -> Result<RetainedStoreReservation<O, P, D>, StoreWorkError<D>> {
+    ) -> Result<RetainedStoreReservation<O, D>, StoreWorkError<D>> {
         self.checkpoint()?;
         let result = if allocations == 0 {
-            self.actions.context.ordinary_storage().reserve(
-                self.policy.phase,
-                self.policy.scratch_dimension,
-                bytes,
-            )
+            self.actions
+                .context
+                .ordinary_storage()
+                .reserve(self.policy.scratch_dimension, bytes)
         } else {
-            self.actions.context.reserve_backing(
-                self.policy.phase,
-                self.policy.scratch_dimension,
-                bytes,
-                allocations,
-            )
+            self.actions
+                .context
+                .reserve_backing(self.policy.scratch_dimension, bytes, allocations)
         };
         self.preserve(result)
     }
 
     pub fn validate_live_owner(
         &mut self,
-        reservation: &RetainedStoreReservation<O, P, D>,
+        reservation: &RetainedStoreReservation<O, D>,
     ) -> Result<(), StoreWorkError<D>> {
         let result = self.actions.context.validate_live_owner(reservation);
         self.preserve(result)
@@ -286,7 +273,7 @@ impl<
 
     pub fn resize(
         &mut self,
-        reservation: &mut RetainedStoreReservation<O, P, D>,
+        reservation: &mut RetainedStoreReservation<O, D>,
         bytes: u64,
     ) -> Result<(), StoreWorkError<D>> {
         let result = self.actions.resize(reservation, bytes);
@@ -302,21 +289,18 @@ impl<
         let context = &mut self.actions.context;
         let account = context.parts.account;
         let charges = context.parts.share_work.charges();
-        let layout = context
-            .parts
-            .work
-            .bind(charges.map(|(dimension, _)| dimension))
-            .map_err(StoreRuntimeError::Ledger)?;
+        let positions = charges.map(|(position, _)| position);
         let amounts = charges.map(|(_, amount)| amount);
         let parts = &mut context.parts;
         let result = lineage
             .share_storage_with(account, source, || {
-                let frame = layout
-                    .admit_observed(&mut parts.work.work, amounts, WorkLane::Internal)
+                let frame = parts
+                    .work
+                    .work
+                    .admit_observed(positions, amounts, WorkLane::Internal)
                     .map_err(RetainedWriterError::Ledger)?;
                 Ok(ActionHost {
                     work: &mut parts.work.work,
-                    layout,
                     frame,
                     admitted: amounts,
                     failure: parts.ordinary.failure,
@@ -335,7 +319,7 @@ impl<
         work: u64,
         semantic_bytes: u64,
         build: impl FnOnce(
-            &mut StoreOutputStorageBuildControl<'_, 'op, O, PP, U, P, D>,
+            &mut StoreOutputStorageBuildControl<'_, 'op, O, PP, U, D>,
         ) -> Result<(T, u64, u64), StoreOutputStorageBuildError<R, D>>,
     ) -> Result<SharedRetainedStorage<T>, StoreOutputStorageBuildError<R, D>>
     where
@@ -361,7 +345,7 @@ impl<
         prepare: impl FnOnce(&mut Self) -> Result<Prepared, StoreRuntimeError<D>>,
         build: impl FnOnce(
             Prepared,
-            &mut StoreOutputStorageBuildControl<'_, 'op, O, PP, U, P, D>,
+            &mut StoreOutputStorageBuildControl<'_, 'op, O, PP, U, D>,
         ) -> Result<(T, u64, u64), StoreOutputStorageBuildError<R, D>>,
     ) -> Result<SharedRetainedStorage<T>, StoreOutputStorageBuildError<R, D>>
     where
@@ -391,7 +375,6 @@ impl<
         }
         self.charge_semantic_bytes(semantic_bytes)?;
         let mut reservation = self.actions.context.reserve_backing(
-            self.policy.phase,
             self.policy.retained_dimension,
             bytes,
             allocations,
@@ -418,12 +401,11 @@ impl<
             if work != 0 {
                 let admitted = self
                     .actions
-                    .layout
-                    .admit_observed(
-                        &mut self.actions.context.parts.work.work,
-                        [work],
-                        WorkLane::Producer,
-                    )
+                    .context
+                    .parts
+                    .work
+                    .work
+                    .admit_observed([self.actions.work_position], [work], WorkLane::Producer)
                     .map_err(StoreRuntimeError::Ledger);
                 frame = Some(self.preserve(admitted)?);
             }
@@ -432,7 +414,7 @@ impl<
                 .as_mut()
                 .map(|frame| {
                     frame
-                        .borrow_reserved_producer_row(&self.actions.layout, &mut parts.work.work)
+                        .borrow_reserved_producer_row(&mut parts.work.work)
                         .map_err(|cause| {
                             reject_output_work(
                                 parts.ordinary.failure,
@@ -477,11 +459,7 @@ impl<
         let _ = self.preserve(resolved);
         if let Some(frame) = &mut frame {
             let resolved = frame
-                .resolve(
-                    &self.actions.layout,
-                    &mut self.actions.context.parts.work.work,
-                    false,
-                )
+                .resolve(&mut self.actions.context.parts.work.work, false)
                 .map_err(StoreRuntimeError::Ledger);
             let _ = self.preserve(resolved);
         }
@@ -557,31 +535,34 @@ impl<
 #[cfg(test)]
 mod tests;
 
-pub(in crate::concrete_store) fn execute_store_output_parts<'op, O, PP, U, P, D, R, E>(
-    parts: ExclusiveOperationParts<'op, O, P, PP, U, D>,
-    policy: StoreExecutionPolicy<P, D>,
+pub(in crate::concrete_store) fn execute_store_output_parts<'op, O, PP, U, D, R, E>(
+    parts: ExclusiveOperationParts<'op, O, PP, U, D>,
+    policy: StoreExecutionPolicy,
     source: Option<&'op StoreOutputLineage>,
     origin: StoreOutputOrigin,
-    body: impl for<'region> FnOnce(&mut StoreOutputExecution<'region, O, PP, U, P, D>) -> Result<R, E>,
+    body: impl for<'region> FnOnce(&mut StoreOutputExecution<'region, O, PP, U, D>) -> Result<R, E>,
 ) -> Result<R, E>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
-    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
+    D: Copy + fmt::Debug + Send + Sync + 'static,
     E: From<StoreRuntimeError<D>>,
 {
     let mut context = bind_invocation_context(parts, None);
     let mut guard = InvocationRegionGuard::new(&context);
     context.checkpoint()?;
-    let layout = runtime_ledger(
+    runtime_ledger(
         context.parts.ordinary.failure,
-        context.parts.work.bind([policy.work_dimension]),
+        context
+            .parts
+            .work
+            .work
+            .validate_positions([policy.work_dimension]),
     )?;
     let actions = StoreActionExecution {
         context,
-        layout,
+        work_position: policy.work_dimension,
         pending: None,
         action_pending: None,
     };

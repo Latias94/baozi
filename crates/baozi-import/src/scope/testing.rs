@@ -11,7 +11,7 @@ struct FixtureFormat;
 
 pub(crate) fn observation_live_bytes<'op>(
     exec: &ParseOperation<'_, 'op, '_>,
-    observation: &StoreStorageObservation<'op, ImportLedgerPhase, ImportDimension>,
+    observation: &StoreStorageObservation<'op, ImportDimension>,
 ) -> u64 {
     exec.store.observation_live_bytes(observation)
 }
@@ -19,7 +19,7 @@ pub(crate) fn observation_live_bytes<'op>(
 pub(crate) fn storage_observation<'op>(
     exec: &ParseOperation<'_, 'op, '_>,
     dimension: ImportDimension,
-) -> StoreStorageObservation<'op, ImportLedgerPhase, ImportDimension> {
+) -> StoreStorageObservation<'op, ImportDimension> {
     exec.store.storage_observation(dimension)
 }
 

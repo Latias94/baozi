@@ -545,3 +545,69 @@ Two ordinary55 comparisons establish ten repeated unchanged-preparation gains an
 regressions; those preparation paths all fall below3x. Across all affected paths14/15 breaches
 remain. No current full110/RSS is inferred from the affected subset. Continue the separately
 scoped dense numerical owner and full numerical-phase deletion; the goal remains active.
+
+### S6 continuation: delete numerical directories and phase attribution
+
+The user explicitly extends the responsibility review to all tables and accounting. Existing
+storage is not a requirement by itself. Retained Scene tables must serve actual reading or
+relations; intermediate tables and accounting projections must justify their own consumers.
+
+The chosen numerical cut deletes runtime key registration, sorting, lookup directories, the
+entire numerical phase-byte axis, and independently transferable work layouts. Import and
+Postprocess select positions from their closed dimension enums. The original ledger owns work
+rows, storage rows and one admitted outgoing dimension buffer. Row labels supply typed error
+details without serving as lookup keys. No dummy phase, replacement directory, second backend
+or generic key trait is introduced. Observer progress and session lifecycle evidence remain.
+
+Actual linear frames privately own admitted positions and pending suffixes. Duplicate positions
+are aggregated within a transaction, including the two real retained-sharing events. Preserve
+atomic numerical projection, completed prefixes, unresolved-work rejection and producer exclusion.
+Remove the generic checkpoint, interim full capture, generic finish and arbitrary reservation
+transition/split products through their final test-only callers; retain unique behavioral coverage
+on the real direct operation and physical ownership boundaries.
+
+Reservation admission, resize, classification, rollback and drop keep aggregate/dimension limits,
+counts and original Arc/Weak identity. Final capture moves the admitted backing, with its actual
+physical lease, rather than producing another keyed result. Final control, first-cause precedence,
+source/generation eligibility and payload-before-release remain on their existing owners.
+Administrative bytes and exact rejection boundaries follow the actual smaller storage. The lost
+phase diagnostics are intentional breaking changes. Implementation and qualification are in
+progress; no timing or whole-process memory improvement is established for this cut yet.
+
+### Next table responsibility cuts
+
+After the numerical owner is independently qualified and committed, remove binary STL's
+`facet_colors` transport Vec. Its uncolored path never reads the contents. The existing optional
+composition pass can read the original fixed records and write the final Face color buffer,
+preserving both channel conventions, tint/fallback, existing work/control boundaries and failure
+order. No decoder backend, retained source view or new table is required. Qualify separately.
+
+The source inventory also supports a complete representation change for globally empty
+deformation input. When all five authoring collections are empty, the same retained deformation
+owner can hold its existing seventeen empty columns. Remove the three geometry-sized default
+row backings and their construction/relation work. Concrete reads bind the actual Scene geometry
+and synthesize the existing logical empty/absent values for valid indices. Store no absence flag,
+parallel counts, geometry handle, proof or additional owner. Every nonempty authored batch keeps
+its full checked construction and explicit alignment, including independently omitted collections
+and `Some(empty)` distinctions.
+
+This change must include semantic/public readers and cursors, actual relation sizing/alignment,
+animation zero-width diagnostics, Selected dependency checking and logical snapshot traversal.
+The snapshot transcript, provenance owner counts and attachment addresses remain logical geometry
+facts. Real closure still executes; default deformation contributes no physical rows to its loops.
+Keep the independent physical header, source sharing and actual leases. Empty-owner aggregation
+and validation inheritance remain rejected. This is a separately scoped implementation candidate,
+with no measured allocation or latency improvement claimed yet.
+
+The numerical cut is implemented and qualified in the
+[dense numerical owner review](../reviews/2026-11-12-dense-numerical-owner.md). The integrated
+source passes workspace2,920/six skips,30 docs, all maintained consumers/fuzz, strict lint/format
+and ten actual archives. Six fixture let-and-return statements are simplified after the full
+tests; production is unchanged at that boundary. Initial ordinary55 sampling exposes five
+repeated OBJ regressions. Source tracing finds a newly added per-position storage lookup on
+work-only service admission. The two-file correction validates the actual local work rows instead,
+retaining bounds rejection before polling/effects. Final Operation/Import743 and strict lint
+pass. Two final ordinary55 rounds have zero repeated gains/regressions and14/13 breaches.
+The initial measurements remain recorded. This closes the responsibility cleanup without an
+overall speedup claim. No new complete110/RSS result is inferred. Proceed to the separately
+scoped STL transport and default deformation representation cuts above; the goal remains active.

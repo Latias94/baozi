@@ -1,55 +1,89 @@
 use super::*;
 
 #[test]
-fn progress_observers_can_release_same_ledger_reservations_without_blocking() {
-    let reservation_slot = Arc::new(Mutex::new(None::<Reservation>));
-    let reservation_from_observer = Arc::clone(&reservation_slot);
-    let observer = move |_| {
-        let reservation = reservation_from_observer
-            .lock()
-            .expect("observer reservation lock")
-            .take()
-            .expect("observer reservation");
-        drop(reservation);
+fn progress_observers_can_release_same_ledger_storage_without_blocking() {
+    let slot = Arc::new(Mutex::new(None::<RetainedStorage<Vec<u8>>>));
+    let from_observer = Arc::clone(&slot);
+    let control = OperationControl::default().with_progress_observer(move |_| {
+        drop(from_observer.lock().expect("observer payload slot").take());
         ProgressDecision::Continue
-    };
-    let mut coordinator = coordinator_with(
-        OperationControl::default().with_progress_observer(observer),
-        limits(20),
-    );
-    let reservation = coordinator
-        .checkpoint()
-        .reserve(Phase::Snapshot, Dimension::AssetBytes, 4)
-        .expect("observer reservation");
-    *reservation_slot.lock().expect("reservation slot") = Some(reservation);
-
-    let current_live_bytes = run_with_timeout(move || {
-        coordinator
-            .report_progress(ObserverPhase::Work, Unit::Work, 1, Some(1))
-            .expect("observer progress");
-        coordinator.ledger_snapshot().current_live_bytes()
     });
-    assert_eq!(current_live_bytes, 0);
+    let mut operation = direct_operation(control);
+    let payload = direct_storage(&mut operation, 4);
+    *slot.lock().unwrap() = Some(payload);
+    let snapshot = run_with_timeout(move || {
+        direct_progress(&mut operation, ObserverPhase::Work, 1, 1);
+        assert_eq!(
+            operation
+                .with_exclusive_execution::<_, StoreRuntimeError<Dimension>>(|context| {
+                    Ok(context
+                        .dimension_state(Dimension::OutputBytes as usize)?
+                        .live_bytes())
+                })
+                .unwrap(),
+            0
+        );
+        operation
+            .finish_without_output(
+                None,
+                FinalProgress::new(ObserverPhase::Publish, Unit::Work, 1),
+            )
+            .unwrap()
+            .snapshot
+    });
+    assert!(slot.lock().unwrap().is_none());
+    assert_eq!(snapshot.as_ref().current_live_bytes(), 0);
+    assert_eq!(snapshot.as_ref().active_reservations(), 0);
+    assert_eq!(
+        snapshot
+            .as_ref()
+            .dimension(Dimension::OutputBytes as usize)
+            .unwrap()
+            .peak_live_bytes(),
+        4
+    );
 }
 
 #[test]
-fn cancellation_callback_can_release_same_ledger_reservation_without_blocking() {
-    let reservation_slot = Arc::new(Mutex::new(None::<Reservation>));
+fn cancellation_callback_can_release_same_ledger_storage_without_blocking() {
+    let slot = Arc::new(Mutex::new(None::<RetainedStorage<Vec<u8>>>));
     let control = OperationControl::default().with_cancellation(ReleasingCancellation {
-        reservation: Arc::clone(&reservation_slot),
+        payload: Arc::clone(&slot),
     });
-    let mut coordinator = coordinator_with(control, limits(20));
-    let reservation = coordinator
-        .checkpoint()
-        .reserve(Phase::Snapshot, Dimension::AssetBytes, 4)
-        .expect("cancellation reservation");
-    *reservation_slot.lock().expect("reservation slot") = Some(reservation);
-
-    let current_live_bytes = run_with_timeout(move || {
-        coordinator.poll().expect("cancellation poll");
-        coordinator.ledger_snapshot().current_live_bytes()
+    let mut operation = direct_operation(control);
+    let payload = direct_storage(&mut operation, 4);
+    *slot.lock().unwrap() = Some(payload);
+    let snapshot = run_with_timeout(move || {
+        operation.poll().expect("cancellation poll");
+        assert_eq!(
+            operation
+                .with_exclusive_execution::<_, StoreRuntimeError<Dimension>>(|context| {
+                    Ok(context
+                        .dimension_state(Dimension::OutputBytes as usize)?
+                        .live_bytes())
+                })
+                .unwrap(),
+            0
+        );
+        operation
+            .finish_without_output(
+                None,
+                FinalProgress::new(ObserverPhase::Publish, Unit::Work, 1),
+            )
+            .unwrap()
+            .snapshot
     });
-    assert_eq!(current_live_bytes, 0);
+    assert!(slot.lock().unwrap().is_none());
+    assert_eq!(snapshot.as_ref().current_live_bytes(), 0);
+    assert_eq!(snapshot.as_ref().active_reservations(), 0);
+    assert_eq!(
+        snapshot
+            .as_ref()
+            .dimension(Dimension::OutputBytes as usize)
+            .unwrap()
+            .peak_live_bytes(),
+        4
+    );
 }
 
 #[test]
@@ -76,7 +110,7 @@ fn final_observer_can_release_the_same_direct_ledger_storage_without_blocking() 
     *slot.lock().unwrap() = Some(payload);
     let work_before_finish = operation
         .with_action_execution::<_, StoreRuntimeError<Dimension>>(|actions| {
-            actions.work_counters(Dimension::Records)
+            actions.work_counters(Dimension::Records as usize)
         })
         .unwrap();
     let snapshot = run_with_timeout(move || {
@@ -94,12 +128,15 @@ fn final_observer_can_release_the_same_direct_ledger_storage_without_blocking() 
     assert_eq!(
         snapshot
             .as_ref()
-            .dimension(Dimension::OutputBytes)
+            .dimension(Dimension::OutputBytes as usize)
             .unwrap()
             .peak_live_bytes(),
         admitted_bytes,
     );
-    let records = snapshot.as_ref().dimension(Dimension::Records).unwrap();
+    let records = snapshot
+        .as_ref()
+        .dimension(Dimension::Records as usize)
+        .unwrap();
     assert_eq!(
         (records.attempted(), records.consumed()),
         (work_before_finish.0, work_before_finish.1),
@@ -135,7 +172,7 @@ fn assert_final_control_failure(
     assert_eq!(payload.as_ref(), &[42; 5]);
     let work_before_finish = operation
         .with_action_execution::<_, StoreRuntimeError<Dimension>>(|actions| {
-            actions.work_counters(Dimension::Records)
+            actions.work_counters(Dimension::Records as usize)
         })
         .unwrap();
     drop(payload);
@@ -156,12 +193,12 @@ fn assert_final_control_failure(
     assert_eq!(snapshot.active_reservations(), 0);
     assert_eq!(
         snapshot
-            .dimension(Dimension::OutputBytes)
+            .dimension(Dimension::OutputBytes as usize)
             .unwrap()
             .peak_live_bytes(),
         admitted_bytes,
     );
-    let records = snapshot.dimension(Dimension::Records).unwrap();
+    let records = snapshot.dimension(Dimension::Records as usize).unwrap();
     assert_eq!(
         (records.attempted(), records.consumed()),
         (work_before_finish.0, work_before_finish.1),
@@ -274,7 +311,9 @@ fn final_callback_can_run_nested_work_and_the_last_poll_observes_its_cancellatio
     let control = OperationControl::default()
         .with_cancellation(token)
         .with_progress_observer(move |_| {
-            coordinator(0).poll().unwrap();
+            direct_operation(OperationControl::default())
+                .poll()
+                .unwrap();
             observed.fetch_add(1, Ordering::SeqCst);
             from_observer.cancel();
             ProgressDecision::Continue

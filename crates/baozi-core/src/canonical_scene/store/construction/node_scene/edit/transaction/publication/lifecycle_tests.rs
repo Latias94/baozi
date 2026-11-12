@@ -10,8 +10,8 @@ use super::super::{
 };
 use super::*;
 use crate::SceneValidationLimits;
-use crate::canonical_scene::store::construction::final_progress;
 use crate::canonical_scene::store::construction::node_scene::tests::{test_account, test_factory};
+use crate::canonical_scene::store::construction::{TestDimension, final_progress};
 use crate::canonical_scene::store::production::CanonicalProfileOwner;
 use crate::canonical_scene::store::profile_provenance::{
     ProfileProvenanceRef, corrupt_profile_reference_for_test,
@@ -214,8 +214,8 @@ fn source_first_and_derived_first_release_keep_spatial_values_and_evidence_reada
         assert!(
             snapshot
                 .as_ref()
-                .dimensions()
-                .any(|(_, dimension)| dimension.consumed() > 0)
+                .dimension(TestDimension::Work as usize)
+                .is_some_and(|dimension| dimension.consumed() > 0)
         );
         drop(snapshot);
         let SceneEditEvidence::SpaceConversion(evidence) = evidence else {
@@ -290,7 +290,7 @@ fn direct_space_relations_reject_corrupted_parent_segment_nonce_and_local() {
         (2, u64::MAX),
         (1, sibling_nonce),
     ] {
-        let (mut operation, policy, evidence_dimension) =
+        let (mut operation, _, evidence_dimension) =
             direct_scene_edit_operation(&input, OperationControl::default());
         let resolved = resolve_scene_space_conversion(
             &input,
@@ -302,7 +302,6 @@ fn direct_space_relations_reject_corrupted_parent_segment_nonce_and_local() {
         let cause = match build_direct_scene_edit(
             SceneEditTransaction::space(resolved, SceneValidationLimits::default()),
             &mut operation,
-            policy.phase,
             evidence_dimension,
         ) {
             Ok(_) => panic!(

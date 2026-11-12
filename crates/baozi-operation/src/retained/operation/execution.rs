@@ -15,8 +15,8 @@ pub(crate) enum ExecutionError<D> {
     Stopped,
 }
 
-pub(crate) struct ExecutionOrdinaryStorage<'b, O, P, PP, U, D> {
-    pub(crate) storage: ExclusiveStorage<'b, O, P, D>,
+pub(crate) struct ExecutionOrdinaryStorage<'b, O, PP, U, D> {
+    pub(crate) storage: ExclusiveStorage<'b, O, D>,
     pub(crate) poll: OperationPollCheckpoint<'b, PP, U>,
     pub(crate) failure: &'b Cell<Option<PreparationFailureCode>>,
     pub(crate) debt: &'b Cell<u16>,
@@ -84,9 +84,7 @@ pub(crate) fn poll_execution<PP, U, D>(
     Ok(())
 }
 
-impl<O: OperationOwner, P: Copy + Ord, PP, U, D: Copy + Ord + fmt::Debug>
-    ExecutionOrdinaryStorage<'_, O, P, PP, U, D>
-{
+impl<O: OperationOwner, PP, U, D: Copy + fmt::Debug> ExecutionOrdinaryStorage<'_, O, PP, U, D> {
     pub(crate) fn checkpoint(&mut self) -> Result<(), ExecutionError<D>> {
         self.running()?;
         poll_execution(&mut self.poll, self.failure, self.debt)
@@ -129,11 +127,11 @@ impl<O: OperationOwner, P: Copy + Ord, PP, U, D: Copy + Ord + fmt::Debug>
     }
     pub(crate) fn reserve(
         &mut self,
-        phase: P,
-        dimension: D,
+
+        dimension: usize,
         bytes: u64,
-    ) -> Result<LiveReservation<O, P, D>, ExecutionError<D>> {
+    ) -> Result<LiveReservation<O, D>, ExecutionError<D>> {
         self.checkpoint()?;
-        preserve_ledger(self.failure, self.storage.reserve(phase, dimension, bytes))
+        preserve_ledger(self.failure, self.storage.reserve(dimension, bytes))
     }
 }

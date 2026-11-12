@@ -3379,9 +3379,7 @@ fn gltf_construction_one_short_work_limit_publishes_only_rejected_scene() {
         .report
         .snapshot
         .as_ref()
-        .dimensions()
-        .next()
-        .map(|(_, work)| work)
+        .dimension(0)
         .expect("successful glTF work evidence")
         .attempted();
     assert_eq!(
@@ -3389,9 +3387,7 @@ fn gltf_construction_one_short_work_limit_publishes_only_rejected_scene() {
             .report
             .snapshot
             .as_ref()
-            .dimensions()
-            .next()
-            .map(|(_, work)| work)
+            .dimension(0)
             .expect("successful glTF work evidence")
             .consumed(),
         successful_work,
@@ -3423,9 +3419,7 @@ fn gltf_construction_one_short_work_limit_publishes_only_rejected_scene() {
             let work = failure
                 .snapshot
                 .as_ref()
-                .dimensions()
-                .next()
-                .map(|(_, work)| work)
+                .dimension(0)
                 .expect("failed glTF work evidence");
             assert_eq!(work.attempted(), successful_work);
             assert_eq!(

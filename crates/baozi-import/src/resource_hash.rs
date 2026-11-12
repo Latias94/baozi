@@ -17,9 +17,7 @@ pub(crate) fn chunked_sha256(
     if bytes.is_empty() {
         return Ok(hasher.finalize().into());
     }
-    let group = exec
-        .bind_group([dimension])
-        .map_err(|cause| cause.into_scope_abort_cause())?;
+    let group = [dimension];
     for (index, chunk) in bytes.chunks(HASH_CHUNK_BYTES).enumerate() {
         if index != 0 {
             exec.poll()
@@ -27,10 +25,10 @@ pub(crate) fn chunked_sha256(
         }
         // Each chunk is at most 64 KiB, so its work amount always fits in u64.
         let work = chunk.len() as u64;
-        exec.charge_attempted_group(&group, [work])
+        exec.charge_attempted_group(group, [work])
             .map_err(|cause| cause.into_scope_abort_cause())?;
         hasher.update(chunk);
-        exec.complete_observed_group(&group, [work])
+        exec.complete_observed_group(group, [work])
             .map_err(|cause| cause.into_scope_abort_cause())?;
     }
     Ok(hasher.finalize().into())

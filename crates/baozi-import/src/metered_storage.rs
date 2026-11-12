@@ -601,7 +601,7 @@ const fn fail_next_qualification() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ledger::{ImportDimension, ImportLedgerPhase, ImportOperationControl};
+    use crate::ledger::{ImportDimension, ImportOperationControl};
     use crate::limits::ResourceLimits;
     use crate::store::ImportParserOutcome;
     use crate::store::{ImportStoreHostError, ImportStoreSessionOwner, try_import_store_plan};
@@ -642,12 +642,11 @@ mod tests {
 
         fn reserve(
             &mut self,
-            phase: ImportLedgerPhase,
             dimension: ImportDimension,
             bytes: u64,
         ) -> Result<ImportStoreReservation, ScopeAbortCause> {
             self.owner
-                .with_root_execution(|exec| exec.reserve(phase, dimension, bytes))
+                .with_root_execution(|exec| exec.reserve(dimension, bytes))
                 .map_err(|cause| cause.into_scope_abort_cause())
         }
 
@@ -655,11 +654,7 @@ mod tests {
             &mut self,
             bytes: u64,
         ) -> Result<ImportStoreReservation, ScopeAbortCause> {
-            self.reserve(
-                ImportLedgerPhase::Detection,
-                ImportDimension::ScratchBytes,
-                bytes,
-            )
+            self.reserve(ImportDimension::ScratchBytes, bytes)
         }
 
         fn live_bytes(&mut self, dimension: ImportDimension) -> u64 {
@@ -750,13 +745,8 @@ mod tests {
                     let mut values = AccountedVec::new();
                     values
                         .try_reserve(1, "drop-order", |bytes| {
-                            exec.reserve_retained(
-                                ImportLedgerPhase::Detection,
-                                ImportDimension::ScratchBytes,
-                                bytes,
-                                1,
-                            )
-                            .map_err(ImportStoreHostError::into_scope_abort_cause)
+                            exec.reserve_retained(ImportDimension::ScratchBytes, bytes, 1)
+                                .map_err(ImportStoreHostError::into_scope_abort_cause)
                         })
                         .unwrap();
                     let capacity_bytes =
@@ -794,13 +784,8 @@ mod tests {
                     let mut values = AccountedVec::new();
                     values
                         .try_reserve(2, "into-iter-drop-order", |bytes| {
-                            exec.reserve_retained(
-                                ImportLedgerPhase::Detection,
-                                ImportDimension::ScratchBytes,
-                                bytes,
-                                1,
-                            )
-                            .map_err(ImportStoreHostError::into_scope_abort_cause)
+                            exec.reserve_retained(ImportDimension::ScratchBytes, bytes, 1)
+                                .map_err(ImportStoreHostError::into_scope_abort_cause)
                         })
                         .unwrap();
                     let capacity_bytes =
@@ -892,13 +877,8 @@ mod tests {
                     let mut values = AccountedVec::new();
                     values
                         .try_reserve(1, "early-refund-witness", |bytes| {
-                            exec.reserve_retained(
-                                ImportLedgerPhase::Detection,
-                                ImportDimension::ScratchBytes,
-                                bytes,
-                                1,
-                            )
-                            .map_err(ImportStoreHostError::into_scope_abort_cause)
+                            exec.reserve_retained(ImportDimension::ScratchBytes, bytes, 1)
+                                .map_err(ImportStoreHostError::into_scope_abort_cause)
                         })
                         .unwrap();
                     let capacity_bytes =
@@ -960,13 +940,8 @@ mod tests {
                     let mut values = AccountedVec::new();
                     values
                         .try_reserve(1, "panicking-element-drop", |bytes| {
-                            exec.reserve_retained(
-                                ImportLedgerPhase::Detection,
-                                ImportDimension::ScratchBytes,
-                                bytes,
-                                1,
-                            )
-                            .map_err(ImportStoreHostError::into_scope_abort_cause)
+                            exec.reserve_retained(ImportDimension::ScratchBytes, bytes, 1)
+                                .map_err(ImportStoreHostError::into_scope_abort_cause)
                         })
                         .unwrap();
                     let capacity_bytes = u64::try_from(

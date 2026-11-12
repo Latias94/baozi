@@ -161,15 +161,15 @@ pub(super) fn before_prepared_output(
                 .envelope_delta_bytes()
                 .unwrap();
         if trace.frontier == Some(Frontier::OutputStorage) {
-            trace.work_before = Some(operation.work_counters(PostProcessDimension::Work)?);
+            trace.work_before = Some(operation.work_counters(PostProcessDimension::Work as usize)?);
             operation
                 .tighten_dimension_policy(
-                    PostProcessDimension::ScratchBytes,
+                    PostProcessDimension::ScratchBytes as usize,
                     DimensionPolicy::reservable_bytes(0, 0, trace.live_capacity_bytes),
                 )
                 .expect("the actual currently live capacities must fit before output admission");
             trace.work_after_tightening =
-                Some(operation.work_counters(PostProcessDimension::Work)?);
+                Some(operation.work_counters(PostProcessDimension::Work as usize)?);
             assert_eq!(trace.work_before, trace.work_after_tightening);
         }
         Ok(())
@@ -204,17 +204,17 @@ pub(super) fn prepared_prefix_ready(
             trace
                 .prefix_targets
                 .extend(prefix.iter().map(|row| row.target));
-            let before = operation.work_counters(PostProcessDimension::Work)?;
+            let before = operation.work_counters(PostProcessDimension::Work as usize)?;
             assert_eq!(before.2, 0);
             trace.work_before = Some(before);
             operation
                 .tighten_dimension_policy(
-                    PostProcessDimension::Work,
+                    PostProcessDimension::Work as usize,
                     DimensionPolicy::counter(before.0 + 2, before.1 + 1),
                 )
                 .expect("tightening must retain the literal completed prefix");
             trace.work_after_tightening =
-                Some(operation.work_counters(PostProcessDimension::Work)?);
+                Some(operation.work_counters(PostProcessDimension::Work as usize)?);
             assert_eq!(trace.work_after_tightening, Some(before));
         }
         Ok(())

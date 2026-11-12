@@ -14,26 +14,21 @@ struct Owner;
 impl crate::OperationOwner for Owner {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Phase {
-    Build,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Dimension {
     Bytes,
 }
 
-fn ledger() -> Ledger<Owner, Phase, Dimension> {
+fn ledger() -> Ledger<Owner, Dimension> {
     Ledger::try_new(
         LedgerLimits::new(
             16_384,
             [(
                 Dimension::Bytes,
                 DimensionPolicy::reservable_bytes(0, 0, 16_384),
-            )],
+            )]
+            .into_iter(),
         )
         .unwrap(),
-        &[Phase::Build],
     )
     .unwrap()
 }
@@ -48,9 +43,7 @@ fn shared_typed_table_keeps_one_charge_and_one_backing_after_source_first_drop()
     let (capacity, _) = byte_plan(127);
     let bytes = SharedRetainedStorage::<Vec<u8>>::header_bytes().unwrap()
         + capacity.envelope_delta_bytes().unwrap();
-    let mut reservation = ledger
-        .reserve(Phase::Build, Dimension::Bytes, bytes)
-        .unwrap();
+    let mut reservation = ledger.reserve(0, bytes).unwrap();
     let probe = ledger.test_shared_probe();
     let mut admission = account
         .try_admit_retained(
@@ -78,13 +71,7 @@ fn shared_typed_table_keeps_one_charge_and_one_backing_after_source_first_drop()
     assert_eq!(snapshot.current_live_bytes(), 0);
     assert_eq!(snapshot.active_reservations(), 0);
     assert_eq!(snapshot.peak_live_bytes(), bytes);
-    assert_eq!(
-        snapshot
-            .dimension(Dimension::Bytes)
-            .unwrap()
-            .current_live_bytes(),
-        0
-    );
+    assert_eq!(snapshot.dimension(0).unwrap().current_live_bytes(), 0);
     drop(ledger);
     assert!(!probe.is_available());
     drop(source);
@@ -107,9 +94,7 @@ fn empty_typed_table_charges_only_its_actual_shared_header() {
     let account = account(16_384, 8);
     let mut ledger = ledger();
     let bytes = SharedRetainedStorage::<Vec<u8>>::header_bytes().unwrap();
-    let mut reservation = ledger
-        .reserve(Phase::Build, Dimension::Bytes, bytes)
-        .unwrap();
+    let mut reservation = ledger.reserve(0, bytes).unwrap();
     let mut admission = account
         .try_admit_retained(
             AdmissionCharge::new(bytes, 1),
@@ -340,9 +325,7 @@ fn move_and_cleanup_do_not_allocate_a_shared_final_owner() {
     let mut ledger = ledger();
     let (capacity, plan) = byte_plan(511);
     let charge = plan;
-    let mut reservation = ledger
-        .reserve(Phase::Build, Dimension::Bytes, charge.bytes)
-        .unwrap();
+    let mut reservation = ledger.reserve(0, charge.bytes).unwrap();
     let probe = ledger.test_shared_probe();
     let mut admission = account
         .try_admit_retained(charge, AdmittedRetainedShareWork { private: () })
@@ -378,7 +361,7 @@ fn move_and_cleanup_do_not_allocate_a_shared_final_owner() {
 fn attributed_inline_drop_preserves_payload_order_rollback_and_poison_containment() {
     struct AttributedDrop<'a> {
         _value: ObserveDrop<'a>,
-        ledger: &'a LedgerTestProbe<Phase, Dimension>,
+        ledger: &'a LedgerTestProbe<Dimension>,
         observed: &'a AtomicU64,
     }
 
@@ -394,9 +377,7 @@ fn attributed_inline_drop_preserves_payload_order_rollback_and_poison_containmen
         let mut ledger = ledger();
         let (capacity, plan) = byte_plan(63);
         let charge = plan;
-        let mut reservation = ledger
-            .reserve(Phase::Build, Dimension::Bytes, charge.bytes)
-            .unwrap();
+        let mut reservation = ledger.reserve(0, charge.bytes).unwrap();
         let probe = ledger.test_shared_probe();
         let observed_physical = AtomicU64::new(0);
         let observed_attribution = AtomicU64::new(0);
@@ -425,10 +406,10 @@ fn attributed_inline_drop_preserves_payload_order_rollback_and_poison_containmen
         assert_eq!(drops.load(Ordering::Relaxed), 1);
         assert_eq!(observed_physical.load(Ordering::Relaxed), charge.bytes);
         assert_eq!(observed_attribution.load(Ordering::Relaxed), charge.bytes);
-        let snapshot = ledger.try_snapshot().unwrap();
+        let probe = ledger.test_shared_probe();
         let expected_bytes = if panic_on_drop { charge.bytes } else { 0 };
-        assert_eq!(snapshot.current_live_bytes(), expected_bytes);
-        assert_eq!(snapshot.active_reservations(), u64::from(panic_on_drop));
+        assert_eq!(probe.current_live_bytes(), expected_bytes);
+        assert_eq!(probe.active_reservations(), u64::from(panic_on_drop));
         assert_eq!(account.snapshot().live_retained_bytes(), expected_bytes);
         assert_eq!(
             account.snapshot().live_retained_allocations(),

@@ -3,7 +3,7 @@ use crate::descriptor::FormatDescriptor;
 use crate::diagnostic::{
     DiagnosticCause, DiagnosticCode, MAX_DIAGNOSTIC_CODE_BYTES, valid_detail_key,
 };
-use crate::ledger::{ImportDimension, ImportLedgerPhase, ImportTerminalFailure};
+use crate::ledger::{ImportDimension, ImportTerminalFailure};
 use crate::metered_storage::{AccountedVec, capacity_plan_cause};
 use crate::store::{ImportRootExecution, ImportStoreReservation};
 use baozi_core::FormatId;
@@ -55,7 +55,6 @@ impl DetectionCandidates {
             CapacityPlan::for_type::<OwnedDetectionCandidates>(0, 0, 1).map_err(capacity_error)?;
         let mut storage = exec
             .reserve_retained(
-                ImportLedgerPhase::OutcomeFinalization,
                 ImportDimension::ScratchBytes,
                 plan.envelope_delta_bytes().map_err(capacity_error)?,
                 1,

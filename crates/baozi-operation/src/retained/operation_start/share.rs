@@ -90,10 +90,10 @@ fn share_allocation_after_admitted_work<T, D>(
     Ok(owner)
 }
 
-pub(in crate::retained) fn try_share_account<D: Copy + Ord + fmt::Debug>(
+pub(in crate::retained) fn try_share_account<D: Copy + fmt::Debug>(
     work: &mut InternalWork<'_, D>,
     account: &PhysicalStorageAccount,
-    plan: RetainedHandleSharePlan<D>,
+    plan: RetainedHandleSharePlan,
 ) -> Result<PhysicalStorageAccount, RetainedWriterError<D>> {
     let action = account
         .try_admit_account_action()

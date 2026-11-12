@@ -53,9 +53,9 @@ impl<'b, 'op: 'b, 'session: 'b> ParseStorage<'b, 'op, 'session> {
         if bytes == 0 {
             return Ok(None);
         }
-        let (phase, dimension) = class.accounting();
+        let dimension = class.dimension();
         self.raw
-            .reserve(phase, dimension, bytes)
+            .reserve(dimension, bytes)
             .map(Some)
             .map_err(|cause| identity.abort(cause.into_scope_abort_cause()))
     }

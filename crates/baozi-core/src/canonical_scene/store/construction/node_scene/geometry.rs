@@ -16,14 +16,12 @@ use baozi_operation::__retained_store_integration::authority::{
 };
 use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 
-impl<O, PP, U, P, D> TypedStorageBuildControl
-    for StoreOutputStorageBuildControl<'_, '_, O, PP, U, P, D>
+impl<O, PP, U, D> TypedStorageBuildControl for StoreOutputStorageBuildControl<'_, '_, O, PP, U, D>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    P: Copy + Ord + Debug + Send + Sync + 'static,
-    D: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Debug + Send + Sync + 'static,
 {
     type Error = StoreRuntimeError<D>;
 
@@ -46,8 +44,8 @@ where
     }
 }
 
-pub(super) fn retain_geometry<O, PP, U, P, D>(
-    execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
+pub(super) fn retain_geometry<O, PP, U, D>(
+    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
     construction: GeometryConstruction<'_>,
     canonical_index_by_local: &[u32],
 ) -> Result<
@@ -58,8 +56,7 @@ where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    P: Copy + Ord + Debug + Send + Sync + 'static,
-    D: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Debug + Send + Sync + 'static,
 {
     execution.try_retain_storage(
         construction.capacities().map_err(StoreRuntimeError::Plan)?,

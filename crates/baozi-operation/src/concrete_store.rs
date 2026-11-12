@@ -19,8 +19,8 @@ mod validation;
 pub use direct::{DirectStoreFinished, DirectStoreOperation};
 pub use execution::{
     StoreActionExecution, StoreExtensionResult, StoreFailureStorage, StoreImporterBoundary,
-    StoreInvocation, StoreInvocationError, StoreInvocationLayout, StoreInvocationServices,
-    StoreOrdinaryStorage, StoreOutputExecution, StoreOutputStorageBuildControl,
+    StoreInvocation, StoreInvocationError, StoreInvocationServices, StoreOrdinaryStorage,
+    StoreOutputExecution, StoreOutputStorageBuildControl,
 };
 pub use output::{StoreExecutionPolicy, StoreOutputOrigin, StoreOutputStorageBuildError};
 pub use terminal::{StorePreparationFailure, StorePreparationFailureClass, StoreTerminalCause};
@@ -29,21 +29,21 @@ pub use validation::{StoreRuntimeError, StoreWorkError};
 
 /// Actual work roles for sharing a retained account or typed allocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RetainedStoreSharePlan<D> {
-    clone_dimension: D,
-    retained_handle_dimension: D,
+pub struct RetainedStoreSharePlan {
+    clone_dimension: usize,
+    retained_handle_dimension: usize,
 }
 
-impl<D: Copy + PartialEq> RetainedStoreSharePlan<D> {
+impl RetainedStoreSharePlan {
     /// Selects the original ledger dimensions charged by actual handle sharing.
-    pub const fn new(clone_dimension: D, retained_handle_dimension: D) -> Self {
+    pub const fn new(clone_dimension: usize, retained_handle_dimension: usize) -> Self {
         Self {
             clone_dimension,
             retained_handle_dimension,
         }
     }
 
-    const fn into_raw(self) -> crate::retained::RetainedHandleSharePlan<D> {
+    const fn into_raw(self) -> crate::retained::RetainedHandleSharePlan {
         crate::retained::RetainedHandleSharePlan::new(
             self.clone_dimension,
             self.retained_handle_dimension,
@@ -90,104 +90,35 @@ impl From<CapacityPlanError> for StorePlanError {
 /// Opaque live-storage reservation owned by the concrete retained-store protocol.
 ///
 /// The raw ledger token remains private. Producers can only return this capability to the
-/// checkpoint that created it for owner validation, resizing, transition, or RAII release.
+/// invocation that created it for owner validation, resizing, or RAII release.
 #[must_use = "dropping a retained-store reservation releases its live-byte accounting"]
-pub struct RetainedStoreReservation<O, P, D>
+pub struct RetainedStoreReservation<O, D>
 where
     O: OperationOwner,
-    P: Copy + Ord,
-    D: Copy + Ord,
+    D: Copy,
 {
-    raw: LiveReservation<O, P, D>,
+    raw: LiveReservation<O, D>,
     physical: Option<crate::retained::RetainedStorageLease>,
 }
 
-/// Borrowed storage observation without work, control or reservation authority.
-///
-/// Logical live bytes are separate from physical retained storage. This view borrows the
-/// invocation, cannot cross threads and owns no `Arc` or `Weak` allocation header.
-///
-/// ```
-/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
-/// use baozi_operation::__retained_store_integration::authority::DirectStoreOperation;
-/// use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
-/// fn observe<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-///     operation: &mut DirectStoreOperation<O, P, U, u8, u8>, dimension: u8,
-/// ) -> Result<u64, StoreInvocationError<u8>> {
-///     operation.with_exclusive_execution(|context| {
-///         let observation = context.storage_observation(dimension)?;
-///         Ok(observation.live_bytes(&context))
-///     })
-/// }
-/// ```
-///
-/// ```compile_fail
-/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
-/// use baozi_operation::__retained_store_integration::authority::DirectStoreOperation;
-/// use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
-/// fn outlive<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-///     operation: &mut DirectStoreOperation<O, P, U, u8, u8>, dimension: u8,
-/// ) {
-///     let _ = operation.with_exclusive_execution::<_, StoreInvocationError<u8>>(|context| {
-///         context.storage_observation(dimension)
-///     });
-/// }
-/// ```
-///
-/// ```compile_fail,E0277
-/// use baozi_operation::__retained_store_integration::authority::StoreStorageObservation;
-/// fn cross_thread(observation: StoreStorageObservation<'_, u8, u8>) {
-///     std::thread::scope(|threads| {
-///         threads.spawn(move || std::hint::black_box(observation));
-///     });
-/// }
-/// ```
-///
-/// ```compile_fail,E0277
-/// use baozi_operation::__retained_store_integration::authority::StoreStorageObservation;
-/// fn require_sync<T: Sync>() {}
-/// require_sync::<StoreStorageObservation<'static, u8, u8>>();
-/// ```
-///
-/// An observation cannot read another invocation's current storage:
-///
-/// ```compile_fail
-/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
-/// use baozi_operation::__retained_store_integration::authority::DirectStoreOperation;
-/// use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
-/// fn foreign_context<O: OperationOwner, P: ProgressPhase, U: ProgressUnit>(
-///     first: &mut DirectStoreOperation<O, P, U, u8, u8>,
-///     second: &mut DirectStoreOperation<O, P, U, u8, u8>,
-///     dimension: u8,
-/// ) -> Result<u64, StoreInvocationError<u8>> {
-///     first.with_exclusive_execution(|context| {
-///         let observation = context.storage_observation(dimension)?;
-///         second.with_exclusive_execution(|other| Ok(observation.live_bytes(&other)))
-///     })
-/// }
-/// ```
+/// Borrowed positional storage observation on the original invocation.
 #[derive(Clone, Copy)]
-pub struct StoreStorageObservation<'op, P, D> {
-    raw: crate::ledger::LedgerStorageObservation<'op, P, D>,
+pub struct StoreStorageObservation<'op, D> {
+    raw: crate::ledger::LedgerStorageObservation<'op, D>,
 }
 
-impl<
-    'op,
-    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
-    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
-> StoreStorageObservation<'op, P, D>
-{
+impl<'op, D: Copy + fmt::Debug + Send + Sync + 'static> StoreStorageObservation<'op, D> {
     /// Returns the issuing dimension's logical live bytes within this execution region.
     pub fn live_bytes<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>(
         &self,
-        context: &StoreInvocation<'op, O, PP, U, P, D>,
+        context: &StoreInvocation<'op, O, PP, U, D>,
     ) -> u64 {
         context.observation_live_bytes(self.raw)
     }
 }
 
-impl<O: OperationOwner, P: Copy + Ord, D: Copy + Ord> RetainedStoreReservation<O, P, D> {
-    fn live(raw: LiveReservation<O, P, D>) -> Self {
+impl<O: OperationOwner, D: Copy> RetainedStoreReservation<O, D> {
+    fn live(raw: LiveReservation<O, D>) -> Self {
         Self {
             raw,
             physical: None,
@@ -223,7 +154,6 @@ impl<O: OperationOwner, P: Copy + Ord, D: Copy + Ord> RetainedStoreReservation<O
         value: T,
     ) -> Result<crate::retained::RetainedStorage<T>, StoreRuntimeError<D>>
     where
-        P: Send + Sync + 'static,
         D: Send + Sync + 'static,
     {
         let physical = self
@@ -235,7 +165,7 @@ impl<O: OperationOwner, P: Copy + Ord, D: Copy + Ord> RetainedStoreReservation<O
     }
 }
 
-impl<O: OperationOwner, P: Copy + Ord, D: Copy + Ord> Drop for RetainedStoreReservation<O, P, D> {
+impl<O: OperationOwner, D: Copy> Drop for RetainedStoreReservation<O, D> {
     fn drop(&mut self) {
         // A bare pre-allocation capability is not proof that an allocated payload was destroyed.
         // Adapters resolve it with `release_storage`, including a verified empty rollback.

@@ -60,13 +60,6 @@ impl OperationOwner for SceneConstructionOwner {}
 
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(in crate::canonical_scene::store) enum TestPhase {
-    Validation,
-    Publication,
-}
-
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::canonical_scene::store) enum TestDimension {
     ScratchBytes,
     SceneOutput,
@@ -81,7 +74,6 @@ pub(in crate::canonical_scene::store) type SceneDirectOperation =
         SceneConstructionOwner,
         SceneConstructionPhase,
         SceneConstructionUnit,
-        TestPhase,
         TestDimension,
     >;
 

@@ -157,7 +157,7 @@ pub(super) fn build_populated_spatial_scene(
 
 use crate::canonical_scene::store::construction::{
     SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit, TestDimension,
-    TestPhase, final_progress,
+    final_progress,
 };
 use baozi_operation::__retained_store_integration::authority::{
     DirectStoreOperation, RetainedStorage, RetainedStoreSharePlan, StoreExecutionPolicy,
@@ -170,18 +170,13 @@ pub(super) type EditOperation = DirectStoreOperation<
     SceneConstructionOwner,
     SceneConstructionPhase,
     SceneConstructionUnit,
-    TestPhase,
     TestDimension,
 >;
 
 pub(super) fn direct_scene_edit_operation(
     input: &crate::ValidatedScene,
     control: OperationControl<SceneConstructionPhase, SceneConstructionUnit>,
-) -> (
-    EditOperation,
-    StoreExecutionPolicy<TestPhase, TestDimension>,
-    TestDimension,
-) {
+) -> (EditOperation, StoreExecutionPolicy, usize) {
     let dimensions = [
         TestDimension::ScratchBytes,
         TestDimension::SceneOutput,
@@ -189,10 +184,9 @@ pub(super) fn direct_scene_edit_operation(
         TestDimension::OutcomeEvidence,
         TestDimension::SharedHandles,
     ];
-    let phases = [TestPhase::Validation, TestPhase::Publication];
     let limits = LedgerLimits::new(
         8 << 20,
-        dimensions.map(|dimension| {
+        dimensions.into_iter().map(|dimension| {
             (
                 dimension,
                 DimensionPolicy::reservable_bytes(8 << 20, 8 << 20, 8 << 20),
@@ -201,29 +195,26 @@ pub(super) fn direct_scene_edit_operation(
     )
     .unwrap();
     let policy = StoreExecutionPolicy {
-        phase: phases[0],
-        work_dimension: dimensions[2],
-        scratch_dimension: dimensions[0],
-        retained_dimension: dimensions[1],
+        work_dimension: dimensions[2] as usize,
+        scratch_dimension: dimensions[0] as usize,
+        retained_dimension: dimensions[1] as usize,
         semantic_bytes_dimension: None,
     };
     let operation = EditOperation::try_new_derived(
         control,
         limits,
-        &phases,
         input.as_node_scene().lineage(),
-        RetainedStoreSharePlan::new(dimensions[4], dimensions[4]),
+        RetainedStoreSharePlan::new(dimensions[4] as usize, dimensions[4] as usize),
         policy,
-        phases[1],
     )
     .unwrap();
-    (operation, policy, dimensions[3])
+    (operation, policy, dimensions[3] as usize)
 }
 
 pub(super) struct PublishedEdit {
     pub(super) scene: crate::ValidatedScene,
     pub(super) evidence: super::transaction::SceneEditEvidence,
-    pub(super) snapshot: RetainedStorage<LedgerSnapshot<TestPhase, TestDimension>>,
+    pub(super) snapshot: RetainedStorage<LedgerSnapshot>,
 }
 
 impl PublishedEdit {
@@ -255,7 +246,6 @@ pub(super) fn try_publish_selected_edit(
         .with_action_execution(|execution| {
             SceneGeometryPlanStorage::try_new(
                 execution,
-                policy.phase,
                 policy.scratch_dimension,
                 replacements.len(),
             )
@@ -270,7 +260,6 @@ pub(super) fn try_publish_selected_edit(
             SceneValidationLimits::default(),
         ),
         &mut operation,
-        policy.phase,
         evidence_dimension,
     );
     drop(mappings);
@@ -297,12 +286,11 @@ pub(super) fn publish_space_edit(
     };
 
     let resolved = resolve_scene_space_conversion(input, target, assumptions).unwrap();
-    let (mut operation, policy, evidence_dimension) =
+    let (mut operation, _, evidence_dimension) =
         direct_scene_edit_operation(input, OperationControl::default());
     let candidate = build_direct_scene_edit(
         SceneEditTransaction::space(resolved, SceneValidationLimits::default()),
         &mut operation,
-        policy.phase,
         evidence_dimension,
     )
     .unwrap();

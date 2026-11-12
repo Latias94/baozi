@@ -1,10 +1,10 @@
 use crate::diagnostic::DiagnosticSource;
 use crate::error::{CauseOwner, ScopeAbortCause};
-use crate::ledger::{ImportDimension, ImportLedgerPhase};
+use crate::ledger::ImportDimension;
 use crate::metered_storage::AccountedVec;
 use crate::resource_graph::SnapshotDigest;
 use crate::resource_hash::chunked_sha256;
-use crate::store::{ImportRootExecution, ImportRootWorkLayout, ImportStoreReservation};
+use crate::store::{ImportRootExecution, ImportStoreReservation};
 use baozi_io::__semantic_identity::{
     RegisteredAssetResolution, RegisteredResolverProfile, StableResourceIdentitySchema,
 };
@@ -280,7 +280,6 @@ impl DependencyFailureContext {
         // precedes allocation and the lease moves with the actual terminal cause.
         let mut reservation = exec
             .reserve_retained(
-                ImportLedgerPhase::DependencyAcquisition,
                 ImportDimension::ScratchBytes,
                 envelope,
                 1 + text.iter().filter(|text| !text.is_empty()).count() as u64,
@@ -794,13 +793,13 @@ const DEPENDENCY_INDEX_TOMBSTONE: usize = usize::MAX - 1;
 const MIN_DEPENDENCY_INDEX_SLOTS: usize = 8;
 const DEPENDENCY_INDEX_INIT_CHUNK_SLOTS: usize = 256;
 
-fn charge_cache_work<'op>(
-    exec: &mut ImportRootExecution<'_, 'op>,
-    group: &ImportRootWorkLayout<'op, 1>,
+fn charge_cache_work(
+    exec: &mut ImportRootExecution<'_, '_>,
     amount: u64,
 ) -> Result<(), ScopeAbortCause> {
     exec.poll()
         .map_err(|cause| cause.into_scope_abort_cause())?;
+    let group = [ImportDimension::ResourceGraphWork];
     exec.charge_attempted_group(group, [amount])
         .map_err(|cause| cause.into_scope_abort_cause())?;
     exec.complete_observed_group(group, [amount])
@@ -910,9 +909,6 @@ impl DependencyCache {
         plan.verify(self)?;
         exec.poll()
             .map_err(|cause| DependencyCacheCapacityError::Work(cause.into_scope_abort_cause()))?;
-        let group = exec
-            .bind_group([ImportDimension::ResourceGraphWork])
-            .map_err(|cause| DependencyCacheCapacityError::Work(cause.into_scope_abort_cause()))?;
 
         // Qualify complete replacements before mutating either live container.
         let (mut replacement_index, index_retained_bytes) = if let Some(index_plan) =
@@ -940,7 +936,7 @@ impl DependencyCache {
                 })?;
             while slots.len() < index_plan.slots {
                 let count = (index_plan.slots - slots.len()).min(DEPENDENCY_INDEX_INIT_CHUNK_SLOTS);
-                charge_cache_work(exec, &group, count as u64)
+                charge_cache_work(exec, count as u64)
                     .map_err(DependencyCacheCapacityError::Work)?;
                 slots.resize(slots.len() + count, DEPENDENCY_INDEX_EMPTY);
             }
@@ -982,7 +978,7 @@ impl DependencyCache {
             };
 
         if let Some(slots) = replacement_index.as_mut() {
-            self.rebuild_index(exec, &group, slots)?;
+            self.rebuild_index(exec, slots)?;
         }
         if replacement_entries.is_some() {
             let moved_records = u64::try_from(self.entries.len()).map_err(|_| {
@@ -992,8 +988,7 @@ impl DependencyCache {
                 }
             })?;
             // The known-length bulk move has no fallible step once the live records move.
-            charge_cache_work(exec, &group, moved_records)
-                .map_err(DependencyCacheCapacityError::Work)?;
+            charge_cache_work(exec, moved_records).map_err(DependencyCacheCapacityError::Work)?;
         }
         exec.poll()
             .map_err(|cause| DependencyCacheCapacityError::Work(cause.into_scope_abort_cause()))?;
@@ -1200,9 +1195,6 @@ impl DependencyCache {
         if self.index.slots.is_empty() {
             return Ok(DependencyIndexProbe::empty());
         }
-        let group = exec
-            .bind_group([ImportDimension::ResourceGraphWork])
-            .map_err(|cause| cause.into_scope_abort_cause())?;
         DependencyIndex::try_probe_slots(
             &self.index.slots,
             &self.index.hash_builder,
@@ -1213,7 +1205,7 @@ impl DependencyCache {
                     .and_then(DependencyCacheRecordSlot::record)
                     .is_some_and(|record| &record.identity == identity)
             },
-            || charge_cache_work(exec, &group, 1),
+            || charge_cache_work(exec, 1),
         )
     }
 
@@ -1254,14 +1246,13 @@ impl DependencyCache {
         Ok((occupied_slots > self.index.slots.len()).then_some(self.index.slots.len()))
     }
 
-    fn rebuild_index<'op>(
+    fn rebuild_index(
         &self,
-        exec: &mut ImportRootExecution<'_, 'op>,
-        group: &ImportRootWorkLayout<'op, 1>,
+        exec: &mut ImportRootExecution<'_, '_>,
         slots: &mut [usize],
     ) -> Result<(), DependencyCacheCapacityError> {
         for (record_index, slot) in self.entries.iter().enumerate() {
-            charge_cache_work(exec, group, 1).map_err(DependencyCacheCapacityError::Work)?;
+            charge_cache_work(exec, 1).map_err(DependencyCacheCapacityError::Work)?;
             let DependencyCacheRecordSlot::Occupied(record) = slot else {
                 continue;
             };
@@ -1270,7 +1261,7 @@ impl DependencyCache {
                 &self.index.hash_builder,
                 &record.identity,
                 |_| false,
-                || charge_cache_work(exec, group, 1),
+                || charge_cache_work(exec, 1),
             )
             .map_err(DependencyCacheCapacityError::Work)?;
             let Some(index_slot) = probe.insertion_slot else {
@@ -1623,7 +1614,7 @@ impl CachedDependencyFailure {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ledger::{ImportDimension, ImportLedgerPhase, ImportOperationControl};
+    use crate::ledger::{ImportDimension, ImportOperationControl};
     use crate::limits::ResourceLimits;
     use crate::store::{ImportStoreSessionOwner, try_import_store_plan};
     use baozi_io::{
@@ -1710,12 +1701,8 @@ mod tests {
         exec: &mut ImportRootExecution<'_, '_>,
         bytes: u64,
     ) -> ImportStoreReservation {
-        exec.reserve(
-            ImportLedgerPhase::DependencyAcquisition,
-            ImportDimension::ScratchBytes,
-            bytes,
-        )
-        .expect("test scratch reservation must be admitted")
+        exec.reserve(ImportDimension::ScratchBytes, bytes)
+            .expect("test scratch reservation must be admitted")
     }
 
     fn live_scratch_bytes(exec: &ImportRootExecution<'_, '_>) -> u64 {

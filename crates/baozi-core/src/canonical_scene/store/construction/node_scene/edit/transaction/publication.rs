@@ -32,33 +32,31 @@ use thiserror::Error;
 
 impl SceneEditCandidate {
     /// Consumes the operation that built this candidate after all preparation scratch is gone.
-    pub fn complete_direct<O, PP, U, P, D>(
+    pub fn complete_direct<O, PP, U, D>(
         self,
-        operation: DirectStoreOperation<O, PP, U, P, D>,
+        operation: DirectStoreOperation<O, PP, U, D>,
         progress: FinalProgress<PP, U>,
-    ) -> Result<SceneEditDirectCompletion<P, D>, StorePrepareError>
+    ) -> Result<SceneEditDirectCompletion, StorePrepareError>
     where
         O: OperationOwner,
         PP: ProgressPhase,
         U: ProgressUnit,
-        P: Copy + Ord + Debug + Send + Sync + 'static,
-        D: Copy + Ord + Debug + Send + Sync + 'static,
+        D: Copy + Debug + Send + Sync + 'static,
     {
         self.complete_direct_with_generation_source(operation, progress, SceneGenerationId::reserve)
     }
 
-    fn complete_direct_with_generation_source<O, PP, U, P, D>(
+    fn complete_direct_with_generation_source<O, PP, U, D>(
         self,
-        operation: DirectStoreOperation<O, PP, U, P, D>,
+        operation: DirectStoreOperation<O, PP, U, D>,
         progress: FinalProgress<PP, U>,
         reserve: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
-    ) -> Result<SceneEditDirectCompletion<P, D>, StorePrepareError>
+    ) -> Result<SceneEditDirectCompletion, StorePrepareError>
     where
         O: OperationOwner,
         PP: ProgressPhase,
         U: ProgressUnit,
-        P: Copy + Ord + Debug + Send + Sync + 'static,
-        D: Copy + Ord + Debug + Send + Sync + 'static,
+        D: Copy + Debug + Send + Sync + 'static,
     {
         let Self {
             scene,
@@ -89,9 +87,9 @@ impl SceneEditCandidate {
 
 /// The accepted Scene/evidence pair and the same operation's admitted terminal snapshot.
 #[must_use = "the direct completion owns its actual output and terminal storage"]
-pub struct SceneEditDirectCompletion<P, D> {
+pub struct SceneEditDirectCompletion {
     pub output: Option<(ValidatedScene, SceneEditEvidence)>,
-    pub snapshot: RetainedStorage<LedgerSnapshot<P, D>>,
+    pub snapshot: RetainedStorage<LedgerSnapshot>,
     pub terminal_cause: StoreTerminalCause,
     pub control_cause: Option<ControlCause>,
 }

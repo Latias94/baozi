@@ -22,7 +22,7 @@ use crate::canonical_scene::store::construction::node_scene::{
     NodeSceneSuccessParts, NodeSceneTestTransaction, SceneDirectCompletion, SceneStorage,
 };
 use crate::canonical_scene::store::construction::{
-    SceneConstructionPhase, SceneConstructionUnit, SceneDirectOperation, TestDimension, TestPhase,
+    SceneConstructionPhase, SceneConstructionUnit, SceneDirectOperation, TestDimension,
 };
 use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, AuthoringRange, CanonicalProfileOwner,
@@ -372,7 +372,7 @@ fn selected_profile_plan<'a>(
 
 /// Owns the actual direct completion and its original construction rejection, if any.
 struct RetainedEdit {
-    completed: SceneDirectCompletion<TestPhase, TestDimension>,
+    completed: SceneDirectCompletion,
     rejection: Option<StoreRuntimeError<TestDimension>>,
 }
 impl RetainedEdit {
@@ -420,23 +420,22 @@ fn retain_controlled_edit(
     };
     use baozi_operation::{DimensionPolicy, LedgerLimits};
 
-    let phase = TestPhase::Validation;
-    let dimension = TestDimension::SceneOutput;
+    let dimension: usize = 0;
     let limits = test_limits();
     let ledger = LedgerLimits::new(
         limits.operation_live_bytes,
         [(
-            dimension,
+            TestDimension::SceneOutput,
             DimensionPolicy::reservable_bytes(
                 limits.attempted_work,
                 limits.consumed_work,
                 limits.dimension_live_bytes,
             ),
-        )],
+        )]
+        .into_iter(),
     )
     .unwrap();
     let policy = StoreExecutionPolicy {
-        phase,
         work_dimension: dimension,
         scratch_dimension: dimension,
         retained_dimension: dimension,
@@ -445,11 +444,9 @@ fn retain_controlled_edit(
     let mut operation = SceneDirectOperation::try_new_derived(
         control,
         ledger,
-        &[phase],
         pending.input.lineage(),
         RetainedStoreSharePlan::new(dimension, dimension),
         policy,
-        phase,
     )
     .expect("source-bound direct edit startup");
     let built = operation.with_output_execution_from(pending.input.lineage(), |execution| {
@@ -540,8 +537,8 @@ fn assert_cancelled_edit(result: &RetainedEdit) {
             .completed
             .snapshot
             .as_ref()
-            .dimensions()
-            .any(|(_, dimension)| {
+            .dimension(0)
+            .is_some_and(|dimension| {
                 dimension.attempted() > 0 && dimension.attempted() >= dimension.consumed()
             })
     );

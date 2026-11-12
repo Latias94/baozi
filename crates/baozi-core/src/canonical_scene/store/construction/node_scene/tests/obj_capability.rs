@@ -981,7 +981,7 @@ fn obj_scene_and_snapshot_can_release_in_either_order_without_losing_the_survivo
         report.terminal_cause,
         baozi_operation::StoreTerminalCause::Success
     );
-    let (_, work) = report.snapshot.as_ref().dimensions().next().unwrap();
+    let work = report.snapshot.as_ref().dimension(0).unwrap();
     assert!(work.consumed() > 0);
     drop(report);
     assert_eq!(factory.snapshot().live_accounts(), 0);
@@ -1090,9 +1090,7 @@ fn obj_construction_one_short_work_limit_publishes_only_rejected_scene() {
         .report
         .snapshot
         .as_ref()
-        .dimensions()
-        .next()
-        .map(|(_, work)| work)
+        .dimension(0)
         .expect("successful OBJ work evidence")
         .attempted();
     assert_eq!(
@@ -1100,9 +1098,7 @@ fn obj_construction_one_short_work_limit_publishes_only_rejected_scene() {
             .report
             .snapshot
             .as_ref()
-            .dimensions()
-            .next()
-            .map(|(_, work)| work)
+            .dimension(0)
             .expect("successful OBJ work evidence")
             .consumed(),
         successful_work,
@@ -1131,9 +1127,7 @@ fn obj_construction_one_short_work_limit_publishes_only_rejected_scene() {
         let work = failure
             .snapshot
             .as_ref()
-            .dimensions()
-            .next()
-            .map(|(_, work)| work)
+            .dimension(0)
             .expect("failed OBJ work evidence");
         assert_eq!(work.attempted(), successful_work);
         assert_eq!(

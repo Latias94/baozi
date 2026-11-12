@@ -1,6 +1,6 @@
 use super::*;
 use crate::concrete_store::tests::{
-    TestDimension, TestOperation, TestOwner, TestPhase, TestProgress, TestUnit, direct_limits,
+    TestDimension, TestOperation, TestOwner, TestProgress, TestUnit, direct_limits,
     direct_operation, execution_policy, test_account, test_factory, test_final_progress, test_keys,
 };
 use crate::retained::SharedRetainedStorage;
@@ -29,14 +29,7 @@ impl Drop for Payload {
 }
 
 fn build(
-    execution: &mut StoreOutputExecution<
-        '_,
-        TestOwner,
-        TestProgress,
-        TestUnit,
-        TestPhase,
-        TestDimension,
-    >,
+    execution: &mut StoreOutputExecution<'_, TestOwner, TestProgress, TestUnit, TestDimension>,
     drops: &Arc<AtomicUsize>,
 ) -> Result<SharedRetainedStorage<Payload>, StoreRuntimeError<TestDimension>> {
     let capacity = CapacityPlan::for_type::<u32>(0, 0, 3).unwrap();
@@ -245,12 +238,10 @@ fn foreign_candidate_is_rejected_on_the_same_account_with_identical_labels() {
     let (storage, _, lineage) = source.output.unwrap();
     let target = TestOperation::try_new_derived(
         OperationControl::default(),
-        direct_limits(keys, 32),
-        &[keys.phase, keys.snapshot_phase],
+        direct_limits(32),
         &lineage,
         RetainedStoreSharePlan::new(keys.share_dimension, keys.share_dimension),
         execution_policy(keys),
-        keys.snapshot_phase,
     )
     .unwrap();
     assert!(target.account().is_same_account(lineage.account()));
@@ -313,12 +304,10 @@ fn shared_typed_owner_survives_the_source_result_lineage_and_snapshot() {
         let keys = test_keys();
         let mut target = TestOperation::try_new_derived(
             OperationControl::default(),
-            direct_limits(keys, 32),
-            &[keys.phase, keys.snapshot_phase],
+            direct_limits(32),
             &lineage,
             RetainedStoreSharePlan::new(keys.share_dimension, keys.share_dimension),
             execution_policy(keys),
-            keys.snapshot_phase,
         )
         .unwrap();
         assert!(target.account().is_same_account(lineage.account()));
@@ -568,12 +557,10 @@ fn retained_names_charge_semantic_bytes_once_and_unconfigured_dimension_skips() 
         policy.semantic_bytes_dimension = configured.then_some(keys.work_dimension);
         let mut operation = TestOperation::try_new(
             OperationControl::default(),
-            direct_limits(keys, 32),
-            &[keys.phase, keys.snapshot_phase],
+            direct_limits(32),
             test_account(&factory),
             RetainedStoreSharePlan::new(keys.share_dimension, keys.share_dimension),
             policy,
-            keys.snapshot_phase,
         )
         .unwrap();
         let storage = operation
@@ -619,12 +606,10 @@ fn retained_names_budget_rejects_before_physical_admission_and_prepare() {
     policy.semantic_bytes_dimension = Some(keys.work_dimension);
     let mut operation = TestOperation::try_new(
         OperationControl::default(),
-        direct_limits(keys, 3),
-        &[keys.phase, keys.snapshot_phase],
+        direct_limits(3),
         test_account(&factory),
         RetainedStoreSharePlan::new(keys.share_dimension, keys.share_dimension),
         policy,
-        keys.snapshot_phase,
     )
     .unwrap();
     let before = operation.account().snapshot();
@@ -655,7 +640,7 @@ fn retained_names_budget_rejects_before_physical_admission_and_prepare() {
     assert!(
         matches!(rejected, Err(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
         class: crate::CounterClass::Attempted, dimension, value: 4, limit: 3,
-    })) if dimension == keys.work_dimension)
+    })) if dimension == TestDimension::Work)
     );
     assert!(!prepared);
     assert_eq!(operation.account().snapshot(), before);

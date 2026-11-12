@@ -1,15 +1,14 @@
 use super::*;
 
-impl<O, P, D> Ledger<O, P, D>
+impl<O, D> Ledger<O, D>
 where
     O: OperationOwner,
-    P: Copy + Ord,
-    D: Copy + Ord + fmt::Debug,
+    D: Copy + fmt::Debug,
 {
     /// Checks terminal obligations without changing the ledger.
     /// Completion repeats these checks under its own storage guard after final callbacks.
     pub(crate) fn check_direct_output(&self) -> Result<(), LedgerCause<D>> {
-        check_direct_output_state(&self.state.read(), &self.work, &self.work_catalog)
+        check_direct_output_state(&self.state.read(), &self.work)
     }
 
     /// Completes the numerical owner after final control, generation and account eligibility.
@@ -19,7 +18,7 @@ where
     /// those owners can drop their weak rollback attributions; physical leases stay allocation-bound.
     pub(crate) fn finish_direct_output(&mut self) -> Result<(), LedgerCause<D>> {
         let mut state = self.state.write();
-        check_direct_output_state(&state, &self.work, &self.work_catalog)?;
+        check_direct_output_state(&state, &self.work)?;
         release_retained_output_attributions(&mut state.view_mut());
         state.publication = PublicationState::Published;
         self.work.header.mode = WorkMode::Closed;
@@ -27,12 +26,11 @@ where
     }
 }
 
-fn check_direct_output_state<P, D: Copy + Ord>(
-    state: &LedgerState<P, D>,
+fn check_direct_output_state<D: Copy>(
+    state: &LedgerState<D>,
     work: &WorkState<D>,
-    catalog: &[D],
 ) -> Result<(), LedgerCause<D>> {
-    work.check_integrity(catalog.len())?;
+    work.check_integrity()?;
     validate_final_snapshot_shape(state, work)?;
     match state.publication {
         PublicationState::Open | PublicationState::Closing => {}
@@ -61,13 +59,6 @@ fn check_direct_output_state<P, D: Copy + Ord>(
             return Err(LedgerCause::FinalSnapshotShapeMismatch);
         }
     }
-    if state
-        .phase_states
-        .iter()
-        .any(|phase| phase.current_live_bytes != phase.retained_output_bytes)
-    {
-        return Err(LedgerCause::FinalSnapshotShapeMismatch);
-    }
     Ok(())
 }
 
@@ -83,21 +74,20 @@ mod tests {
 
     impl OperationOwner for Owner {}
 
-    const BUILD: u8 = 1;
-    const BYTES: u8 = 1;
-    const WORK: u8 = 2;
+    const BYTES: usize = 0;
+    const WORK: usize = 1;
 
-    fn ledger() -> Ledger<Owner, u8, u8> {
+    fn ledger() -> Ledger<Owner, usize> {
         Ledger::try_new(
             LedgerLimits::new(
                 4096,
                 [
                     (BYTES, DimensionPolicy::reservable_bytes(8, 8, 4096)),
                     (WORK, DimensionPolicy::counter(8, 8)),
-                ],
+                ]
+                .into_iter(),
             )
             .unwrap(),
-            &[BUILD],
         )
         .unwrap()
     }
@@ -105,16 +95,16 @@ mod tests {
     // Physical-lifetime fixtures do not exercise the separately tested share-work adapter.
     struct FixtureShare;
 
-    impl AdmittedShareWork<u8> for FixtureShare {
-        fn complete_reference_clone(&mut self) -> Result<(), LedgerCause<u8>> {
+    impl AdmittedShareWork<usize> for FixtureShare {
+        fn complete_reference_clone(&mut self) -> Result<(), LedgerCause<usize>> {
             Ok(())
         }
 
-        fn complete_typed_handle(self) -> Result<(), LedgerCause<u8>> {
+        fn complete_typed_handle(self) -> Result<(), LedgerCause<usize>> {
             Ok(())
         }
 
-        fn finish_partial(self) -> Result<(), LedgerCause<u8>> {
+        fn finish_partial(self) -> Result<(), LedgerCause<usize>> {
             Ok(())
         }
     }
@@ -124,20 +114,15 @@ mod tests {
         reason = "the fixture uses the existing allocation-free retained writer error"
     )]
     fn retained_output(
-        ledger: &mut Ledger<Owner, u8, u8>,
+        ledger: &mut Ledger<Owner, usize>,
         account: &PhysicalStorageAccount,
-    ) -> (RetainedStorage<Vec<u8>>, LiveReservation<Owner, u8, u8>) {
+    ) -> (RetainedStorage<Vec<u8>>, LiveReservation<Owner, usize>) {
         let mut view = ledger.view();
-        let (mut attribution, lease) = reserve_exclusive_backing(
-            &mut view.storage_view(),
-            account,
-            BUILD,
-            BYTES,
-            7,
-            1,
-            || Ok(FixtureShare),
-        )
-        .unwrap();
+        let (mut attribution, lease) =
+            reserve_exclusive_backing(&mut view.storage_view(), account, BYTES, 7, 1, || {
+                Ok(FixtureShare)
+            })
+            .unwrap();
         let storage = lease.bind(vec![42; 7]);
         attribution.retain_for_output().unwrap();
         (storage, attribution)
@@ -150,11 +135,10 @@ mod tests {
             .unwrap()
     }
 
-    fn assert_rejected_unchanged(ledger: &mut Ledger<Owner, u8, u8>, cause: LedgerCause<u8>) {
+    fn assert_rejected_unchanged(ledger: &mut Ledger<Owner, usize>, cause: LedgerCause<usize>) {
         let full_state = format!("{:?}", &*ledger.state.read());
         let dimensions = [BYTES, WORK].map(|key| ledger.dimension_evidence(key).unwrap());
         let work = [ledger.work.rows[0].state, ledger.work.rows[1].state];
-        let phase = ledger.phase_evidence(BUILD).unwrap();
         let header = {
             let state = ledger.state.read();
             (
@@ -177,7 +161,6 @@ mod tests {
             [BYTES, WORK].map(|key| ledger.dimension_evidence(key).unwrap()),
             dimensions
         );
-        assert_eq!(ledger.phase_evidence(BUILD), Some(phase));
         assert_eq!([ledger.work.rows[0].state, ledger.work.rows[1].state], work);
         let state = ledger.state.read();
         assert_eq!(
@@ -195,7 +178,6 @@ mod tests {
             header
         );
         assert_eq!(state.dimensions[0].state.retained_output_bytes, 7);
-        assert_eq!(state.phase_states[0].retained_output_bytes, 7);
     }
 
     #[test]
@@ -203,8 +185,8 @@ mod tests {
         let mut ledger = ledger();
         let account = account();
         let output = retained_output(&mut ledger, &account);
-        ledger.charge_attempted(WORK, 2).unwrap();
-        ledger.charge_consumed(WORK, 2).unwrap();
+        ledger.work.view().charge_attempted([WORK], [2]).unwrap();
+        ledger.work.view().complete_observed([WORK], [2]).unwrap();
         ledger.seal_ordinary_work().unwrap();
         let before_check = format!("{:?}", &*ledger.state.read());
         assert_eq!(ledger.check_direct_output(), Ok(()));
@@ -230,7 +212,6 @@ mod tests {
         assert_eq!(snapshot.current_live_bytes(), 0);
         assert_eq!(snapshot.active_reservations(), 0);
         assert_eq!(snapshot.peak_live_bytes(), 7);
-        assert_eq!(snapshot.phase(BUILD).unwrap().current_live_bytes(), 0);
         drop(ledger);
         drop(output);
         assert_eq!(account.snapshot().live_retained_bytes(), 0);
@@ -266,7 +247,7 @@ mod tests {
             let mut ledger = ledger();
             let account = account();
             let retained = retained_output(&mut ledger, &account);
-            let temporary = ledger.reserve(BUILD, BYTES, bytes).unwrap();
+            let temporary = ledger.reserve(BYTES, bytes).unwrap();
             let cause = if bytes == 0 {
                 LedgerCause::ActiveReservationsRemain { count: 1 }
             } else {
@@ -284,21 +265,14 @@ mod tests {
             let mut ledger = ledger();
             let account = account();
             let retained = retained_output(&mut ledger, &account);
-            let (layout, mut frame) = {
-                let mut work = ledger.work.view(&ledger.work_catalog);
-                let layout = work.as_read().bind_layout([WORK]).unwrap();
-                let frame = layout
-                    .admit_observed(&mut work, [1], WorkLane::Producer)
-                    .unwrap();
-                (layout, frame)
-            };
+            let mut frame = ledger
+                .work
+                .view()
+                .admit_observed([WORK], [1], WorkLane::Producer)
+                .unwrap();
             if complete {
                 frame
-                    .complete_batch_with_outcome(
-                        &layout,
-                        &mut ledger.work.view(&ledger.work_catalog),
-                        [1],
-                    )
+                    .complete_batch_with_outcome(&mut ledger.work.view(), [1])
                     .into_result()
                     .unwrap();
             }
@@ -306,9 +280,7 @@ mod tests {
                 &mut ledger,
                 LedgerCause::OutstandingLinearWorkPermits { count: 1 },
             );
-            frame
-                .resolve(&layout, &mut ledger.work.view(&ledger.work_catalog), false)
-                .unwrap();
+            frame.resolve(&mut ledger.work.view(), false).unwrap();
             drop(retained);
         }
     }
@@ -316,11 +288,11 @@ mod tests {
     #[test]
     fn discarded_snapshot_backing_does_not_survive_with_shared_scratch_attribution() {
         let mut ledger = ledger();
-        let scratch = ledger.reserve(BUILD, BYTES, 7).unwrap();
+        let scratch = ledger.reserve(BYTES, 7).unwrap();
         let strong_probe = Arc::clone(ledger.state.shared().unwrap());
         let (bytes, allocations) = ledger.terminal_snapshot_backing_capacity().unwrap();
         assert!(bytes > 0);
-        assert_eq!(allocations, 2);
+        assert_eq!(allocations, 1);
 
         ledger.discard_terminal_snapshot_backing();
         assert_eq!(ledger.terminal_snapshot_backing_capacity(), Ok((0, 0)));
@@ -329,10 +301,7 @@ mod tests {
         {
             let state = lock(&strong_probe);
             assert_eq!(state.dimension_snapshot_staging.capacity(), 0);
-            assert_eq!(state.phase_snapshot_staging.capacity(), 0);
             assert_eq!(state.dimensions.len(), 2);
-            assert_eq!(state.phases.len(), 1);
-            assert_eq!(state.phase_states.len(), 1);
             assert_eq!(state.current_live_bytes, 7);
             assert_eq!(state.active_reservations, 1);
         }
@@ -341,7 +310,6 @@ mod tests {
         assert_eq!(state.current_live_bytes, 0);
         assert_eq!(state.active_reservations, 0);
         assert_eq!(state.dimensions[0].state.current_live_bytes, 0);
-        assert_eq!(state.phase_states[0].current_live_bytes, 0);
     }
 
     #[test]
@@ -353,7 +321,7 @@ mod tests {
             Err(LedgerCause::PublicationAlreadyCompleted)
         );
         assert_eq!(
-            ledger.charge_attempted(WORK, 1),
+            ledger.work.view().charge_attempted([WORK], [1]),
             Err(LedgerCause::PublicationAlreadyCompleted)
         );
     }
@@ -363,71 +331,54 @@ mod tests {
         let mut ledger = ledger();
         {
             let mut state = ledger.state.write();
-            let before = capacity_bytes(&state.dimension_snapshot_staging).unwrap()
-                + capacity_bytes(&state.phase_snapshot_staging).unwrap();
+            let before = capacity_bytes(&state.dimension_snapshot_staging).unwrap();
             state.dimension_snapshot_staging.reserve_exact(5);
-            state.phase_snapshot_staging.reserve_exact(3);
-            let after = capacity_bytes(&state.dimension_snapshot_staging).unwrap()
-                + capacity_bytes(&state.phase_snapshot_staging).unwrap();
+            let after = capacity_bytes(&state.dimension_snapshot_staging).unwrap();
             state.current_administrative_bytes += after - before;
             state.peak_administrative_bytes = state
                 .peak_administrative_bytes
                 .max(state.current_administrative_bytes);
         }
-        let (expected_bytes, dimension_pointer, phase_pointer) = {
+        let (expected_bytes, pointer) = {
             let state = ledger.state.read();
             assert!(state.dimension_snapshot_staging.capacity() > state.dimensions.len());
-            assert!(state.phase_snapshot_staging.capacity() > state.phases.len());
             (
-                u64::try_from(
-                    state.dimension_snapshot_staging.capacity()
-                        * size_of::<(u8, DimensionSnapshot)>()
-                        + state.phase_snapshot_staging.capacity()
-                            * size_of::<(u8, PhaseSnapshot)>(),
-                )
-                .unwrap(),
-                &state.dimension_snapshot_staging[0].1 as *const DimensionSnapshot,
-                &state.phase_snapshot_staging[0].1 as *const PhaseSnapshot,
+                capacity_bytes(&state.dimension_snapshot_staging).unwrap(),
+                state.dimension_snapshot_staging.as_ptr(),
             )
         };
-        let expected = (expected_bytes, 2);
+        let expected = (expected_bytes, 1);
         let administrative = ledger.known_administrative_bytes(0);
-        assert_eq!(ledger.terminal_snapshot_backing_capacity(), Ok(expected));
         assert_eq!(ledger.terminal_snapshot_backing_capacity(), Ok(expected));
         assert_eq!(ledger.known_administrative_bytes(0), administrative);
         ledger.finish_direct_output().unwrap();
         let (snapshot, cause) = ledger.take_terminal_snapshot(0);
         assert_eq!(cause, None);
         assert_eq!(snapshot.owned_backing_capacity(), Ok(expected));
-        assert_eq!(
-            snapshot.dimension(BYTES).unwrap() as *const _,
-            dimension_pointer
-        );
-        assert_eq!(snapshot.phase(BUILD).unwrap() as *const _, phase_pointer);
+        assert_eq!(snapshot.dimension(BYTES).unwrap() as *const _, pointer);
         assert_eq!(ledger.terminal_snapshot_backing_capacity(), Ok((0, 0)));
     }
 
     #[test]
     fn snapshot_backing_counts_only_nonempty_allocations() {
         for dimensions in [false, true] {
-            for phases in [false, true] {
-                let mut ledger = Ledger::<Owner, u8, u8>::try_new(
-                    LedgerLimits::new(
-                        0,
-                        dimensions.then_some((WORK, DimensionPolicy::counter(1, 1))),
-                    )
-                    .unwrap(),
-                    if phases { &[BUILD] } else { &[] },
+            let mut ledger = Ledger::<Owner, usize>::try_new(
+                LedgerLimits::new(
+                    0,
+                    dimensions
+                        .then_some((WORK, DimensionPolicy::counter(1, 1)))
+                        .into_iter(),
                 )
-                .unwrap();
-                let before = ledger.terminal_snapshot_backing_capacity().unwrap();
-                assert_eq!(before.1, u64::from(dimensions) + u64::from(phases));
-                assert_eq!(before.0 == 0, !dimensions && !phases);
-                ledger.finish_direct_output().unwrap();
-                let (snapshot, cause) = ledger.take_terminal_snapshot(0);
-                assert_eq!(cause, None);
-                assert_eq!(snapshot.owned_backing_capacity(), Ok(before));
-            }
+                .unwrap(),
+            )
+            .unwrap();
+            let before = ledger.terminal_snapshot_backing_capacity().unwrap();
+            assert_eq!(before.1, u64::from(dimensions));
+            assert_eq!(before.0 == 0, !dimensions);
+            ledger.finish_direct_output().unwrap();
+            let (snapshot, cause) = ledger.take_terminal_snapshot(0);
+            assert_eq!(cause, None);
+            assert_eq!(snapshot.owned_backing_capacity(), Ok(before));
         }
     }
 }

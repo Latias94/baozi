@@ -32,33 +32,31 @@ pub struct SceneCandidate {
 
 impl SceneCandidate {
     /// Consumes the original direct operation and completes its one Scene or terminal rejection.
-    pub fn complete_direct<O, PP, U, P, D>(
+    pub fn complete_direct<O, PP, U, D>(
         self,
-        operation: DirectStoreOperation<O, PP, U, P, D>,
+        operation: DirectStoreOperation<O, PP, U, D>,
         progress: FinalProgress<PP, U>,
-    ) -> Result<SceneDirectCompletion<P, D>, StorePrepareError>
+    ) -> Result<SceneDirectCompletion, StorePrepareError>
     where
         O: OperationOwner,
         PP: ProgressPhase,
         U: ProgressUnit,
-        P: Copy + Ord + Debug + Send + Sync + 'static,
-        D: Copy + Ord + Debug + Send + Sync + 'static,
+        D: Copy + Debug + Send + Sync + 'static,
     {
         self.complete_direct_with_generation_source(operation, progress, SceneGenerationId::reserve)
     }
 
-    pub(super) fn complete_direct_with_generation_source<O, PP, U, P, D>(
+    pub(super) fn complete_direct_with_generation_source<O, PP, U, D>(
         self,
-        operation: DirectStoreOperation<O, PP, U, P, D>,
+        operation: DirectStoreOperation<O, PP, U, D>,
         progress: FinalProgress<PP, U>,
         reserve: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
-    ) -> Result<SceneDirectCompletion<P, D>, StorePrepareError>
+    ) -> Result<SceneDirectCompletion, StorePrepareError>
     where
         O: OperationOwner,
         PP: ProgressPhase,
         U: ProgressUnit,
-        P: Copy + Ord + Debug + Send + Sync + 'static,
-        D: Copy + Ord + Debug + Send + Sync + 'static,
+        D: Copy + Debug + Send + Sync + 'static,
     {
         let Self { candidate, origin } = self;
         let finished =
@@ -79,9 +77,9 @@ impl SceneCandidate {
 
 /// The direct session's optional Scene and its original terminal facts, without a fallback owner.
 #[must_use = "the completed Scene and its terminal evidence must be transferred together"]
-pub struct SceneDirectCompletion<P, D> {
+pub struct SceneDirectCompletion {
     pub scene: Option<ValidatedScene>,
-    pub snapshot: RetainedStorage<LedgerSnapshot<P, D>>,
+    pub snapshot: RetainedStorage<LedgerSnapshot>,
     pub terminal_cause: StoreTerminalCause,
     pub control_cause: Option<ControlCause>,
 }

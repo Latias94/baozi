@@ -19,9 +19,7 @@ use crate::canonical_scene::store::construction::node_scene::{
     NodeSceneConstructionRejection, NodeSceneConstructionTerminal, NodeSceneDraftBuild,
     NodeSceneSuccessParts, NodeSceneTestTransaction, SceneDirectCompletion, SceneStorage,
 };
-use crate::canonical_scene::store::construction::{
-    SceneConstructionError, TestDimension, TestPhase,
-};
+use crate::canonical_scene::store::construction::{SceneConstructionError, TestDimension};
 use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, AuthoringRange, CameraLocalId,
     CanonicalProfileOwner, DeformationAuthoringBatch, GeometryAttributeAuthoring,
@@ -137,7 +135,7 @@ enum ProfileClosureAuthoringPreflightDisposition {
     Rejected {
         rejection: NodeSceneConstructionRejection<StoreRuntimeError<TestDimension>>,
         // Keep the physical failure owner last so it remains the final containment boundary.
-        completed: SceneDirectCompletion<TestPhase, TestDimension>,
+        completed: SceneDirectCompletion,
     },
 }
 
@@ -1359,12 +1357,6 @@ mod actual_profile {
     };
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-    enum Phase {
-        Build,
-        Finish,
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
     enum Dimension {
         Work,
         Scratch,
@@ -1375,7 +1367,6 @@ mod actual_profile {
         SceneConstructionOwner,
         SceneConstructionPhase,
         SceneConstructionUnit,
-        Phase,
         Dimension,
     >;
     type RuntimeError = StoreRuntimeError<Dimension>;
@@ -1399,23 +1390,21 @@ mod actual_profile {
                     Dimension::Retained,
                     DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX),
                 ),
-            ],
+            ]
+            .into_iter(),
         )
         .unwrap();
         let operation = DirectStoreOperation::try_new(
             control,
             limits,
-            &[Phase::Build, Phase::Finish],
             account,
-            RetainedStoreSharePlan::new(Dimension::Work, Dimension::Work),
+            RetainedStoreSharePlan::new(Dimension::Work as usize, Dimension::Work as usize),
             StoreExecutionPolicy {
-                phase: Phase::Build,
-                work_dimension: Dimension::Work,
-                scratch_dimension: Dimension::Scratch,
-                retained_dimension: Dimension::Retained,
+                work_dimension: Dimension::Work as usize,
+                scratch_dimension: Dimension::Scratch as usize,
+                retained_dimension: Dimension::Retained as usize,
                 semantic_bytes_dimension: None,
             },
-            Phase::Finish,
         )
         .unwrap();
         (factory, operation)
@@ -2915,7 +2904,9 @@ mod actual_profile {
             let input = input.with_metadata(MetadataAuthoringBatch::new(&entries));
             let counters = |operation: &mut Operation| {
                 operation
-                    .with_exclusive_execution(|execution| execution.work_counters(Dimension::Work))
+                    .with_exclusive_execution(|execution| {
+                        execution.work_counters(Dimension::Work as usize)
+                    })
                     .unwrap()
             };
             let (factory, mut baseline) = operation(OperationControl::default(), u64::MAX);
@@ -2943,7 +2934,7 @@ mod actual_profile {
                 operation
                     .with_exclusive_execution(|execution| {
                         execution.tighten_dimension_policy(
-                            Dimension::Work,
+                            Dimension::Work as usize,
                             DimensionPolicy::counter(before.0 + allowed, before.1 + allowed),
                         )
                     })

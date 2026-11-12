@@ -13,8 +13,8 @@ use baozi_operation::{
 };
 
 use super::{
-    PostProcessDimension, PostProcessInvocationFailure, PostProcessLedgerPhase, PostProcessOwner,
-    PostProcessProgressPhase, PostProcessProgressUnit, RuntimePostProcessControl,
+    PostProcessDimension, PostProcessInvocationFailure, PostProcessOwner, PostProcessProgressPhase,
+    PostProcessProgressUnit, RuntimePostProcessControl,
 };
 
 pub(crate) const MAX_WORK: u64 = 100_000_000;
@@ -26,7 +26,6 @@ pub(crate) type DirectEditOperation = DirectStoreOperation<
     PostProcessOwner,
     PostProcessProgressPhase,
     PostProcessProgressUnit,
-    PostProcessLedgerPhase,
     PostProcessDimension,
 >;
 pub(crate) type EditInvocationError = PostProcessInvocationFailure;
@@ -49,21 +48,17 @@ impl RuntimePlan {
         DirectEditOperation::try_new_derived(
             control,
             limits,
-            &[
-                PostProcessLedgerPhase::Planning,
-                PostProcessLedgerPhase::Validation,
-                PostProcessLedgerPhase::Publication,
-            ],
             scene_output_lineage(source),
-            RetainedStoreSharePlan::new(PostProcessDimension::Work, PostProcessDimension::Work),
+            RetainedStoreSharePlan::new(
+                PostProcessDimension::Work as usize,
+                PostProcessDimension::Work as usize,
+            ),
             StoreExecutionPolicy {
-                phase: PostProcessLedgerPhase::Validation,
-                work_dimension: PostProcessDimension::Work,
-                scratch_dimension: PostProcessDimension::ScratchBytes,
-                retained_dimension: PostProcessDimension::SceneOutput,
+                work_dimension: PostProcessDimension::Work as usize,
+                scratch_dimension: PostProcessDimension::ScratchBytes as usize,
+                retained_dimension: PostProcessDimension::SceneOutput as usize,
                 semantic_bytes_dimension: None,
             },
-            PostProcessLedgerPhase::Publication,
         )
         .map_err(PostProcessInvocationFailure::runtime)
     }
@@ -75,12 +70,7 @@ pub(crate) fn with_test_operation<T>(
     control: crate::PostProcessControl,
     body: impl FnOnce(&mut DirectEditOperation) -> T,
 ) -> (
-    DirectStoreFinished<
-        std::convert::Infallible,
-        std::convert::Infallible,
-        PostProcessLedgerPhase,
-        PostProcessDimension,
-    >,
+    DirectStoreFinished<std::convert::Infallible, std::convert::Infallible>,
     T,
 ) {
     let plan = plan_selected_runtime(crate::PostProcessBudgets::default()).unwrap();
@@ -128,7 +118,7 @@ pub(crate) fn plan_selected_runtime(
     let limits = match LedgerLimits::with_evidence_byte_limit(
         budgets.storage_bytes,
         budgets.storage_bytes,
-        policies,
+        policies.into_iter(),
     ) {
         Ok(limits) => limits,
         Err(cause) => return Err(EditInvocationError::limits(cause)),
@@ -151,7 +141,6 @@ pub(crate) type ActiveRuntime<'op> = StoreActionExecution<
     PostProcessOwner,
     PostProcessProgressPhase,
     PostProcessProgressUnit,
-    PostProcessLedgerPhase,
     PostProcessDimension,
 >;
 
@@ -173,9 +162,7 @@ pub(crate) fn run_unit<R>(
 /// A fixed Vec and its actual capacity charge; storage is always destroyed before its lease.
 pub(crate) struct ScratchVec<T> {
     values: Option<Vec<T>>,
-    reservation: Option<
-        RetainedStoreReservation<PostProcessOwner, PostProcessLedgerPhase, PostProcessDimension>,
-    >,
+    reservation: Option<RetainedStoreReservation<PostProcessOwner, PostProcessDimension>>,
 }
 
 impl<T> ScratchVec<T> {
@@ -193,8 +180,7 @@ impl<T> ScratchVec<T> {
             .envelope_delta_bytes()
             .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
         let mut reservation = operation.reserve_retained(
-            PostProcessLedgerPhase::Planning,
-            PostProcessDimension::ScratchBytes,
+            PostProcessDimension::ScratchBytes as usize,
             bytes,
             u64::from(bytes != 0),
         )?;

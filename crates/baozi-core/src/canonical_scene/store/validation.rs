@@ -44,8 +44,8 @@ pub(in crate::canonical_scene::store) enum SceneRelationFailure<E> {
 /// The caller emits its real Validate event before entering this function.
 /// Construction, sizing, initialization and relations share one cumulative Core work ceiling;
 /// all actual effects still use the original operation's admission and completion counters.
-pub(in crate::canonical_scene::store) fn validate_scene_relations<O, PP, U, P, D>(
-    execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
+pub(in crate::canonical_scene::store) fn validate_scene_relations<O, PP, U, D>(
+    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
     tables: &SceneTables,
     limits: SceneValidationLimits,
     construction_work: u64,
@@ -54,8 +54,7 @@ where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    P: Copy + Ord + Debug + Send + Sync + 'static,
-    D: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Debug + Send + Sync + 'static,
 {
     let maximum = limits.max_work();
     let counts = SceneEvidenceCounts::from_tables(tables)

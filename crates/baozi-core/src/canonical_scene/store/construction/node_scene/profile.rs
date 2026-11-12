@@ -21,16 +21,15 @@ use crate::canonical_scene::store::typed_storage::profile::{
 use super::geometry::map_build;
 use super::{NodeSceneConstructionRejection, SceneConstructionRejection};
 
-pub(in crate::canonical_scene::store) fn retain_profile<O, PP, U, P, D>(
-    execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
+pub(in crate::canonical_scene::store) fn retain_profile<O, PP, U, D>(
+    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
     construction: ProfileConstruction<'_, '_>,
 ) -> Result<ProfileStorage, SceneConstructionRejection<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    P: Copy + Ord + Debug + Send + Sync + 'static,
-    D: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Debug + Send + Sync + 'static,
 {
     let nonce =
         issue_profile_segment_nonce().map_err(|_| StoreRuntimeError::<D>::MembershipExhausted)?;
@@ -100,24 +99,22 @@ where
     Ok(ProfileStorage { state, metadata })
 }
 
-struct NormalizationScratch<O, P, D>
+struct NormalizationScratch<O, D>
 where
     O: OperationOwner,
-    P: Copy + Ord,
-    D: Copy + Ord,
+    D: Copy,
 {
     buckets: Vec<MetadataOwnerBucket>,
-    reservation: Option<RetainedStoreReservation<O, P, D>>,
+    reservation: Option<RetainedStoreReservation<O, D>>,
 }
 
-impl<O, P, D> NormalizationScratch<O, P, D>
+impl<O, D> NormalizationScratch<O, D>
 where
     O: OperationOwner,
-    P: Copy + Ord + Debug + Send + Sync + 'static,
-    D: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Debug + Send + Sync + 'static,
 {
     fn allocate<PP: ProgressPhase, U: ProgressUnit>(
-        execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
+        execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
         construction: &ProfileConstruction<'_, '_>,
     ) -> Result<Self, StoreRuntimeError<D>> {
         let plan = construction.bucket_plan();
@@ -152,7 +149,7 @@ where
     }
 }
 
-impl<O: OperationOwner, P: Copy + Ord, D: Copy + Ord> Drop for NormalizationScratch<O, P, D> {
+impl<O: OperationOwner, D: Copy> Drop for NormalizationScratch<O, D> {
     fn drop(&mut self) {
         if let Some(reservation) = self.reservation.take() {
             reservation.release_storage(std::mem::take(&mut self.buckets));
@@ -175,7 +172,7 @@ fn map_rejection<D>(
     error: StoreOutputStorageBuildError<ProfileAuthoringSemanticError, D>,
 ) -> NodeSceneConstructionRejection<StoreRuntimeError<D>>
 where
-    D: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Debug + Send + Sync + 'static,
 {
     match error {
         StoreOutputStorageBuildError::Runtime(error) => {

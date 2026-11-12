@@ -1,12 +1,7 @@
-#[cfg(test)]
-use super::lock;
-use super::storage::{DynamicStorage, StorageView};
+//! Terminal numerical observations, written once into their original admitted backing.
+
 use super::work::{WorkEntry, WorkHeader, WorkState};
-use super::{
-    DimensionState, LedgerCause, LedgerEvidenceError, LedgerEvidencePurpose, LedgerState,
-    PhaseEntry, PhaseState, release_evidence,
-};
-use crate::{CapacityPlan, CapacityPlanError};
+use super::{DimensionState, LedgerCause, LedgerEvidenceError, LedgerEvidencePurpose, LedgerState};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DimensionSnapshot {
@@ -38,67 +33,22 @@ impl DimensionSnapshot {
     }
 }
 
-/// Immutable live-byte evidence for one owner-defined ledger phase.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct PhaseSnapshot {
-    current_live_bytes: u64,
-    peak_live_bytes: u64,
-}
-
-impl PhaseSnapshot {
-    /// Returns currently retained live bytes in this phase.
-    pub const fn current_live_bytes(&self) -> u64 {
-        self.current_live_bytes
-    }
-
-    /// Returns this phase's live-byte high-water mark.
-    pub const fn peak_live_bytes(&self) -> u64 {
-        self.peak_live_bytes
-    }
-}
-
-/// Immutable owner-neutral operation ledger evidence.
-///
-/// Dimension and phase entries are stored in stable key order. Administrative observations count
-/// actual vector capacities and the known shared payload at capture, including live progress and
-/// terminal staging. Opaque Arc, runtime and allocator overhead is excluded.
+/// Dense terminal observations in the closed owner's dimension order.
+/// Administrative bytes count actual backing and known shared payload, excluding allocator overhead.
 #[derive(Debug, PartialEq, Eq)]
-pub struct LedgerSnapshot<P, D> {
-    dimensions: Vec<(D, DimensionSnapshot)>,
-    phases: Vec<(P, PhaseSnapshot)>,
+pub struct LedgerSnapshot {
+    dimensions: Vec<DimensionSnapshot>,
     current_live_bytes: u64,
     peak_live_bytes: u64,
     active_reservations: u64,
     current_administrative_bytes: u64,
     peak_administrative_bytes: u64,
-    covered_administrative_bytes: Option<u64>,
 }
 
-impl<P: Copy + Ord, D: Copy + Ord> LedgerSnapshot<P, D> {
-    pub(crate) fn qualify_administrative_coverage(&mut self, bytes: Option<u64>) {
-        self.covered_administrative_bytes =
-            bytes.filter(|bytes| *bytes == self.current_administrative_bytes);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn has_exact_administrative_coverage(&self) -> bool {
-        self.covered_administrative_bytes == Some(self.current_administrative_bytes)
-    }
-
-    /// Returns evidence for one owner-defined dimension.
-    pub fn dimension(&self, dimension: D) -> Option<&DimensionSnapshot> {
-        self.dimensions
-            .binary_search_by_key(&dimension, |(key, _)| *key)
-            .ok()
-            .map(|position| &self.dimensions[position].1)
-    }
-
-    /// Returns live-byte evidence for one owner-defined ledger phase.
-    pub fn phase(&self, phase: P) -> Option<&PhaseSnapshot> {
-        self.phases
-            .binary_search_by_key(&phase, |(key, _)| *key)
-            .ok()
-            .map(|position| &self.phases[position].1)
+impl LedgerSnapshot {
+    /// Returns an immutable row at the original owner's dimension position.
+    pub fn dimension(&self, position: usize) -> Option<&DimensionSnapshot> {
+        self.dimensions.get(position)
     }
 
     /// Returns current operation-owned live bytes.
@@ -126,399 +76,91 @@ impl<P: Copy + Ord, D: Copy + Ord> LedgerSnapshot<P, D> {
         self.peak_administrative_bytes
     }
 
-    /// Iterates dimension evidence in stable key order.
-    pub fn dimensions(&self) -> impl ExactSizeIterator<Item = (D, &DimensionSnapshot)> {
-        self.dimensions
-            .iter()
-            .map(|(dimension, snapshot)| (*dimension, snapshot))
-    }
-
-    /// Iterates phase evidence in stable key order.
-    pub fn phases(&self) -> impl ExactSizeIterator<Item = (P, &PhaseSnapshot)> {
-        self.phases
-            .iter()
-            .map(|(phase, snapshot)| (*phase, snapshot))
-    }
-}
-
-#[cfg(test)]
-impl<P, D> LedgerSnapshot<P, D> {
-    /// Returns actual owned vector backing bytes and allocation count, excluding inline fields.
-    /// This observes the existing backing without allocating or copying snapshot rows.
+    #[cfg(test)]
     pub(crate) fn owned_backing_capacity(&self) -> Result<(u64, u64), LedgerEvidenceError> {
-        snapshot_backing_capacity(&self.dimensions, &self.phases)
+        snapshot_backing_capacity(&self.dimensions)
     }
 }
 
-impl<O, P, D> super::Ledger<O, P, D> {
-    /// Measures the actual preallocated vectors that move into the terminal snapshot.
-    /// The direct owner admits their retained physical lifetime before execution begins.
+impl<O, D> super::Ledger<O, D> {
     pub(crate) fn terminal_snapshot_backing_capacity(
         &self,
     ) -> Result<(u64, u64), LedgerEvidenceError> {
-        let state = self.state.read();
-        snapshot_backing_capacity(
-            &state.dimension_snapshot_staging,
-            &state.phase_snapshot_staging,
-        )
+        snapshot_backing_capacity(&self.state.read().dimension_snapshot_staging)
     }
 
-    /// Destroys abandoned terminal backing before its physical coverage is released.
-    /// Scratch owners may keep the shared ledger and its reservation rows alive.
+    /// Destroy abandoned backing before its physical coverage releases.
     pub(crate) fn discard_terminal_snapshot_backing(&mut self) {
-        let staging = {
-            let mut state = self.state.write();
-            (
-                std::mem::take(&mut state.dimension_snapshot_staging),
-                std::mem::take(&mut state.phase_snapshot_staging),
-            )
-        };
+        let staging = std::mem::take(&mut self.state.write().dimension_snapshot_staging);
         drop(staging);
     }
 }
 
-fn snapshot_backing_capacity<P, D>(
-    dimensions: &Vec<(D, DimensionSnapshot)>,
-    phases: &Vec<(P, PhaseSnapshot)>,
+fn snapshot_backing_capacity(
+    dimensions: &Vec<DimensionSnapshot>,
 ) -> Result<(u64, u64), LedgerEvidenceError> {
-    let dimension_bytes = super::capacity_bytes(dimensions).map_err(snapshot_capacity_error)?;
-    let phase_bytes = super::capacity_bytes(phases).map_err(snapshot_capacity_error)?;
-    let bytes = dimension_bytes
-        .checked_add(phase_bytes)
-        .ok_or_else(|| snapshot_capacity_error(CapacityPlanError::CapacityOverflow))?;
-    let allocations = u64::from(dimension_bytes != 0) + u64::from(phase_bytes != 0);
-    Ok((bytes, allocations))
+    let bytes =
+        super::capacity_bytes(dimensions).map_err(|cause| LedgerEvidenceError::Capacity {
+            purpose: LedgerEvidencePurpose::Dimensions,
+            cause,
+        })?;
+    Ok((bytes, u64::from(bytes != 0)))
 }
 
-struct SnapshotEvidenceAssembly<'a, P, D> {
-    storage: &'a mut DynamicStorage<P, D>,
-    dimensions: Vec<(D, DimensionSnapshot)>,
-    phases: Vec<(P, PhaseSnapshot)>,
-    admitted_bytes: u64,
-}
-
-impl<'a, P, D> SnapshotEvidenceAssembly<'a, P, D> {
-    fn new(
-        storage: &'a mut DynamicStorage<P, D>,
-    ) -> Result<(Self, CapacityPlan, CapacityPlan), LedgerEvidenceError> {
-        let (dimension_plan, phase_plan, admitted_bytes) = {
-            let mut state = storage.write();
-            if !phase_catalog_positions_are_valid(&state) {
-                return Err(LedgerEvidenceError::PhaseCatalogShapeMismatch);
-            }
-            if state.dimensions.len() != state.dimension_snapshot_staging.len() {
-                return Err(LedgerEvidenceError::SnapshotShapeMismatch);
-            }
-            let dimension_plan =
-                CapacityPlan::for_type::<(D, DimensionSnapshot)>(0, 0, state.dimensions.len())
-                    .map_err(snapshot_capacity_error)?;
-            let phase_plan = CapacityPlan::for_type::<(P, PhaseSnapshot)>(0, 0, state.phases.len())
-                .map_err(snapshot_capacity_error)?;
-            let admitted_bytes = dimension_plan
-                .envelope_delta_bytes()
-                .map_err(snapshot_capacity_error)?
-                .checked_add(
-                    phase_plan
-                        .envelope_delta_bytes()
-                        .map_err(snapshot_capacity_error)?,
-                )
-                .ok_or_else(|| snapshot_capacity_error(CapacityPlanError::CapacityOverflow))?;
-            let admitted = state
-                .current_administrative_bytes
-                .checked_add(admitted_bytes)
-                .ok_or_else(|| snapshot_capacity_error(CapacityPlanError::CapacityOverflow))?;
-            if admitted > state.evidence_byte_limit {
-                return Err(LedgerEvidenceError::LimitExceeded {
-                    purpose: LedgerEvidencePurpose::Snapshot,
-                    value: admitted,
-                    limit: state.evidence_byte_limit,
-                });
-            }
-            state.current_administrative_bytes = admitted;
-            state.peak_administrative_bytes = state.peak_administrative_bytes.max(admitted);
-            (dimension_plan, phase_plan, admitted_bytes)
-        };
-        Ok((
-            Self {
-                storage,
-                dimensions: Vec::new(),
-                phases: Vec::new(),
-                admitted_bytes,
-            },
-            dimension_plan,
-            phase_plan,
-        ))
+pub(super) fn validate_rows<D>(
+    rows: &[WorkEntry<D>],
+    header: &WorkHeader,
+    dimensions: usize,
+    staging: usize,
+) -> Result<(), LedgerCause<D>> {
+    if header.integrity_fault {
+        return Err(LedgerCause::FinalSnapshotShapeMismatch);
     }
-
-    fn allocate(
-        &mut self,
-        dimension_plan: CapacityPlan,
-        phase_plan: CapacityPlan,
-    ) -> Result<(), LedgerEvidenceError> {
-        let dimension_bytes = allocate_snapshot_vec(&mut self.dimensions, dimension_plan)?;
-        let phase_bytes = allocate_snapshot_vec(&mut self.phases, phase_plan)?;
-        let actual_bytes = dimension_bytes
-            .checked_add(phase_bytes)
-            .ok_or_else(|| snapshot_capacity_error(CapacityPlanError::CapacityOverflow))?;
-        let unused_bytes = self.admitted_bytes - actual_bytes;
-        let mut state = self.storage.write();
-        release_evidence(&mut state, unused_bytes);
-        self.admitted_bytes = actual_bytes;
-        Ok(())
-    }
-}
-
-impl<P, D> Drop for SnapshotEvidenceAssembly<'_, P, D> {
-    fn drop(&mut self) {
-        // Backing must be gone before its owned admission is released against current counters.
-        drop(std::mem::take(&mut self.phases));
-        drop(std::mem::take(&mut self.dimensions));
-        if self.admitted_bytes != 0 {
-            release_evidence(&mut self.storage.write(), self.admitted_bytes);
-        }
-    }
-}
-
-fn snapshot_capacity_error(cause: CapacityPlanError) -> LedgerEvidenceError {
-    LedgerEvidenceError::Capacity {
-        purpose: LedgerEvidencePurpose::Snapshot,
-        cause,
-    }
-}
-
-fn allocate_snapshot_vec<T>(
-    values: &mut Vec<T>,
-    plan: CapacityPlan,
-) -> Result<u64, LedgerEvidenceError> {
-    plan.verify_preflight(values.len(), values.capacity())
-        .map_err(snapshot_capacity_error)?;
-    if plan.desired_capacity() <= values.capacity() {
-        return plan
-            .finish(values.len(), values.capacity())
-            .map_err(snapshot_capacity_error);
-    }
-    let requested_bytes = plan
-        .envelope_delta_bytes()
-        .map_err(snapshot_capacity_error)?;
-    #[cfg(test)]
-    if super::test_take_evidence_allocation_failure() {
-        return Err(LedgerEvidenceError::AllocationFailed {
-            purpose: LedgerEvidencePurpose::Snapshot,
-            requested_bytes,
-        });
-    }
-    if values
-        .try_reserve_exact(plan.allocator_additional())
-        .is_err()
+    if header.open_envelopes != 0
+        || header.producer_open
+        || rows.iter().any(|row| row.state.pending_consumed != 0)
     {
-        return Err(LedgerEvidenceError::AllocationFailed {
-            purpose: LedgerEvidencePurpose::Snapshot,
-            requested_bytes,
+        return Err(LedgerCause::OutstandingLinearWorkPermits {
+            count: header.open_envelopes.max(1),
         });
     }
-    #[cfg(test)]
-    let observed_capacity = if super::test_take_evidence_over_envelope_failure() {
-        plan.envelope_capacity().saturating_add(1)
-    } else {
-        values.capacity()
-    };
-    #[cfg(not(test))]
-    let observed_capacity = values.capacity();
-    plan.finish(values.len(), observed_capacity)
-        .map_err(snapshot_capacity_error)
+    if rows.len() != dimensions || dimensions != staging {
+        return Err(LedgerCause::FinalSnapshotShapeMismatch);
+    }
+    Ok(())
 }
 
-pub(super) fn try_snapshot<P, D>(
-    storage: &mut DynamicStorage<P, D>,
-    catalog: &[D],
+pub(super) fn validate_final_snapshot_shape<D>(
+    state: &LedgerState<D>,
     work: &WorkState<D>,
-) -> Result<LedgerSnapshot<P, D>, LedgerEvidenceError>
-where
-    P: Copy + Ord,
-    D: Copy + Ord,
-{
-    let (mut assembly, dimension_plan, phase_plan) = SnapshotEvidenceAssembly::new(storage)?;
-    assembly.allocate(dimension_plan, phase_plan)?;
+) -> Result<(), LedgerCause<D>> {
+    validate_rows(
+        &work.rows,
+        &work.header,
+        state.dimensions.len(),
+        state.dimension_snapshot_staging.len(),
+    )
+}
 
-    // Sample work only after allocation, then hold the sole joint observation interval.
-    work.check_integrity(catalog.len())
-        .map_err(|_| LedgerEvidenceError::SnapshotShapeMismatch)?;
-    let mut state = assembly.storage.write();
-    if !phase_catalog_positions_are_valid(&state) {
-        return Err(LedgerEvidenceError::PhaseCatalogShapeMismatch);
-    }
-    if state.dimensions.len() != work.rows.len()
-        || state.dimensions.len() != state.dimension_snapshot_staging.len()
-        || state.dimensions.len() != dimension_plan.desired_capacity()
-        || state.phases.len() != phase_plan.desired_capacity()
+pub(super) fn take_final_snapshot<D>(
+    state: &mut LedgerState<D>,
+    work: &WorkState<D>,
+) -> LedgerSnapshot {
+    for ((storage, row), staging) in state
+        .dimensions
+        .iter()
+        .zip(&work.rows)
+        .zip(&mut state.dimension_snapshot_staging)
     {
-        return Err(LedgerEvidenceError::SnapshotShapeMismatch);
+        *staging = dimension_snapshot(DimensionState::join(row.state, storage.state));
     }
-    for (entry, row) in state.dimensions.iter().zip(&work.rows) {
-        assembly.dimensions.push((
-            entry.dimension,
-            dimension_snapshot(DimensionState::join(row.state, entry.state)),
-        ));
-    }
-    for entry in &state.phases {
-        assembly.phases.push((
-            entry.phase,
-            phase_snapshot(state.phase_states[entry.state_position]),
-        ));
-    }
-    release_evidence(&mut state, assembly.admitted_bytes);
-    assembly.admitted_bytes = 0;
-    let snapshot = LedgerSnapshot {
-        dimensions: std::mem::take(&mut assembly.dimensions),
-        phases: std::mem::take(&mut assembly.phases),
+    LedgerSnapshot {
+        dimensions: std::mem::take(&mut state.dimension_snapshot_staging),
         current_live_bytes: state.current_live_bytes,
         peak_live_bytes: state.peak_live_bytes,
         active_reservations: state.active_reservations,
         current_administrative_bytes: state.current_administrative_bytes,
         peak_administrative_bytes: state.peak_administrative_bytes,
-        covered_administrative_bytes: None,
-    };
-    drop(state);
-    Ok(snapshot)
-}
-
-pub(super) struct SnapshotRows<'rows, P, D> {
-    pub(super) storage: StorageView<'rows, D>,
-    pub(super) phases: &'rows [PhaseEntry<P>],
-    pub(super) work_rows: &'rows [WorkEntry<D>],
-    pub(super) work_header: &'rows WorkHeader,
-}
-
-impl<P, D> SnapshotRows<'_, P, D> {
-    fn dynamic<'rows>(
-        state: &'rows LedgerState<P, D>,
-        work: &'rows WorkState<D>,
-    ) -> SnapshotRows<'rows, P, D> {
-        SnapshotRows {
-            storage: state.view(),
-            phases: &state.phases,
-            work_rows: &work.rows,
-            work_header: &work.header,
-        }
-    }
-
-    pub(super) fn validate_final_shape(
-        &self,
-        dimension_staging_len: usize,
-        phase_staging_len: usize,
-    ) -> Result<(), LedgerCause<D>> {
-        if self.work_header.integrity_fault {
-            return Err(LedgerCause::FinalSnapshotShapeMismatch);
-        }
-        if self.work_header.open_envelopes != 0
-            || self.work_header.producer_open
-            || self
-                .work_rows
-                .iter()
-                .any(|row| row.state.pending_consumed != 0)
-        {
-            return Err(LedgerCause::OutstandingLinearWorkPermits {
-                count: self.work_header.open_envelopes.max(1),
-            });
-        }
-        if self.storage.dimensions.len() != self.work_rows.len()
-            || self.storage.dimensions.len() != dimension_staging_len
-            || !super::storage::phase_positions_are_valid(
-                self.phases,
-                self.storage.phase_states.len(),
-                phase_staging_len,
-            )
-        {
-            return Err(LedgerCause::FinalSnapshotShapeMismatch);
-        }
-        Ok(())
-    }
-}
-
-impl<P: Copy, D: Copy> SnapshotRows<'_, P, D> {
-    pub(super) fn write_current(
-        &self,
-        dimensions: &mut [(D, DimensionSnapshot)],
-        phases: &mut [(P, PhaseSnapshot)],
-    ) {
-        for ((entry, row), staging) in self
-            .storage
-            .dimensions
-            .iter()
-            .zip(self.work_rows)
-            .zip(dimensions)
-        {
-            staging.0 = entry.dimension;
-            staging.1 = dimension_snapshot(DimensionState::join(row.state, entry.state));
-        }
-        for (entry, staging) in self.phases.iter().zip(phases) {
-            staging.0 = entry.phase;
-            staging.1 = self
-                .storage
-                .phase_states
-                .get(entry.state_position)
-                .copied()
-                .map(phase_snapshot)
-                .unwrap_or_default();
-        }
-    }
-}
-
-pub(super) fn validate_final_snapshot_shape<P, D>(
-    state: &LedgerState<P, D>,
-    work: &WorkState<D>,
-) -> Result<(), LedgerCause<D>> {
-    SnapshotRows::dynamic(state, work).validate_final_shape(
-        state.dimension_snapshot_staging.len(),
-        state.phase_snapshot_staging.len(),
-    )
-}
-
-fn phase_catalog_positions_are_valid<P, D>(state: &LedgerState<P, D>) -> bool {
-    super::storage::phase_positions_are_valid(
-        &state.phases,
-        state.phase_states.len(),
-        state.phase_snapshot_staging.len(),
-    )
-}
-
-pub(super) fn phase_catalog_shape_is_valid<P, D>(state: &LedgerState<P, D>) -> bool {
-    // Keys and dense positions are frozen before the storage state is shared.
-    phase_catalog_positions_are_valid(state)
-}
-
-pub(super) fn take_final_snapshot<P, D>(
-    state: &mut LedgerState<P, D>,
-    work: &WorkState<D>,
-) -> LedgerSnapshot<P, D>
-where
-    P: Copy + Ord,
-    D: Copy + Ord,
-{
-    let rows = SnapshotRows {
-        storage: StorageView {
-            dimensions: &state.dimensions,
-            phase_states: &state.phase_states,
-            header: &state.header,
-        },
-        phases: &state.phases,
-        work_rows: &work.rows,
-        work_header: &work.header,
-    };
-    rows.write_current(
-        &mut state.dimension_snapshot_staging,
-        &mut state.phase_snapshot_staging,
-    );
-    let retained_evidence = state.current_administrative_bytes;
-    LedgerSnapshot {
-        dimensions: std::mem::take(&mut state.dimension_snapshot_staging),
-        phases: std::mem::take(&mut state.phase_snapshot_staging),
-        current_live_bytes: state.current_live_bytes,
-        peak_live_bytes: state.peak_live_bytes,
-        active_reservations: state.active_reservations,
-        current_administrative_bytes: retained_evidence,
-        peak_administrative_bytes: state.peak_administrative_bytes,
-        covered_administrative_bytes: None,
     }
 }
 
@@ -530,13 +172,3 @@ pub(super) const fn dimension_snapshot(state: DimensionState) -> DimensionSnapsh
         peak_live_bytes: state.peak_live_bytes,
     }
 }
-
-pub(super) const fn phase_snapshot(state: PhaseState) -> PhaseSnapshot {
-    PhaseSnapshot {
-        current_live_bytes: state.current_live_bytes,
-        peak_live_bytes: state.peak_live_bytes,
-    }
-}
-
-#[cfg(test)]
-mod tests;

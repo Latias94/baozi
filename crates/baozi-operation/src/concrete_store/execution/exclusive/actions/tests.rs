@@ -1,7 +1,7 @@
 use super::*;
 use crate::concrete_store::tests::{
-    TestDimension, TestOwner, TestPhase, TestProgress, TestUnit, direct_operation, test_account,
-    test_factory, test_final_progress,
+    TestDimension, TestOwner, TestProgress, TestUnit, direct_operation, test_account, test_factory,
+    test_final_progress,
 };
 use crate::{OperationControl, StorePreparationFailureClass, StoreTerminalCause};
 use std::sync::{
@@ -19,8 +19,8 @@ impl crate::CancellationSignal for CountPolls {
 
 fn with_actual_host<R>(
     action: impl FnOnce(
-        &mut StoreActionExecution<'_, TestOwner, TestProgress, TestUnit, TestPhase, TestDimension>,
-        TestDimension,
+        &mut StoreActionExecution<'_, TestOwner, TestProgress, TestUnit, TestDimension>,
+        usize,
         &Arc<AtomicUsize>,
     ) -> R,
 ) -> (R, StoreTerminalCause, (u64, u64), usize) {
@@ -67,11 +67,7 @@ fn a_physically_completed_unmatched_action_still_requires_ownership_resolution()
                     // Owner-level fault injection: clients cannot extract or mutate this frame.
                     let frame = host.pending.as_mut().unwrap();
                     frame
-                        .complete_batch_with_outcome(
-                            &host.layout,
-                            &mut host.context.parts.work.work,
-                            [1],
-                        )
+                        .complete_batch_with_outcome(&mut host.context.parts.work.work, [1])
                         .into_result()
                         .unwrap();
                 }
@@ -104,7 +100,7 @@ fn failed_completion_resolves_the_real_frame_before_returning_the_literal_prefix
         host.begin_action(118).unwrap();
         assert_eq!(host.action_pending, Some(118));
         let expected = StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
-            dimension: key,
+            dimension: TestDimension::Work,
             class: crate::CounterClass::Consumed,
             value: 1,
             limit: 0,
@@ -174,7 +170,7 @@ fn a_denied_refill_retains_the_idle_frame_without_capturing_another_action() {
                 host.tighten_dimension_policy(key, DimensionPolicy::counter(attempted, 1))
                     .unwrap();
                 let expected = StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
-                    dimension: key,
+                    dimension: TestDimension::Work,
                     class,
                     value: 2,
                     limit: 1,

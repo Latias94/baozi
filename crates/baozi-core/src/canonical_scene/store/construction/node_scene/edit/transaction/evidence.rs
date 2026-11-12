@@ -74,20 +74,18 @@ pub(super) enum SceneEditEvidenceDraft {
     },
 }
 
-pub(super) fn build_evidence<O, PP, U, P, D>(
-    execution: &mut StoreActionExecution<'_, O, PP, U, P, D>,
+pub(super) fn build_evidence<O, PP, U, D>(
+    execution: &mut StoreActionExecution<'_, O, PP, U, D>,
     storage: EditStoragePlan<'_>,
     facts: SceneEditFacts,
     input_generation: SceneGenerationId,
-    phase: P,
-    dimension: D,
+    dimension: usize,
 ) -> Result<SceneEditEvidenceDraft, SceneEditRejection<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    P: Copy + Ord + Debug + Send + Sync + 'static,
-    D: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Debug + Send + Sync + 'static,
 {
     match (storage, facts) {
         (EditStoragePlan::ConvertSpace(_), SceneEditFacts::SpaceConversion(facts)) => {
@@ -120,8 +118,7 @@ where
                 .iter()
                 .filter(|plan| plan.desired_capacity() != 0)
                 .count() as u64;
-            let mut reservation =
-                execution.reserve_retained(phase, dimension, bytes, allocations)?;
+            let mut reservation = execution.reserve_retained(dimension, bytes, allocations)?;
             let mut buffers = SelectionEvidenceBuffers {
                 targets: Vec::new(),
                 corners: Vec::new(),

@@ -1,23 +1,19 @@
-//! Invocation-local work accounting. Catalog storage is prepared and metered by the parent.
+//! Invocation-local work accounting over the owner's actual dense rows.
 //!
 //! The parent must keep row identities and positions immutable, and may change numeric policy
 //! only through its joint work/storage transaction.
-//! Numeric errors after successful binding name the registered catalog key; absent-key binding
-//! errors retain the supplied key.
-
-#[cfg(test)]
-use std::num::NonZeroU64;
+//! Numeric errors use the addressed row's diagnostic label; invalid positions have no label.
 
 use super::{CounterClass, DimensionPolicy, LedgerCause, LinearWorkCompletion};
 
 mod kernel;
 
-pub(crate) use kernel::{ReservedProducerRow, WorkFrame, WorkLayout, WorkReadView, WorkView};
+pub(super) use kernel::validate_work_state;
+pub(crate) use kernel::{ReservedProducerRow, WorkFrame, WorkReadView, WorkView};
 #[cfg(test)]
 use kernel::{
     add_attempted, add_consumed, charge_attempted_entry, check_limit, consume_observed_entry,
 };
-pub(super) use kernel::{check_quiescent, validate_work_state};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct WorkPolicy {
@@ -85,32 +81,26 @@ pub(super) struct WorkState<D> {
 }
 
 impl<D> WorkState<D> {
-    pub(super) fn new(catalog_len: usize, rows: Vec<WorkEntry<D>>) -> Self {
-        let integrity_fault = catalog_len != rows.len();
+    pub(super) fn new(rows: Vec<WorkEntry<D>>) -> Self {
         Self {
             rows,
-            header: WorkHeader {
-                integrity_fault,
-                ..WorkHeader::new()
-            },
+            header: WorkHeader::new(),
         }
     }
 
-    pub(super) fn check_integrity(&self, catalog_len: usize) -> Result<(), LedgerCause<D>> {
-        kernel::check_row_shape(&self.rows, &self.header, catalog_len)
+    pub(super) fn check_integrity(&self) -> Result<(), LedgerCause<D>> {
+        self.as_read().check_integrity()
     }
 
-    pub(super) fn view<'a>(&'a mut self, catalog: &'a [D]) -> WorkView<'a, D> {
+    pub(super) fn view(&mut self) -> WorkView<'_, D> {
         WorkView {
-            catalog,
             rows: &mut self.rows,
             header: &mut self.header,
         }
     }
 
-    pub(super) fn as_read<'a>(&'a self, catalog: &'a [D]) -> WorkReadView<'a, D> {
+    pub(super) fn as_read(&self) -> WorkReadView<'_, D> {
         WorkReadView {
-            catalog,
             rows: &self.rows,
             header: &self.header,
         }
@@ -127,11 +117,6 @@ impl<'op, D> InternalWork<'op, D> {
     }
 
     #[cfg(test)]
-    pub(super) fn catalog(&self) -> &[D] {
-        self.state.catalog
-    }
-
-    #[cfg(test)]
     pub(crate) fn loan(&mut self) -> InternalWork<'_, D> {
         InternalWork::new(self.state.reborrow())
     }
@@ -143,47 +128,8 @@ impl<'op, D> InternalWork<'op, D> {
     pub(crate) fn reborrow(&mut self) -> Result<super::ExclusiveWork<'_, D>, LedgerCause<D>> {
         self.read_state().check_integrity()?;
         Ok(super::ExclusiveWork {
-            catalog: self.state.catalog,
             work: self.state.reborrow(),
         })
-    }
-}
-
-impl<D: Copy> InternalWork<'_, D> {
-    #[cfg(test)]
-    pub(crate) fn resolve<const N: usize>(
-        &mut self,
-        layout: WorkLayout<N>,
-        frame: &mut WorkFrame<N>,
-        abandoned: bool,
-    ) -> Result<(), LedgerCause<D>> {
-        if !frame.active {
-            return Err(LedgerCause::InactiveLinearWorkPermit);
-        }
-        layout.aggregate(self.catalog(), frame.remaining, CounterClass::Consumed)?;
-        if self.state.rows.len() != self.catalog().len() {
-            self.state.header.integrity_fault = true;
-            frame.active = false;
-            return Err(LedgerCause::FinalSnapshotShapeMismatch);
-        }
-        frame.resolve(&layout, &mut self.state, abandoned)
-    }
-}
-
-impl<D: Copy + Ord> InternalWork<'_, D> {
-    #[cfg(test)]
-    pub(crate) fn bind_ordinary<const N: usize>(
-        &self,
-        dimensions: [D; N],
-    ) -> Result<WorkLayout<N>, LedgerCause<D>> {
-        self.read_state().bind_layout(dimensions)
-    }
-
-    pub(crate) fn bind_share<const N: usize>(
-        &self,
-        dimensions: [D; N],
-    ) -> Result<WorkLayout<N>, LedgerCause<D>> {
-        self.read_state().bind_layout(dimensions)
     }
 }
 

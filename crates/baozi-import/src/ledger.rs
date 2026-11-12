@@ -12,33 +12,6 @@ pub(crate) struct ImportOperationOwner;
 
 impl OperationOwner for ImportOperationOwner {}
 
-/// Accounting attribution. It is not lifecycle evidence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum ImportLedgerPhase {
-    PrimarySnapshot,
-    Detection,
-    DependencyAcquisition,
-    BackendDecode,
-    FormatNormalization,
-    SceneConstruction,
-    Validation,
-    OutcomeFinalization,
-}
-
-impl ImportLedgerPhase {
-    /// Complete canonical accounting-phase vocabulary for one import operation.
-    pub const ALL: [Self; 8] = [
-        Self::PrimarySnapshot,
-        Self::Detection,
-        Self::DependencyAcquisition,
-        Self::BackendDecode,
-        Self::FormatNormalization,
-        Self::SceneConstruction,
-        Self::Validation,
-        Self::OutcomeFinalization,
-    ];
-}
-
 /// Transient observer vocabulary. It cannot advance lifecycle evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ImportProgressPhase {
@@ -354,20 +327,26 @@ impl ImportDimension {
     }
 }
 
-const _: () =
+const _: () = {
     assert!(ImportDimension::ALL.len() == ImportDimension::DependencyAcquisitionWork as usize + 1);
+    let mut position = 0;
+    while position < ImportDimension::ALL.len() {
+        assert!(ImportDimension::ALL[position] as usize == position);
+        position += 1;
+    }
+};
 
 pub type ImportOperationControl = OperationControl<ImportProgressPhase, ImportProgressUnit>;
 /// Immutable owner of the admitted terminal snapshot and its original physical lease.
 pub struct ImportLedgerSnapshot {
-    snapshot: RetainedStorage<LedgerSnapshot<ImportLedgerPhase, ImportDimension>>,
+    snapshot: RetainedStorage<LedgerSnapshot>,
     terminal_cause: ImportTerminalCause,
     committed_scene_publications: u64,
 }
 
 impl ImportLedgerSnapshot {
     pub(crate) fn from_admitted_snapshot(
-        snapshot: RetainedStorage<LedgerSnapshot<ImportLedgerPhase, ImportDimension>>,
+        snapshot: RetainedStorage<LedgerSnapshot>,
         terminal_cause: StoreTerminalCause,
         committed_scene_publications: u64,
     ) -> Self {
@@ -419,12 +398,12 @@ impl ImportLedgerSnapshot {
     pub fn dimension(&self, dimension: ImportDimension) -> Option<ImportDimensionSnapshot> {
         self.snapshot
             .as_ref()
-            .dimension(dimension)
+            .dimension(dimension as usize)
             .map(ImportDimensionSnapshot::from_snapshot)
     }
 
     #[cfg(test)]
-    pub(crate) fn snapshot(&self) -> &LedgerSnapshot<ImportLedgerPhase, ImportDimension> {
+    pub(crate) fn snapshot(&self) -> &LedgerSnapshot {
         self.snapshot.as_ref()
     }
 }
@@ -508,43 +487,6 @@ pub(crate) fn tighten_selected_format_limits(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::any::TypeId;
-
-    #[test]
-    fn import_ledger_phases_are_complete_unique_and_ordered() {
-        let expected = [
-            ImportLedgerPhase::PrimarySnapshot,
-            ImportLedgerPhase::Detection,
-            ImportLedgerPhase::DependencyAcquisition,
-            ImportLedgerPhase::BackendDecode,
-            ImportLedgerPhase::FormatNormalization,
-            ImportLedgerPhase::SceneConstruction,
-            ImportLedgerPhase::Validation,
-            ImportLedgerPhase::OutcomeFinalization,
-        ];
-
-        assert_eq!(ImportLedgerPhase::ALL, expected);
-        for (index, phase) in ImportLedgerPhase::ALL.iter().enumerate() {
-            assert!(
-                !ImportLedgerPhase::ALL[..index].contains(phase),
-                "import ledger phases contain a duplicate: {phase:?}"
-            );
-        }
-        assert!(
-            ImportLedgerPhase::ALL
-                .windows(2)
-                .all(|pair| pair[0] < pair[1]),
-            "import ledger phases must follow canonical Ord order"
-        );
-    }
-
-    #[test]
-    fn import_ledger_and_progress_phase_vocabularies_are_distinct_types() {
-        assert_ne!(
-            TypeId::of::<ImportLedgerPhase>(),
-            TypeId::of::<ImportProgressPhase>()
-        );
-    }
 
     #[test]
     fn diagnostic_policy_never_relaxes_attempted_limits() {

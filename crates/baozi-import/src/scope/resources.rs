@@ -275,12 +275,7 @@ mod tests {
                         let mut reserve = |bytes| {
                             operation
                                 .store
-                                .reserve_retained(
-                                    ImportLedgerPhase::DependencyAcquisition,
-                                    ImportDimension::ScratchBytes,
-                                    bytes,
-                                    1,
-                                )
+                                .reserve_retained(ImportDimension::ScratchBytes, bytes, 1)
                                 .map_err(|cause| operation.abort(cause.into_scope_abort_cause()))
                         };
                         Ok((

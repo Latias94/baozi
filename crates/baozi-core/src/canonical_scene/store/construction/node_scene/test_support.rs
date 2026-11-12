@@ -15,7 +15,7 @@ use super::super::super::production::SceneAuthoringBatch;
 use super::super::{
     SceneConstructionError, SceneConstructionLimits, SceneConstructionPhase,
     SceneConstructionStartError, SceneConstructionUnit, SceneDirectOperation, TestDimension,
-    TestPhase, final_progress,
+    final_progress,
 };
 use super::{
     NodeSceneBuildFaults, NodeSceneConstruction, NodeSceneConstructionRejection, SceneCandidate,
@@ -24,30 +24,23 @@ use super::{
 
 fn execution_plan(
     limits: SceneConstructionLimits,
-) -> Result<
-    (
-        LedgerLimits<TestDimension>,
-        StoreExecutionPolicy<TestPhase, TestDimension>,
-    ),
-    SceneConstructionStartError,
-> {
-    let phase = TestPhase::Validation;
-    let dimension = TestDimension::SceneOutput;
+) -> Result<(LedgerLimits<TestDimension>, StoreExecutionPolicy), SceneConstructionStartError> {
+    let dimension: usize = 0;
     let ledger = LedgerLimits::new(
         limits.operation_live_bytes,
         [(
-            dimension,
+            TestDimension::SceneOutput,
             DimensionPolicy::reservable_bytes(
                 limits.attempted_work,
                 limits.consumed_work,
                 limits.dimension_live_bytes,
             ),
-        )],
+        )]
+        .into_iter(),
     )?;
     Ok((
         ledger,
         StoreExecutionPolicy {
-            phase,
             work_dimension: dimension,
             scratch_dimension: dimension,
             retained_dimension: dimension,
@@ -90,11 +83,9 @@ impl<'input> NodeSceneTestTransaction<'input> {
         let operation = SceneDirectOperation::try_new(
             control,
             ledger,
-            &[policy.phase],
             account,
             RetainedStoreSharePlan::new(policy.work_dimension, policy.work_dimension),
             policy,
-            policy.phase,
         )?;
         Ok(Self {
             operation,
@@ -236,7 +227,7 @@ pub(in crate::canonical_scene::store) enum NodeSceneDraftBuild {
     Failure {
         authoring_rejection:
             Option<NodeSceneConstructionRejection<StoreRuntimeError<TestDimension>>>,
-        completed: SceneDirectCompletion<TestPhase, TestDimension>,
+        completed: SceneDirectCompletion,
     },
 }
 
@@ -279,8 +270,7 @@ impl NodeSceneDraftBuild {
 }
 
 pub(in crate::canonical_scene::store) struct NodeSceneSuccessReport {
-    pub(in crate::canonical_scene::store) snapshot:
-        RetainedStorage<LedgerSnapshot<TestPhase, TestDimension>>,
+    pub(in crate::canonical_scene::store) snapshot: RetainedStorage<LedgerSnapshot>,
     pub(in crate::canonical_scene::store) terminal_cause: StoreTerminalCause,
 }
 
@@ -295,13 +285,11 @@ pub(in crate::canonical_scene::store) struct NodeSceneSuccessParts {
 )]
 pub(in crate::canonical_scene::store) enum NodeSceneConstructionTerminal {
     Success(NodeSceneSuccessParts),
-    Rejected(SceneDirectCompletion<TestPhase, TestDimension>),
+    Rejected(SceneDirectCompletion),
 }
 
 impl NodeSceneConstructionTerminal {
-    pub(super) fn from_completion(
-        completed: SceneDirectCompletion<TestPhase, TestDimension>,
-    ) -> Self {
+    pub(super) fn from_completion(completed: SceneDirectCompletion) -> Self {
         let SceneDirectCompletion {
             scene,
             snapshot,
@@ -332,10 +320,9 @@ pub(in crate::canonical_scene::store) struct SceneSpaceEditTestParts {
 }
 
 pub(in crate::canonical_scene::store) struct SceneSpaceEditTestReport {
-    pub(in crate::canonical_scene::store) snapshot:
-        RetainedStorage<LedgerSnapshot<TestPhase, TestDimension>>,
+    pub(in crate::canonical_scene::store) snapshot: RetainedStorage<LedgerSnapshot>,
     pub(in crate::canonical_scene::store) terminal_cause: StoreTerminalCause,
-    pub(in crate::canonical_scene::store) work_dimension: TestDimension,
+    pub(in crate::canonical_scene::store) work_dimension: usize,
     pub(in crate::canonical_scene::store) evidence: super::edit::transaction::SceneEditEvidence,
 }
 
@@ -359,11 +346,9 @@ pub(in crate::canonical_scene::store) fn publish_space_edit_for_test(
     let mut operation = SceneDirectOperation::try_new_derived(
         OperationControl::default(),
         ledger,
-        &[policy.phase],
         input.as_node_scene().lineage(),
         RetainedStoreSharePlan::new(policy.work_dimension, policy.work_dimension),
         policy,
-        policy.phase,
     )
     .expect("direct space edit startup");
     let resolved = resolve_scene_space_conversion(input, target, assumptions)
@@ -375,7 +360,6 @@ pub(in crate::canonical_scene::store) fn publish_space_edit_for_test(
     let candidate = build_direct_scene_edit(
         SceneEditTransaction::space(resolved, SceneValidationLimits::default()),
         &mut operation,
-        policy.phase,
         policy.retained_dimension,
     )
     .expect("direct space materialization and central validation");

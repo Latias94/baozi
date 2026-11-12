@@ -3,7 +3,7 @@
 use crate::operation::runtime::{
     DirectEditOperation, EditInvocationError, REJECTION_CODE, final_progress,
 };
-use crate::operation::{PostProcessDimension, PostProcessLedgerPhase, PostProcessOwner};
+use crate::operation::{PostProcessDimension, PostProcessOwner};
 #[cfg(test)]
 use crate::prepare::cleanup_tests::{self, Branch, Event};
 use crate::{PostProcessControlCause, PostProcessResourceEvidence};
@@ -25,7 +25,6 @@ pub(crate) enum PreparedEdit<'a> {
             &'a [baozi_core::__scene_integration::integration::SceneGeometryReplacement<'a>],
         mappings: baozi_core::__scene_integration::integration::SceneGeometryPlanStorage<
             PostProcessOwner,
-            PostProcessLedgerPhase,
             PostProcessDimension,
         >,
         digest: baozi_core::__scene_integration::authoring::OptionsDigest,
@@ -182,8 +181,7 @@ pub(crate) fn build_changed(
     let candidate = build_direct_scene_edit(
         data.transaction(input),
         operation,
-        PostProcessLedgerPhase::Publication,
-        PostProcessDimension::OutcomeEvidence,
+        PostProcessDimension::OutcomeEvidence as usize,
     );
     drop(data);
     #[cfg(test)]

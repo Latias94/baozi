@@ -18,8 +18,8 @@ use crate::canonical_scene::store::typed_storage::profile::relations::profile_re
 use crate::canonical_scene::store::validation::validate_scene_relations;
 
 /// Closes the destination owned by the actual source-bound edit program.
-pub(super) fn construct_scene_edit<O, PP, U, P, D>(
-    execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
+pub(super) fn construct_scene_edit<O, PP, U, D>(
+    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
     pending: &BoundPendingNodeSceneEdit<'_>,
     limits: SceneValidationLimits,
     work_started: u64,
@@ -28,8 +28,7 @@ where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    P: Copy + Ord + Debug + Send + Sync + 'static,
-    D: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Debug + Send + Sync + 'static,
 {
     if u64::from(pending.profile.maximum_depth) > limits.max_provenance_depth() {
         return Err(SceneEditRejection::Limit {
@@ -103,16 +102,15 @@ fn require_work<D>(
     Ok(())
 }
 
-fn rewrite_tables<'scene, O, PP, U, P, D>(
-    execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
+fn rewrite_tables<'scene, O, PP, U, D>(
+    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
     pending: &BoundPendingNodeSceneEdit<'scene>,
 ) -> Result<SceneTables, StoreRuntimeError<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    P: Copy + Ord + Debug + Send + Sync + 'static,
-    D: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Debug + Send + Sync + 'static,
 {
     let (nodes, geometry) = match &pending.program {
         NodeSceneEditProgram::SelectedGeometry(plan) => {

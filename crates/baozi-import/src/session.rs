@@ -10,8 +10,8 @@ use crate::error::{
 };
 use crate::format::{DetectionOutcome, Probe, ReadConfidence, discard_untrusted_panic_payload};
 use crate::ledger::{
-    ImportDimension, ImportLedgerPhase, ImportLedgerSnapshot, ImportOperationControl,
-    ImportProgressPhase, ImportProgressUnit, ImportTerminalCause, ImportTerminalFailureClass,
+    ImportDimension, ImportLedgerSnapshot, ImportOperationControl, ImportProgressPhase,
+    ImportProgressUnit, ImportTerminalCause, ImportTerminalFailureClass,
     tighten_selected_format_limits,
 };
 use crate::limits::ResourceLimits;
@@ -413,7 +413,6 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
                 read_opened_asset(
                     exec,
                     opened,
-                    ImportLedgerPhase::PrimarySnapshot,
                     ImportProgressPhase::AcquirePrimary,
                     ImportDimension::PrimaryBytes,
                     self.request.limits().max_primary_asset_bytes,
@@ -528,7 +527,6 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
             .with_root_execution(|exec| {
                 reserve_exact_bytes(
                     exec,
-                    ImportLedgerPhase::Detection,
                     ImportDimension::ScratchBytes,
                     self.data.source.as_str().len() as u64,
                 )
@@ -549,12 +547,7 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
         self.store
             .with_root_execution(|exec| {
                 entries.try_reserve(entry_count, "detection-candidates", |bytes| {
-                    reserve_required_bytes(
-                        exec,
-                        ImportLedgerPhase::Detection,
-                        ImportDimension::ScratchBytes,
-                        bytes,
-                    )
+                    reserve_required_bytes(exec, ImportDimension::ScratchBytes, bytes)
                 })
             })
             .map_err(Self::scope_cause)?;
@@ -588,12 +581,7 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
                 self.data
                     .detection
                     .try_reserve(entries.len(), "detection-evidence", |bytes| {
-                        reserve_retained_bytes(
-                            exec,
-                            ImportLedgerPhase::OutcomeFinalization,
-                            ImportDimension::ScratchBytes,
-                            bytes,
-                        )
+                        reserve_retained_bytes(exec, ImportDimension::ScratchBytes, bytes)
                     })
             })
             .map_err(Self::scope_cause)?;
@@ -603,8 +591,7 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
                 .with_root_execution(|exec| exec.poll())
                 .map_err(store_cause)?;
             let outcome = self.store.with_root_execution(|exec| {
-                let mut scope =
-                    DetectionScope::new(exec, &self.data.terminal).map_err(store_cause)?;
+                let mut scope = DetectionScope::new(exec, &self.data.terminal);
                 let outcome = entry.detect(&probe, &hint, &mut scope);
                 if let Some(abort) = scope.into_terminal_abort() {
                     return Err(ImportCause::Scope(abort));
@@ -761,12 +748,7 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
         self.store
             .with_root_execution(|exec| {
                 format_ids.try_reserve(count, "ambiguous-format-candidates", |bytes| {
-                    reserve_retained_bytes(
-                        exec,
-                        ImportLedgerPhase::OutcomeFinalization,
-                        ImportDimension::ScratchBytes,
-                        bytes,
-                    )
+                    reserve_retained_bytes(exec, ImportDimension::ScratchBytes, bytes)
                 })
             })
             .map_err(Self::scope_cause)?;
@@ -1380,21 +1362,19 @@ fn store_cause(cause: crate::store::ImportStoreHostError) -> ImportCause {
 
 fn reserve_exact_bytes(
     exec: &mut ImportRootExecution<'_, '_>,
-    phase: ImportLedgerPhase,
     dimension: ImportDimension,
     bytes: u64,
 ) -> Result<Option<ImportStoreReservation>, ScopeAbortCause> {
     if bytes == 0 {
         return Ok(None);
     }
-    exec.reserve(phase, dimension, bytes)
+    exec.reserve(dimension, bytes)
         .map(Some)
         .map_err(crate::store::ImportStoreHostError::into_scope_abort_cause)
 }
 
 fn reserve_required_bytes(
     exec: &mut ImportRootExecution<'_, '_>,
-    phase: ImportLedgerPhase,
     dimension: ImportDimension,
     bytes: u64,
 ) -> Result<ImportStoreReservation, ScopeAbortCause> {
@@ -1403,17 +1383,16 @@ fn reserve_required_bytes(
             code: "zero-byte-required-reservation",
         });
     }
-    exec.reserve(phase, dimension, bytes)
+    exec.reserve(dimension, bytes)
         .map_err(crate::store::ImportStoreHostError::into_scope_abort_cause)
 }
 
 fn reserve_retained_bytes(
     exec: &mut ImportRootExecution<'_, '_>,
-    phase: ImportLedgerPhase,
     dimension: ImportDimension,
     bytes: u64,
 ) -> Result<ImportStoreReservation, ScopeAbortCause> {
-    exec.reserve_retained(phase, dimension, bytes, u64::from(bytes != 0))
+    exec.reserve_retained(dimension, bytes, u64::from(bytes != 0))
         .map_err(|cause| cause.into_scope_abort_cause())
 }
 

@@ -6,13 +6,12 @@ use crate::retained::{ExecutionError, ExecutionOrdinaryStorage};
 pub(super) use exclusive::execute_store_output_parts;
 pub use exclusive::{
     StoreActionExecution, StoreExtensionResult, StoreFailureStorage, StoreImporterBoundary,
-    StoreInvocation, StoreInvocationLayout, StoreInvocationServices, StoreOutputExecution,
-    StoreOutputStorageBuildControl,
+    StoreInvocation, StoreInvocationServices, StoreOutputExecution, StoreOutputStorageBuildControl,
 };
 
 /// Ordinary storage and real poll authority, borrowing no numeric work or progress state.
-pub struct StoreOrdinaryStorage<'b, 'op: 'b, O, PP, U, P, D> {
-    raw: &'b mut ExecutionOrdinaryStorage<'op, O, P, PP, U, D>,
+pub struct StoreOrdinaryStorage<'b, 'op: 'b, O, PP, U, D> {
+    raw: &'b mut ExecutionOrdinaryStorage<'op, O, PP, U, D>,
 }
 
 /// Runtime failures used by host service and action boundaries.
@@ -26,14 +25,10 @@ pub(super) fn map_execution_error<D>(cause: ExecutionError<D>) -> StoreRuntimeEr
     }
 }
 
-fn resize_store_reservation<
-    O: OperationOwner,
-    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
-    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
->(
-    storage: &crate::ledger::ExclusiveStorage<'_, O, P, D>,
+fn resize_store_reservation<O: OperationOwner, D: Copy + fmt::Debug + Send + Sync + 'static>(
+    storage: &crate::ledger::ExclusiveStorage<'_, O, D>,
     failure: &std::cell::Cell<Option<crate::retained::PreparationFailureCode>>,
-    reservation: &mut RetainedStoreReservation<O, P, D>,
+    reservation: &mut RetainedStoreReservation<O, D>,
     bytes: u64,
 ) -> Result<(), StoreRuntimeError<D>> {
     if reservation
@@ -69,12 +64,11 @@ impl<
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
-    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
-> StoreOrdinaryStorage<'_, 'op, O, PP, U, P, D>
+    D: Copy + fmt::Debug + Send + Sync + 'static,
+> StoreOrdinaryStorage<'_, 'op, O, PP, U, D>
 {
     /// Shortens only storage/poll fields for a local compound service.
-    pub fn reborrow(&mut self) -> StoreOrdinaryStorage<'_, 'op, O, PP, U, P, D> {
+    pub fn reborrow(&mut self) -> StoreOrdinaryStorage<'_, 'op, O, PP, U, D> {
         StoreOrdinaryStorage {
             raw: &mut *self.raw,
         }
@@ -86,13 +80,13 @@ impl<
     /// Ordinary live capacity; no retained physical lease or Internal share work.
     pub fn reserve(
         &mut self,
-        phase: P,
-        dimension: D,
+
+        dimension: usize,
         bytes: u64,
-    ) -> Result<RetainedStoreReservation<O, P, D>, StoreRuntimeError<D>> {
+    ) -> Result<RetainedStoreReservation<O, D>, StoreRuntimeError<D>> {
         self.raw
             .storage
-            .validate_labels(phase, dimension)
+            .validate_position(dimension)
             .map_err(|cause| {
                 crate::retained::record_terminal_cause_with_precedence(
                     self.raw.failure,
@@ -101,14 +95,14 @@ impl<
                 StoreRuntimeError::Ledger(cause)
             })?;
         self.raw
-            .reserve(phase, dimension, bytes)
+            .reserve(dimension, bytes)
             .map(RetainedStoreReservation::live)
             .map_err(map_execution_error)
     }
     /// Reconciles real capacity without adding a poll or permitting stopped body execution.
     pub fn resize(
         &self,
-        reservation: &mut RetainedStoreReservation<O, P, D>,
+        reservation: &mut RetainedStoreReservation<O, D>,
         bytes: u64,
     ) -> Result<(), StoreRuntimeError<D>> {
         self.raw.running().map_err(map_execution_error)?;

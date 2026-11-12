@@ -31,12 +31,6 @@ use crate::identity::SceneGenerationId;
 use crate::scene_space::SceneSpace;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum LedgerPhase {
-    Construction,
-    OutcomeFinalization,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Dimension {
     Work,
     ScratchBytes,
@@ -47,7 +41,6 @@ type SceneOperation = DirectStoreOperation<
     SceneConstructionOwner,
     SceneConstructionPhase,
     SceneConstructionUnit,
-    LedgerPhase,
     Dimension,
 >;
 
@@ -66,14 +59,14 @@ fn operation(
                 dimension,
                 DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX),
             )
-        }),
+        })
+        .into_iter(),
     )
     .unwrap();
     let policy = StoreExecutionPolicy {
-        phase: LedgerPhase::Construction,
-        work_dimension: Dimension::Work,
-        scratch_dimension: Dimension::ScratchBytes,
-        retained_dimension: Dimension::RetainedBytes,
+        work_dimension: Dimension::Work as usize,
+        scratch_dimension: Dimension::ScratchBytes as usize,
+        retained_dimension: Dimension::RetainedBytes as usize,
         semantic_bytes_dimension: None,
     };
     let factory = test_factory();
@@ -81,11 +74,9 @@ fn operation(
     let operation = DirectStoreOperation::try_new(
         control,
         limits,
-        &[LedgerPhase::Construction, LedgerPhase::OutcomeFinalization],
         account,
-        RetainedStoreSharePlan::new(Dimension::Work, Dimension::Work),
+        RetainedStoreSharePlan::new(Dimension::Work as usize, Dimension::Work as usize),
         policy,
-        LedgerPhase::OutcomeFinalization,
     )
     .unwrap();
     (factory, operation)
@@ -209,10 +200,7 @@ fn with_skinned_points<R>(
     ))
 }
 
-fn assert_failed_snapshot(
-    snapshot: &LedgerSnapshot<LedgerPhase, Dimension>,
-    terminal_cause: StoreTerminalCause,
-) {
+fn assert_failed_snapshot(snapshot: &LedgerSnapshot, terminal_cause: StoreTerminalCause) {
     assert!(matches!(terminal_cause, StoreTerminalCause::Failure(_)));
     assert_eq!(snapshot.active_reservations(), 0);
     assert_eq!(snapshot.current_live_bytes(), 0);
@@ -226,7 +214,7 @@ fn direct_completion_keeps_actual_tables_sources_generation_and_snapshot_owners(
         let (factory, mut operation) = operation(OperationControl::default());
         let candidate = materialize(&mut operation).unwrap();
         let nodes = candidate.candidate.tables.nodes.as_ref().nodes.as_ptr();
-        let completed: SceneDirectCompletion<LedgerPhase, Dimension> = candidate
+        let completed: SceneDirectCompletion = candidate
             .complete_direct_with_generation_source(operation, final_progress(), || {
                 SceneGenerationId::reserve_from(&generations)
             })
@@ -255,7 +243,7 @@ fn direct_completion_keeps_actual_tables_sources_generation_and_snapshot_owners(
         assert!(
             snapshot
                 .as_ref()
-                .dimension(Dimension::RetainedBytes)
+                .dimension(Dimension::RetainedBytes as usize)
                 .unwrap()
                 .peak_live_bytes()
                 > 0
@@ -266,7 +254,7 @@ fn direct_completion_keeps_actual_tables_sources_generation_and_snapshot_owners(
             assert!(
                 snapshot
                     .as_ref()
-                    .dimension(Dimension::Work)
+                    .dimension(Dimension::Work as usize)
                     .unwrap()
                     .consumed()
                     > 0
@@ -310,24 +298,22 @@ fn direct_generation_callback_panic_keeps_original_payload_and_burns_generation(
                 dimension,
                 DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX),
             )
-        }),
+        })
+        .into_iter(),
     )
     .unwrap();
     let policy = StoreExecutionPolicy {
-        phase: LedgerPhase::Construction,
-        work_dimension: Dimension::Work,
-        scratch_dimension: Dimension::ScratchBytes,
-        retained_dimension: Dimension::RetainedBytes,
+        work_dimension: Dimension::Work as usize,
+        scratch_dimension: Dimension::ScratchBytes as usize,
+        retained_dimension: Dimension::RetainedBytes as usize,
         semantic_bytes_dimension: None,
     };
     let mut derived = SceneOperation::try_new_derived(
         OperationControl::default(),
         limits,
-        &[LedgerPhase::Construction, LedgerPhase::OutcomeFinalization],
         scene.as_node_scene().lineage(),
-        RetainedStoreSharePlan::new(Dimension::Work, Dimension::Work),
+        RetainedStoreSharePlan::new(Dimension::Work as usize, Dimension::Work as usize),
         policy,
-        LedgerPhase::OutcomeFinalization,
     )
     .unwrap();
     let candidate = materialize(&mut derived).unwrap();
@@ -374,7 +360,7 @@ fn direct_generation_exhaustion_returns_terminal_numbers_without_a_fallback() {
     let work = completed
         .snapshot
         .as_ref()
-        .dimension(Dimension::Work)
+        .dimension(Dimension::Work as usize)
         .unwrap();
     assert!(work.consumed() > 0);
     assert_eq!(work.attempted(), work.consumed());
@@ -600,7 +586,7 @@ fn late_profile_rejection_releases_geometry_built_before_deformation() {
         finished
             .snapshot
             .as_ref()
-            .dimension(Dimension::RetainedBytes)
+            .dimension(Dimension::RetainedBytes as usize)
             .unwrap()
             .peak_live_bytes()
             > 0

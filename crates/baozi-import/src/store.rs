@@ -1,6 +1,6 @@
 mod execution;
 mod root_execution;
-pub(crate) use root_execution::{ImportRootExecution, ImportRootWorkLayout};
+pub(crate) use root_execution::ImportRootExecution;
 mod scene_activation;
 
 pub(crate) use execution::{ImportExecutionFailure, ImportOrdinaryStorage, ImportStoreServices};
@@ -20,8 +20,8 @@ use baozi_operation::{
 use crate::error::ScopeAbortCause;
 use crate::ledger::ImportOperationControl;
 use crate::ledger::{
-    ImportDimension, ImportLedgerPhase, ImportLedgerSnapshot, ImportOperationOwner,
-    ImportProgressPhase, ImportProgressUnit,
+    ImportDimension, ImportLedgerSnapshot, ImportOperationOwner, ImportProgressPhase,
+    ImportProgressUnit,
 };
 use crate::limits::ResourceLimits;
 use crate::metered_storage::AccountedVec;
@@ -34,7 +34,6 @@ type ImportStoreOperation = DirectStoreOperation<
     ImportOperationOwner,
     ImportProgressPhase,
     ImportProgressUnit,
-    ImportLedgerPhase,
     ImportDimension,
 >;
 
@@ -85,7 +84,7 @@ impl ImportStoreTerminalOutcome {
 }
 
 pub(crate) struct ImportStoreReservation {
-    raw: Option<RetainedStoreReservation<ImportOperationOwner, ImportLedgerPhase, ImportDimension>>,
+    raw: Option<RetainedStoreReservation<ImportOperationOwner, ImportDimension>>,
     bytes: u64,
 }
 
@@ -124,7 +123,7 @@ impl Drop for ImportStoreReservation {
 
 pub(crate) struct ImportStorePlan {
     limits: LedgerLimits<ImportDimension>,
-    share_plan: RetainedStoreSharePlan<ImportDimension>,
+    share_plan: RetainedStoreSharePlan,
 }
 
 /// The original operation and core-owned Scene candidate for one import session.
@@ -185,32 +184,19 @@ impl ImportStoreSessionOwner {
     ) -> Result<Self, ImportStoreSessionStartError> {
         let ImportStorePlan { limits, share_plan } = plan;
         let policy = StoreExecutionPolicy {
-            phase: ImportLedgerPhase::SceneConstruction,
-            work_dimension: ImportDimension::WorkUnits,
-            scratch_dimension: ImportDimension::ScratchBytes,
-            retained_dimension: ImportDimension::CanonicalOutputBytes,
-            semantic_bytes_dimension: Some(ImportDimension::CanonicalStringBytes),
+            work_dimension: ImportDimension::WorkUnits as usize,
+            scratch_dimension: ImportDimension::ScratchBytes as usize,
+            retained_dimension: ImportDimension::CanonicalOutputBytes as usize,
+            semantic_bytes_dimension: Some(ImportDimension::CanonicalStringBytes as usize),
         };
-        let mut operation = ImportStoreOperation::try_new(
-            control,
-            limits,
-            &ImportLedgerPhase::ALL,
-            account,
-            share_plan,
-            policy,
-            ImportLedgerPhase::OutcomeFinalization,
-        )
-        .map_err(ImportStoreSessionStartError::Start)?;
+        let mut operation =
+            ImportStoreOperation::try_new(control, limits, account, share_plan, policy)
+                .map_err(ImportStoreSessionStartError::Start)?;
         let mut storage = AccountedVec::new();
         storage
             .try_reserve_capacity(1, "import-session-state", |bytes| {
                 operation
-                    .reserve_initial_storage(
-                        ImportLedgerPhase::PrimarySnapshot,
-                        ImportDimension::ScratchBytes,
-                        bytes,
-                        1,
-                    )
+                    .reserve_initial_storage(ImportDimension::ScratchBytes as usize, bytes, 1)
                     .map(|raw| ImportStoreReservation {
                         raw: Some(raw),
                         bytes,
@@ -456,11 +442,15 @@ pub(crate) fn try_import_store_plan(
 ) -> Result<ImportStorePlan, ImportStorePlanError> {
     let ledger_limits = LedgerLimits::new(
         limits.max_live_bytes,
-        ImportDimension::ALL.map(|dimension| (dimension, dimension.policy(limits))),
+        ImportDimension::ALL
+            .into_iter()
+            .map(|dimension| (dimension, dimension.policy(limits))),
     )
     .map_err(ImportStorePlanError::LedgerLimits)?;
-    let share_plan =
-        RetainedStoreSharePlan::new(ImportDimension::WorkUnits, ImportDimension::WorkUnits);
+    let share_plan = RetainedStoreSharePlan::new(
+        ImportDimension::WorkUnits as usize,
+        ImportDimension::WorkUnits as usize,
+    );
     Ok(ImportStorePlan {
         limits: ledger_limits,
         share_plan,
@@ -631,12 +621,8 @@ mod tests {
         amount: u64,
     ) {
         with_root(owner, |exec| {
-            let layout = exec
-                .raw
-                .bind_group([dimension])
-                .expect("the observed prefix must bind the original import row");
             exec.raw
-                .charge_observed_bound(layout, [amount])
+                .charge_observed([dimension as usize], [amount])
                 .expect("the observed prefix must complete on the real operation");
             Ok(())
         })
@@ -804,8 +790,8 @@ mod tests {
             ImportParserOutcome::Accepted,
             |owner, _account| {
                 with_root(owner, |exec| {
-                    let group = exec.bind_group([ImportDimension::DetectionWork])?;
-                    exec.run_fallible_action(&group, [1], || Ok::<_, ()>(()))?
+                    let group = [ImportDimension::DetectionWork];
+                    exec.run_fallible_action(group, [1], || Ok::<_, ()>(()))?
                         .expect("the producer detection unit must complete");
                     Ok(())
                 })
@@ -854,14 +840,9 @@ mod tests {
             ImportOperationControl::default(),
             ImportParserOutcome::Accepted,
             |owner, _factory| {
-                let parser_scratch = with_root(owner, |exec| {
-                    exec.reserve(
-                        ImportLedgerPhase::FormatNormalization,
-                        ImportDimension::ScratchBytes,
-                        8,
-                    )
-                })
-                .expect("parser scratch must remain live until Scene submission returns");
+                let parser_scratch =
+                    with_root(owner, |exec| exec.reserve(ImportDimension::ScratchBytes, 8))
+                        .expect("parser scratch must remain live until Scene submission returns");
 
                 submit_two_node(owner)
                     .expect("Scene submission must allow parser scratch until parser cleanup");
@@ -893,14 +874,7 @@ mod tests {
         assert_eq!(evidence.terminal_cause(), ImportTerminalCause::Success);
         assert_eq!(scene.node_count(), 2);
         assert_eq!(evidence.committed_scene_publications(), 1);
-        assert!(
-            evidence
-                .snapshot()
-                .phase(ImportLedgerPhase::OutcomeFinalization)
-                .unwrap()
-                .peak_live_bytes()
-                > 0
-        );
+        assert!(evidence.current_administrative_bytes() > 0);
 
         assert_eq!(factory.snapshot().live_accounts(), 1);
         drop(scene);
@@ -956,14 +930,9 @@ mod tests {
             control,
             ImportParserOutcome::Accepted,
             move |owner, _account| {
-                let scratch = with_root(owner, |exec| {
-                    exec.reserve(
-                        ImportLedgerPhase::FormatNormalization,
-                        ImportDimension::ScratchBytes,
-                        8,
-                    )
-                })
-                .unwrap();
+                let scratch =
+                    with_root(owner, |exec| exec.reserve(ImportDimension::ScratchBytes, 8))
+                        .unwrap();
                 capture.retain(scratch);
                 submit_two_node(owner).unwrap();
             },
@@ -986,8 +955,8 @@ mod tests {
             ImportParserOutcome::Accepted,
             |owner, _account| {
                 with_root(owner, |exec| {
-                    let group = exec.bind_group([ImportDimension::DetectionWork])?;
-                    exec.run_fallible_action(&group, [1], || Ok::<_, ()>(()))?
+                    let group = [ImportDimension::DetectionWork];
+                    exec.run_fallible_action(group, [1], || Ok::<_, ()>(()))?
                         .expect("the producer detection unit must complete");
                     Ok(())
                 })
@@ -1084,26 +1053,13 @@ mod tests {
         assert_eq!(evidence.terminal_cause(), ImportTerminalCause::Success);
         assert_eq!(evidence.current_live_bytes(), 0);
         assert_eq!(evidence.active_reservations(), 0);
-        assert_eq!(snapshot.phases().len(), ImportLedgerPhase::ALL.len());
-        assert_eq!(snapshot.dimensions().len(), ImportDimension::ALL.len());
-        assert!(
-            snapshot
-                .phases()
-                .map(|(phase, _)| phase)
-                .eq(ImportLedgerPhase::ALL)
-        );
-        assert!(
-            snapshot
-                .dimensions()
-                .map(|(dimension, _)| dimension)
-                .eq(ImportDimension::ALL)
-        );
-        for (_, row) in snapshot.phases() {
+        for dimension in ImportDimension::ALL {
+            let row = snapshot
+                .dimension(dimension as usize)
+                .expect("every import dimension retains its ordinal terminal row");
             assert_eq!(row.current_live_bytes(), 0);
         }
-        for (_, row) in snapshot.dimensions() {
-            assert_eq!(row.current_live_bytes(), 0);
-        }
+        assert!(snapshot.dimension(ImportDimension::ALL.len()).is_none());
         drop(terminal);
         assert_eq!(factory.snapshot().live_accounts(), 0);
     }
@@ -1330,7 +1286,7 @@ mod tests {
         let evidence = terminal.evidence();
         let canonical = evidence
             .snapshot()
-            .dimension(ImportDimension::CanonicalOutputBytes)
+            .dimension(ImportDimension::CanonicalOutputBytes as usize)
             .expect("the rejected candidate retains its actual byte row");
         assert_eq!(canonical.current_live_bytes(), 0);
 
@@ -1494,14 +1450,10 @@ mod tests {
             ImportOperationControl::default(),
             ImportParserOutcome::Rejected,
             |owner, _factory| {
-                let parser_scratch = with_root(owner, |exec| {
-                    exec.reserve(
-                        ImportLedgerPhase::FormatNormalization,
-                        ImportDimension::ScratchBytes,
-                        8,
-                    )
-                })
-                .expect("parser scratch must remain live across the synchronous Scene submission");
+                let parser_scratch =
+                    with_root(owner, |exec| exec.reserve(ImportDimension::ScratchBytes, 8)).expect(
+                        "parser scratch must remain live across the synchronous Scene submission",
+                    );
                 let result = submit_invalid_parent(owner);
                 assert!(matches!(
                     result,
@@ -1581,7 +1533,7 @@ mod tests {
     }
 
     #[test]
-    fn split_parser_accounting_and_storage_share_disjoint_execution_capabilities() {
+    fn parser_work_and_storage_share_the_original_execution() {
         inspect_store_body(|owner, _account| {
             with_root(owner, |exec| {
                 let baseline = exec
@@ -1592,11 +1544,7 @@ mod tests {
                 exec.charge_attempted(ImportDimension::DecodeWork, 2)
                     .expect("the parser admits its exact decode envelope");
                 let reservation = exec
-                    .reserve(
-                        ImportLedgerPhase::BackendDecode,
-                        ImportDimension::ScratchBytes,
-                        8,
-                    )
+                    .reserve(ImportDimension::ScratchBytes, 8)
                     .expect("metered storage uses the same operation between work charges");
                 exec.charge_consumed(ImportDimension::DecodeWork, 1)
                     .expect("the first completed decode prefix is retained");
@@ -1632,43 +1580,45 @@ mod tests {
     fn execution_reservations_remain_bound_to_the_import_operation() {
         inspect_store_body(|owner, _account| {
             with_root(owner, |exec| {
+                let baseline = exec
+                    .dimension_state(ImportDimension::ScratchBytes)
+                    .unwrap()
+                    .live_bytes();
                 let mut reservation = exec
-                    .reserve(
-                        ImportLedgerPhase::Detection,
-                        ImportDimension::ScratchBytes,
-                        8,
-                    )
+                    .reserve(ImportDimension::ScratchBytes, 8)
                     .expect("execution must reserve import scratch through the direct operation");
                 assert_eq!(reservation.bytes(), 8);
-                exec.validate_live_owner(&reservation)
-                    .expect("the import wrapper must preserve the sole operation owner");
-
                 exec.resize(&mut reservation, 16)
                     .expect("the same execution must resize its reservation");
                 assert_eq!(reservation.bytes(), 16);
-                exec.transition(
-                    &mut reservation,
-                    ImportLedgerPhase::DependencyAcquisition,
-                    ImportDimension::DependencyBytes,
-                    12,
-                )
-                .expect("the same execution must transition its reservation");
-                assert_eq!(reservation.bytes(), 12);
-                exec.validate_live_owner(&reservation)
-                    .expect("transition must preserve the sole operation owner");
+
+                let (mut other, factory) =
+                    start_store_owner(ResourceLimits::default(), ImportOperationControl::default());
+                let cause = with_root(&mut other, |foreign| foreign.resize(&mut reservation, 12))
+                    .expect_err("another operation cannot resize the original reservation");
+                assert!(matches!(
+                    cause,
+                    ImportStoreHostError::Ledger(LedgerCause::OwnerMismatch)
+                ));
+                assert_eq!(reservation.bytes(), 16);
+                drop(other);
+                assert_eq!(factory.snapshot().live_accounts(), 0);
+
+                exec.resize(&mut reservation, 12)
+                    .expect("a foreign resize failure leaves the original operation usable");
                 assert_eq!(
-                    exec.dimension_state(ImportDimension::DependencyBytes)
-                        .expect("the transitioned dimension must be observable")
+                    exec.dimension_state(ImportDimension::ScratchBytes)
+                        .expect("the original dimension must remain observable")
                         .live_bytes(),
-                    12
+                    baseline + 12
                 );
 
                 drop(reservation);
                 assert_eq!(
-                    exec.dimension_state(ImportDimension::DependencyBytes)
+                    exec.dimension_state(ImportDimension::ScratchBytes)
                         .expect("dropping the reservation must update the same operation")
                         .live_bytes(),
-                    0
+                    baseline
                 );
                 Ok(())
             })
@@ -1690,21 +1640,19 @@ mod tests {
                 )
                 .expect("the import execution must tighten its own qualified dimension");
 
-                let group = exec
-                    .raw
-                    .bind_group([ImportDimension::DetectionWork])
-                    .unwrap();
                 let mut completed = false;
-                let result = exec.raw.run_observed_action(group, [3], || {
-                    completed = true;
-                });
+                let result =
+                    exec.run_fallible_action([ImportDimension::DetectionWork], [3], || {
+                        completed = true;
+                        Ok::<_, ()>(())
+                    });
                 assert!(
                     !completed,
                     "the tightened action budget rejects before execution"
                 );
                 assert!(matches!(
                     result,
-                    Err(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
+                    Err(ImportStoreHostError::Ledger(LedgerCause::LimitExceeded {
                         class: baozi_operation::CounterClass::Consumed,
                         dimension: ImportDimension::DetectionWork,
                         value: 3,

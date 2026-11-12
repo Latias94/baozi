@@ -56,42 +56,39 @@ pub(in crate::canonical_scene::store) trait CanonicalAuthoringControl {
 /// their scheduling shape without introducing a second work counter or permitting scratch work to
 /// cross a pending cancellation checkpoint. The execution borrow stays inside the authoring
 /// callback while reservations remain owned by the resulting private plans.
-pub(in crate::canonical_scene::store) struct ScopedAuthoringControl<'borrow, 'op, O, PP, U, P, D>
+pub(in crate::canonical_scene::store) struct ScopedAuthoringControl<'borrow, 'op, O, PP, U, D>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    P: Copy + Ord + Debug + Send + Sync + 'static,
-    D: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Debug + Send + Sync + 'static,
 {
-    execution: &'borrow mut StoreOutputExecution<'op, O, PP, U, P, D>,
+    execution: &'borrow mut StoreOutputExecution<'op, O, PP, U, D>,
 }
 
-impl<'borrow, 'op, O, PP, U, P, D> ScopedAuthoringControl<'borrow, 'op, O, PP, U, P, D>
+impl<'borrow, 'op, O, PP, U, D> ScopedAuthoringControl<'borrow, 'op, O, PP, U, D>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    P: Copy + Ord + Debug + Send + Sync + 'static,
-    D: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Debug + Send + Sync + 'static,
 {
     pub(in crate::canonical_scene::store) const fn new(
-        execution: &'borrow mut StoreOutputExecution<'op, O, PP, U, P, D>,
+        execution: &'borrow mut StoreOutputExecution<'op, O, PP, U, D>,
     ) -> Self {
         Self { execution }
     }
 }
 
-impl<O, PP, U, P, D> CanonicalAuthoringControl for ScopedAuthoringControl<'_, '_, O, PP, U, P, D>
+impl<O, PP, U, D> CanonicalAuthoringControl for ScopedAuthoringControl<'_, '_, O, PP, U, D>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    P: Copy + Ord + Debug + Send + Sync + 'static,
-    D: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Debug + Send + Sync + 'static,
 {
     type Error = StoreRuntimeError<D>;
-    type Reservation = RetainedStoreReservation<O, P, D>;
+    type Reservation = RetainedStoreReservation<O, D>;
 
     fn poll(&mut self) -> Result<(), Self::Error> {
         self.execution.checkpoint().map_err(StoreRuntimeError::from)

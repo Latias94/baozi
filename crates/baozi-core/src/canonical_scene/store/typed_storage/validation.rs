@@ -10,13 +10,12 @@ pub(in crate::canonical_scene::store) trait TypedStorageValidationControl {
     fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<Option<R>, Self::Error>;
 }
 
-impl<O, PP, U, P, D> TypedStorageValidationControl for StoreOutputExecution<'_, O, PP, U, P, D>
+impl<O, PP, U, D> TypedStorageValidationControl for StoreOutputExecution<'_, O, PP, U, D>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    P: Copy + Ord + Debug + Send + Sync + 'static,
-    D: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Debug + Send + Sync + 'static,
 {
     type Error = StoreWorkError<D>;
 

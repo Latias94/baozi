@@ -2,8 +2,8 @@ use super::storage::StorageOwner;
 use super::{LedgerEvidenceError, LedgerEvidencePurpose, capacity_bytes, release_evidence};
 use crate::{CapacityPlan, CapacityPlanError, ReplacementCapacityPlan};
 
-pub(super) fn try_grow_selected_evidence_vec<P, D, T>(
-    storage: StorageOwner<'_, P, D>,
+pub(super) fn try_grow_selected_evidence_vec<D, T>(
+    storage: StorageOwner<'_, D>,
     values: &mut Vec<T>,
     desired_capacity: usize,
     retained_bytes: &mut u64,
@@ -55,14 +55,14 @@ pub(super) fn try_grow_selected_evidence_vec<P, D, T>(
     Ok(())
 }
 
-struct StorageAdmission<'a, P, D> {
-    storage: StorageOwner<'a, P, D>,
+struct StorageAdmission<'a, D> {
+    storage: StorageOwner<'a, D>,
     bytes: u64,
 }
 
-impl<'a, P, D> StorageAdmission<'a, P, D> {
+impl<'a, D> StorageAdmission<'a, D> {
     fn new(
-        mut storage: StorageOwner<'a, P, D>,
+        mut storage: StorageOwner<'a, D>,
         bytes: u64,
         purpose: LedgerEvidencePurpose,
     ) -> Result<Self, LedgerEvidenceError> {
@@ -101,7 +101,7 @@ impl<'a, P, D> StorageAdmission<'a, P, D> {
     }
 }
 
-impl<P, D> Drop for StorageAdmission<'_, P, D> {
+impl<D> Drop for StorageAdmission<'_, D> {
     fn drop(&mut self) {
         if self.bytes != 0 {
             release_evidence(&mut self.storage.write(), self.bytes);
@@ -109,15 +109,15 @@ impl<P, D> Drop for StorageAdmission<'_, P, D> {
     }
 }
 
-pub(super) struct StorageCandidate<'a, P, D, T> {
+pub(super) struct StorageCandidate<'a, D, T> {
     // Fields drop in declaration order, including unwind: backing precedes its admission.
     pub(super) values: Vec<T>,
-    admission: StorageAdmission<'a, P, D>,
+    admission: StorageAdmission<'a, D>,
 }
 
-impl<'a, P, D, T> StorageCandidate<'a, P, D, T> {
+impl<'a, D, T> StorageCandidate<'a, D, T> {
     pub(super) fn try_with_capacity(
-        storage: StorageOwner<'a, P, D>,
+        storage: StorageOwner<'a, D>,
         desired_capacity: usize,
         purpose: LedgerEvidencePurpose,
     ) -> Result<Self, LedgerEvidenceError> {
@@ -127,7 +127,7 @@ impl<'a, P, D, T> StorageCandidate<'a, P, D, T> {
     }
 
     fn admit(
-        storage: StorageOwner<'a, P, D>,
+        storage: StorageOwner<'a, D>,
         desired_capacity: usize,
         purpose: LedgerEvidencePurpose,
     ) -> Result<(Self, CapacityPlan), LedgerEvidenceError> {
@@ -208,13 +208,10 @@ mod tests {
 
     const BASE_EVIDENCE: u64 = 128;
 
-    fn storage() -> Arc<Mutex<Option<LedgerState<(), ()>>>> {
+    fn storage() -> Arc<Mutex<Option<LedgerState<()>>>> {
         Arc::new(Mutex::new(Some(LedgerState {
             dimensions: Vec::new(),
-            phases: Vec::new(),
-            phase_states: Vec::new(),
             dimension_snapshot_staging: Vec::new(),
-            phase_snapshot_staging: Vec::new(),
             header: super::super::LedgerHeader {
                 current_live_bytes: 0,
                 peak_live_bytes: 0,
@@ -230,7 +227,7 @@ mod tests {
     }
 
     struct DropProbe {
-        storage: Arc<Mutex<Option<LedgerState<(), ()>>>>,
+        storage: Arc<Mutex<Option<LedgerState<()>>>>,
         observed_bytes: Arc<AtomicU64>,
     }
 
@@ -296,7 +293,7 @@ mod tests {
         for over_envelope in [false, true] {
             let storage = storage();
             let mut selected = DynamicStorage::Shared(Arc::clone(&storage));
-            let (mut evidence, plan) = StorageCandidate::<(), (), u64>::admit(
+            let (mut evidence, plan) = StorageCandidate::<(), u64>::admit(
                 StorageOwner(&mut selected),
                 3,
                 LedgerEvidencePurpose::Progress,
@@ -353,14 +350,13 @@ mod tests {
                 storage.ensure_shared().unwrap();
             }
             let baseline = storage.read().current_administrative_bytes;
-            let (mut values, mut retained_bytes) =
-                StorageCandidate::<_, _, u64>::try_with_capacity(
-                    StorageOwner(&mut storage),
-                    4,
-                    LedgerEvidencePurpose::Progress,
-                )
-                .unwrap()
-                .into_parts();
+            let (mut values, mut retained_bytes) = StorageCandidate::<_, u64>::try_with_capacity(
+                StorageOwner(&mut storage),
+                4,
+                LedgerEvidencePurpose::Progress,
+            )
+            .unwrap()
+            .into_parts();
             values.extend([11, 22]);
             let original_pointer = values.as_ptr();
             let original_capacity = values.capacity();

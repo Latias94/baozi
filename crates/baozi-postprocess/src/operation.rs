@@ -10,19 +10,9 @@ pub(crate) mod runtime;
 
 pub use resource::PostProcessResourceEvidence;
 
-/// Accounting phases for direct post-process operations, independent of progress reporting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum PostProcessLedgerPhase {
-    /// Temporary input staging and geometry mappings.
-    Planning,
-    /// Output construction scratch and retained Scene storage.
-    Validation,
-    /// Retained outcome evidence and the terminal ledger snapshot.
-    Publication,
-}
-
 /// Resource dimensions carried directly by post-process policies and typed failures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(usize)]
 pub enum PostProcessDimension {
     /// Attempted and consumed work actions.
     Work,

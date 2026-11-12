@@ -47,9 +47,9 @@ impl SceneConstruction<'_> {
         clippy::result_large_err,
         reason = "the concrete semantic and runtime rejection remains inline without allocating"
     )]
-    pub fn materialize<O, PP, U, P, D>(
+    pub fn materialize<O, PP, U, D>(
         self,
-        execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
+        execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
         validation_phase: PP,
         validation_unit: U,
     ) -> Result<SceneCandidate, SceneConstructionRejection<D>>
@@ -57,8 +57,7 @@ impl SceneConstruction<'_> {
         O: OperationOwner,
         PP: ProgressPhase,
         U: ProgressUnit,
-        P: Copy + Ord + Debug + Send + Sync + 'static,
-        D: Copy + Ord + Debug + Send + Sync + 'static,
+        D: Copy + Debug + Send + Sync + 'static,
     {
         let candidate = self.into_node_scene_construction().materialize(
             execution,

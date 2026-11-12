@@ -34,8 +34,8 @@ fn scene_bridge_is_available_without_feature_authority() {
         SceneCandidate, SceneConstruction, SceneConstructionStartError, SceneDirectCompletion,
     };
 
-    fn accepts_session_types(_: SceneCandidate, _: SceneDirectCompletion<u8, u8>) {}
-    let _: fn(SceneCandidate, SceneDirectCompletion<u8, u8>) = accepts_session_types;
+    fn accepts_session_types(_: SceneCandidate, _: SceneDirectCompletion) {}
+    let _: fn(SceneCandidate, SceneDirectCompletion) = accepts_session_types;
 
     fn _admit_authority_free_input(input: SceneAuthoringBatch<'_>) {
         let _: Result<SceneConstruction<'_>, SceneConstructionStartError> =

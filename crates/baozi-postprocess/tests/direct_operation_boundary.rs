@@ -148,7 +148,7 @@ fn changed_budget_rejection_keeps_actual_work_after_input_is_released() {
         .expect("the invocation cause keeps the original ledger limits error");
     assert!(std::ptr::eq(limits, original_limits));
     let LedgerLimitsError::Evidence { cause } = original_limits else {
-        panic!("the first frozen dimension row must exceed the zero storage budget");
+        panic!("the fixed dimension rows must exceed the zero storage budget");
     };
     let evidence_cause = original_limits
         .source()
@@ -156,7 +156,7 @@ fn changed_budget_rejection_keeps_actual_work_after_input_is_released() {
         .downcast_ref::<LedgerEvidenceError>()
         .expect("the ledger limits error keeps its original evidence cause");
     assert!(std::ptr::eq(cause, evidence_cause));
-    // The original first-row admission exceeds zero before entering the allocator.
+    // Bulk admission of the original dimension rows exceeds zero before entering the allocator.
     assert!(matches!(
         evidence_cause,
         LedgerEvidenceError::LimitExceeded {

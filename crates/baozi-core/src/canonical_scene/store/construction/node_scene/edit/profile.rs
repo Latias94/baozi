@@ -740,8 +740,8 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
     }
 }
 
-pub(super) fn retain_edited_profile<O, PP, U, P, D>(
-    execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
+pub(super) fn retain_edited_profile<O, PP, U, D>(
+    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
     input: &SceneStorage,
     plan: NodeSceneEditProfilePlan<'_>,
     operation: &OperationIdentity,
@@ -750,8 +750,7 @@ where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    P: Copy + Ord + Debug + Send + Sync + 'static,
-    D: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Debug + Send + Sync + 'static,
 {
     let nonce =
         issue_profile_segment_nonce().map_err(|_| StoreRuntimeError::MembershipExhausted)?;

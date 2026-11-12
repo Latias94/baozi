@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-08-19
-updated: 2026-11-11
+updated: 2026-11-12
 authors:
   - Codex
 decision_type: architecture
@@ -43,7 +43,7 @@ related:
 ## Status and Authority
 
 This accepted ADR is the sole authority for import-session ownership, detection and parse
-capabilities, phase evidence, terminal outcome construction, cause preservation, and final Scene
+capabilities, lifecycle evidence, terminal outcome construction, cause preservation, and final Scene
 handoff. It supersedes ADR 0020, whose private activation states, exhaustive failure matrices, and
 migration-era call sequences remain historical context rather than architectural authority.
 
@@ -117,18 +117,19 @@ The session owns:
 No parser, format adapter, core construction, or facade layer may create a second import operation,
 outcome builder, or finalizer.
 
-Large construction state must be admitted before execution and borrowed through its phase work.
+Large construction state must be admitted before execution and borrowed through the relevant stage.
 Failure transitions cannot allocate replacement state. Every safely finalizable path consumes the
 original direct operation after parser scratch has been destroyed. No bind/attach, publication
 assembly, retry, or second numerical fallback owner participates in ordinary import completion.
 The import state slot lives in one startup-admitted `AccountedVec` cell. Its numerical operation
-uses `ImportLedgerPhase` and `ImportDimension` directly; no runtime Store domain, semantic-key
-registration, vocabulary translation or copied terminal row directory is constructed.
+uses closed ordinal `ImportDimension` rows directly, with no numerical phase axis. Typed public
+dimension queries lower to positions at the private boundary; no runtime Store domain, dynamic
+dimension directory, vocabulary translation or copied terminal row directory is constructed.
 The state slot is an ordinary exclusively accessed value, without a whole-owner `RefCell` or a
 saved host that parser containers can reacquire. Execution regions borrow disjoint work, storage,
 and control views from the existing dormant owner. Short per-service cells and ADR 0047's numeric
-work borrows do not become an alternate owner. Phase transitions borrow the admitted cell instead
-of moving the full state through the outer import frames. Before terminal preparation, the session
+work borrows do not become an alternate owner. Lifecycle transitions borrow the admitted cell
+instead of moving the full state through the outer import frames. Before terminal preparation, the session
 extracts the original operation and pending candidate together, destroys the empty cell allocation,
 and releases its charge. Rejection obeys the same lifetime boundary; no additional allocation
 occurs at the terminal pivot. Dropping an intact session, including during unrelated host unwind,
@@ -139,7 +140,7 @@ that fault.
 ### Capability-Limited Stages
 
 First-party parser loops apply ADR 0033's shared geometry-action policy and separate text-byte
-frontier through these capabilities. Progress delivery is independent: a phase event does not
+frontier through these capabilities. Progress delivery is independent: a progress-phase event does not
 establish completion of internal parser work, and suppressing transient events cannot suppress
 the final publication control check. A cancelled invocation leaves immutable plan health and
 previously returned scenes intact; a cancelled token remains monotonic.
@@ -231,12 +232,13 @@ After bootstrap, every survivable path returns exactly one `ImportReport` or `Im
 Containment failures that cannot produce trustworthy terminal evidence return a distinct
 `ImportRunError` containment outcome and never fabricate a normal failure report.
 
-The first authoritative lower cause is preserved. Later control, ledger, product-graph, or contract
-faults may strengthen containment according to their owning ADRs but cannot be hidden by a parser
-catching an earlier error or returning a different value. The terminal ledger evidence is the sole
-authority for final operation class and code; a parallel runtime classifier is forbidden.
+Requested semantic rejection is provisional. The first trusted Control, Ledger or ProductGraph
+cause may supersede it; later trusted causes cannot replace that cause. Faults may strengthen
+containment according to their owning ADRs but cannot be hidden by a parser catching an earlier
+error or returning a different value. The terminal ledger evidence is the sole authority for final
+operation class and code; a parallel runtime classifier is forbidden.
 
-A final checkpoint can observe cancellation after the operation has already selected a ledger
+A final control poll can observe cancellation after the operation has already selected a ledger
 failure. Retain that control observation alongside the primary failure rather than rejecting the
 terminal owner or relabeling its ledger class. `ImportFailure::terminal_control_cause` exposes this
 later interruption. When the operation selects control as primary, the public cause retains the
@@ -247,7 +249,7 @@ an unavailable input. Reject that attempted acquisition with its original ledger
 cache/loss/diagnostic work can obscure it. Acquisition-local per-resource byte/work limits retain
 their separately authorized optional omission and actual typed unavailable observations.
 
-Successful reports own the validated Scene, ledger snapshot, phase evidence, diagnostics, source
+Successful reports own the validated Scene, ledger snapshot, lifecycle evidence, diagnostics, source
 scope, loss evidence, and completed `ImportResources` observations. Failures own only evidence that
 was safely finalized. Actual container and path storage moves into these outcomes with its central
 physical lease; moving to a terminal draft never releases a live token while retaining an unowned
@@ -280,17 +282,21 @@ admitted separately before it is allocated. Public cause transport therefore sta
 adding per-function large-error exceptions. The candidate and cell allocations both release through
 their actual owners.
 
-The public ledger snapshot owns the already retained frozen ledger and projects semantic rows on
-demand. It does not materialize another complete dimension/phase table in each result or error.
-Borrowed reads neither allocate nor share an account handle. The snapshot has linear ownership;
-an implicit `Clone` must not introduce unadmitted retained sharing or an unaccounted table copy.
+The public `ImportLedgerSnapshot` owns `RetainedStorage<LedgerSnapshot>` containing the original
+admitted terminal dimension staging. It projects typed dimension rows and aggregate facts on
+demand, with no numerical phase query or second full table. Borrowed reads neither allocate nor
+share an account handle. The snapshot has linear ownership; an implicit `Clone` must not introduce
+unadmitted retained sharing or an unaccounted table copy. Its backing and actual metadata remain
+admitted under ADR 0047; removed phase storage may change exact byte-limit boundaries.
 
 ### Stable Lifecycle Phases
 
-The public lifecycle distinguishes request compilation, primary binding, detection, parsing,
-canonical construction, validation, outcome finalization, and handoff. Implementations may refine
-private states, but public phase evidence must be monotonic, cannot claim a milestone that did not
-complete, and must not expose private typestate names.
+`ImportPhaseEvidence` records `SessionCreated`, `PrimaryBound`, `SelectionCompleted`, `DraftBuilt`
+and `Validated` from `ImportPhase`, and remains available through `last_completed()`. It advances
+only after the actual lifecycle boundary, independently of numerical rows or observer progress.
+The removed numerical phase axis neither authorized these transitions nor supplied a separately configured
+phase byte limit. Implementations may refine private states, but public lifecycle evidence must
+be monotonic, cannot claim an incomplete milestone, and must not expose private typestate names.
 
 ## Alternatives Considered
 
@@ -317,7 +323,7 @@ Positive:
 - parser code cannot publish, relabel terminal causes, or access raw storage authority;
 - format panics and failures can be contained at one invocation seam;
 - private candidate ownership and independent parser acceptance prevent caught-error publication; and
-- resource, diagnostic, loss, and phase evidence reach one result consistently.
+- resource, diagnostic, loss, and lifecycle evidence reach one result consistently.
 
 Negative:
 

@@ -16,16 +16,15 @@ use crate::canonical_scene::store::typed_storage::appearance::{
 use super::geometry::map_build;
 use super::{NodeSceneConstructionRejection, SceneConstructionRejection};
 
-pub(in crate::canonical_scene::store) fn retain_appearance<O, PP, U, P, D>(
-    execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
+pub(in crate::canonical_scene::store) fn retain_appearance<O, PP, U, D>(
+    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
     construction: AppearanceConstruction<'_>,
 ) -> Result<AppearanceStorage, SceneConstructionRejection<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    P: Copy + Ord + Debug + Send + Sync + 'static,
-    D: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Debug + Send + Sync + 'static,
 {
     let shape = construction.storage_plan();
     let plan_error = StoreRuntimeError::<D>::Plan;
@@ -77,7 +76,7 @@ fn map_rejection<D>(
     error: StoreOutputStorageBuildError<AppearanceAuthoringSemanticError, D>,
 ) -> NodeSceneConstructionRejection<StoreRuntimeError<D>>
 where
-    D: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Debug + Send + Sync + 'static,
 {
     match error {
         StoreOutputStorageBuildError::Runtime(error) => {

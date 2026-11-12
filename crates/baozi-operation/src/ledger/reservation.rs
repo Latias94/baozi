@@ -9,110 +9,24 @@ mod storage_owner;
 pub(crate) use storage_owner::RetainedStorageAttribution;
 pub use storage_owner::RetainedStorageAttributionError;
 
-/// A linear live-byte reservation issued by one ledger.
-///
-/// Reservations cannot be cloned or constructed outside this crate.
-///
-/// ```compile_fail
-/// use baozi_operation::{LiveReservation, OperationOwner};
-/// struct Owner;
-/// impl OperationOwner for Owner {}
-/// #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-/// enum Phase { Build }
-/// #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-/// enum Dimension { Bytes }
-/// let reservation: LiveReservation<Owner, Phase, Dimension> = LiveReservation {};
-/// ```
-///
-/// ```compile_fail
-/// use baozi_operation::{
-///     DimensionPolicy, LedgerLimits, OperationControl, OperationCoordinator, OperationOwner,
-///     ProgressPhase, ProgressUnit,
-/// };
-/// struct Owner;
-/// impl OperationOwner for Owner {}
-/// #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-/// enum Phase { Build }
-/// #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-/// enum Progress { Work }
-/// impl ProgressPhase for Progress {
-///     fn order(self) -> u32 { 0 }
-///     fn stable_id(self) -> &'static str { "work" }
-/// }
-/// #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-/// enum Unit { Work }
-/// impl ProgressUnit for Unit { fn stable_id(self) -> &'static str { "work" } }
-/// #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-/// enum Dimension { Bytes }
-/// let limits = LedgerLimits::new(
-///     8,
-///     [(Dimension::Bytes, DimensionPolicy::reservable_bytes(8, 8, 8))],
-/// ).unwrap();
-/// let mut operation = OperationCoordinator::<Owner, Phase, Progress, Unit, Dimension>::try_new(
-///     OperationControl::default(), limits, &[Phase::Build],
-/// ).unwrap();
-/// let reservation = operation.checkpoint().reserve(Phase::Build, Dimension::Bytes, 1).unwrap();
-/// let duplicate = reservation.clone();
-/// ```
-///
-/// ```compile_fail
-/// use baozi_operation::{
-///     DimensionPolicy, LedgerLimits, OperationControl, OperationCoordinator, OperationOwner,
-///     ProgressPhase, ProgressUnit,
-/// };
-/// struct ImportOwner;
-/// impl OperationOwner for ImportOwner {}
-/// struct PostProcessOwner;
-/// impl OperationOwner for PostProcessOwner {}
-/// #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-/// enum Phase { Build }
-/// #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-/// enum Progress { Work }
-/// impl ProgressPhase for Progress {
-///     fn order(self) -> u32 { 0 }
-///     fn stable_id(self) -> &'static str { "work" }
-/// }
-/// #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-/// enum Unit { Work }
-/// impl ProgressUnit for Unit { fn stable_id(self) -> &'static str { "work" } }
-/// #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-/// enum Dimension { Bytes }
-/// let limits = || LedgerLimits::new(
-///     8,
-///     [(Dimension::Bytes, DimensionPolicy::reservable_bytes(8, 8, 8))],
-/// ).unwrap();
-/// let mut import = OperationCoordinator::<ImportOwner, Phase, Progress, Unit, Dimension>::try_new(
-///     OperationControl::default(), limits(), &[Phase::Build],
-/// ).unwrap();
-/// let mut postprocess = OperationCoordinator::<PostProcessOwner, Phase, Progress, Unit, Dimension>::try_new(
-///     OperationControl::default(), limits(), &[Phase::Build],
-/// ).unwrap();
-/// let mut reservation = import.checkpoint().reserve(Phase::Build, Dimension::Bytes, 1).unwrap();
-/// postprocess
-///     .transition_reservation(&mut reservation, Phase::Build, Dimension::Bytes, 1)
-///     .unwrap();
-/// ```
+/// A linear byte reservation on the original numeric owner.
 #[must_use = "dropping a reservation releases its live byte capacity"]
-pub struct LiveReservation<O, P, D>
+pub struct LiveReservation<O, D>
 where
     O: OperationOwner,
-    P: Copy + Ord,
-    D: Copy + Ord,
+    D: Copy,
 {
-    pub(super) core: ReservationCore<O, P, D>,
+    pub(super) core: ReservationCore<O, D>,
 }
 
-pub(super) struct ReservationCore<O, P, D>
+pub(super) struct ReservationCore<O, D>
 where
     O: OperationOwner,
-    P: Copy + Ord,
-    D: Copy + Ord,
+    D: Copy,
 {
-    pub(super) owner: Option<SharedStorage<P, D>>,
+    pub(super) owner: Option<SharedStorage<D>>,
     pub(super) retained_output: bool,
-    retained_output_owner: Option<WeakStorage<P, D>>,
-    pub(super) phase: P,
-    pub(super) phase_position: usize,
+    retained_output_owner: Option<WeakStorage<D>>,
     pub(super) dimension: D,
     pub(super) dimension_position: usize,
     pub(super) bytes: u64,
@@ -120,16 +34,13 @@ where
     operation_owner: PhantomData<fn() -> O>,
 }
 
-impl<O, P, D> ReservationCore<O, P, D>
+impl<O, D> ReservationCore<O, D>
 where
     O: OperationOwner,
-    P: Copy + Ord,
-    D: Copy + Ord,
+    D: Copy,
 {
     pub(super) fn new(
-        owner: Arc<Mutex<Option<LedgerState<P, D>>>>,
-        phase: P,
-        phase_position: usize,
+        owner: Arc<Mutex<Option<LedgerState<D>>>>,
         dimension: D,
         dimension_position: usize,
         bytes: u64,
@@ -138,8 +49,6 @@ where
             owner: Some(owner),
             retained_output: false,
             retained_output_owner: None,
-            phase,
-            phase_position,
             dimension,
             dimension_position,
             bytes,
@@ -148,7 +57,7 @@ where
         }
     }
 
-    pub(super) fn is_owned_by(&self, owner: &Arc<Mutex<Option<LedgerState<P, D>>>>) -> bool {
+    pub(super) fn is_owned_by(&self, owner: &Arc<Mutex<Option<LedgerState<D>>>>) -> bool {
         self.owner
             .as_ref()
             .is_some_and(|candidate| Arc::ptr_eq(candidate, owner))
@@ -176,7 +85,6 @@ where
         let mut state = lock(owner);
         release_storage_positioned_locked(
             &mut state,
-            self.phase_position,
             self.dimension_position,
             self.bytes,
             self.retained_output,
@@ -185,9 +93,8 @@ where
     }
 }
 
-fn release_storage_positioned_locked<P, D>(
-    state: &mut LedgerState<P, D>,
-    phase_position: usize,
+fn release_storage_positioned_locked<D>(
+    state: &mut LedgerState<D>,
     dimension_position: usize,
     bytes: u64,
     retained_output: bool,
@@ -198,14 +105,12 @@ fn release_storage_positioned_locked<P, D>(
         state.dimensions[dimension_position]
             .state
             .retained_output_bytes -= bytes;
-        state.phase_states[phase_position].retained_output_bytes -= bytes;
     }
-    release_positioned_locked(state, phase_position, dimension_position, bytes);
+    release_positioned_locked(state, dimension_position, bytes);
 }
 
-fn retain_storage_positioned_locked<P, D>(
-    state: &mut LedgerState<P, D>,
-    phase_position: usize,
+fn retain_storage_positioned_locked<D>(
+    state: &mut LedgerState<D>,
     dimension_position: usize,
     bytes: u64,
     active: bool,
@@ -231,40 +136,32 @@ fn retain_storage_positioned_locked<P, D>(
         .retained_output_bytes
         .checked_add(bytes)
         .ok_or(RetainedStorageAttributionError::Overflow)?;
-    let phase_bytes = state.phase_states[phase_position]
-        .retained_output_bytes
-        .checked_add(bytes)
-        .ok_or(RetainedStorageAttributionError::Overflow)?;
     state.retained_output_bytes = retained_bytes;
     state.retained_output_reservations = count;
     state.dimensions[dimension_position]
         .state
         .retained_output_bytes = dimension_bytes;
-    state.phase_states[phase_position].retained_output_bytes = phase_bytes;
     Ok(())
 }
 
-impl<O, P, D> Drop for ReservationCore<O, P, D>
+impl<O, D> Drop for ReservationCore<O, D>
 where
     O: OperationOwner,
-    P: Copy + Ord,
-    D: Copy + Ord,
+    D: Copy,
 {
     fn drop(&mut self) {
         self.release();
     }
 }
 
-impl<O, P, D> fmt::Debug for LiveReservation<O, P, D>
+impl<O, D> fmt::Debug for LiveReservation<O, D>
 where
     O: OperationOwner,
-    P: Copy + Ord + fmt::Debug,
-    D: Copy + Ord + fmt::Debug,
+    D: Copy + fmt::Debug,
 {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("LiveReservation")
-            .field("phase", &self.core.phase)
             .field("dimension", &self.core.dimension)
             .field("bytes", &self.core.bytes)
             .field("active", &self.core.active)
@@ -272,11 +169,10 @@ where
     }
 }
 
-impl<O, P, D> LiveReservation<O, P, D>
+impl<O, D> LiveReservation<O, D>
 where
     O: OperationOwner,
-    P: Copy + Ord,
-    D: Copy + Ord,
+    D: Copy,
 {
     /// Returns the live bytes owned by this token.
     pub const fn bytes(&self) -> u64 {
@@ -290,7 +186,6 @@ where
     /// Transfers positioned attribution onto the original shared ledger without allocating.
     pub(crate) fn take_storage_owner(&mut self) -> RetainedStorageAttribution
     where
-        P: Send + Sync + 'static,
         D: Send + Sync + 'static,
     {
         RetainedStorageAttribution::take(&mut self.core)
@@ -311,7 +206,6 @@ where
         let mut state = lock(owner);
         retain_storage_positioned_locked(
             &mut state,
-            self.core.phase_position,
             self.core.dimension_position,
             self.core.bytes,
             self.core.active,

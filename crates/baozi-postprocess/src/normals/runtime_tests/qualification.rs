@@ -14,7 +14,6 @@ use std::convert::Infallible;
 
 use super::{Arc, AtomicUsize, Ordering, StopAtPoll, common};
 use crate::normals::{NormalMode, input, kernel};
-use crate::operation::PostProcessLedgerPhase;
 use crate::operation::runtime;
 use crate::{PostProcessControl, PostProcessDimension};
 
@@ -26,10 +25,7 @@ fn with_operation<T>(
     scene: &ValidatedScene,
     control: PostProcessControl,
     body: impl FnOnce(&mut runtime::DirectEditOperation) -> T,
-) -> (
-    DirectStoreFinished<Infallible, Infallible, PostProcessLedgerPhase, PostProcessDimension>,
-    T,
-) {
+) -> (DirectStoreFinished<Infallible, Infallible>, T) {
     runtime::with_test_operation(scene, control, move |operation| {
         assert!(!operation.account().snapshot().poisoned());
         body(operation)
@@ -42,7 +38,9 @@ fn with_initial_work<R, E: From<StoreRuntimeError<PostProcessDimension>>>(
 ) -> Result<R, E> {
     operation.with_action_execution(|active| {
         assert_eq!(
-            active.work_counters(PostProcessDimension::Work).unwrap(),
+            active
+                .work_counters(PostProcessDimension::Work as usize)
+                .unwrap(),
             (ENTRY_WORK, ENTRY_WORK, 0)
         );
         body(active)
@@ -59,12 +57,7 @@ fn live_storage(operation: &mut runtime::DirectEditOperation) -> (u64, u64, bool
 }
 
 fn finish(
-    operation: DirectStoreFinished<
-        Infallible,
-        Infallible,
-        PostProcessLedgerPhase,
-        PostProcessDimension,
-    >,
+    operation: DirectStoreFinished<Infallible, Infallible>,
     failure: Option<StorePreparationFailureClass>,
     attempted: u64,
     consumed: u64,
@@ -86,14 +79,20 @@ fn finish(
         assert_eq!(operation.control_cause, None);
     }
     let facts = operation.snapshot.as_ref();
-    let work = facts.dimension(PostProcessDimension::Work).unwrap();
+    let work = facts
+        .dimension(PostProcessDimension::Work as usize)
+        .unwrap();
     assert_eq!((work.attempted(), work.consumed()), (attempted, consumed));
     assert_eq!(facts.current_live_bytes(), 0);
     assert_eq!(facts.active_reservations(), 0);
-    let scratch = facts.dimension(PostProcessDimension::ScratchBytes).unwrap();
+    let scratch = facts
+        .dimension(PostProcessDimension::ScratchBytes as usize)
+        .unwrap();
     assert_eq!(scratch.current_live_bytes(), 0);
 
-    let output = facts.dimension(PostProcessDimension::SceneOutput).unwrap();
+    let output = facts
+        .dimension(PostProcessDimension::SceneOutput as usize)
+        .unwrap();
     assert_eq!(output.current_live_bytes(), 0);
 }
 
@@ -140,7 +139,7 @@ fn restrict_work(active: &mut runtime::ActiveRuntime<'_>, class: CounterClass, a
     };
     active
         .tighten_dimension_policy(
-            PostProcessDimension::Work,
+            PostProcessDimension::Work as usize,
             DimensionPolicy::counter(attempted, allowed),
         )
         .unwrap();
@@ -357,7 +356,7 @@ fn enlarged_order_admission_rejects_without_retrying_the_general_algorithm() {
             // The terminal snapshot already occupies this invocation's scratch role.
             let snapshot_bytes = operation
                 .with_exclusive_execution::<_, StoreRuntimeError<PostProcessDimension>>(|active| {
-                    active.dimension_state(PostProcessDimension::ScratchBytes)
+                    active.dimension_state(PostProcessDimension::ScratchBytes as usize)
                 })
                 .unwrap()
                 .live_bytes();
@@ -366,7 +365,7 @@ fn enlarged_order_admission_rejects_without_retrying_the_general_algorithm() {
             let result: Result<(), input::InputError> = with_initial_work(operation, |active| {
                 active
                     .tighten_dimension_policy(
-                        PostProcessDimension::ScratchBytes,
+                        PostProcessDimension::ScratchBytes as usize,
                         DimensionPolicy::reservable_bytes(0, 0, limit),
                     )
                     .unwrap();

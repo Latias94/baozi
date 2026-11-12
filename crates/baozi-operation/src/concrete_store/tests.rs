@@ -53,13 +53,6 @@ pub(super) fn test_account(factory: &PhysicalStorageAccountFactory) -> PhysicalS
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum TestPhase {
-    Build,
-    Snapshot,
-    Unregistered,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum TestDimension {
     ScratchBytes,
     RetainedBytes,
@@ -69,61 +62,55 @@ pub(super) enum TestDimension {
 }
 
 pub(super) type TestOperation =
-    DirectStoreOperation<TestOwner, TestProgress, TestUnit, TestPhase, TestDimension>;
+    DirectStoreOperation<TestOwner, TestProgress, TestUnit, TestDimension>;
 
 #[derive(Clone, Copy)]
 pub(super) struct TestKeys {
-    pub(super) phase: TestPhase,
-    pub(super) snapshot_phase: TestPhase,
-    pub(super) unregistered_phase: TestPhase,
-    pub(super) dimension: TestDimension,
-    pub(super) retained_dimension: TestDimension,
-    pub(super) work_dimension: TestDimension,
-    pub(super) share_dimension: TestDimension,
-    pub(super) unregistered_dimension: TestDimension,
+    pub(super) dimension: usize,
+    pub(super) retained_dimension: usize,
+    pub(super) work_dimension: usize,
+    pub(super) share_dimension: usize,
+    pub(super) unregistered_dimension: usize,
 }
 
 pub(super) const fn test_keys() -> TestKeys {
     TestKeys {
-        phase: TestPhase::Build,
-        snapshot_phase: TestPhase::Snapshot,
-        unregistered_phase: TestPhase::Unregistered,
-        dimension: TestDimension::ScratchBytes,
-        retained_dimension: TestDimension::RetainedBytes,
-        work_dimension: TestDimension::Work,
-        share_dimension: TestDimension::ShareWork,
-        unregistered_dimension: TestDimension::Unregistered,
+        dimension: TestDimension::ScratchBytes as usize,
+        retained_dimension: TestDimension::RetainedBytes as usize,
+        work_dimension: TestDimension::Work as usize,
+        share_dimension: TestDimension::ShareWork as usize,
+        unregistered_dimension: TestDimension::Unregistered as usize,
     }
 }
 
-pub(super) fn direct_limits(keys: TestKeys, work_limit: u64) -> LedgerLimits<TestDimension> {
+pub(super) fn direct_limits(work_limit: u64) -> LedgerLimits<TestDimension> {
     LedgerLimits::new(
         u64::MAX,
         [
             (
-                keys.dimension,
+                TestDimension::ScratchBytes,
                 DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX),
             ),
             (
-                keys.retained_dimension,
+                TestDimension::RetainedBytes,
                 DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX),
             ),
             (
-                keys.work_dimension,
+                TestDimension::Work,
                 DimensionPolicy::counter(work_limit, work_limit),
             ),
             (
-                keys.share_dimension,
+                TestDimension::ShareWork,
                 DimensionPolicy::counter(u64::MAX, u64::MAX),
             ),
-        ],
+        ]
+        .into_iter(),
     )
     .unwrap()
 }
 
-pub(super) fn execution_policy(keys: TestKeys) -> StoreExecutionPolicy<TestPhase, TestDimension> {
+pub(super) fn execution_policy(keys: TestKeys) -> StoreExecutionPolicy {
     StoreExecutionPolicy {
-        phase: keys.phase,
         work_dimension: keys.work_dimension,
         scratch_dimension: keys.dimension,
         retained_dimension: keys.retained_dimension,
@@ -139,12 +126,10 @@ pub(super) fn direct_operation(
     let keys = test_keys();
     let operation = TestOperation::try_new(
         control,
-        direct_limits(keys, work_limit),
-        &[keys.phase, keys.snapshot_phase],
+        direct_limits(work_limit),
         account,
         RetainedStoreSharePlan::new(keys.share_dimension, keys.share_dimension),
         execution_policy(keys),
-        keys.snapshot_phase,
     )
     .unwrap();
     (operation, keys)
@@ -164,8 +149,8 @@ fn direct_operation_and_finished_snapshot_can_move_between_threads() {
     std::thread::spawn(move || {
         operation
             .with_exclusive_execution::<_, StoreInvocationError<TestDimension>>(|context| {
-                let layout = context.bind_group([keys.work_dimension])?;
-                assert_eq!(context.run_action(layout, [2], 1, || 17)?, 17);
+                let positions = [keys.work_dimension];
+                assert_eq!(context.run_action(positions, [2], 1, || 17)?, 17);
                 Ok(())
             })
             .unwrap();

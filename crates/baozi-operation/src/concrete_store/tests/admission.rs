@@ -12,22 +12,22 @@ impl crate::CancellationSignal for Polls {
 }
 
 #[test]
-fn startup_rejects_phase_before_dimension_without_running_control_callbacks() {
-    for bad_phase in [0, 1, 2] {
+fn startup_rejects_invalid_positions_without_running_control_callbacks() {
+    for role in 0..6 {
         let factory = test_factory();
         let keys = test_keys();
-        let rejected_phase = keys.unregistered_phase;
-        let rejected_dimension = keys.unregistered_dimension;
+        let invalid = keys.unregistered_dimension;
         let mut policy = execution_policy(keys);
-        policy.work_dimension = rejected_dimension;
-        if bad_phase == 1 {
-            policy.phase = rejected_phase;
+        let mut share = RetainedStoreSharePlan::new(keys.share_dimension, keys.share_dimension);
+        match role {
+            0 => policy.work_dimension = invalid,
+            1 => policy.scratch_dimension = invalid,
+            2 => policy.retained_dimension = invalid,
+            3 => policy.semantic_bytes_dimension = Some(invalid),
+            4 => share = RetainedStoreSharePlan::new(invalid, keys.share_dimension),
+            5 => share = RetainedStoreSharePlan::new(keys.share_dimension, invalid),
+            _ => unreachable!(),
         }
-        let snapshot_phase = if bad_phase == 2 {
-            rejected_phase
-        } else {
-            keys.snapshot_phase
-        };
         let polls = Arc::new(AtomicUsize::new(0));
         let events = Arc::new(AtomicUsize::new(0));
         let observed = Arc::clone(&events);
@@ -39,26 +39,16 @@ fn startup_rejects_phase_before_dimension_without_running_control_callbacks() {
             });
         let result = TestOperation::try_new(
             control,
-            direct_limits(keys, 8),
-            &[keys.phase, keys.snapshot_phase],
+            direct_limits(8),
             test_account(&factory),
-            RetainedStoreSharePlan::new(keys.share_dimension, keys.share_dimension),
+            share,
             policy,
-            snapshot_phase,
         );
-        let cause = match result {
-            Err(cause) => cause,
-            Ok(_) => panic!("startup accepted unregistered labels"),
-        };
         assert_eq!(
-            cause,
-            StoreRuntimeError::Ledger(if bad_phase == 0 {
-                LedgerCause::UnknownDimension {
-                    dimension: rejected_dimension,
-                }
-            } else {
-                LedgerCause::UnknownPhase
-            })
+            result.err(),
+            Some(StoreRuntimeError::Ledger(LedgerCause::UnknownPosition {
+                position: invalid
+            }))
         );
         assert_eq!(polls.load(Ordering::SeqCst), 0);
         assert_eq!(events.load(Ordering::SeqCst), 0);
@@ -67,76 +57,67 @@ fn startup_rejects_phase_before_dimension_without_running_control_callbacks() {
 }
 
 #[test]
-fn initial_storage_rejects_missing_labels_before_work_or_physical_admission() {
-    for reject_phase in [false, true] {
-        let factory = test_factory();
-        let polls = Arc::new(AtomicUsize::new(0));
-        let (mut operation, keys) = direct_operation(
-            OperationControl::default().with_cancellation(Polls(Arc::clone(&polls))),
-            test_account(&factory),
-            8,
-        );
-        let phase = if reject_phase {
-            keys.unregistered_phase
-        } else {
-            keys.phase
-        };
-        let dimension = keys.unregistered_dimension;
-        let before_account = operation.account().snapshot();
-        let before_share = operation
+fn initial_storage_rejects_invalid_positions_before_work_or_physical_admission() {
+    let factory = test_factory();
+    let polls = Arc::new(AtomicUsize::new(0));
+    let (mut operation, keys) = direct_operation(
+        OperationControl::default().with_cancellation(Polls(Arc::clone(&polls))),
+        test_account(&factory),
+        8,
+    );
+    let before_account = operation.account().snapshot();
+    let before_share = operation
+        .raw
+        .as_ref()
+        .unwrap()
+        .dimension(keys.share_dimension);
+    let result = operation.reserve_initial_storage(keys.unregistered_dimension, 8, 1);
+    assert_eq!(
+        result.as_ref().err(),
+        Some(&StoreRuntimeError::Ledger(LedgerCause::UnknownPosition {
+            position: keys.unregistered_dimension,
+        }))
+    );
+    assert_eq!(operation.account().snapshot(), before_account);
+    assert_eq!(
+        operation
             .raw
             .as_ref()
             .unwrap()
-            .dimension(keys.share_dimension);
-        let result = operation.reserve_initial_storage(phase, dimension, 8, 1);
-        let expected = StoreRuntimeError::Ledger(if reject_phase {
-            LedgerCause::UnknownPhase
-        } else {
-            LedgerCause::UnknownDimension { dimension }
-        });
-        assert_eq!(result.as_ref().err(), Some(&expected));
-        assert_eq!(operation.account().snapshot(), before_account);
-        assert_eq!(
-            operation
-                .raw
-                .as_ref()
-                .unwrap()
-                .dimension(keys.share_dimension),
-            before_share
-        );
-        assert_eq!(polls.load(Ordering::SeqCst), 0);
-        drop(result);
-        drop(operation);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
-    }
+            .dimension(keys.share_dimension),
+        before_share
+    );
+    assert_eq!(polls.load(Ordering::SeqCst), 0);
+    drop(result);
+    drop(operation);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
-fn frozen_phase_catalog_allocation_failure_never_enters_control_callbacks() {
-    let _guard = crate::ledger::test_evidence_allocation_guard();
+fn service_admission_validates_positions_before_polling_or_attempted_work() {
     let factory = test_factory();
-    let keys = test_keys();
     let polls = Arc::new(AtomicUsize::new(0));
-    let before_catalogs = crate::ledger::test_phase_catalog_construction_entries();
-    let limits = direct_limits(keys, 8);
-    crate::ledger::test_fail_next_evidence_allocation();
-    let result = TestOperation::try_new(
+    let (mut operation, keys) = direct_operation(
         OperationControl::default().with_cancellation(Polls(Arc::clone(&polls))),
-        limits,
-        &[keys.phase, keys.snapshot_phase],
         test_account(&factory),
-        RetainedStoreSharePlan::new(keys.share_dimension, keys.share_dimension),
-        execution_policy(keys),
-        keys.snapshot_phase,
+        8,
     );
-    assert!(matches!(
-        result,
-        Err(StoreRuntimeError::Ledger(LedgerCause::Evidence { .. }))
-    ));
+    let before = operation.account().snapshot();
     assert_eq!(
-        crate::ledger::test_phase_catalog_construction_entries(),
-        before_catalogs + 1
+        operation.admit_service_work([keys.work_dimension, usize::MAX], [1, 1]),
+        Err(StoreRuntimeError::Ledger(LedgerCause::UnknownPosition {
+            position: usize::MAX
+        }))
     );
     assert_eq!(polls.load(Ordering::SeqCst), 0);
+    assert_eq!(operation.account().snapshot(), before);
+    let work = operation
+        .raw
+        .as_ref()
+        .unwrap()
+        .dimension(keys.work_dimension)
+        .unwrap();
+    assert_eq!((work.attempted(), work.consumed()), (0, 0));
+    drop(operation);
     assert_eq!(factory.snapshot().live_accounts(), 0);
 }

@@ -6,20 +6,20 @@ use std::fmt;
 
 /// Clone and typed-handle work charged before the actual physical share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RetainedHandleSharePlan<D> {
-    clone_dimension: D,
-    retained_handle_dimension: D,
+pub(crate) struct RetainedHandleSharePlan {
+    clone_dimension: usize,
+    retained_handle_dimension: usize,
 }
 
-impl<D: Copy> RetainedHandleSharePlan<D> {
-    pub const fn new(clone_dimension: D, retained_handle_dimension: D) -> Self {
+impl RetainedHandleSharePlan {
+    pub const fn new(clone_dimension: usize, retained_handle_dimension: usize) -> Self {
         Self {
             clone_dimension,
             retained_handle_dimension,
         }
     }
 
-    pub(crate) const fn charges(self) -> [(D, u64); 2] {
+    pub(crate) const fn charges(self) -> [(usize, u64); 2] {
         [
             (self.clone_dimension, 1),
             (self.retained_handle_dimension, 1),

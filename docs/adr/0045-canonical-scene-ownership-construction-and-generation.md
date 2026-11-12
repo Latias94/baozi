@@ -120,6 +120,13 @@ plan exists. It carries an opaque origin from the original numerical operation, 
 never reused. An unrelated operation cannot publish that candidate, even with the same physical
 account and identical table counts.
 
+Core borrows `StoreOutputExecution<'op, O, PP, U, D>` from the original
+`DirectStoreOperation<O, PP, U, D>`. `PP` and `U` retain progress phases and units; `D` retains
+typed diagnostics and execution capabilities. Numerical phase parameters are absent, and hidden
+storage/evidence roles use `usize` dimension positions. Tables, candidates and semantic plans
+remain independent of accounting parameters. A rejection after actual table construction retains
+`DraftBuilt`, including interruption at Validate; an incomplete write cannot claim that milestone.
+
 The import session retains the candidate until parser acceptance and complete body/storage cleanup.
 `SceneCandidate::complete_direct` consumes the original direct operation, observes final control,
 and closes its owners before Core reserves one generation. Operation checks account eligibility and
@@ -128,6 +135,12 @@ and moves the admitted snapshot backing. The final move binds that generation to
 control callback or semantic validation. Failure returns zero Scenes
 and the original terminal numbers without constructing a retained fallback product. The former
 candidate/assembly `publish` API and its publication-result wrappers are removed.
+
+`SceneDirectCompletion` and `SceneEditDirectCompletion` are nongeneric. Each carries its actual
+optional output, terminal/control causes and `RetainedStorage<LedgerSnapshot>` containing the
+original admitted dense dimension staging. Numerical phase removal changes none of the source,
+generation, precision or physical-lifetime obligations above; actual metadata and exact-limit
+boundaries follow ADR 0047.
 
 Construction must work on the caller's normal platform stack in debug and release builds. Necessary
 large preparation buffers use fallible, metered storage. Concrete sessions borrow those buffers

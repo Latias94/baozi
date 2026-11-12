@@ -19,7 +19,6 @@ pub(crate) struct ImportStoreServices<'loan, 'op> {
         ImportOperationOwner,
         ImportProgressPhase,
         ImportProgressUnit,
-        ImportLedgerPhase,
         ImportDimension,
     >,
 }
@@ -32,7 +31,6 @@ impl<'loan, 'op> ImportStoreServices<'loan, 'op> {
             ImportOperationOwner,
             ImportProgressPhase,
             ImportProgressUnit,
-            ImportLedgerPhase,
             ImportDimension,
         >,
     ) -> Self {
@@ -61,23 +59,21 @@ impl<'loan, 'op> ImportStoreServices<'loan, 'op> {
 
     pub(crate) fn reserve(
         &mut self,
-        phase: ImportLedgerPhase,
         dimension: ImportDimension,
         bytes: u64,
     ) -> Result<ImportStoreReservation, ImportStoreHostError> {
-        self.ordinary().reserve(phase, dimension, bytes)
+        self.ordinary().reserve(dimension, bytes)
     }
 
     pub(crate) fn reserve_retained(
         &mut self,
-        phase: ImportLedgerPhase,
         dimension: ImportDimension,
         bytes: u64,
         allocations: u64,
     ) -> Result<ImportStoreReservation, ImportStoreHostError> {
         let raw = self
             .raw
-            .reserve_retained(phase, dimension, bytes, allocations)
+            .reserve_retained(dimension as usize, bytes, allocations)
             .map_err(ImportStoreHostError::from)?;
         Ok(ImportStoreReservation {
             raw: Some(raw),
@@ -109,7 +105,7 @@ impl<'loan, 'op> ImportStoreServices<'loan, 'op> {
         amount: u64,
     ) -> Result<(), ImportStoreHostError> {
         self.raw
-            .charge_attempted([dimension], [amount])
+            .charge_attempted([dimension as usize], [amount])
             .map_err(ImportStoreHostError::from)
     }
 
@@ -119,7 +115,7 @@ impl<'loan, 'op> ImportStoreServices<'loan, 'op> {
         amount: u64,
     ) -> Result<(), ImportStoreHostError> {
         self.raw
-            .complete_observed([dimension], [amount])
+            .complete_observed([dimension as usize], [amount])
             .map_err(ImportStoreHostError::from)
     }
 
@@ -129,7 +125,7 @@ impl<'loan, 'op> ImportStoreServices<'loan, 'op> {
     ) -> Result<(), ImportStoreHostError> {
         self.raw
             .charge_observed(
-                charges.map(|(dimension, _)| dimension),
+                charges.map(|(dimension, _)| dimension as usize),
                 charges.map(|(_, amount)| amount),
             )
             .map_err(ImportStoreHostError::from)
@@ -141,7 +137,7 @@ impl<'loan, 'op> ImportStoreServices<'loan, 'op> {
     ) -> Result<(), ImportStoreHostError> {
         self.raw
             .complete_direct(
-                charges.map(|(dimension, _)| dimension),
+                charges.map(|(dimension, _)| dimension as usize),
                 charges.map(|(_, amount)| amount),
             )
             .map_err(ImportStoreHostError::from)
@@ -155,7 +151,6 @@ pub(crate) struct ImportOrdinaryStorage<'b, 'op: 'b> {
         ImportOperationOwner,
         ImportProgressPhase,
         ImportProgressUnit,
-        ImportLedgerPhase,
         ImportDimension,
     >,
 }
@@ -167,7 +162,6 @@ impl<'b, 'op: 'b> ImportOrdinaryStorage<'b, 'op> {
             ImportOperationOwner,
             ImportProgressPhase,
             ImportProgressUnit,
-            ImportLedgerPhase,
             ImportDimension,
         >,
     ) -> Self {
@@ -178,13 +172,12 @@ impl<'b, 'op: 'b> ImportOrdinaryStorage<'b, 'op> {
     }
     pub(crate) fn reserve(
         &mut self,
-        phase: ImportLedgerPhase,
         dimension: ImportDimension,
         bytes: u64,
     ) -> Result<ImportStoreReservation, ImportStoreHostError> {
         let raw = self
             .raw
-            .reserve(phase, dimension, bytes)
+            .reserve(dimension as usize, bytes)
             .map_err(ImportStoreHostError::from)?;
         Ok(ImportStoreReservation {
             raw: Some(raw),
@@ -228,15 +221,13 @@ impl ImportStoreReservation {
             ImportOperationOwner,
             ImportProgressPhase,
             ImportProgressUnit,
-            ImportLedgerPhase,
             ImportDimension,
         >,
-        phase: ImportLedgerPhase,
         dimension: ImportDimension,
         bytes: u64,
         allocations: u64,
     ) -> Result<Self, StoreInvocationError<ImportDimension>> {
-        let raw = storage.reserve(phase, dimension, bytes, allocations)?;
+        let raw = storage.reserve(dimension as usize, bytes, allocations)?;
         Ok(Self {
             raw: Some(raw),
             bytes,
@@ -251,7 +242,6 @@ impl ImportStoreReservation {
             ImportOperationOwner,
             ImportProgressPhase,
             ImportProgressUnit,
-            ImportLedgerPhase,
             ImportDimension,
         >,
         bytes: u64,
@@ -276,9 +266,8 @@ impl ImportStoreSessionOwner {
         self.storage[0]
             .operation
             .admit_service_work(
-                charges.map(|(dimension, _)| dimension),
-                charges.map(|(_, amount)| amount),
                 charges.map(|(dimension, _)| dimension as usize),
+                charges.map(|(_, amount)| amount),
             )
             .map_err(ImportStoreHostError::from)
     }
@@ -322,7 +311,6 @@ impl ImportStoreSessionOwner {
                 ImportOperationOwner,
                 ImportProgressPhase,
                 ImportProgressUnit,
-                ImportLedgerPhase,
                 ImportDimension,
             >,
         ) -> Result<R, ImportExecutionFailure<E>>,
@@ -354,7 +342,6 @@ impl ImportStoreSessionOwner {
                 ImportOperationOwner,
                 ImportProgressPhase,
                 ImportProgressUnit,
-                ImportLedgerPhase,
                 ImportDimension,
             >,
         ) -> R,

@@ -5,7 +5,7 @@ fn no_output_completion_preserves_the_literal_work_prefix_without_commitments() 
     let mut operation = direct_operation(OperationControl::default());
     let initial = operation
         .with_action_execution::<_, StoreRuntimeError<Dimension>>(|actions| {
-            actions.work_counters(Dimension::Records)
+            actions.work_counters(Dimension::Records as usize)
         })
         .unwrap();
     assert!(initial.0 >= 2);
@@ -29,7 +29,7 @@ fn no_output_completion_preserves_the_literal_work_prefix_without_commitments() 
     let work = finished
         .snapshot
         .as_ref()
-        .dimension(Dimension::Records)
+        .dimension(Dimension::Records as usize)
         .unwrap();
     assert_eq!(
         (work.attempted(), work.consumed()),
@@ -117,7 +117,7 @@ fn denied_capacity_keeps_the_real_account_and_terminal_snapshot_truthful() {
     let mut operation = direct_operation(OperationControl::default());
     let before = operation.account().snapshot();
     let result = operation.with_action_execution::<_, StoreRuntimeError<Dimension>>(|actions| {
-        actions.reserve_retained(Phase::Output, Dimension::OutputBytes, 129, 1)
+        actions.reserve_retained(Dimension::OutputBytes as usize, 129, 1)
     });
     assert!(matches!(
         result,
@@ -143,7 +143,7 @@ fn denied_capacity_keeps_the_real_account_and_terminal_snapshot_truthful() {
     let output = finished
         .snapshot
         .as_ref()
-        .dimension(Dimension::OutputBytes)
+        .dimension(Dimension::OutputBytes as usize)
         .unwrap();
     assert_eq!(output.current_live_bytes(), 0);
     assert_eq!(output.peak_live_bytes(), 0);

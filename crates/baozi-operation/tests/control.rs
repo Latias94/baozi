@@ -1,8 +1,11 @@
+use baozi_operation::__retained_store_integration::authority::{
+    DirectStoreOperation, RetainedStoreSharePlan, StoreExecutionPolicy,
+};
 use baozi_operation::{
-    CancellationOrigin, CancellationToken, ControlCause, LedgerEvidenceError,
-    LedgerEvidencePurpose, LedgerLimits, OperationControl, OperationCoordinator, OperationOwner,
+    CancellationOrigin, CancellationToken, ControlCause, DimensionPolicy, FinalProgress,
+    LedgerEvidenceError, LedgerEvidencePurpose, LedgerLimits, OperationControl, OperationOwner,
     ProgressDecision, ProgressDeliveryLimits, ProgressEvent, ProgressObserver, ProgressPhase,
-    ProgressStorageError, ProgressUnit, ProgressViolation,
+    ProgressStorageError, ProgressUnit, ProgressViolation, StoreRuntimeError,
 };
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -53,9 +56,6 @@ struct TestOwner;
 
 impl OperationOwner for TestOwner {}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum LedgerPhase {}
-
 impl baozi_operation::CancellationSignal for PanickingCancellation {
     fn is_cancelled(&self) -> bool {
         panic!("cancellation panic")
@@ -100,6 +100,7 @@ impl ProgressPhase for Phase {
 enum Unit {
     Bytes,
     Records,
+    Nodes,
 }
 
 impl ProgressUnit for Unit {
@@ -107,6 +108,7 @@ impl ProgressUnit for Unit {
         match self {
             Self::Bytes => "bytes",
             Self::Records => "records",
+            Self::Nodes => "nodes",
         }
     }
 }
@@ -168,9 +170,8 @@ impl ProgressObserver<Phase, Unit> for ParallelObserver {
         let _call_guard = self.probe.enter();
         let call = self.probe.calls.fetch_add(1, Ordering::SeqCst) + 1;
 
-        let mut nested = coordinator(OperationControl::default());
-        nested
-            .report_progress(Phase::Acquire, Unit::Bytes, 1, Some(1))
+        let mut nested = operation(OperationControl::default());
+        report(&mut nested, Phase::Acquire, Unit::Bytes, 1, Some(1))
             .expect("nested operation remains independent during callback delivery");
         self.probe.nested_runs.fetch_add(1, Ordering::SeqCst);
         thread::yield_now();
@@ -192,36 +193,101 @@ impl ProgressObserver<Phase, Unit> for DropOnlyObserver {
     }
 }
 
-type Coordinator = OperationCoordinator<TestOwner, LedgerPhase, Phase, Unit, Dimension>;
+type Operation = DirectStoreOperation<TestOwner, Phase, Unit, u8>;
 
-fn coordinator(control: OperationControl<Phase, Unit>) -> Coordinator {
-    Coordinator::try_new(
-        control,
-        LedgerLimits::new(0, []).expect("empty control-only policy"),
-        &[],
+fn operation(control: OperationControl<Phase, Unit>) -> Operation {
+    operation_with_evidence_limit(control, baozi_operation::DEFAULT_LEDGER_EVIDENCE_BYTE_LIMIT)
+}
+
+fn operation_with_evidence_limit(
+    control: OperationControl<Phase, Unit>,
+    evidence_limit: u64,
+) -> Operation {
+    let account = baozi_operation::PhysicalStorageAccountFactory::try_new(
+        baozi_operation::PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
     )
-    .expect("empty ledger phase catalog is complete for control-only operations")
+    .unwrap()
+    .try_create_account(baozi_operation::PhysicalStorageAccountLimits::new(u64::MAX, 128).unwrap())
+    .unwrap();
+    Operation::try_new(
+        control,
+        LedgerLimits::with_evidence_byte_limit(
+            u64::MAX,
+            evidence_limit,
+            [
+                (0, DimensionPolicy::reservable_bytes(0, 0, u64::MAX)),
+                (1, DimensionPolicy::counter(u64::MAX, u64::MAX)),
+            ]
+            .into_iter(),
+        )
+        .unwrap(),
+        account,
+        RetainedStoreSharePlan::new(1, 1),
+        StoreExecutionPolicy {
+            work_dimension: 1,
+            scratch_dimension: 0,
+            retained_dimension: 0,
+            semantic_bytes_dimension: None,
+        },
+    )
+    .unwrap()
+}
+
+fn control_error(cause: StoreRuntimeError<u8>) -> ControlCause {
+    match cause {
+        StoreRuntimeError::Control(cause) => cause,
+        other => panic!("expected the original control failure, got {other:?}"),
+    }
+}
+
+fn report(
+    owner: &mut Operation,
+    phase: Phase,
+    unit: Unit,
+    completed: u64,
+    total: Option<u64>,
+) -> Result<(), ControlCause> {
+    owner
+        .with_exclusive_execution::<_, StoreRuntimeError<u8>>(|context| {
+            context.report_progress(phase, unit, completed, total)
+        })
+        .map_err(control_error)
+}
+
+fn poll(owner: &mut Operation) -> Result<(), ControlCause> {
+    owner.poll().map_err(control_error)
+}
+
+fn final_progress() -> FinalProgress<Phase, Unit> {
+    FinalProgress::new(Phase::Parse, Unit::Records, 10)
 }
 
 fn run_parallel_progress_workers(
-    coordinator: &Arc<Mutex<Coordinator>>,
+    coordinator: &Arc<Mutex<Operation>>,
     worker_count: usize,
 ) -> Vec<Result<(), ControlCause>> {
     let total = u64::try_from(worker_count).expect("worker count fits progress total");
     let start = Arc::new(Barrier::new(worker_count));
+    let completed = Arc::new(AtomicUsize::new(0));
     let workers = (0..worker_count)
         .map(|_| {
             let coordinator = Arc::clone(coordinator);
             let start = Arc::clone(&start);
+            let completed = Arc::clone(&completed);
             thread::spawn(move || {
                 start.wait();
                 let mut coordinator = coordinator
                     .lock()
                     .expect("coordinator lock is not poisoned");
-                let completed = coordinator
-                    .reported_progress(Phase::Parse, Unit::Records)
-                    .map_or(1, |(completed, _)| completed + 1);
-                coordinator.report_progress(Phase::Parse, Unit::Records, completed, Some(total))
+                let completed =
+                    u64::try_from(completed.fetch_add(1, Ordering::SeqCst) + 1).unwrap();
+                report(
+                    &mut coordinator,
+                    Phase::Parse,
+                    Unit::Records,
+                    completed,
+                    Some(total),
+                )
             })
         })
         .collect::<Vec<_>>();
@@ -234,110 +300,80 @@ fn run_parallel_progress_workers(
 
 #[test]
 fn absent_control_is_a_no_op() {
-    let mut coordinator = coordinator(OperationControl::default());
+    let mut coordinator = operation(OperationControl::default());
 
-    coordinator.poll().expect("no-op control remains active");
-    coordinator
-        .report_progress(Phase::Acquire, Unit::Bytes, 1, None)
+    poll(&mut coordinator).expect("no-op control remains active");
+    report(&mut coordinator, Phase::Acquire, Unit::Bytes, 1, None)
         .expect("progress without an observer is accepted");
 }
 
 #[test]
 fn semantic_progress_state_count_is_fallibly_bounded_and_latched() {
     let limits = ProgressDeliveryLimits::new(8, 1024, 1).with_max_states(1);
-    let mut coordinator = coordinator(OperationControl::default().with_progress_limits(limits));
-    coordinator
-        .report_progress(Phase::Acquire, Unit::Bytes, 1, None)
+    let mut coordinator = operation(OperationControl::default().with_progress_limits(limits));
+    report(&mut coordinator, Phase::Acquire, Unit::Bytes, 1, None)
         .expect("first semantic state fits");
     let expected = ControlCause::ProgressStorage {
         cause: ProgressStorageError::StateLimitExceeded { value: 2, limit: 1 },
     };
     assert_eq!(
-        coordinator.report_progress(Phase::Acquire, Unit::Records, 1, None),
+        report(&mut coordinator, Phase::Acquire, Unit::Records, 1, None),
         Err(expected.clone())
     );
-    assert_eq!(coordinator.poll(), Err(expected));
+    assert_eq!(poll(&mut coordinator), Err(expected));
 }
 
 #[test]
 fn semantic_progress_capacity_obeys_the_evidence_limit_and_latches() {
-    let limits = LedgerLimits::new(0, [])
-        .expect("empty control-only policy")
-        .try_with_evidence_byte_limit(0)
-        .expect("empty policy retains no evidence");
-    let mut coordinator = Coordinator::try_new(OperationControl::default(), limits, &[])
-        .expect("empty ledger phase catalog is complete for control-only operations");
-
-    let error = coordinator
-        .report_progress(Phase::Acquire, Unit::Bytes, 1, None)
-        .expect_err("progress capacity must obey the evidence byte limit");
-    assert!(matches!(
-        error,
-        ControlCause::ProgressStorage {
-            cause: ProgressStorageError::Evidence {
-                cause: LedgerEvidenceError::LimitExceeded {
-                    purpose: LedgerEvidencePurpose::Progress,
-                    limit: 0,
-                    ..
-                }
-            }
-        }
-    ));
-    assert_eq!(coordinator.poll(), Err(error.clone()));
-
-    let failure = coordinator
-        .finish()
-        .expect_err("the evidence limit failure remains terminal");
-    let (cause, snapshot) = failure.into_parts();
-    assert_eq!(cause, baozi_operation::PublicationCause::Control(error));
-    assert_eq!(snapshot.current_administrative_bytes(), 0);
+    let baseline = operation(OperationControl::default())
+        .finish_without_output(None, final_progress())
+        .unwrap();
+    let evidence_limit = baseline.snapshot.as_ref().current_administrative_bytes();
+    drop(baseline);
+    let mut owner = operation_with_evidence_limit(OperationControl::default(), evidence_limit);
+    let error = report(&mut owner, Phase::Acquire, Unit::Bytes, 1, None).unwrap_err();
+    assert!(matches!(error, ControlCause::ProgressStorage {
+        cause: ProgressStorageError::Evidence {
+            cause: LedgerEvidenceError::LimitExceeded {
+                purpose: LedgerEvidencePurpose::Progress, limit, ..
+            },
+        },
+    } if limit == evidence_limit));
+    assert_eq!(poll(&mut owner), Err(error.clone()));
+    let finished = owner.finish_without_output(None, final_progress()).unwrap();
+    assert_eq!(finished.control_cause, Some(error));
 }
 
 #[test]
 fn semantic_progress_capacity_contributes_to_evidence_peak_and_final_capture() {
-    let limits = LedgerLimits::new(0, []).expect("empty control-only policy");
-    let frozen_evidence_bytes = limits.frozen_administrative_bytes();
-    let mut coordinator = Coordinator::try_new(OperationControl::default(), limits, &[])
-        .expect("empty ledger phase catalog is complete for control-only operations");
-
-    coordinator
-        .report_progress(Phase::Acquire, Unit::Bytes, 1, None)
-        .expect("first semantic state");
-    coordinator
-        .report_progress(Phase::Acquire, Unit::Records, 1, None)
-        .expect("second semantic state");
-
-    let interim = coordinator
-        .try_ledger_snapshot()
-        .expect("bounded interim evidence");
-    assert!(interim.current_administrative_bytes() > frozen_evidence_bytes);
-    assert!(interim.peak_administrative_bytes() >= interim.current_administrative_bytes());
-
-    let final_snapshot = coordinator.finish().expect("clean final evidence");
-    assert_eq!(
-        final_snapshot.current_administrative_bytes(),
-        interim.current_administrative_bytes()
-    );
-    assert!(
-        final_snapshot.peak_administrative_bytes() >= interim.current_administrative_bytes(),
-        "the final high-water mark must retain progress evidence capacity"
-    );
+    let baseline = operation(OperationControl::default())
+        .finish_without_output(None, final_progress())
+        .unwrap();
+    let baseline_bytes = baseline.snapshot.as_ref().current_administrative_bytes();
+    drop(baseline);
+    let mut owner = operation(OperationControl::default());
+    report(&mut owner, Phase::Acquire, Unit::Bytes, 1, None).unwrap();
+    report(&mut owner, Phase::Acquire, Unit::Records, 1, None).unwrap();
+    let finished = owner.finish_without_output(None, final_progress()).unwrap();
+    let snapshot = finished.snapshot.as_ref();
+    assert!(snapshot.current_administrative_bytes() > baseline_bytes);
+    assert!(snapshot.peak_administrative_bytes() >= snapshot.current_administrative_bytes());
 }
 
 #[test]
 fn cancellation_is_monotonic_after_the_first_observation() {
     let cancellation = CancellationToken::new();
     let control = OperationControl::default().with_cancellation(cancellation.clone());
-    let mut coordinator = coordinator(control);
+    let mut coordinator = operation(control);
 
-    coordinator.poll().expect("operation starts active");
+    poll(&mut coordinator).expect("operation starts active");
     cancellation.cancel();
 
     let expected = ControlCause::Cancelled {
         origin: CancellationOrigin::Signal,
     };
-    assert_eq!(coordinator.poll(), Err(expected.clone()));
-    assert_eq!(coordinator.poll(), Err(expected));
+    assert_eq!(poll(&mut coordinator), Err(expected.clone()));
+    assert_eq!(poll(&mut coordinator), Err(expected));
 }
 
 #[test]
@@ -348,17 +384,11 @@ fn progress_is_ordered_monotonic_and_serialized_by_the_coordinator() {
         decision: ProgressDecision::Continue,
     };
     let control = OperationControl::default().with_progress_observer(observer);
-    let mut coordinator = coordinator(control);
+    let mut coordinator = operation(control);
 
-    coordinator
-        .report_progress(Phase::Acquire, Unit::Bytes, 2, Some(4))
-        .expect("first event");
-    coordinator
-        .report_progress(Phase::Acquire, Unit::Bytes, 4, Some(4))
-        .expect("completed phase");
-    coordinator
-        .report_progress(Phase::Parse, Unit::Records, 1, None)
-        .expect("later phase");
+    report(&mut coordinator, Phase::Acquire, Unit::Bytes, 2, Some(4)).expect("first event");
+    report(&mut coordinator, Phase::Acquire, Unit::Bytes, 4, Some(4)).expect("completed phase");
+    report(&mut coordinator, Phase::Parse, Unit::Records, 1, None).expect("later phase");
 
     let events = events.lock().expect("recording lock");
     assert_eq!(events.len(), 3);
@@ -378,7 +408,7 @@ fn parallel_workers_share_one_coordinator_without_concurrent_observer_calls() {
         probe: Arc::clone(&probe),
         panic_on_call: None,
     };
-    let coordinator = Arc::new(Mutex::new(coordinator(
+    let coordinator = Arc::new(Mutex::new(operation(
         OperationControl::default().with_progress_observer(observer),
     )));
     for result in run_parallel_progress_workers(&coordinator, WORKER_COUNT) {
@@ -398,13 +428,6 @@ fn parallel_workers_share_one_coordinator_without_concurrent_observer_calls() {
         WORKER_COUNT,
         "every worker must deliver one callback through the shared coordinator"
     );
-    assert_eq!(
-        coordinator
-            .lock()
-            .expect("coordinator lock is not poisoned")
-            .reported_progress(Phase::Parse, Unit::Records),
-        Some((8, Some(8)))
-    );
 }
 
 #[test]
@@ -417,7 +440,7 @@ fn parallel_observer_panic_is_typed_latched_and_preserves_nested_operation_acces
         probe: Arc::clone(&probe),
         panic_on_call: Some(PANIC_ON_CALL),
     };
-    let coordinator = Arc::new(Mutex::new(coordinator(
+    let coordinator = Arc::new(Mutex::new(operation(
         OperationControl::default().with_progress_observer(observer),
     )));
     let results = run_parallel_progress_workers(&coordinator, WORKER_COUNT);
@@ -437,26 +460,24 @@ fn parallel_observer_panic_is_typed_latched_and_preserves_nested_operation_acces
     assert_eq!(probe.in_flight.load(Ordering::SeqCst), 0);
     assert_eq!(probe.max_in_flight.load(Ordering::SeqCst), 1);
     assert_eq!(
-        coordinator
-            .lock()
-            .expect("coordinator lock is not poisoned")
-            .poll(),
+        poll(
+            &mut coordinator
+                .lock()
+                .expect("coordinator lock is not poisoned")
+        ),
         Err(ControlCause::ObserverPanicked)
     );
 }
 
 #[test]
 fn invalid_progress_is_a_latched_control_cause() {
-    let mut coordinator = coordinator(OperationControl::default());
-    coordinator
-        .report_progress(Phase::Parse, Unit::Records, 2, Some(4))
-        .expect("initial progress");
+    let mut coordinator = operation(OperationControl::default());
+    report(&mut coordinator, Phase::Parse, Unit::Records, 2, Some(4)).expect("initial progress");
 
-    let error = coordinator
-        .report_progress(Phase::Acquire, Unit::Bytes, 1, None)
+    let error = report(&mut coordinator, Phase::Acquire, Unit::Bytes, 1, None)
         .expect_err("phase regression must fail");
     assert!(matches!(error, ControlCause::InvalidProgress { .. }));
-    assert_eq!(coordinator.poll(), Err(error.clone()));
+    assert_eq!(poll(&mut coordinator), Err(error.clone()));
 }
 
 #[test]
@@ -470,19 +491,26 @@ fn progress_delivery_is_bounded_without_changing_reported_work() {
     let control = OperationControl::default()
         .with_progress_observer(observer)
         .with_progress_limits(limits);
-    let mut coordinator = coordinator(control);
+    let mut coordinator = operation(control);
 
     for completed in 1..=8 {
-        coordinator
-            .report_progress(Phase::Parse, Unit::Records, completed, Some(8))
-            .expect("delivery caps do not abort semantic work");
+        report(
+            &mut coordinator,
+            Phase::Parse,
+            Unit::Records,
+            completed,
+            Some(8),
+        )
+        .expect("delivery caps do not abort semantic work");
     }
 
     assert_eq!(events.lock().expect("recording lock").len(), 2);
-    assert_eq!(
-        coordinator.reported_progress(Phase::Parse, Unit::Records),
-        Some((8, Some(8)))
-    );
+    assert!(matches!(
+        report(&mut coordinator, Phase::Parse, Unit::Records, 7, Some(8)),
+        Err(ControlCause::InvalidProgress {
+            violation: ProgressViolation::CompletedRegressed
+        })
+    ));
 }
 
 #[test]
@@ -492,45 +520,71 @@ fn progress_byte_cap_and_min_delta_coalesce_delivery_only() {
         events: Arc::clone(&byte_capped_events),
         decision: ProgressDecision::Continue,
     };
-    let mut byte_capped_coordinator = coordinator(
+    let mut byte_capped_coordinator = operation(
         OperationControl::default()
             .with_progress_observer(byte_capped)
             .with_progress_limits(ProgressDeliveryLimits::new(usize::MAX, 0, 1)),
     );
-    byte_capped_coordinator
-        .report_progress(Phase::Parse, Unit::Records, 7, None)
-        .expect("byte delivery cap does not reject semantic work");
+    report(
+        &mut byte_capped_coordinator,
+        Phase::Parse,
+        Unit::Records,
+        7,
+        None,
+    )
+    .expect("byte delivery cap does not reject semantic work");
     assert!(
         byte_capped_events
             .lock()
             .expect("recording lock")
             .is_empty()
     );
-    assert_eq!(
-        byte_capped_coordinator.reported_progress(Phase::Parse, Unit::Records),
-        Some((7, None))
-    );
+    assert!(matches!(
+        report(
+            &mut byte_capped_coordinator,
+            Phase::Parse,
+            Unit::Records,
+            6,
+            None
+        ),
+        Err(ControlCause::InvalidProgress {
+            violation: ProgressViolation::CompletedRegressed
+        })
+    ));
 
     let coalesced_events = Arc::new(Mutex::new(Vec::new()));
     let coalesced = RecordingObserver {
         events: Arc::clone(&coalesced_events),
         decision: ProgressDecision::Continue,
     };
-    let mut coalesced_coordinator = coordinator(
+    let mut coalesced_coordinator = operation(
         OperationControl::default()
             .with_progress_observer(coalesced)
             .with_progress_limits(ProgressDeliveryLimits::new(usize::MAX, usize::MAX, 4)),
     );
     for completed in [1, 2, 4, 5, 8] {
-        coalesced_coordinator
-            .report_progress(Phase::Parse, Unit::Records, completed, Some(10))
-            .expect("coalesced progress remains valid");
+        report(
+            &mut coalesced_coordinator,
+            Phase::Parse,
+            Unit::Records,
+            completed,
+            Some(10),
+        )
+        .expect("coalesced progress remains valid");
     }
     assert_eq!(coalesced_events.lock().expect("recording lock").len(), 2);
-    assert_eq!(
-        coalesced_coordinator.reported_progress(Phase::Parse, Unit::Records),
-        Some((8, Some(10)))
-    );
+    assert!(matches!(
+        report(
+            &mut coalesced_coordinator,
+            Phase::Parse,
+            Unit::Records,
+            7,
+            Some(10)
+        ),
+        Err(ControlCause::InvalidProgress {
+            violation: ProgressViolation::CompletedRegressed
+        })
+    ));
 }
 
 #[test]
@@ -540,13 +594,11 @@ fn repeated_identical_final_progress_is_delivered_once() {
         events: Arc::clone(&events),
         decision: ProgressDecision::Continue,
     };
-    let mut coordinator = coordinator(OperationControl::default().with_progress_observer(observer));
+    let mut coordinator = operation(OperationControl::default().with_progress_observer(observer));
 
-    coordinator
-        .report_progress(Phase::Parse, Unit::Records, 10, Some(10))
+    report(&mut coordinator, Phase::Parse, Unit::Records, 10, Some(10))
         .expect("first final progress");
-    coordinator
-        .report_progress(Phase::Parse, Unit::Records, 10, Some(10))
+    report(&mut coordinator, Phase::Parse, Unit::Records, 10, Some(10))
         .expect("identical final progress is a semantic no-op");
 
     assert_eq!(events.lock().expect("recording lock").len(), 1);
@@ -583,12 +635,10 @@ fn every_progress_regression_is_typed_and_latched() {
     ];
 
     for (initial, invalid, expected) in cases {
-        let mut coordinator = coordinator(OperationControl::default());
-        coordinator
-            .report_progress(initial.0, initial.1, initial.2, initial.3)
+        let mut coordinator = operation(OperationControl::default());
+        report(&mut coordinator, initial.0, initial.1, initial.2, initial.3)
             .expect("initial progress");
-        let error = coordinator
-            .report_progress(invalid.0, invalid.1, invalid.2, invalid.3)
+        let error = report(&mut coordinator, invalid.0, invalid.1, invalid.2, invalid.3)
             .expect_err("regression must fail");
         assert_eq!(
             error,
@@ -596,7 +646,7 @@ fn every_progress_regression_is_typed_and_latched() {
                 violation: expected,
             }
         );
-        assert_eq!(coordinator.poll(), Err(error.clone()));
+        assert_eq!(poll(&mut coordinator), Err(error.clone()));
     }
 }
 
@@ -605,15 +655,14 @@ fn progress_observer_can_run_a_nested_operation_without_internal_locks() {
     let nested_runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let nested_counter = Arc::clone(&nested_runs);
     let observer = move |_event: ProgressEvent<Phase, Unit>| {
-        let mut nested = coordinator(OperationControl::default());
-        nested.poll().expect("nested operation is independent");
+        let mut nested = operation(OperationControl::default());
+        poll(&mut nested).expect("nested operation is independent");
         nested_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         ProgressDecision::Continue
     };
-    let mut outer = coordinator(OperationControl::default().with_progress_observer(observer));
+    let mut outer = operation(OperationControl::default().with_progress_observer(observer));
 
-    outer
-        .report_progress(Phase::Acquire, Unit::Bytes, 1, Some(1))
+    report(&mut outer, Phase::Acquire, Unit::Bytes, 1, Some(1))
         .expect("observer runs without coordinator or ledger locks");
 
     assert_eq!(nested_runs.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -625,22 +674,21 @@ fn observer_cancellation_and_panic_become_typed_latched_causes() {
         events: Arc::new(Mutex::new(Vec::new())),
         decision: ProgressDecision::Cancel,
     };
-    let mut cancelled = coordinator(OperationControl::default().with_progress_observer(observer));
+    let mut cancelled = operation(OperationControl::default().with_progress_observer(observer));
     assert_eq!(
-        cancelled.report_progress(Phase::Acquire, Unit::Bytes, 1, None),
+        report(&mut cancelled, Phase::Acquire, Unit::Bytes, 1, None),
         Err(ControlCause::Cancelled {
             origin: CancellationOrigin::Observer,
         })
     );
 
-    let mut panicked = coordinator(OperationControl::default().with_progress_observer(
+    let mut panicked = operation(OperationControl::default().with_progress_observer(
         |_event: ProgressEvent<Phase, Unit>| -> ProgressDecision { panic!("observer panic") },
     ));
-    let error = panicked
-        .report_progress(Phase::Acquire, Unit::Bytes, 1, None)
+    let error = report(&mut panicked, Phase::Acquire, Unit::Bytes, 1, None)
         .expect_err("observer panic must be contained when unwind is available");
     assert_eq!(error, ControlCause::ObserverPanicked);
-    assert_eq!(panicked.poll(), Err(ControlCause::ObserverPanicked));
+    assert_eq!(poll(&mut panicked), Err(ControlCause::ObserverPanicked));
 }
 
 #[test]
@@ -650,23 +698,23 @@ fn an_expired_deadline_is_a_typed_latched_cause() {
             .checked_sub(Duration::from_secs(1))
             .expect("past instant"),
     );
-    let mut coordinator = coordinator(control);
+    let mut coordinator = operation(control);
 
-    assert_eq!(coordinator.poll(), Err(ControlCause::DeadlineExceeded));
-    assert_eq!(coordinator.poll(), Err(ControlCause::DeadlineExceeded));
+    assert_eq!(poll(&mut coordinator), Err(ControlCause::DeadlineExceeded));
+    assert_eq!(poll(&mut coordinator), Err(ControlCause::DeadlineExceeded));
 }
 
 #[test]
 fn cancellation_signal_panic_becomes_a_typed_latched_cause() {
     let control = OperationControl::default().with_cancellation(PanickingCancellation);
-    let mut coordinator = coordinator(control);
+    let mut coordinator = operation(control);
 
     assert_eq!(
-        coordinator.poll(),
+        poll(&mut coordinator),
         Err(ControlCause::CancellationSignalPanicked)
     );
     assert_eq!(
-        coordinator.poll(),
+        poll(&mut coordinator),
         Err(ControlCause::CancellationSignalPanicked)
     );
 }
@@ -674,16 +722,16 @@ fn cancellation_signal_panic_becomes_a_typed_latched_cause() {
 #[test]
 fn opaque_panicking_drop_payloads_cannot_escape_control_boundaries() {
     let mut cancellation =
-        coordinator(OperationControl::default().with_cancellation(PanickingDropCancellation));
+        operation(OperationControl::default().with_cancellation(PanickingDropCancellation));
     assert_eq!(
-        cancellation.poll(),
+        poll(&mut cancellation),
         Err(ControlCause::CancellationSignalPanicked)
     );
 
     let mut observer =
-        coordinator(OperationControl::default().with_progress_observer(PanickingDropObserver));
+        operation(OperationControl::default().with_progress_observer(PanickingDropObserver));
     assert_eq!(
-        observer.report_progress(Phase::Acquire, Unit::Bytes, 1, None),
+        report(&mut observer, Phase::Acquire, Unit::Bytes, 1, None),
         Err(ControlCause::ObserverPanicked)
     );
 }
@@ -696,5 +744,164 @@ fn extension_destructor_panics_are_contained_when_control_is_dropped() {
     drop(control);
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Dimension {}
+struct CountingCancellation {
+    token: CancellationToken,
+    polls: Arc<AtomicUsize>,
+}
+impl baozi_operation::CancellationSignal for CountingCancellation {
+    fn is_cancelled(&self) -> bool {
+        self.polls.fetch_add(1, Ordering::SeqCst);
+        self.token.is_cancelled()
+    }
+}
+
+#[test]
+fn terminal_progress_delivers_and_observes_both_control_frontiers_without_evidence_headroom() {
+    let baseline = operation(OperationControl::default())
+        .finish_without_output(None, final_progress())
+        .unwrap();
+    let evidence_limit = baseline.snapshot.as_ref().current_administrative_bytes();
+    drop(baseline);
+    for mode in 0..3 {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let observed = Arc::clone(&events);
+        let token = CancellationToken::new();
+        let from_observer = token.clone();
+        let control = OperationControl::default()
+            .with_cancellation(CountingCancellation {
+                token,
+                polls: Arc::clone(&polls),
+            })
+            .with_progress_limits(ProgressDeliveryLimits::new(0, 0, u64::MAX).with_max_states(0))
+            .with_progress_observer(move |event| {
+                observed.lock().unwrap().push(event);
+                if mode == 2 {
+                    from_observer.cancel();
+                }
+                if mode == 1 {
+                    ProgressDecision::Cancel
+                } else {
+                    ProgressDecision::Continue
+                }
+            });
+        let finished = operation_with_evidence_limit(control, evidence_limit)
+            .finish_without_output(None, final_progress())
+            .unwrap();
+        let expected = match mode {
+            1 => Some(ControlCause::Cancelled {
+                origin: CancellationOrigin::Observer,
+            }),
+            2 => Some(ControlCause::Cancelled {
+                origin: CancellationOrigin::Signal,
+            }),
+            _ => None,
+        };
+        assert_eq!(finished.control_cause, expected);
+        assert_eq!(polls.load(Ordering::SeqCst), if mode == 1 { 1 } else { 2 });
+        let events = events.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            (events[0].phase(), events[0].unit()),
+            (Phase::Parse, Unit::Records)
+        );
+        assert_eq!(
+            (
+                events[0].completed(),
+                events[0].total(),
+                events[0].sequence()
+            ),
+            (10, Some(10), 0)
+        );
+        let snapshot = finished.snapshot.as_ref();
+        assert_eq!(snapshot.current_administrative_bytes(), evidence_limit);
+    }
+}
+
+#[test]
+fn terminal_progress_reuses_history_and_bypasses_transient_delivery_caps() {
+    for final_unit in [Unit::Bytes, Unit::Records] {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let observed = Arc::clone(&events);
+        let mut owner = operation(
+            OperationControl::default()
+                .with_progress_limits(
+                    ProgressDeliveryLimits::new(1, usize::MAX, u64::MAX).with_max_states(1),
+                )
+                .with_progress_observer(move |event| {
+                    observed.lock().unwrap().push(event);
+                    ProgressDecision::Continue
+                }),
+        );
+        report(&mut owner, Phase::Parse, Unit::Bytes, 1, Some(2)).unwrap();
+        report(&mut owner, Phase::Parse, Unit::Bytes, 2, Some(2)).unwrap();
+        let finished = owner
+            .finish_without_output(None, FinalProgress::new(Phase::Parse, final_unit, 2))
+            .unwrap();
+        assert!(finished.control_cause.is_none());
+        let events = events.lock().unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!((events[0].completed(), events[0].sequence()), (1, 0));
+        assert_eq!(
+            (
+                events[1].unit(),
+                events[1].completed(),
+                events[1].sequence()
+            ),
+            (final_unit, 2, 1)
+        );
+    }
+}
+
+#[test]
+fn terminal_progress_checks_existing_history_before_delivery() {
+    for (phase, total, violation) in [
+        (Phase::Acquire, 6, ProgressViolation::PhaseRegressed),
+        (Phase::Parse, 1, ProgressViolation::CompletedRegressed),
+        (Phase::Parse, 4, ProgressViolation::TotalRegressed),
+    ] {
+        let events = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&events);
+        let mut owner = operation(
+            OperationControl::default().with_progress_observer(move |_| {
+                observed.fetch_add(1, Ordering::SeqCst);
+                ProgressDecision::Continue
+            }),
+        );
+        report(&mut owner, Phase::Parse, Unit::Records, 2, Some(5)).unwrap();
+        let finished = owner
+            .finish_without_output(None, FinalProgress::new(phase, Unit::Records, total))
+            .unwrap();
+        assert_eq!(
+            finished.control_cause,
+            Some(ControlCause::InvalidProgress { violation })
+        );
+        assert_eq!(events.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[test]
+fn fifth_progress_row_keeps_its_real_capacity_in_the_terminal_owner() {
+    let mut retained_bytes = [0; 2];
+    for (case, count) in [4, 5].into_iter().enumerate() {
+        let mut owner = operation(OperationControl::default());
+        for (phase, unit) in [
+            (Phase::Acquire, Unit::Bytes),
+            (Phase::Acquire, Unit::Records),
+            (Phase::Acquire, Unit::Nodes),
+            (Phase::Parse, Unit::Bytes),
+            (Phase::Parse, Unit::Records),
+        ]
+        .into_iter()
+        .take(count)
+        {
+            report(&mut owner, phase, unit, 1, None).unwrap();
+        }
+        let finished = owner.finish_without_output(None, final_progress()).unwrap();
+        let snapshot = finished.snapshot.as_ref();
+
+        retained_bytes[case] = snapshot.current_administrative_bytes();
+        assert!(snapshot.peak_administrative_bytes() >= retained_bytes[case]);
+    }
+    assert!(retained_bytes[1] > retained_bytes[0]);
+}

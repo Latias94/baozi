@@ -17,11 +17,11 @@ output, and checks account eligibility during numerical commit. No-output comple
 same terminal checks without creating a generation or lineage. There is no bind/attach assembly,
 fallback publication, encoded record directory or detached proof product.
 
-Each owning layer supplies its fixed accounting phases and dimensions to the same generic
-operation. Runtime/work/ledger errors preserve the original dimension type. There is no dynamic
-Store catalog, key-domain authority, label-resolution directory or implicit generic key default.
-Ledger identity, invariant execution layouts, source-bound output origins and physical-account
-ownership still prevent resources or candidates from being exchanged between invocations.
+Each owning layer supplies its ordered, dense dimension policies to the original operation.
+Hidden numerical calls use `usize` positions; actual rows retain their domain labels for truthful
+runtime errors. Execution policies and sharing roles contain positions, and active work frames own
+their pending positions and completion debt. Ledger identity, source-bound output origins and
+physical-account ownership prevent resources or candidates from being exchanged between invocations.
 
 The admitted terminal snapshot moves with its physical owner. Postprocess projects its scalar facts
 and releases that backing immediately; retained tables and edit buffers stay charged until their
@@ -37,9 +37,12 @@ separate observation and cannot recover the removed rejection-time facts. Retain
 disposition, the independent finalization reason and original source chains remain intact under
 [the physical ownership contract](https://github.com/Latias94/baozi/blob/main/docs/adr/0044-retained-physical-storage-ownership-and-account-lineage.md).
 
-`LedgerSnapshot` and `ImportLedgerSnapshot` have no `last_completed_phase()` getter; the removed
-numerical field always contained `None`. Actual phase current/peak byte attribution and Import's
-session-owned `last_completed()` boundaries, including `DraftBuilt` and `Validated`, remain.
+`LedgerSnapshot` contains scalar observations and one dense dimension backing moved from the
+original admitted terminal staging. Import exposes its typed dimension observations; Postprocess
+copies its ten resource scalars and releases that backing. Numerical phase byte accounting, reusable
+work layouts, general checkpoints, interim full snapshots, generic finish and reservation relabel/split
+protocols are removed. Observer progress phases and Import's session-owned `last_completed()`
+boundaries, including `DraftBuilt` and `Validated`, remain independent of numerical accounting.
 
 See the [API tiers](https://github.com/Latias94/baozi/blob/main/docs/adr/0006-public-api-versioning-and-crate-stability-policy.md),
 [operation accounting contract](https://github.com/Latias94/baozi/blob/main/docs/adr/0047-operation-ledger-evidence-and-resource-accounting.md),

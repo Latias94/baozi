@@ -14,11 +14,11 @@ use crate::dependency::{
     DependencyRequirement, DependencyRoleId, SharedDependencySnapshot,
 };
 use crate::error::ScopeAbortCause;
-use crate::ledger::{ImportDimension, ImportLedgerPhase};
+use crate::ledger::ImportDimension;
 use crate::limits::ResourceLimits;
 use crate::metered_storage::{AccountedVec, capacity_plan_cause};
 use crate::resource_hash::chunked_sha256;
-use crate::store::{ImportRootExecution, ImportRootWorkLayout, ImportStoreReservation};
+use crate::store::{ImportRootExecution, ImportStoreReservation};
 use baozi_io::__semantic_identity::StableResourceIdentitySchema;
 use baozi_io::{AssetPath, AuthorityDomain};
 use baozi_operation::{CapacityPlan, CapacityPlanError};
@@ -713,11 +713,8 @@ impl ResourceGraph {
             "resource-graph-normalized-reference",
         )?;
         let relation = self.prepare_relation(&pending)?;
-        let group = exec
-            .bind_group([ImportDimension::ResourceGraphWork])
-            .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?;
         for update in &*depth_updates {
-            charge_bound_graph_work(exec, &group, 1)?;
+            charge_graph_work(exec, 1)?;
             self.nodes
                 .get(update.index)
                 .ok_or(ResourceGraphError::DanglingNode)?;
@@ -972,11 +969,8 @@ impl ResourceGraph {
                     |bytes| reserve_graph_storage(exec, bytes),
                 )
                 .map_err(ResourceGraphError::Scope)?;
-            let group = exec
-                .bind_group([ImportDimension::ResourceGraphWork])
-                .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?;
             while self.cache_to_node.len() <= cache_index {
-                charge_bound_graph_work(exec, &group, 1)?;
+                charge_graph_work(exec, 1)?;
                 self.cache_to_node.push_reserved_infallible(None);
             }
         }
@@ -1066,12 +1060,9 @@ impl ResourceGraph {
         if relation_count != self.relations.len() {
             return Err(ResourceGraphError::IncompleteRelation);
         }
-        let group = exec
-            .bind_group([ImportDimension::ResourceGraphWork])
-            .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?;
         let mut declared = 0usize;
         for (index, node) in self.nodes.iter().enumerate() {
-            charge_bound_graph_work(exec, &group, 1)?;
+            charge_graph_work(exec, 1)?;
             if node.observation.id.index() != index {
                 return Err(ResourceGraphError::DanglingNode);
             }
@@ -1083,7 +1074,7 @@ impl ResourceGraph {
             return Err(ResourceGraphError::DanglingNode);
         }
         for relation in &*self.relations {
-            charge_bound_graph_work(exec, &group, 1)?;
+            charge_graph_work(exec, 1)?;
             if self
                 .nodes
                 .get(relation.observation.origin.index())
@@ -1121,12 +1112,7 @@ fn reference_detail(
         ResourceGraphError::Scope(capacity_plan_cause("resource-reference-detail", cause))
     })?;
     let mut storage = exec
-        .reserve_retained(
-            ImportLedgerPhase::DependencyAcquisition,
-            ImportDimension::ScratchBytes,
-            bytes,
-            u64::from(bytes != 0),
-        )
+        .reserve_retained(ImportDimension::ScratchBytes, bytes, u64::from(bytes != 0))
         .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?;
     let mut spelling = String::new();
     spelling
@@ -1209,13 +1195,8 @@ fn clone_owned_path(
         .envelope_delta_bytes()
         .map_err(|cause| ResourceGraphError::Scope(capacity_plan_cause(resource, cause)))?;
     let mut reservation = if retained {
-        exec.reserve_retained(
-            ImportLedgerPhase::DependencyAcquisition,
-            ImportDimension::ScratchBytes,
-            bytes,
-            u64::from(bytes != 0),
-        )
-        .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?
+        exec.reserve_retained(ImportDimension::ScratchBytes, bytes, u64::from(bytes != 0))
+            .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?
     } else {
         reserve_graph_storage(exec, bytes).map_err(ResourceGraphError::Scope)?
     };
@@ -1338,27 +1319,14 @@ fn charge_graph_work(
 ) -> Result<(), ResourceGraphError> {
     exec.poll()
         .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?;
-    let group = exec
-        .bind_group([ImportDimension::ResourceGraphWork])
-        .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?;
-    charge_bound_work(exec, &group, amount)
+    charge_work_group(exec, amount)
 }
 
-fn charge_bound_graph_work<'op>(
-    exec: &mut ImportRootExecution<'_, 'op>,
-    group: &ImportRootWorkLayout<'op, 1>,
+fn charge_work_group(
+    exec: &mut ImportRootExecution<'_, '_>,
     amount: u64,
 ) -> Result<(), ResourceGraphError> {
-    exec.poll()
-        .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?;
-    charge_bound_work(exec, group, amount)
-}
-
-fn charge_bound_work<'op>(
-    exec: &mut ImportRootExecution<'_, 'op>,
-    group: &ImportRootWorkLayout<'op, 1>,
-    amount: u64,
-) -> Result<(), ResourceGraphError> {
+    let group = [ImportDimension::ResourceGraphWork];
     exec.charge_attempted_group(group, [amount])
         .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?;
     exec.complete_observed_group(group, [amount])
@@ -1369,12 +1337,8 @@ fn reserve_graph_storage(
     exec: &mut ImportRootExecution<'_, '_>,
     bytes: u64,
 ) -> Result<ImportStoreReservation, ScopeAbortCause> {
-    exec.reserve(
-        ImportLedgerPhase::DependencyAcquisition,
-        ImportDimension::ScratchBytes,
-        bytes,
-    )
-    .map_err(|cause| cause.into_scope_abort_cause())
+    exec.reserve(ImportDimension::ScratchBytes, bytes)
+        .map_err(|cause| cause.into_scope_abort_cause())
 }
 
 fn resource_output_vec<T>(
@@ -1385,13 +1349,8 @@ fn resource_output_vec<T>(
     let mut values = AccountedVec::new();
     values
         .try_reserve_capacity(capacity, resource, |bytes| {
-            exec.reserve_retained(
-                ImportLedgerPhase::OutcomeFinalization,
-                ImportDimension::ScratchBytes,
-                bytes,
-                u64::from(bytes != 0),
-            )
-            .map_err(|cause| cause.into_scope_abort_cause())
+            exec.reserve_retained(ImportDimension::ScratchBytes, bytes, u64::from(bytes != 0))
+                .map_err(|cause| cause.into_scope_abort_cause())
         })
         .map_err(ResourceGraphError::Scope)?;
     Ok(values)
@@ -1446,12 +1405,8 @@ fn grow_acquisition_reservation(
             .map_err(|cause| cause.into_scope_abort_cause())
     } else {
         *reservation = Some(
-            exec.reserve(
-                ImportLedgerPhase::DependencyAcquisition,
-                ImportDimension::ScratchBytes,
-                target,
-            )
-            .map_err(|cause| cause.into_scope_abort_cause())?,
+            exec.reserve(ImportDimension::ScratchBytes, target)
+                .map_err(|cause| cause.into_scope_abort_cause())?,
         );
         Ok(())
     }
@@ -1650,12 +1605,8 @@ mod tests {
         let mut payload = AccountedVec::new();
         payload
             .try_reserve(bytes.len(), "resource-snapshot-test-bytes", |bytes| {
-                exec.reserve(
-                    ImportLedgerPhase::DependencyAcquisition,
-                    ImportDimension::DependencyBytes,
-                    bytes,
-                )
-                .map_err(|cause| cause.into_scope_abort_cause())
+                exec.reserve(ImportDimension::DependencyBytes, bytes)
+                    .map_err(|cause| cause.into_scope_abort_cause())
             })
             .unwrap();
         payload.try_extend_from_slice_reserved(bytes).unwrap();

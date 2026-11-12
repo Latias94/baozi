@@ -9,11 +9,9 @@ use baozi_operation::{
 use crate::FormatId;
 use crate::SceneValidationLimits;
 use crate::attribute::{AttributeDomain, AttributeSemantic};
+use crate::canonical_scene::store::construction::SceneConstructionLimits;
 use crate::canonical_scene::store::construction::node_scene::semantic::{
     NodeSceneProfileCursor, NodeSceneProfileStep,
-};
-use crate::canonical_scene::store::construction::{
-    SceneConstructionLimits, TestDimension, TestPhase,
 };
 use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, AuthoringRange, DeformationAuthoringBatch,
@@ -392,20 +390,13 @@ pub(super) fn successful_parts(
                 "valid node Scene rejected: class={:?}, code={}, store={:?}",
                 terminal_failure_class(failure.terminal_cause),
                 terminal_failure_code(failure.terminal_cause),
-                failure
-                    .snapshot
-                    .as_ref()
-                    .dimensions()
-                    .next()
-                    .map(|(_, work)| work),
+                failure.snapshot.as_ref().dimension(0),
             )
         }
     }
 }
 
-fn rejected_scene(
-    terminal: NodeSceneConstructionTerminal,
-) -> SceneDirectCompletion<TestPhase, TestDimension> {
+fn rejected_scene(terminal: NodeSceneConstructionTerminal) -> SceneDirectCompletion {
     match terminal {
         NodeSceneConstructionTerminal::Success(_) => {
             panic!("rejected node Scene must not publish typed storage")
@@ -414,10 +405,7 @@ fn rejected_scene(
     }
 }
 
-fn assert_released(
-    failure: SceneDirectCompletion<TestPhase, TestDimension>,
-    factory: &PhysicalStorageAccountFactory,
-) {
+fn assert_released(failure: SceneDirectCompletion, factory: &PhysicalStorageAccountFactory) {
     assert!(failure.scene.is_none());
     assert_eq!(failure.snapshot.as_ref().active_reservations(), 0);
     assert_eq!(failure.snapshot.as_ref().current_live_bytes(), 0);
@@ -681,10 +669,7 @@ fn source_ordered_forest_materializes_canonical_graph_and_preserves_authored_bit
         assert_eq!(ledger.current_live_bytes(), 0);
         assert!(ledger.peak_live_bytes() > 0);
         assert_eq!(ledger.active_reservations(), 0);
-        let (_, dimension) = ledger
-            .dimensions()
-            .next()
-            .expect("actual Scene work dimension");
+        let dimension = ledger.dimension(0).expect("actual Scene work dimension");
         assert!(dimension.attempted() > 0);
         assert_eq!(dimension.consumed(), dimension.attempted());
         assert_eq!(dimension.current_live_bytes(), 0);

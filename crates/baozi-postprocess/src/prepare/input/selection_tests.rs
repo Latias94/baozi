@@ -65,7 +65,9 @@ impl Trace {
             readers: values.iter().map(|primitive| primitive.id()).collect(),
             address: values.as_ptr() as usize,
             capacity: self.storage.as_ref().map_or(0, |storage| storage.capacity),
-            work: operation.work_counters(PostProcessDimension::Work).unwrap(),
+            work: operation
+                .work_counters(PostProcessDimension::Work as usize)
+                .unwrap(),
             polls: self.polls,
             event_index: self.events.len(),
         }
@@ -170,12 +172,14 @@ pub(super) fn before_leaf(
             if matches!(trace.fault, Fault::Deny(..)) {
                 operation
                     .tighten_dimension_policy(
-                        PostProcessDimension::Work,
+                        PostProcessDimension::Work as usize,
                         DimensionPolicy::counter(MAX_WORK, frontier.work.1),
                     )
                     .expect("retain the actual completed prefix and deny the next admission");
                 assert_eq!(
-                    operation.work_counters(PostProcessDimension::Work).unwrap(),
+                    operation
+                        .work_counters(PostProcessDimension::Work as usize)
+                        .unwrap(),
                     frontier.work
                 );
             } else {
@@ -315,11 +319,11 @@ fn denied_reader_sort_swap_keeps_the_completed_comparison_and_original_order() {
         with_test_operation(&scene, crate::PostProcessControl::default(), |operation| {
             let mut before = (0, 0, 0);
             let result = operation.with_action_execution(|active| {
-                before = active.work_counters(PostProcessDimension::Work)?;
+                before = active.work_counters(PostProcessDimension::Work as usize)?;
                 assert_eq!(before.0, before.1);
                 assert_eq!(before.2, 0);
                 active.tighten_dimension_policy(
-                    PostProcessDimension::Work,
+                    PostProcessDimension::Work as usize,
                     DimensionPolicy::counter(MAX_WORK, before.1 + 1),
                 )?;
                 let mut selected = [primitives[0], primitives[1]];
@@ -338,7 +342,9 @@ fn denied_reader_sort_swap_keeps_the_completed_comparison_and_original_order() {
                         && (*value, *limit) == (before.1 + 2, before.1 + 1)
                 ));
                 assert_eq!(
-                    active.work_counters(PostProcessDimension::Work).unwrap(),
+                    active
+                        .work_counters(PostProcessDimension::Work as usize)
+                        .unwrap(),
                     (before.0 + 2, before.1 + 1, 0)
                 );
                 result
@@ -352,7 +358,9 @@ fn denied_reader_sort_swap_keeps_the_completed_comparison_and_original_order() {
     ));
     assert!(finished.output.is_none());
     let facts = finished.snapshot.as_ref();
-    let work = facts.dimension(PostProcessDimension::Work).unwrap();
+    let work = facts
+        .dimension(PostProcessDimension::Work as usize)
+        .unwrap();
     assert_eq!(
         (work.attempted(), work.consumed()),
         (before.0 + 2, before.1 + 1)
@@ -388,14 +396,14 @@ fn denied_many_reader_storage_precedes_the_first_invalid_lookup() {
         |operation| {
             let live = operation
                 .with_exclusive_execution::<_, StoreRuntimeError<PostProcessDimension>>(|context| {
-                    context.dimension_state(PostProcessDimension::ScratchBytes)
+                    context.dimension_state(PostProcessDimension::ScratchBytes as usize)
                 })
                 .unwrap()
                 .live_bytes();
             let result = operation.with_action_execution(|active| {
-                let before = active.work_counters(PostProcessDimension::Work)?;
+                let before = active.work_counters(PostProcessDimension::Work as usize)?;
                 active.tighten_dimension_policy(
-                    PostProcessDimension::ScratchBytes,
+                    PostProcessDimension::ScratchBytes as usize,
                     DimensionPolicy::reservable_bytes(0, 0, live),
                 )?;
                 let result = SelectedPrimitives::resolve(
@@ -414,7 +422,7 @@ fn denied_many_reader_storage_precedes_the_first_invalid_lookup() {
                         }
                     ))) if *dimension == PostProcessDimension::ScratchBytes && *limit == live && *value > live
                 ));
-                assert_eq!(active.work_counters(PostProcessDimension::Work).unwrap(), before);
+                assert_eq!(active.work_counters(PostProcessDimension::Work as usize).unwrap(), before);
                 result.map(|_| ())
             });
             assert!(matches!(result, Err(PreparationCause::Runtime(_))));
@@ -428,7 +436,9 @@ fn denied_many_reader_storage_precedes_the_first_invalid_lookup() {
     let facts = finished.snapshot.as_ref();
     assert_eq!(facts.current_live_bytes(), 0);
     assert_eq!(facts.active_reservations(), 0);
-    let scratch = facts.dimension(PostProcessDimension::ScratchBytes).unwrap();
+    let scratch = facts
+        .dimension(PostProcessDimension::ScratchBytes as usize)
+        .unwrap();
     assert_eq!(scratch.current_live_bytes(), 0);
 }
 
@@ -520,7 +530,7 @@ pub(in crate::prepare) fn canonical_selection_failure(
     let mut operation = plan.start(scene, control.into_runtime()).unwrap();
     let startup = operation
         .with_exclusive_execution::<_, StoreRuntimeError<PostProcessDimension>>(|context| {
-            context.dimension_state(PostProcessDimension::ScratchBytes)
+            context.dimension_state(PostProcessDimension::ScratchBytes as usize)
         })
         .unwrap();
     super::super::cleanup_tests::record(CleanupEvent::StartupScratch {
@@ -744,7 +754,9 @@ fn actual_many_semantic_lookup_error_completes_before_projection_without_cleanup
                     assert_eq!(trace.polls, polls_at_error);
                 });
                 assert_eq!(
-                    active.work_counters(PostProcessDimension::Work).unwrap(),
+                    active
+                        .work_counters(PostProcessDimension::Work as usize)
+                        .unwrap(),
                     completed
                 );
                 result.map(|_| ())
@@ -794,7 +806,9 @@ fn actual_many_semantic_lookup_error_completes_before_projection_without_cleanup
     ));
     assert!(finished.output.is_none());
     let facts = finished.snapshot.as_ref();
-    let work = facts.dimension(PostProcessDimension::Work).unwrap();
+    let work = facts
+        .dimension(PostProcessDimension::Work as usize)
+        .unwrap();
     assert_eq!(
         (work.attempted(), work.consumed()),
         (completed.0, completed.1)
@@ -803,7 +817,7 @@ fn actual_many_semantic_lookup_error_completes_before_projection_without_cleanup
     assert_eq!(facts.active_reservations(), 0);
     assert_eq!(
         facts
-            .dimension(PostProcessDimension::ScratchBytes)
+            .dimension(PostProcessDimension::ScratchBytes as usize)
             .unwrap()
             .current_live_bytes(),
         0

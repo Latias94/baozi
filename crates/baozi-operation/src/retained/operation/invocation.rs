@@ -60,14 +60,11 @@ impl InvocationLifecycle {
         }
     }
 
-    pub(super) fn preflight_exclusive<O, P, D: Copy + Ord>(
+    pub(super) fn preflight_exclusive<O, D: Copy>(
         &self,
         recorded: impl FnOnce() -> Option<ControlCause>,
-        ledger: LedgerReadView<'_, O, P, D>,
-    ) -> Result<(), ExecutionError<D>>
-    where
-        P: Copy + Ord,
-    {
+        ledger: LedgerReadView<'_, O, D>,
+    ) -> Result<(), ExecutionError<D>> {
         check_execution_state(&self.sticky_terminal_cause, &self.execution_state, recorded)?;
         ledger.check_work_quiescent().map_err(|cause| {
             record_terminal_cause_with_precedence(
@@ -79,21 +76,20 @@ impl InvocationLifecycle {
     }
 }
 
-pub(super) struct OperationInvocationView<'loan, O, P, PP, U, D> {
-    coordinator: CoordinatorView<'loan, O, P, PP, U, D>,
+pub(super) struct OperationInvocationView<'loan, O, PP, U, D> {
+    coordinator: CoordinatorView<'loan, O, PP, U, D>,
     lifecycle: &'loan mut InvocationLifecycle,
 }
 
-impl<'loan, O, P, PP, U, D> OperationInvocationView<'loan, O, P, PP, U, D>
+impl<'loan, O, PP, U, D> OperationInvocationView<'loan, O, PP, U, D>
 where
     O: OperationOwner,
-    P: Copy + Ord,
     PP: ProgressPhase,
     U: ProgressUnit,
-    D: Copy + Ord + fmt::Debug,
+    D: Copy + fmt::Debug,
 {
     pub(super) fn new(
-        coordinator: CoordinatorView<'loan, O, P, PP, U, D>,
+        coordinator: CoordinatorView<'loan, O, PP, U, D>,
         lifecycle: &'loan mut InvocationLifecycle,
     ) -> Self {
         Self {
@@ -110,16 +106,15 @@ where
     pub(crate) fn into_exclusive_parts(
         self,
         account: &'loan PhysicalStorageAccount,
-        share_work: RetainedHandleSharePlan<D>,
-    ) -> Result<ExclusiveOperationParts<'loan, O, P, PP, U, D>, ExecutionError<D>> {
+        share_work: RetainedHandleSharePlan,
+    ) -> Result<ExclusiveOperationParts<'loan, O, PP, U, D>, ExecutionError<D>> {
         self.into_execution_parts(account, share_work, false)
     }
 
     pub(crate) fn admit_service_work<const N: usize>(
         &mut self,
-        dimensions: [D; N],
+        positions: [usize; N],
         amounts: [u64; N],
-        hints: [usize; N],
     ) -> Result<(), ExecutionError<D>> {
         check_service_state(
             &self.lifecycle.sticky_terminal_cause,
@@ -127,6 +122,26 @@ where
             || self.coordinator.recorded_control_cause(),
         )?;
         let result = (|| {
+            self.coordinator
+                .ledger_mut()
+                .ensure_work_open()
+                .map_err(|cause| {
+                    record_terminal_cause_with_precedence(
+                        &self.lifecycle.sticky_terminal_cause,
+                        PreparationFailureCode::ledger(),
+                    );
+                    ExecutionError::Ledger(cause)
+                })?;
+            self.coordinator
+                .ledger_mut()
+                .validate_positions(positions)
+                .map_err(|cause| {
+                    record_terminal_cause_with_precedence(
+                        &self.lifecycle.sticky_terminal_cause,
+                        PreparationFailureCode::ledger(),
+                    );
+                    ExecutionError::Ledger(cause)
+                })?;
             self.coordinator.poll().map_err(|cause| {
                 record_terminal_cause_with_precedence(
                     &self.lifecycle.sticky_terminal_cause,
@@ -137,7 +152,7 @@ where
             self.lifecycle.control_action_debt.set(0);
             self.coordinator
                 .ledger_mut()
-                .charge_attempted_indexed(dimensions, amounts, hints)
+                .charge_attempted(positions, amounts)
                 .map_err(|cause| {
                     record_terminal_cause_with_precedence(
                         &self.lifecycle.sticky_terminal_cause,
@@ -158,17 +173,17 @@ where
     pub(crate) fn into_service_parts(
         self,
         account: &'loan PhysicalStorageAccount,
-        share_work: RetainedHandleSharePlan<D>,
-    ) -> Result<ExclusiveOperationParts<'loan, O, P, PP, U, D>, ExecutionError<D>> {
+        share_work: RetainedHandleSharePlan,
+    ) -> Result<ExclusiveOperationParts<'loan, O, PP, U, D>, ExecutionError<D>> {
         self.into_execution_parts(account, share_work, true)
     }
 
     fn into_execution_parts(
         self,
         account: &'loan PhysicalStorageAccount,
-        share_work: RetainedHandleSharePlan<D>,
+        share_work: RetainedHandleSharePlan,
         service: bool,
-    ) -> Result<ExclusiveOperationParts<'loan, O, P, PP, U, D>, ExecutionError<D>> {
+    ) -> Result<ExclusiveOperationParts<'loan, O, PP, U, D>, ExecutionError<D>> {
         let (poll, progress, ledger) = self.coordinator.into_exclusive_progress_and_ledger();
         let parts = if service {
             ledger.into_service()

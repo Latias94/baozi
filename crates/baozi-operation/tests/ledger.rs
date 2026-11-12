@@ -4,34 +4,23 @@ use baozi_operation::__retained_store_integration::authority::{
 use baozi_operation::{
     CancellationOrigin, CancellationSignal, CancellationToken, CapacityPlan, ControlCause,
     CounterClass, DimensionPolicy, FinalProgress, LedgerCause, LedgerEvidenceError,
-    LedgerEvidencePurpose, LedgerLimits, LedgerLimitsError, LedgerSnapshot, LiveReservation,
-    OperationControl, OperationCoordinator, OperationOwner, OperationPoll,
+    LedgerEvidencePurpose, LedgerLimits, LedgerLimitsError, OperationControl, OperationOwner,
     PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
     PhysicalStorageAccountLimits, ProgressDecision, ProgressDeliveryLimits, ProgressEvent,
-    ProgressObserver, ProgressPhase, ProgressUnit, PublicationCause, StoreRuntimeError,
-    StoreTerminalCause,
+    ProgressObserver, ProgressPhase, ProgressUnit, StoreRuntimeError, StoreTerminalCause,
 };
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[derive(Debug)]
 struct TestOwner;
-
 impl OperationOwner for TestOwner {}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Phase {
-    Snapshot,
-    Decode,
-    Output,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum ObserverPhase {
     Work,
     Publish,
 }
-
 impl ProgressPhase for ObserverPhase {
     fn order(self) -> u32 {
         match self {
@@ -39,7 +28,6 @@ impl ProgressPhase for ObserverPhase {
             Self::Publish => 1,
         }
     }
-
     fn stable_id(self) -> &'static str {
         match self {
             Self::Work => "work",
@@ -52,7 +40,6 @@ impl ProgressPhase for ObserverPhase {
 enum Unit {
     Work,
 }
-
 impl ProgressUnit for Unit {
     fn stable_id(self) -> &'static str {
         "work"
@@ -64,21 +51,9 @@ enum Dimension {
     AssetBytes,
     OutputBytes,
     Records,
-    Unknown,
 }
 
-type Coordinator = OperationCoordinator<TestOwner, Phase, ObserverPhase, Unit, Dimension>;
-type Reservation = LiveReservation<TestOwner, Phase, Dimension>;
-type Direct = DirectStoreOperation<TestOwner, ObserverPhase, Unit, Phase, Dimension>;
-
-const COMPLETE_PHASES: &[Phase] = &[Phase::Snapshot, Phase::Decode, Phase::Output];
-
-fn coordinator_with(
-    control: OperationControl<ObserverPhase, Unit>,
-    limits: LedgerLimits<Dimension>,
-) -> Coordinator {
-    Coordinator::try_new(control, limits, COMPLETE_PHASES).expect("complete test phase catalog")
-}
+type Direct = DirectStoreOperation<TestOwner, ObserverPhase, Unit, Dimension>;
 
 fn direct_owner(
     control: OperationControl<ObserverPhase, Unit>,
@@ -104,20 +79,18 @@ fn direct_owner(
                     DimensionPolicy::reservable_bytes(0, 0, 128),
                 ),
                 (Dimension::Records, DimensionPolicy::counter(256, 256)),
-            ],
+            ]
+            .into_iter(),
         )
         .unwrap(),
-        COMPLETE_PHASES,
         account,
-        RetainedStoreSharePlan::new(Dimension::Records, Dimension::Records),
+        RetainedStoreSharePlan::new(Dimension::Records as usize, Dimension::Records as usize),
         StoreExecutionPolicy {
-            phase: Phase::Output,
-            work_dimension: Dimension::Records,
-            scratch_dimension: Dimension::AssetBytes,
-            retained_dimension: Dimension::OutputBytes,
+            work_dimension: Dimension::Records as usize,
+            scratch_dimension: Dimension::AssetBytes as usize,
+            retained_dimension: Dimension::OutputBytes as usize,
             semantic_bytes_dimension: None,
         },
-        Phase::Snapshot,
     )
     .unwrap();
     (operation, factory)
@@ -139,11 +112,11 @@ fn direct_storage(operation: &mut Direct, length: usize) -> RetainedStorage<Vec<
     let plan = CapacityPlan::for_type::<u8>(0, 0, length).unwrap();
     operation
         .with_action_execution::<_, StoreRuntimeError<Dimension>>(|actions| {
+            let bytes = plan.envelope_delta_bytes().unwrap();
             let mut reservation = actions.reserve_retained(
-                Phase::Output,
-                Dimension::OutputBytes,
-                plan.envelope_delta_bytes().unwrap(),
-                1,
+                Dimension::OutputBytes as usize,
+                bytes,
+                u64::from(bytes != 0),
             )?;
             let mut values = Vec::new();
             values
@@ -157,102 +130,19 @@ fn direct_storage(operation: &mut Direct, length: usize) -> RetainedStorage<Vec<
         .unwrap()
 }
 
-trait SnapshotTestExt {
-    fn ledger_snapshot(&mut self) -> LedgerSnapshot<Phase, Dimension>;
-}
-
-impl SnapshotTestExt for Coordinator {
-    fn ledger_snapshot(&mut self) -> LedgerSnapshot<Phase, Dimension> {
-        self.try_ledger_snapshot()
-            .expect("test evidence snapshot must fit the configured bound")
-    }
-}
-
 struct ReleasingCancellation {
-    reservation: Arc<Mutex<Option<Reservation>>>,
+    payload: Arc<Mutex<Option<RetainedStorage<Vec<u8>>>>>,
 }
-
 impl CancellationSignal for ReleasingCancellation {
     fn is_cancelled(&self) -> bool {
-        let reservation = self
-            .reservation
-            .lock()
-            .expect("cancellation reservation lock")
-            .take()
-            .expect("cancellation reservation");
-        drop(reservation);
+        drop(
+            self.payload
+                .lock()
+                .expect("cancellation payload slot")
+                .take(),
+        );
         false
     }
-}
-
-fn limits(operation_live_bytes: u64) -> LedgerLimits<Dimension> {
-    LedgerLimits::new(
-        operation_live_bytes,
-        [
-            (
-                Dimension::AssetBytes,
-                DimensionPolicy::reservable_bytes(10, 8, 20),
-            ),
-            (
-                Dimension::OutputBytes,
-                DimensionPolicy::reservable_bytes(64, 64, 16),
-            ),
-            (Dimension::Records, DimensionPolicy::counter(32, 32)),
-        ],
-    )
-    .expect("valid frozen policy")
-}
-
-fn coordinator(operation_live_bytes: u64) -> Coordinator {
-    coordinator_with(OperationControl::default(), limits(operation_live_bytes))
-}
-
-fn coordinator_with_tight_evidence_limit(
-    mut build_limits: impl FnMut() -> LedgerLimits<Dimension>,
-) -> Coordinator {
-    let mut evidence_limit = 0;
-    for _ in 0..16 {
-        let limits = build_limits();
-        evidence_limit = evidence_limit.max(limits.frozen_administrative_bytes());
-        let limits = limits
-            .try_with_evidence_byte_limit(evidence_limit)
-            .expect("the frozen dimension evidence must fit its observed bound");
-        match Coordinator::try_new(OperationControl::default(), limits, COMPLETE_PHASES) {
-            Ok(mut coordinator) => {
-                // This fixture exercises accounting after a real independently releasable
-                // token exists. Its tight bound includes that token's actual Shared payload.
-                let reservation =
-                    coordinator
-                        .checkpoint()
-                        .reserve(Phase::Snapshot, Dimension::AssetBytes, 0);
-                match reservation {
-                    Ok(reservation) => {
-                        drop(reservation);
-                        return coordinator;
-                    }
-                    Err(LedgerCause::Evidence {
-                        cause:
-                            LedgerEvidenceError::LimitExceeded {
-                                purpose: LedgerEvidencePurpose::SharedStorage,
-                                value,
-                                ..
-                            },
-                    }) => evidence_limit = value,
-                    Err(cause) => panic!("unexpected tight Shared qualification failure: {cause}"),
-                }
-            }
-            Err(LedgerCause::Evidence {
-                cause:
-                    LedgerEvidenceError::LimitExceeded {
-                        purpose: LedgerEvidencePurpose::Phases,
-                        value,
-                        ..
-                    },
-            }) => evidence_limit = value,
-            Err(cause) => panic!("unexpected tight evidence qualification failure: {cause}"),
-        }
-    }
-    panic!("the tiny test catalog did not converge to its admitted evidence envelope")
 }
 
 fn run_with_timeout<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
@@ -281,5 +171,3 @@ mod control;
 mod direct;
 #[path = "ledger/evidence.rs"]
 mod evidence;
-#[path = "ledger/reservation.rs"]
-mod reservation;

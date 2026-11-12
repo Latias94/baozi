@@ -6,12 +6,11 @@ use std::convert::Infallible;
 
 /// Concrete numerical roles. The domain retains its own closed tables and validation result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StoreExecutionPolicy<P, D> {
-    pub phase: P,
-    pub work_dimension: D,
-    pub scratch_dimension: D,
-    pub retained_dimension: D,
-    pub semantic_bytes_dimension: Option<D>,
+pub struct StoreExecutionPolicy {
+    pub work_dimension: usize,
+    pub scratch_dimension: usize,
+    pub retained_dimension: usize,
+    pub semantic_bytes_dimension: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,13 +47,12 @@ impl<
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    P: Copy + Ord + fmt::Debug + Send + Sync + 'static,
-    D: Copy + Ord + fmt::Debug + Send + Sync + 'static,
-> DirectStoreOperation<O, PP, U, P, D>
+    D: Copy + fmt::Debug + Send + Sync + 'static,
+> DirectStoreOperation<O, PP, U, D>
 {
     pub fn with_output_execution<R, E: From<StoreRuntimeError<D>>>(
         &mut self,
-        body: impl for<'op> FnOnce(&mut StoreOutputExecution<'op, O, PP, U, P, D>) -> Result<R, E>,
+        body: impl for<'op> FnOnce(&mut StoreOutputExecution<'op, O, PP, U, D>) -> Result<R, E>,
     ) -> Result<R, E> {
         self.with_output_execution_source(None, body)
     }
@@ -63,7 +61,7 @@ impl<
     pub fn with_output_execution_from<R, E: From<StoreRuntimeError<D>>>(
         &mut self,
         source: &StoreOutputLineage,
-        body: impl for<'op> FnOnce(&mut StoreOutputExecution<'op, O, PP, U, P, D>) -> Result<R, E>,
+        body: impl for<'op> FnOnce(&mut StoreOutputExecution<'op, O, PP, U, D>) -> Result<R, E>,
     ) -> Result<R, E> {
         self.with_output_execution_source(Some(source), body)
     }
@@ -71,7 +69,7 @@ impl<
     fn with_output_execution_source<R, E: From<StoreRuntimeError<D>>>(
         &mut self,
         source: Option<&StoreOutputLineage>,
-        body: impl for<'op> FnOnce(&mut StoreOutputExecution<'op, O, PP, U, P, D>) -> Result<R, E>,
+        body: impl for<'op> FnOnce(&mut StoreOutputExecution<'op, O, PP, U, D>) -> Result<R, E>,
     ) -> Result<R, E> {
         if let Some(source) = source {
             self.raw

@@ -21,7 +21,7 @@ use crate::error::{
     TrustedExtensionBoundary,
 };
 use crate::format::discard_untrusted_panic_payload;
-use crate::ledger::{ImportDimension, ImportLedgerPhase, ImportProgressPhase, ImportProgressUnit};
+use crate::ledger::{ImportDimension, ImportProgressPhase, ImportProgressUnit};
 use crate::limits::ResourceLimits;
 use crate::loss::{ImportLossDisposition, ImportLossEvidence, ImportLossSubject};
 use crate::metered_storage::{
@@ -804,9 +804,9 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
         storage: ImportStorageClass,
         bytes: u64,
     ) -> Result<ImportStoreReservation, ScopeAbortCause> {
-        let (phase, dimension) = storage.accounting();
+        let dimension = storage.dimension();
         self.store
-            .reserve(phase, dimension, bytes)
+            .reserve(dimension, bytes)
             .map_err(|cause| cause.into_scope_abort_cause())
     }
 
@@ -816,9 +816,9 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
         bytes: u64,
         allocations: u64,
     ) -> Result<ImportStoreReservation, ScopeAbortCause> {
-        let (phase, dimension) = storage.accounting();
+        let dimension = storage.dimension();
         self.store
-            .reserve_retained(phase, dimension, bytes, allocations)
+            .reserve_retained(dimension, bytes, allocations)
             .map_err(|cause| cause.into_scope_abort_cause())
     }
 
@@ -1170,7 +1170,6 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
         let mut reservation = self
             .store
             .reserve_retained(
-                ImportLedgerPhase::FormatNormalization,
                 ImportDimension::LossEvidenceBytes,
                 source_envelope,
                 u64::from(source_envelope != 0),
@@ -1200,7 +1199,6 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
             let result = evidence.try_reserve(1, "loss-evidence-capacity", |capacity_bytes| {
                 self.store
                     .reserve_retained(
-                        ImportLedgerPhase::FormatNormalization,
                         ImportDimension::LossEvidenceBytes,
                         capacity_bytes,
                         u64::from(capacity_bytes != 0),
@@ -1456,7 +1454,6 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
             Some(
                 self.store
                     .reserve_retained(
-                        ImportLedgerPhase::FormatNormalization,
                         ImportDimension::DiagnosticBytes,
                         admission.payload_capacity_envelope(),
                         admission.payload_allocation_count(),
@@ -1638,7 +1635,6 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
     ) -> Result<ImportStoreReservation, ScopeAbortCause> {
         self.store
             .reserve_retained(
-                ImportLedgerPhase::FormatNormalization,
                 ImportDimension::ScratchBytes,
                 capacity_bytes,
                 u64::from(capacity_bytes != 0),
@@ -2485,7 +2481,6 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
         let bytes = read_opened_asset(
             &mut self.store,
             opened,
-            ImportLedgerPhase::DependencyAcquisition,
             ImportProgressPhase::AcquireDependency,
             ImportDimension::DependencyBytes,
             self.views.limits.max_dependency_asset_bytes,
@@ -2868,12 +2863,7 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
         bytes: u64,
     ) -> Result<ImportStoreReservation, ScopeAbortCause> {
         self.store
-            .reserve_retained(
-                ImportLedgerPhase::DependencyAcquisition,
-                ImportDimension::ScratchBytes,
-                bytes,
-                u64::from(bytes != 0),
-            )
+            .reserve_retained(ImportDimension::ScratchBytes, bytes, u64::from(bytes != 0))
             .map_err(|cause| cause.into_scope_abort_cause())
     }
 
@@ -2982,29 +2972,13 @@ pub enum ImportStorageClass {
 }
 
 impl ImportStorageClass {
-    pub(crate) const fn accounting(self) -> (ImportLedgerPhase, ImportDimension) {
+    pub(crate) const fn dimension(self) -> ImportDimension {
         match self {
-            Self::BackendDecode => (
-                ImportLedgerPhase::BackendDecode,
-                ImportDimension::ScratchBytes,
-            ),
-            Self::DecodedText => (
-                ImportLedgerPhase::BackendDecode,
-                ImportDimension::DecodedTextBytes,
-            ),
-            Self::LineIndex => (
-                ImportLedgerPhase::FormatNormalization,
-                ImportDimension::LineIndexBytes,
-            ),
-            Self::FormatNormalization => (
-                ImportLedgerPhase::FormatNormalization,
-                ImportDimension::ScratchBytes,
-            ),
+            Self::BackendDecode | Self::FormatNormalization => ImportDimension::ScratchBytes,
+            Self::DecodedText => ImportDimension::DecodedTextBytes,
+            Self::LineIndex => ImportDimension::LineIndexBytes,
             #[cfg(test)]
-            Self::SceneConstruction => (
-                ImportLedgerPhase::SceneConstruction,
-                ImportDimension::CanonicalOutputBytes,
-            ),
+            Self::SceneConstruction => ImportDimension::CanonicalOutputBytes,
         }
     }
 }
@@ -3631,7 +3605,6 @@ fn share_dependency_snapshot_with(
 pub(crate) fn read_opened_asset(
     exec: &mut crate::store::ImportRootExecution<'_, '_>,
     mut opened: OpenedAssetOwner,
-    ledger_phase: ImportLedgerPhase,
     progress_phase: ImportProgressPhase,
     dimension: ImportDimension,
     per_resource_limit: u64,
@@ -3640,7 +3613,6 @@ pub(crate) fn read_opened_asset(
     let result = read_asset_snapshot(
         exec,
         opened.asset_mut(),
-        ledger_phase,
         progress_phase,
         dimension,
         per_resource_limit,
@@ -3652,7 +3624,6 @@ pub(crate) fn read_opened_asset(
 fn read_asset_snapshot(
     exec: &mut crate::store::ImportRootExecution<'_, '_>,
     opened: &mut OpenedAsset,
-    ledger_phase: ImportLedgerPhase,
     progress_phase: ImportProgressPhase,
     dimension: ImportDimension,
     per_resource_limit: u64,
@@ -3701,7 +3672,7 @@ fn read_asset_snapshot(
             resource: "asset-snapshot",
         })?;
         bytes.try_reserve_capacity(capacity, "asset-snapshot", |capacity_bytes| {
-            exec.reserve(ledger_phase, dimension, capacity_bytes)
+            exec.reserve(dimension, capacity_bytes)
                 .map_err(|cause| cause.into_scope_abort_cause())
         })?;
     }
@@ -3799,7 +3770,7 @@ fn read_asset_snapshot(
         }
         if bytes.capacity().saturating_sub(bytes.len()) < count {
             bytes.try_reserve(count, "asset-snapshot", |capacity_bytes| {
-                exec.reserve(ledger_phase, dimension, capacity_bytes)
+                exec.reserve(dimension, capacity_bytes)
                     .map_err(|cause| cause.into_scope_abort_cause())
             })?;
         }
@@ -3829,10 +3800,8 @@ fn read_asset_chunk(
     opened: &mut OpenedAsset,
     buffer: &mut [u8],
 ) -> Result<Result<usize, baozi_io::AssetReadError>, ScopeAbortCause> {
-    let layout = exec
-        .bind_group([ImportDimension::WorkUnits])
-        .map_err(|cause| cause.into_scope_abort_cause())?;
-    exec.run_fallible_action(&layout, [1], || {
+    let group = [ImportDimension::WorkUnits];
+    exec.run_fallible_action(group, [1], || {
         match catch_unwind(AssertUnwindSafe(|| opened.read_chunk(buffer))) {
             Ok(read) => {
                 // EOF and returned read errors complete a call; a panic does not.
@@ -4150,12 +4119,8 @@ mod tests {
                 let mut bytes = AccountedVec::new();
                 bytes
                     .try_reserve_capacity(payload.len(), "dependency-snapshot", |capacity_bytes| {
-                        host.reserve(
-                            ImportLedgerPhase::DependencyAcquisition,
-                            ImportDimension::DependencyBytes,
-                            capacity_bytes,
-                        )
-                        .map_err(ImportStoreHostError::into_scope_abort_cause)
+                        host.reserve(ImportDimension::DependencyBytes, capacity_bytes)
+                            .map_err(ImportStoreHostError::into_scope_abort_cause)
                     })
                     .expect("the completed dependency buffer must be admitted");
                 bytes
@@ -4657,7 +4622,6 @@ mod tests {
             let snapshot = read_opened_asset(
                 host,
                 OpenedAssetOwner::new(opened),
-                ImportLedgerPhase::PrimarySnapshot,
                 ImportProgressPhase::AcquirePrimary,
                 ImportDimension::PrimaryBytes,
                 limits.max_primary_asset_bytes,
@@ -4686,15 +4650,13 @@ mod tests {
             };
             with_store_root_body(limits.clone(), ImportOperationControl::default(), |host| {
                 let baseline = current_live_bytes(host);
-                for (dimension, ledger_phase, progress_phase) in [
+                for (dimension, progress_phase) in [
                     (
                         ImportDimension::PrimaryBytes,
-                        ImportLedgerPhase::PrimarySnapshot,
                         ImportProgressPhase::AcquirePrimary,
                     ),
                     (
                         ImportDimension::DependencyBytes,
-                        ImportLedgerPhase::DependencyAcquisition,
                         ImportProgressPhase::AcquireDependency,
                     ),
                 ] {
@@ -4708,7 +4670,6 @@ mod tests {
                     let snapshot = read_opened_asset(
                         host,
                         OpenedAssetOwner::new(opened),
-                        ledger_phase,
                         progress_phase,
                         dimension,
                         4,
@@ -4769,7 +4730,6 @@ mod tests {
                 let snapshot = read_opened_asset(
                     host,
                     OpenedAssetOwner::new(opened),
-                    ImportLedgerPhase::PrimarySnapshot,
                     ImportProgressPhase::AcquirePrimary,
                     ImportDimension::PrimaryBytes,
                     0,
@@ -4812,7 +4772,6 @@ mod tests {
                 let cause = read_opened_asset(
                     host,
                     OpenedAssetOwner::new(opened),
-                    ImportLedgerPhase::PrimarySnapshot,
                     ImportProgressPhase::AcquirePrimary,
                     ImportDimension::PrimaryBytes,
                     8,
@@ -4890,7 +4849,6 @@ mod tests {
                     let cause = read_opened_asset(
                         host,
                         OpenedAssetOwner::new(opened),
-                        ImportLedgerPhase::PrimarySnapshot,
                         ImportProgressPhase::AcquirePrimary,
                         ImportDimension::PrimaryBytes,
                         4,
@@ -4967,7 +4925,6 @@ mod tests {
                 let cause = read_opened_asset(
                     host,
                     OpenedAssetOwner::new(opened),
-                    ImportLedgerPhase::PrimarySnapshot,
                     ImportProgressPhase::AcquirePrimary,
                     ImportDimension::PrimaryBytes,
                     4,

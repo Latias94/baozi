@@ -105,7 +105,7 @@ fn record_measurement(
 ) -> u64 {
     assert_eq!(report.terminal_cause, StoreTerminalCause::Success);
     let snapshot = report.snapshot.as_ref();
-    let (_, work) = snapshot.dimensions().next().expect("scale work dimension");
+    let work = snapshot.dimension(0).expect("scale work dimension");
     assert!(work.attempted() >= work.consumed());
     assert!(work.consumed() > 0);
     assert_eq!(snapshot.active_reservations(), 0);
@@ -269,13 +269,7 @@ fn storage_scale_pipeline_preserves_admission_budget_and_cancellation() {
             .complete_for_test()
             .expect("budget failure publication"),
     );
-    let work = failure
-        .snapshot
-        .as_ref()
-        .dimensions()
-        .next()
-        .map(|(_, work)| work)
-        .unwrap();
+    let work = failure.snapshot.as_ref().dimension(0).unwrap();
     assert_eq!(
         terminal_failure_class(failure.terminal_cause),
         StorePreparationFailureClass::Ledger

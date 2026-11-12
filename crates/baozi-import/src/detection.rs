@@ -3,7 +3,7 @@ use crate::descriptor::{TextDecodingMode, TextProfile};
 use crate::error::{ScopeAbort, ScopeAbortCause};
 use crate::format::DetectionOutcome;
 use crate::ledger::ImportDimension;
-use crate::store::{ImportRootExecution, ImportRootWorkLayout, ImportStoreHostError};
+use crate::store::{ImportRootExecution, ImportStoreHostError};
 use crate::text_input::TextConformanceResult;
 use std::cell::RefCell;
 use std::fmt;
@@ -91,7 +91,6 @@ impl std::error::Error for DetectionAbort {}
 /// ```
 pub struct DetectionScope<'loan, 'op> {
     exec: ImportRootExecution<'loan, 'op>,
-    work_group: ImportRootWorkLayout<'op, 1>,
     terminal: &'loan RefCell<Option<ScopeAbortCause>>,
     not_send_or_sync: PhantomData<Rc<()>>,
 }
@@ -108,14 +107,12 @@ impl<'loan, 'op> DetectionScope<'loan, 'op> {
     pub(crate) fn new(
         exec: &'loan mut ImportRootExecution<'_, 'op>,
         terminal: &'loan RefCell<Option<ScopeAbortCause>>,
-    ) -> Result<Self, ImportStoreHostError> {
-        let work_group = exec.bind_group([ImportDimension::DetectionWork])?;
-        Ok(Self {
+    ) -> Self {
+        Self {
             exec: exec.reborrow(),
-            work_group,
             terminal,
             not_send_or_sync: PhantomData,
-        })
+        }
     }
 
     /// Polls cancellation and deadline state, latching the first terminal cause.
@@ -150,7 +147,7 @@ impl<'loan, 'op> DetectionScope<'loan, 'op> {
 
         let result = self
             .exec
-            .run_fallible_action(&self.work_group, [amount], action)
+            .run_fallible_action([ImportDimension::DetectionWork], [amount], action)
             .map_err(|cause| self.abort_store(cause))?;
 
         match result {
@@ -228,7 +225,7 @@ impl<'loan, 'op> DetectionScope<'loan, 'op> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ledger::{ImportLedgerPhase, ImportOperationControl};
+    use crate::ledger::ImportOperationControl;
     use crate::limits::ResourceLimits;
     use crate::metered_storage::AccountedVec;
     use crate::store::ImportParserOutcome;
@@ -263,15 +260,11 @@ mod tests {
                     let mut bytes = AccountedVec::new();
                     bytes
                         .try_reserve(8, "detector-callback-bytes", |capacity| {
-                            exec.reserve(
-                                ImportLedgerPhase::Detection,
-                                ImportDimension::ScratchBytes,
-                                capacity,
-                            )
-                            .map_err(ImportStoreHostError::into_scope_abort_cause)
+                            exec.reserve(ImportDimension::ScratchBytes, capacity)
+                                .map_err(ImportStoreHostError::into_scope_abort_cause)
                         })
                         .unwrap();
-                    let mut scope = DetectionScope::new(exec, &terminal)?;
+                    let mut scope = DetectionScope::new(exec, &terminal);
                     let bytes = scope
                         .with_work(3, || {
                             bytes.try_extend_from_slice_reserved(b"detected").unwrap();
@@ -329,7 +322,7 @@ mod tests {
                 let terminal = RefCell::new(None);
                 owner
                     .with_root_execution(|exec| -> Result<(), ImportStoreHostError> {
-                        let mut scope = DetectionScope::new(exec, &terminal)?;
+                        let mut scope = DetectionScope::new(exec, &terminal);
                         let called = Cell::new(false);
                         assert!(
                             scope
@@ -367,7 +360,7 @@ mod tests {
             let terminal = RefCell::new(None);
             owner
                 .with_root_execution(|exec| -> Result<(), ImportStoreHostError> {
-                    let mut scope = DetectionScope::new(exec, &terminal)?;
+                    let mut scope = DetectionScope::new(exec, &terminal);
                     assert!(
                         scope
                             .with_work(2, || {
@@ -398,7 +391,7 @@ mod tests {
             let terminal = RefCell::new(None);
             owner
                 .with_root_execution(|exec| -> Result<(), ImportStoreHostError> {
-                    let mut scope = DetectionScope::new(exec, &terminal)?;
+                    let mut scope = DetectionScope::new(exec, &terminal);
                     assert!(
                         catch_unwind(AssertUnwindSafe(|| {
                             scope.with_work::<()>(2, || panic!("detector action panic"))

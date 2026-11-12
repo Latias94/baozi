@@ -1,5 +1,4 @@
 use super::*;
-use crate::ledger::Ledger;
 use crate::ledger::{CounterClass, DimensionPolicy, LedgerCause, LedgerLimits};
 use crate::retained::{
     AdmissionCharge, AdmittedRetainedShareWork, PhysicalStorageAccountFactory,
@@ -8,14 +7,60 @@ use crate::retained::{
 };
 
 struct Owner;
-impl OperationOwner for Owner {}
+impl crate::OperationOwner for Owner {}
 
-fn ledger(attempted: u64, consumed: u64) -> Ledger<Owner, u8, u8> {
-    Ledger::try_new(
-        LedgerLimits::new(16_384, [(1, DimensionPolicy::counter(attempted, consumed))]).unwrap(),
-        &[1],
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Progress;
+impl crate::ProgressPhase for Progress {
+    fn order(self) -> u32 {
+        0
+    }
+    fn stable_id(self) -> &'static str {
+        "share"
+    }
+}
+impl crate::ProgressUnit for Progress {
+    fn stable_id(self) -> &'static str {
+        "handles"
+    }
+}
+type Invocation = crate::retained::DirectOperation<Owner, Progress, Progress, u8>;
+
+fn invocation(attempted: u64, consumed: u64) -> Invocation {
+    let (account, storage) = source();
+    drop(storage);
+    Invocation::try_new(
+        crate::OperationControl::default(),
+        LedgerLimits::new(
+            16_384,
+            [(1, DimensionPolicy::counter(attempted, consumed))].into_iter(),
+        )
+        .unwrap(),
+        account,
+        RetainedHandleSharePlan::new(0, 0),
     )
     .unwrap()
+}
+
+fn admit(
+    owner: &mut Invocation,
+) -> Result<BorrowedRetainedShareWork<'_, u8>, RetainedWriterError<u8>> {
+    let mut work = owner
+        .exclusive_parts()
+        .map_err(|cause| match cause {
+            crate::retained::ExecutionError::Ledger(cause) => RetainedWriterError::Ledger(cause),
+            _ => panic!("share fixture stopped before admission"),
+        })?
+        .work;
+    let frame = work
+        .work
+        .admit_observed([0, 0], [1, 1], WorkLane::Internal)
+        .map_err(RetainedWriterError::Ledger)?;
+    Ok(BorrowedRetainedShareWork {
+        work,
+        frame,
+        amounts: [1, 1],
+    })
 }
 
 fn source() -> (PhysicalStorageAccount, SharedRetainedStorage<u64>) {
@@ -42,19 +87,23 @@ fn source() -> (PhysicalStorageAccount, SharedRetainedStorage<u64>) {
 
 #[test]
 fn borrowed_share_uses_one_backing_and_resolves_both_duplicate_row_prefixes() {
-    let mut ledger = ledger(2, 2);
+    let mut owner = invocation(2, 2);
     let (account, source) = source();
     let baseline = account.snapshot();
-    let share =
-        try_admit_borrowed_retained_share_work(ledger.view(), RetainedHandleSharePlan::new(1, 1))
-            .unwrap()
-            .try_share_allocation(source.allocation())
-            .unwrap_or_else(|_| panic!("admitted clone and handle complete"));
-    let shared = SharedRetainedStorage::from_allocation(share);
+    let share = admit(&mut owner)
+        .unwrap()
+        .try_share_storage(&source)
+        .unwrap_or_else(|_| panic!("admitted clone and handle complete"));
+    let shared = share;
     assert!(std::ptr::eq(source.as_ref(), shared.as_ref()));
-    let work = ledger.dimension_evidence(1).unwrap();
+    let work = owner.dimension(0).unwrap();
     assert_eq!((work.attempted(), work.consumed()), (2, 2));
-    ledger.as_read().check_work_quiescent().unwrap();
+    owner
+        .exclusive_parts()
+        .unwrap()
+        .work
+        .check_quiescent()
+        .unwrap();
     assert_eq!(
         account.snapshot().live_retained_bytes(),
         baseline.live_retained_bytes()
@@ -77,13 +126,10 @@ fn borrowed_share_denial_keeps_attempts_and_never_clones_or_reserves_a_suffix() 
         (1, 1, CounterClass::Attempted),
         (2, 1, CounterClass::Consumed),
     ] {
-        let mut ledger = ledger(attempted, consumed);
+        let mut owner = invocation(attempted, consumed);
         let (account, source) = source();
         let baseline = account.snapshot();
-        let result = try_admit_borrowed_retained_share_work(
-            ledger.view(),
-            RetainedHandleSharePlan::new(1, 1),
-        );
+        let result = admit(&mut owner);
         assert!(matches!(
             result,
             Err(RetainedWriterError::Ledger(LedgerCause::LimitExceeded {
@@ -94,9 +140,14 @@ fn borrowed_share_denial_keeps_attempts_and_never_clones_or_reserves_a_suffix() 
             })) if actual == class
         ));
         drop(result);
-        let work = ledger.dimension_evidence(1).unwrap();
+        let work = owner.dimension(0).unwrap();
         assert_eq!((work.attempted(), work.consumed()), (2, 0));
-        ledger.as_read().check_work_quiescent().unwrap();
+        owner
+            .exclusive_parts()
+            .unwrap()
+            .work
+            .check_quiescent()
+            .unwrap();
         assert_eq!(
             account.snapshot().live_retained_bytes(),
             baseline.live_retained_bytes()
@@ -110,54 +161,51 @@ fn borrowed_share_denial_keeps_attempts_and_never_clones_or_reserves_a_suffix() 
 #[test]
 fn borrowed_share_abandonment_preserves_completed_work_and_latches_integrity() {
     for completed in [false, true] {
-        let mut ledger = ledger(2, 2);
-        let mut work = try_admit_borrowed_retained_share_work(
-            ledger.view(),
-            RetainedHandleSharePlan::new(1, 1),
-        )
-        .unwrap();
+        let mut owner = invocation(2, 2);
+        let mut work = admit(&mut owner).unwrap();
         if completed {
             work.complete_reference_clone().unwrap();
         }
+        let counters = work.work.counters(0).unwrap();
         drop(work);
+        assert!(owner.dimension(0).is_none());
         assert!(matches!(
-            ledger.as_read().check_work_quiescent(),
-            Err(LedgerCause::FinalSnapshotShapeMismatch)
+            owner.exclusive_parts(),
+            Err(crate::retained::ExecutionError::Ledger(
+                LedgerCause::FinalSnapshotShapeMismatch
+            ))
         ));
-        let failure = ledger
-            .finish()
-            .expect_err("abandoned work cannot finalize cleanly");
-        assert!(matches!(
-            failure.cause(),
-            LedgerCause::FinalSnapshotShapeMismatch
-        ));
-        let work = failure.snapshot().dimension(1).unwrap();
-        assert_eq!(
-            (work.attempted(), work.consumed()),
-            (2, u64::from(completed))
+        let failure = owner.finish(
+            None::<()>,
+            None,
+            crate::FinalProgress::new(Progress, Progress, 0),
+            None::<fn() -> Result<(), u32>>,
         );
+        assert!(failure.is_err());
+        assert_eq!((counters.0, counters.1), (2, u64::from(completed)));
     }
 }
 
 #[test]
 fn borrowed_share_explicit_partial_resolution_releases_only_the_unfinished_suffix() {
     for completed in [false, true] {
-        let mut ledger = ledger(2, 2);
-        let mut work = try_admit_borrowed_retained_share_work(
-            ledger.view(),
-            RetainedHandleSharePlan::new(1, 1),
-        )
-        .unwrap();
+        let mut owner = invocation(2, 2);
+        let mut work = admit(&mut owner).unwrap();
         if completed {
             work.complete_reference_clone().unwrap();
         }
         work.finish_partial().unwrap();
-        let work = ledger.dimension_evidence(1).unwrap();
+        let work = owner.dimension(0).unwrap();
         assert_eq!(
             (work.attempted(), work.consumed()),
             (2, u64::from(completed))
         );
-        ledger.as_read().check_work_quiescent().unwrap();
+        owner
+            .exclusive_parts()
+            .unwrap()
+            .work
+            .check_quiescent()
+            .unwrap();
     }
 }
 
@@ -180,11 +228,9 @@ fn borrowed_share_clone_completion_failure_returns_its_owner_and_releases_only_t
         }
     }
 
-    let mut ledger = ledger(2, 2);
+    let mut owner = invocation(2, 2);
     let (account, source) = source();
-    let work =
-        try_admit_borrowed_retained_share_work(ledger.view(), RetainedHandleSharePlan::new(1, 1))
-            .unwrap();
+    let work = admit(&mut owner).unwrap();
     let Err(failure) =
         share_allocation_after_admitted_work(FailAfterClone(work), source.allocation())
     else {
@@ -192,9 +238,14 @@ fn borrowed_share_clone_completion_failure_returns_its_owner_and_releases_only_t
     };
     let (shared, cause) = failure.into_parts();
     assert!(matches!(cause, LedgerCause::FinalSnapshotShapeMismatch));
-    let work = ledger.dimension_evidence(1).unwrap();
+    let work = owner.dimension(0).unwrap();
     assert_eq!((work.attempted(), work.consumed()), (2, 1));
-    ledger.as_read().check_work_quiescent().unwrap();
+    owner
+        .exclusive_parts()
+        .unwrap()
+        .work
+        .check_quiescent()
+        .unwrap();
     drop(source);
     assert!(account.snapshot().live_retained_bytes() > 0);
     drop(shared);

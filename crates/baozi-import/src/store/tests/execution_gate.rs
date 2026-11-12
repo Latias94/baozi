@@ -44,10 +44,8 @@ impl<'session, T> SessionVec<'session, T> {
             ImportOperationOwner,
             ImportProgressPhase,
             ImportProgressUnit,
-            ImportLedgerPhase,
             ImportDimension,
         >,
-        phase: ImportLedgerPhase,
         dimension: ImportDimension,
         required_capacity: usize,
     ) {
@@ -58,7 +56,7 @@ impl<'session, T> SessionVec<'session, T> {
         self.values
             .try_reserve_capacity(required_capacity, "p4-execution-gate", |bytes| {
                 let raw = services
-                    .reserve_retained(phase, dimension, bytes, 1)
+                    .reserve_retained(dimension as usize, bytes, 1)
                     .expect("the same invocation must admit the real retained backing");
                 Ok(ImportStoreReservation {
                     raw: Some(raw),
@@ -77,29 +75,16 @@ fn staged_animation_descriptors_borrow_outer_payloads_before_complete_submission
         ImportParserOutcome::Accepted,
         |owner, _account| {
             let issuer = DependencyOriginIssuer::new();
-            let storage_phase = ImportLedgerPhase::FormatNormalization;
             let storage_dimension = ImportDimension::ScratchBytes;
             let (times, values) = with_execution(owner, |exec| {
                 let mut times = SessionVec::new(&issuer);
-                times.reserve_capacity(
-                    &issuer,
-                    &mut exec.raw.services(),
-                    storage_phase,
-                    storage_dimension,
-                    2,
-                );
+                times.reserve_capacity(&issuer, &mut exec.raw.services(), storage_dimension, 2);
                 times
                     .values
                     .try_extend_from_slice_reserved(&[0.0_f64, 1.0])
                     .expect("sample times must use admitted payload storage");
                 let mut values = SessionVec::new(&issuer);
-                values.reserve_capacity(
-                    &issuer,
-                    &mut exec.raw.services(),
-                    storage_phase,
-                    storage_dimension,
-                    6,
-                );
+                values.reserve_capacity(&issuer, &mut exec.raw.services(), storage_dimension, 6);
                 values
                     .values
                     .try_extend_from_slice_reserved(&[0.0_f32, 0.0, 0.0, 1.0, 2.0, 3.0])
@@ -109,13 +94,7 @@ fn staged_animation_descriptors_borrow_outer_payloads_before_complete_submission
 
             let (clips, channels) = with_execution(owner, |exec| {
                 let mut channels = SessionVec::new(&issuer);
-                channels.reserve_capacity(
-                    &issuer,
-                    &mut exec.raw.services(),
-                    storage_phase,
-                    storage_dimension,
-                    1,
-                );
+                channels.reserve_capacity(&issuer, &mut exec.raw.services(), storage_dimension, 1);
                 channels
                     .values
                     .push_reserved_infallible(AnimationChannelAuthoring::new(
@@ -130,13 +109,7 @@ fn staged_animation_descriptors_borrow_outer_payloads_before_complete_submission
                         Presence::Absent,
                     ));
                 let mut clips = SessionVec::new(&issuer);
-                clips.reserve_capacity(
-                    &issuer,
-                    &mut exec.raw.services(),
-                    storage_phase,
-                    storage_dimension,
-                    1,
-                );
+                clips.reserve_capacity(&issuer, &mut exec.raw.services(), storage_dimension, 1);
                 clips
                     .values
                     .push_reserved_infallible(AnimationClipAuthoring::new(

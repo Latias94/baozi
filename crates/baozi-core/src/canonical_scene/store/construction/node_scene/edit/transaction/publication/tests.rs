@@ -9,9 +9,8 @@ use super::super::{
 };
 use super::*;
 use crate::SceneValidationLimits;
+use crate::canonical_scene::store::construction::final_progress;
 use crate::canonical_scene::store::construction::node_scene::tests::{test_account, test_factory};
-use crate::canonical_scene::store::construction::{TestDimension, TestPhase, final_progress};
-use baozi_operation::__retained_store_integration::authority::StoreExecutionPolicy;
 use baozi_operation::{
     CancellationOrigin, CancellationSignal, OperationControl, StorePreparationFailureClass,
     StoreRuntimeError,
@@ -25,8 +24,7 @@ use std::sync::{
 fn build(
     input: &ValidatedScene,
     operation: &mut EditOperation,
-    policy: StoreExecutionPolicy<TestPhase, TestDimension>,
-    evidence_dimension: TestDimension,
+    evidence_dimension: usize,
 ) -> SceneEditCandidate {
     let resolved =
         resolve_scene_space_conversion(input, TargetSpace::STANDARD, Some(TargetSpace::STANDARD))
@@ -34,7 +32,6 @@ fn build(
     build_direct_scene_edit(
         SceneEditTransaction::space(resolved, SceneValidationLimits::default()),
         operation,
-        policy.phase,
         evidence_dimension,
     )
     .unwrap()
@@ -48,9 +45,9 @@ fn inline_space_facts_survive_both_scenes_and_snapshot_without_retaining_an_acco
             .unwrap();
     let input = ValidatedScene::from_node_scene(original.scene);
     let input_generation = input.generation();
-    let (mut operation, policy, evidence_dimension) =
+    let (mut operation, _, evidence_dimension) =
         direct_scene_edit_operation(&input, OperationControl::default());
-    let candidate = build(&input, &mut operation, policy, evidence_dimension);
+    let candidate = build(&input, &mut operation, evidence_dimension);
     let completed = candidate
         .complete_direct(operation, final_progress())
         .unwrap();
@@ -89,9 +86,9 @@ fn foreign_direct_completion_discards_the_candidate_before_generation_reservatio
             .unwrap();
     let input = ValidatedScene::from_node_scene(original.scene);
     let baseline = input.as_node_scene().lineage().account().snapshot();
-    let (mut first, policy, evidence_dimension) =
+    let (mut first, _, evidence_dimension) =
         direct_scene_edit_operation(&input, OperationControl::default());
-    let candidate = build(&input, &mut first, policy, evidence_dimension);
+    let candidate = build(&input, &mut first, evidence_dimension);
     let (second, _, _) = direct_scene_edit_operation(&input, OperationControl::default());
     let finished = candidate
         .complete_direct_with_generation_source(second, final_progress(), || {
@@ -142,7 +139,7 @@ fn source_bound_build_rejects_another_publication_on_the_same_account() {
             .lineage()
             .is_same_publication(sibling.scene.as_node_scene().lineage())
     );
-    let (mut operation, policy, evidence_dimension) =
+    let (mut operation, _, evidence_dimension) =
         direct_scene_edit_operation(&input, OperationControl::default());
     let before = operation.account().snapshot();
     let resolved =
@@ -150,7 +147,6 @@ fn source_bound_build_rejects_another_publication_on_the_same_account() {
     let result = build_direct_scene_edit(
         SceneEditTransaction::space(resolved, SceneValidationLimits::default()),
         &mut operation,
-        policy.phase,
         evidence_dimension,
     );
     let cause = match result {
@@ -195,11 +191,11 @@ fn cancellation_after_build_keeps_source_and_prevents_generation_reservation() {
     let generation = input.generation();
     let baseline = input.as_node_scene().lineage().account().snapshot();
     let stop = Arc::new(AtomicBool::new(false));
-    let (mut operation, policy, evidence_dimension) = direct_scene_edit_operation(
+    let (mut operation, _, evidence_dimension) = direct_scene_edit_operation(
         &input,
         OperationControl::default().with_cancellation(Cancel(Arc::clone(&stop))),
     );
-    let candidate = build(&input, &mut operation, policy, evidence_dimension);
+    let candidate = build(&input, &mut operation, evidence_dimension);
     stop.store(true, Ordering::Relaxed);
     let completed = candidate
         .complete_direct_with_generation_source(operation, final_progress(), || {
@@ -237,9 +233,9 @@ fn generation_exhaustion_returns_the_typed_code_and_releases_the_unpublished_can
             .unwrap();
     let input = ValidatedScene::from_node_scene(original.scene);
     let baseline = input.as_node_scene().lineage().account().snapshot();
-    let (mut operation, policy, evidence_dimension) =
+    let (mut operation, _, evidence_dimension) =
         direct_scene_edit_operation(&input, OperationControl::default());
-    let candidate = build(&input, &mut operation, policy, evidence_dimension);
+    let candidate = build(&input, &mut operation, evidence_dimension);
     let completed = candidate
         .complete_direct_with_generation_source(operation, final_progress(), || {
             Err(SceneGenerationError::Exhausted)
@@ -274,9 +270,9 @@ fn generation_callback_panic_preserves_source_and_burns_only_its_actual_reservat
     .unwrap();
     let input = ValidatedScene::from_node_scene(original.scene);
     let generation = input.generation();
-    let (mut operation, policy, evidence_dimension) =
+    let (mut operation, _, evidence_dimension) =
         direct_scene_edit_operation(&input, OperationControl::default());
-    let candidate = build(&input, &mut operation, policy, evidence_dimension);
+    let candidate = build(&input, &mut operation, evidence_dimension);
     let panic = catch_unwind(AssertUnwindSafe(|| {
         let _ =
             candidate.complete_direct_with_generation_source(operation, final_progress(), || {
@@ -331,11 +327,11 @@ fn generation_capture_drop_panic_burns_once_and_containment_adds_no_control_poll
     .unwrap();
     let input = ValidatedScene::from_node_scene(original.scene);
     let polls = Arc::new(AtomicUsize::new(0));
-    let (mut operation, policy, evidence_dimension) = direct_scene_edit_operation(
+    let (mut operation, _, evidence_dimension) = direct_scene_edit_operation(
         &input,
         OperationControl::default().with_cancellation(PollCounter(Arc::clone(&polls))),
     );
-    let candidate = build(&input, &mut operation, policy, evidence_dimension);
+    let candidate = build(&input, &mut operation, evidence_dimension);
     let drops = std::cell::Cell::new(0);
     let polls_at_drop = std::cell::Cell::new(0);
     let capture = Capture {
@@ -381,9 +377,9 @@ fn dropping_a_candidate_or_accepted_completion_releases_only_the_derived_branch(
         .unwrap();
         let input = ValidatedScene::from_node_scene(original.scene);
         let baseline = input.as_node_scene().lineage().account().snapshot();
-        let (mut operation, policy, evidence_dimension) =
+        let (mut operation, _, evidence_dimension) =
             direct_scene_edit_operation(&input, OperationControl::default());
-        let candidate = build(&input, &mut operation, policy, evidence_dimension);
+        let candidate = build(&input, &mut operation, evidence_dimension);
         assert_eq!(generations.load(Ordering::Relaxed), 1);
         if publish {
             let completion = candidate
@@ -426,7 +422,7 @@ fn direct_edit_keeps_the_cumulative_construction_and_relation_work_limit() {
     let input = ValidatedScene::from_node_scene(original.scene);
     let (mut probe, policy, evidence_dimension) =
         direct_scene_edit_operation(&input, OperationControl::default());
-    let candidate = build(&input, &mut probe, policy, evidence_dimension);
+    let candidate = build(&input, &mut probe, evidence_dimension);
     drop(candidate);
     let completed = probe
         .finish_without_output(Some(0x5343_1201), final_progress())
@@ -438,7 +434,7 @@ fn direct_edit_keeps_the_cumulative_construction_and_relation_work_limit() {
         .unwrap()
         .consumed();
     drop(completed);
-    let (mut operation, policy, evidence_dimension) =
+    let (mut operation, _, evidence_dimension) =
         direct_scene_edit_operation(&input, OperationControl::default());
     let resolved =
         resolve_scene_space_conversion(&input, TargetSpace::STANDARD, Some(TargetSpace::STANDARD))
@@ -449,7 +445,6 @@ fn direct_edit_keeps_the_cumulative_construction_and_relation_work_limit() {
             SceneValidationLimits::default().with_max_work(total - 1),
         ),
         &mut operation,
-        policy.phase,
         evidence_dimension,
     ) {
         Ok(_) => panic!("construction and final relations must share one cumulative limit"),

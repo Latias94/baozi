@@ -1,28 +1,19 @@
 //! Root-only IO/cache/graph work over a short loan of the actual numeric invocation.
 use super::*;
+use baozi_operation::__retained_store_integration::authority::StoreInvocation;
 #[cfg(test)]
 use baozi_operation::__retained_store_integration::authority::StoreStorageObservation;
-use baozi_operation::__retained_store_integration::authority::{
-    StoreInvocation, StoreInvocationLayout,
-};
 
 type Numeric<'op> = StoreInvocation<
     'op,
     ImportOperationOwner,
     ImportProgressPhase,
     ImportProgressUnit,
-    ImportLedgerPhase,
     ImportDimension,
 >;
 
 pub(crate) struct ImportRootExecution<'loan, 'op> {
     pub(crate) raw: &'loan mut Numeric<'op>,
-}
-
-/// Cached membership and completion order, with no work/control authority of its own.
-#[derive(Clone, Copy)]
-pub(crate) struct ImportRootWorkLayout<'op, const N: usize> {
-    raw: StoreInvocationLayout<'op, N>,
 }
 
 impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
@@ -50,43 +41,33 @@ impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
             .map_err(ImportStoreHostError::from)
     }
 
-    pub(crate) fn bind_group<const N: usize>(
-        &mut self,
-        dimensions: [ImportDimension; N],
-    ) -> Result<ImportRootWorkLayout<'op, N>, ImportStoreHostError> {
-        self.raw
-            .bind_group(dimensions)
-            .map(|raw| ImportRootWorkLayout { raw })
-            .map_err(ImportStoreHostError::from)
-    }
-
     pub(crate) fn charge_attempted_group<const N: usize>(
         &mut self,
-        layout: &ImportRootWorkLayout<'op, N>,
+        dimensions: [ImportDimension; N],
         amounts: [u64; N],
     ) -> Result<(), ImportStoreHostError> {
         self.raw
-            .charge_attempted_bound(layout.raw, amounts)
+            .charge_attempted(dimensions.map(|dimension| dimension as usize), amounts)
             .map_err(ImportStoreHostError::from)
     }
 
     pub(crate) fn complete_observed_group<const N: usize>(
         &mut self,
-        layout: &ImportRootWorkLayout<'op, N>,
+        dimensions: [ImportDimension; N],
         amounts: [u64; N],
     ) -> Result<(), ImportStoreHostError> {
         self.raw
-            .complete_observed_bound(layout.raw, amounts)
+            .complete_observed(dimensions.map(|dimension| dimension as usize), amounts)
             .map_err(ImportStoreHostError::from)
     }
 
     pub(crate) fn complete_direct_group<const N: usize>(
         &mut self,
-        layout: &ImportRootWorkLayout<'op, N>,
+        dimensions: [ImportDimension; N],
         amounts: [u64; N],
     ) -> Result<(), ImportStoreHostError> {
         self.raw
-            .complete_direct_bound(layout.raw, amounts)
+            .complete_direct(dimensions.map(|dimension| dimension as usize), amounts)
             .map_err(ImportStoreHostError::from)
     }
 
@@ -95,8 +76,7 @@ impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
         dimension: ImportDimension,
         amount: u64,
     ) -> Result<(), ImportStoreHostError> {
-        let layout = self.bind_group([dimension])?;
-        self.charge_attempted_group(&layout, [amount])
+        self.charge_attempted_group([dimension], [amount])
     }
 
     pub(crate) fn charge_consumed(
@@ -104,28 +84,33 @@ impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
         dimension: ImportDimension,
         amount: u64,
     ) -> Result<(), ImportStoreHostError> {
-        let layout = self.bind_group([dimension])?;
-        self.complete_observed_group(&layout, [amount])
+        self.complete_observed_group([dimension], [amount])
     }
 
     pub(crate) fn charge_consumed_batch<const N: usize>(
         &mut self,
         charges: &[(ImportDimension, u64); N],
     ) -> Result<(), ImportStoreHostError> {
-        let layout = self.bind_group(charges.map(|(dimension, _)| dimension))?;
-        self.complete_direct_group(&layout, charges.map(|(_, amount)| amount))
+        self.complete_direct_group(
+            charges.map(|(dimension, _)| dimension),
+            charges.map(|(_, amount)| amount),
+        )
     }
 
     /// A returned outer error leaves the attempted chunk unconsumed; the original error escapes.
     pub(crate) fn run_fallible_action<T, E, const N: usize>(
         &mut self,
-        layout: &ImportRootWorkLayout<'op, N>,
+        dimensions: [ImportDimension; N],
         amounts: [u64; N],
         action: impl FnOnce() -> Result<T, E>,
     ) -> Result<Result<T, E>, ImportStoreHostError> {
         self.poll()?;
         self.raw
-            .run_observed_fallible_action(layout.raw, amounts, action)
+            .run_observed_fallible_action(
+                dimensions.map(|dimension| dimension as usize),
+                amounts,
+                action,
+            )
             .map_err(ImportStoreHostError::from)
     }
 
@@ -134,14 +119,14 @@ impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
         dimension: ImportDimension,
     ) -> Result<RetainedStoreDimensionState, ImportStoreHostError> {
         self.raw
-            .dimension_state(dimension)
+            .dimension_state(dimension as usize)
             .map_err(ImportStoreHostError::from)
     }
 
     #[cfg(test)]
     pub(crate) fn observation_live_bytes(
         &self,
-        observation: &StoreStorageObservation<'op, ImportLedgerPhase, ImportDimension>,
+        observation: &StoreStorageObservation<'op, ImportDimension>,
     ) -> u64 {
         observation.live_bytes(self.raw)
     }
@@ -150,42 +135,10 @@ impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
     pub(crate) fn storage_observation(
         &self,
         dimension: ImportDimension,
-    ) -> StoreStorageObservation<'op, ImportLedgerPhase, ImportDimension> {
+    ) -> StoreStorageObservation<'op, ImportDimension> {
         self.raw
-            .storage_observation(dimension)
+            .storage_observation(dimension as usize)
             .expect("the test observes an admitted storage dimension")
-    }
-
-    #[cfg(test)]
-    pub(crate) fn validate_live_owner(
-        &mut self,
-        reservation: &ImportStoreReservation,
-    ) -> Result<(), ImportStoreHostError> {
-        self.raw
-            .services()
-            .validate_live_owner(reservation.raw.as_ref().expect("live reservation"))
-            .map_err(ImportStoreHostError::from)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn transition(
-        &mut self,
-        reservation: &mut ImportStoreReservation,
-        phase: ImportLedgerPhase,
-        dimension: ImportDimension,
-        bytes: u64,
-    ) -> Result<(), ImportStoreHostError> {
-        self.raw
-            .services()
-            .transition(
-                reservation.raw.as_mut().expect("live reservation"),
-                phase,
-                dimension,
-                bytes,
-            )
-            .map_err(ImportStoreHostError::from)?;
-        reservation.bytes = bytes;
-        Ok(())
     }
 
     pub(crate) fn tighten_dimension_policy(
@@ -194,19 +147,18 @@ impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
         policy: DimensionPolicy,
     ) -> Result<(), ImportStoreHostError> {
         self.raw
-            .tighten_dimension_policy(dimension, policy)
+            .tighten_dimension_policy(dimension as usize, policy)
             .map_err(ImportStoreHostError::from)
     }
 
     pub(crate) fn reserve(
         &mut self,
-        phase: ImportLedgerPhase,
         dimension: ImportDimension,
         bytes: u64,
     ) -> Result<ImportStoreReservation, ImportStoreHostError> {
         self.raw
             .ordinary_storage()
-            .reserve(phase, dimension, bytes)
+            .reserve(dimension as usize, bytes)
             .map(|raw| ImportStoreReservation {
                 raw: Some(raw),
                 bytes,
@@ -216,14 +168,13 @@ impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
 
     pub(crate) fn reserve_retained(
         &mut self,
-        phase: ImportLedgerPhase,
         dimension: ImportDimension,
         bytes: u64,
         allocations: u64,
     ) -> Result<ImportStoreReservation, ImportStoreHostError> {
         self.raw
             .services()
-            .reserve_retained(phase, dimension, bytes, allocations)
+            .reserve_retained(dimension as usize, bytes, allocations)
             .map(|raw| ImportStoreReservation {
                 raw: Some(raw),
                 bytes,

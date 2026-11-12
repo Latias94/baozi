@@ -27,9 +27,9 @@ pub mod __retained_store_integration {
             DirectStoreFinished, DirectStoreOperation, RetainedStoreDimensionState,
             RetainedStoreReservation, RetainedStoreSharePlan, StoreActionExecution,
             StoreExecutionPolicy, StoreExtensionResult, StoreFailureStorage, StoreImporterBoundary,
-            StoreInvocation, StoreInvocationError, StoreInvocationLayout, StoreInvocationServices,
-            StoreOrdinaryStorage, StoreOutputExecution, StoreOutputOrigin,
-            StoreOutputStorageBuildControl, StoreOutputStorageBuildError, StoreStorageObservation,
+            StoreInvocation, StoreInvocationError, StoreInvocationServices, StoreOrdinaryStorage,
+            StoreOutputExecution, StoreOutputOrigin, StoreOutputStorageBuildControl,
+            StoreOutputStorageBuildError, StoreStorageObservation,
         };
         pub use crate::ledger::RetainedStorageAttributionError;
         pub use crate::retained::{RetainedStorage, SharedRetainedStorage, StoreOutputLineage};
@@ -41,14 +41,11 @@ pub use control::{
     ProgressDeliveryLimits, ProgressEvent, ProgressObserver, ProgressPhase, ProgressStorageError,
     ProgressUnit, ProgressViolation,
 };
-pub use coordinator::{
-    FinalProgress, OperationCheckpoint, OperationCoordinator, OperationFinishError,
-    PublicationCause,
-};
+pub use coordinator::{FinalProgress, PublicationCause};
 pub use ledger::{
     CounterClass, DEFAULT_LEDGER_EVIDENCE_BYTE_LIMIT, DimensionPolicy, DimensionSnapshot,
-    LedgerCause, LedgerEvidenceError, LedgerEvidencePurpose, LedgerFinishError, LedgerLimits,
-    LedgerLimitsError, LedgerSnapshot, LiveReservation, PhaseSnapshot,
+    LedgerCause, LedgerEvidenceError, LedgerEvidencePurpose, LedgerLimits, LedgerLimitsError,
+    LedgerSnapshot,
 };
 pub use owner::OperationOwner;
 pub use retained::{

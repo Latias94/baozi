@@ -1,12 +1,11 @@
 use crate::OperationOwner;
 use crate::control::{
-    CancellationOrigin, ControlCause, OperationControl, OperationPoll, ProgressDecision,
-    ProgressEvent, ProgressPhase, ProgressStorageError, ProgressUnit, ProgressViolation,
-    deliver_progress, discard_untrusted_panic_payload,
+    CancellationOrigin, ControlCause, OperationControl, ProgressDecision, ProgressEvent,
+    ProgressPhase, ProgressStorageError, ProgressUnit, ProgressViolation, deliver_progress,
+    discard_untrusted_panic_payload,
 };
 use crate::ledger::{
-    ExclusiveStorage, Ledger, LedgerCause, LedgerEvidenceError, LedgerLimits, LedgerSnapshot,
-    LedgerView, LiveReservation,
+    ExclusiveStorage, Ledger, LedgerCause, LedgerLimits, LedgerSnapshot, LedgerView,
 };
 use std::fmt;
 use std::panic::catch_unwind;
@@ -14,7 +13,6 @@ use std::sync::Arc;
 use std::time::Instant;
 
 mod borrowed;
-pub(crate) use OperationCoordinator as DynamicOperationCoordinator;
 pub(crate) use borrowed::CoordinatorView;
 
 /// The one final progress event delivered immediately before durable publication.
@@ -87,44 +85,6 @@ impl<D> From<LedgerCause<D>> for PublicationCause<D> {
     }
 }
 
-/// A terminal operation failure with the exact final accounting evidence.
-#[derive(Debug, PartialEq, Eq)]
-pub struct OperationFinishError<P, D> {
-    cause: PublicationCause<D>,
-    snapshot: LedgerSnapshot<P, D>,
-}
-
-impl<P, D> OperationFinishError<P, D> {
-    /// Returns the control or accounting failure that prevented clean finalization.
-    pub const fn cause(&self) -> &PublicationCause<D> {
-        &self.cause
-    }
-
-    /// Returns the exact evidence after extension owners have been disposed.
-    pub const fn snapshot(&self) -> &LedgerSnapshot<P, D> {
-        &self.snapshot
-    }
-
-    /// Separates the failure from its final accounting evidence.
-    pub fn into_parts(self) -> (PublicationCause<D>, LedgerSnapshot<P, D>) {
-        (self.cause, self.snapshot)
-    }
-}
-
-impl<P, D: fmt::Debug> fmt::Display for OperationFinishError<P, D> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "operation finalization failed: {}", self.cause)
-    }
-}
-
-impl<P: fmt::Debug + 'static, D: fmt::Debug + 'static> std::error::Error
-    for OperationFinishError<P, D>
-{
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.cause)
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 struct ProgressState {
     completed: u64,
@@ -166,9 +126,9 @@ impl<PP: Copy + Ord, U: Copy + Ord> ProgressRows<'_, PP, U> {
     fn set(&mut self, position: usize, key: (PP, U), state: ProgressState) {
         self.rows[position] = (key, state);
     }
-    fn insert<O: OperationOwner, LP: Copy + Ord, D: Copy + Ord + fmt::Debug>(
+    fn insert<O: OperationOwner, D: Copy + fmt::Debug>(
         &mut self,
-        storage: &mut ExclusiveStorage<'_, O, LP, D>,
+        storage: &mut ExclusiveStorage<'_, O, D>,
         position: usize,
         key: (PP, U),
         state: ProgressState,
@@ -205,29 +165,15 @@ struct ProgressDeliveryState {
 pub(crate) struct OperationPollCheckpoint<'a, PP, U> {
     control: &'a mut OperationControl<PP, U>,
     terminal: &'a mut Option<ControlCause>,
-    allow_preexisting_terminal: bool,
 }
 
 impl<PP, U> OperationPollCheckpoint<'_, PP, U> {
-    #[cfg(test)]
-    pub(crate) fn reborrow(&mut self) -> OperationPollCheckpoint<'_, PP, U> {
-        OperationPollCheckpoint {
-            control: self.control,
-            terminal: self.terminal,
-            allow_preexisting_terminal: self.allow_preexisting_terminal,
-        }
-    }
-
     pub(crate) fn recorded_control_cause(&self) -> Option<ControlCause> {
         self.terminal.clone()
     }
 
     pub(crate) fn poll(&mut self) -> Result<(), ControlCause> {
-        if self.allow_preexisting_terminal {
-            Ok(())
-        } else {
-            poll_operation_control(self.control, self.terminal)
-        }
+        poll_operation_control(self.control, self.terminal)
     }
 }
 
@@ -240,22 +186,15 @@ pub(crate) struct OperationProgressFields<'a, PP, U> {
     delivery: &'a mut ProgressDeliveryState,
 }
 
-#[cfg(test)]
-type SplitExclusiveProgress<'a, O, LP, PP, U, D> = (
-    OperationPollCheckpoint<'a, PP, U>,
-    OperationProgressFields<'a, PP, U>,
-    &'a mut Ledger<O, LP, D>,
-);
-
 impl<PP, U> OperationProgressFields<'_, PP, U>
 where
     PP: ProgressPhase,
     U: ProgressUnit,
 {
-    pub(crate) fn report_progress<O: OperationOwner, LP: Copy + Ord, D: Copy + Ord + fmt::Debug>(
+    pub(crate) fn report_progress<O: OperationOwner, D: Copy + fmt::Debug>(
         &mut self,
         poll: &mut OperationPollCheckpoint<'_, PP, U>,
-        storage: &mut ExclusiveStorage<'_, O, LP, D>,
+        storage: &mut ExclusiveStorage<'_, O, D>,
         phase: PP,
         unit: U,
         completed: u64,
@@ -276,14 +215,10 @@ where
         clippy::too_many_arguments,
         reason = "progress attributes and its temporary storage authority remain explicit at this boundary"
     )]
-    fn report_progress_with_delivery<
-        O: OperationOwner,
-        LP: Copy + Ord,
-        D: Copy + Ord + fmt::Debug,
-    >(
+    fn report_progress_with_delivery<O: OperationOwner, D: Copy + fmt::Debug>(
         &mut self,
         poll: &mut OperationPollCheckpoint<'_, PP, U>,
-        storage: &mut ExclusiveStorage<'_, O, LP, D>,
+        storage: &mut ExclusiveStorage<'_, O, D>,
         phase: PP,
         unit: U,
         completed: u64,
@@ -448,9 +383,7 @@ pub(crate) struct CoordinatorControlState<PP, U, D> {
     terminal_control_gate: Option<Result<(), PublicationCause<D>>>,
 }
 
-impl<PP: ProgressPhase, U: ProgressUnit, D: Copy + Ord + fmt::Debug>
-    CoordinatorControlState<PP, U, D>
-{
+impl<PP: ProgressPhase, U: ProgressUnit, D: Copy + fmt::Debug> CoordinatorControlState<PP, U, D> {
     fn new(control: OperationControl<PP, U>) -> Self {
         Self {
             control,
@@ -468,24 +401,6 @@ impl<PP: ProgressPhase, U: ProgressUnit, D: Copy + Ord + fmt::Debug>
         poll_operation_control(&mut self.control, &mut self.terminal)
     }
 
-    #[cfg(test)]
-    fn poll_checkpoint(
-        &mut self,
-        allow_preexisting_terminal: bool,
-    ) -> OperationPollCheckpoint<'_, PP, U> {
-        OperationPollCheckpoint {
-            control: &mut self.control,
-            terminal: &mut self.terminal,
-            allow_preexisting_terminal,
-        }
-    }
-
-    #[cfg(test)]
-    fn terminal_poll_checkpoint(&mut self) -> OperationPollCheckpoint<'_, PP, U> {
-        let allow_preexisting_terminal = self.terminal.is_some();
-        self.poll_checkpoint(allow_preexisting_terminal)
-    }
-
     fn split_progress<'a>(
         &'a mut self,
         progress: ProgressRows<'a, PP, U>,
@@ -497,7 +412,6 @@ impl<PP: ProgressPhase, U: ProgressUnit, D: Copy + Ord + fmt::Debug>
             OperationPollCheckpoint {
                 control: &mut self.control,
                 terminal: &mut self.terminal,
-                allow_preexisting_terminal: false,
             },
             OperationProgressFields {
                 progress,
@@ -506,29 +420,9 @@ impl<PP: ProgressPhase, U: ProgressUnit, D: Copy + Ord + fmt::Debug>
         )
     }
 
-    fn report_progress<O: OperationOwner, LP: Copy + Ord>(
+    fn try_prepare_terminal_control<O: OperationOwner>(
         &mut self,
-        ledger: &mut LedgerView<'_, O, LP, D>,
-        rows: ProgressRows<'_, PP, U>,
-        phase: PP,
-        unit: U,
-        completed: u64,
-        total: Option<u64>,
-    ) -> Result<(), ControlCause> {
-        let (mut poll, mut progress) = self.split_progress(rows);
-        progress.report_progress(
-            &mut poll,
-            &mut ledger.storage_view(),
-            phase,
-            unit,
-            completed,
-            total,
-        )
-    }
-
-    fn try_prepare_terminal_control<O: OperationOwner, LP: Copy + Ord>(
-        &mut self,
-        ledger: &mut LedgerView<'_, O, LP, D>,
+        ledger: &mut LedgerView<'_, O, D>,
         rows: ProgressRows<'_, PP, U>,
         final_progress: FinalProgress<PP, U>,
     ) -> Result<(), PublicationCause<D>> {
@@ -571,9 +465,9 @@ impl<PP: ProgressPhase, U: ProgressUnit, D: Copy + Ord + fmt::Debug>
         Ok(())
     }
 
-    fn close_for_terminal_extraction<O: OperationOwner, LP: Copy + Ord>(
+    fn close_for_terminal_extraction<O: OperationOwner>(
         &mut self,
-        ledger: &mut LedgerView<'_, O, LP, D>,
+        ledger: &mut LedgerView<'_, O, D>,
     ) -> Result<(), PublicationCause<D>> {
         let seal = ledger.seal_ordinary_work();
         let disposal = self.dispose_control_owners();
@@ -589,76 +483,33 @@ impl<PP: ProgressPhase, U: ProgressUnit, D: Copy + Ord + fmt::Debug>
     }
 }
 
-/// Serializes operation control and owns one generic ledger.
-///
-/// Ledger phases (`LP`) and progress phases (`PP`) are deliberately distinct vocabularies. Import
-/// and post-process lifecycle evidence is owned above this module and is not represented here.
-///
-/// ```compile_fail
-/// use baozi_operation::{
-///     DimensionPolicy, LedgerLimits, OperationControl, OperationCoordinator, OperationOwner,
-///     ProgressPhase, ProgressUnit,
-/// };
-///
-/// struct Owner;
-/// impl OperationOwner for Owner {}
-/// #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-/// enum LedgerPhase { Build }
-/// #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-/// enum ObserverPhase { Parse }
-/// impl ProgressPhase for ObserverPhase {
-///     fn order(self) -> u32 { 0 }
-///     fn stable_id(self) -> &'static str { "parse" }
-/// }
-/// #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-/// enum Unit { Work }
-/// impl ProgressUnit for Unit {
-///     fn stable_id(self) -> &'static str { "work" }
-/// }
-/// #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-/// enum Dimension { Bytes }
-///
-/// let mut coordinator = OperationCoordinator::<
-///     Owner, LedgerPhase, ObserverPhase, Unit, Dimension,
-/// >::try_new(
-///     OperationControl::default(),
-///     LedgerLimits::new(
-///         8,
-///         [(Dimension::Bytes, DimensionPolicy::reservable_bytes(8, 8, 8))],
-///     ).unwrap(),
-///     &[LedgerPhase::Build],
-/// ).unwrap();
-/// coordinator.report_progress(LedgerPhase::Build, Unit::Work, 1, None).unwrap();
-/// ```
-pub struct OperationCoordinator<O, LP, PP, U, D>
+/// Serializes control and owns the original dense numerical ledger.
+pub(crate) struct OperationCoordinator<O, PP, U, D>
 where
     O: OperationOwner,
-    LP: Copy + Ord,
     PP: ProgressPhase,
     U: ProgressUnit,
-    D: Copy + Ord + fmt::Debug,
+    D: Copy + fmt::Debug,
 {
     control_state: CoordinatorControlState<PP, U, D>,
-    ledger: Ledger<O, LP, D>,
+    ledger: Ledger<O, D>,
     progress: Vec<((PP, U), ProgressState)>,
     progress_evidence_bytes: u64,
 }
 
-impl<O, LP, PP, U, D> DynamicOperationCoordinator<O, LP, PP, U, D>
+impl<O, PP, U, D> OperationCoordinator<O, PP, U, D>
 where
     O: OperationOwner,
-    LP: Copy + Ord,
     PP: ProgressPhase,
     U: ProgressUnit,
-    D: Copy + Ord + fmt::Debug,
+    D: Copy + fmt::Debug,
 {
-    /// Creates one coordinator with frozen initial policy and a complete phase vocabulary.
+    /// Creates one coordinator with the owning product's ordered numerical rows.
     pub fn try_new(
         control: OperationControl<PP, U>,
         ledger_limits: LedgerLimits<D>,
-        phases: &[LP],
     ) -> Result<Self, LedgerCause<D>> {
-        let ledger = Ledger::try_new(ledger_limits, phases)?;
+        let ledger = Ledger::try_new(ledger_limits)?;
         Ok(Self {
             control_state: CoordinatorControlState::new(control),
             ledger,
@@ -667,7 +518,7 @@ where
         })
     }
 
-    pub(crate) fn view(&mut self) -> CoordinatorView<'_, O, LP, PP, U, D> {
+    pub(crate) fn view(&mut self) -> CoordinatorView<'_, O, PP, U, D> {
         CoordinatorView::new(
             &mut self.control_state,
             self.ledger.view(),
@@ -688,158 +539,21 @@ where
         self.control_state.poll()
     }
 
-    /// Validates, coalesces, and serially delivers owner-defined progress.
-    pub fn report_progress(
-        &mut self,
-        phase: PP,
-        unit: U,
-        completed: u64,
-        total: Option<u64>,
-    ) -> Result<(), ControlCause> {
-        self.view().report_progress(phase, unit, completed, total)
-    }
-
-    /// Returns the latest semantic progress report, including reports not delivered to an observer.
-    pub fn reported_progress(&self, phase: PP, unit: U) -> Option<(u64, Option<u64>)> {
-        self.progress
-            .binary_search_by_key(&(phase, unit), |(key, _)| *key)
-            .ok()
-            .map(|position| {
-                let state = self.progress[position].1;
-                (state.completed, state.total)
-            })
-    }
-
-    /// Borrows a capability-limited checkpoint for parser, builder, or validator work.
-    pub fn checkpoint(&mut self) -> OperationCheckpoint<'_, O, LP, PP, U, D> {
-        OperationCheckpoint { coordinator: self }
-    }
-
-    /// Fallibly captures immutable owner-neutral ledger evidence.
-    ///
-    /// Snapshot storage is admitted against the independent evidence limit before allocator entry.
-    /// Its construction overlap contributes to the evidence peak; ownership transfers to the
-    /// returned snapshot, so its own vectors are excluded from current ledger-owned evidence.
-    pub fn try_ledger_snapshot(&mut self) -> Result<LedgerSnapshot<LP, D>, LedgerEvidenceError> {
-        self.ledger.try_snapshot()
-    }
-
-    /// Copies one dimension's scalar evidence without allocating a full snapshot.
-    pub fn dimension_evidence(
-        &self,
-        dimension: D,
-    ) -> Result<crate::DimensionSnapshot, LedgerCause<D>> {
-        self.ledger.dimension_evidence(dimension)
-    }
-
-    /// Monotonically tightens one dimension on this coordinator's only ledger.
-    ///
-    /// Numerical fields are combined with the existing policy using field-wise minima. The
-    /// operation remains bound to the same state and owner; prior evidence is never rewritten.
-    pub fn tighten_dimension_policy(
-        &mut self,
-        dimension: D,
-        upper_bound: crate::DimensionPolicy,
-    ) -> Result<(), LedgerCause<D>> {
-        self.ledger.tighten_dimension_policy(dimension, upper_bound)
-    }
-
-    /// Copies one ledger phase's scalar evidence without allocating a full snapshot.
-    pub fn phase_evidence(&self, phase: LP) -> Option<crate::PhaseSnapshot> {
-        self.ledger.phase_evidence(phase)
-    }
-
-    /// Resizes one reservation while preserving it unchanged on admission failure.
-    pub fn resize_reservation(
-        &mut self,
-        reservation: &mut LiveReservation<O, LP, D>,
-        bytes: u64,
-    ) -> Result<(), LedgerCause<D>> {
-        self.ledger.ensure_work_open()?;
-        self.ledger.resize_reservation(reservation, bytes)
-    }
-
-    /// Atomically replaces a reservation's phase, dimension, and byte capacity.
-    ///
-    /// A failed transition preserves the source token and all accounting unchanged.
-    pub fn transition_reservation(
-        &mut self,
-        reservation: &mut LiveReservation<O, LP, D>,
-        phase: LP,
-        dimension: D,
-        bytes: u64,
-    ) -> Result<(), LedgerCause<D>> {
-        self.ledger.ensure_work_open()?;
-        self.ledger
-            .transition_reservation(reservation, phase, dimension, bytes)
-    }
-
-    /// Atomically reclassifies a reservation batch, preserving every source on failure.
-    pub fn transition_reservations(
-        &mut self,
-        reservations: &mut [LiveReservation<O, LP, D>],
-        phase: LP,
-        dimension: D,
-        bytes: u64,
-    ) -> Result<(), LedgerCause<D>> {
-        self.ledger.ensure_work_open()?;
-        self.ledger
-            .transition_reservations(reservations, phase, dimension, bytes)
-    }
-
-    /// Splits a reservation without changing live or peak accounting.
-    pub fn split_reservation(
-        &mut self,
-        reservation: &mut LiveReservation<O, LP, D>,
-        bytes: u64,
-    ) -> Result<LiveReservation<O, LP, D>, LedgerCause<D>> {
-        self.ledger.ensure_work_open()?;
-        self.ledger.split(reservation, bytes)
-    }
-
-    /// Verifies that a live reservation belongs to this operation without mutating accounting.
-    pub fn validate_live_reservation(
-        &self,
-        reservation: &LiveReservation<O, LP, D>,
-    ) -> Result<(), LedgerCause<D>> {
-        self.ledger.validate_live_reservation(reservation)
-    }
-
-    pub(crate) fn retained_ledger(&self) -> &Ledger<O, LP, D> {
+    pub(crate) fn retained_ledger(&self) -> &Ledger<O, D> {
         &self.ledger
     }
 
-    pub(crate) fn retained_ledger_mut(&mut self) -> &mut Ledger<O, LP, D> {
+    pub(crate) fn retained_ledger_mut(&mut self) -> &mut Ledger<O, D> {
         &mut self.ledger
     }
 
-    #[cfg(test)]
-    pub(crate) fn split_exclusive_progress_and_ledger(
-        &mut self,
-    ) -> SplitExclusiveProgress<'_, O, LP, PP, U, D> {
-        let Self {
-            control_state,
-            ledger,
-            progress,
-            progress_evidence_bytes,
-        } = self;
-        let (poll, progress) = control_state.split_progress(ProgressRows {
-            rows: progress,
-            retained_bytes: progress_evidence_bytes,
-        });
-        (poll, progress, ledger)
-    }
-
-    pub(crate) fn take_terminal_snapshot(
-        &mut self,
-    ) -> (LedgerSnapshot<LP, D>, Option<LedgerCause<D>>) {
+    pub(crate) fn take_terminal_snapshot(&mut self) -> (LedgerSnapshot, Option<LedgerCause<D>>) {
         let actual_progress_bytes = crate::ledger::capacity_bytes(&self.progress).ok();
         let progress_covered = actual_progress_bytes == Some(self.progress_evidence_bytes);
-        let (mut snapshot, cause) = self
+        let (snapshot, cause) = self
             .ledger
             .take_terminal_snapshot(actual_progress_bytes.unwrap_or(self.progress_evidence_bytes));
         if !progress_covered {
-            snapshot.qualify_administrative_coverage(None);
             return (
                 snapshot,
                 cause.or(Some(LedgerCause::FinalSnapshotShapeMismatch)),
@@ -855,34 +569,6 @@ where
             return None;
         }
         self.ledger.known_administrative_bytes(progress_bytes)
-    }
-
-    /// Finalizes the generic ledger after operation-owned live storage reaches zero.
-    ///
-    /// An invariant failure retains the exact non-normalized snapshot instead of fabricating clean
-    /// evidence or replacing an owning domain's original failure cause.
-    #[allow(
-        clippy::result_large_err,
-        reason = "boxing final evidence would allocate on the invariant-failure path"
-    )]
-    pub fn finish(mut self) -> Result<LedgerSnapshot<LP, D>, OperationFinishError<LP, D>> {
-        let disposal = self.control_state.dispose_control_owners();
-        let control_cause = self.recorded_control_cause().or_else(|| disposal.err());
-        let (snapshot, ledger_cause) = self.take_terminal_snapshot();
-        if let Some(cause) = ledger_cause {
-            std::mem::forget(self);
-            return Err(OperationFinishError {
-                cause: PublicationCause::Ledger(cause),
-                snapshot,
-            });
-        }
-        if let Some(cause) = control_cause {
-            return Err(OperationFinishError {
-                cause: PublicationCause::Control(cause),
-                snapshot,
-            });
-        }
-        Ok(snapshot)
     }
 }
 
@@ -934,139 +620,6 @@ fn fail_operation_control(
 ) -> Result<(), ControlCause> {
     *terminal = Some(cause.clone());
     Err(cause)
-}
-
-/// A borrowed low-authority view over one operation coordinator.
-pub struct OperationCheckpoint<'a, O, LP, PP, U, D>
-where
-    O: OperationOwner,
-    LP: Copy + Ord,
-    PP: ProgressPhase,
-    U: ProgressUnit,
-    D: Copy + Ord + fmt::Debug,
-{
-    coordinator: &'a mut OperationCoordinator<O, LP, PP, U, D>,
-}
-
-impl<O, LP, PP, U, D> OperationCheckpoint<'_, O, LP, PP, U, D>
-where
-    O: OperationOwner,
-    LP: Copy + Ord,
-    PP: ProgressPhase,
-    U: ProgressUnit,
-    D: Copy + Ord + fmt::Debug,
-{
-    /// Polls cancellation and deadline state.
-    pub fn poll(&mut self) -> Result<(), ControlCause> {
-        self.coordinator.poll()
-    }
-
-    /// Reports bounded owner-defined progress.
-    pub fn report_progress(
-        &mut self,
-        phase: PP,
-        unit: U,
-        completed: u64,
-        total: Option<u64>,
-    ) -> Result<(), ControlCause> {
-        self.coordinator
-            .report_progress(phase, unit, completed, total)
-    }
-
-    /// Charges non-refundable attempted work.
-    pub fn charge_attempted(&mut self, dimension: D, amount: u64) -> Result<(), LedgerCause<D>> {
-        self.coordinator.ledger.charge_attempted(dimension, amount)
-    }
-
-    /// Charges non-refundable consumed work.
-    pub fn charge_consumed(&mut self, dimension: D, amount: u64) -> Result<(), LedgerCause<D>> {
-        self.coordinator.ledger.charge_consumed(dimension, amount)
-    }
-
-    /// Charges ordered attempted-and-consumed pairs while preserving non-refundable prefixes.
-    pub fn charge_observed_batch(&mut self, charges: &[(D, u64)]) -> Result<(), LedgerCause<D>> {
-        self.coordinator.ledger.charge_observed_batch(charges)
-    }
-
-    /// Atomically charges completed work across multiple dimensions.
-    pub fn charge_consumed_batch<const N: usize>(
-        &mut self,
-        charges: &[(D, u64); N],
-    ) -> Result<(), LedgerCause<D>> {
-        self.coordinator.ledger.charge_consumed_batch(charges)
-    }
-
-    /// Reserves live capacity before allocation or backend entry.
-    pub fn reserve(
-        &mut self,
-        phase: LP,
-        dimension: D,
-        bytes: u64,
-    ) -> Result<LiveReservation<O, LP, D>, LedgerCause<D>> {
-        self.coordinator.ledger.ensure_work_open()?;
-        self.coordinator.ledger.reserve(phase, dimension, bytes)
-    }
-
-    /// Resizes one reservation while preserving it unchanged on admission failure.
-    pub fn resize_reservation(
-        &mut self,
-        reservation: &mut LiveReservation<O, LP, D>,
-        bytes: u64,
-    ) -> Result<(), LedgerCause<D>> {
-        self.coordinator
-            .ledger
-            .resize_reservation(reservation, bytes)
-    }
-
-    /// Atomically replaces a reservation's phase, dimension, and byte capacity.
-    ///
-    /// A failed transition preserves the source token and all accounting unchanged.
-    pub fn transition_reservation(
-        &mut self,
-        reservation: &mut LiveReservation<O, LP, D>,
-        phase: LP,
-        dimension: D,
-        bytes: u64,
-    ) -> Result<(), LedgerCause<D>> {
-        self.coordinator
-            .ledger
-            .transition_reservation(reservation, phase, dimension, bytes)
-    }
-
-    /// Atomically reclassifies a reservation batch, preserving every source on failure.
-    pub fn transition_reservations(
-        &mut self,
-        reservations: &mut [LiveReservation<O, LP, D>],
-        phase: LP,
-        dimension: D,
-        bytes: u64,
-    ) -> Result<(), LedgerCause<D>> {
-        self.coordinator
-            .ledger
-            .transition_reservations(reservations, phase, dimension, bytes)
-    }
-
-    /// Splits a reservation without changing live or peak accounting.
-    pub fn split(
-        &mut self,
-        reservation: &mut LiveReservation<O, LP, D>,
-        bytes: u64,
-    ) -> Result<LiveReservation<O, LP, D>, LedgerCause<D>> {
-        self.coordinator.ledger.split(reservation, bytes)
-    }
-}
-
-impl<O, LP, PP, U, D> OperationPoll for OperationCheckpoint<'_, O, LP, PP, U, D>
-where
-    O: OperationOwner,
-    LP: Copy + Ord,
-    PP: ProgressPhase,
-    U: ProgressUnit,
-    D: Copy + Ord + fmt::Debug,
-{
-    fn poll(&mut self) -> Result<(), ControlCause> {
-        self.coordinator.poll()
-    }
 }
 
 fn estimated_event_bytes<P: ProgressPhase, U: ProgressUnit>(phase: P, unit: U) -> usize {

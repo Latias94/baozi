@@ -1,29 +1,28 @@
-//! The sole work arithmetic and ownership-state kernel. Binding compares catalog keys once.
-//! The immutable owner catalog is borrowed by WorkView; layouts contain only position metadata.
-//! Subsequent row transactions perform no dynamic borrow, lock, allocation or user action.
+//! The sole work arithmetic and ownership-state kernel over actual dense rows.
+//! Each transaction resolves its own duplicate positions without allocation or key comparison.
+//! Active frames retain their private positions and the pending work they own.
 
 use super::{
     CounterClass, LedgerCause, LinearWorkCompletion, WorkDimensionState, WorkEntry, WorkHeader,
     WorkLane, WorkPolicy,
 };
-#[cfg(test)]
-use std::num::NonZeroU64;
 
 pub(crate) struct WorkView<'a, D> {
-    pub(in crate::ledger) catalog: &'a [D],
     pub(in crate::ledger) rows: &'a mut [WorkEntry<D>],
     pub(in crate::ledger) header: &'a mut WorkHeader,
 }
 
 pub(crate) struct WorkReadView<'a, D> {
-    pub(in crate::ledger) catalog: &'a [D],
     pub(in crate::ledger) rows: &'a [WorkEntry<D>],
     pub(in crate::ledger) header: &'a WorkHeader,
 }
 
 impl<D> WorkReadView<'_, D> {
     pub(in crate::ledger) fn check_integrity(&self) -> Result<(), LedgerCause<D>> {
-        check_row_shape(self.rows, self.header, self.catalog.len())
+        if self.header.integrity_fault {
+            return Err(LedgerCause::FinalSnapshotShapeMismatch);
+        }
+        Ok(())
     }
 
     pub(in crate::ledger) fn ensure_active(&self) -> Result<(), LedgerCause<D>> {
@@ -32,12 +31,15 @@ impl<D> WorkReadView<'_, D> {
     }
 
     pub(in crate::ledger) fn ensure_ordinary_open(&self) -> Result<(), LedgerCause<D>> {
-        self.check_integrity()?;
-        match self.header.mode {
-            super::WorkMode::Ordinary => Ok(()),
-            super::WorkMode::OrdinarySealed => Err(LedgerCause::PublicationAlreadyPending),
-            super::WorkMode::Closed => Err(LedgerCause::PublicationAlreadyCompleted),
-        }
+        self.ensure_active()
+    }
+
+    pub(in crate::ledger) fn validate_positions<const N: usize>(
+        &self,
+        positions: [usize; N],
+    ) -> Result<(), LedgerCause<D>> {
+        validate_bounds(self.rows, positions)?;
+        self.ensure_active()
     }
 
     pub(in crate::ledger) fn check_quiescent(&self) -> Result<(), LedgerCause<D>> {
@@ -46,21 +48,9 @@ impl<D> WorkReadView<'_, D> {
     }
 }
 
-impl<D: Copy + Ord> WorkReadView<'_, D> {
-    pub(in crate::ledger) fn bind_layout<const N: usize>(
-        &self,
-        dimensions: [D; N],
-    ) -> Result<WorkLayout<N>, LedgerCause<D>> {
-        let layout = WorkLayout::bind(self.catalog, &dimensions)?;
-        self.ensure_active()?;
-        Ok(layout)
-    }
-}
-
 impl<D> WorkView<'_, D> {
     pub(in crate::ledger) fn as_read(&self) -> WorkReadView<'_, D> {
         WorkReadView {
-            catalog: self.catalog,
             rows: self.rows,
             header: self.header,
         }
@@ -68,166 +58,55 @@ impl<D> WorkView<'_, D> {
 
     pub(in crate::ledger) fn reborrow(&mut self) -> WorkView<'_, D> {
         WorkView {
-            catalog: self.catalog,
             rows: self.rows,
             header: self.header,
         }
     }
+
+    pub(crate) fn validate_positions<const N: usize>(
+        &self,
+        positions: [usize; N],
+    ) -> Result<(), LedgerCause<D>> {
+        self.as_read().validate_positions(positions)
+    }
 }
 
-impl<D: Copy + Ord> WorkView<'_, D> {
-    /// Admission needs ordered positions, but no duplicate aggregation or completion ordering.
-    #[inline]
-    pub(in crate::ledger) fn charge_attempted_dimensions<const N: usize>(
+impl<D: Copy> WorkView<'_, D> {
+    /// Keeps the caller's attempted prefix, including a representable failing increment.
+    pub(crate) fn charge_attempted<const N: usize>(
         &mut self,
-        dimensions: [D; N],
+        positions: [usize; N],
         amounts: [u64; N],
     ) -> Result<(), LedgerCause<D>> {
-        self.charge_attempted_indexed(dimensions, amounts, [usize::MAX; N])
-    }
-
-    /// Dense host catalogs avoid a search; sparse or unrelated hints use the same key lookup.
-    #[inline]
-    pub(in crate::ledger) fn charge_attempted_indexed<const N: usize>(
-        &mut self,
-        dimensions: [D; N],
-        amounts: [u64; N],
-        hints: [usize; N],
-    ) -> Result<(), LedgerCause<D>> {
-        self.as_read().ensure_active()?;
-        let mut positions = [0; N];
-        for (index, dimension) in dimensions.iter().copied().enumerate() {
-            let position = if self.catalog.get(hints[index]) == Some(&dimension) {
-                hints[index]
-            } else {
-                self.catalog
-                    .binary_search(&dimension)
-                    .map_err(|_| LedgerCause::UnknownDimension { dimension })?
-            };
-            positions[index] = position;
-        }
-        for (index, amount) in amounts.into_iter().enumerate() {
-            charge_attempted_entry(
-                &mut self.rows[positions[index]],
-                || dimensions[index],
-                amount,
-            )?;
-        }
-        Ok(())
-    }
-}
-
-pub(in crate::ledger) fn check_row_shape<D>(
-    rows: &[WorkEntry<D>],
-    header: &WorkHeader,
-    catalog_len: usize,
-) -> Result<(), LedgerCause<D>> {
-    if header.integrity_fault || rows.len() != catalog_len {
-        return Err(LedgerCause::FinalSnapshotShapeMismatch);
-    }
-    Ok(())
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct WorkLayout<const N: usize> {
-    pub(super) positions: [usize; N],
-    pub(super) representatives: [usize; N],
-    pub(super) completion_order: [usize; N],
-}
-
-impl<const N: usize> WorkLayout<N> {
-    pub(in crate::ledger) fn bind<D: Copy + Ord>(
-        catalog: &[D],
-        dimensions: &[D; N],
-    ) -> Result<Self, LedgerCause<D>> {
-        let mut positions = [0; N];
-        for (index, dimension) in dimensions.iter().copied().enumerate() {
-            positions[index] = catalog
-                .binary_search(&dimension)
-                .map_err(|_| LedgerCause::UnknownDimension { dimension })?;
-        }
-        let mut representatives = [0; N];
-        for index in 0..N {
-            representatives[index] = positions[..index]
-                .iter()
-                .position(|position| *position == positions[index])
-                .unwrap_or(index);
-        }
-        let mut completion_order: [usize; N] = std::array::from_fn(|index| index);
-        completion_order.sort_unstable_by_key(|index| (positions[*index], *index));
-        Ok(Self {
-            positions,
-            representatives,
-            completion_order,
-        })
-    }
-}
-
-impl<const N: usize> WorkLayout<N> {
-    fn dimension<D: Copy>(&self, catalog: &[D], index: usize) -> D {
-        catalog[self.positions[index]]
-    }
-    pub(super) fn aggregate<D: Copy>(
-        &self,
-        catalog: &[D],
-        amounts: [u64; N],
-        class: CounterClass,
-    ) -> Result<[u64; N], LedgerCause<D>> {
-        let mut totals = [0_u64; N];
-        for (index, amount) in amounts.into_iter().enumerate() {
-            let first = self.representatives[index];
-            totals[first] = totals[first].checked_add(amount).ok_or_else(|| {
-                LedgerCause::ArithmeticOverflow {
-                    class,
-                    dimension: self.dimension(catalog, index),
-                }
-            })?;
-        }
-        Ok(totals)
-    }
-
-    pub(in crate::ledger) fn validate_active<D: Copy>(
-        &self,
-        state: &WorkView<'_, D>,
-    ) -> Result<(), LedgerCause<D>> {
-        state.as_read().check_integrity()?;
-        check_active_mode(state.header)
-    }
-
-    pub(crate) fn charge_attempted_in_order<D: Copy>(
-        &self,
-        state: &mut WorkView<'_, D>,
-        amounts: [u64; N],
-    ) -> Result<(), LedgerCause<D>> {
-        let catalog = state.catalog;
-        for (index, amount) in amounts.into_iter().enumerate() {
-            charge_attempted_entry(
-                &mut state.rows[self.positions[index]],
-                || self.dimension(catalog, index),
-                amount,
-            )?;
+        self.validate_positions(positions)?;
+        for (position, amount) in positions.into_iter().zip(amounts) {
+            let row = &mut self.rows[position];
+            let dimension = row.dimension;
+            charge_attempted_entry(row, || dimension, amount)?;
         }
         Ok(())
     }
 
-    pub(crate) fn consume_direct_atomic<D: Copy>(
-        &self,
-        state: &mut WorkView<'_, D>,
+    /// Projects all rows before committing, with failures ordered by actual row position.
+    pub(crate) fn complete_direct<const N: usize>(
+        &mut self,
+        positions: [usize; N],
         amounts: [u64; N],
     ) -> Result<(), LedgerCause<D>> {
-        let catalog = state.catalog;
+        self.validate_positions(positions)?;
         let mut consumed = [0; N];
-        let mut cursor = 0;
-        while cursor < N {
-            let index = self.completion_order[cursor];
-            let position = self.positions[index];
-            let dimension = || self.dimension(catalog, index);
-            let mut total = 0_u64;
-            while cursor < N && self.positions[self.completion_order[cursor]] == position {
-                total = add_consumed(total, amounts[self.completion_order[cursor]], dimension)?;
-                cursor += 1;
+        let mut previous = None;
+        while let Some(index) = next_position(&positions, previous) {
+            let position = positions[index];
+            previous = Some(position);
+            let row = &self.rows[position];
+            let dimension = || row.dimension;
+            let mut total = 0;
+            for (other, amount) in positions.into_iter().zip(amounts) {
+                if other == position {
+                    total = add_consumed(total, amount, dimension)?;
+                }
             }
-            let row = &state.rows[position];
             consumed[index] = add_consumed(row.state.consumed, total, dimension)?;
             check_effective(
                 dimension,
@@ -237,124 +116,68 @@ impl<const N: usize> WorkLayout<N> {
                 row.policy.consumed_limit,
             )?;
         }
-        for index in self.completion_order {
-            if self.representatives[index] == index {
-                state.rows[self.positions[index]].state.consumed = consumed[index];
-            }
-        }
-        Ok(())
-    }
-
-    /// Retains every physical prefix, including the failing pair's representable evidence.
-    pub(crate) fn charge_observed_ordered<D: Copy>(
-        &self,
-        state: &mut WorkView<'_, D>,
-        amounts: [u64; N],
-    ) -> Result<(), LedgerCause<D>> {
-        let catalog = state.catalog;
-        for (index, amount) in amounts.into_iter().enumerate() {
-            let row = &mut state.rows[self.positions[index]];
-            let dimension = || self.dimension(catalog, index);
-            charge_attempted_entry(row, dimension, amount)?;
-            consume_observed_entry(row, dimension, amount)?;
-        }
-        Ok(())
-    }
-
-    /// Records physical completion without charging another attempted envelope.
-    pub(crate) fn consume_observed_in_order<D: Copy>(
-        &self,
-        state: &mut WorkView<'_, D>,
-        amounts: [u64; N],
-    ) -> Result<(), LedgerCause<D>> {
-        let catalog = state.catalog;
-        for (index, amount) in amounts.into_iter().enumerate() {
-            consume_observed_entry(
-                &mut state.rows[self.positions[index]],
-                || self.dimension(catalog, index),
-                amount,
-            )?;
-        }
-        Ok(())
-    }
-
-    /// Checks a prebound startup group in the owner's existing joint observation interval.
-    #[cfg(test)]
-    pub(in crate::ledger) fn preflight_repeated_observed<D: Copy>(
-        &self,
-        catalog: &[D],
-        rows: &[WorkEntry<D>],
-        _header: &WorkHeader,
-        amounts: [u64; N],
-        repetitions: NonZeroU64,
-    ) -> Result<(), LedgerCause<D>> {
-        let mut repeated = amounts;
-        for (index, amount) in repeated.iter_mut().enumerate() {
-            *amount = amount.checked_mul(repetitions.get()).ok_or_else(|| {
-                LedgerCause::ArithmeticOverflow {
-                    class: CounterClass::Attempted,
-                    dimension: self.dimension(catalog, index),
-                }
-            })?;
-        }
         for index in 0..N {
-            if self.representatives[index] != index {
-                continue;
+            if !positions[..index].contains(&positions[index]) {
+                self.rows[positions[index]].state.consumed = consumed[index];
             }
-            let row = &rows[self.positions[index]];
-            let dimension = || self.dimension(catalog, index);
-            // Preserve caller-first projection precedence, including a later group's overflow.
-            let mut amount = 0;
-            for (other, repeated_amount) in repeated.iter().copied().enumerate() {
-                if self.representatives[other] == index {
-                    amount = add_attempted(amount, repeated_amount, dimension)?;
-                }
-            }
-            let attempted = add_attempted(row.state.attempted, amount, dimension)?;
-            check_limit(
-                CounterClass::Attempted,
-                dimension,
-                attempted,
-                row.policy.attempted_limit,
-            )?;
-            let effective =
-                add_consumed(row.state.consumed, row.state.pending_consumed, dimension)?;
-            let effective = add_consumed(effective, amount, dimension)?;
-            check_effective(
-                dimension,
-                effective,
-                0,
-                attempted,
-                row.policy.consumed_limit,
-            )?;
         }
         Ok(())
     }
 
-    pub(crate) fn admit_observed<D: Copy>(
-        &self,
-        state: &mut WorkView<'_, D>,
+    /// Records each physical completion in caller order without another attempted charge.
+    pub(crate) fn complete_observed<const N: usize>(
+        &mut self,
+        positions: [usize; N],
+        amounts: [u64; N],
+    ) -> Result<(), LedgerCause<D>> {
+        self.validate_positions(positions)?;
+        for (position, amount) in positions.into_iter().zip(amounts) {
+            let row = &mut self.rows[position];
+            let dimension = row.dimension;
+            consume_observed_entry(row, || dimension, amount)?;
+        }
+        Ok(())
+    }
+
+    /// Retains prior pairs and the failing pair's representable physical evidence.
+    pub(crate) fn charge_observed<const N: usize>(
+        &mut self,
+        positions: [usize; N],
+        amounts: [u64; N],
+    ) -> Result<(), LedgerCause<D>> {
+        self.validate_positions(positions)?;
+        for (position, amount) in positions.into_iter().zip(amounts) {
+            let row = &mut self.rows[position];
+            let dimension = row.dimension;
+            charge_attempted_entry(row, || dimension, amount)?;
+            consume_observed_entry(row, || dimension, amount)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn admit_observed<const N: usize>(
+        &mut self,
+        positions: [usize; N],
         amounts: [u64; N],
         lane: WorkLane,
     ) -> Result<WorkFrame<N>, LedgerCause<D>> {
-        match lane {
-            WorkLane::Producer if !state.header.producer_open => {}
-            WorkLane::Internal => {}
-            _ => return Err(LedgerCause::InactiveLinearWorkPermit),
+        self.validate_positions(positions)?;
+        if lane == WorkLane::Producer && self.header.producer_open {
+            return Err(LedgerCause::InactiveLinearWorkPermit);
         }
-        let totals = self.aggregate(state.catalog, amounts, CounterClass::Attempted)?;
-        let open_envelopes = state
+        let totals = aggregate(self.rows, positions, amounts, CounterClass::Attempted)?;
+        let open_envelopes = self
             .header
             .open_envelopes
             .checked_add(1)
             .ok_or(LedgerCause::FinalSnapshotShapeMismatch)?;
-        self.admit_observed_totals(state, totals)?;
-        state.header.open_envelopes = open_envelopes;
-        match lane {
-            WorkLane::Producer => state.header.producer_open = true,
-            WorkLane::Internal => {}
+        self.admit_observed_totals(positions, totals)?;
+        self.header.open_envelopes = open_envelopes;
+        if lane == WorkLane::Producer {
+            self.header.producer_open = true;
         }
         Ok(WorkFrame {
+            positions,
             remaining: amounts,
             lane,
             active: true,
@@ -362,24 +185,23 @@ impl<const N: usize> WorkLayout<N> {
         })
     }
 
-    /// Shares numeric admission between initial envelopes and singleton replenishment.
-    pub(super) fn admit_observed_totals<D: Copy>(
-        &self,
-        state: &mut WorkView<'_, D>,
+    /// Shares atomic numerical admission with singleton replenishment.
+    fn admit_observed_totals<const N: usize>(
+        &mut self,
+        positions: [usize; N],
         totals: [u64; N],
     ) -> Result<(), LedgerCause<D>> {
-        let catalog = state.catalog;
         let mut attempted = [0; N];
         let mut pending = [0; N];
         let mut attempted_failure = None;
         let mut consumed_failure = None;
-        // Project every arithmetic operation before committing even non-refundable attempts.
+        // Arithmetic must all succeed before even non-refundable attempts can be committed.
         for (index, amount) in totals.into_iter().enumerate() {
-            if amount == 0 || self.representatives[index] != index {
+            if amount == 0 {
                 continue;
             }
-            let row = &state.rows[self.positions[index]];
-            let dimension = || self.dimension(catalog, index);
+            let row = &self.rows[positions[index]];
+            let dimension = || row.dimension;
             attempted[index] = add_attempted(row.state.attempted, amount, dimension)?;
             pending[index] = add_consumed(row.state.pending_consumed, amount, dimension)?;
             let effective = add_consumed(row.state.consumed, pending[index], dimension)?;
@@ -404,20 +226,63 @@ impl<const N: usize> WorkLayout<N> {
             }
         }
         for (index, amount) in totals.into_iter().enumerate() {
-            if amount != 0 && self.representatives[index] == index {
-                state.rows[self.positions[index]].state.attempted = attempted[index];
+            if amount != 0 {
+                self.rows[positions[index]].state.attempted = attempted[index];
             }
         }
         if let Some(cause) = attempted_failure.or(consumed_failure) {
             return Err(cause);
         }
         for (index, amount) in totals.into_iter().enumerate() {
-            if amount != 0 && self.representatives[index] == index {
-                state.rows[self.positions[index]].state.pending_consumed = pending[index];
+            if amount != 0 {
+                self.rows[positions[index]].state.pending_consumed = pending[index];
             }
         }
         Ok(())
     }
+}
+
+fn validate_bounds<D, const N: usize>(
+    rows: &[WorkEntry<D>],
+    positions: [usize; N],
+) -> Result<(), LedgerCause<D>> {
+    for position in positions {
+        if position >= rows.len() {
+            return Err(LedgerCause::UnknownPosition { position });
+        }
+    }
+    Ok(())
+}
+
+/// Returns the first occurrence of the next distinct row, without retaining an order table.
+fn next_position<const N: usize>(positions: &[usize; N], previous: Option<usize>) -> Option<usize> {
+    (0..N)
+        .filter(|index| previous.is_none_or(|previous| positions[*index] > previous))
+        .min_by_key(|index| positions[*index])
+}
+
+fn aggregate<D: Copy, const N: usize>(
+    rows: &[WorkEntry<D>],
+    positions: [usize; N],
+    amounts: [u64; N],
+    class: CounterClass,
+) -> Result<[u64; N], LedgerCause<D>> {
+    let mut totals = [0_u64; N];
+    for (index, amount) in amounts.into_iter().enumerate() {
+        let position = positions[index];
+        let first = positions[..index]
+            .iter()
+            .position(|other| *other == position)
+            .unwrap_or(index);
+        totals[first] =
+            totals[first]
+                .checked_add(amount)
+                .ok_or_else(|| LedgerCause::ArithmeticOverflow {
+                    class,
+                    dimension: rows[position].dimension,
+                })?;
+    }
+    Ok(totals)
 }
 
 pub(super) fn check_active_mode<D>(header: &WorkHeader) -> Result<(), LedgerCause<D>> {
@@ -428,19 +293,16 @@ pub(super) fn check_active_mode<D>(header: &WorkHeader) -> Result<(), LedgerCaus
     }
 }
 
-/// Host metadata. This is deliberately private to the crate, never lent as an owning permit.
+/// Linear host metadata. Positions can only be installed by actual admission on the owner.
 pub(crate) struct WorkFrame<const N: usize> {
+    positions: [usize; N],
     pub(crate) remaining: [u64; N],
-    pub(super) lane: WorkLane,
+    lane: WorkLane,
     pub(crate) active: bool,
     pub(crate) faulted: bool,
 }
 
-/// A singleton Producer row whose complete admitted envelope is held by an exclusive loan.
-///
-/// The constructor checks the reserved-state invariant once. While this row exists, the
-/// exclusive borrow prevents policy, lane, reservation, and resolution changes, so each unit
-/// only transfers the already reserved counters and remainder.
+/// A singleton Producer row whose admitted envelope is held through an exclusive loan.
 pub(crate) struct ReservedProducerRow<'loan, D> {
     row: &'loan mut WorkEntry<D>,
     remaining: &'loan mut u64,
@@ -451,11 +313,11 @@ impl<D> ReservedProducerRow<'_, D> {
         *self.remaining
     }
 
-    /// Completes one normally returned action after the caller checked actual remaining work.
+    /// Completes one returned action after the caller checked its remaining envelope.
     pub(crate) fn complete_unit(&mut self) {
         debug_assert!(*self.remaining > 0);
-        // At entry C + P is representable and within attempted/limit, and P >= R. Each
-        // transfer preserves C + P and P - R; R > 0 therefore makes all three updates valid.
+        // The loan preserves representable C + P within attempted/limit and P >= R.
+        // With R > 0, transferring a unit preserves both C + P and P - R.
         self.row.state.consumed += 1;
         self.row.state.pending_consumed -= 1;
         *self.remaining -= 1;
@@ -465,11 +327,9 @@ impl<D> ReservedProducerRow<'_, D> {
 impl<const N: usize> WorkFrame<N> {
     pub(crate) fn complete_batch_with_outcome<D: Copy>(
         &mut self,
-        group: &WorkLayout<N>,
         state: &mut WorkView<'_, D>,
         amounts: [u64; N],
     ) -> LinearWorkCompletion<D> {
-        let catalog = state.catalog;
         if !self.active
             || self.faulted
             || amounts
@@ -479,12 +339,17 @@ impl<const N: usize> WorkFrame<N> {
         {
             return LinearWorkCompletion::NotCompleted(LedgerCause::InactiveLinearWorkPermit);
         }
+        if let Err(cause) = validate_bounds(state.rows, self.positions) {
+            state.header.integrity_fault = true;
+            self.faulted = true;
+            return LinearWorkCompletion::NotCompleted(cause);
+        }
         if !lane_is_open(state, self.lane) {
             state.header.integrity_fault = true;
             self.faulted = true;
             return LinearWorkCompletion::NotCompleted(LedgerCause::InactiveLinearWorkPermit);
         }
-        let totals = match group.aggregate(state.catalog, amounts, CounterClass::Consumed) {
+        let totals = match aggregate(state.rows, self.positions, amounts, CounterClass::Consumed) {
             Ok(totals) => totals,
             Err(cause) => {
                 state.header.integrity_fault = true;
@@ -496,13 +361,16 @@ impl<const N: usize> WorkFrame<N> {
         let mut pending = [0; N];
         let mut failure = None;
         let mut prefix_exceeds_attempted = false;
-        for index in group.completion_order {
+        let mut previous = None;
+        while let Some(index) = next_position(&self.positions, previous) {
+            let position = self.positions[index];
+            previous = Some(position);
             let amount = totals[index];
-            if amount == 0 || group.representatives[index] != index {
+            if amount == 0 {
                 continue;
             }
-            let row = &state.rows[group.positions[index]];
-            let dimension = || group.dimension(catalog, index);
+            let row = &state.rows[position];
+            let dimension = || row.dimension;
             let Some(next_pending) = row.state.pending_consumed.checked_sub(amount) else {
                 state.header.integrity_fault = true;
                 self.faulted = true;
@@ -530,10 +398,10 @@ impl<const N: usize> WorkFrame<N> {
                 .err();
             }
         }
-        // No fallible operation or key comparison remains in the physical-prefix commit.
-        for index in group.completion_order {
-            if totals[index] != 0 && group.representatives[index] == index {
-                let row = &mut state.rows[group.positions[index]];
+        // All physical rows and frame remainders advance together after projection succeeds.
+        for (index, amount) in totals.into_iter().enumerate() {
+            if amount != 0 {
+                let row = &mut state.rows[self.positions[index]];
                 row.state.consumed = consumed[index];
                 row.state.pending_consumed = pending[index];
             }
@@ -552,22 +420,31 @@ impl<const N: usize> WorkFrame<N> {
 
     pub(crate) fn resolve<D: Copy>(
         &mut self,
-        group: &WorkLayout<N>,
         state: &mut WorkView<'_, D>,
         abandoned: bool,
     ) -> Result<(), LedgerCause<D>> {
         if !self.active {
             return Err(LedgerCause::InactiveLinearWorkPermit);
         }
-        let totals = group.aggregate(state.catalog, self.remaining, CounterClass::Consumed)?;
+        // Cleanup remains available after a header fault or ordinary-work sealing.
+        if let Err(cause) = validate_bounds(state.rows, self.positions) {
+            state.header.integrity_fault = true;
+            self.active = false;
+            return Err(cause);
+        }
+        let totals = aggregate(
+            state.rows,
+            self.positions,
+            self.remaining,
+            CounterClass::Consumed,
+        )?;
         if abandoned {
             state.header.integrity_fault = true;
         }
-        // Validate the entire release before changing any pending row or channel.
+        // Check the complete pending suffix before releasing any row or channel.
         if !lane_is_open(state, self.lane)
             || totals.iter().enumerate().any(|(index, amount)| {
-                group.representatives[index] == index
-                    && state.rows[group.positions[index]].state.pending_consumed < *amount
+                state.rows[self.positions[index]].state.pending_consumed < *amount
             })
         {
             state.header.integrity_fault = true;
@@ -575,14 +452,13 @@ impl<const N: usize> WorkFrame<N> {
             return Err(LedgerCause::FinalSnapshotShapeMismatch);
         }
         for (index, amount) in totals.into_iter().enumerate() {
-            if group.representatives[index] == index {
-                state.rows[group.positions[index]].state.pending_consumed -= amount;
+            if amount != 0 {
+                state.rows[self.positions[index]].state.pending_consumed -= amount;
             }
         }
         state.header.open_envelopes -= 1;
-        match self.lane {
-            WorkLane::Producer => state.header.producer_open = false,
-            WorkLane::Internal => {}
+        if self.lane == WorkLane::Producer {
+            state.header.producer_open = false;
         }
         self.active = false;
         Ok(())
@@ -590,34 +466,26 @@ impl<const N: usize> WorkFrame<N> {
 }
 
 impl WorkFrame<1> {
-    /// Lends the actual singleton Producer row after checking its reserved envelope once.
-    ///
-    /// The caller must hold this loan through every unit completion. Its lifetime prevents any
-    /// other work or policy operation from changing the row until the loan is dropped.
+    /// Lends the actual row, excluding work, policy changes and resolution for the loan.
     pub(crate) fn borrow_reserved_producer_row<'loan, D: Copy>(
         &'loan mut self,
-        group: &WorkLayout<1>,
         state: &'loan mut WorkView<'_, D>,
     ) -> Result<ReservedProducerRow<'loan, D>, LedgerCause<D>> {
         if !self.active || self.faulted || self.lane != WorkLane::Producer {
             return Err(LedgerCause::InactiveLinearWorkPermit);
         }
-        if group.positions[0] >= state.catalog.len() {
-            return Err(LedgerCause::FinalSnapshotShapeMismatch);
-        }
-        group.validate_active(state)?;
+        state.validate_positions(self.positions)?;
         if !lane_is_open(state, self.lane) {
             state.header.integrity_fault = true;
             self.faulted = true;
             return Err(LedgerCause::InactiveLinearWorkPermit);
         }
-
-        let position = group.positions[0];
-        let dimension = state.catalog[position];
+        let position = self.positions[0];
         let row = &state.rows[position];
+        let dimension = || row.dimension;
         let counters = row.state;
         check_effective(
-            || dimension,
+            dimension,
             counters.consumed,
             counters.pending_consumed,
             counters.attempted,
@@ -628,29 +496,28 @@ impl WorkFrame<1> {
             self.faulted = true;
             return Err(LedgerCause::FinalSnapshotShapeMismatch);
         }
-
         Ok(ReservedProducerRow {
             row: &mut state.rows[position],
             remaining: &mut self.remaining[0],
         })
     }
 
-    /// Admits only the next real leaf, retaining the same explicitly owned envelope.
+    /// Admits only the next real leaf while retaining the same owned envelope.
     pub(crate) fn replenish_one<D: Copy>(
         &mut self,
-        group: &WorkLayout<1>,
         state: &mut WorkView<'_, D>,
     ) -> Result<(), LedgerCause<D>> {
         if !self.active || self.faulted || self.lane != WorkLane::Producer || self.remaining != [0]
         {
             return Err(LedgerCause::InactiveLinearWorkPermit);
         }
+        state.validate_positions(self.positions)?;
         if !lane_is_open(state, self.lane) {
             state.header.integrity_fault = true;
             self.faulted = true;
             return Err(LedgerCause::InactiveLinearWorkPermit);
         }
-        group.admit_observed_totals(state, [1])?;
+        state.admit_observed_totals(self.positions, [1])?;
         self.remaining = [1];
         Ok(())
     }
@@ -664,7 +531,7 @@ fn lane_is_open<D>(state: &WorkView<'_, D>, lane: WorkLane) -> bool {
         }
 }
 
-// Resolvers only copy immutable catalog metadata or a known key; never pass user callbacks.
+// Diagnostic closures only copy the addressed row's label; they never call user code.
 pub(super) fn add_attempted<D>(
     value: u64,
     amount: u64,

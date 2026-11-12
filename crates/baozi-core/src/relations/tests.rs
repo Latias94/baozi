@@ -72,19 +72,18 @@ enum Dimension {
 
 fn test_owner(
     account: PhysicalStorageAccount,
-) -> DirectStoreOperation<TestOwner, Phase, Unit, Phase, Dimension> {
-    let phase = Phase::Validate;
-    let dimension = Dimension::Storage;
+) -> DirectStoreOperation<TestOwner, Phase, Unit, Dimension> {
+    let dimension: usize = 0;
     let limits = LedgerLimits::new(
         u64::MAX,
         [(
-            dimension,
+            Dimension::Storage,
             DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX),
-        )],
+        )]
+        .into_iter(),
     )
     .unwrap();
     let policy = StoreExecutionPolicy {
-        phase,
         work_dimension: dimension,
         scratch_dimension: dimension,
         retained_dimension: dimension,
@@ -93,11 +92,9 @@ fn test_owner(
     DirectStoreOperation::try_new(
         OperationControl::default(),
         limits,
-        &[Phase::Validate, Phase::Publish],
         account,
         RetainedStoreSharePlan::new(dimension, dimension),
         policy,
-        Phase::Publish,
     )
     .unwrap()
 }

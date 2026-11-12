@@ -1125,7 +1125,7 @@ mod tests {
             let outcome = owner
                 .with_root_execution(|exec| {
                     let terminal = RefCell::new(None);
-                    let mut scope = DetectionScope::new(exec, &terminal)?;
+                    let mut scope = DetectionScope::new(exec, &terminal);
                     let outcome = entry
                         .detect(probe, hint, &mut scope)
                         .expect("uncontrolled registry detector must not abort");
@@ -1149,7 +1149,7 @@ mod tests {
             let code = owner
                 .with_root_execution(|exec| {
                     let terminal = RefCell::new(None);
-                    let mut scope = DetectionScope::new(exec, &terminal)?;
+                    let mut scope = DetectionScope::new(exec, &terminal);
                     assert!(entry.detect(probe, hint, &mut scope).is_err());
                     let abort = scope
                         .into_terminal_abort()

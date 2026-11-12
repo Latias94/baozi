@@ -28,8 +28,8 @@ pub(in crate::canonical_scene::store) enum NodeSpatialSemanticError {
     Spatial(#[from] SpatialAuthoringSemanticError),
 }
 
-pub(in crate::canonical_scene::store) fn retain_spatial<O, PP, U, P, D>(
-    execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
+pub(in crate::canonical_scene::store) fn retain_spatial<O, PP, U, D>(
+    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
     construction: SpatialConstruction<'_>,
 ) -> Result<
     RetainedStorage<SpatialStorage>,
@@ -39,8 +39,7 @@ where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    P: Copy + Ord + Debug + Send + Sync + 'static,
-    D: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Debug + Send + Sync + 'static,
 {
     let shape = construction.storage_shape();
     execution.try_retain_storage(
@@ -60,8 +59,8 @@ where
     )
 }
 
-pub(in crate::canonical_scene::store) fn retain_nodes<O, PP, U, R, P, D>(
-    execution: &mut StoreOutputExecution<'_, O, PP, U, P, D>,
+pub(in crate::canonical_scene::store) fn retain_nodes<O, PP, U, R, D>(
+    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
     construction: &NodeConstruction<'_, R>,
     spatial: &SpatialStorage,
 ) -> Result<RetainedStorage<NodeStorage>, StoreOutputStorageBuildError<NodeSpatialSemanticError, D>>
@@ -69,8 +68,7 @@ where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
-    P: Copy + Ord + Debug + Send + Sync + 'static,
-    D: Copy + Ord + Debug + Send + Sync + 'static,
+    D: Copy + Debug + Send + Sync + 'static,
 {
     let shape = construction.storage_shape();
     execution.try_retain_storage(
